@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import {
   createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, GUEST, RUN_USER,
 } from '../src/index.js';
+import { withMountCheck } from './lib/mount-check.mjs';
 
 const { values } = parseArgs({ options: { out: { type: 'string' } } });
 const log = [];
@@ -24,7 +25,7 @@ if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ARCHIE_GUARD_URL ?? '') || !
   console.error('sandbox-gate: run it through shared-account.mjs');
   process.exit(2);
 }
-const api = await createArchilApi({ baseUrl: process.env.ARCHIE_GUARD_URL });
+const api = withMountCheck(await createArchilApi({ baseUrl: process.env.ARCHIE_GUARD_URL }));
 const names = namesFor('archie-gate');
 const store = createMemoryStore();
 const [userId, bot, sibling] = process.env.ARCHIE_IDS.split(',');

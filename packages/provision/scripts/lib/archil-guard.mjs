@@ -30,8 +30,10 @@ const IMAGE_KEYS = new Set(['dockerfile', 'context']);
 const MOUNT_KEYS = new Set(['disk_id', 'path', 'read_only', 'conditional']);
 const PASS_HEADERS = /^(content-type|accept|user-agent)$/;
 const FILE_HEADERS = /^(content-type|user-agent|x-archil-(uid|gid|mode))$/;
+const IMAGE_STATES = ['building', 'ready', 'failed'];
 const CLOCK_SKEW_MS = 120_000;
 const ID_RE = { disk: /^dsk-[0-9a-f]{16}$/, sandbox: /^[A-Za-z0-9-]{8,64}$/, image: /^[0-9a-f]{64}$/ };
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 
 /** The `source` Archil gives a Dockerfile image: a hash of the Dockerfile, a NUL, and the context as sent. */
@@ -124,13 +126,14 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     if (reserved.has(name) || journal.entries.some((e) => e.op === 'intent' && e.kind === kind && e.name === name)) refuse(`${kind} ${name} was already requested once`);
     reserved.add(name);
   };
-  /** Our sandbox as it is now: still ours by name, and mounting only our disks. No mount list is not "no mounts". */
+  /** Our sandbox as it is now: still ours by name, and mounting only our disks. No mount list is not "no mounts". Returns the mounts, to compare. */
   const checkLive = async (id) => {
     const res = await call('GET', `${target}/api/sandboxes/${id}`);
     const s = res.status === 200 ? (await res.json().catch(() => null))?.data : null;
     if (s?.sandbox_id !== id || s.name !== journal.nameOf('sandbox', id)) refuse(`sandbox ${id} could not be checked before use`);
     if (!Array.isArray(s.mounts)) refuse(`sandbox ${id} could not be checked before use: no mount information`);
     for (const m of s.mounts) mine('disk', m?.disk_id);
+    return JSON.stringify(s.mounts.map((m) => [m.path, m.disk_id, !!m.read_only]).sort());
   };
   const checkMounts = (mounts) => {
     for (const m of mounts ?? []) { onlyKeys(m, MOUNT_KEYS, 'mount'); mine('disk', m.disk_id); }
@@ -153,7 +156,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     const wrong = res.status !== 200 ? `HTTP ${res.status}`
       : !image || typeof image !== 'object' || Array.isArray(image) ? 'no image in the answer'
         : image.image_id !== id ? `it names image ${image.image_id}`
-          : !['building', 'ready', 'failed'].includes(image.status) ? `status ${image.status}`
+          : !IMAGE_STATES.includes(image.status) ? `status ${image.status}`
             : image.source !== source ? `source ${image.source}` : null;
     if (wrong) {
       halt('unclear', `image ${id}: ${wrong}`);
@@ -180,11 +183,12 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     let json = null;
     try { json = JSON.parse(text); } catch { /* not a valid answer; judged below */ }
     const { status } = res;
-    if (status >= 400 && status < 500 && status !== 408) {
-      outcome('refused', 'refused', `HTTP ${status} ${json?.code ?? ''}`.trim());
+    // A refusal counts only as Archil words one. Anything else leaves open what happened, so nothing is written after it.
+    if (status >= 400 && status < 500 && status !== 408 && json?.success === false && typeof json.error === 'string' && json.error) {
+      outcome('refused', 'refused', `HTTP ${status} ${typeof json.code === 'string' ? json.code : ''}`.trim());
       return { status, text };
     }
-    if (kind === 'disk' && status === 200) outcome('refused', 'refused', 'HTTP 200: it already existed; not ours');
+    if (kind === 'disk' && status === 200 && json?.success === true && ID_RE.disk.test(json.data?.diskId)) outcome('refused', 'refused', 'HTTP 200: it already existed; not ours');
     else {
       // The status and the shape of the answer come first; only a complete answer is looked at any further.
       const data = json?.success === true ? json.data : null;
@@ -275,11 +279,18 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
         source = imageSource(body.dockerfile, body.context);
         return create({
           kind: 'image', name: imageName, url: upstream, body, created: 202, idOf: (d) => d.image_id,
-          odd: (data) => (data.source === source ? null : `the answer says the image is built from ${data.source}, expected ${source}`),
+          // Types first: a field that isn't what it should be proves nothing about whose image this is.
+          odd: (data) => {
+            if (data.source !== source) return `the answer says the image is built from ${data.source}, expected ${source}`;
+            if (!IMAGE_STATES.includes(data.status)) return 'the answer has no valid image status';
+            if (data.digest !== undefined && data.digest !== null && typeof data.digest !== 'string') return 'the answer has a malformed digest';
+            const at = typeof data.created_at === 'string' && ISO_DATE.test(data.created_at) ? Date.parse(data.created_at) : NaN;
+            if (Number.isNaN(at)) return 'the answer has no valid creation time';
+            return at > Date.now() + CLOCK_SKEW_MS ? `the answer's creation time ${data.created_at} is in the future` : null;
+          },
           existed: (data, sentAt) => {
-            if (data.status !== 'building' || data.digest) return `the image is already ${data.status}${data.digest ? ' with a digest' : ''}`;
-            const at = Date.parse(data.created_at);
-            return at >= sentAt - CLOCK_SKEW_MS ? null : `the image was created at ${data.created_at}`;
+            if (data.status !== 'building' || typeof data.digest === 'string') return `the image is already ${data.status}${typeof data.digest === 'string' ? ' with a digest' : ''}`;
+            return Date.parse(data.created_at) >= sentAt - CLOCK_SKEW_MS ? null : `the image was created at ${data.created_at}`;
           },
         });
       }
@@ -339,8 +350,21 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
         checkMounts(body.mounts);
         if (m[2] === 'start' && !body.mounts?.length) refuse('a start must list its mounts');
       } else if (m[2] === 'start') refuse('a start must list its mounts');
-      if (['start', 'resume', 'connections'].includes(m[2])) { await checkLive(m[1]); canCreate(); }
-      return pass(upstream);
+      let mounted;
+      if (['start', 'resume', 'connections'].includes(m[2])) { mounted = await checkLive(m[1]); canCreate(); }
+      const r = await pass(upstream);
+      if (m[2] === 'connections' && r.status < 300) {
+        // Looked at again before the token is handed over. A change after this moment is
+        // missed here; the gate and the repro look again from the inside (mount-check.mjs).
+        try {
+          if (await checkLive(m[1]) !== mounted) refuse('its mounts changed');
+        } catch (err) {
+          halt('unclear', `sandbox ${m[1]} changed, or could not be checked, while its exec token was issued: ${err.message}`);
+          throw err;
+        }
+        canCreate();
+      }
+      return r;
     }
     if ((m = /^DELETE \/api\/(disks|sandboxes)\/([A-Za-z0-9-]+)$/.exec(at))) {
       canWrite();

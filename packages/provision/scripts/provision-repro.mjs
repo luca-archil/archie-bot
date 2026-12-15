@@ -16,6 +16,7 @@ import {
   createArchilApi, createProvisioner, createMemoryStore, buildSandboxImage, namesFor, GUEST, RUN_USER,
 } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
+import { uncheckedArgv, withMountCheck } from './lib/mount-check.mjs';
 
 const { values } = parseArgs({ options: { fake: { type: 'boolean', default: false }, out: { type: 'string' } } });
 if (!values.fake && (!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ARCHIE_GUARD_URL ?? '') || !process.env.ARCHIE_SANDBOX_IMAGE_ID || !process.env.ARCHIE_IDS)) {
@@ -36,13 +37,13 @@ const time = async (label, fn) => {
   }
 };
 
-const api = values.fake
+const api = withMountCheck(values.fake
   ? createFakeArchil({
     onRun: async ({ argv }) => (argv.includes('archie-cc-run')
       ? { stdout: JSON.stringify({ type: 'result', status: 'succeeded', reply: 'fake' }) + '\n' }
-      : { exitCode: argv[0] === 'touch' ? 1 : 0 }),
+      : { exitCode: uncheckedArgv(argv)[0] === 'touch' ? 1 : 0 }),
   })
-  : await createArchilApi({ baseUrl: process.env.ARCHIE_GUARD_URL });
+  : await createArchilApi({ baseUrl: process.env.ARCHIE_GUARD_URL }));
 const tag = randomBytes(4).toString('hex');
 const names = namesFor('archie-test');
 const store = createMemoryStore();

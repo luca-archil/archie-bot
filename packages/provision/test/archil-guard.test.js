@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,7 @@ import { createArchilApi, createProvisioner, createMemoryStore, namesFor, GATE_A
 import { REPO_ROOT } from '../src/image.js';
 import { fileInArchive, imageSource, inventory, openJournal, startGuard } from '../scripts/lib/archil-guard.mjs';
 import { claimRun, cleanupRun, compare, loadRun, planNames, runPlan, startJournal } from '../scripts/shared-account.mjs';
+import { checkedArgv, uncheckedArgv, MOUNTS_REFUSED } from '../scripts/lib/mount-check.mjs';
 import { startFakeArchil } from './fake-archil-http.mjs';
 
 const SETTLE = { settle: { waitMs: 40, retryMs: 10, callMs: 20 } };
@@ -170,6 +172,15 @@ const UNCLEAR = (status, idField, id) => ({
   'no success flag': { status, json: { data: { [idField]: id } } },
   'success false': { status, json: { success: false, data: { [idField]: id } } },
   'another success status': { status: 206, json: { success: true, data: { [idField]: id } } },
+  'an empty 4xx': { status: 429, raw: '' },
+  'a 4xx that is not JSON': { status: 403, raw: '<html>denied</html>' },
+  'a cut-off 4xx': { status: 409, raw: '{"success":false,"error":"na' },
+  'a 4xx with no error text': { status: 400, json: { success: false } },
+  'a 4xx with an error that is not text': { status: 400, json: { success: false, error: { a: 1 } } },
+  'a 4xx without the success flag': { status: 400, json: { error: 'no' } },
+  'a 4xx that says success': { status: 400, json: { success: true, error: 'no' } },
+  'a 4xx list': { status: 400, json: [{ success: false, error: 'no' }] },
+  'an empty 200': { status: 200, raw: '' },
   'a server error with an id': { status: 500, json: { success: true, data: { [idField]: id } } },
 });
 
@@ -267,11 +278,11 @@ test('guard: names outside the plan, extra settings and account-wide calls have 
 });
 
 test('guard: an image that already exists is never adopted, rebuilt twice or used (Reviewer repro 1)', async (t) => {
-  // Archil answers 202 for an image that is ready, failed, has an earlier build, is old, or has no usable date.
+  // Archil answers 202 for an image that is ready, failed, has an earlier build or is old.
   const old = new Date(Date.now() - 3_600_000).toISOString();
   const now = new Date().toISOString();
   for (const data of [{ status: 'ready', created_at: now }, { status: 'failed', created_at: now }, { status: 'building', digest: 'sha256:x', created_at: now },
-    { status: 'building', created_at: old }, { status: 'building' }]) {
+    { status: 'building', created_at: old }]) {
     const w = await world(t);
     const { imageId } = await w.up.fake.buildImage({ dockerfile: 'FROM theirs' });
     w.hook.fn = ({ method, path: p, body }) => (method === 'POST' && p === '/api/images'
@@ -394,6 +405,101 @@ test("guard: the first answer must name the source computed from what we sent", 
     assert.equal(w.journal.has('image', id), false);
     assert.deepEqual(w.journal.pending(), []);
     assert.equal(builds(w).length, 1);
+  }
+});
+
+test("guard: the first image answer's fields must be well-formed, and its creation time close to now", async (t) => {
+  const iso = (ms) => new Date(Date.now() + ms).toISOString();
+  const now = iso(0);
+  const bad = { created_at: [undefined, null, '', 'yesterday', [now], { a: now }, Date.now(), true, now.slice(0, 10), '2026-13-45T00:00:00Z', `${now} `, iso(180_000), iso(86_400_000), '9999-01-01T00:00:00Z'],
+    status: [undefined, null, ['building'], 'Building', 1], digest: [1, true, ['sha256:x'], {}] };
+  await Promise.all(Object.entries(bad).flatMap(([field, values]) => values.map(async (value) => {
+    const what = `${field}: ${JSON.stringify(value)}`;
+    const w = await world(t);
+    const disk = await w.api.createDisk({ name: w.names.disks[0] });
+    const id = 'ab'.repeat(32);
+    w.hook.fn = (x) => (isBuild(x) ? { status: 202, json: { success: true, data: { image_id: id, source: imageSource(x.body.dockerfile, x.body.context),
+      status: 'building', created_at: new Date().toISOString(), [field]: value } } } : null);
+    await assert.rejects(w.image(), what);
+    w.hook.fn = null;
+    assert.equal(w.guard.halted()?.level, 'unclear', what);
+    assert.equal(w.journal.has('image', id), false, what);
+    assert.deepEqual(w.journal.pending(), [], what);
+    const n = w.writes().length;
+    await assert.rejects(w.api.deleteDisk(disk.id), /stopped/, what);
+    assert.equal((await raw(w.guard, 'GET', `/api/images/${id}`)).status, 403, what);
+    assert.equal(w.writes().length, n, what);
+  })));
+  // Within the allowance on either side, and with a null digest: ours.
+  for (const ms of [-60_000, 60_000]) {
+    const w = await world(t);
+    const id = 'cd'.repeat(32);
+    w.hook.fn = (x) => (isBuild(x) ? { status: 202, json: { success: true, data: { image_id: id, source: imageSource(x.body.dockerfile, x.body.context),
+      status: 'building', digest: null, created_at: iso(ms) } } } : isImageRead(x) ? 'hang-up' : null);
+    await w.image().catch(() => {});
+    assert.equal(w.journal.has('image', id), true, String(ms));
+    assert.equal(w.guard.halted(), null);
+  }
+});
+
+test('guard: an exec token is kept back, and all writes stop, if the sandbox changed while it was issued', async (t) => {
+  const { DEFAULT_NETWORK: network } = await import('../src/index.js');
+  for (const [what, second] of Object.entries({
+    'their disk attached': (s, w) => ({ ...s, mounts: [...s.mounts, { disk_id: w.others[0].id, path: '/theirs', read_only: false }] }),
+    'ours swapped for theirs': (s, w) => ({ ...s, mounts: [{ ...s.mounts[0], disk_id: w.others[0].id }] }),
+    'another path': (s) => ({ ...s, mounts: [{ ...s.mounts[0], path: '/b' }] }),
+    'now read-only': (s) => ({ ...s, mounts: [{ ...s.mounts[0], read_only: true }] }),
+    'ours detached': (s) => ({ ...s, mounts: [] }),
+    'mounts missing': (s) => ({ ...s, mounts: undefined }),
+    'another name': (s) => ({ ...s, name: 'other' }),
+    'another id': (s, w) => ({ ...s, sandbox_id: w.theirs.id }),
+    'no answer': () => null,
+  })) {
+    const w = await world(t);
+    const { imageId } = await w.image();
+    const disk = await w.api.createDisk({ name: w.names.disks[0] });
+    const s = await w.api.createSandbox({ name: w.names.sandboxes[0], imageId, mounts: [{ diskId: disk.id, path: '/a' }], network });
+    const live = { sandbox_id: s.id, name: w.names.sandboxes[0], status: 'running', labels: {}, mounts: [{ disk_id: disk.id, path: '/a', read_only: false }] };
+    let issued = false;
+    let readsAfter = 0;
+    w.hook.fn = ({ method, path: p }) => {
+      if (p === `/api/sandboxes/${s.id}/connections`) { issued = true; return { status: 200, json: { success: true, data: { endpoint: 'ws://127.0.0.1:1', token: 'secret-token' } } }; }
+      if (method !== 'GET' || p !== `/api/sandboxes/${s.id}`) return null;
+      if (!issued) return { status: 200, json: { success: true, data: live } };
+      readsAfter++;
+      const data = second(live, w);
+      return data ? { status: 200, json: { success: true, data } } : 'hang-up';
+    };
+    const res = await raw(w.guard, 'POST', `/api/sandboxes/${s.id}/connections`);
+    const body = await res.text();
+    assert.deepEqual([res.status, issued, readsAfter], [403, true, 1], what);
+    assert.ok(!body.includes('secret-token'), what);
+    assert.equal(w.guard.halted()?.level, 'unclear', what);
+    w.hook.fn = null;
+    const n = w.writes().length;
+    for (const [method, p] of [['POST', `/api/sandboxes/${s.id}/connections`], ['POST', `/api/sandboxes/${s.id}/stop`], ['DELETE', `/api/disks/${disk.id}`]]) {
+      assert.equal((await raw(w.guard, method, p)).status, 403, `${what}: ${method} ${p}`);
+    }
+    assert.equal(w.writes().length, n, what);
+  }
+});
+
+test('guard: after a valid refusal only creates stop; what was made can still be cleaned up', async (t) => {
+  const { DEFAULT_NETWORK: network } = await import('../src/index.js');
+  for (const kind of ['disk', 'sandbox', 'image']) {
+    const w = await world(t);
+    const imageId = kind === 'sandbox' ? (await w.image()).imageId : null;
+    const disk = await w.api.createDisk({ name: w.names.disks[0] });
+    const route = { disk: '/api/disks', sandbox: '/api/sandboxes', image: '/api/images' }[kind];
+    w.hook.fn = ({ method, path: p }) => (method === 'POST' && p === route ? { status: 403, json: { success: false, error: 'plan limit' } } : null);
+    await assert.rejects({
+      disk: () => w.api.createDisk({ name: w.names.disks[1] }),
+      sandbox: () => w.api.createSandbox({ name: w.names.sandboxes[0], imageId, mounts: [{ diskId: disk.id, path: '/a' }], network }),
+      image: () => w.image(),
+    }[kind]());
+    w.hook.fn = null;
+    assert.equal(w.guard.halted().level, 'refused', kind);
+    assert.equal(await w.api.deleteDisk(disk.id), true, kind);
   }
 });
 
@@ -713,12 +819,27 @@ test('the gate and repro scripts refuse to reach Archil without the guard', () =
   }
 });
 
-/** Answers for the commands the gate and the repro run. Only the outcomes are simulated; nothing is executed. */
-function fakeGuest({ gatePasses = true } = {}) {
+const mountLine = (m, i) => `${100 + i} 27 0:${50 + i} / ${m.path} ${m.readOnly ? 'ro' : 'rw'},relatime - fuse.archil ${m.diskId}[aws-us-west-2] rw,user_id=0`;
+const ROOT_LINE = '27 1 254:0 / / rw,relatime shared:1 - ext4 /dev/vda rw';
+
+/**
+ * Answers for the commands the gate and the repro run. The mount check in front of each is really run, on what the
+ * sandbox mounts (changed by `seen`); of the command itself only the outcome is simulated.
+ */
+function fakeGuest({ gatePasses = true, seen = (lines) => lines, log = [] } = {}, { root, sandbox }) {
   const ended = new Set();
   let nonce = null;
-  return ({ command, env }) => {
-    const [cmd, ...args] = [...command.matchAll(/'((?:[^']|'\\'')*)'/g)].map((m) => m[1]);
+  return ({ sandboxId, command, env }) => {
+    const argv = [...command.matchAll(/'((?:[^']|'\\'')*)'/g)].map((m) => m[1]);
+    const [cmd, ...args] = uncheckedArgv(argv);
+    const file = path.join(root, 'mountinfo');
+    const { mounts } = sandbox(sandboxId);
+    writeFileSync(file, [ROOT_LINE, ...seen(mounts.map(mountLine), [cmd, ...args])].join('\n') + '\n');
+    const check = argv.slice(0, argv.length - args.length - 1);
+    assert.deepEqual(check, checkedArgv(check.at(-1).split(' '), []), 'every command carries the check');
+    const { status } = spawnSync(check[0], [...check.slice(1, 4), file, check.at(-1), 'true']);
+    log.push([status, cmd, ...args]);
+    if (status !== 0) return { exitCode: status };
     if (cmd === 'touch') return { exitCode: 1 }; // the profile is read-only
     if (cmd === 'node') { ({ nonce } = JSON.parse(env.ARCHIE_CC_GATE)); return { exitCode: gatePasses ? 0 : 1 }; }
     if (cmd === 'cat' && args[0].startsWith('/tmp/archie-gate-')) {
@@ -736,7 +857,7 @@ function fakeGuest({ gatePasses = true } = {}) {
 
 async function rehearse(t, { intercept, guest } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'archie-rehearsal-'));
-  const up = await startFakeArchil({ pageSize: 50, intercept, onExec: fakeGuest(guest) });
+  const up = await startFakeArchil({ pageSize: 50, intercept, onExec: fakeGuest(guest, { root, sandbox: (id) => up.fake.sandboxes.get(id) }) });
   t.after(async () => { await up.close(); await rm(root, { recursive: true, force: true }); });
   const disk = await up.fake.createDisk({ name: 'tenant' });
   const theirs = await up.fake.createSandbox({ name: 'tenant-app', mounts: [{ diskId: disk.id, path: '/data' }] });
@@ -793,4 +914,24 @@ test('rehearsal: a failed gate cleans up and skips the repro; an interrupted bui
   assert.equal(broken.code, 1);
   assert.deepEqual([broken.sent('POST /api/images'), broken.sent('POST /api/disks'), broken.sent('POST /api/sandboxes')], [1, 0, 0]);
   assert.match(broken.summary.error, /stopped|build/);
+});
+
+test('rehearsal: the first command that sees a foreign disk is the last one sent, and cleanup still works', async (t) => {
+  const foreign = mountLine({ path: '/theirs', diskId: 'dsk-00000000000fffff' }, 9);
+  // In the last case the provisioner swallows the error and goes on to the next bot, which must not start it again.
+  for (const [what, hit] of Object.entries({
+    'first command': () => true,
+    'gate: the policy test': (cmd) => cmd[0] === 'node',
+    'repro: a run starts': (cmd) => cmd.includes('archie-cc-run'),
+    'repro: a run ends': (cmd) => cmd[1] === 'end',
+  })) {
+    const log = [];
+    const r = await rehearse(t, { guest: { log, seen: (lines, cmd) => (hit(cmd) ? [...lines, foreign] : lines) } });
+    assert.equal(r.code, 1, what);
+    assert.equal(log.filter(([status]) => status === MOUNTS_REFUSED).length, 1, what);
+    assert.equal(log.at(-1)[0], MOUNTS_REFUSED, `${what}: nothing was sent after it`);
+    assert.deepEqual([r.summary.halted, r.summary.leftOpen, r.summary.oursLeft], [null, [], []], what);
+    if (what.startsWith('repro')) assert.notEqual(r.summary.repro, 0, what);
+    else assert.deepEqual([r.summary.gate, r.summary.repro], [1, null], what);
+  }
 });

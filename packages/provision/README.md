@@ -63,6 +63,8 @@ only on a cold start, state transitions, and delete only when stopped.
 Both run through `scripts/shared-account.mjs`: a local guard
 (`scripts/lib/archil-guard.mjs`) holds the key, allows only the planned names to be created and only this run's ids
 to be changed, and stops on any unclear create. The scripts refuse to reach Archil without it.
+Every command they send into the sandbox first checks, from the inside, that only this run's disks are mounted
+(`scripts/lib/mount-check.mjs`).
 
 ```sh
 # runs the gate, then the repro if it passed; needs ARCHIL_API_KEY
