@@ -42,13 +42,13 @@ test('schema enforces ownership, unique names and one running run per bot', asyn
     await db.query(`UPDATE bots SET deleted_at = now() WHERE id = $1`, [bot.id]);
     const again = await one(`INSERT INTO bots (user_id, name) VALUES ($1, 'inbox') RETURNING id`, [user.id]);
 
-    await db.query(`INSERT INTO runs (bot_id, trigger_kind, status) VALUES ($1, 'message', 'running')`, [again.id]);
-    await db.query(`INSERT INTO runs (bot_id, trigger_kind) VALUES ($1, 'message')`, [again.id]); // queued is fine
+    await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, status) VALUES ($2, $1, 'message', 'running')`, [again.id, user.id]);
+    await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind) VALUES ($2, $1, 'message')`, [again.id, user.id]); // queued is fine
     await assert.rejects(
-      db.query(`INSERT INTO runs (bot_id, trigger_kind, status) VALUES ($1, 'schedule', 'running')`, [again.id]),
+      db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, status) VALUES ($2, $1, 'schedule', 'running')`, [again.id, user.id]),
       /unique|duplicate/i,
     );
-    await assert.rejects(db.query(`INSERT INTO runs (bot_id, trigger_kind) VALUES ($1, 'carrier-pigeon')`, [again.id]), /check/i);
+    await assert.rejects(db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind) VALUES ($2, $1, 'carrier-pigeon')`, [again.id, user.id]), /check/i);
 
     // Deleting a user removes everything they own.
     await db.query(`DELETE FROM users WHERE id = $1`, [user.id]);
@@ -79,6 +79,54 @@ test('bot_connections only links a bot to a connection of the same user', async 
       );
     }
     assert.equal((await one(`SELECT count(*)::int AS n FROM bot_connections`)).n, 1);
+  } finally {
+    await db.close();
+  }
+});
+
+test('runs and usage only reference rows of the same bot / user; deletes clear just the reference', async () => {
+  const db = await openTestDb();
+  try {
+    await migrateUp(db);
+    const one = async (sql, params) => (await db.query(sql, params)).rows[0];
+    const count = async (sql, params) => (await one(sql, params)).n;
+    const ada = await one(`INSERT INTO users (display_name) VALUES ('ada') RETURNING id`);
+    const bob = await one(`INSERT INTO users (display_name) VALUES ('bob') RETURNING id`);
+    const inbox = await one(`INSERT INTO bots (user_id, name) VALUES ($1, 'inbox') RETURNING id`, [ada.id]);
+    const prices = await one(`INSERT INTO bots (user_id, name) VALUES ($1, 'prices') RETURNING id`, [ada.id]);
+    const bobBot = await one(`INSERT INTO bots (user_id, name) VALUES ($1, 'mail') RETURNING id`, [bob.id]);
+    const pricesWatch = await one(`INSERT INTO triggers (bot_id, kind) VALUES ($1, 'watch') RETURNING id`, [prices.id]);
+    const inboxDaily = await one(`INSERT INTO triggers (bot_id, kind) VALUES ($1, 'schedule') RETURNING id`, [inbox.id]);
+
+    // runs: user must own the bot; trigger must be the same bot's.
+    const insertRun = (userId, botId, triggerId) =>
+      db.query(`INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind) VALUES ($1, $2, $3, 'schedule') RETURNING id`, [userId, botId, triggerId]);
+    const run = (await insertRun(ada.id, inbox.id, inboxDaily.id)).rows[0];
+    await assert.rejects(insertRun(ada.id, inbox.id, pricesWatch.id), /foreign key/i, 'trigger of another bot');
+    await assert.rejects(insertRun(bob.id, inbox.id, null), /foreign key/i, 'run claims a user who does not own the bot');
+
+    // usage_events: bot and run must belong to the user being charged.
+    const insertUsage = (userId, botId, runId) =>
+      db.query(`INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity) VALUES ($1, $2, $3, 'model_tokens', 10)`, [userId, botId, runId]);
+    await insertUsage(ada.id, inbox.id, run.id);
+    await insertUsage(ada.id, null, null);
+    await assert.rejects(insertUsage(bob.id, inbox.id, null), /foreign key/i, 'charge bob for ada\'s bot');
+    await assert.rejects(insertUsage(bob.id, bobBot.id, run.id), /foreign key/i, 'charge bob for ada\'s run');
+    await assert.rejects(insertUsage(bob.id, null, run.id), /foreign key/i, 'charge bob for ada\'s run, no bot');
+
+    // Deleting the trigger keeps the run (and its bot) and clears only trigger_id.
+    await db.query(`DELETE FROM triggers WHERE id = $1`, [inboxDaily.id]);
+    const after = await one(`SELECT bot_id, trigger_id FROM runs WHERE id = $1`, [run.id]);
+    assert.deepEqual(after, { bot_id: inbox.id, trigger_id: null });
+
+    // Deleting the bot deletes its runs; usage rows stay, charged to the same user, with references cleared.
+    await db.query(`DELETE FROM bots WHERE id = $1`, [inbox.id]);
+    assert.equal(await count(`SELECT count(*)::int AS n FROM runs`), 0);
+    const usage = (await db.query(`SELECT user_id, bot_id, run_id FROM usage_events ORDER BY id`)).rows;
+    assert.deepEqual(usage, [
+      { user_id: ada.id, bot_id: null, run_id: null },
+      { user_id: ada.id, bot_id: null, run_id: null },
+    ]);
   } finally {
     await db.close();
   }

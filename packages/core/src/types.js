@@ -71,8 +71,9 @@ export const USAGE_KINDS = Object.freeze(['model_tokens', 'sandbox_seconds', 'ex
 /**
  * @typedef {object} Run
  * @property {string} id
+ * @property {string} userId     always the bot's owner (enforced by the schema)
  * @property {string} botId
- * @property {string|null} triggerId
+ * @property {string|null} triggerId  must be a trigger of the same bot
  * @property {'message'|'schedule'|'task'|'watch'} triggerKind
  * @property {object} event
  * @property {'queued'|'running'|'succeeded'|'failed'|'cancelled'} status

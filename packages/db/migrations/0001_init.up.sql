@@ -68,14 +68,18 @@ CREATE TABLE triggers (
   enabled      boolean NOT NULL DEFAULT true,
   next_run_at  timestamptz,
   last_hash    text,
-  created_at   timestamptz NOT NULL DEFAULT now()
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (id, bot_id)    -- target for runs: a run's trigger must belong to the same bot
 );
 CREATE INDEX triggers_due_idx ON triggers (next_run_at) WHERE enabled AND next_run_at IS NOT NULL;
 
+-- user_id is denormalized from the bot (pinned by the composite FK) so usage rows can be tied to the
+-- same user as their run. Deleting a trigger clears only trigger_id (SET NULL with a column list, PG 15+).
 CREATE TABLE runs (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  bot_id        uuid NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  trigger_id    uuid REFERENCES triggers(id) ON DELETE SET NULL,
+  user_id       uuid NOT NULL,
+  bot_id        uuid NOT NULL,
+  trigger_id    uuid,
   trigger_kind  text NOT NULL CHECK (trigger_kind IN ('message', 'schedule', 'task', 'watch')),
   event         jsonb NOT NULL DEFAULT '{}'::jsonb,
   status        text NOT NULL DEFAULT 'queued'
@@ -83,19 +87,28 @@ CREATE TABLE runs (
   created_at    timestamptz NOT NULL DEFAULT now(),
   started_at    timestamptz,
   finished_at   timestamptz,
-  error         text
+  error         text,
+  UNIQUE (id, user_id),
+  FOREIGN KEY (bot_id, user_id) REFERENCES bots (id, user_id) ON DELETE CASCADE,
+  FOREIGN KEY (trigger_id, bot_id) REFERENCES triggers (id, bot_id) ON DELETE SET NULL (trigger_id)
 );
 CREATE INDEX runs_bot_status_idx ON runs (bot_id, status, created_at);
 -- One run at a time per bot: the database refuses a second 'running' row.
 CREATE UNIQUE INDEX runs_one_running_per_bot_idx ON runs (bot_id) WHERE status = 'running';
 
+-- Metering is charged to user_id, so bot_id and run_id must belong to that same user. When the bot or
+-- run is deleted, only that reference is cleared and the usage row (and what it was charged) stays.
 CREATE TABLE usage_events (
   id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  bot_id      uuid REFERENCES bots(id) ON DELETE SET NULL,
-  run_id      uuid REFERENCES runs(id) ON DELETE SET NULL,
+  bot_id      uuid,
+  run_id      uuid,
   kind        text NOT NULL CHECK (kind IN ('model_tokens', 'sandbox_seconds', 'exec_calls', 'disk_bytes')),
   quantity    numeric NOT NULL CHECK (quantity >= 0),
-  recorded_at timestamptz NOT NULL DEFAULT now()
+  recorded_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (bot_id, user_id) REFERENCES bots (id, user_id) ON DELETE SET NULL (bot_id),
+  FOREIGN KEY (run_id, user_id) REFERENCES runs (id, user_id) ON DELETE SET NULL (run_id)
 );
+CREATE INDEX usage_events_bot_idx ON usage_events (bot_id);
+CREATE INDEX usage_events_run_idx ON usage_events (run_id);
 CREATE INDEX usage_events_user_time_idx ON usage_events (user_id, recorded_at);
