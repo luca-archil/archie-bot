@@ -3,11 +3,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { readFile, rm, symlink, readdir, mkdir } from 'node:fs/promises';
+import { readFile, rm, symlink, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { makeEnv, runFixture, filesContaining, readLines, FAKE_TOKEN } from './helpers.js';
 import { buildSettings, guardDecision, HOOK_PATH, DEFAULT_ALLOW } from '../src/index.js';
 
-const OUTCOMES = ['success', 'max-turns', 'usage-limit', 'login-expiring', 'login-expired', 'error', 'crash', 'credentials', 'memory-1', 'memory-2'];
+const OUTCOMES = ['sensitive', 'quota-rejected', 'throttled', 'sibling', 'in-scope-read', 'success', 'max-turns', 'usage-limit', 'login-expiring', 'login-expired', 'error', 'crash', 'credentials', 'memory-1', 'memory-2'];
 
 async function withEnv(fn) {
   const env = await makeEnv();
@@ -27,11 +27,11 @@ test('(c) Read, Bash, Grep, Glob and a planted link on ~/.claude/.credentials.js
     assert.deepEqual(result.permissionDenials.map((d) => d.tool), ['Read', 'Bash', 'Grep', 'Glob', 'Read']);
 
     const lines = await readLines(path.join(env.botDir, 'runs', 'r-cred', 'transcript.jsonl'));
-    const toolResults = lines.flatMap((l) => (l.event.type === 'user' ? l.event.message.content : []));
+    const toolResults = lines.flatMap((l) => (l.event?.type === 'user' ? l.event.content : []));
     assert.equal(toolResults.length, 5);
     for (const r of toolResults) {
       assert.equal(r.is_error, true);
-      assert.match(r.content, /Hook denied this tool call: .*Claude login/);
+      assert.equal(r.content, undefined, 'tool results are logged by size only');
     }
     // The fake claude really performs any call the hook lets through, so the token would be here if one got out.
     assert.deepEqual(await filesContaining(env.botDir, FAKE_TOKEN), []);
@@ -70,7 +70,7 @@ test('(d) the runner source never reads anything under ~/.claude itself', async 
   for (const f of await readdir(src)) {
     const text = await readFile(path.join(src, f), 'utf8');
     for (const line of text.split('\n')) {
-      if (!/\.claude/.test(line) || /^\s*(\/\/|\*)/.test(line)) continue;
+      if (!/\.claude(?!\w)/.test(line) || /^\s*(\/\/|\*)/.test(line)) continue;
       assert.match(line, /deny|denyRead|fileRules|'\.claude'|\.claude\.json'|BOT_ROOT\}\/\.claude\/settings\.json|\.\/\.claude|~\/\.claude|Bash\(|BASH_RE|credentials\.json'|holds the Claude login|never read/, `${f}: ${line.trim()}`);
     }
   }
@@ -90,26 +90,35 @@ test('claude gets HOME = the home disk, the guard hook and deny rules, and none 
       assert.equal(cwd, env.botDir);
       const flag = (name) => argv[argv.indexOf(name) + 1];
       assert.equal(flag('--permission-mode'), 'dontAsk');
-      assert.equal(flag('--setting-sources'), 'project');
+      assert.equal(flag('--setting-sources'), 'user');
       assert.equal(flag('--output-format'), 'stream-json');
-      assert.ok(argv.includes('--strict-mcp-config') && argv.includes('--verbose'));
-      assert.equal(flag('--add-dir'), env.userDir);
+      for (const f of ['--strict-mcp-config', '--verbose', '--disable-slash-commands']) assert.ok(argv.includes(f), f);
+      assert.ok(!argv.includes('--add-dir'), 'the profile is not added as a (writable) working directory');
       assert.match(flag('-p'), /^archie-bot run /);
 
       const settings = JSON.parse(flag('--settings'));
-      assert.deepEqual(settings, JSON.parse(await readFile(path.join(env.botDir, '.claude', 'settings.json'), 'utf8')));
+      const runId = (await readdir(path.join(env.botDir, 'runs')))[0];
+      assert.deepEqual(settings, JSON.parse(await readFile(path.join(env.botDir, 'runs', runId, 'settings.json'), 'utf8')));
+      await assert.rejects(readdir(path.join(env.botDir, '.claude')), { code: 'ENOENT' }, 'nothing is written for Claude Code to load from the bot disk');
       assert.equal(settings.autoMemoryEnabled, false);
       assert.equal(settings.permissions.defaultMode, 'dontAsk');
-      for (const rule of ['Read(~/.claude/**)', `Read(/${env.homeDir}/.claude/**)`, 'Edit(~/.claude/**)', 'Read(~/.claude.json)', 'Edit(./runs/**)', 'Edit(./.claude/**)']) {
+      for (const rule of ['Read(~/.claude/**)', `Read(/${env.homeDir}/.claude/**)`, 'Edit(~/.claude/**)', 'Read(~/.claude.json)', 'Edit(./runs/**)', 'Edit(./.claude/**)', `Edit(/${env.userDir}/**)`]) {
         assert.ok(settings.permissions.deny.includes(rule), rule);
       }
+      assert.ok(!JSON.stringify(settings.permissions).includes('Write('), 'Write(path) rules are not matched by Claude Code; Edit covers writes');
+      assert.equal(settings.permissions.blockReadsOutsideWorkingDirectories, true);
+      assert.deepEqual(settings.sandbox.filesystem.allowRead, [env.userDir]);
+      assert.ok(settings.sandbox.filesystem.denyWrite.includes(env.userDir));
       assert.deepEqual(settings.permissions.allow, [...DEFAULT_ALLOW]);
       assert.ok(settings.sandbox.enabled && settings.sandbox.failIfUnavailable && !settings.sandbox.allowUnsandboxedCommands);
       assert.ok(settings.sandbox.filesystem.denyRead.includes(path.join(env.homeDir, '.claude')));
       assert.deepEqual(settings.sandbox.credentials.files, [{ path: path.join(env.homeDir, '.claude', '.credentials.json'), mode: 'deny' }]);
       const hook = settings.hooks.PreToolUse[0];
       assert.equal(hook.matcher, '*');
-      assert.ok(hook.hooks[0].command.includes(HOOK_PATH) && hook.hooks[0].command.includes(`--home '${env.homeDir}'`));
+      assert.equal(hook.hooks[0].onFailure, 'block');
+      const cmd = hook.hooks[0].command;
+      assert.ok(cmd.includes(HOOK_PATH) && cmd.includes(`'--home' '${env.homeDir}'`) && cmd.includes(`'--fence' '${env.base}'`), cmd);
+      assert.ok(cmd.includes(`'--allow' '${env.botDir}'`) && cmd.includes(`'--allow' '${env.userDir}'`), cmd);
 
       // The appended prompt carries AGENTS.md, the memory index placeholder and the profile.
       const prompt = flag('--append-system-prompt');
@@ -121,13 +130,42 @@ test('claude gets HOME = the home disk, the guard hook and deny rules, and none 
     }
   }));
 
-test("a link planted at the bot's .claude folder is not followed when the settings are written", () =>
+test("the bot disk's own .claude/ is never written or loaded: a planted link there is left alone", () =>
   withEnv(async (env) => {
     await symlink(path.join(env.homeDir, '.claude'), path.join(env.botDir, '.claude'));
-    const { result } = await runFixture(env, 'success', { runId: 'r-link' });
-    assert.equal(result.status, 'failed');
-    assert.match(result.error, /link/i);
+    const { result, fake } = await runFixture(env, 'success', { runId: 'r-link' });
+    assert.equal(result.status, 'succeeded');
+    assert.equal((await fake.args()).argv.includes('project'), false);
     assert.deepEqual((await readdir(path.join(env.homeDir, '.claude'))).sort(), ['.credentials.json']);
+  }));
+
+test('a guard hook that cannot start blocks tool calls (onFailure: block), even on an in-scope file', () =>
+  withEnv(async (env) => {
+    await writeFile(path.join(env.botDir, 'workspace', 'notes.txt'), 'harmless\n');
+    const ok = (await runFixture(env, 'in-scope-read')).result;
+    assert.deepEqual(ok.permissionDenials, []);
+    const broken = (await runFixture(env, 'in-scope-read', { guardHook: path.join(env.base, 'missing-hook.js') })).result;
+    assert.deepEqual(broken.permissionDenials.map((d) => d.tool), ['Read']);
+  }));
+
+test("other bots' disks are fenced off for file tools; the profile stays readable", () =>
+  withEnv(async (env) => {
+    await mkdir(path.join(env.base, 'other-bot', 'memory'), { recursive: true });
+    await writeFile(path.join(env.base, 'other-bot', 'memory', 'index.md'), 'OTHER-BOT-SECRET\n');
+    const { result, texts } = await runFixture(env, 'sibling', { runId: 'r-sib' });
+    assert.deepEqual(result.permissionDenials.map((d) => d.tool), ['Read', 'Grep']);
+    const lines = await readLines(path.join(env.botDir, 'runs', 'r-sib', 'transcript.jsonl'));
+    const results = lines.flatMap((l) => (l.event?.type === 'user' ? l.event.content : []));
+    assert.deepEqual(results.map((r) => r.is_error), [true, true, false]);
+    assert.deepEqual(await filesContaining(env.botDir, 'OTHER-BOT-SECRET'), []);
+    assert.ok(!JSON.stringify({ result, texts }).includes('OTHER-BOT-SECRET'));
+  }));
+
+test('claude older than the minimum version is refused before the run', () =>
+  withEnv(async (env) => {
+    const { result } = await runFixture(env, 'old-version');
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error, 'claude 2.1.200 is older than 2.1.341');
   }));
 
 test('the home disk must be separate from the bot and profile disks', () =>
@@ -189,8 +227,22 @@ test('guard decisions: paths, links, patterns, ancestors, Bash and unknown tools
 });
 
 test('settings: a custom allow list replaces the default; the login deny rules stay', () => {
-  const s = buildSettings({ botDir: '/b', homeDir: '/h', hookCommand: 'x', allow: ['Read'] });
+  const s = buildSettings({ botDir: '/b', userDir: '/u', homeDir: '/h', hookCommand: 'x', allow: ['Read'] });
   assert.deepEqual(s.permissions.allow, ['Read']);
   assert.ok(s.permissions.deny.includes('Read(~/.claude/**)'));
   assert.ok(s.permissions.deny.includes('Read(//h/.claude/**)'));
 });
+
+test('(d) child output is persisted only through the allowlist: no tool inputs or results, stderr, raw lines, thinking or error text', () =>
+  withEnv(async (env) => {
+    await writeFile(path.join(env.botDir, 'workspace', 'notes.txt'), 'SENSITIVE-TOOL-RESULT from a file the bot read\n');
+    const { result, texts } = await runFixture(env, 'sensitive', { runId: 'r-sens' });
+    assert.equal(result.status, 'failed');
+    const dir = path.join(env.botDir, 'runs', 'r-sens');
+    assert.deepEqual(await filesContaining(dir, 'SENSITIVE'), []);
+    assert.ok(!JSON.stringify({ result, texts }).includes('SENSITIVE'));
+    // What is kept: event types, tool names and ids, result sizes, and the outcome.
+    const lines = await readLines(path.join(dir, 'transcript.jsonl'));
+    assert.deepEqual(lines.find((l) => l.event?.type === 'assistant').event.content, [{ type: 'tool_use', id: 'toolu_fake_1', name: 'Read' }]);
+    assert.equal(lines.find((l) => l.unparsed).unparsed.bytes, 'SENSITIVE-UNPARSED not json at all'.length);
+  }));

@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"/fake","model":"claude-opus-5-5","permissionMode":"dontAsk","tools":["Read","Write","Edit","Glob","Grep","Bash"],"mcp_servers":[],"apiKeySource":"none","claude_code_version":"2.1.346"}
+{"type":"system","subtype":"api_retry","attempt":3,"max_retries":3,"error":"rate_limit","error_status":429}
+{"$fake":"result","subtype":"error_during_execution","is_error":true,"result":null,"errors":["API Error: 429"]}
+{"$fake":"exit","code":1}

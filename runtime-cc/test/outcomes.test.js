@@ -17,7 +17,7 @@ async function withEnv(fn) {
   }
 }
 
-test('success: the reply, text chunks, usage and all three run logs', () =>
+test('success: the reply, text chunks, usage and the run logs', () =>
   withEnv(async (env) => {
     const { result, texts } = await runFixture(env, 'success', { runId: 'r-ok' });
     assert.equal(result.status, 'succeeded');
@@ -30,7 +30,7 @@ test('success: the reply, text chunks, usage and all three run logs', () =>
     assert.equal(result.loginWarning, null);
 
     const dir = path.join(env.botDir, 'runs', 'r-ok');
-    assert.deepEqual((await readdir(dir)).sort(), ['event.json', 'result.json', 'transcript.jsonl']);
+    assert.deepEqual((await readdir(dir)).sort(), ['event.json', 'result.json', 'settings.json', 'transcript.jsonl']);
     const ev = await readJson(path.join(dir, 'event.json'));
     assert.deepEqual(ev.event, { kind: 'message', text: 'hi' });
     assert.equal(ev.runner, 'claude-code');
@@ -96,7 +96,7 @@ test('login expiring: the run succeeds and returns loginWarning', () =>
     const { result } = await runFixture(env, 'login-expiring');
     assert.equal(result.status, 'succeeded');
     assert.equal(result.reply, 'Done: the report is in workspace/report.md.');
-    assert.match(result.loginWarning, /^Your login expires in 3 days/);
+    assert.deepEqual(result.loginWarning, { expiresIn: '3 days' });
     assert.equal(result.loginExpired, false);
   }));
 
@@ -113,7 +113,7 @@ test('other errors: error_during_execution, a crash with no result, and a missin
   withEnv(async (env) => {
     const during = (await runFixture(env, 'error')).result;
     assert.equal(during.reason, 'error');
-    assert.equal(during.error, 'Stream closed unexpectedly');
+    assert.equal(during.error, 'Claude Code ended the run with error_during_execution (is_error)');
     assert.equal(during.reply, REPLIES.error);
 
     const crash = (await runFixture(env, 'crash', { runId: 'r-crash' })).result;
@@ -125,7 +125,7 @@ test('other errors: error_during_execution, a crash with no result, and a missin
 
     const missing = (await runFixture(env, 'success', { claudeBin: path.join(env.base, 'no-such-claude') })).result;
     assert.equal(missing.status, 'failed');
-    assert.match(missing.error, /claude not found/);
+    assert.equal(missing.error, 'claude not found or its version is unreadable');
   }));
 
 test('classify: epoch reset times, other limit wordings, and a login warning is not a failed login', () => {
@@ -145,7 +145,7 @@ test('classify: epoch reset times, other limit wordings, and a login warning is 
   );
   assert.equal(other.reason, 'error');
   assert.equal(other.loginExpired, false);
-  assert.match(other.loginWarning, /expires in 2 days/);
+  assert.deepEqual(other.loginWarning, { expiresIn: '2 days' });
 
   // Model text never decides the outcome: a successful reply that talks about limits is a success.
   const talk = classify(state({ type: 'result', subtype: 'success', is_error: false, result: "You've hit your session limit, said nobody." }), proc({ exitCode: 0 }));
@@ -153,3 +153,46 @@ test('classify: epoch reset times, other limit wordings, and a login warning is 
 
   assert.equal(classify(state(null), proc({ overflow: 'output too large' })).error, 'killed: output too large');
 });
+
+test('usage limit from a structured rate_limit_event: rejected quota + a generic failure gives limitHit with the reset', () =>
+  withEnv(async (env) => {
+    const { result } = await runFixture(env, 'quota-rejected');
+    assert.equal(result.reason, 'usage_limit');
+    assert.deepEqual(result.limitHit, { kind: 'five_hour', resetsAt: '2025-12-16T16:00:00.000Z', resetText: null });
+    assert.equal(result.reply, `${REPLIES.usage_limit} It resets at 16:00 UTC.`);
+  }));
+
+test('a quota warning in a run that finishes is still a success; a 429 throttle is not a quota', () =>
+  withEnv(async (env) => {
+    const ok = (await runFixture(env, 'quota-recovered')).result;
+    assert.equal(ok.status, 'succeeded');
+    assert.equal(ok.limitHit, null);
+
+    const throttled = (await runFixture(env, 'throttled')).result;
+    assert.equal(throttled.reason, 'throttled');
+    assert.equal(throttled.limitHit, null);
+    assert.equal(throttled.reply, REPLIES.throttled);
+  }));
+
+test('model text about renewing a login sets no loginWarning', () =>
+  withEnv(async (env) => {
+    const { result } = await runFixture(env, 'model-says-login');
+    assert.equal(result.status, 'succeeded');
+    assert.equal(result.loginWarning, null);
+    assert.equal(result.loginExpired, false);
+  }));
+
+test('not logged in, as the real claude 2.1.346 reports it: login_expired', () =>
+  withEnv(async (env) => {
+    const { result } = await runFixture(env, 'not-logged-in');
+    assert.equal(result.reason, 'login_expired');
+    assert.equal(result.loginExpired, true);
+  }));
+
+test('sandbox unavailable (no bubblewrap/socat), as the real claude 2.1.346 reports it: its own reason', () =>
+  withEnv(async (env) => {
+    const { result } = await runFixture(env, 'sandbox-unavailable');
+    assert.equal(result.reason, 'sandbox_unavailable');
+    assert.equal(result.reply, REPLIES.sandbox_unavailable);
+    assert.equal(result.error, 'Claude Code sandbox unavailable (needs bubblewrap and socat)');
+  }));

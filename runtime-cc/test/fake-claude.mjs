@@ -1,7 +1,9 @@
 // A stand-in for the `claude` CLI in tests: replays a stream-json fixture.
 //   node fake-claude.mjs <fixture.jsonl> <args-out.json> [claude args...]
 // Fixture lines are stream-json events (written to stdout, "{{SESSION_ID}}" filled in) or directives:
+//   {"$fake":"version","v":"2.1.200"}          what `claude --version` reports (default 2.1.346)
 //   {"$fake":"stderr","text":"..."}            write to stderr
+//   {"$fake":"raw","text":"..."}               write a raw (non-JSON) line to stdout
 //   {"$fake":"sleep","ms":N}                   wait (for the time-limit test)
 //   {"$fake":"exit","code":N}                  stop now with that exit code
 //   {"$fake":"tool","name":"Read","input":{}}  a tool call: runs the PreToolUse hooks from --settings like
@@ -16,6 +18,12 @@ import { spawnSync, execSync } from 'node:child_process';
 import path from 'node:path';
 
 const [fixture, argsOut, ...argv] = process.argv.slice(2);
+if (argv[0] === '--version') {
+  // A fixture can pretend to be another version: {"$fake":"version","v":"2.1.200"}
+  const line = readFileSync(fixture, 'utf8').split('\n').find((l) => l.includes('"version"'));
+  console.log(`${line ? JSON.parse(line).v : '2.1.346'} (Claude Code)`);
+  process.exit(0);
+}
 const flag = (name) => {
   const i = argv.indexOf(name);
   return i === -1 ? null : argv[i + 1];
@@ -43,12 +51,21 @@ function hookDecision(name, input, id) {
     if (m !== '*' && m !== '' && !new RegExp(`^(?:${m})$`).test(name)) continue;
     for (const h of entry.hooks ?? []) {
       const payload = { session_id: sessionId, cwd, hook_event_name: 'PreToolUse', permission_mode: 'dontAsk', tool_name: name, tool_input: input, tool_use_id: id };
-      const r = spawnSync('/bin/sh', ['-c', h.command], { input: JSON.stringify(payload), encoding: 'utf8', env: process.env });
+      const r = spawnSync('/bin/sh', ['-c', h.command], { input: JSON.stringify(payload), encoding: 'utf8', env: process.env, timeout: (h.timeout ?? 600) * 1000 });
       if (r.status === 2) return r.stderr.trim() || 'blocked by hook';
-      if (r.status === 0 && r.stdout.trim()) {
-        const o = JSON.parse(r.stdout);
-        if (o.hookSpecificOutput?.permissionDecision === 'deny') return o.hookSpecificOutput.permissionDecisionReason;
+      let parsed;
+      try {
+        parsed = r.status === 0 && r.stdout.trim() ? JSON.parse(r.stdout) : {};
+      } catch {
+        parsed = null;
       }
+      // Like Claude Code: a hook that can't start, times out, exits other than 0/2 or prints bad JSON has
+      // failed; with onFailure "block" that blocks the call, otherwise the call goes on.
+      if (r.error || r.status !== 0 || parsed === null) {
+        if (h.onFailure === 'block') return 'hook failed (onFailure: block)';
+        continue;
+      }
+      if (parsed.hookSpecificOutput?.permissionDecision === 'deny') return parsed.hookSpecificOutput.permissionDecisionReason;
     }
   }
   return null;
@@ -88,8 +105,13 @@ for (const line of readFileSync(fixture, 'utf8').split('\n')) {
   if (!line.trim()) continue;
   const d = fill(JSON.parse(line));
   switch (d.$fake) {
+    case 'version':
+      break;
     case 'stderr':
       process.stderr.write(d.text + '\n');
+      break;
+    case 'raw':
+      process.stdout.write(d.text + '\n');
       break;
     case 'sleep':
       await new Promise((r) => setTimeout(r, d.ms));
