@@ -28,16 +28,18 @@ Reply: your final message is sent to the user as is. Keep it short and plain.`;
 /**
  * Reads go through the scope like tool reads: no links followed, regular files only, bounded.
  * @param {object} scope  from createScope()
+ * @param {{ deadline?: number }} [opts]  epoch ms; files not read in time are left out
  * @returns {Promise<string>}
  */
-export async function buildSystemPrompt(scope) {
+export async function buildSystemPrompt(scope, { deadline = Infinity } = {}) {
+  const readOptional = (vpath) => (Date.now() > deadline ? '(not loaded: out of time)' : readPromptFile(scope, vpath));
   const parts = [BASE_INSTRUCTIONS];
-  const agents = await readOptional(scope, `${BOT_ROOT}/AGENTS.md`);
+  const agents = await readOptional(`${BOT_ROOT}/AGENTS.md`);
   parts.push(section(`${BOT_ROOT}/AGENTS.md (your job)`, agents ?? '(missing: ask the user what this bot is for)'));
-  const memory = await readOptional(scope, `${BOT_ROOT}/memory/index.md`);
+  const memory = await readOptional(`${BOT_ROOT}/memory/index.md`);
   parts.push(section(`${BOT_ROOT}/memory/index.md`, memory ?? '(empty: nothing remembered yet)'));
   if (scope.roots.some((r) => r.virtual === USER_ROOT)) {
-    const profile = await readOptional(scope, `${USER_ROOT}/profile/index.md`);
+    const profile = await readOptional(`${USER_ROOT}/profile/index.md`);
     if (profile) parts.push(section(`${USER_ROOT}/profile/index.md (about the user)`, profile));
   }
   return parts.join('\n\n');
@@ -47,7 +49,7 @@ function section(title, body) {
   return `<file path="${title}">\n${body.trim()}\n</file>`;
 }
 
-async function readOptional(scope, vpath) {
+async function readPromptFile(scope, vpath) {
   let handle;
   try {
     handle = await scope.openFile(vpath);

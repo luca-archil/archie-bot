@@ -11,6 +11,7 @@ export const LIMITS = Object.freeze({
   searchFileBytes: 1_000_000, // larger files are skipped by search
   searchFiles: 5_000,
   searchTotalBytes: 20_000_000,
+  searchEntries: 20_000, // folder entries looked at, of any kind
   searchDepth: 32,
 });
 
@@ -62,7 +63,7 @@ export const TOOL_DEFS = Object.freeze([
   },
   {
     name: 'list_dir',
-    description: `List a folder. Folders end with "/", links end with "@" (links are never followed). At most ${LIMITS.listEntries} entries.`,
+    description: `List a folder. Folders end with "/", links end with "@" (links are never followed). At most ${LIMITS.listEntries} entries; a longer folder is cut off (not all names shown).`,
     inputSchema: {
       type: 'object',
       properties: { path: { type: 'string', description: PATH_HELP } },
@@ -116,7 +117,7 @@ export async function runTool(scope, name, input, { deadline = Infinity } = {}) 
       case 'write_file':
         return ok(await writeTool(scope, input));
       case 'list_dir':
-        return ok(await listTool(scope, input));
+        return ok(await listTool(scope, input, deadline));
       case 'search':
         return ok(await searchTool(scope, input, deadline));
       default:
@@ -198,19 +199,30 @@ function entryName(e) {
   return e.name;
 }
 
-async function listTool(scope, input) {
+async function listTool(scope, input, deadline) {
   const p = str(input, 'path');
   const dir = await scope.openDir(p);
-  let entries;
+  const names = [];
+  let cut = null;
   try {
-    entries = (await scope.readDir(dir)).map(entryName).sort();
+    // Read incrementally and stop at the cap: a huge folder is never loaded whole.
+    for await (const e of await scope.entries(dir)) {
+      if (names.length >= LIMITS.listEntries) {
+        cut = `more than ${LIMITS.listEntries} entries`;
+        break;
+      }
+      if (Date.now() > deadline) {
+        cut = 'out of time';
+        break;
+      }
+      names.push(entryName(e));
+    }
   } finally {
     await dir.close();
   }
-  if (!entries.length) return `${scope.parse(p).virtual} is empty`;
-  const shown = entries.slice(0, LIMITS.listEntries);
-  const more = entries.length - shown.length;
-  return shown.join('\n') + (more ? `\n[... ${more} more entries]` : '');
+  if (!names.length) return cut ? `[stopped: ${cut}]` : `${scope.parse(p).virtual} is empty`;
+  names.sort();
+  return names.join('\n') + (cut ? `\n[... stopped: ${cut}; not all names are shown]` : '');
 }
 
 async function searchTool(scope, input, deadline) {
@@ -222,10 +234,15 @@ async function searchTool(scope, input, deadline) {
   const want = ignoreCase ? needle.toLowerCase() : needle;
 
   const matches = [];
-  const seen = { files: 0, bytes: 0 };
+  const seen = { entries: 0, files: 0, bytes: 0 };
   let stopped = null; // why the search ended early
+  const outOfTime = () => {
+    if (Date.now() > deadline) stopped = 'out of time';
+    return Boolean(stopped);
+  };
 
   const scanFile = async (handle, vpath) => {
+    if (outOfTime()) return;
     if (++seen.files > LIMITS.searchFiles) return void (stopped = 'too many files');
     const { size } = await handle.stat();
     if (size > LIMITS.searchFileBytes) return;
@@ -242,12 +259,13 @@ async function searchTool(scope, input, deadline) {
     }
   };
 
-  // Depth-first, one open folder handle per level. Links and special files are skipped.
+  // Depth-first, one open folder handle per level, entries read incrementally (a few at a time).
+  // Every entry looked at counts toward the cap and is checked against the deadline. Links and
+  // special files are skipped. Results come in folder order.
   const walk = async (dir, vpath, depth) => {
-    const entries = (await scope.readDir(dir)).sort((a, b) => (a.name < b.name ? -1 : 1));
-    for (const e of entries) {
-      if (stopped) return;
-      if (Date.now() > deadline) return void (stopped = 'out of time');
+    for await (const e of await scope.entries(dir)) {
+      if (outOfTime()) return;
+      if (++seen.entries > LIMITS.searchEntries) return void (stopped = 'too many entries');
       const child = `${vpath}/${e.name}`;
       if (e.isDirectory()) {
         if (depth >= LIMITS.searchDepth) continue;
@@ -267,28 +285,31 @@ async function searchTool(scope, input, deadline) {
           await fh.close();
         }
       }
+      if (stopped) return;
     }
   };
 
   // The start can be a folder or one file.
   const startPath = start.virtual;
-  let dir = null;
-  try {
-    dir = await scope.openDir(startPath);
-  } catch (err) {
-    if (!(err instanceof ScopeError) || !start.parts.length) throw err;
-    const fh = await scope.openFile(startPath); // throws a clear error if it isn't a regular file either
+  if (!outOfTime()) {
+    let dir = null;
     try {
-      await scanFile(fh, startPath);
-    } finally {
-      await fh.close();
+      dir = await scope.openDir(startPath);
+    } catch (err) {
+      if (!(err instanceof ScopeError) || !start.parts.length) throw err;
+      const fh = await scope.openFile(startPath); // throws a clear error if it isn't a regular file either
+      try {
+        await scanFile(fh, startPath);
+      } finally {
+        await fh.close();
+      }
     }
-  }
-  if (dir) {
-    try {
-      await walk(dir, startPath === '/' ? '' : startPath, 0);
-    } finally {
-      await dir.close();
+    if (dir) {
+      try {
+        await walk(dir, startPath, 0);
+      } finally {
+        await dir.close();
+      }
     }
   }
 
@@ -296,7 +317,7 @@ async function searchTool(scope, input, deadline) {
   return matches.join('\n') + (stopped ? `\n[... stopped early: ${stopped}; narrow the folder or text]` : '');
 }
 
-// An entry that changed type or vanished between listing and opening is skipped, not an error.
+// An entry that changed type, vanished, or is multi-linked / on another filesystem is skipped.
 function skipIfGone(err) {
   if (err instanceof ScopeError || ['ENOENT', 'ENOTDIR', 'ELOOP'].includes(err?.code)) return null;
   throw err;
