@@ -180,11 +180,14 @@ interval (e.g. 15 min free, 1 min paid).
   user (`archie`, uid 1001) with mode 0700; runs exec as that user.
 - **Ownership guards:** every id is recorded in Postgres (`users.home_disk_id/profile_disk_id/sandbox_id`,
   `bots.disk_id`) as soon as Archil returns it. Only recorded resources are stopped, remounted or deleted, and
-  each is checked against the name (and, for sandboxes, the labels) we gave it first. Nothing is picked by listing.
+  every one an operation involves, including disks about to be mounted, is checked against the name (and, for
+  sandboxes, the labels) we gave it before the first change. Nothing is picked by listing.
 - The home disk goes into exactly one mount list, the user's sandbox at `/mnt/archil/home`. The Archil adapter
   has no serverless exec and no disk listing.
+- The profile disk is mounted read-only. Trusted code outside the sandbox writes it (`seedProfile`), so step 10's
+  `remember-about-user` has to go through the control plane instead of writing the mount.
 - Archil changes a sandbox's mounts only on a cold start, so adding or removing a bot stops and restarts the
-  user's sandbox. It waits for that user's running runs (an in-process lock; a cross-worker lock comes with the
+  user's sandbox. It waits until that user's runs are really over, even after a lost connection (an in-process lock; a cross-worker lock comes with the
   queue in step 6).
 - Egress defaults to deny, plus Claude Code's API and sign-in hosts. That needs an Archil Developer plan or
   above; Free sandboxes get Archil's managed allowlist instead.
