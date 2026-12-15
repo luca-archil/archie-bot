@@ -72,7 +72,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
     onRun: async ({ sandbox, argv }) => {
       if (argv[1] === 'end') return {};
       const rule = archil.sandboxes.get(sandbox.id).spec.network.egress.allow.find((x) => x.target);
-      if (claude.broken) return { stdout: 'garbage', exitCode: 1 };
+      if (claude.broken) return { stdout: claude.broken, exitCode: 1 };
       if (claude.refusal) return { stdout: said({ is_error: true, result: claude.refusal }), exitCode: 1 };
       if (argv.some((a) => a.startsWith('ANTHROPIC_API_KEY='))) {
         return rule?.transform.headers['x-api-key'] === API_KEY && claude.acceptKeys ? { stdout: said() } : { stdout: said({ is_error: true, result: 'Invalid API key' }), exitCode: 1 };
@@ -456,13 +456,32 @@ test('own API key: plan tokens are refused, a rejected key is not kept, and remo
   assert.ok(!policy().includes(API_KEY));
   assert.equal((await w.state(me)).claude.auth, null);
 
+  const friend = await w.signIn();
+  await w.machine(friend);
   // A check with no usable answer proves nothing: the key isn't kept, and an earlier "signed in" doesn't stay either.
   await db.query('UPDATE users SET claude_signed_in = true, claude_auth = $1 WHERE id = $2', ['plan', user]);
-  w.claude.broken = true;
-  assert.equal((await setKey(API_KEY)).reason, 'key_unchecked');
-  assert.ok(!policy().includes(API_KEY));
-  assert.deepEqual(JSON.parse(await readFile(w.file, 'utf8')), {});
-  assert.deepEqual((await w.state(me)).claude, { auth: null, signedIn: false, checkedAt: null });
+  const clean = async () => {
+    assert.ok(!policy().includes(API_KEY));
+    assert.deepEqual(JSON.parse(await readFile(w.file, 'utf8')), {});
+    assert.deepEqual((await w.state(me)).claude, { auth: null, signedIn: false, checkedAt: null });
+  };
+  const overloaded = `${JSON.stringify({ type: 'system', subtype: 'api_retry', error_status: 529, error: 'overloaded' })}\n`;
+  for (const answer of ['garbage', overloaded]) {
+    w.claude.broken = answer;
+    assert.equal((await setKey(API_KEY)).reason, 'key_unchecked', answer);
+    await clean();
+  }
+  // Nor does being too busy say anything about a plan.
+  assert.equal((await w.provisioner.checkClaude(user)).reason, 'busy');
+  assert.equal((await (await w.post('/api/claude/check', {}, friend)).json()).reason, 'busy');
+  assert.equal((await w.state(friend)).claude.signedIn, false);
+  w.claude.broken = null;
+
+  // Saving it can break off after the vault has it and before the database does.
+  const { query } = db;
+  db.query = async (sql, ...a) => { if (sql.includes('INSERT INTO connections')) throw new Error('database is away'); return query.call(db, sql, ...a); };
+  try { assert.deepEqual(await setKey(API_KEY), { error: 'failed' }); } finally { db.query = query; }
+  await clean();
 
   const off = await start(t, { withVault: false });
   const you = await off.signIn();

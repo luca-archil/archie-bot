@@ -33,7 +33,7 @@ const CHECKS = {
   key_rejected: "Anthropic didn't accept that key, so we removed it.",
   key_unchecked: "We couldn't check that key with Anthropic just now, so we didn't keep it. Try again in a minute.",
   usage_limit: "You're signed in, but your plan's usage limit is reached for now.",
-  busy: "You're signed in, but Claude is busy right now.",
+  busy: "Claude is too busy to answer right now, so we couldn't check. Try again in a minute.",
   error: "We couldn't get an answer from Claude. Check again in a minute.",
 };
 const notice = (text) => { $('notice').textContent = text ?? ''; show('notice', !!text); };

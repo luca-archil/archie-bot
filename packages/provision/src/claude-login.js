@@ -33,7 +33,8 @@ export function networkWithKey(network, key) {
 /**
  * ok: Claude answered. Otherwise reason is one of
  *   not_signed_in, key_rejected   sign in (again), or enter another key
- *   usage_limit, busy             signed in, but Claude can't answer right now
+ *   usage_limit                   signed in, but out of quota for now
+ *   busy                          Claude can't answer right now; says nothing about the sign-in
  *   refused                       Claude said no for another reason, e.g. a plan without Claude Code; see detail
  *   error                         no usable answer
  * detail is Claude Code's own message. It is for the user's page only: don't store or log it.

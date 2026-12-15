@@ -48,6 +48,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
   }
   const one = async (sql, params) => (await db.query(sql, params)).rows[0];
   const userRow = (id) => one('SELECT display_name, sandbox_id, sandbox_image_id, claude_auth, claude_signed_in, claude_checked_at FROM users WHERE id = $1', [id]);
+  const keyRef = (userId) => `anthropic/${userId}`;
   /** The user's own key, also while its removal isn't confirmed (status 'revoked'). */
   const keyRow = (userId) => one("SELECT secret_ref, status FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
 
@@ -63,7 +64,8 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
     if ((await keyRow(userId))?.status === 'revoked') await dropKey(userId);
   }
 
-  const works = (r) => r.ok || ['usage_limit', 'busy'].includes(r.reason);
+  /** Claude answered this account. Being too busy to answer proves nothing about it. */
+  const works = (r) => r.ok || r.reason === 'usage_limit';
   const forget = (userId) => db.query('UPDATE users SET claude_auth = NULL, claude_signed_in = false, claude_checked_at = NULL WHERE id = $1', [userId]);
 
   /** Ask Claude for one word and keep only "works: yes or no" and when. */
@@ -71,18 +73,17 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
     checkedAt.set(userId, Date.now());
     const auth = await keyRow(userId) ? 'api_key' : 'plan';
     const r = await provisioner.checkClaude(userId);
-    // Out of quota or busy still means the sign-in is good. No usable answer says nothing about it.
-    if (r.reason !== 'error') {
+    // Out of quota still means the sign-in is good. Too busy, or no usable answer, says nothing about it.
+    if (!['busy', 'error'].includes(r.reason)) {
       await db.query('UPDATE users SET claude_auth = $2, claude_signed_in = $3, claude_checked_at = now() WHERE id = $1',
         [userId, auth, works(r)]);
     }
     return r;
   }
   async function dropKey(userId) {
-    const ref = (await keyRow(userId))?.secret_ref;
     await db.query("UPDATE connections SET status = 'revoked' WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
     await forget(userId);
-    if (ref) await vault.delete(ref);
+    await vault?.delete(keyRef(userId)); // also when saving it broke off before there was a row
     await provisioner.applyClaudeKey(userId);
     // Last: until the machine's policy is known to be without the key, the page keeps offering to remove it, and
     // claudeKeyFrom() keeps Claude from being used there.
@@ -150,7 +151,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
       // A plan's login token is not ours to hold: plans sign in through Claude Code only.
       if (typeof key !== 'string' || /^sk-ant-o/.test(key.trim())) throw new Refused('not_an_api_key');
       if (!API_KEY_RE.test(key.trim())) throw new Refused('bad_key');
-      const ref = `anthropic/${userId}`;
+      const ref = keyRef(userId);
       await forget(userId);
       await vault.set(ref, key.trim());
       try {
@@ -160,7 +161,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
         const r = await look(userId);
         if (works(r)) return r;
         await dropKey(userId);
-        return r.reason === 'error' ? { ...r, reason: 'key_unchecked' } : r;
+        return ['busy', 'error'].includes(r.reason) ? { ...r, reason: 'key_unchecked' } : r;
       } catch (err) {
         await dropKey(userId).catch((e) => log('key removal failed', { user: userId, error: e.name }));
         throw err;
