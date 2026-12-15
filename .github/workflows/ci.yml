@@ -57,8 +57,6 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q bubblewrap socat
-          # Hosted runners restrict nested user namespaces; a setuid bwrap creates the sandbox without them.
-          sudo chmod u+s "$(command -v bwrap)"
           npm install -g @anthropic-ai/claude-code@2.1.346
           claude --version
       - run: npm test
