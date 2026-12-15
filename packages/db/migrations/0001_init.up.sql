@@ -30,7 +30,8 @@ CREATE TABLE bots (
   sandbox_id    text UNIQUE,
   home_channel  jsonb,
   created_at    timestamptz NOT NULL DEFAULT now(),
-  deleted_at    timestamptz
+  deleted_at    timestamptz,
+  UNIQUE (id, user_id)   -- target for composite FKs that pin a row to the bot's owner
 );
 -- A name is unique among a user's live bots; a deleted bot frees its name.
 CREATE UNIQUE INDEX bots_user_name_live_idx ON bots (user_id, name) WHERE deleted_at IS NULL;
@@ -43,14 +44,21 @@ CREATE TABLE connections (
   secret_ref  text,
   status      text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked', 'error')),
   created_at  timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (user_id, provider)
+  UNIQUE (user_id, provider),
+  UNIQUE (id, user_id)
 );
 
+-- Which of a user's connections a bot may use. user_id is in both composite FKs, so a bot can only be
+-- linked to a connection of its own user: provisioning trusts these rows to pick vault refs.
 CREATE TABLE bot_connections (
-  bot_id         uuid NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-  connection_id  uuid NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
-  PRIMARY KEY (bot_id, connection_id)
+  user_id        uuid NOT NULL,
+  bot_id         uuid NOT NULL,
+  connection_id  uuid NOT NULL,
+  PRIMARY KEY (bot_id, connection_id),
+  FOREIGN KEY (bot_id, user_id) REFERENCES bots (id, user_id) ON DELETE CASCADE,
+  FOREIGN KEY (connection_id, user_id) REFERENCES connections (id, user_id) ON DELETE CASCADE
 );
+CREATE INDEX bot_connections_connection_idx ON bot_connections (connection_id);
 
 CREATE TABLE triggers (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
