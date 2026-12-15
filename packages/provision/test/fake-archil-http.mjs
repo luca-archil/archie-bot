@@ -1,13 +1,19 @@
 // The in-memory fake behind an HTTP server that answers like Archil's control plane, so tests can run the real SDK
-// and the guard against it. No process connections (those use a websocket to the sandbox itself).
+// and the guard against it. Exec works the same way as there: a token for one sandbox, then a websocket straight to
+// it. What the command does is up to onExec; nothing is executed.
 import { createServer } from 'node:http';
+import { createHash, randomUUID } from 'node:crypto';
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
+import { ClientFrameSchema, Exit_Status, ServerFrameSchema } from '@archildata/api-types/process';
 import { createFakeArchil } from '../src/fake-archil.js';
 
-/** @param {{ pageSize?: number, intercept?: (req: {method: string, path: string, body: any}) => any }} [o]
+/** @param {{ pageSize?: number, intercept?: (req: {method: string, path: string, body: any}) => any,
+ *   onExec?: (x: { sandboxId: string, command: string, user: string, env: object }) => { stdout?: string, exitCode?: number } }} [o]
  *   intercept may return { status, json }, { status, raw } for any text, 'hang-up', or nothing to let the request through */
-export async function startFakeArchil({ pageSize = 2, intercept = () => null } = {}) {
+export async function startFakeArchil({ pageSize = 2, intercept = () => null, onExec = () => ({}) } = {}) {
   const fake = createFakeArchil();
   const requests = [];
+  const tokens = new Map(); // exec token → the sandbox it is for
   const images = new Map(); // build request → image, as Archil reuses one for the same Dockerfile and context
   const diskWire = (d) => ({ id: d.id, name: d.name });
   const sbxWire = (s) => ({ sandbox_id: s.id, name: s.name, status: s.status, labels: s.labels, created_at: 0, last_active_at: 0,
@@ -36,7 +42,8 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null } =
       const known = images.get(key);
       if (known) return ok(known, 202);
       const { imageId } = await fake.buildImage({ dockerfile: body.dockerfile });
-      const image = { image_id: imageId, status: 'building', created_at: new Date().toISOString() };
+      const source = `dockerfile@sha256:${createHash('sha256').update(body.dockerfile).update(Buffer.from([0])).update(body.context ?? '').digest('hex')}`;
+      const image = { image_id: imageId, source, status: 'building', created_at: new Date().toISOString() };
       images.set(key, image);
       return ok(image, 202);
     }
@@ -58,7 +65,9 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null } =
       const op = { start: () => fake.startSandbox(m[1], { mounts: mountsIn(body?.mounts) }), stop: () => fake.stopSandbox(m[1]),
         pause: () => fake.pauseSandbox(m[1]), resume: () => fake.resumeSandbox(m[1]) }[m[2]];
       if (op) return ok(sbxWire(await op()));
-      return ok({ endpoint: 'ws://127.0.0.1:1', token: 't' });
+      const token = randomUUID();
+      tokens.set(token, m[1]);
+      return ok({ endpoint: url.replace('http:', 'ws:') + '/connect', token });
     }
     if ((m = /^\/(dsk-[^/]+)\/(.+)$/.exec(path)) && method === 'PUT') { await fake.putFile(m[1], m[2], 'x'); return ok({}); }
     return { status: 404, json: { success: false, error: `no route ${method} ${path}` } };
@@ -67,18 +76,62 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null } =
     const u = new URL(req.url, 'http://x');
     const chunks = [];
     for await (const c of req) chunks.push(c);
+    const rawBody = Buffer.concat(chunks);
     let body = null;
-    try { body = JSON.parse(Buffer.concat(chunks).toString()); } catch { /* none, or not JSON */ }
-    requests.push({ method: req.method, path: u.pathname, auth: req.headers.authorization, headers: req.headers, body });
+    try { body = JSON.parse(rawBody.toString()); } catch { /* none, or not JSON */ }
+    requests.push({ method: req.method, path: u.pathname, auth: req.headers.authorization, headers: req.headers, body, rawBody });
     let r;
     try {
-      r = intercept({ method: req.method, path: u.pathname, body }) ?? await route(req.method, u.pathname, u.searchParams, body);
+      r = await intercept({ method: req.method, path: u.pathname, body, images }) ?? await route(req.method, u.pathname, u.searchParams, body);
     } catch (err) { r = { status: err.status ?? 500, json: { success: false, error: err.message, code: err.code } }; }
     if (r === 'hang-up') { req.socket.destroy(); return; }
     res.writeHead(r.status, { 'content-type': 'application/json' });
     res.end(r.raw ?? (r.json ? JSON.stringify(r.json) : undefined));
   });
+  server.on('upgrade', (req, socket) => {
+    const [protocol, token] = (req.headers['sec-websocket-protocol'] ?? '').split(/,\s*/);
+    const sandboxId = tokens.get(token?.replace('archil.token.', ''));
+    if (fake.sandboxes.get(sandboxId)?.status !== 'running') { socket.destroy(); return; }
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: ${protocol}\r\n\r\n`);
+    socket.on('error', () => {});
+    const send = (channelId, body) => {
+      const data = toBinary(ServerFrameSchema, create(ServerFrameSchema, { channelId, body }));
+      const head = data.length < 126 ? Buffer.from([0x82, data.length]) : Buffer.from([0x82, 126, data.length >> 8, data.length & 255]);
+      socket.write(Buffer.concat([head, data]));
+    };
+    const receive = async ({ channelId, body }) => {
+      if (body.case === 'detach') send(channelId, { case: 'detached', value: {} });
+      if (body.case !== 'start') return;
+      const { command, user, env } = body.value;
+      send(channelId, { case: 'started', value: { processId: randomUUID() } });
+      const { stdout = '', exitCode = 0 } = await onExec({ sandboxId, command, user, env });
+      const data = Buffer.from(stdout); // a test's output fits in one frame
+      if (data.length) send(channelId, { case: 'stdout', value: { offset: 0n, data } });
+      send(channelId, { case: 'exit', value: { status: exitCode ? Exit_Status.FAILED : Exit_Status.COMPLETED, exitCode, cursor: BigInt(data.length) } });
+    };
+    let buf = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      for (;;) { // client frames are always masked
+        if (buf.length < 2) return;
+        let len = buf[1] & 127;
+        const at = len === 126 ? 4 : len === 127 ? 10 : 2;
+        if (buf.length < at + 4) return;
+        if (len === 126) len = buf.readUInt16BE(2);
+        if (len === 127) len = Number(buf.readBigUInt64BE(2));
+        if (buf.length < at + 4 + len) return;
+        const data = buf.subarray(at + 4, at + 4 + len).map((b, i) => b ^ buf[at + (i % 4)]);
+        const op = buf[0] & 15;
+        buf = buf.subarray(at + 4 + len);
+        if (op === 8) { socket.end(Buffer.from([0x88, 0])); return; }
+        if (op === 2) receive(fromBinary(ClientFrameSchema, data));
+      }
+    });
+    sockets.add(socket.on('close', () => sockets.delete(socket)));
+  });
+  const sockets = new Set();
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
   const url = `http://127.0.0.1:${server.address().port}`;
-  return { url, fake, requests, images, close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }) };
+  return { url, fake, requests, images, close: () => new Promise((r) => { for (const s of sockets) s.destroy(); server.close(r); server.closeAllConnections(); }) };
 }

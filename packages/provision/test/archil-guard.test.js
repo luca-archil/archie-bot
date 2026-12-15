@@ -8,9 +8,10 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createArchilApi, createProvisioner, createMemoryStore, namesFor } from '../src/index.js';
-import { inventory, openJournal, startGuard } from '../scripts/lib/archil-guard.mjs';
-import { claimRun, cleanupRun, compare, loadRun, planNames, startJournal } from '../scripts/shared-account.mjs';
+import { createArchilApi, createProvisioner, createMemoryStore, namesFor, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from '../src/index.js';
+import { REPO_ROOT } from '../src/image.js';
+import { fileInArchive, imageSource, inventory, openJournal, startGuard } from '../scripts/lib/archil-guard.mjs';
+import { claimRun, cleanupRun, compare, loadRun, planNames, runPlan, startJournal } from '../scripts/shared-account.mjs';
 import { startFakeArchil } from './fake-archil-http.mjs';
 
 const SETTLE = { settle: { waitMs: 40, retryMs: 10, callMs: 20 } };
@@ -178,7 +179,7 @@ for (const [kind, { path: route, status, idField, id }] of Object.entries({
   image: { path: '/api/images', status: 202, idField: 'image_id', id: 'ab'.repeat(32) },
 })) {
   test(`guard: an empty or malformed answer to a ${kind} create is unclear, halts every write, and authorises no id`, async (t) => {
-    for (const [what, answer] of Object.entries(UNCLEAR(status, idField, id))) {
+    await Promise.all(Object.entries(UNCLEAR(status, idField, id)).map(async ([what, answer]) => {
       const w = await world(t);
       const ours = await w.api.createDisk({ name: w.names.disks[0] });
       const imageId = kind === 'sandbox' ? (await w.image()).imageId : null;
@@ -219,7 +220,7 @@ for (const [kind, { path: route, status, idField, id }] of Object.entries({
         assert.match((await (await raw(later, method, p)).json()).error, /was not created by this run/, `${what}: ${method} ${p}`);
       }
       assert.deepEqual(w.writes().slice(n), [], what);
-    }
+    }));
   });
 }
 
@@ -273,7 +274,8 @@ test('guard: an image that already exists is never adopted, rebuilt twice or use
     { status: 'building', created_at: old }, { status: 'building' }]) {
     const w = await world(t);
     const { imageId } = await w.up.fake.buildImage({ dockerfile: 'FROM theirs' });
-    w.hook.fn = ({ method, path: p }) => (method === 'POST' && p === '/api/images' ? { status: 202, json: { success: true, data: { image_id: imageId, ...data } } } : null);
+    w.hook.fn = ({ method, path: p, body }) => (method === 'POST' && p === '/api/images'
+      ? { status: 202, json: { success: true, data: { image_id: imageId, source: imageSource(body.dockerfile, body.context), ...data } } } : null);
     await w.image().catch(() => {});
     assert.equal(w.journal.has('image', imageId), false, JSON.stringify(data));
     assert.match(w.guard.halted().why, /not ours/);
@@ -298,19 +300,220 @@ test('guard: an image that already exists is never adopted, rebuilt twice or use
   }
 });
 
-test('guard: only one build per run; the SDK may repeat it only for the image this run made', async (t) => {
+const isBuild = ({ method, path: p }) => method === 'POST' && p === '/api/images';
+const isImageRead = ({ method, path: p }) => method === 'GET' && p.startsWith('/api/images/');
+const builds = (w) => w.up.requests.filter(isBuild);
+
+test("guard: each run has its own random value, and it is in the Dockerfile and the context Archil gets", async (t) => {
+  const seen = [];
+  for (let i = 0; i < 2; i++) {
+    const w = await world(t);
+    await w.image();
+    const [build] = builds(w);
+    const upload = w.up.requests.find((x) => x.path === '/signed-upload');
+    const label = /^LABEL archie\.run=([0-9a-f]{64})$/m.exec(build.body.dockerfile)[1];
+    assert.equal(label, w.guard.imageNonce);
+    assert.equal(fileInArchive(upload.rawBody, 'archie-run').trim(), label, 'in the uploaded archive');
+    assert.equal(build.body.context, `sha256:${createHash('sha256').update(upload.rawBody).digest('hex')}`, 'and the build uses that archive');
+    seen.push({ label, context: build.body.context, source: imageSource(build.body.dockerfile, build.body.context) });
+  }
+  for (const k of ['label', 'context', 'source']) assert.notEqual(seen[0][k], seen[1][k], k);
+
+  // Without it, or with another one, no build is sent.
+  const other = 'f'.repeat(64);
+  for (const inContext of [null, other]) {
+    const w = await world(t);
+    await (inContext ? writeFile(path.join(w.contextDir, 'archie-run'), inContext) : rm(path.join(w.contextDir, 'archie-run')));
+    await writeFile(path.join(w.contextDir, 'decoy'), w.guard.imageNonce);
+    await assert.rejects(w.image());
+    assert.match(w.guard.refused.at(-1), /context doesn't carry this run's random value/);
+    assert.deepEqual(w.writes(), ['POST /api/images/contexts'], 'not uploaded, not built');
+  }
+  for (const dockerfile of ['FROM x\n', `FROM x\nLABEL archie.run=${other}\n`]) {
+    const w = await world(t);
+    await assert.rejects(w.api.buildImage({ dockerfile, contextDir: w.contextDir }), /Dockerfile doesn't carry this run's random value/);
+    assert.equal(builds(w).length, 0);
+  }
+});
+
+test('guard: one build request in a run, however slow the build: repeats are answered by reading the image', async (t) => {
+  const w = await world(t);
+  // The SDK asks again after two minutes of building. Make each read look three minutes later.
+  let reads = 0;
+  const realNow = Date.now;
+  t.mock.method(Date, 'now', () => realNow() + reads * 180_000);
+  w.hook.fn = (x) => {
+    if (!isImageRead(x)) return null;
+    reads++;
+    const image = [...w.up.images.values()][0];
+    return { status: 200, json: { success: true, data: { ...image, status: reads < 4 ? 'building' : 'ready' } } };
+  };
+  const { imageId, status } = await w.image();
+  assert.equal(status, 'ready');
+  assert.ok(w.journal.entries.filter((e) => e.op === 'call' && e.path === '/api/images').length >= 2, 'the SDK did repeat its request');
+  assert.equal(builds(w).length, 1);
+  const { body } = builds(w)[0];
+  for (let i = 0; i < 3; i++) assert.equal((await raw(w.guard, 'POST', '/api/images', body)).status, 202);
+  // A second or changed build, another context, or options on the request: refused.
+  for (const [p, b] of [['/api/images', { ...body, dockerfile: `RUN x\n${body.dockerfile}` }], ['/api/images', { ...body, vcpu_count: 4 }], ['/api/images', { ...body, source: 'x' }],
+    ['/api/images', { ...body, context: `sha256:${'a'.repeat(64)}` }], ['/api/images?wait=true', body], ['/api/images/contexts', { sha256: 'a', size_bytes: 1 }]]) {
+    assert.equal((await raw(w.guard, 'POST', p, b)).status, 403, JSON.stringify(b).slice(0, 60));
+  }
+  assert.equal(builds(w).length, 1);
+  assert.equal(w.guard.halted(), null);
+  assert.deepEqual(w.journal.entries.filter((e) => e.op === 'created').map((e) => e.id), [imageId]);
+  // Only our own image can be read.
+  assert.equal((await raw(w.guard, 'GET', `/api/images/${'a'.repeat(64)}`)).status, 403);
+});
+
+test('guard: an interrupted or failed build ends the run; it is not requested again', async (t) => {
+  for (const failure_reason of ['interrupted', 'invalid_source', undefined]) {
+    const w = await world(t);
+    w.hook.fn = (x) => (isImageRead(x) ? { status: 200, json: { success: true, data: { ...[...w.up.images.values()][0], status: 'failed', failure_reason } } } : null);
+    await assert.rejects(w.image());
+    w.hook.fn = null; // even if it looks fine later
+    const { body } = builds(w)[0];
+    assert.equal((await raw(w.guard, 'POST', '/api/images', body)).status, 403);
+    assert.match(w.guard.halted().why, /image build failed/);
+    await assert.rejects(w.api.createDisk({ name: w.names.disks[0] }), /stopped/);
+    assert.equal(builds(w).length, 1);
+  }
+});
+
+test("guard: the first answer must name the source computed from what we sent", async (t) => {
+  // Checked once against a value worked out by hand, so the test doesn't only compare the function with itself.
+  assert.equal(imageSource('FROM x\n', 'sha256:ab'), `dockerfile@sha256:${createHash('sha256').update(Buffer.from('46524f4d20780a007368613235363a6162', 'hex')).digest('hex')}`);
+  for (const change of [() => undefined, () => null, () => 'docker.io/library/node:22', (s) => s.replace(/.$/, (c) => (c === '0' ? '1' : '0')), (s) => s.toUpperCase()]) {
+    const w = await world(t);
+    const id = 'ab'.repeat(32);
+    w.hook.fn = (x) => (isBuild(x) ? { status: 202, json: { success: true, data: { image_id: id, status: 'building', created_at: new Date().toISOString(),
+      source: change(imageSource(x.body.dockerfile, x.body.context)) } } } : null);
+    await assert.rejects(w.image());
+    assert.equal(w.guard.halted().level, 'unclear');
+    assert.match(w.guard.halted().why, /built from/);
+    assert.equal(w.journal.has('image', id), false);
+    assert.deepEqual(w.journal.pending(), []);
+    assert.equal(builds(w).length, 1);
+  }
+});
+
+test('guard: every later image answer is checked; a wrong one halts all writes, a server error only fails that read', async (t) => {
+  await Promise.all(Object.entries({
+    'another id': (d) => ({ status: 200, json: { success: true, data: { ...d, image_id: 'f'.repeat(64) } } }),
+    'another source': (d) => ({ status: 200, json: { success: true, data: { ...d, source: 'x' } } }),
+    'unknown status': (d) => ({ status: 200, json: { success: true, data: { ...d, status: 'odd' } } }),
+    'no status': (d) => ({ status: 200, json: { success: true, data: { ...d, status: undefined } } }),
+    'success false': (d) => ({ status: 200, json: { success: false, data: d } }),
+    'null data': () => ({ status: 200, json: { success: true, data: null } }),
+    'a list': (d) => ({ status: 200, json: { success: true, data: [d] } }),
+    empty: () => ({ status: 200, raw: '' }),
+    'not JSON': () => ({ status: 200, raw: '<html>' }),
+    gone: () => ({ status: 404, json: { success: false } }),
+  }).flatMap(([what, change]) => ['GET', 'repeat', 'sandbox create'].map(async (via) => {
+      const w = await world(t);
+      const { imageId } = await w.image();
+      const disk = await w.api.createDisk({ name: w.names.disks[0] });
+      const { body } = builds(w)[0];
+      w.hook.fn = (x) => (isImageRead(x) ? change([...w.up.images.values()][0]) : null);
+      const n = w.writes().length;
+      const { DEFAULT_NETWORK: network } = await import('../src/index.js');
+      const res = await (via === 'GET' ? raw(w.guard, 'GET', `/api/images/${imageId}`) : via === 'repeat' ? raw(w.guard, 'POST', '/api/images', body)
+        : raw(w.guard, 'POST', '/api/sandboxes', { name: w.names.sandboxes[0], image_id: imageId, mounts: [], network }));
+      assert.equal(res.status, 403, `${what} via ${via}`);
+      assert.equal(w.guard.halted()?.level, 'unclear', `${what} via ${via}`);
+      w.hook.fn = null;
+      await assert.rejects(w.api.deleteDisk(disk.id), /stopped/);
+      assert.deepEqual(w.writes().slice(n), [], `${what} via ${via}`);
+  })));
   const w = await world(t);
   const { imageId } = await w.image();
-  const digest = createHash('sha256').update('x').digest('hex');
-  assert.equal((await raw(w.guard, 'POST', '/api/images', { dockerfile: `FROM y\nLABEL archie.run=${w.guard.imageNonce}\n`, context: `sha256:${digest}` })).status, 403);
-  assert.equal((await raw(w.guard, 'POST', '/api/images/contexts', { sha256: digest, size_bytes: 1 })).status, 403);
-  const body = w.up.requests.find((r) => r.path === '/api/images').body;
-  assert.equal((await raw(w.guard, 'POST', '/api/images', body)).status, 202, 'the identical request');
-  w.hook.fn = ({ method, path: p }) => (method === 'POST' && p === '/api/images' ? { status: 202, json: { success: true, data: { image_id: 'f'.repeat(64) } } } : null);
-  await raw(w.guard, 'POST', '/api/images', body);
-  assert.equal(w.guard.halted().level, 'unclear', 'another id for the same build');
-  assert.equal(w.journal.has('image', 'f'.repeat(64)), false);
-  assert.ok(w.journal.has('image', imageId));
+  w.hook.fn = (x) => (isImageRead(x) ? { status: 503, json: { success: false } } : null);
+  assert.equal((await raw(w.guard, 'GET', `/api/images/${imageId}`)).status, 503);
+  assert.equal(w.guard.halted(), null);
+});
+
+test('guard: the one build request is used up at once: two together send one, and an unclear answer gives nothing back', async (t) => {
+  // A valid build request, with its context uploaded and the build not yet sent.
+  const prepared = async () => {
+    const w = await world(t);
+    const { gzipSync } = await import('node:zlib');
+    const head = Buffer.alloc(512);
+    head.write('archie-run'); head.write('0000644\0', 100); head.write(w.guard.imageNonce.length.toString(8).padStart(11, '0'), 124); head.write('0', 156);
+    const gz = gzipSync(Buffer.concat([head, Buffer.from(w.guard.imageNonce.padEnd(512, '\0')), Buffer.alloc(1024)]));
+    const digest = createHash('sha256').update(gz).digest('hex');
+    assert.equal((await raw(w.guard, 'POST', '/api/images/contexts', { sha256: digest, size_bytes: gz.length })).status, 200);
+    assert.equal((await fetch(`${w.guard.url}/upload`, { method: 'PUT', body: gz })).status, 200);
+    return { w, body: { dockerfile: w.dockerfile, context: `sha256:${digest}` } };
+  };
+  for (const second of ['same', 'changed']) {
+    const { w, body } = await prepared();
+    const other = second === 'same' ? body : { ...body, dockerfile: `RUN x\n${body.dockerfile}` };
+    // The first one's answer is held back until the other three have theirs.
+    let others;
+    const othersDone = new Promise((done) => { others = done; });
+    let left = 3;
+    w.hook.fn = (x) => (isBuild(x) ? othersDone.then(() => null) : null);
+    const rs = await Promise.all([body, other, body, other].map(async (b) => {
+      const res = await raw(w.guard, 'POST', '/api/images', b);
+      if (res.status === 403 && --left === 0) others();
+      return res;
+    }));
+    assert.deepEqual(rs.map((x) => x.status).sort(), [202, 403, 403, 403], second);
+    assert.equal(builds(w).length, 1, second);
+    assert.equal(w.journal.entries.filter((e) => e.op === 'intent' && e.kind === 'image').length, 1);
+  }
+  for (const answer of [{ status: 202, raw: '' }, { status: 504, json: {} }, 'hang-up', { status: 429, json: {} }]) {
+    const { w, body } = await prepared();
+    w.hook.fn = (x) => (isBuild(x) ? answer : null);
+    assert.equal((await raw(w.guard, 'POST', '/api/images', body)).ok, false);
+    w.hook.fn = null;
+    for (let i = 0; i < 2; i++) assert.equal((await raw(w.guard, 'POST', '/api/images', body)).status, 403);
+    // Not even by a new guard on the same journal, with nothing in memory.
+    const again = await startGuard({ target: w.up.url, s3Target: w.up.url, apiKey: 'real-key', journal: w.journal, plan: w.names, before: w.before });
+    t.after(() => again.close());
+    assert.equal((await raw(again, 'POST', '/api/images', body)).status, 403);
+    assert.equal(builds(w).length, 1);
+  }
+});
+
+test("guard: only this run's image can be read, and every sandbox must name it", async (t) => {
+  const w = await world(t);
+  const theirs = (await w.up.fake.buildImage({ dockerfile: 'FROM theirs' })).imageId;
+  const reads = () => w.up.requests.filter((x) => x.path.startsWith('/api/images/') && x.method === 'GET').length;
+  for (const id of [theirs, 'a'.repeat(64)]) assert.equal((await raw(w.guard, 'GET', `/api/images/${id}`)).status, 403, 'before the build');
+  const { imageId } = await w.image();
+  const n = reads();
+  for (const p of [`/api/images/${theirs}`, `/api/images/${'a'.repeat(64)}`, '/api/images', '/api/images/', `/api/images/${imageId}?x=1`, `/api/images/${imageId.toUpperCase()}`]) {
+    assert.equal((await raw(w.guard, 'GET', p)).status, 403, p);
+  }
+  assert.equal(reads(), n, 'none of those reached Archil');
+  assert.equal((await raw(w.guard, 'GET', `/api/images/${imageId}`)).status, 200);
+
+  const { DEFAULT_NETWORK: network } = await import('../src/index.js');
+  const base = { name: w.names.sandboxes[0], mounts: [], network };
+  for (const extra of [{}, { image_id: null }, { image_id: '' }, { image_id: theirs }, { image_id: 'a'.repeat(64) }, { image_id: [imageId] }, { base_image: 'node:22' },
+    { image_id: imageId, base_image: 'node:22' }, { image_id: imageId, base_image: null }, { image_id: imageId, start: { command: 'x' } }]) {
+    assert.equal((await raw(w.guard, 'POST', '/api/sandboxes', { ...base, ...extra })).status, 403, JSON.stringify(extra));
+  }
+  assert.ok(!w.writes().includes('POST /api/sandboxes'));
+  assert.equal((await raw(w.guard, 'POST', '/api/sandboxes', { ...base, image_id: imageId })).status, 202, 'control');
+});
+
+test('guard: no sandbox is created before our image is ready', async (t) => {
+  const w = await world(t);
+  const { imageId } = await w.image();
+  const { DEFAULT_NETWORK: network } = await import('../src/index.js');
+  const image = [...w.up.images.values()][0];
+  const create = async () => raw(w.guard, 'POST', '/api/sandboxes', { name: w.names.sandboxes[0], image_id: imageId, mounts: [], network });
+  for (const reply of [{ status: 200, json: { success: true, data: { ...image, status: 'building' } } }, { status: 503, json: { success: false } }, 'hang-up']) {
+    w.hook.fn = (x) => (isImageRead(x) ? reply : null);
+    assert.equal((await create()).status, 403);
+  }
+  assert.ok(!w.writes().includes('POST /api/sandboxes'));
+  w.hook.fn = null;
+  assert.equal((await create()).status, 202, 'control: ready, and the same request goes through');
+  const id = w.journal.entries.find((e) => e.kind === 'sandbox' && e.op === 'created').id;
+  assert.ok(w.up.fake.sandboxes.has(id));
 });
 
 test('guard: two requests at once for one name send one create', async (t) => {
@@ -389,7 +592,7 @@ for (const op of ['start', 'resume', 'connections']) {
     // Control: with a good answer the same request goes through.
     const ok = await ask();
     assert.equal(ok.status, 200);
-    if (op === 'connections') assert.equal((await ok.json()).data.token, 't');
+    if (op === 'connections') assert.match((await ok.json()).data.token, /^[0-9a-f-]{36}$/);
     assert.deepEqual(w.writes().slice(n), [`POST /api/sandboxes/${s.id}/${op}`]);
   });
 }
@@ -508,4 +711,86 @@ test('the gate and repro scripts refuse to reach Archil without the guard', () =
     assert.equal(r.status, 2);
     assert.match(r.stderr, /run it through shared-account\.mjs/);
   }
+});
+
+/** Answers for the commands the gate and the repro run. Only the outcomes are simulated; nothing is executed. */
+function fakeGuest({ gatePasses = true } = {}) {
+  const ended = new Set();
+  let nonce = null;
+  return ({ command, env }) => {
+    const [cmd, ...args] = [...command.matchAll(/'((?:[^']|'\\'')*)'/g)].map((m) => m[1]);
+    if (cmd === 'touch') return { exitCode: 1 }; // the profile is read-only
+    if (cmd === 'node') { ({ nonce } = JSON.parse(env.ARCHIE_CC_GATE)); return { exitCode: gatePasses ? 0 : 1 }; }
+    if (cmd === 'cat' && args[0].startsWith('/tmp/archie-gate-')) {
+      const pick = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v[0]]));
+      return { stdout: JSON.stringify({ nonce, layout: 'mounted',
+        steps: { ...Object.fromEntries(GATE_ALLOWED.map((x) => [x, 'worked'])), ...Object.fromEntries(GATE_DENIED.map((x) => [x, 'denied'])) },
+        probes: { inside: pick(GATE_PROBES.inside), outside: pick(GATE_PROBES.outside) } }) };
+    }
+    if (cmd.endsWith('run-group') && args[0] === 'end') { ended.add(args[1]); return {}; }
+    if (cmd.endsWith('run-group') && ended.has(args[1])) return { exitCode: 1 };
+    if (args.includes('archie-cc-run')) return { stdout: `${JSON.stringify({ type: 'result', status: 'succeeded', reply: 'ok' })}\n` };
+    return {};
+  };
+}
+
+async function rehearse(t, { intercept, guest } = {}) {
+  const root = await mkdtemp(path.join(tmpdir(), 'archie-rehearsal-'));
+  const up = await startFakeArchil({ pageSize: 50, intercept, onExec: fakeGuest(guest) });
+  t.after(async () => { await up.close(); await rm(root, { recursive: true, force: true }); });
+  const disk = await up.fake.createDisk({ name: 'tenant' });
+  const theirs = await up.fake.createSandbox({ name: 'tenant-app', mounts: [{ diskId: disk.id, path: '/data' }] });
+  const snapshot = JSON.stringify([[...up.fake.disks.values()], [...up.fake.sandboxes.values()]]);
+  const plan = { runId: 'cd'.repeat(8), region: 'aws-us-west-2', gate: [randomUUID(), randomUUID(), randomUUID()], repro: [randomUUID(), randomUUID(), randomUUID()] };
+  const planFile = path.join(root, 'plan.json');
+  await writeFile(planFile, JSON.stringify(plan));
+  const dir = claimRun(planFile, plan);
+  const said = [];
+  const code = await runPlan({ plan, names: planNames(plan), binding: { planSha256: 'p', commit: 'c', region: plan.region, runId: plan.runId }, dir,
+    tree: REPO_ROOT, target: up.url, s3Target: up.url, apiKey: 'real-key', say: (x) => said.push(x), stdio: 'ignore' });
+  const read = (f) => readFile(path.join(dir, f), 'utf8');
+  const summary = JSON.parse(await read('summary.json'));
+  const journal = (await read('journal.jsonl')).trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(JSON.stringify([[...up.fake.disks.values()], [...up.fake.sandboxes.values()]]), snapshot, "ours are gone and everyone else's are unchanged");
+  const ours = new Set(journal.filter((e) => e.op === 'created').map((e) => e.id));
+  for (const x of up.requests.filter((y) => y.method !== 'GET')) {
+    const id = /(dsk-[0-9a-f]+|[0-9a-f-]{36})/.exec(x.path)?.[1];
+    if (id) assert.ok(ours.has(id), `${x.method} ${x.path} is ours`);
+  }
+  const sent = (what) => up.requests.filter((x) => `${x.method} ${x.path}` === what).length;
+  return { up, code, summary, journal, read, sent, theirs, said };
+}
+
+test('rehearsal: the whole run passes against the fake with one build, exec included, and leaves only the image', async (t) => {
+  let reads = 0;
+  const r = await rehearse(t, {
+    intercept: ({ method, path: p, images }) => {
+      if (method !== 'GET' || !p.startsWith('/api/images/') || ++reads > 2) return null; // building for the first two reads
+      const { source } = images.values().next().value;
+      return { status: 200, json: { success: true, data: { image_id: p.split('/').at(-1), source, status: 'building' } } };
+    },
+  });
+  assert.deepEqual([r.summary.error, r.summary.halted, r.summary.blocked], [undefined, null, []]);
+  assert.match(await r.read('gate.txt'), /^GATE PASSED$/m);
+  assert.equal(JSON.parse(await r.read('repro.json')).ok, true);
+  assert.equal(r.code, 0);
+  assert.deepEqual([r.sent('POST /api/images'), r.sent('POST /api/images/contexts'), r.sent('PUT /signed-upload')], [1, 1, 1]);
+  assert.deepEqual([r.sent('POST /api/disks'), r.sent('POST /api/sandboxes')], [8, 2]);
+  assert.equal(r.summary.images.length, 1);
+  for (const x of r.up.requests.filter((y) => y.method === 'POST' && y.path === '/api/sandboxes')) assert.equal(x.body.image_id, r.summary.images[0]);
+  assert.deepEqual([r.summary.leftOpen, r.summary.oursLeft, r.summary.othersGone, r.summary.othersNew, r.summary.othersStatusChanged], [[], [], [], [], []]);
+});
+
+test('rehearsal: a failed gate cleans up and skips the repro; an interrupted build creates nothing', async (t) => {
+  const failed = await rehearse(t, { guest: { gatePasses: false } });
+  assert.deepEqual([failed.code, failed.summary.gate, failed.summary.repro, failed.summary.leftOpen], [1, 1, null, []]);
+  assert.match(await failed.read('gate.txt'), /^GATE FAILED$/m);
+
+  const broken = await rehearse(t, {
+    intercept: ({ method, path: p, images }) => (method === 'GET' && p.startsWith('/api/images/')
+      ? { status: 200, json: { success: true, data: { image_id: p.split('/').at(-1), source: images.values().next().value.source, status: 'failed', failure_reason: 'interrupted' } } } : null),
+  });
+  assert.equal(broken.code, 1);
+  assert.deepEqual([broken.sent('POST /api/images'), broken.sent('POST /api/disks'), broken.sent('POST /api/sandboxes')], [1, 0, 0]);
+  assert.match(broken.summary.error, /stopped|build/);
 });

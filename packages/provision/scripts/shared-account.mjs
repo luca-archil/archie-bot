@@ -137,6 +137,67 @@ function committedTree(git, commit) {
   return dir;
 }
 
+const count = (i) => `${i.disks.length} disks, ${i.sandboxes.length} sandboxes (${i.sandboxes.filter((s) => s.status === 'running').length} running)`;
+const clashes = (inv, names) => [...inv.disks, ...inv.sandboxes].filter((x) => names.disks.includes(x.name) || names.sandboxes.includes(x.name));
+
+/**
+ * The run itself: inventory, image, gate, repro, inventory. Everything it does to Archil goes through the guard.
+ * @returns {Promise<number>} 0 only if the gate and the repro passed and nothing of ours is left
+ */
+export async function runPlan({ plan, names, binding, dir, tree, target, s3Target, apiKey, say, stdio = 'inherit' }) {
+  const file = (n) => path.join(dir, n);
+  const save = (n, data) => writeFileSync(file(n), JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+  const before = await inventory({ target, apiKey });
+  say(`before: ${count(before)}`);
+  const journal = startJournal(dir, binding, before);
+  if (clashes(before, names).length) throw new Error(`plan names already exist: ${JSON.stringify(clashes(before, names))}`);
+  const guard = await startGuard({ target, s3Target, apiKey, journal, plan: names, before });
+  const summary = { commit: binding.commit, runId: plan.runId, gate: null, repro: null };
+  const child = (script, ids, imageId, out, minutes) => new Promise((resolve) => {
+    // The child gets no key: only the guard can reach Archil.
+    const p = spawn(process.execPath, [path.join(HERE, script), '--out', file(out)], {
+      stdio,
+      env: {
+        PATH: process.env.PATH, HOME: process.env.HOME, ARCHIL_API_KEY: 'guarded', ARCHIL_REGION: plan.region,
+        ARCHIE_GUARD_URL: guard.url, ARCHIL_S3_BASE_URL: guard.s3Url, ARCHIE_SANDBOX_IMAGE_ID: imageId, ARCHIE_IDS: ids.join(','),
+        ...(process.env.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS } : {}),
+        NODE_OPTIONS: '--use-system-ca',
+      },
+    });
+    const timer = setTimeout(() => { say(`${script} took over ${minutes} minutes; killed, so it did not clean up`); p.kill(); }, minutes * 60_000);
+    p.on('close', (code) => { clearTimeout(timer); resolve(code); });
+  });
+  try {
+    say('building the image…');
+    const api = await createArchilApi({ apiKey: 'guarded', region: plan.region, baseUrl: guard.url });
+    const imageId = await buildSandboxImage(api, { repoRoot: tree, runId: guard.imageNonce });
+    summary.gate = await child('sandbox-gate.mjs', plan.gate, imageId, 'gate.txt', 30);
+    if (summary.gate === 0 && !guard.halted() && !journal.open().length) {
+      summary.repro = await child('provision-repro.mjs', plan.repro, imageId, 'repro.json', 30);
+    } else say('repro skipped: the gate did not pass cleanly');
+  } catch (err) {
+    summary.error = err.message;
+  } finally {
+    await guard.close();
+  }
+  summary.halted = guard.halted();
+  summary.blocked = guard.refused;
+  summary.leftOpen = journal.open().map(({ kind, id, name }) => ({ kind, id, name }));
+  summary.images = journal.entries.filter((e) => e.op === 'created' && e.kind === 'image').map((e) => e.id);
+  try {
+    const after = await inventory({ target, apiKey });
+    save('inventory-after.json', after);
+    say(`after: ${count(after)}`);
+    Object.assign(summary, compare(before, after, journal));
+  } catch (err) { summary.inventoryError = err.message; }
+  save('summary.json', summary);
+  say(JSON.stringify(summary, null, 2));
+  for (const s of summary.othersStatusChanged ?? []) say(`FLAG: sandbox ${s.name} (${s.id}), not ours, went from ${s.from} to ${s.to} during the run. Not touched.`);
+  for (const x of summary.othersGone ?? []) say(`FLAG: ${x.kind} ${x.name} (${x.id}), not ours, disappeared during the run. Not touched by us.`);
+  if (summary.leftOpen.length) say(`LEFT BEHIND, ours: ${JSON.stringify(summary.leftOpen)}. Cleanup needs its own review of ${file('journal.jsonl')}.`);
+  return summary.gate === 0 && summary.repro === 0 && !summary.leftOpen.length && !summary.oursLeft?.length && !summary.inventoryError ? 0 : 1;
+}
+
 async function main() {
   const { values: v, positionals: [mode] } = parseArgs({
     allowPositionals: true,
@@ -150,12 +211,10 @@ async function main() {
   const target = TARGETS[plan.region] ?? stop(`region ${plan.region} is not allowed`);
   const apiKey = process.env.ARCHIL_API_KEY || stop('ARCHIL_API_KEY is not set');
   const say = (s) => console.log(s);
-  const count = (i) => `${i.disks.length} disks, ${i.sandboxes.length} sandboxes (${i.sandboxes.filter((s) => s.status === 'running').length} running)`;
-  const clashes = (inv) => [...inv.disks, ...inv.sandboxes].filter((x) => names.disks.includes(x.name) || names.sandboxes.includes(x.name));
 
   if (mode === 'inventory') {
     const inv = await inventory({ target, apiKey });
-    say(`${count(inv)}; plan names already there: ${clashes(inv).length}`);
+    say(`${count(inv)}; plan names already there: ${clashes(inv, names).length}`);
     return;
   }
   if (sha256(planText) !== v['plan-sha256']) stop('the plan file is not the reviewed one');
@@ -181,60 +240,11 @@ async function main() {
   }
 
   const dir = claimRun(v.plan, plan);
-  const file = (n) => path.join(dir, n);
-  const save = (n, data) => writeFileSync(file(n), JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
   say(`run folder: ${dir}`);
   const tree = committedTree(git, v.commit);
-  const before = await inventory({ target, apiKey });
-  say(`before: ${count(before)}`);
-  const journal = startJournal(dir, binding, before);
-  if (clashes(before).length) stop(`plan names already exist: ${JSON.stringify(clashes(before))}`);
-  const guard = await startGuard({ target, s3Target: target.replace('//control.', '//s3.'), apiKey, journal, plan: names, before });
-  const summary = { commit: v.commit, runId: plan.runId, gate: null, repro: null };
-  const child = (script, ids, imageId, out, minutes) => new Promise((resolve) => {
-    // The child gets no key: only the guard can reach Archil.
-    const p = spawn(process.execPath, [path.join(HERE, script), '--out', file(out)], {
-      stdio: 'inherit',
-      env: {
-        PATH: process.env.PATH, HOME: process.env.HOME, ARCHIL_API_KEY: 'guarded', ARCHIL_REGION: plan.region,
-        ARCHIE_GUARD_URL: guard.url, ARCHIL_S3_BASE_URL: guard.s3Url, ARCHIE_SANDBOX_IMAGE_ID: imageId, ARCHIE_IDS: ids.join(','),
-        ...(process.env.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS } : {}),
-        NODE_OPTIONS: '--use-system-ca',
-      },
-    });
-    const timer = setTimeout(() => { say(`${script} took over ${minutes} minutes; killed, so it did not clean up`); p.kill(); }, minutes * 60_000);
-    p.on('close', (code) => { clearTimeout(timer); resolve(code); });
-  });
   try {
-    say('building the image…');
-    const api = await createArchilApi({ apiKey: 'guarded', region: plan.region, baseUrl: guard.url });
-    const imageId = await buildSandboxImage(api, { repoRoot: tree, runId: guard.imageNonce });
-    summary.gate = await child('sandbox-gate.mjs', plan.gate, imageId, 'gate.txt', 30);
-    if (summary.gate === 0 && !guard.halted() && !journal.open().length) {
-      summary.repro = await child('provision-repro.mjs', plan.repro, imageId, 'repro.json', 30);
-    } else say('repro skipped: the gate did not pass cleanly');
-  } catch (err) {
-    summary.error = err.message;
-  } finally {
-    await guard.close();
-    rmSync(tree, { recursive: true, force: true });
-  }
-  summary.halted = guard.halted();
-  summary.blocked = guard.refused;
-  summary.leftOpen = journal.open().map(({ kind, id, name }) => ({ kind, id, name }));
-  summary.images = journal.entries.filter((e) => e.op === 'created' && e.kind === 'image').map((e) => e.id);
-  try {
-    const after = await inventory({ target, apiKey });
-    save('inventory-after.json', after);
-    say(`after: ${count(after)}`);
-    Object.assign(summary, compare(before, after, journal));
-  } catch (err) { summary.inventoryError = err.message; }
-  save('summary.json', summary);
-  say(JSON.stringify(summary, null, 2));
-  for (const s of summary.othersStatusChanged ?? []) say(`FLAG: sandbox ${s.name} (${s.id}), not ours, went from ${s.from} to ${s.to} during the run. Not touched.`);
-  for (const x of summary.othersGone ?? []) say(`FLAG: ${x.kind} ${x.name} (${x.id}), not ours, disappeared during the run. Not touched by us.`);
-  if (summary.leftOpen.length) say(`LEFT BEHIND, ours: ${JSON.stringify(summary.leftOpen)}. Cleanup needs its own review of ${file('journal.jsonl')}.`);
-  process.exitCode = summary.gate === 0 && summary.repro === 0 && !summary.leftOpen.length && !summary.oursLeft?.length && !summary.inventoryError ? 0 : 1;
+    process.exitCode = await runPlan({ plan, names, binding, dir, tree, target, s3Target: target.replace('//control.', '//s3.'), apiKey, say });
+  } finally { rmSync(tree, { recursive: true, force: true }); }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

@@ -4,10 +4,12 @@
 //
 //   - Disks and sandboxes: only the exact names in the plan, each once. The name must not exist (looked up just
 //     before, and "201 created" required: Archil answers 200 with the EXISTING disk when name and settings match).
-//   - Image: Archil reuses or rebuilds an existing image when the Dockerfile and context match, has no create-only
-//     option, and doesn't say how the id is derived, so there is nothing to look up. Instead the guard makes a
-//     random 256-bit value for this run and requires it in both, so no earlier image can match. The first answer
-//     must also look new (still building, never built, created just now); anything else stops the run.
+//   - Image: Archil reuses or rebuilds an existing image when the Dockerfile and context match, and has no
+//     create-only option. So the guard makes a random 256-bit value for this run and requires it in both (it opens
+//     the uploaded archive to check), and sends ONE build request. The first answer must look new (building, never
+//     built, created just now) and name the source Archil should compute from exactly what we sent. After that
+//     only GETs of that image id go out: when the SDK repeats its request, the guard answers from a GET. A failed
+//     or interrupted build ends the run. Every image answer is checked before it is passed on.
 //   - Changes, exec, pause, delete: only ids a create answered in this run, read from memory and saved to
 //     journal.jsonl (fsync) before the SDK sees them. Never by name or list.
 //   - A create that is refused or finds something existing: no more creates ("refused").
@@ -18,6 +20,7 @@ import { createServer } from 'node:http';
 import { openSync, writeSync, fsyncSync, closeSync, readFileSync, existsSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomBytes } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { DEFAULT_NETWORK } from '../../src/index.js';
 
 const DISK_KEYS = new Set(['name', 'rootAttrs']);
@@ -30,6 +33,22 @@ const FILE_HEADERS = /^(content-type|user-agent|x-archil-(uid|gid|mode))$/;
 const CLOCK_SKEW_MS = 120_000;
 const ID_RE = { disk: /^dsk-[0-9a-f]{16}$/, sandbox: /^[A-Za-z0-9-]{8,64}$/, image: /^[0-9a-f]{64}$/ };
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+
+/** The `source` Archil gives a Dockerfile image: a hash of the Dockerfile, a NUL, and the context as sent. */
+export const imageSource = (dockerfile, context) => `dockerfile@sha256:${sha256(`${dockerfile}\0${context}`)}`;
+
+/** The text of one regular file at the top of a .tar.gz, or null. */
+export function fileInArchive(gz, name) {
+  let tar;
+  try { tar = gunzipSync(gz, { maxOutputLength: 1 << 30 }); } catch { return null; }
+  for (let at = 0; at + 512 <= tar.length;) {
+    const field = (from, len) => tar.toString('latin1', at + from, at + from + len).split('\0')[0];
+    const size = parseInt(field(124, 12), 8) || 0;
+    if (field(0, 100) === name && ['0', ''].includes(field(156, 1))) return tar.toString('utf8', at + 512, at + 512 + size);
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return null;
+}
 
 /**
  * Append-only record of what this run created. Each line is on disk before anything acts on it.
@@ -80,7 +99,8 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
   const reserved = new Set();   // names claimed by a create, taken before anything is awaited
   const imageNonce = randomBytes(32).toString('hex');
   const imageName = `archie-image-${imageNonce}`;
-  let imageBody = null;         // sha256 of the one build request this run may send
+  let imageBody = null;         // sha256 of the one build request this run sends
+  let source = null;            // what Archil must say that image was built from
   let context = null;           // { sha256, size, url, headers, done }
   const refused = [];
   class Refuse extends Error {}
@@ -118,8 +138,33 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
   const canWrite = () => { if (halted?.level === 'unclear') refuse(`stopped: ${halted.why}`); };
   const canCreate = () => { if (halted) refuse(`stopped: ${halted.why}`); };
 
+  /**
+   * Read our image and check the answer before anyone uses it. An answer that isn't about our image, or makes no
+   * sense, stops every write. A failed build stops every create. A server error is only passed on.
+   */
+  async function readImage(id) {
+    mine('image', id);
+    const res = await call('GET', `${target}/api/images/${id}`);
+    const text = await res.text();
+    if (res.status === 429 || res.status >= 500) return { status: res.status, text, image: null };
+    let json = null;
+    try { json = JSON.parse(text); } catch { /* judged below */ }
+    const image = json?.success === true ? json.data : null;
+    const wrong = res.status !== 200 ? `HTTP ${res.status}`
+      : !image || typeof image !== 'object' || Array.isArray(image) ? 'no image in the answer'
+        : image.image_id !== id ? `it names image ${image.image_id}`
+          : !['building', 'ready', 'failed'].includes(image.status) ? `status ${image.status}`
+            : image.source !== source ? `source ${image.source}` : null;
+    if (wrong) {
+      halt('unclear', `image ${id}: ${wrong}`);
+      refuse(`image ${id}: ${wrong}`);
+    }
+    if (image.status === 'failed' && !halted) halt('refused', `the image build failed (${image.failure_reason ?? 'no reason given'}); it is not requested again`);
+    return { status: 200, text, image };
+  }
+
   /** Forward a create and decide from the real status whether something new now exists. */
-  async function create({ kind, name, url, body, created, idOf, existed = () => null }) {
+  async function create({ kind, name, url, body, created, idOf, odd = () => null, existed = () => null }) {
     const outcome = (op, level, why) => { journal.add({ op, kind, name, why }); halt(level, `${kind} ${name}: ${why}`); };
     journal.add({ op: 'intent', kind, name });
     const sentAt = Date.now();
@@ -145,6 +190,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       const data = json?.success === true ? json.data : null;
       const id = status === created && data && typeof data === 'object' && !Array.isArray(data) ? idOf(data) : null;
       if (typeof id !== 'string' || !ID_RE[kind].test(id)) outcome('unclear', 'unclear', `HTTP ${status} without a clear new id`);
+      else if (odd(data)) outcome('unclear', 'unclear', odd(data));
       else if (preexisting[kind]?.has(id)) outcome('refused', 'refused', `${id} was in the inventory before this run; not ours`);
       else {
         const old = existed(data, sentAt);
@@ -183,7 +229,8 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     const upstream = `${target}${p}${url.search}`;
     let m;
 
-    if (req.method === 'GET' && /^\/api\/(disks|sandboxes)(\/[A-Za-z0-9-]+)?$|^\/api\/images\/[0-9a-f]{64}$/.test(p)) return pass(upstream);
+    if (req.method === 'GET' && /^\/api\/(disks|sandboxes)(\/[A-Za-z0-9-]+)?$/.test(p)) return pass(upstream);
+    if ((m = /^GET \/api\/images\/([0-9a-f]{64})$/.exec(at)) && !url.search) return readImage(m[1]);
     for (const [k] of url.searchParams) if (k !== 'wait') refuse(`query "${k}" is not allowed on ${at}`);
 
     if (at === 'POST /api/disks') {
@@ -201,9 +248,12 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       const body = json();
       onlyKeys(body, SANDBOX_KEYS, 'sandbox');
       if (!plan.sandboxes.includes(body.name)) refuse(`sandbox name ${body.name} is not in the plan`);
+      if (!body.image_id) refuse("a sandbox must name this run's image"); // else Archil uses its default image
       mine('image', body.image_id);
       checkMounts(body.mounts);
       if (!isDeepStrictEqual(body.network, JSON.parse(JSON.stringify(DEFAULT_NETWORK)))) refuse('sandbox network policy is not the production one');
+      const { image } = await readImage(body.image_id);
+      if (image?.status !== 'ready') refuse(`image ${body.image_id} is not ready`);
       reserve('sandbox', body.name);
       await mustNotExist('sandbox', body.name);
       canCreate();
@@ -214,14 +264,18 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       canCreate();
       const body = json();
       onlyKeys(body, IMAGE_KEYS, 'image');
+      if (url.search) refuse('a build request takes no options');
       if (!body.dockerfile?.endsWith(`\nLABEL archie.run=${imageNonce}\n`)) refuse("the Dockerfile doesn't carry this run's random value");
       if (!context?.done || body.context !== `sha256:${context.sha256}`) refuse("the build context isn't the one this run uploaded");
       const digest = sha256(raw);
       const ours = journal.entries.find((e) => e.op === 'created' && e.kind === 'image');
-      if (!imageBody) {
+      // The one allowance, used up here: before anything is awaited or sent, and never given back.
+      if (!imageBody && !journal.entries.some((e) => e.op === 'intent' && e.kind === 'image')) {
         imageBody = digest;
+        source = imageSource(body.dockerfile, body.context);
         return create({
           kind: 'image', name: imageName, url: upstream, body, created: 202, idOf: (d) => d.image_id,
+          odd: (data) => (data.source === source ? null : `the answer says the image is built from ${data.source}, expected ${source}`),
           existed: (data, sentAt) => {
             if (data.status !== 'building' || data.digest) return `the image is already ${data.status}${data.digest ? ' with a digest' : ''}`;
             const at = Date.parse(data.created_at);
@@ -229,13 +283,10 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
           },
         });
       }
-      // The SDK repeats the request while a build runs or after an interrupted one. Only for the image made above.
+      // The SDK repeats the request while a build runs and after an interrupted one. Never sent: answered by a read.
       if (digest !== imageBody || !ours) refuse('only one image build per run');
-      const again = await pass(upstream).catch((err) => { halt('unclear', `image build repeat: ${err.message}`); throw err; });
-      let id = null;
-      try { id = JSON.parse(again.text).data.image_id; } catch { /* checked below */ }
-      if (again.status !== 202 || id !== ours.id) halt('unclear', `image build repeat answered HTTP ${again.status} for ${id}`);
-      return again;
+      const { status, text } = await readImage(ours.id);
+      return { status: status === 200 ? 202 : status, text };
     }
     if (at === 'POST /api/images/contexts') {
       canCreate();
@@ -263,6 +314,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     if (at === 'PUT /upload' && context?.url && !context.done) {
       canCreate();
       if (sha256(raw) !== context.sha256 || raw.length !== context.size) refuse('the upload is not the declared build context');
+      if (fileInArchive(raw, 'archie-run')?.trim() !== imageNonce) refuse("the build context doesn't carry this run's random value");
       const { url: to, headers: given } = context;
       context.url = null; // once
       const r = await pass(to, { auth: false, headers: given }).catch((err) => { halt('unclear', `context upload: ${err.message}`); throw err; });
