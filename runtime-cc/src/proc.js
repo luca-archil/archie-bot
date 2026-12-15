@@ -76,6 +76,13 @@ export function runProcess({ bin, args, cwd, env, timeoutMs, onLine }) {
       while ((nl = pending.indexOf('\n')) !== -1) {
         const line = pending.slice(0, nl);
         pending = pending.slice(nl + 1);
+        // Checked before delivery: a too-long line can arrive whole in the chunk that ends it.
+        if (Buffer.byteLength(line) > PROC_LIMITS.lineBytes) {
+          overflow = 'output line too large';
+          pending = '';
+          stop();
+          return;
+        }
         if (line.trim()) onLine(line);
       }
       if (Buffer.byteLength(pending) > PROC_LIMITS.lineBytes) {

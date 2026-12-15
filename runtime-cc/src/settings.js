@@ -1,7 +1,9 @@
-// The Claude Code settings one bot run gets, passed with --settings. The run uses
-// --setting-sources user, so nothing from the bot's own disk (.claude/settings*.json, .mcp.json, their
-// hooks, env block or apiKeyHelper) is loaded: the bot can write its disk, so its disk can't configure
-// Claude Code. --disable-slash-commands keeps project skills and commands out as well.
+// The Claude Code settings one bot run gets, passed with --settings. The run uses --setting-sources ""
+// (no user, project or local settings): nothing on the bot's disk (.claude/settings*.json, .mcp.json,
+// their hooks, env block or apiKeyHelper) and nothing in the home disk's ~/.claude/settings.json (whose
+// sandbox exclusions would merge with ours) is loaded. Only these settings and the operator's managed
+// settings apply. The login still comes from the home disk: it is not a setting.
+// --disable-slash-commands keeps project skills and commands out as well.
 //
 // Layers that keep the user's Claude login (~/.claude/.credentials.json) and other disks away from the bot:
 // 1. Our PreToolUse guard hook (guard-hook.js), with onFailure "block": a hook that can't start, times
@@ -11,9 +13,12 @@
 // 2. Permission rules: dontAsk mode; Read and Edit denies for the login (Read and Edit rules are the
 //    ones Claude Code matches; Edit covers Write), edits only inside the bot's disk, and none to runs/,
 //    .claude/ or the profile.
-// 3. Claude Code's Bash sandbox: reads outside the working directory blocked
-//    (blockReadsOutsideWorkingDirectories) except the profile, the login unreadable, writes only to the
-//    bot's disk minus runs/ and .claude/, no unsandboxed fallback, refuse to start without the sandbox.
+// 3. Claude Code's Bash sandbox: reads of the folder holding the bot disks denied except this bot's disk
+//    and the profile, reads outside the working directories blocked (blockReadsOutsideWorkingDirectories;
+//    the profile is a working directory through --add-dir so native Read/Grep/Glob reach it), the login
+//    unreadable, writes only to the bot's disk minus runs/ and .claude/ (the profile is denyWrite even
+//    though --add-dir would make it writable), no excluded commands, no unsandboxed fallback, refuse to
+//    start without the sandbox.
 // 4. (Not here) the sandbox's egress allowlist, set up with the user's sandbox in a later step.
 import path from 'node:path';
 
@@ -38,6 +43,7 @@ export function shellQuote(s) {
  * @param {string[]} [o.allow]     tools this bot may use (Claude Code rule syntax)
  */
 export function buildSettings({ botDir, userDir = null, homeDir, hookCommand, allow = DEFAULT_ALLOW }) {
+  const fence = path.dirname(botDir); // the folder holding the bot disks
   const loginDir = path.join(homeDir, '.claude');
   const accountFile = path.join(homeDir, '.claude.json');
   // Rule paths: "~/x" is home-relative, "//x" absolute, "./x" relative to the cwd.
@@ -71,9 +77,11 @@ export function buildSettings({ botDir, userDir = null, homeDir, hookCommand, al
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
       autoAllowBashIfSandboxed: true,
+      excludedCommands: [],
       filesystem: {
-        denyRead: [loginDir, accountFile],
-        ...(userDir ? { allowRead: [userDir] } : {}),
+        disabled: false,
+        denyRead: [loginDir, accountFile, fence],
+        allowRead: [botDir, ...(userDir ? [userDir] : [])],
         denyWrite: [path.join(botDir, 'runs'), path.join(botDir, '.claude'), ...(userDir ? [userDir] : [])],
       },
       credentials: { files: [{ path: path.join(loginDir, '.credentials.json'), mode: 'deny' }] },

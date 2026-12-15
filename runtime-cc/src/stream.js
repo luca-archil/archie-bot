@@ -93,7 +93,7 @@ export function createStreamState() {
         if (event.error === 'rate_limit' || event.error_status === 429 || event.error_status === 529) this.throttled = true;
       } else if (event.type === 'rate_limit_event') {
         const i = event.rate_limit_info ?? {};
-        if (i.status === 'rejected') this.quotaRejected = { resetsAt: num(i.resetsAt), rateLimitType: word(i.rateLimitType) };
+        if (i.status === 'rejected') this.quotaRejected = { resetsAt: epochSeconds(i.resetsAt), rateLimitType: word(i.rateLimitType) };
       } else if (event.type === 'assistant' && event.error === 'authentication_failed') {
         // Claude Code's synthetic "Not logged in" / "Login expired" message carries this field.
         this.authFailed = true;
@@ -126,7 +126,25 @@ const LOGIN_RE =
 const LIMIT_RE = /(?:you've|you have) hit your (session|weekly|opus|usage) limit|(usage) limit reached/i;
 const EPOCH_RE = /limit reached\|(\d{9,11})\b/i;
 const SANDBOX_RE = /sandbox required but unavailable/i;
-const RESET_RE = /\bresets? (?:at |on |in )?([A-Za-z0-9 :()+-]{1,40})/i;
+// "resets 3pm", "resets Mon 9:30am (Europe/Rome)": parsed into parts and rebuilt, never copied.
+const RESET_RE = /\bresets? (?:at |on )?(?:(mon|tue|wed|thu|fri|sat|sun)[a-z]{0,6} )?(\d{1,2})(?::(\d{2}))? ?(am|pm)(?: \(([A-Za-z]{1,20}(?:\/[A-Za-z_]{1,30})?)\))?/i;
+const DAYS = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
+
+/** A reset time in seconds since the epoch, if it is a sane one (2020-2100). */
+function epochSeconds(v) {
+  const n = typeof v === 'string' ? Number(v) : v;
+  return Number.isInteger(n) && n >= 1_577_836_800 && n <= 4_102_444_800 ? n : null;
+}
+
+function resetTextOf(said) {
+  const m = RESET_RE.exec(said);
+  if (!m) return null;
+  const [, day, h, min, ampm, tz] = m;
+  const hour = Number(h);
+  if (hour < 1 || hour > 12 || (min !== undefined && Number(min) > 59)) return null;
+  const time = `${hour}${min !== undefined ? `:${min}` : ''}${ampm.toLowerCase()}`;
+  return `${day ? `${DAYS[day.toLowerCase()]} ` : ''}${time}${tz ? ` (${tz})` : ''}`;
+}
 
 /**
  * @param {ReturnType<typeof createStreamState>} state
@@ -155,12 +173,11 @@ export function classify(state, proc) {
   const limit = LIMIT_RE.exec(said);
   if (state.quotaRejected || limit) {
     const epoch = EPOCH_RE.exec(said);
-    const reset = RESET_RE.exec(said);
-    const resetsAtSec = state.quotaRejected?.resetsAt ?? (epoch ? Number(epoch[1]) : null);
+    const resetsAtSec = state.quotaRejected?.resetsAt ?? (epoch ? epochSeconds(epoch[1]) : null);
     const limitHit = {
       kind: state.quotaRejected?.rateLimitType ?? (limit ? (limit[1] ?? limit[2]).toLowerCase() : 'usage'),
       resetsAt: resetsAtSec ? new Date(resetsAtSec * 1000).toISOString() : null,
-      resetText: !resetsAtSec && reset ? reset[1].trim() : null,
+      resetText: resetsAtSec ? null : resetTextOf(said),
     };
     const when = limitHit.resetsAt ? ` It resets at ${limitHit.resetsAt.slice(11, 16)} UTC.` : limitHit.resetText ? ` It resets ${limitHit.resetText}.` : '';
     return { ...out, reason: 'usage_limit', reply: REPLIES.usage_limit + when, limitHit, error: 'usage limit reached' };

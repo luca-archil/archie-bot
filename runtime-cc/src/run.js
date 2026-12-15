@@ -40,6 +40,7 @@ function overlaps(a, b) {
   return inside(a, b) || inside(b, a);
 }
 
+const API_ENV_KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL'];
 const RUN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -55,6 +56,9 @@ const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * @param {string[]} [o.allow]              tools this bot may use (Claude Code rule syntax)
  * @param {string} [o.claudeBin]
  * @param {string} [o.guardHook]            the guard hook script (tests point this at a missing file)
+ * @param {{ ANTHROPIC_API_KEY?: string, ANTHROPIC_BASE_URL?: string }} [o.apiEnv]
+ *        a user's own API key instead of their Claude login (BYO key; a placeholder, the real key is added
+ *        at egress), or a local mock API in tests. Nothing else can be passed to Claude Code's environment.
  * @param {(text: string) => void} [o.onText] each text block of the reply as it arrives
  * @param {() => Date} [o.now]
  * @param {boolean} [o.allowSharedFilesystem] local dev and tests only (see @archie/runtime scope.js)
@@ -70,6 +74,7 @@ export async function runClaudeCode({
   allow = DEFAULT_ALLOW,
   claudeBin = 'claude',
   guardHook = HOOK_PATH,
+  apiEnv = {},
   onText = () => {},
   now = () => new Date(),
   allowSharedFilesystem = false,
@@ -81,6 +86,9 @@ export async function runClaudeCode({
   const limits = { ...DEFAULT_LIMITS, ...limitsIn };
   if (!Number.isInteger(limits.maxTurns) || limits.maxTurns < 1) throw new Error('limits.maxTurns must be a positive integer');
   if (!(limits.maxMs > 0)) throw new Error('limits.maxMs must be positive');
+  for (const [k, v] of Object.entries(apiEnv)) {
+    if (!API_ENV_KEYS.includes(k) || typeof v !== 'string') throw new Error(`apiEnv may only set ${API_ENV_KEYS.join(', ')}`);
+  }
 
   // One canonical home path for HOME, the overlap check and the rules (only the folder itself is
   // resolved; nothing inside it is opened).
@@ -152,6 +160,7 @@ export async function runClaudeCode({
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       DISABLE_AUTOUPDATER: '1',
+      ...apiEnv,
     };
     const version = await claudeVersion(claudeBin, childEnv);
     if (!version || !versionAtLeast(version, MIN_CLAUDE_VERSION)) {
@@ -173,12 +182,14 @@ export async function runClaudeCode({
       '--settings',
       settingsJson,
       '--setting-sources',
-      'user', // not project/local: the bot's disk is writable by the bot
+      '', // none: not the bot-writable disk, not the home disk's user settings (see settings.js)
       '--strict-mcp-config',
       '--disable-slash-commands',
       '--append-system-prompt',
       await buildAppendedPrompt(scope, real),
-      // No --add-dir for the profile: that would make it writable for sandboxed Bash.
+      // The profile is a working directory so native Read/Grep/Glob reach it; writes to it are denied by
+      // Edit rules and the sandbox's denyWrite (and the profile disk should be mounted read-only).
+      ...(real.userDir ? ['--add-dir', real.userDir] : []),
     ];
 
     const state = createStreamState();
