@@ -178,16 +178,21 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
         const r = await provisioner.tryClaudeKey(userId, key.trim(), async (check) => {
           if (!works(check)) return false;
           await vault.set(ref, key.trim());
+          return true;
+        });
+        if (works(r)) {
+          // Last, once the vault and the machine agree: whether or not this arrives, nothing needs undoing for a swap.
           try {
             await db.query(`WITH k AS (UPDATE connections SET secret_ref = $2, status = 'active' WHERE user_id = $1 AND provider = 'anthropic')
               UPDATE users SET claude_auth = 'api_key', claude_signed_in = true, claude_checked_at = now() WHERE id = $1`, [userId, ref]);
           } catch (err) {
-            await (old ? vault.set(ref, old) : vault.delete(ref));
+            if (old) { await settleKey(userId); return r; }
+            await vault.delete(ref);
+            await dropKey(userId);
             throw err;
           }
-          return true;
-        });
-        if (works(r)) return r;
+          return r;
+        }
         // The machine is back to what it had.
         if (old) await keyStands(userId);
         else await db.query("DELETE FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
