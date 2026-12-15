@@ -8,6 +8,7 @@ import { createFakeArchil } from '../src/fake-archil.js';
 export async function startFakeArchil({ pageSize = 2, intercept = () => null } = {}) {
   const fake = createFakeArchil();
   const requests = [];
+  const images = new Map(); // build request → image, as Archil reuses one for the same Dockerfile and context
   const diskWire = (d) => ({ id: d.id, name: d.name });
   const sbxWire = (s) => ({ sandbox_id: s.id, name: s.name, status: s.status, labels: s.labels, created_at: 0, last_active_at: 0,
     mounts: s.mounts.map((m) => ({ disk_id: m.diskId, path: m.path, read_only: m.readOnly })) });
@@ -30,7 +31,19 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null } =
     }
     if (path === '/api/images/contexts') return ok({ present: false, upload_url: `${url}/signed-upload`, upload_headers: { 'x-amz-meta-a': 'b' } });
     if (path === '/signed-upload') return ok({});
-    if (path === '/api/images') { const i = await fake.buildImage({ dockerfile: body.dockerfile }); return ok({ image_id: i.imageId, status: 'ready' }, 202); }
+    if (path === '/api/images') {
+      const key = JSON.stringify(body);
+      const known = images.get(key);
+      if (known) return ok(known, 202);
+      const { imageId } = await fake.buildImage({ dockerfile: body.dockerfile });
+      const image = { image_id: imageId, status: 'building', created_at: new Date().toISOString() };
+      images.set(key, image);
+      return ok(image, 202);
+    }
+    if ((m = /^\/api\/images\/([0-9a-f]+)$/.exec(path))) {
+      const image = [...images.values()].find((i) => i.image_id === m[1]);
+      return image ? ok(Object.assign(image, { status: 'ready', digest: 'sha256:d' })) : { status: 404, json: { success: false, error: 'not found' } };
+    }
     if (path === '/api/sandboxes') {
       return ok(sbxWire(await fake.createSandbox({ name: body.name, imageId: body.image_id, labels: body.labels, mounts: mountsIn(body.mounts) })), 202);
     }
@@ -67,5 +80,5 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null } =
   });
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
   const url = `http://127.0.0.1:${server.address().port}`;
-  return { url, fake, requests, close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }) };
+  return { url, fake, requests, images, close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }) };
 }

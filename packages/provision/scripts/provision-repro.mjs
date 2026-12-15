@@ -18,7 +18,7 @@ import {
 import { createFakeArchil } from '../src/fake-archil.js';
 
 const { values } = parseArgs({ options: { fake: { type: 'boolean', default: false }, out: { type: 'string' } } });
-if (!values.fake && (!process.env.ARCHIE_GUARD_URL || !process.env.ARCHIE_SANDBOX_IMAGE_ID || !process.env.ARCHIE_IDS)) {
+if (!values.fake && (!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ARCHIE_GUARD_URL ?? '') || !process.env.ARCHIE_SANDBOX_IMAGE_ID || !process.env.ARCHIE_IDS)) {
   console.error('provision-repro: run it through shared-account.mjs, or with --fake');
   process.exit(2);
 }

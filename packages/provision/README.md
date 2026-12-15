@@ -66,7 +66,7 @@ to be changed, and stops on any unclear create. The scripts refuse to reach Arch
 
 ```sh
 # runs the gate, then the repro if it passed; needs ARCHIL_API_KEY
-node --use-system-ca packages/provision/scripts/shared-account.mjs run --plan PLAN.json --plan-sha256 HEX --commit SHA --dir OUT
+node --use-system-ca packages/provision/scripts/shared-account.mjs run --plan PLAN.json --plan-sha256 HEX --commit SHA
 ```
 
 ## Not verified yet (needs the key)

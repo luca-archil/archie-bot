@@ -76,7 +76,7 @@ test('sandbox image: the build context has the runner workspaces and fake claude
   assert.match(dockerfile, /useradd --uid 1001 --gid 1001/);
 
   const api = createFakeArchil();
-  assert.match(await buildSandboxImage(api), /^img-/);
+  assert.match(await buildSandboxImage(api), /^[0-9a-f]{64}$/);
   const failing = { ...api, buildImage: async () => ({ imageId: 'img-x', status: 'failed', failureReason: 'apt failed' }) };
   await assert.rejects(buildSandboxImage(failing), /failed: apt failed/);
 });

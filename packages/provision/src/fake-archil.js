@@ -169,7 +169,7 @@ export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }) } = {})
     async buildImage({ dockerfile, contextDir }) {
       calls.push(['buildImage', { contextDir }]);
       if (!dockerfile?.includes('FROM ')) throw err(400, 'bad_dockerfile', 'Dockerfile has no FROM');
-      const imageId = `img-${randomBytes(6).toString('hex')}`;
+      const imageId = randomBytes(32).toString('hex');
       images.set(imageId, { dockerfile, contextDir });
       return { imageId, status: 'ready', failureReason: null };
     },

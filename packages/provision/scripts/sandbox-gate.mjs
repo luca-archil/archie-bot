@@ -20,7 +20,7 @@ const { values } = parseArgs({ options: { out: { type: 'string' } } });
 const log = [];
 const say = (s) => { log.push(s); process.stdout.write(s + '\n'); };
 
-if (!process.env.ARCHIE_GUARD_URL || !process.env.ARCHIE_SANDBOX_IMAGE_ID || !process.env.ARCHIE_IDS) {
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ARCHIE_GUARD_URL ?? '') || !process.env.ARCHIE_SANDBOX_IMAGE_ID || !process.env.ARCHIE_IDS) {
   console.error('sandbox-gate: run it through shared-account.mjs');
   process.exit(2);
 }

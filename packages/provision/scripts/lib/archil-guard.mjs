@@ -2,8 +2,12 @@
 // gate and repro scripts talks to this server and has no key; only the guard can reach the account. It sees
 // every request the SDK makes, hidden ones and retries included, and refuses whatever isn't listed here.
 //
-//   - Creates: only the exact names in the plan, each once. The name must not exist (looked up just before, and
-//     "201 created" required: Archil answers 200 with the EXISTING disk when name and settings match).
+//   - Disks and sandboxes: only the exact names in the plan, each once. The name must not exist (looked up just
+//     before, and "201 created" required: Archil answers 200 with the EXISTING disk when name and settings match).
+//   - Image: Archil reuses or rebuilds an existing image when the Dockerfile and context match, has no create-only
+//     option, and doesn't say how the id is derived, so there is nothing to look up. Instead the guard makes a
+//     random 256-bit value for this run and requires it in both, so no earlier image can match. The first answer
+//     must also look new (still building, never built, created just now); anything else stops the run.
 //   - Changes, exec, pause, delete: only ids a create answered in this run, read from memory and saved to
 //     journal.jsonl (fsync) before the SDK sees them. Never by name or list.
 //   - A create that is refused or finds something existing: no more creates ("refused").
@@ -13,6 +17,7 @@
 import { createServer } from 'node:http';
 import { openSync, writeSync, fsyncSync, closeSync, readFileSync, existsSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
+import { createHash, randomBytes } from 'node:crypto';
 import { DEFAULT_NETWORK } from '../../src/index.js';
 
 const DISK_KEYS = new Set(['name', 'rootAttrs']);
@@ -20,12 +25,19 @@ const SANDBOX_KEYS = new Set(['name', 'vcpu_count', 'mem_size_mib', 'image_id', 
   'on_timeout', 'network', 'mounts', 'labels']);
 const IMAGE_KEYS = new Set(['dockerfile', 'context']);
 const MOUNT_KEYS = new Set(['disk_id', 'path', 'read_only', 'conditional']);
-const PASS_HEADERS = /^(content-type|accept|user-agent|x-amz-.*|x-archil-.*)$/i;
+const PASS_HEADERS = /^(content-type|accept|user-agent)$/;
+const FILE_HEADERS = /^(content-type|user-agent|x-archil-(uid|gid|mode))$/;
+const CLOCK_SKEW_MS = 120_000;
+const ID_RE = { disk: /^dsk-[0-9a-f]{16}$/, sandbox: /^[A-Za-z0-9-]{8,64}$/, image: /^[0-9a-f]{64}$/ };
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 
-/** Append-only record of what this run created. Each line is on disk before anything acts on it. */
-export function openJournal(file) {
-  const entries = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
-  const fd = openSync(file, 'a', 0o600);
+/**
+ * Append-only record of what this run created. Each line is on disk before anything acts on it.
+ * @param {{ fresh?: boolean }} [o]  fresh: the file must not exist yet
+ */
+export function openJournal(file, { fresh = false } = {}) {
+  const entries = !fresh && existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const fd = openSync(file, fresh ? 'ax' : 'a', 0o600);
   return {
     entries,
     add(entry) {
@@ -36,6 +48,7 @@ export function openJournal(file) {
     },
     /** @param {'disk'|'sandbox'|'image'} kind */
     has: (kind, id) => entries.some((e) => e.op === 'created' && e.kind === kind && e.id === id),
+    nameOf: (kind, id) => entries.find((e) => e.op === 'created' && e.kind === kind && e.id === id)?.name,
     /** Created and not yet deleted. Images have no delete call. */
     open: () => entries.filter((e) => e.op === 'created' && e.kind !== 'image'
       && !entries.some((d) => d.op === 'deleted' && d.kind === e.kind && d.id === e.id)),
@@ -52,7 +65,7 @@ export function openJournal(file) {
  * @param {string} o.s3Target  Archil S3 base URL (one PUT of the test profile file)
  * @param {string} o.apiKey
  * @param {ReturnType<typeof openJournal>} o.journal
- * @param {{ disks: string[], sandboxes: string[] }} o.plan   the exact names that may be created
+ * @param {{ disks: string[], profileDisks: string[], sandboxes: string[] }} o.plan   the exact names that may be created
  * @param {{ disks: {id: string}[], sandboxes: {id: string}[] }} o.before   the inventory taken before the run
  * @param {boolean} [o.cleanupOnly]   no creates, starts or exec
  * @param {number} [o.timeoutMs]
@@ -64,7 +77,11 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     journal.add({ op: 'halt', level, why });
   };
   const preexisting = { disk: new Set(before.disks.map((d) => d.id)), sandbox: new Set(before.sandboxes.map((s) => s.id)) };
-  const uploads = new Map();
+  const reserved = new Set();   // names claimed by a create, taken before anything is awaited
+  const imageNonce = randomBytes(32).toString('hex');
+  const imageName = `archie-image-${imageNonce}`;
+  let imageBody = null;         // sha256 of the one build request this run may send
+  let context = null;           // { sha256, size, url, headers, done }
   const refused = [];
   class Refuse extends Error {}
   const refuse = (why) => { throw new Refuse(why); };
@@ -80,6 +97,19 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
   const mine = (kind, id) => {
     if (!journal.has(kind, id)) refuse(`${kind} ${id} was not created by this run`);
     if (preexisting[kind]?.has(id)) refuse(`${kind} ${id} existed before this run`);
+    const name = journal.nameOf(kind, id);
+    if (kind !== 'image' && !plan[kind === 'disk' ? 'disks' : 'sandboxes'].includes(name)) refuse(`${kind} ${id} (${name}) is not in the plan`);
+  };
+  const reserve = (kind, name) => {
+    if (reserved.has(name) || journal.entries.some((e) => e.op === 'intent' && e.kind === kind && e.name === name)) refuse(`${kind} ${name} was already requested once`);
+    reserved.add(name);
+  };
+  /** Our sandbox as it is now: still ours by name, and mounting only our disks. */
+  const checkLive = async (id) => {
+    const res = await call('GET', `${target}/api/sandboxes/${id}`);
+    const s = res.status === 200 ? (await res.json()).data : null;
+    if (s?.sandbox_id !== id || s.name !== journal.nameOf('sandbox', id) || !Array.isArray(s.mounts)) refuse(`sandbox ${id} could not be checked before use`);
+    for (const m of s.mounts) mine('disk', m.disk_id);
   };
   const checkMounts = (mounts) => {
     for (const m of mounts ?? []) { onlyKeys(m, MOUNT_KEYS, 'mount'); mine('disk', m.disk_id); }
@@ -88,9 +118,10 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
   const canCreate = () => { if (halted) refuse(`stopped: ${halted.why}`); };
 
   /** Forward a create and decide from the real status whether something new now exists. */
-  async function create({ kind, name, url, body, created, idOf }) {
+  async function create({ kind, name, url, body, created, idOf, existed = () => null }) {
     const outcome = (op, level, why) => { journal.add({ op, kind, name, why }); halt(level, `${kind} ${name}: ${why}`); };
     journal.add({ op: 'intent', kind, name });
+    const sentAt = Date.now();
     let res;
     let text;
     try {
@@ -106,9 +137,11 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     else if (kind === 'disk' && res.status === 200) outcome('refused', 'refused', 'HTTP 200: it already existed; not ours');
     else {
       const id = json?.success === true ? idOf(json) : null;
-      if (res.status !== created || typeof id !== 'string' || !id) outcome('unclear', 'unclear', `HTTP ${res.status} without a clear new id`);
+      const old = existed(json, sentAt);
+      if (res.status !== created || typeof id !== 'string' || !ID_RE[kind].test(id)) outcome('unclear', 'unclear', `HTTP ${res.status} without a clear new id`);
       else if (preexisting[kind]?.has(id)) outcome('refused', 'refused', `${id} was in the inventory before this run; not ours`);
-      else if (!journal.has(kind, id)) journal.add({ op: 'created', kind, id, name });
+      else if (old) outcome('refused', 'refused', `${old}; not ours`);
+      else journal.add({ op: 'created', kind, id, name });
     }
     return { status: res.status, text, json };
   }
@@ -145,7 +178,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       const body = json();
       onlyKeys(body, DISK_KEYS, 'disk');
       if (!plan.disks.includes(body.name)) refuse(`disk name ${body.name} is not in the plan`);
-      if (journal.entries.some((e) => e.op === 'intent' && e.kind === 'disk' && e.name === body.name)) refuse(`disk ${body.name} was already requested once`);
+      reserve('disk', body.name);
       await mustNotExist('disk', body.name);
       canCreate();
       return create({ kind: 'disk', name: body.name, url: upstream, body, created: 201, idOf: (j) => j.data?.diskId });
@@ -155,50 +188,81 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       const body = json();
       onlyKeys(body, SANDBOX_KEYS, 'sandbox');
       if (!plan.sandboxes.includes(body.name)) refuse(`sandbox name ${body.name} is not in the plan`);
-      if (journal.entries.some((e) => e.op === 'intent' && e.kind === 'sandbox' && e.name === body.name)) refuse(`sandbox ${body.name} was already requested once`);
       mine('image', body.image_id);
       checkMounts(body.mounts);
       if (!isDeepStrictEqual(body.network, JSON.parse(JSON.stringify(DEFAULT_NETWORK)))) refuse('sandbox network policy is not the production one');
+      reserve('sandbox', body.name);
       await mustNotExist('sandbox', body.name);
       canCreate();
-      return create({ kind: 'sandbox', name: body.name, url: upstream, body, created: 202, idOf: (j) => j.data?.sandbox_id });
+      return create({ kind: 'sandbox', name: body.name, url: upstream, body, created: 202,
+        idOf: (j) => (j.data?.name === body.name ? j.data.sandbox_id : null) });
     }
     if (at === 'POST /api/images') {
       canCreate();
       const body = json();
       onlyKeys(body, IMAGE_KEYS, 'image');
-      // Image ids are derived from the build's content. The Dockerfile carries this run's id, so the content (and
-      // the id) is new; the SDK may repeat the same request, which Archil answers with the same id.
-      const name = `archie-image-${plan.runId}`;
-      if (!body.dockerfile?.includes(`archie.run=${plan.runId}`)) refuse("the Dockerfile doesn't carry this run's id");
-      const r = await create({ kind: 'image', name, url: upstream, body, created: 202, idOf: (j) => j.data?.image_id });
-      const ids = new Set(journal.entries.filter((e) => e.op === 'created' && e.kind === 'image').map((e) => e.id));
-      if (ids.size > 1) halt('unclear', 'more than one image id for this run');
-      return r;
+      if (!body.dockerfile?.endsWith(`\nLABEL archie.run=${imageNonce}\n`)) refuse("the Dockerfile doesn't carry this run's random value");
+      if (!context?.done || body.context !== `sha256:${context.sha256}`) refuse("the build context isn't the one this run uploaded");
+      const digest = sha256(raw);
+      const ours = journal.entries.find((e) => e.op === 'created' && e.kind === 'image');
+      if (!imageBody) {
+        imageBody = digest;
+        return create({
+          kind: 'image', name: imageName, url: upstream, body, created: 202, idOf: (j) => j.data?.image_id,
+          existed: ({ data } = {}, sentAt) => {
+            if (data?.status !== 'building' || data.digest) return `the image is already ${data?.status}${data?.digest ? ' with a digest' : ''}`;
+            const at = Date.parse(data.created_at);
+            return at >= sentAt - CLOCK_SKEW_MS ? null : `the image was created at ${data.created_at}`;
+          },
+        });
+      }
+      // The SDK repeats the request while a build runs or after an interrupted one. Only for the image made above.
+      if (digest !== imageBody || !ours) refuse('only one image build per run');
+      const again = await pass(upstream).catch((err) => { halt('unclear', `image build repeat: ${err.message}`); throw err; });
+      let id = null;
+      try { id = JSON.parse(again.text).data.image_id; } catch { /* checked below */ }
+      if (again.status !== 202 || id !== ours.id) halt('unclear', `image build repeat answered HTTP ${again.status} for ${id}`);
+      return again;
     }
     if (at === 'POST /api/images/contexts') {
       canCreate();
-      const r = await pass(upstream);
-      let j = null;
-      try { j = JSON.parse(r.text); } catch { /* passed on as is */ }
-      if (j?.data?.upload_url) { // send the upload through here too, to exactly the URL Archil gave
-        const key = String(uploads.size + 1);
-        uploads.set(key, j.data.upload_url);
-        j.data.upload_url = `${base}/upload/${key}`;
-        r.text = JSON.stringify(j);
+      const body = json();
+      onlyKeys(body, new Set(['sha256', 'size_bytes']), 'context');
+      if (context) refuse('only one build context per run');
+      context = { sha256: body.sha256, size: body.size_bytes, done: false };
+      const r = await pass(upstream).catch((err) => { halt('unclear', `build context: ${err.message}`); throw err; });
+      let data = null;
+      try { data = JSON.parse(r.text).data; } catch { /* checked below */ }
+      // It holds this run's random value, so Archil can't have it already.
+      if (data?.present) { halt('refused', 'the build context already exists'); refuse('the build context already exists; not ours'); }
+      let dest = null;
+      try { dest = new URL(data.upload_url); } catch { /* checked below */ }
+      const control = new Set([new URL(target).host, s3Target && new URL(s3Target).host]);
+      const testing = new URL(target).protocol === 'http:';
+      if (r.status >= 300 || !dest || (!testing && (dest.protocol !== 'https:' || control.has(dest.host)))) {
+        halt('unclear', `build context answered HTTP ${r.status} without a usable upload address`);
+        refuse('no usable upload address for the build context');
       }
-      return r;
+      Object.assign(context, { url: data.upload_url, headers: data.upload_headers ?? {} });
+      journal.add({ op: 'context', sha256: context.sha256, size: context.size, host: dest.host });
+      return { status: r.status, text: JSON.stringify({ success: true, data: { ...data, upload_url: `${base}/upload` } }) };
     }
-    if ((m = /^PUT \/upload\/(\d+)$/.exec(at)) && uploads.has(m[1])) {
+    if (at === 'PUT /upload' && context?.url && !context.done) {
       canCreate();
-      const hop = ['host', 'connection', 'content-length', 'transfer-encoding'];
-      const given = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !hop.includes(k)));
-      return pass(uploads.get(m[1]), { auth: false, headers: given });
+      if (sha256(raw) !== context.sha256 || raw.length !== context.size) refuse('the upload is not the declared build context');
+      const { url: to, headers: given } = context;
+      context.url = null; // once
+      const r = await pass(to, { auth: false, headers: given }).catch((err) => { halt('unclear', `context upload: ${err.message}`); throw err; });
+      if (r.status >= 300) halt('unclear', `context upload answered HTTP ${r.status}`);
+      else context.done = true;
+      return r;
     }
     if ((m = /^PUT \/s3\/(dsk-[A-Za-z0-9]+)\/profile\/index\.md$/.exec(at))) {
       canCreate();
       mine('disk', m[1]);
-      return pass(`${s3Target}${p.slice('/s3'.length)}`);
+      if (!plan.profileDisks.includes(journal.nameOf('disk', m[1]))) refuse(`disk ${m[1]} is not a profile disk`);
+      if (raw.length > 1024) refuse('the test profile is small; this is not it');
+      return pass(`${s3Target}${p.slice('/s3'.length)}`, { headers: Object.fromEntries(Object.entries(req.headers).filter(([k]) => FILE_HEADERS.test(k))) });
     }
     if ((m = /^POST \/api\/sandboxes\/([A-Za-z0-9-]+)\/(connections|start|stop|pause|resume)$/.exec(at))) {
       canWrite();
@@ -208,7 +272,9 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
         const body = json();
         onlyKeys(body, new Set(m[2] === 'start' ? ['mounts'] : []), m[2]);
         checkMounts(body.mounts);
-      }
+        if (m[2] === 'start' && !body.mounts?.length) refuse('a start must list its mounts');
+      } else if (m[2] === 'start') refuse('a start must list its mounts');
+      if (['start', 'resume', 'connections'].includes(m[2])) { await checkLive(m[1]); canCreate(); }
       return pass(upstream);
     }
     if ((m = /^DELETE \/api\/(disks|sandboxes)\/([A-Za-z0-9-]+)$/.exec(at))) {
@@ -246,13 +312,15 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
   return {
     url: base,
     s3Url: `${base}/s3`,
+    /** Put this in the Dockerfile and the build context. */
+    imageNonce,
     refused,
     halted: () => halted,
     close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }),
   };
 }
 
-/** Every disk and sandbox in the account, all pages, with GET requests only. */
+/** Every disk and sandbox in the account (and each sandbox's status), all pages, with GET requests only. */
 export async function inventory({ target, apiKey }) {
   const all = async (kind) => {
     const items = [];
@@ -268,7 +336,8 @@ export async function inventory({ target, apiKey }) {
       for (const x of page) {
         const id = kind === 'disks' ? x.id : x.sandbox_id;
         if (typeof id !== 'string' || typeof x.name !== 'string') throw new Error(`inventory: a ${kind} entry without id or name`);
-        items.push({ id, name: x.name });
+        if (kind === 'sandboxes' && typeof x.status !== 'string') throw new Error('inventory: a sandbox without a status');
+        items.push({ id, name: x.name, ...(kind === 'sandboxes' ? { status: x.status } : {}) });
       }
       cursor = body.nextCursor ?? null;
       if (cursor && seen.has(cursor)) throw new Error(`inventory: listing ${kind} repeats a page`);
