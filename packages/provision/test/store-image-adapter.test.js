@@ -23,8 +23,8 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
 
     assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: null, profileDiskId: null, sandboxId: null, sandboxImageId: null });
     await store.updateUser(u, { homeDiskId: 'dsk-h', profileDiskId: 'dsk-u' });
-    await store.updateUser(u, { sandboxId: 'sbx-1' });
-    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: 'dsk-h', profileDiskId: 'dsk-u', sandboxId: 'sbx-1' });
+    await store.updateUser(u, { sandboxId: 'sbx-1', sandboxImageId: 'img-1' });
+    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: 'dsk-h', profileDiskId: 'dsk-u', sandboxId: 'sbx-1', sandboxImageId: 'img-1' });
     await store.updateBot(b2, { diskId: 'dsk-b2' });
     await store.updateBot(b1, { diskId: 'dsk-b1' });
     assert.deepEqual(await store.listBotDisks(u), [{ id: b1, diskId: 'dsk-b1' }, { id: b2, diskId: 'dsk-b2' }]);
@@ -37,6 +37,11 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await assert.rejects(store.addLaunch({ ...launch, handle: randomUUID(), botId: randomUUID() }), /foreign key/i);
     await store.removeLaunch(launch.handle);
     await store.removeLaunch(launch.handle);
+    const signIn = { handle: randomUUID(), userId: u, botId: null, sandboxId: 'sbx-1', runId: 'sign-in' };
+    await store.addLaunch(signIn);
+    assert.deepEqual(await store.listLaunches(u), [signIn]);
+    await assert.rejects(migrateDown(db), /null/, 'it must be settled before this migration is undone');
+    await store.removeLaunch(signIn.handle);
     assert.deepEqual(await store.listLaunches(u), []);
     await store.updateUser(u, { sandboxId: null, sandboxImageId: null });
     assert.equal((await store.getUser(u)).sandboxId, null);
