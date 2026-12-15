@@ -60,7 +60,7 @@ Slack / Discord ──► Gateway (stateless HTTP/WebSocket service)
                   User sandbox (Archil, one per user, paused between runs; runs all that user's bots)
                      ├─ archie-cc-run → claude -p (unmodified Claude Code, the user's own login)
                      ├─ /mnt/archil/home         the user's home disk: ~/.claude (login, written by Claude Code only)
-                     ├─ /mnt/archil/bots/<bot>   each bot's disk: AGENTS.md, .claude/settings.json, memory/, workspace/, runs/
+                     ├─ /mnt/archil/bots/<bot>   each bot's disk: AGENTS.md, memory/, workspace/, runs/
                      ├─ /mnt/archil/user         the user's shared profile disk (what all their bots know about them)
                      ├─ /mcp/<bot>/<connector>/  mcpfs mounts for each bot's connectors (keys/OAuth tokens at egress)
                      └─ heavy tools → ephemeral large exec VMs (bot + profile disks, never the home disk)
@@ -75,23 +75,35 @@ cwd = the bot's disk and HOME = the user's home disk. It runs
 
 ```
 claude -p "<event>" --output-format stream-json --verbose [--resume <thread session> | --session-id <new uuid>]
-       --max-turns N --permission-mode dontAsk --settings <per-bot settings> --setting-sources project
-       --strict-mcp-config --append-system-prompt "<archie rules + AGENTS.md + memory/index.md + profile/index.md>"
+       --max-turns N --permission-mode dontAsk --settings <per-bot settings> --setting-sources user
+       --strict-mcp-config --disable-slash-commands
+       --append-system-prompt "<archie rules + AGENTS.md + memory/index.md + profile/index.md>"
 ```
 
 streams the reply's text to the worker, writes `runs/<id>/{event.json, transcript.jsonl, result.json}` (the
-`runtime` format), and returns `{status, reason, reply, sessionId, usage, limitHit, loginWarning, loginExpired}`.
+`runtime` format, child output through an allowlist), and returns `{status, reason, reply, sessionId, usage,
+limitHit, loginWarning, loginExpired}`.
 The worker hard-kills at the wall-clock limit too, records the run and usage, and lets the sandbox pause.
 
-- **The CLI, not the Agent SDK:** `claude -p` is the unmodified binary as published.
+- **The CLI, not the Agent SDK:** `claude -p` is the unmodified binary as published (minimum version checked
+  before each run).
+- **Nothing on a bot's disk configures Claude Code.** The bot can write its disk, so the runner builds the per-bot
+  settings itself, passes them with `--settings`, and loads no project settings, `.mcp.json`, skills or commands
+  from the disk. (Plan v3 put a per-bot `.claude/settings.json` on the bot disk; review showed a writable disk
+  can't hold the bot's own policy. A copy of what each run got is kept in `runs/<id>/settings.json`.)
 - **Sessions:** one Claude Code session per surface thread (stored in Postgres) is resumed for follow-ups. New
   threads, schedules, tasks and watches start fresh. Long-term continuity comes from `memory/`, not sessions.
 - **Memory:** `memory/index.md` + `memory/facts/`, and the user's `profile/index.md`, loaded into the appended
   system prompt each run. Claude Code's own auto-memory under `~/.claude` is turned off.
-- **Protecting the login** (`~/.claude/.credentials.json`): a PreToolUse guard hook of ours, permission deny
-  rules, Claude Code's Bash sandbox (reads of `~/.claude` denied, no unsandboxed fallback, refuse to start without
-  the sandbox), and the sandbox's egress allowlist (later step). The runner itself never opens anything under
-  `~/.claude`.
+- **Protecting the login** (`~/.claude/.credentials.json`) and other disks: a PreToolUse guard hook of ours that
+  blocks the call if it fails, permission deny rules, Claude Code's Bash sandbox (reads outside the bot's disk and
+  the profile blocked, `~/.claude` unreadable, no unsandboxed fallback, refuse to start without the sandbox), and
+  the sandbox's egress allowlist (later step). The runner itself never opens anything under `~/.claude`, and
+  persists the child's output only through an allowlist (no tool inputs or results, no stderr).
+- **Provisioning requirements (step with the sandbox):** mount the profile disk read-only for the user's sandbox
+  if Archil allows it, and keep the home disk out of every other machine. Sibling bot disks in one sandbox are
+  fenced by the guard hook and the Bash read block; until Red Team has checked that on the real binary, don't
+  colocate bots of different trust levels.
 - **Limits:** `--max-turns`, the wall-clock kill, output caps; usage-limit results return `limitHit` so the control
   plane pauses background runs until the reset; login expiry returns `loginWarning` / `loginExpired`.
 
