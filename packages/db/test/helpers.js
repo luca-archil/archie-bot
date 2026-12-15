@@ -1,0 +1,45 @@
+// Test database: a real Postgres when TEST_DATABASE_URL is set (CI), otherwise in-process
+// PGlite (real Postgres compiled to WASM), so `npm test` needs no Docker.
+// Every test gets its own schema (archie_test_<random>) on the search path and drops only that
+// schema when it closes, so the public schema and its migration ledger are never touched.
+import { randomBytes } from 'node:crypto';
+import { connect } from '@archie/db';
+
+export async function openTestDb() {
+  const url = process.env.TEST_DATABASE_URL;
+  let db;
+  if (url) {
+    db = await connect(url);
+  } else {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const pg = new PGlite();
+    await pg.waitReady;
+    db = {
+      query: (sql, params) => pg.query(sql, params),
+      exec: async (sql) => { await pg.exec(sql); },
+      close: () => pg.close(),
+    };
+  }
+  const schema = `archie_test_${randomBytes(6).toString('hex')}`;
+  await db.exec(`CREATE SCHEMA ${schema}; SET search_path TO ${schema};`);
+  return {
+    schema,
+    query: db.query,
+    exec: db.exec,
+    async close() {
+      try {
+        await db.exec(`DROP SCHEMA IF EXISTS ${schema} CASCADE;`);
+      } finally {
+        await db.close();
+      }
+    },
+  };
+}
+
+export async function tableNames(db) {
+  const { rows } = await db.query(
+    `SELECT table_name FROM information_schema.tables
+     WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name`,
+  );
+  return rows.map((r) => r.table_name);
+}
