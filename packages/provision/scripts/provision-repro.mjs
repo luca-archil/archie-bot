@@ -1,0 +1,107 @@
+#!/usr/bin/env node
+// Step 4's repro: on a test Archil account, create a user with 2 bots, run the fake-claude runner in the
+// user's sandbox for each, pause and resume, delete everything, and check nothing is left. Prints a JSON report
+// with timings, including cold wake (resume from pause) and cold start (start from stopped).
+//
+//   ARCHIL_API_KEY=… ARCHIL_REGION=aws-us-east-1 node packages/provision/scripts/provision-repro.mjs [--out FILE]
+//   node packages/provision/scripts/provision-repro.mjs --fake     dry run against the in-memory fake
+//
+// Resources are named archie-test-* and labelled with this run's tag; cleanup runs even if a step fails.
+// No real Claude login: the runner uses the image's fake claude (bin/fake-claude).
+import { parseArgs } from 'node:util';
+import { writeFile } from 'node:fs/promises';
+import { randomUUID, randomBytes } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import {
+  createArchilApi, createProvisioner, createMemoryStore, buildSandboxImage, namesFor, GUEST, RUN_USER,
+} from '../src/index.js';
+import { createFakeArchil } from '../src/fake-archil.js';
+
+const { values } = parseArgs({ options: { fake: { type: 'boolean', default: false }, out: { type: 'string' } } });
+const report = { mode: values.fake ? 'fake' : 'archil', steps: [], timingsMs: {}, ok: false };
+const time = async (label, fn) => {
+  const t0 = performance.now();
+  try {
+    const v = await fn();
+    report.timingsMs[label] = Math.round(performance.now() - t0);
+    report.steps.push({ step: label, ok: true });
+    return v;
+  } catch (err) {
+    report.steps.push({ step: label, ok: false, error: err.message });
+    throw err;
+  }
+};
+
+const api = values.fake
+  ? createFakeArchil({
+    onRun: async ({ argv }) => (argv[0] === 'archie-cc-run'
+      ? { stdout: JSON.stringify({ type: 'result', status: 'succeeded', reply: 'fake' }) + '\n' }
+      : { exitCode: 0 }),
+  })
+  : await createArchilApi();
+const tag = randomBytes(4).toString('hex');
+const names = namesFor('archie-test');
+const store = createMemoryStore();
+const userId = randomUUID();
+const bots = [randomUUID(), randomUUID()];
+store.addUser(userId);
+for (const b of bots) store.addBot(b, userId);
+
+let prov;
+try {
+  const imageId = process.env.ARCHIE_SANDBOX_IMAGE_ID || await time('build image', () => buildSandboxImage(api));
+  prov = createProvisioner({ api, store, imageId, names, labels: { repro: tag } });
+
+  await time('provision user (home + profile disks, sandbox)', () => prov.provisionUser(userId));
+  for (const [i, b] of bots.entries()) await time(`add bot ${i + 1} (disk + remount)`, () => prov.addBot(userId, b));
+
+  const { sandboxId } = await store.getUser(userId);
+  const prep = await api.run(sandboxId, ['mkdir', '-p', `${GUEST.user}/profile`], { user: RUN_USER.name });
+  for await (const chunk of prep.output) void chunk; // drain
+  await prep.wait();
+
+  for (const [i, b] of bots.entries()) {
+    const out = await time(`run bot ${i + 1} (fake claude)`, () => prov.runBot(userId, b, {
+      event: { kind: 'message', text: `repro ${i + 1}` }, runId: `repro-${tag}-${i + 1}`, claudeBin: '/opt/archie/bin/fake-claude',
+    }));
+    if (out.result?.status !== 'succeeded') throw new Error(`bot ${i + 1}: ${out.runnerError ?? JSON.stringify(out.result)}`);
+  }
+
+  await time('pause', () => prov.pauseUser(userId));
+  const wake = await time('cold wake: resume + first run', () => prov.runBot(userId, bots[0], {
+    event: { kind: 'message', text: 'after resume' }, runId: `repro-${tag}-wake`, claudeBin: '/opt/archie/bin/fake-claude',
+  }));
+  report.timingsMs['resume only'] = wake.wakeMs;
+  if (wake.result?.status !== 'succeeded') throw new Error(`after resume: ${wake.runnerError}`);
+  await time('stop', () => api.stopSandbox(sandboxId));
+  const cold = await time('cold start: start + first run', () => prov.runBot(userId, bots[1], {
+    event: { kind: 'message', text: 'after stop' }, runId: `repro-${tag}-cold`, claudeBin: '/opt/archie/bin/fake-claude',
+  }));
+  report.timingsMs['start only'] = cold.wakeMs;
+  if (cold.result?.status !== 'succeeded') throw new Error(`after stop: ${cold.runnerError}`);
+  report.ok = true;
+} catch (err) {
+  report.error = err.message;
+} finally {
+  // Cleanup always runs, by recorded ids only.
+  const recorded = { ...(await store.getUser(userId)), bots: await store.listBotDisks(userId) };
+  try {
+    if (prov) report.deleted = await time('delete everything', () => prov.deleteUser(userId));
+  } catch (err) {
+    report.ok = false;
+    report.cleanupError = err.message;
+  }
+  const left = [];
+  for (const id of [recorded.homeDiskId, recorded.profileDiskId, ...recorded.bots.map((b) => b.diskId)].filter(Boolean)) {
+    if (await api.getDisk(id)) left.push(`disk ${id}`);
+  }
+  if (recorded.sandboxId && await api.getSandbox(recorded.sandboxId)) left.push(`sandbox ${recorded.sandboxId}`);
+  for (const s of await api.listSandboxesByLabels({ repro: tag })) left.push(`sandbox ${s.id} (by label)`);
+  report.leftBehind = left;
+  if (left.length) report.ok = false;
+}
+
+const text = JSON.stringify(report, null, 2);
+process.stdout.write(text + '\n');
+if (values.out) await writeFile(values.out, text + '\n');
+process.exitCode = report.ok ? 0 : 1;
