@@ -5,7 +5,13 @@ import http from 'node:http';
 /** @param {{ missing: readonly string[] }} config */
 export function createGateway(config) {
   return http.createServer((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    let url;
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost');
+    } catch {
+      // A malformed request target (e.g. "//") must not take the gateway down.
+      return send(res, 400, { ok: false, error: 'bad request target' });
+    }
     if (req.method === 'GET' && url.pathname === '/healthz') {
       // Names of unset inputs only, never values.
       return send(res, 200, { ok: true, service: 'gateway', missingConfig: config.missing });
