@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { readdir } from 'node:fs/promises';
 import { makeEnv, runFixture, readJson, readLines } from './helpers.js';
-import { classify, createStreamState, REPLIES } from '../src/index.js';
+import { classify, createStreamState, REPLIES, runProcess, PROC_LIMITS } from '../src/index.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -196,3 +196,46 @@ test('sandbox unavailable (no bubblewrap/socat), as the real claude 2.1.346 repo
     assert.equal(result.reply, REPLIES.sandbox_unavailable);
     assert.equal(result.error, 'Claude Code sandbox unavailable (needs bubblewrap and socat)');
   }));
+
+test('reset times are rebuilt from parsed parts or validated epochs; other diagnostic text never reaches the reply', () => {
+  const state = (o) => Object.assign(createStreamState(), o);
+  const proc = (o = {}) => ({ exitCode: 1, signal: null, timedOut: false, overflow: null, stderr: '', ...o });
+  const res = (text) => ({ type: 'result', subtype: 'success', is_error: true, result: text });
+
+  const tz = classify(state({ result: res("You've hit your weekly limit · resets Mon 9:30am (Europe/Rome)") }), proc());
+  assert.equal(tz.limitHit.resetText, 'Mon 9:30am (Europe/Rome)');
+
+  const marker = "You've hit your session limit · Resets at DUMMY RESET MARKER.";
+  for (const c of [
+    classify(state({ result: res('x') }), proc({ stderr: marker })),
+    classify(state({ result: { type: 'result', subtype: 'error_during_execution', is_error: true, errors: [marker] } }), proc()),
+  ]) {
+    assert.equal(c.reason, 'usage_limit');
+    assert.equal(c.limitHit.resetText, null);
+    assert.equal(c.reply, REPLIES.usage_limit);
+    assert.ok(!JSON.stringify(c).includes('DUMMY'));
+  }
+
+  // A rejected quota with an out-of-range reset is still a usage limit, with no reset time.
+  for (const resetsAt of [1e20, -5, 12.5, 'soon']) {
+    const s = createStreamState();
+    s.push(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt } }));
+    const c = classify(s, proc());
+    assert.equal(c.reason, 'usage_limit');
+    assert.equal(c.limitHit.resetsAt, null);
+  }
+});
+
+test('the per-line output cap holds when a too-long line arrives whole in one chunk', async () => {
+  const lines = [];
+  const out = await runProcess({
+    bin: process.execPath,
+    args: ['-e', `process.stdout.write('x'.repeat(${PROC_LIMITS.lineBytes + 10}) + '\\n')`],
+    cwd: '/',
+    env: {},
+    timeoutMs: 30_000,
+    onLine: (l) => lines.push(l.length),
+  });
+  assert.equal(out.overflow, 'output line too large');
+  assert.deepEqual(lines, []);
+});

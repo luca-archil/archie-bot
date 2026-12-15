@@ -90,10 +90,10 @@ test('claude gets HOME = the home disk, the guard hook and deny rules, and none 
       assert.equal(cwd, env.botDir);
       const flag = (name) => argv[argv.indexOf(name) + 1];
       assert.equal(flag('--permission-mode'), 'dontAsk');
-      assert.equal(flag('--setting-sources'), 'user');
+      assert.equal(flag('--setting-sources'), '', 'no user, project or local settings');
       assert.equal(flag('--output-format'), 'stream-json');
       for (const f of ['--strict-mcp-config', '--verbose', '--disable-slash-commands']) assert.ok(argv.includes(f), f);
-      assert.ok(!argv.includes('--add-dir'), 'the profile is not added as a (writable) working directory');
+      assert.equal(flag('--add-dir'), env.userDir, 'the profile is a working directory for native reads');
       assert.match(flag('-p'), /^archie-bot run /);
 
       const settings = JSON.parse(flag('--settings'));
@@ -107,8 +107,11 @@ test('claude gets HOME = the home disk, the guard hook and deny rules, and none 
       }
       assert.ok(!JSON.stringify(settings.permissions).includes('Write('), 'Write(path) rules are not matched by Claude Code; Edit covers writes');
       assert.equal(settings.permissions.blockReadsOutsideWorkingDirectories, true);
-      assert.deepEqual(settings.sandbox.filesystem.allowRead, [env.userDir]);
+      assert.deepEqual(settings.sandbox.filesystem.allowRead, [env.botDir, env.userDir]);
+      assert.ok(settings.sandbox.filesystem.denyRead.includes(env.base), 'the folder holding the bot disks');
       assert.ok(settings.sandbox.filesystem.denyWrite.includes(env.userDir));
+      assert.equal(settings.sandbox.filesystem.disabled, false);
+      assert.deepEqual(settings.sandbox.excludedCommands, []);
       assert.deepEqual(settings.permissions.allow, [...DEFAULT_ALLOW]);
       assert.ok(settings.sandbox.enabled && settings.sandbox.failIfUnavailable && !settings.sandbox.allowUnsandboxedCommands);
       assert.ok(settings.sandbox.filesystem.denyRead.includes(path.join(env.homeDir, '.claude')));
@@ -245,4 +248,13 @@ test('(d) child output is persisted only through the allowlist: no tool inputs o
     const lines = await readLines(path.join(dir, 'transcript.jsonl'));
     assert.deepEqual(lines.find((l) => l.event?.type === 'assistant').event.content, [{ type: 'tool_use', id: 'toolu_fake_1', name: 'Read' }]);
     assert.equal(lines.find((l) => l.unparsed).unparsed.bytes, 'SENSITIVE-UNPARSED not json at all'.length);
+  }));
+
+test('apiEnv only takes the API key and base URL', () =>
+  withEnv(async (env) => {
+    await assert.rejects(runFixture(env, 'success', { apiEnv: { PATH: '/evil' } }), /apiEnv may only set/);
+    const { fake } = await runFixture(env, 'success', { apiEnv: { ANTHROPIC_API_KEY: 'placeholder', ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' } });
+    const childEnv = (await fake.args()).env;
+    assert.equal(childEnv.ANTHROPIC_API_KEY, 'placeholder');
+    assert.equal(childEnv.ANTHROPIC_BASE_URL, 'http://127.0.0.1:1');
   }));

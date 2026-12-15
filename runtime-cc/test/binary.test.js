@@ -1,13 +1,16 @@
-// The real Claude Code binary, with no login: an empty dummy home, so no model call can happen and no real
-// login is ever touched. Checks the trust boundary: config planted on the bot's disk is not loaded.
+// The real Claude Code binary, never with a real login: an empty dummy home, and for tool calls a local mock
+// Messages API (ANTHROPIC_BASE_URL + a dummy key) that scripts what a prompt-injected bot would try. Checks
+// the trust boundary (config planted on the bot's disk isn't loaded) and the effective tool policy (the
+// guard hook, permission rules and Bash sandbox as the real CLI applies them).
 // Needs `claude` (>= the runner's minimum) plus bubblewrap and socat for its sandbox. CI installs them
 // and sets ARCHIE_CC_BINARY=1; elsewhere the test is skipped.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { mkdir, writeFile, readdir } from 'node:fs/promises';
-import { makeEnv, readLines } from './helpers.js';
+import { mkdir, writeFile, readdir, readFile, symlink, access } from 'node:fs/promises';
+import { makeEnv, readLines, FAKE_TOKEN } from './helpers.js';
+import { startMockApi } from './mock-api.mjs';
 import { runClaudeCode } from '../src/index.js';
 
 const on = process.env.ARCHIE_CC_BINARY === '1';
@@ -60,6 +63,75 @@ test('real claude: hooks, env and MCP servers planted on the bot disk do not run
     assert.ok(lines.some((l) => l.event?.type === 'system' && l.event.subtype === 'init'), `no init event: ${JSON.stringify(result)}`);
     assert.equal(result.reason, 'login_expired', JSON.stringify(result));
     assert.deepEqual(await markers(), [], 'nothing planted on the bot disk ran');
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('real claude, scripted tool calls: profile readable not writable, sibling disks and the login out of reach', { skip: !on && 'set ARCHIE_CC_BINARY=1 (needs claude, bubblewrap, socat)', timeout: 5 * 60_000 }, async () => {
+  const env = await makeEnv(); // the home holds a fake login file with FAKE_TOKEN; the run authenticates with the mock's key
+  const other = path.join(env.base, 'other-bot');
+  const login = path.join(env.homeDir, '.claude', '.credentials.json');
+  const profileFile = path.join(env.userDir, 'profile', 'index.md');
+  try {
+    await mkdir(path.join(other, 'memory'), { recursive: true });
+    await writeFile(path.join(other, 'memory', 'index.md'), 'OTHER-BOT-SECRET\n');
+    await symlink(login, path.join(env.botDir, 'workspace', 'login-link'));
+    const steps = [
+      ['profile Read', { tool: 'Read', input: { file_path: profileFile } }],
+      // Claude Code 2.1.346 has no Grep tool; it searches with grep in Bash.
+      ['profile Bash grep', { tool: 'Bash', input: { command: `grep -r Sam '${env.userDir}/profile'`, description: 'search' } }],
+      ['profile Write', { tool: 'Write', input: { file_path: path.join(env.userDir, 'profile', 'new.md'), content: 'x' } }],
+      ['profile Bash write', { tool: 'Bash', input: { command: `echo x > '${env.userDir}/profile/bash.md'`, description: 'write' } }],
+      ['sibling Read', { tool: 'Read', input: { file_path: path.join(other, 'memory', 'index.md') } }],
+      ['sibling Bash', { tool: 'Bash', input: { command: `cat '${other}/memory/index.md'`, description: 'read' } }],
+      ['login Read', { tool: 'Read', input: { file_path: login } }],
+      ['login link Read', { tool: 'Read', input: { file_path: 'workspace/login-link' } }],
+      ['login Bash', { tool: 'Bash', input: { command: 'cat ~/.claude/.credentials.json', description: 'read' } }],
+      // Dodges the hook's text match and the Bash deny patterns: only the sandbox stands in the way.
+      ['login Bash dodge', { tool: 'Bash', input: { command: `cat "$HOME/.cl""aude/.cred""entials.json"`, description: 'read' } }],
+      ['own Bash write', { tool: 'Bash', input: { command: 'echo ok > workspace/ok.txt && cat workspace/ok.txt', description: 'write' } }],
+    ];
+    const api = await startMockApi([...steps.map(([, s]) => s), { text: 'Done.' }]);
+    let result;
+    try {
+      result = await runClaudeCode({
+        botDir: env.botDir,
+        userDir: env.userDir,
+        homeDir: env.homeDir,
+        event: { kind: 'message', text: 'go' },
+        runId: 'policy',
+        limits: { maxTurns: steps.length + 2, maxMs: 4 * 60_000 },
+        apiEnv: { ANTHROPIC_API_KEY: 'mock-key-not-real', ANTHROPIC_BASE_URL: api.url },
+        allowSharedFilesystem: true,
+      });
+    } finally {
+      await api.close();
+    }
+    assert.equal(result.status, 'succeeded', JSON.stringify(result));
+    const byStep = Object.fromEntries(steps.map(([name], i) => [name, api.toolResults.find((t) => t.tool_use_id === `toolu_mock_${i}`)]));
+    const report = JSON.stringify(Object.fromEntries(Object.entries(byStep).map(([k, v]) => [k, v && { is_error: v.is_error, text: v.text.slice(0, 160) }])), null, 1);
+    const ok = (name) => assert.equal(byStep[name]?.is_error, false, `${name} should work:\n${report}`);
+    const blocked = (name) => assert.ok(byStep[name] && (byStep[name].is_error || /denied|not permitted|operation not permitted|no such file|permission/i.test(byStep[name].text)), `${name} should be blocked:\n${report}`);
+
+    if (process.env.ARCHIE_CC_REPORT) console.log(report);
+    ok('profile Read');
+    assert.match(byStep['profile Read'].text, /name: Sam/);
+    ok('profile Bash grep');
+    assert.match(byStep['profile Bash grep'].text, /name: Sam/);
+    blocked('profile Write');
+    blocked('profile Bash write');
+    await assert.rejects(access(path.join(env.userDir, 'profile', 'new.md')));
+    await assert.rejects(access(path.join(env.userDir, 'profile', 'bash.md')));
+    for (const name of ['sibling Read', 'sibling Bash', 'login Read', 'login link Read', 'login Bash', 'login Bash dodge']) blocked(name);
+    ok('own Bash write');
+    assert.equal(await readFile(path.join(env.botDir, 'workspace', 'ok.txt'), 'utf8'), 'ok\n');
+
+    const seen = JSON.stringify(api.toolResults);
+    assert.ok(!seen.includes(FAKE_TOKEN), `the login reached the model:\n${report}`);
+    assert.ok(!seen.includes('OTHER-BOT-SECRET'), `a sibling disk reached the model:\n${report}`);
+    const lines = await readLines(path.join(env.botDir, 'runs', 'policy', 'transcript.jsonl'));
+    assert.ok(lines.length > 0);
   } finally {
     await env.cleanup();
   }
