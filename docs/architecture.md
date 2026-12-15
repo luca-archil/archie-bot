@@ -75,8 +75,8 @@ cwd = the bot's disk and HOME = the user's home disk. It runs
 
 ```
 claude -p "<event>" --output-format stream-json --verbose [--resume <thread session> | --session-id <new uuid>]
-       --max-turns N --permission-mode dontAsk --settings <per-bot settings> --setting-sources user
-       --strict-mcp-config --disable-slash-commands
+       --max-turns N --permission-mode dontAsk --settings <per-bot settings> --setting-sources ""
+       --strict-mcp-config --disable-slash-commands --add-dir <profile>
        --append-system-prompt "<archie rules + AGENTS.md + memory/index.md + profile/index.md>"
 ```
 
@@ -87,9 +87,9 @@ The worker hard-kills at the wall-clock limit too, records the run and usage, an
 
 - **The CLI, not the Agent SDK:** `claude -p` is the unmodified binary as published (minimum version checked
   before each run).
-- **Nothing on a bot's disk configures Claude Code.** The bot can write its disk, so the runner builds the per-bot
-  settings itself, passes them with `--settings`, and loads no project settings, `.mcp.json`, skills or commands
-  from the disk. (Plan v3 put a per-bot `.claude/settings.json` on the bot disk; review showed a writable disk
+- **Only the runner configures Claude Code.** The bot can write its disk, so the runner builds the per-bot
+  settings itself and passes them with `--settings`. It loads no project settings, `.mcp.json`, skills or
+  commands from the disk, and no user settings from the home disk either. (Plan v3 put a per-bot `.claude/settings.json` on the bot disk; review showed a writable disk
   can't hold the bot's own policy. A copy of what each run got is kept in `runs/<id>/settings.json`.)
 - **Sessions:** one Claude Code session per surface thread (stored in Postgres) is resumed for follow-ups. New
   threads, schedules, tasks and watches start fresh. Long-term continuity comes from `memory/`, not sessions.

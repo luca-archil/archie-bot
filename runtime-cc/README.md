@@ -22,12 +22,14 @@ code: `runClaudeCode({ botDir, userDir, homeDir, event, resumeSessionId, limits,
 3. Checks `claude --version` against `MIN_CLAUDE_VERSION` (2.1.341; the settings below need it).
 4. Runs `claude -p "<event>" --output-format stream-json --verbose`, with `--session-id <new uuid>` for a new
    thread or `--resume <id>` for a follow-up, plus `--max-turns`, `--permission-mode dontAsk`,
-   `--settings <runner-built settings>`, `--setting-sources user`, `--strict-mcp-config`,
-   `--disable-slash-commands` and `--append-system-prompt` with archie's rules, `AGENTS.md`, `memory/index.md`
+   `--settings <runner-built settings>`, `--setting-sources ""` (no user, project or local settings),
+   `--strict-mcp-config`, `--disable-slash-commands`, `--add-dir <profile>` and `--append-system-prompt` with archie's rules, `AGENTS.md`, `memory/index.md`
    and `profile/index.md` (20 KB each at most). cwd is the bot's disk; HOME is the home disk, where Claude Code
    keeps its login. Nothing else from the runner's environment is passed on except `PATH`, locale and `TERM`.
-   **Nothing on the bot's disk configures Claude Code:** the bot can write its disk, so project settings,
-   `.mcp.json`, skills and commands there are not loaded (checked against the real binary in CI).
+   **Only the runner configures Claude Code:** project settings, `.mcp.json`, skills and commands on the
+   bot-writable disk aren't loaded. Neither is `~/.claude/settings.json` on the home disk, whose sandbox
+   exclusions would otherwise merge with ours. Both are checked against the real binary in CI. The login
+   still comes from the home disk (it isn't a setting), and operator-managed settings still apply.
 5. Streams each assistant text block to `onText`, and kills the process group at the wall-clock limit or when
    output passes 50 MB (or one line passes 10 MB).
 6. Logs the stream to `transcript.jsonl` **through an allowlist** (`transcriptEntry`): event types, model and
@@ -41,7 +43,7 @@ code: `runClaudeCode({ botDir, userDir, homeDir, event, resumeSessionId, limits,
 | `succeeded` / `null` | `result` event `success`, not `is_error`, exit 0 | `loginWarning: {expiresIn}` if Claude Code's stderr said the login ends soon |
 | `failed` / `max_turns` | `error_max_turns` | |
 | `failed` / `timeout` | killed at `limits.maxMs` | |
-| `failed` / `usage_limit` | a `rejected` `rate_limit_event`, or Claude Code's plan-limit message | `limitHit: {kind, resetsAt, resetText}` |
+| `failed` / `usage_limit` | a `rejected` `rate_limit_event`, or Claude Code's plan-limit message | `limitHit: {kind, resetsAt, resetText}`: `resetsAt` only from a validated epoch, and `resetText` rebuilt from a parsed time ("Mon 9:30am (Europe/Rome)"), else null |
 | `failed` / `throttled` | a 429 / overloaded retry and no quota rejection | |
 | `failed` / `login_expired` | `authentication_failed`, or a login expired / revoked / not accepted / not logged in message | `loginExpired: true` |
 | `failed` / `sandbox_unavailable` | Claude Code refused to start without its sandbox (bubblewrap/socat missing) | |
@@ -72,10 +74,13 @@ The bot runs as the same uid that owns `~/.claude/.credentials.json`, so several
    - Edits are allowed only inside the bot's disk, never to its `runs/` or `.claude/`, and never to the profile.
    - Allowed by default: Read, Glob, Grep, Bash, and `Edit(./**)`.
 3. **Claude Code's Bash sandbox**:
-   - reads outside the working directory are blocked (`blockReadsOutsideWorkingDirectories`), except the profile;
+   - no excluded commands, and filesystem isolation explicitly on;
+   - reads of the folder holding the bot disks are denied, except this bot's disk and the profile;
+   - reads outside the working directories (the bot's disk and the profile, via `--add-dir`) are blocked
+     (`blockReadsOutsideWorkingDirectories`). That also keeps native Read/Glob on the profile working;
    - `~/.claude` and `~/.claude.json` are unreadable;
-   - writes are allowed only to the bot's disk, not its `runs/` or `.claude/`, and not the profile (which is not an
-     `--add-dir`);
+   - writes are allowed only to the bot's disk, not its `runs/` or `.claude/`, and not the profile. Its
+     `denyWrite` overrides the write access `--add-dir` would give;
    - there is no unsandboxed fallback, and with `failIfUnavailable` Claude Code won't start without the sandbox.
 
    On Linux this needs `bubblewrap` and `socat` in the user's sandbox image.
@@ -102,10 +107,20 @@ into the run logs, and the tests grep for it.
 Most fixtures follow the documented stream-json shapes. The "not logged in" and "sandbox unavailable" ones match
 what the real claude 2.1.346 printed.
 
-The binary test (`test/binary.test.js`, on in CI with `ARCHIE_CC_BINARY=1`) runs the real `claude` with an
-empty home, so there is no login and no model call. It plants hooks, a `disableAllHooks` and an MCP server on the
-bot's disk, checks as a control that the binary runs those hooks when project settings load, and then checks
-that none of them runs through the runner. It needs `claude`, `bubblewrap` and `socat`.
+The binary tests (`test/binary.test.js`, on in CI with `ARCHIE_CC_BINARY=1`) run the real `claude`, never
+with a real login. They need `claude`, `bubblewrap` and `socat`.
+- **Trust boundary:** with an empty home, they plant hooks, a `disableAllHooks` and an MCP server on the bot's
+  disk. A control shows the binary runs those hooks when project settings load; through the runner, none of them
+  runs.
+- **Tool policy:** a local mock Messages API (`test/mock-api.mjs`, via `apiEnv` with a dummy key) scripts the
+  tool calls a prompt-injected bot would try. The real CLI, our hook, the rules and the sandbox then decide:
+  - the profile is readable by Read and Bash `grep`, but Write and Bash writes are denied;
+  - another bot's disk is denied to Read and Bash;
+  - the login file is denied to Read, to a Read through a link, to Bash `cat`, and to a Bash command that dodges
+    the text match;
+  - a write inside the bot's disk works.
+
+  Set `ARCHIE_CC_REPORT=1` to print what each call returned.
 
 The live test runs the real `claude` on your own login:
 - run 1 stores a fact in `memory/`;
