@@ -1,6 +1,9 @@
 #!/usr/bin/env node
-// Claude Code PreToolUse hook: denies any tool call that would touch the user's Claude login.
-//   node guard-hook.js --home <homeDir>     (reads the hook's JSON on stdin)
+// Claude Code PreToolUse hook: denies tool calls that would touch the user's Claude login, or another
+// bot's disk.
+//   node guard-hook.js --home <homeDir> [--fence <dir> --allow <dir>...]   (hook JSON on stdin)
+// --fence: file-tool paths inside this folder (the one holding the bot disks) are denied unless they are
+// inside an --allow folder (the bot's own disk, the profile).
 // File tools: their path fields are resolved against the run's cwd, with "~" as the home and links
 // resolved, and denied if inside ~/.claude, equal to ~/.claude.json, or a folder that contains them (so a
 // recursive Grep or Glob from "/" can't reach them). Other tools (MCP and future ones): any string that
@@ -51,7 +54,7 @@ const within = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? di
  * @param {{ home: string }} opts
  * @returns {string|null} a reason to deny, or null to leave the call to Claude Code's own rules
  */
-export function decide(input, { home }) {
+export function decide(input, { home, fence = null, allowed = [] }) {
   if (!input || typeof input !== 'object' || typeof input.tool_name !== 'string') return 'unreadable hook input';
   const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
   if (input.tool_name === 'Bash') {
@@ -61,6 +64,8 @@ export function decide(input, { home }) {
   const cwd = typeof input.cwd === 'string' && path.isAbsolute(input.cwd) ? input.cwd : '/';
   const targets = [path.join(home, '.claude'), path.join(home, '.claude.json')];
   const protectedPaths = [...new Set(targets.flatMap((t) => [t, real(t)]))];
+  const fences = fence ? [...new Set([fence, real(fence)])] : [];
+  const allowedRoots = allowed.flatMap((a) => [a, real(a)]);
   const fields = PATH_FIELDS[input.tool_name];
   const expand = (v) => (v === '~' || v.startsWith('~/') ? path.join(home, v.slice(1)) : v);
   let checks; // [value, base folder it is relative to]
@@ -84,12 +89,18 @@ export function decide(input, { home }) {
         // A known file tool also may not start at a folder that contains the login.
         if (within(candidate, p) || (fields && within(p, candidate))) return DENIED;
       }
+      for (const f of fences) {
+        const inFence = within(candidate, f) && !allowedRoots.some((a) => within(candidate, a));
+        // A known file tool also may not start above the fence (a Grep from "/" would walk every disk).
+        if (inFence || (fields && within(f, candidate) && !allowedRoots.some((a) => within(candidate, a)))) return FENCED;
+      }
     }
   }
   return null;
 }
 
 const DENIED = "that path holds the Claude login (~/.claude); it's off limits";
+const FENCED = "that path is outside this bot's disk and the user's profile; it's off limits";
 
 function* strings(v, depth = 0) {
   if (depth > 4) return;
@@ -99,8 +110,11 @@ function* strings(v, depth = 0) {
 }
 
 async function main() {
-  const i = process.argv.indexOf('--home');
-  const home = i > 0 ? process.argv[i + 1] : null;
+  const args = process.argv.slice(2);
+  const opt = (name) => args.flatMap((a, i) => (a === name && args[i + 1] !== undefined ? [args[i + 1]] : []));
+  const [home = null] = opt('--home');
+  const [fence = null] = opt('--fence');
+  const allowed = opt('--allow');
   let raw = '';
   for await (const chunk of process.stdin) {
     raw += chunk;
@@ -112,7 +126,7 @@ async function main() {
   } catch {
     // denied below
   }
-  const reason = home ? decide(input, { home }) : 'guard hook started without --home';
+  const reason = home ? decide(input, { home, fence, allowed }) : 'guard hook started without --home';
   if (reason) {
     process.stdout.write(
       JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }),

@@ -1,16 +1,18 @@
 // One bot run on the user's own Claude login, through the unmodified Claude Code CLI (`claude -p`).
 // Runs inside the user's sandbox as the user's uid: cwd is the bot's disk, HOME is the user's home disk
 // (where Claude Code keeps its login). This module never opens anything under HOME itself: it only
-// passes HOME to Claude Code and names ~/.claude in deny rules. It never logs Claude Code's stderr.
+// passes HOME to Claude Code and names ~/.claude in deny rules. It never logs Claude Code's stderr,
+// and it persists child output only through transcriptEntry()'s allowlist.
 import { randomUUID } from 'node:crypto';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TRIGGER_KINDS } from '@archie/core';
 import { createScope, BOT_ROOT } from '@archie/runtime';
-import { buildSettings, shellQuote, DEFAULT_ALLOW } from './settings.js';
+import { buildSettings, shellQuote, DEFAULT_ALLOW, MIN_CLAUDE_VERSION, parseVersion, versionAtLeast } from './settings.js';
 import { buildAppendedPrompt, eventPrompt } from './prompt.js';
 import { runProcess } from './proc.js';
-import { createStreamState, classify, usageOf, REPLIES } from './stream.js';
+import { createStreamState, classify, usageOf, denialsOf, transcriptEntry, REPLIES } from './stream.js';
 
 export const DEFAULT_LIMITS = Object.freeze({
   maxTurns: 25, // --max-turns
@@ -18,6 +20,17 @@ export const DEFAULT_LIMITS = Object.freeze({
 });
 
 export const HOOK_PATH = fileURLToPath(new URL('./guard-hook.js', import.meta.url));
+/** `claude --version`, parsed; null if it can't be run or read. */
+async function claudeVersion(bin, env) {
+  let out = '';
+  try {
+    const proc = await runProcess({ bin, args: ['--version'], cwd: '/', env, timeoutMs: 15_000, onLine: (l) => (out += `${l}\n`) });
+    return proc.exitCode === 0 ? parseVersion(out) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Is one of the two folders the other or inside it? */
 function overlaps(a, b) {
   const inside = (x, y) => {
@@ -41,6 +54,7 @@ const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * @param {Partial<typeof DEFAULT_LIMITS>} [o.limits]
  * @param {string[]} [o.allow]              tools this bot may use (Claude Code rule syntax)
  * @param {string} [o.claudeBin]
+ * @param {string} [o.guardHook]            the guard hook script (tests point this at a missing file)
  * @param {(text: string) => void} [o.onText] each text block of the reply as it arrives
  * @param {() => Date} [o.now]
  * @param {boolean} [o.allowSharedFilesystem] local dev and tests only (see @archie/runtime scope.js)
@@ -55,6 +69,7 @@ export async function runClaudeCode({
   limits: limitsIn = {},
   allow = DEFAULT_ALLOW,
   claudeBin = 'claude',
+  guardHook = HOOK_PATH,
   onText = () => {},
   now = () => new Date(),
   allowSharedFilesystem = false,
@@ -67,10 +82,14 @@ export async function runClaudeCode({
   if (!Number.isInteger(limits.maxTurns) || limits.maxTurns < 1) throw new Error('limits.maxTurns must be a positive integer');
   if (!(limits.maxMs > 0)) throw new Error('limits.maxMs must be positive');
 
+  // One canonical home path for HOME, the overlap check and the rules (only the folder itself is
+  // resolved; nothing inside it is opened).
+  const home = await realpath(homeDir);
+  if (!(await stat(home)).isDirectory()) throw new Error('homeDir must be a folder');
   const scope = await createScope({ botDir, userDir, allowSharedFilesystem });
   const real = { botDir: scope.roots[0].real, userDir: userDir ? scope.roots[1].real : null };
   for (const d of [real.botDir, real.userDir].filter(Boolean)) {
-    if (overlaps(d, path.resolve(homeDir))) {
+    if (overlaps(d, home)) {
       await scope.close();
       throw new Error('the home disk must be separate from the bot and profile disks');
     }
@@ -120,15 +139,24 @@ export async function runClaudeCode({
   try {
     await writeLog('event.json', { runId, event, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
 
-    const hookCommand = `${shellQuote(process.execPath)} ${shellQuote(HOOK_PATH)} --home ${shellQuote(homeDir)}`;
-    const settings = buildSettings({ botDir: real.botDir, homeDir, hookCommand, allow });
-    const settingsJson = JSON.stringify(settings, null, 2);
-    // The bot's own copy, rewritten every run (through the scope, so a planted link isn't followed).
-    const fh = await scope.openFile(`${BOT_ROOT}/.claude/settings.json`, { write: true });
-    try {
-      await fh.writeFile(settingsJson);
-    } finally {
-      await fh.close();
+    // The hook fences off the folder that holds the bot disks, except this bot's disk and the profile.
+    const hookArgs = ['--home', home, '--fence', path.dirname(real.botDir), '--allow', real.botDir, ...(real.userDir ? ['--allow', real.userDir] : [])];
+    const hookCommand = [process.execPath, guardHook, ...hookArgs].map(shellQuote).join(' ');
+    const settings = buildSettings({ botDir: real.botDir, userDir: real.userDir, homeDir: home, hookCommand, allow });
+    const settingsJson = JSON.stringify(settings);
+    // What this run was given, for the record. Nothing on the bot's disk configures Claude Code.
+    await writeLog('settings.json', settings);
+
+    const childEnv = {
+      HOME: home,
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      DISABLE_AUTOUPDATER: '1',
+    };
+    const version = await claudeVersion(claudeBin, childEnv);
+    if (!version || !versionAtLeast(version, MIN_CLAUDE_VERSION)) {
+      Object.assign(result, { error: version ? `claude ${version.join('.')} is older than ${MIN_CLAUDE_VERSION}` : 'claude not found or its version is unreadable' });
+      return result;
     }
 
     const args = [
@@ -145,11 +173,12 @@ export async function runClaudeCode({
       '--settings',
       settingsJson,
       '--setting-sources',
-      'project',
+      'user', // not project/local: the bot's disk is writable by the bot
       '--strict-mcp-config',
+      '--disable-slash-commands',
       '--append-system-prompt',
       await buildAppendedPrompt(scope, real),
-      ...(real.userDir ? ['--add-dir', real.userDir] : []),
+      // No --add-dir for the profile: that would make it writable for sandboxed Bash.
     ];
 
     const state = createStreamState();
@@ -159,22 +188,17 @@ export async function runClaudeCode({
         bin: claudeBin,
         args,
         cwd: real.botDir,
-        env: {
-          HOME: homeDir,
-          CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-          DISABLE_AUTOUPDATER: '1',
-        },
+        env: childEnv,
         timeoutMs: limits.maxMs,
         onLine: (line) => {
           const { event: ev, texts } = state.push(line);
-          log(ev ? { at: now().toISOString(), event: ev } : { at: now().toISOString(), unparsed: line.slice(0, 2000) });
+          // Allowlisted fields only; an unparsable line is recorded by its size, never its bytes.
+          log(ev ? { at: now().toISOString(), event: transcriptEntry(ev) } : { at: now().toISOString(), unparsed: { bytes: line.length } });
           for (const t of texts) onText(t);
         },
       });
     } catch (err) {
-      const missing = err.code === 'ENOENT';
-      Object.assign(result, { error: missing ? `claude not found (${claudeBin})` : `could not start claude: ${err.message}` });
+      Object.assign(result, { error: err.code === 'ENOENT' ? 'claude not found' : `could not start claude (${err.code ?? 'error'})` });
       return result;
     }
     const r = state.result;
@@ -182,9 +206,7 @@ export async function runClaudeCode({
       sessionId: state.sessionId ?? sessionId,
       turns: Number.isInteger(r?.num_turns) ? r.num_turns : 0,
       usage: usageOf(r),
-      permissionDenials: Array.isArray(r?.permission_denials)
-        ? r.permission_denials.map((d) => ({ tool: d?.tool_name ?? null, toolUseId: d?.tool_use_id ?? null }))
-        : [],
+      permissionDenials: denialsOf(r),
     });
     return result;
   } catch (err) {
