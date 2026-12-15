@@ -1,6 +1,6 @@
 // Signing a user's sandbox in to Claude, and checking that it works (plan step 5). The login itself is Claude
 // Code's: it runs Anthropic's flow and writes ~/.claude on the home disk. Nothing here reads that folder.
-import { classify, createStreamState } from '@archie/runtime-cc';
+import { classify, createStreamState, credentialRejected } from '@archie/runtime-cc';
 import { GUEST } from './names.js';
 
 const HOME = [`HOME=${GUEST.home}`, 'DISABLE_AUTOUPDATER=1'];
@@ -44,7 +44,8 @@ export function readCheck({ stdout, exitCode, ownKey }) {
   for (const line of stdout.split('\n')) if (line.trim()) state.push(line);
   const { status, reason } = classify(state, { exitCode, signal: null, timedOut: false, overflow: null, stderr: '' });
   if (status === 'succeeded') return { ok: true, reason: null, detail: null };
-  if (reason === 'login_expired') return { ok: false, reason: ownKey ? 'key_rejected' : 'not_signed_in', detail: null };
+  // A rejection counts even next to a usage limit: the limit doesn't show that this login or key works.
+  if (credentialRejected(state)) return { ok: false, reason: ownKey ? 'key_rejected' : 'not_signed_in', detail: null };
   if (reason === 'usage_limit') return { ok: false, reason: 'usage_limit', detail: null };
   if (reason === 'throttled') return { ok: false, reason: 'busy', detail: null };
   const said = state.result?.is_error && typeof state.result.result === 'string' ? state.result.result : '';

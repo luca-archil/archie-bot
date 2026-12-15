@@ -209,7 +209,8 @@ interval (e.g. 15 min free, 1 min paid).
   tokens are refused everywhere.
 - **Check:** one request with no tools. Stored: plan or API key, signed in yes/no, and when we last looked.
 - **Own API key instead:** sealed in a vault file outside Postgres, and added to requests to `api.anthropic.com` by
-  that user's sandbox egress policy. Inside the sandbox there is only a placeholder. Kept only if a check shows it works.
+  that user's sandbox egress policy. Inside the sandbox there is only a placeholder. It goes into the vault only after a check shows it works;
+  until then a key it would replace stays.
   Until its removal is confirmed, Claude isn't used in that sandbox.
 - **Hard gate:** sign-in, check and API keys are refused unless the user's own sandbox was made from
   `ARCHIE_GATE_PASSED_IMAGE_ID`. We record each sandbox's image when we create it. An unset value or a new image closes

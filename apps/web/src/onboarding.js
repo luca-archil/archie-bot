@@ -49,7 +49,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
   const one = async (sql, params) => (await db.query(sql, params)).rows[0];
   const userRow = (id) => one('SELECT display_name, sandbox_id, sandbox_image_id, claude_auth, claude_signed_in, claude_checked_at FROM users WHERE id = $1', [id]);
   const keyRef = (userId) => `anthropic/${userId}`;
-  /** The user's own key, also while its removal isn't confirmed (status 'revoked'). */
+  /**
+   * The user's own key. status: 'active'; 'revoked' while its removal isn't confirmed, or while a first key is tried;
+   * 'error' while another key is tried in its place. Claude isn't used unless it is 'active'.
+   */
   const keyRow = (userId) => one("SELECT secret_ref, status FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
 
   async function needMachine(userId) {
@@ -60,9 +63,18 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
     if (!gatePassed) throw new Refused('gate_closed');
     await needMachine(userId);
     if ((await userRow(userId)).sandbox_image_id !== provisioner.imageId) throw new Refused('old_machine');
-    // A key whose removal broke off may still be added at egress. Finish that first; if it fails, nothing is sent.
-    if ((await keyRow(userId))?.status === 'revoked') await dropKey(userId);
+    await settleKey(userId);
   }
+  /** A key that was being removed or tried may still be added at egress. Finish that first; if it fails, nothing is sent. */
+  async function settleKey(userId) {
+    const status = (await keyRow(userId))?.status;
+    if (status === 'revoked') await dropKey(userId);
+    if (status === 'error') {
+      await provisioner.applyClaudeKey(userId);
+      await keyStands(userId);
+    }
+  }
+  const keyStands = (userId) => db.query("UPDATE connections SET status = 'active' WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
 
   /** Claude answered this account. Being too busy to answer proves nothing about it. */
   const works = (r) => r.ok || r.reason === 'usage_limit';
@@ -83,7 +95,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
   async function dropKey(userId) {
     await db.query("UPDATE connections SET status = 'revoked' WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
     await forget(userId);
-    await vault?.delete(keyRef(userId)); // also when saving it broke off before there was a row
+    await vault?.delete(keyRef(userId));
     await provisioner.applyClaudeKey(userId);
     // Last: until the machine's policy is known to be without the key, the page keeps offering to remove it, and
     // claudeKeyFrom() keeps Claude from being used there.
@@ -144,7 +156,11 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
       return look(userId);
     }),
 
-    /** Use the person's own Anthropic API key instead of a Claude plan. Kept only if Anthropic accepts it. */
+    /**
+     * Use the person's own Anthropic API key instead of a Claude plan, or another one instead of the key they have.
+     * It stays in memory and in the machine's egress policy until Claude has answered with it. Only then does it go into
+     * the vault, in place of the old one, which otherwise stays in use.
+     */
     setKey: (userId, key) => only(userId, 'key', async () => {
       await needGate(userId);
       if (!vault) throw new Refused('not_configured');
@@ -152,18 +168,32 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
       if (typeof key !== 'string' || /^sk-ant-o/.test(key.trim())) throw new Refused('not_an_api_key');
       if (!API_KEY_RE.test(key.trim())) throw new Refused('bad_key');
       const ref = keyRef(userId);
-      await forget(userId);
-      await vault.set(ref, key.trim());
+      const old = await keyRow(userId) ? await vault.get(ref) : null;
+      // On record first: until this is settled, Claude isn't used on that machine.
+      await db.query(`INSERT INTO connections (user_id, provider, status) VALUES ($1, 'anthropic', 'revoked')
+        ON CONFLICT (user_id, provider) DO UPDATE SET status = 'error'`, [userId]);
       try {
-        await db.query(`INSERT INTO connections (user_id, provider, secret_ref) VALUES ($1, 'anthropic', $2)
-          ON CONFLICT (user_id, provider) DO UPDATE SET secret_ref = excluded.secret_ref, status = 'active'`, [userId, ref]);
-        await provisioner.applyClaudeKey(userId);
-        const r = await look(userId);
+        if (!old) await forget(userId);
+        checkedAt.set(userId, Date.now());
+        const r = await provisioner.tryClaudeKey(userId, key.trim(), async (check) => {
+          if (!works(check)) return false;
+          await vault.set(ref, key.trim());
+          try {
+            await db.query(`WITH k AS (UPDATE connections SET secret_ref = $2, status = 'active' WHERE user_id = $1 AND provider = 'anthropic')
+              UPDATE users SET claude_auth = 'api_key', claude_signed_in = true, claude_checked_at = now() WHERE id = $1`, [userId, ref]);
+          } catch (err) {
+            await (old ? vault.set(ref, old) : vault.delete(ref));
+            throw err;
+          }
+          return true;
+        });
         if (works(r)) return r;
-        await dropKey(userId);
+        // The machine is back to what it had.
+        if (old) await keyStands(userId);
+        else await db.query("DELETE FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
         return ['busy', 'error'].includes(r.reason) ? { ...r, reason: 'key_unchecked' } : r;
       } catch (err) {
-        await dropKey(userId).catch((e) => log('key removal failed', { user: userId, error: e.name }));
+        await settleKey(userId).catch((e) => log('key not settled', { user: userId, error: e.name }));
         throw err;
       }
     }),
@@ -199,8 +229,8 @@ export const claudeKeyFrom = ({ db, vault }) => async (userId, { forPolicy = fal
   const { rows } = await db.query("SELECT secret_ref, status FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
   if (!rows[0]) return null;
   if (rows[0].status !== 'active') {
-    if (forPolicy) return null;
-    throw new Error("the user's own API key is still being removed from their sandbox");
+    if (!forPolicy) throw new Error("the user's own API key is still being changed or removed in their sandbox");
+    if (rows[0].status === 'revoked') return null;
   }
   const key = await vault?.get(rows[0].secret_ref);
   // Never fall back to the user's plan when they chose a key.

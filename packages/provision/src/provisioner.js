@@ -306,6 +306,20 @@ export function createProvisioner({
     return out;
   }
 
+  /** One request to Claude with no tools, in a sandbox that is up. */
+  async function ask(userId, s, ownKey) {
+    let stdout = '';
+    let exitCode;
+    await alone(userId, s, 'check', async (handle) => {
+      const proc = await api.run(s.id, [groupBin, 'start', handle, RUN_USER.name, 'env', ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : []), ...CHECK_ARGV],
+        { user: 'root', cwd: '/', timeoutSeconds: 120 });
+      const dec = new TextDecoder();
+      for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
+      ({ exitCode } = await proc.wait());
+    });
+    return readCheck({ stdout, exitCode, ownKey });
+  }
+
   return {
     names,
     mountsFor,
@@ -541,17 +555,29 @@ export function createProvisioner({
       const user = await loadUser(userId);
       needApproved(user.sandboxImageId);
       const ownKey = !!await claudeKey(userId);
+      return ask(userId, await wake(user), ownKey);
+    }),
+
+    /**
+     * Try a key that isn't the user's yet: put it into the egress policy, check it, and let `keep` decide from the
+     * answer and save it. Unless that returns true, the policy from before is put back, without needing the store.
+     * If this rejects, the policy may still hold the new key: call applyClaudeKey before Claude is used again.
+     * @param {(check: { ok: boolean, reason: string|null, detail: string|null }) => Promise<boolean>} keep
+     */
+    tryClaudeKey: (userId, key, keep) => exclusive(userId, async () => {
+      const user = await loadUser(userId);
+      needApproved(user.sandboxImageId);
+      const before = await networkOf(userId, user.sandboxImageId);
       const s = await wake(user);
-      let stdout = '';
-      let exitCode;
-      await alone(userId, s, 'check', async (handle) => {
-        const proc = await api.run(s.id, [groupBin, 'start', handle, RUN_USER.name, 'env', ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : []), ...CHECK_ARGV],
-          { user: 'root', cwd: '/', timeoutSeconds: 120 });
-        const dec = new TextDecoder();
-        for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
-        ({ exitCode } = await proc.wait());
-      });
-      return readCheck({ stdout, exitCode, ownKey });
+      let kept = false;
+      try {
+        await api.updateNetwork(s.id, networkWithKey(network, key));
+        const check = await ask(userId, s, true);
+        kept = await keep(check);
+        return check;
+      } finally {
+        if (!kept) await api.updateNetwork(s.id, before ?? {});
+      }
     }),
 
     /** Put the user's current choice (own API key or not) into the sandbox's egress policy. No run is going on then. */

@@ -30,7 +30,7 @@ const url = await createConnectLink(db, { origin, surface: 'slack', workspaceId,
 | Another site can't use the session, for requests or the terminal | "other sites and people…" |
 | No sign-in, check or key unless the person's own sandbox was made from the image that passed the gate. One from another image has to be replaced first; disks and bots stay | both "hard gate…" tests, `claude-login.test.js` |
 | One terminal per user; it ends with the page, its web session (also while starting) or the limits (10 minutes, 256 KB typed, 4 MB printed). A session ended by another server is noticed within 20 seconds | both "terminal…" tests, `packages/provision/test/claude-login.test.js` |
-| Plan tokens aren't accepted as keys; a key that isn't confirmed to work isn't kept; removing one clears the vault and the egress policy, and until that is confirmed Claude isn't used there | "own API key…" |
+| Plan tokens aren't accepted as keys; a new key reaches the vault only after Claude has answered with it, and a key it would replace stays in use until then; removing one clears the vault and the egress policy, and until that is confirmed Claude isn't used there | "own API key…" |
 
 Log lines are fixed words, a user id and an error's class. Never log an error's message here: it can quote what was sent.
 

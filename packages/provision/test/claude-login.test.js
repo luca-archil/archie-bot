@@ -150,6 +150,15 @@ test('readCheck: every other answer', () => {
   const of = (o, more) => readCheck({ stdout: said({ is_error: true, ...o }), exitCode: 1, ownKey: false, ...more });
   assert.deepEqual(of({ result: 'Invalid API key' }, { ownKey: true }), { ok: false, reason: 'key_rejected', detail: null });
   assert.equal(of({ result: "You've hit your weekly limit · resets 3pm" }).reason, 'usage_limit');
+  // A usage limit never hides a rejection, in whichever form and order the two come.
+  const limit = JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour' } });
+  const rejected = JSON.stringify({ type: 'assistant', error: 'authentication_failed', message: { content: [] } });
+  const invalid = said({ is_error: true, result: 'Invalid API key' }).trim();
+  const limited = said({ is_error: true, result: "You've hit your weekly limit" }).trim();
+  for (const lines of [[limit, invalid], [limit, rejected], [rejected, limit], [rejected, limited]]) {
+    assert.equal(readCheck({ stdout: lines.join('\n'), exitCode: 1, ownKey: true }).reason, 'key_rejected', lines.join());
+    assert.equal(readCheck({ stdout: lines.join('\n'), exitCode: 1, ownKey: false }).reason, 'not_signed_in');
+  }
   assert.deepEqual(of({ result: 'Your organization\u001b[31m has no access' }), { ok: false, reason: 'refused', detail: 'Your organization[31m has no access' });
   assert.equal(of({ result: 'x'.repeat(5000) }).detail.length, 300);
   assert.equal(readCheck({ stdout: 'garbage', exitCode: 1, ownKey: false }).reason, 'error');

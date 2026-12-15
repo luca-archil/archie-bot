@@ -150,6 +150,15 @@ function resetTextOf(said) {
   return `${day ? `${DAYS[day.toLowerCase()]} ` : ''}${time}${zone ? ` (${zone})` : ''}`;
 }
 
+/** Claude Code's own failure text: the result when it is an error, its error list, and stderr. */
+const failureText = (r, stderr) => [r?.is_error ? r.result : null, ...(Array.isArray(r?.errors) ? r.errors : []), stderr]
+  .filter((x) => typeof x === 'string')
+  .join('\n')
+  .replace(new RegExp(WARNING_RE.source, 'gi'), ''); // "run /login to renew" is not a failed login
+
+/** Anthropic turned the login or key down at some point, whatever else went wrong. */
+export const credentialRejected = (state, stderr = '') => state.authFailed || LOGIN_RE.test(failureText(state.result, stderr));
+
 /**
  * @param {ReturnType<typeof createStreamState>} state
  * @param {{ exitCode: number|null, signal: string|null, timedOut: boolean, overflow: string|null, stderr: string }} proc
@@ -166,11 +175,7 @@ export function classify(state, proc) {
   }
   if (r?.subtype === 'error_max_turns') return { ...out, reason: 'max_turns', reply: REPLIES.max_turns, error: 'reached --max-turns' };
 
-  // Claude Code's own failure text: the result when it is an error, its error list, and stderr.
-  const said = [r?.is_error ? r.result : null, ...(Array.isArray(r?.errors) ? r.errors : []), proc.stderr]
-    .filter((x) => typeof x === 'string')
-    .join('\n')
-    .replace(new RegExp(WARNING_RE.source, 'gi'), ''); // "run /login to renew" is not a failed login
+  const said = failureText(r, proc.stderr);
   if (SANDBOX_RE.test(said)) {
     return { ...out, reason: 'sandbox_unavailable', reply: REPLIES.sandbox_unavailable, error: 'Claude Code sandbox unavailable (needs bubblewrap and socat)' };
   }
@@ -186,7 +191,7 @@ export function classify(state, proc) {
     const when = limitHit.resetsAt ? ` It resets at ${limitHit.resetsAt.slice(11, 16)} UTC.` : limitHit.resetText ? ` It resets ${limitHit.resetText}.` : '';
     return { ...out, reason: 'usage_limit', reply: REPLIES.usage_limit + when, limitHit, error: 'usage limit reached' };
   }
-  if (state.authFailed || LOGIN_RE.test(said)) {
+  if (credentialRejected(state, proc.stderr)) {
     return { ...out, reason: 'login_expired', reply: REPLIES.login_expired, loginExpired: true, error: 'Claude login expired or not accepted' };
   }
   if (state.throttled) return { ...out, reason: 'throttled', reply: REPLIES.throttled, error: 'Claude API throttled the run (429/overloaded)' };

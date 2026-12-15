@@ -17,6 +17,7 @@ import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js
 const LOGIN_CODE = 'login-code-4f1d9a';
 const PRINTED = 'https://claude.ai/oauth/authorize?secret-looking-state';
 const API_KEY = `sk-ant-api03-${'k3yK3y_-'.repeat(8)}`;
+const OTHER_KEY = `sk-ant-api03-${'0th3r_-x'.repeat(8)}`;
 const said = (o) => `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', ...o })}\n`;
 
 let dir;
@@ -75,7 +76,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
       if (claude.broken) return { stdout: claude.broken, exitCode: 1 };
       if (claude.refusal) return { stdout: said({ is_error: true, result: claude.refusal }), exitCode: 1 };
       if (argv.some((a) => a.startsWith('ANTHROPIC_API_KEY='))) {
-        return rule?.transform.headers['x-api-key'] === API_KEY && claude.acceptKeys ? { stdout: said() } : { stdout: said({ is_error: true, result: 'Invalid API key' }), exitCode: 1 };
+        return [API_KEY, OTHER_KEY].includes(rule?.transform.headers['x-api-key']) && claude.acceptKeys ? { stdout: said() } : { stdout: said({ is_error: true, result: 'Invalid API key' }), exitCode: 1 };
       }
       return claude.signedIn ? { stdout: said() } : { stdout: said({ is_error: true, result: 'Not logged in · Please run /login' }), exitCode: 1 };
     },
@@ -429,7 +430,7 @@ test('own API key: plan tokens are refused, a rejected key is not kept, and remo
   w.claude.acceptKeys = false;
   assert.equal((await setKey(API_KEY)).reason, 'key_rejected');
   assert.ok(!policy().includes(API_KEY));
-  assert.deepEqual(JSON.parse(await readFile(w.file, 'utf8')), {});
+  await assert.rejects(stat(w.file), { code: 'ENOENT' }, 'it never got into the vault');
   assert.equal((await w.state(me)).claude.auth, null);
 
   w.claude.acceptKeys = true;
@@ -448,8 +449,8 @@ test('own API key: plan tokens are refused, a rejected key is not kept, and remo
   assert.equal((await w.post('/api/claude/check', {}, me)).status, 500);
   assert.deepEqual((await w.terminal(me)).messages, [{ error: 'failed' }]);
   const { rows: [{ user_id: user }] } = await db.query("SELECT user_id FROM connections WHERE status = 'revoked'");
-  await assert.rejects(w.provisioner.checkClaude(user), /still being removed/);
-  await assert.rejects(w.provisioner.openLogin(user, { cols: 80, rows: 24, onOutput: () => {} }), /still being removed/);
+  await assert.rejects(w.provisioner.checkClaude(user), /still being changed or removed/);
+  await assert.rejects(w.provisioner.openLogin(user, { cols: 80, rows: 24, onOutput: () => {} }), /still being changed or removed/);
   assert.ok(!w.archil.calls.slice(n).some(([m]) => ['run', 'openTerminal'].includes(m)));
   w.archil.updateNetwork = updateNetwork;
   assert.equal((await w.post('/api/claude/key/remove', {}, me)).status, 200);
@@ -487,6 +488,83 @@ test('own API key: plan tokens are refused, a rejected key is not kept, and remo
   const you = await off.signIn();
   assert.equal((await off.machine(you)).ownKeyOpen, false);
   assert.deepEqual(await (await off.post('/api/claude/key', { key: API_KEY }, you)).json(), { error: 'not_configured' });
+});
+
+test('own API key: one that works is replaced only by one that works', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const setKey = async (key) => (await w.post('/api/claude/key', { key }, me)).json();
+  const policy = () => JSON.stringify([...w.archil.sandboxes.values()].map((s) => s.spec.network));
+  assert.equal((await setKey(API_KEY)).ok, true);
+  const before = await w.state(me);
+  const [ref] = Object.keys(JSON.parse(await readFile(w.file, 'utf8')));
+  const user = ref.split('/')[1];
+  const stands = async (why) => {
+    assert.equal(await w.vault.get(ref), API_KEY, why);
+    assert.ok(policy().includes(API_KEY) && !policy().includes(OTHER_KEY), why);
+    assert.deepEqual((await w.state(me)).claude, before.claude, why);
+    assert.equal((await w.provisioner.checkClaude(user)).ok, true, why);
+  };
+
+  const { run, updateNetwork } = w.archil;
+  w.claude.broken = said({ is_error: true, result: 'Invalid API key' });
+  assert.equal((await setKey(OTHER_KEY)).reason, 'key_rejected');
+  w.claude.broken = 'garbage';
+  assert.equal((await setKey(OTHER_KEY)).reason, 'key_unchecked');
+  w.claude.broken = null;
+  await stands('refused or unchecked');
+  w.archil.run = async (...a) => { if (a[1].includes('claude')) throw new Error('no answer'); return run(...a); };
+  assert.deepEqual(await setKey(OTHER_KEY), { error: 'failed' });
+  w.archil.run = run;
+  await stands('the check broke off');
+  const { query } = db;
+  db.query = async (sql, ...a) => { if (sql.includes("claude_auth = 'api_key'")) throw new Error('database is away'); return query.call(db, sql, ...a); };
+  try { assert.deepEqual(await setKey(OTHER_KEY), { error: 'failed' }); } finally { db.query = query; }
+  await stands('it could not be saved');
+
+  // The new key can't be taken off the machine again: Claude isn't used there until it is.
+  let calls = 0;
+  w.claude.broken = 'garbage';
+  w.archil.updateNetwork = async (...a) => { if (calls++) throw new Error('no answer'); return updateNetwork(...a); };
+  assert.deepEqual(await setKey(OTHER_KEY), { error: 'failed' });
+  w.claude.broken = null;
+  assert.ok(policy().includes(OTHER_KEY));
+  await assert.rejects(w.provisioner.checkClaude(user), /still being changed or removed/);
+  assert.equal((await w.post('/api/claude/check', {}, me)).status, 500);
+  w.archil.updateNetwork = updateNetwork;
+  await w.post('/api/claude/check', {}, me); // settles it first; the check itself may be too soon
+  await stands('settled later');
+
+  assert.equal((await setKey(OTHER_KEY)).ok, true);
+  assert.equal(await w.vault.get(ref), OTHER_KEY);
+  assert.ok(policy().includes(OTHER_KEY) && !policy().includes(API_KEY));
+});
+
+test('own API key: a first key is not left in the vault when the database goes away, whenever that happens', async (t) => {
+  const w = await start(t);
+  const { query } = db;
+  for (const from of [/INSERT INTO connections/, /INSERT INTO run_launches/, /claude_auth = 'api_key'/]) {
+    const me = await w.signIn();
+    await w.machine(me);
+    let away = false;
+    db.query = async (sql, ...a) => {
+      away ||= from.test(sql);
+      if (away) throw new Error('database is away');
+      return query.call(db, sql, ...a);
+    };
+    let res;
+    try { res = await (await w.post('/api/claude/key', { key: API_KEY }, me)).json(); } finally { db.query = query; }
+    assert.ok(away, String(from));
+    assert.deepEqual(res, { error: 'failed' });
+    assert.deepEqual(JSON.parse(await readFile(w.file, 'utf8').catch(() => '{}')), {}, String(from));
+    assert.ok(!JSON.stringify([...w.archil.sandboxes.values()].map((s) => s.spec.network)).includes(API_KEY), String(from));
+    assert.equal((await w.state(me)).claude.signedIn, false);
+    // Back again, the same key goes in normally and comes out again.
+    await query.call(db, 'DELETE FROM run_launches');
+    assert.equal((await (await w.post('/api/claude/key', { key: API_KEY }, me)).json()).ok, true);
+    assert.equal((await w.post('/api/claude/key/remove', {}, me)).status, 200);
+  }
 });
 
 test('bots: at most three, names are checked, and one that broke off is finished by asking again', async (t) => {
