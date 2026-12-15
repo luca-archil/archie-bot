@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+// archie-cc-run: run one bot event through Claude Code and print JSON lines on stdout:
+//   {"type":"text","text":"..."}  each text block of the reply as it arrives
+//   {"type":"result", ...}        the run's result (also in <bot>/runs/<id>/result.json)
+// The worker execs this inside the user's sandbox, as the user's uid.
+//
+//   archie-cc-run --bot-dir DIR --home-dir DIR [--user-dir DIR] --event '{"kind":"message","text":"hi"}'
+//                 [--run-id ID] [--resume SESSION_ID] [--max-turns N] [--max-ms MS] [--claude PATH]
+//                 [--local-folders]   plain folders instead of mounted disks (local dev only)
+import { parseArgs } from 'node:util';
+import { runClaudeCode } from '../src/index.js';
+
+const { values } = parseArgs({
+  options: {
+    'bot-dir': { type: 'string' },
+    'user-dir': { type: 'string' },
+    'home-dir': { type: 'string' },
+    event: { type: 'string' },
+    'run-id': { type: 'string' },
+    resume: { type: 'string' },
+    'max-turns': { type: 'string' },
+    'max-ms': { type: 'string' },
+    claude: { type: 'string' },
+    'local-folders': { type: 'boolean', default: false },
+  },
+});
+
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+try {
+  for (const k of ['bot-dir', 'home-dir', 'event']) if (!values[k]) throw new Error(`--${k} is required`);
+  const limits = {};
+  if (values['max-turns']) limits.maxTurns = Number(values['max-turns']);
+  if (values['max-ms']) limits.maxMs = Number(values['max-ms']);
+  const result = await runClaudeCode({
+    botDir: values['bot-dir'],
+    userDir: values['user-dir'] ?? null,
+    homeDir: values['home-dir'],
+    event: JSON.parse(values.event),
+    runId: values['run-id'],
+    resumeSessionId: values.resume ?? null,
+    limits,
+    claudeBin: values.claude ?? 'claude',
+    allowSharedFilesystem: values['local-folders'],
+    onText: (text) => emit({ type: 'text', text }),
+  });
+  emit({ type: 'result', ...result });
+  process.exitCode = result.status === 'succeeded' ? 0 : 1;
+} catch (err) {
+  process.stderr.write(`archie-cc-run: ${err.message}\n`);
+  process.exitCode = 2;
+}

@@ -1,0 +1,7 @@
+// archie-cc-run: one bot run through the unmodified Claude Code CLI on the user's own login.
+export { runClaudeCode, DEFAULT_LIMITS, HOOK_PATH } from './run.js';
+export { buildSettings, DEFAULT_ALLOW, shellQuote } from './settings.js';
+export { buildAppendedPrompt, eventPrompt, rules, PROMPT_FILE_BYTES } from './prompt.js';
+export { createStreamState, classify, usageOf, REPLIES } from './stream.js';
+export { decide as guardDecision } from './guard-hook.js';
+export { runProcess, PROC_LIMITS } from './proc.js';

@@ -1,0 +1,203 @@
+// One bot run on the user's own Claude login, through the unmodified Claude Code CLI (`claude -p`).
+// Runs inside the user's sandbox as the user's uid: cwd is the bot's disk, HOME is the user's home disk
+// (where Claude Code keeps its login). This module never opens anything under HOME itself: it only
+// passes HOME to Claude Code and names ~/.claude in deny rules. It never logs Claude Code's stderr.
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { TRIGGER_KINDS } from '@archie/core';
+import { createScope, BOT_ROOT } from '@archie/runtime';
+import { buildSettings, shellQuote, DEFAULT_ALLOW } from './settings.js';
+import { buildAppendedPrompt, eventPrompt } from './prompt.js';
+import { runProcess } from './proc.js';
+import { createStreamState, classify, usageOf, REPLIES } from './stream.js';
+
+export const DEFAULT_LIMITS = Object.freeze({
+  maxTurns: 25, // --max-turns
+  maxMs: 10 * 60_000, // wall clock; the process group is killed at the limit
+});
+
+export const HOOK_PATH = fileURLToPath(new URL('./guard-hook.js', import.meta.url));
+/** Is one of the two folders the other or inside it? */
+function overlaps(a, b) {
+  const inside = (x, y) => {
+    const rel = path.relative(y, x);
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  };
+  return inside(a, b) || inside(b, a);
+}
+
+const RUN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * @param {object} o
+ * @param {string} o.botDir                 the bot's disk (cwd of the run)
+ * @param {string|null} [o.userDir]         the user's profile disk (read-only for the bot)
+ * @param {string} o.homeDir                the user's home disk; Claude Code's login lives under it
+ * @param {{ kind: string, text?: string }} o.event
+ * @param {string} [o.runId]
+ * @param {string|null} [o.resumeSessionId] the thread's Claude Code session: --resume it; else a new one
+ * @param {Partial<typeof DEFAULT_LIMITS>} [o.limits]
+ * @param {string[]} [o.allow]              tools this bot may use (Claude Code rule syntax)
+ * @param {string} [o.claudeBin]
+ * @param {(text: string) => void} [o.onText] each text block of the reply as it arrives
+ * @param {() => Date} [o.now]
+ * @param {boolean} [o.allowSharedFilesystem] local dev and tests only (see @archie/runtime scope.js)
+ */
+export async function runClaudeCode({
+  botDir,
+  userDir = null,
+  homeDir,
+  event,
+  runId = randomUUID(),
+  resumeSessionId = null,
+  limits: limitsIn = {},
+  allow = DEFAULT_ALLOW,
+  claudeBin = 'claude',
+  onText = () => {},
+  now = () => new Date(),
+  allowSharedFilesystem = false,
+}) {
+  if (!RUN_ID_RE.test(runId)) throw new Error(`bad run id: ${runId}`);
+  if (!event || !TRIGGER_KINDS.includes(event.kind)) throw new Error(`unknown event kind: ${event?.kind}`);
+  if (resumeSessionId !== null && !SESSION_RE.test(resumeSessionId)) throw new Error('resumeSessionId must be a session UUID');
+  if (typeof homeDir !== 'string' || !path.isAbsolute(homeDir)) throw new Error('homeDir must be an absolute path');
+  const limits = { ...DEFAULT_LIMITS, ...limitsIn };
+  if (!Number.isInteger(limits.maxTurns) || limits.maxTurns < 1) throw new Error('limits.maxTurns must be a positive integer');
+  if (!(limits.maxMs > 0)) throw new Error('limits.maxMs must be positive');
+
+  const scope = await createScope({ botDir, userDir, allowSharedFilesystem });
+  const real = { botDir: scope.roots[0].real, userDir: userDir ? scope.roots[1].real : null };
+  for (const d of [real.botDir, real.userDir].filter(Boolean)) {
+    if (overlaps(d, path.resolve(homeDir))) {
+      await scope.close();
+      throw new Error('the home disk must be separate from the bot and profile disks');
+    }
+  }
+
+  const sessionId = resumeSessionId ?? randomUUID();
+  const startedAt = now().toISOString();
+  const result = {
+    runId,
+    sessionId,
+    status: 'failed',
+    reason: 'error',
+    reply: REPLIES.error,
+    turns: 0,
+    usage: usageOf(null),
+    error: null,
+    limitHit: null,
+    loginWarning: null,
+    loginExpired: false,
+    permissionDenials: [],
+  };
+
+  // Log files are created inside the run folder's handle (no links followed), like @archie/runtime.
+  let logDir;
+  let transcript;
+  try {
+    logDir = await scope.makeDirExclusive(`${BOT_ROOT}/runs/${runId}`, { system: true });
+    transcript = await scope.openFileAt(logDir, 'transcript.jsonl', { write: true, append: true, exclusive: true });
+  } catch (err) {
+    if (logDir) await logDir.close();
+    await scope.close();
+    throw err;
+  }
+  const writeLog = async (name, data) => {
+    const fh = await scope.openFileAt(logDir, name, { write: true, exclusive: true });
+    try {
+      await fh.writeFile(JSON.stringify(data, null, 2));
+    } finally {
+      await fh.close();
+    }
+  };
+  let logChain = Promise.resolve();
+  const log = (entry) => {
+    logChain = logChain.then(() => transcript.appendFile(JSON.stringify(entry) + '\n'));
+  };
+
+  try {
+    await writeLog('event.json', { runId, event, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
+
+    const hookCommand = `${shellQuote(process.execPath)} ${shellQuote(HOOK_PATH)} --home ${shellQuote(homeDir)}`;
+    const settings = buildSettings({ botDir: real.botDir, homeDir, hookCommand, allow });
+    const settingsJson = JSON.stringify(settings, null, 2);
+    // The bot's own copy, rewritten every run (through the scope, so a planted link isn't followed).
+    const fh = await scope.openFile(`${BOT_ROOT}/.claude/settings.json`, { write: true });
+    try {
+      await fh.writeFile(settingsJson);
+    } finally {
+      await fh.close();
+    }
+
+    const args = [
+      '-p',
+      eventPrompt(event, { runId, now: now() }),
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      ...(resumeSessionId ? ['--resume', resumeSessionId] : ['--session-id', sessionId]),
+      '--max-turns',
+      String(limits.maxTurns),
+      '--permission-mode',
+      'dontAsk',
+      '--settings',
+      settingsJson,
+      '--setting-sources',
+      'project',
+      '--strict-mcp-config',
+      '--append-system-prompt',
+      await buildAppendedPrompt(scope, real),
+      ...(real.userDir ? ['--add-dir', real.userDir] : []),
+    ];
+
+    const state = createStreamState();
+    let proc;
+    try {
+      proc = await runProcess({
+        bin: claudeBin,
+        args,
+        cwd: real.botDir,
+        env: {
+          HOME: homeDir,
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+          DISABLE_AUTOUPDATER: '1',
+        },
+        timeoutMs: limits.maxMs,
+        onLine: (line) => {
+          const { event: ev, texts } = state.push(line);
+          log(ev ? { at: now().toISOString(), event: ev } : { at: now().toISOString(), unparsed: line.slice(0, 2000) });
+          for (const t of texts) onText(t);
+        },
+      });
+    } catch (err) {
+      const missing = err.code === 'ENOENT';
+      Object.assign(result, { error: missing ? `claude not found (${claudeBin})` : `could not start claude: ${err.message}` });
+      return result;
+    }
+    const r = state.result;
+    Object.assign(result, classify(state, proc), {
+      sessionId: state.sessionId ?? sessionId,
+      turns: Number.isInteger(r?.num_turns) ? r.num_turns : 0,
+      usage: usageOf(r),
+      permissionDenials: Array.isArray(r?.permission_denials)
+        ? r.permission_denials.map((d) => ({ tool: d?.tool_name ?? null, toolUseId: d?.tool_use_id ?? null }))
+        : [],
+    });
+    return result;
+  } catch (err) {
+    Object.assign(result, { status: 'failed', reason: 'error', reply: REPLIES.error, error: String(err?.message ?? err) });
+    return result;
+  } finally {
+    try {
+      await logChain;
+      await writeLog('result.json', { ...result, startedAt, finishedAt: now().toISOString(), limits });
+    } finally {
+      await transcript.close();
+      await logDir.close();
+      await scope.close();
+    }
+  }
+}
