@@ -1,0 +1,12 @@
+{
+  "name": "@archie/runtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "dependencies": {
+    "@archie/core": "0.0.0"
+  }
+}

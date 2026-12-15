@@ -1,0 +1,31 @@
+{
+  "name": "archie-bot",
+  "private": true,
+  "type": "module",
+  "description": "Personal bots that sleep, wake on a message, schedule, task or watch, and live in Slack and Discord.",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/core",
+    "packages/db",
+    "runtime",
+    "apps/gateway",
+    "apps/worker"
+  ],
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"packages/*/test/*.test.js\" \"apps/*/test/*.test.js\"",
+    "lint": "eslint .",
+    "migrate": "node packages/db/bin/migrate.js up",
+    "migrate:down": "node packages/db/bin/migrate.js down",
+    "db:up": "docker compose up -d postgres",
+    "db:down": "docker compose down",
+    "dev:gateway": "node apps/gateway/src/main.js",
+    "dev:worker": "node apps/worker/src/main.js"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0"
+  }
+}
