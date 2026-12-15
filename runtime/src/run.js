@@ -1,18 +1,18 @@
 // One run of a bot: wake on an event, loop model turns and tool calls until the model is done or the
 // budget runs out, log everything under runs/<id>/ on the bot's disk, and return the reply.
 // The control plane makes sure only one run per bot happens at a time (runs_one_running_per_bot_idx).
-import { mkdir, writeFile, appendFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import path from 'node:path';
 import { assertImplements, PROVIDER_METHODS, TRIGGER_KINDS } from '@archie/core';
-import { createScope } from './scope.js';
+import { createScope, BOT_ROOT } from './scope.js';
 import { TOOL_DEFS, runTool } from './tools.js';
 import { buildSystemPrompt, eventMessage } from './prompt.js';
 
 export const DEFAULT_BUDGET = Object.freeze({
   maxTurns: 25, // model calls per run
-  maxTokens: 400_000, // input (incl. cached) + output tokens, summed over the run's model calls
-  maxMs: 10 * 60_000, // wall clock
+  // Input (incl. cached) + output tokens, summed over the run's model calls. A threshold, not a hard
+  // cap: once reached, no new model call or tool call starts, but a turn already in flight can cross it.
+  maxTokens: 400_000,
+  maxMs: 10 * 60_000, // wall clock for the whole run: setup, model calls and tools
 });
 
 export const REPLIES = Object.freeze({
@@ -49,39 +49,52 @@ export async function runBot({ botDir, userDir = null, provider, event, runId, b
   if (!event || !TRIGGER_KINDS.includes(event.kind)) throw new TypeError(`event.kind must be one of ${TRIGGER_KINDS.join(', ')}`);
   if (event.text !== undefined && typeof event.text !== 'string') throw new TypeError('event.text must be a string');
   const limits = { ...DEFAULT_BUDGET, ...budget };
+  const deadline = Date.now() + limits.maxMs;
   runId ??= newRunId(now());
   if (!RUN_ID_RE.test(runId)) throw new TypeError(`bad runId "${runId}"`);
 
   const scope = await createScope({ botDir, userDir });
-  const runDir = path.join(scope.roots[0].real, 'runs', runId);
-  await mkdir(path.dirname(runDir), { recursive: true });
-  await mkdir(runDir); // fails if this run id was used before
-  const startedAt = now();
-  const log = (entry) => appendFile(path.join(runDir, 'transcript.jsonl'), JSON.stringify(entry) + '\n');
-  await writeFile(path.join(runDir, 'event.json'), JSON.stringify({ runId, event, startedAt }, null, 2));
+  const logDir = `${BOT_ROOT}/runs/${runId}`;
+  let transcript;
+  try {
+    // Run logs go through the scope too (no links followed); the folder must be new.
+    await (await scope.makeDirExclusive(logDir, { system: true })).close();
+    transcript = await scope.openFile(`${logDir}/transcript.jsonl`, { write: true, append: true, exclusive: true, system: true });
+  } catch (err) {
+    await scope.close();
+    throw err;
+  }
+  const writeLog = async (name, data) => {
+    const fh = await scope.openFile(`${logDir}/${name}`, { write: true, exclusive: true, system: true });
+    try {
+      await fh.writeFile(JSON.stringify(data, null, 2));
+    } finally {
+      await fh.close();
+    }
+  };
+  const log = (entry) => transcript.appendFile(JSON.stringify(entry) + '\n');
 
+  const startedAt = now();
   const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   const result = { runId, status: 'failed', reason: 'error', reply: REPLIES.error, turns: 0, usage, error: null };
-  const deadline = Date.now() + limits.maxMs;
+  const stopForBudget = () => Object.assign(result, { reason: 'budget', reply: REPLIES.budget });
+  const overTokens = () => usage.inputTokens + usage.outputTokens >= limits.maxTokens;
 
   try {
-    const system = await buildSystemPrompt({ botDir: scope.roots[0].real, userDir: scope.roots[1]?.real ?? null });
+    await writeLog('event.json', { runId, event, startedAt });
+    const system = await buildSystemPrompt(scope);
     const messages = [{ role: 'user', content: [{ type: 'text', text: eventMessage(event, { runId, now: startedAt }) }] }];
     await log({ type: 'message', message: messages[0] });
 
-    for (;;) {
-      const overBudget =
-        result.turns >= limits.maxTurns ||
-        usage.inputTokens + usage.outputTokens >= limits.maxTokens ||
-        Date.now() >= deadline;
-      if (overBudget) {
-        Object.assign(result, { reason: 'budget', reply: REPLIES.budget });
+    loop: for (;;) {
+      if (result.turns >= limits.maxTurns || overTokens() || Date.now() >= deadline) {
+        stopForBudget();
         break;
       }
 
       const turn = await withDeadline((signal) => provider.step({ system, messages, tools: TOOL_DEFS, signal }), deadline);
       if (turn === TIMED_OUT) {
-        Object.assign(result, { reason: 'budget', reply: REPLIES.budget });
+        stopForBudget();
         break;
       }
       result.turns++;
@@ -103,14 +116,23 @@ export async function runBot({ botDir, userDir = null, provider, event, runId, b
         break;
       }
       if (turn.stopReason !== 'tool_use' || !calls.length) {
+        // A finished answer counts even if this last turn crossed the token threshold.
         Object.assign(result, { status: 'succeeded', reason: null, reply: textOf(turn.content) || '(no reply)' });
+        break;
+      }
+      if (overTokens()) {
+        stopForBudget(); // don't start tools whose results could never be sent back
         break;
       }
 
       // All results of one turn go back in a single user message.
       const results = [];
       for (const call of calls) {
-        const { content, isError } = await runTool(scope, call.name, call.input);
+        if (Date.now() >= deadline) {
+          stopForBudget();
+          break loop;
+        }
+        const { content, isError } = await runTool(scope, call.name, call.input, { deadline });
         results.push({ type: 'tool_result', id: call.id, content, ...(isError ? { isError: true } : {}) });
       }
       const toolMessage = { role: 'user', content: results };
@@ -120,11 +142,12 @@ export async function runBot({ botDir, userDir = null, provider, event, runId, b
   } catch (err) {
     Object.assign(result, { status: 'failed', reason: 'error', reply: REPLIES.error, error: String(err?.message ?? err) });
   } finally {
-    const finishedAt = now();
-    await writeFile(
-      path.join(runDir, 'result.json'),
-      JSON.stringify({ ...result, startedAt, finishedAt, limits }, null, 2),
-    );
+    try {
+      await writeLog('result.json', { ...result, startedAt, finishedAt: now(), limits });
+    } finally {
+      await transcript.close();
+      await scope.close();
+    }
   }
   return result;
 }
