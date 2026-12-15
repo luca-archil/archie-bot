@@ -44,8 +44,12 @@ jobs:
       # The runtime's mount-boundary tests bind-mount folders inside a private user+mount namespace
       # (unshare -rm). Ubuntu's AppArmor blocks unprivileged user namespaces by default; allow them on
       # this throwaway runner. With CI set, those tests fail instead of skipping if this doesn't work.
+      # Claude Code's Bash sandbox (bubblewrap + its seccomp helper) also nests a user namespace, which needs
+      # the "unconfined" restriction lifted too.
       - name: Allow unprivileged user namespaces
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_unconfined=0
       # runtime-cc's real-binary test runs the published Claude Code CLI with an empty home (no login, so no
       # model call) to check that config planted on a bot's disk isn't loaded. Its Bash sandbox needs
       # bubblewrap and socat. The version is pinned to the one the runner was checked against.
