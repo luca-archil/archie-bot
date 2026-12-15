@@ -9,9 +9,9 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createArchilApi, createProvisioner, createMemoryStore, namesFor, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from '../src/index.js';
+import { createArchilApi, createProvisioner, createMemoryStore, namesFor, DEFAULT_NETWORK, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from '../src/index.js';
 import { REPO_ROOT } from '../src/image.js';
-import { fileInArchive, imageSource, inventory, openJournal, startGuard } from '../scripts/lib/archil-guard.mjs';
+import { causeOf, fileInArchive, imageSource, inventory, openJournal, startGuard } from '../scripts/lib/archil-guard.mjs';
 import { claimRun, cleanupRun, compare, loadRun, planNames, runPlan, startJournal } from '../scripts/shared-account.mjs';
 import { checkedArgv, uncheckedArgv, MOUNTS_REFUSED } from '../scripts/lib/mount-check.mjs';
 import { startFakeArchil } from './fake-archil-http.mjs';
@@ -75,7 +75,7 @@ test('guard: a full provision, remount, pause and delete touches only what it cr
 
   const ours = new Set(saved.map((e) => e.id));
   const upload = w.up.requests.find((r) => r.path === '/signed-upload');
-  assert.deepEqual([upload.auth, upload.headers['x-amz-meta-a']], [undefined, 'b'], 'no key to the upload address, only its own headers');
+  assert.deepEqual([upload.auth, upload.headers['x-amz-checksum-sha256']], [undefined, 'secret-checksum'], 'no key to the upload address, only its own headers');
   for (const r of w.up.requests.filter((x) => x.method !== 'GET' && x !== upload)) {
     const id = /^\/(?:api\/(?:disks|sandboxes)\/)?((?:dsk-|[0-9a-f]{8}-)[^/]+)/.exec(r.path)?.[1];
     assert.ok(id ? ours.has(id) : ['/api/disks', '/api/sandboxes', '/api/images', '/api/images/contexts'].includes(r.path), `${r.method} ${r.path}`);
@@ -320,6 +320,76 @@ test('guard: an image that already exists is never adopted, rebuilt twice or use
 const isBuild = ({ method, path: p }) => method === 'POST' && p === '/api/images';
 const isImageRead = ({ method, path: p }) => method === 'GET' && p.startsWith('/api/images/');
 const builds = (w) => w.up.requests.filter(isBuild);
+
+const HEADERS = (upload_headers) => ({ path: p, body }) => (p !== '/api/images/contexts' ? null : { status: 200, json: { success: true,
+  data: { present: false, upload_url: 'http://127.0.0.1:1/u?X-Amz-Signature=secret-signature', upload_headers: upload_headers(body.size_bytes) } } });
+
+test("guard: upload headers that can't be sent as asked stop the run before the upload, and only names are recorded", async (t) => {
+  for (const [named, headers] of [
+    ['expect', () => ({ expect: '100-continue' })], ['transfer-encoding', () => ({ 'Transfer-Encoding': 'chunked' })],
+    ['connection', () => ({ connection: 'close' })], ['keep-alive', () => ({ 'keep-alive': 'secret-value' })], ['upgrade', () => ({ upgrade: 'secret-value' })],
+    ['content-length', (n) => ({ 'content-length': String(n + 1) })], ['content-length', (n) => ({ 'Content-Length': `${n}, ${n}` })],
+    ['content-length', (n) => ({ 'content-length': `${n}.0` })], ['content-length', () => ({ 'content-length': '' })],
+    ['content-length', (n) => ({ 'content-length': String(n), 'Content-Length': String(n) })],
+    ['x-amz-meta-a', () => ({ 'x-amz-meta-a': 'secret-value\nx: y' })], ['unusable name', () => ({ 'secret value': 'b' })],
+  ]) {
+    const w = await world(t, { intercept: HEADERS(headers) });
+    await assert.rejects(w.image(), new RegExp(named), named);
+    assert.equal(w.guard.halted().level, 'unclear', named);
+    assert.match(w.guard.halted().why, new RegExp(named));
+    assert.deepEqual(w.writes(), ['POST /api/images/contexts'], 'not uploaded, not built');
+    const journal = await readFile(w.journalFile, 'utf8');
+    assert.doesNotMatch(journal + w.guard.refused.join(), /secret|Signature/);
+    assert.ok(Array.isArray(w.journal.entries.find((e) => e.op === 'context').headers), 'the names are recorded');
+  }
+});
+
+test('guard: the upload carries the headers Archil asked for; a failed one is recorded without its address or signature', async (t) => {
+  const w = await world(t);
+  await w.image();
+  const { headers } = w.up.requests.find((r) => r.path === '/signed-upload');
+  assert.equal(headers['x-amz-checksum-sha256'], 'secret-checksum');
+  assert.deepEqual(w.journal.entries.find((e) => e.op === 'context').headers, ['content-length', 'x-amz-checksum-sha256']);
+  assert.doesNotMatch(await readFile(w.journalFile, 'utf8'), /secret|Signature/);
+
+  const denied = '<Error><Code>SignatureDoesNotMatch</Code><StringToSign>secret-string</StringToSign></Error>';
+  for (const [answer, why] of [[{ status: 403, raw: denied }, /^context upload answered HTTP 403 SignatureDoesNotMatch$/], ['hang-up', /^context upload: [A-Z_]+(: [\w ]+)?$/]]) {
+    const b = await world(t, { intercept: ({ path: p }) => (p === '/signed-upload' ? answer : null) });
+    const err = await b.image().then(() => null, (e) => e);
+    assert.match(b.guard.halted().why, why);
+    assert.deepEqual(b.writes(), ['POST /api/images/contexts', 'PUT /signed-upload'], 'sent once, not built');
+    assert.doesNotMatch(await readFile(b.journalFile, 'utf8') + err.message, /secret/);
+    if (answer === 'hang-up') assert.deepEqual(b.journal.entries.filter((e) => e.op === 'error').map((e) => [e.method, e.path]), [['PUT', '/upload']]);
+  }
+});
+
+test("guard: the HTTP library the SDK brings in doesn't resend a write that failed", async (t) => {
+  const w = await world(t);
+  const { id } = await w.api.createDisk({ name: w.names.disks[0] }); // also loads that library
+  const s = await w.api.createSandbox({ name: w.names.sandboxes[0], imageId: (await w.image()).imageId, network: DEFAULT_NETWORK, mounts: [{ diskId: id, path: '/x' }] });
+  const busy = (status) => ({ status, json: { success: false, error: 'busy' } });
+  for (const [method, p, answer] of [['POST', `/api/sandboxes/${s.id}/pause`, busy(429)], ['POST', `/api/sandboxes/${s.id}/pause`, busy(503)],
+    ['POST', `/api/sandboxes/${s.id}/pause`, 'hang-up'], ['DELETE', `/api/sandboxes/${s.id}`, busy(502)], ['DELETE', `/api/sandboxes/${s.id}`, 'hang-up']]) {
+    w.hook.fn = (r) => (r.method === method && r.path === p ? answer : null);
+    const n = w.writes().length;
+    await raw(w.guard, method, p);
+    assert.deepEqual(w.writes().slice(n), [`${method} ${p}`], `${method} ${answer.status ?? answer}`);
+  }
+  for (const answer of [busy(429), busy(503), 'hang-up']) {
+    const c = await world(t, { intercept: ({ method, path: p }) => (method === 'POST' && p === '/api/images' ? answer : null) });
+    await assert.rejects(c.image());
+    assert.equal(c.writes().filter((x) => x === 'POST /api/images').length, 1, `one build request after ${answer.status ?? answer}`);
+  }
+});
+
+test('the cause of a failed request is logged without addresses', () => {
+  const failed = (cause) => Object.assign(new TypeError('fetch failed'), { cause });
+  const e = (message, code) => Object.assign(new Error(message), code ? { code } : {});
+  assert.equal(causeOf(failed(e('invalid content-length header', 'UND_ERR_INVALID_ARG'))), 'UND_ERR_INVALID_ARG: invalid content-length header');
+  assert.equal(causeOf(failed(e('Connect Timeout Error (https://x/?sig=1)', 'UND_ERR_CONNECT_TIMEOUT'))), 'UND_ERR_CONNECT_TIMEOUT');
+  assert.equal(causeOf(failed(e('connect ECONNREFUSED 10.0.0.1', 'ECONNREFUSED'))), 'ECONNREFUSED');
+  assert.equal(causeOf(e('Failed to parse URL from https://x/?sig=1')), 'Error');
+});
 
 test("guard: each run has its own random value, and it is in the Dockerfile and the context Archil gets", async (t) => {
   const seen = [];
@@ -914,6 +984,15 @@ test('rehearsal: the whole run passes against the fake with one build, exec incl
   assert.equal(r.summary.images.length, 1);
   for (const x of r.up.requests.filter((y) => y.method === 'POST' && y.path === '/api/sandboxes')) assert.equal(x.body.image_id, r.summary.images[0]);
   assert.deepEqual([r.summary.leftOpen, r.summary.oursLeft, r.summary.othersGone, r.summary.othersNew, r.summary.othersStatusChanged], [[], [], [], [], []]);
+});
+
+test("rehearsal: upload headers that can't be sent end the run with the reason in its summary, and nothing is created", async (t) => {
+  const r = await rehearse(t, { intercept: HEADERS(() => ({ expect: '100-continue' })) });
+  assert.equal(r.code, 1);
+  assert.match(r.summary.error, /wants the header expect/);
+  assert.equal(r.summary.errorCause, 'archie_guard');
+  assert.equal(r.summary.halted.level, 'unclear');
+  assert.equal(r.journal.filter((e) => ['intent', 'created'].includes(e.op)).length, 0);
 });
 
 test('rehearsal: a failed gate cleans up and skips the repro; an interrupted build creates nothing', async (t) => {

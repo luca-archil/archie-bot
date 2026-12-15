@@ -42,6 +42,34 @@ const dataOf = (text) => { const j = parse(text); return isObject(j) && j.succes
 const canonical = (x) => JSON.stringify(x, (_k, v) => (isObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 
+/**
+ * Why a request failed, safe to log: the underlying code, and the text only of the HTTP library's own errors when it
+ * holds no address. Other messages can quote a URL, and an upload URL carries a signature.
+ */
+export function causeOf(err) {
+  const c = err?.cause ?? err;
+  const code = typeof c?.code === 'string' ? c.code : c?.name ?? 'unknown';
+  return code.startsWith('UND_ERR_') && /^[\w ,.'()-]{1,200}$/.test(c.message) ? `${code}: ${c.message}` : code;
+}
+
+/**
+ * Why we can't send these headers with a body of `size` bytes, or null. Names only, never values: they can be signed.
+ * The HTTP library the SDK brings in also serves this process's own fetch. It refuses the headers listed here.
+ */
+export function uploadHeaderProblem(headers, size) {
+  const seen = new Set();
+  for (const [name, value] of Object.entries(headers)) {
+    const k = name.toLowerCase();
+    if (!/^[a-z0-9_-]+$/.test(k)) return 'the upload address wants a header with an unusable name';
+    if (seen.has(k)) return `the upload address wants the header ${k} twice`;
+    seen.add(k);
+    if (['expect', 'transfer-encoding', 'connection', 'keep-alive', 'upgrade'].includes(k)) return `the upload address wants the header ${k}, which can't be sent from here`;
+    if (k === 'content-length' && !(/^\d+$/.test(value) && Number(value) === size)) return "the upload address wants a content-length that isn't the size of our build context";
+    try { new Headers({ [k]: value }); } catch { return `the upload address wants the header ${k} with a value that can't be sent`; }
+  }
+  return null;
+}
+
 /** The `source` Archil gives a Dockerfile image: a hash of the Dockerfile, a NUL, and the context as sent. */
 export const imageSource = (dockerfile, context) => `dockerfile@sha256:${sha256(`${dockerfile}\0${context}`)}`;
 
@@ -184,7 +212,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       res = await call('POST', url, { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       text = await res.text();
     } catch (err) {
-      outcome('unclear', 'unclear', `no clear answer (${err.name}: ${err.cause?.code ?? err.message})`);
+      outcome('unclear', 'unclear', `no clear answer (${err.name}: ${causeOf(err)})`);
       throw err;
     }
     const { status } = res;
@@ -313,7 +341,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       onlyKeys(body, new Set(['sha256', 'size_bytes']), 'context');
       if (context) refuse('only one build context per run');
       context = { sha256: body.sha256, size: body.size_bytes, done: false };
-      const r = await pass(upstream).catch((err) => { halt('unclear', `build context: ${err.message}`); throw err; });
+      const r = await pass(upstream).catch((err) => { halt('unclear', `build context: ${causeOf(err)}`); throw err; });
       const data = dataOf(r.text);
       // It holds this run's random value, so Archil can't have it already.
       if (r.status === 200 && isObject(data) && data.present === true) { halt('refused', 'the build context already exists'); refuse('the build context already exists; not ours'); }
@@ -326,9 +354,13 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
         halt('unclear', `build context answered HTTP ${r.status} without a usable upload address`);
         refuse('no usable upload address for the build context');
       }
-      Object.assign(context, { url: data.upload_url, headers: given });
-      journal.add({ op: 'context', sha256: context.sha256, size: context.size, host: dest.host });
-      return { status: r.status, text: JSON.stringify({ success: true, data: { ...data, upload_url: `${base}/upload` } }) };
+      const names = Object.keys(given).map((k) => (/^[\w-]+$/.test(k) ? k.toLowerCase() : '(unusable name)')).sort();
+      journal.add({ op: 'context', sha256: context.sha256, size: context.size, host: dest.host, headers: names });
+      const problem = uploadHeaderProblem(given, context.size);
+      if (problem) { halt('unclear', problem); refuse(problem); }
+      // content-length is left to fetch, which sets it from the body. The SDK gets no headers: the guard sends them.
+      Object.assign(context, { url: data.upload_url, headers: Object.fromEntries(Object.entries(given).filter(([k]) => k.toLowerCase() !== 'content-length')) });
+      return { status: r.status, text: JSON.stringify({ success: true, data: { present: false, upload_url: `${base}/upload`, upload_headers: {} } }) };
     }
     if (at === 'PUT /upload' && context?.url && !context.done) {
       canCreate();
@@ -336,10 +368,12 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       if (fileInArchive(raw, 'archie-run')?.trim() !== imageNonce) refuse("the build context doesn't carry this run's random value");
       const { url: to, headers: given } = context;
       context.url = null; // once
-      const r = await pass(to, { auth: false, headers: given }).catch((err) => { halt('unclear', `context upload: ${err.message}`); throw err; });
-      if (r.status >= 300) halt('unclear', `context upload answered HTTP ${r.status}`);
+      const r = await pass(to, { auth: false, headers: given }).catch((err) => { halt('unclear', `context upload: ${causeOf(err)}`); throw err; });
+      // A storage error can quote the signature, so only its code is passed on.
+      const said = r.status < 300 ? '' : `context upload answered HTTP ${r.status} ${/<Code>([A-Za-z]{1,64})<\/Code>/.exec(r.text)?.[1] ?? ''}`.trim();
+      if (said) halt('unclear', said);
       else context.done = true;
-      return r;
+      return { status: r.status, text: said };
     }
     if ((m = /^PUT \/s3\/(dsk-[A-Za-z0-9]+)\/profile\/index\.md$/.exec(at))) {
       canCreate();
@@ -400,8 +434,9 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       if (req.method !== 'GET') journal.add({ op: 'call', method: req.method, path, status: r.status });
       reply(r.status, r.text, r.type ?? undefined);
     } catch (err) {
-      const why = err instanceof Refuse ? err.message : `no answer from Archil: ${err.cause?.code ?? err.message}`;
+      const why = err instanceof Refuse ? err.message : `no answer from Archil: ${causeOf(err)}`;
       if (err instanceof Refuse) { refused.push(why); journal.add({ op: 'blocked', method: req.method, path, why }); }
+      else journal.add({ op: 'error', method: req.method, path, why });
       // 403 for a refusal and for a lost write, so the SDK doesn't retry it; 502 (retried) only for reads.
       reply(err instanceof Refuse || req.method !== 'GET' ? 403 : 502, JSON.stringify({ success: false, error: `guard: ${why}`, code: 'archie_guard' }));
     }

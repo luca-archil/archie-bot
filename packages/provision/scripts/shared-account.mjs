@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createArchilApi, buildSandboxImage, namesFor } from '../src/index.js';
-import { inventory, openJournal, startGuard } from './lib/archil-guard.mjs';
+import { causeOf, inventory, openJournal, startGuard } from './lib/archil-guard.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
@@ -177,6 +177,7 @@ export async function runPlan({ plan, names, binding, dir, tree, target, s3Targe
     } else say('repro skipped: the gate did not pass cleanly');
   } catch (err) {
     summary.error = err.message;
+    summary.errorCause = causeOf(err);
   } finally {
     await guard.close();
   }

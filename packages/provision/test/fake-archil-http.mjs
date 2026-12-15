@@ -25,7 +25,7 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null, on
     const next = from + pageSize;
     return { items: named.slice(from, next), nextCursor: next < named.length ? String(next) : undefined };
   };
-  async function route(method, path, q, body) {
+  async function route(method, path, q, body, { headers, rawBody }) {
     const ok = (data, status = 200, more = {}) => ({ status, json: { success: true, data, ...more } });
     let m;
     if (path === '/api/disks' && method === 'GET') { const p = page([...fake.disks.values()], q); return ok(p.items.map(diskWire), 200, { nextCursor: p.nextCursor }); }
@@ -35,8 +35,15 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null, on
       if (same) return ok({ diskId: same.id }); // as documented: 200, the existing disk
       return ok({ diskId: (await fake.createDisk(body)).id }, 201);
     }
-    if (path === '/api/images/contexts') return ok({ present: false, upload_url: `${url}/signed-upload`, upload_headers: { 'x-amz-meta-a': 'b' } });
-    if (path === '/signed-upload') return ok({});
+    // content-length is our best guess at what stopped the first real run: the SDK's HTTP library refuses to send one.
+    if (path === '/api/images/contexts') {
+      return ok({ present: false, upload_url: `${url}/signed-upload?X-Amz-Signature=secret-signature`,
+        upload_headers: { 'content-length': String(body.size_bytes), 'x-amz-checksum-sha256': 'secret-checksum' } });
+    }
+    if (path === '/signed-upload') {
+      const signed = headers['content-length'] === String(rawBody.length) && headers['x-amz-checksum-sha256'] === 'secret-checksum';
+      return signed ? { status: 200 } : { status: 403, raw: '<Error><Code>SignatureDoesNotMatch</Code></Error>' };
+    }
     if (path === '/api/images') {
       const key = JSON.stringify(body);
       const known = images.get(key);
@@ -82,7 +89,7 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null, on
     requests.push({ method: req.method, path: u.pathname, auth: req.headers.authorization, headers: req.headers, body, rawBody });
     let r;
     try {
-      r = await intercept({ method: req.method, path: u.pathname, body, images }) ?? await route(req.method, u.pathname, u.searchParams, body);
+      r = await intercept({ method: req.method, path: u.pathname, body, images }) ?? await route(req.method, u.pathname, u.searchParams, body, { headers: req.headers, rawBody });
     } catch (err) { r = { status: err.status ?? 500, json: { success: false, error: err.message, code: err.code } }; }
     if (r === 'hang-up') { req.socket.destroy(); return; }
     res.writeHead(r.status, { 'content-type': 'application/json' });
