@@ -26,11 +26,11 @@ jobs:
           --health-timeout 3s
           --health-retries 20
     env:
-      # Used by the migrate CLI step below.
+      # The migrate CLI smoke check runs against this database, which nothing else touches.
       DATABASE_URL: postgres://archie:archie@localhost:5432/archie
-      # Tests drop and recreate the public schema here, so it must be a throwaway database.
+      # Tests use their own database (created below), each test in its own schema that it drops after.
       # Without it (local dev) tests use in-process PGlite instead.
-      TEST_DATABASE_URL: postgres://archie:archie@localhost:5432/archie
+      TEST_DATABASE_URL: postgres://archie:archie@localhost:5432/archie_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,6 +39,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      - name: Create the test database
+        run: PGPASSWORD=archie psql -h localhost -U archie -d archie -v ON_ERROR_STOP=1 -c 'CREATE DATABASE archie_test'
       - run: npm test
-      - name: Migrate up, down, up against Postgres
-        run: npm run migrate && npm run migrate:down -- --all && npm run migrate
+      - name: Migrate CLI smoke check (up, down --all, up) on a clean database
+        run: scripts/migrate-smoke.sh

@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Personal bots that sleep, wake on a message, schedule, task or watch, and live in Slack and Discord.",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.9"
   },
   "workspaces": [
     "packages/core",
@@ -16,12 +16,13 @@
   "scripts": {
     "test": "node --test --test-concurrency=1 \"packages/*/test/*.test.js\" \"apps/*/test/*.test.js\"",
     "lint": "eslint .",
-    "migrate": "node packages/db/bin/migrate.js up",
-    "migrate:down": "node packages/db/bin/migrate.js down",
+    "migrate": "node --env-file-if-exists=.env packages/db/bin/migrate.js up",
+    "migrate:down": "node --env-file-if-exists=.env packages/db/bin/migrate.js down",
+    "migrate:status": "node --env-file-if-exists=.env packages/db/bin/migrate.js status",
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
-    "dev:gateway": "node apps/gateway/src/main.js",
-    "dev:worker": "node apps/worker/src/main.js"
+    "dev:gateway": "node --env-file-if-exists=.env apps/gateway/src/main.js",
+    "dev:worker": "node --env-file-if-exists=.env apps/worker/src/main.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -8,7 +8,7 @@ Status: **skeleton** (build step 1). No product logic yet.
 
 ## Run it
 
-Node 22 (`.nvmrc`).
+Node 22.9 or later (`.nvmrc`).
 
 ```sh
 npm install
@@ -20,21 +20,27 @@ With a local Postgres (Docker):
 
 ```sh
 cp .env.example .env    # optional; defaults match docker-compose.yml
-npm run db:up           # Postgres 16 on :5432
+npm run db:up           # Postgres 16 on 127.0.0.1:5432
 npm run migrate         # apply migrations
-node packages/db/bin/migrate.js status
-npm run migrate:down    # roll back the latest one (--all for everything, --steps N)
+npm run migrate:status
+npm run migrate:down    # roll back the latest one; add -- --steps N or -- --all
 npm run dev:gateway     # GET http://localhost:8080/healthz
 npm run dev:worker
 ```
 
-To run the tests against a real Postgres instead of PGlite, set `TEST_DATABASE_URL`. **The tests drop and
-recreate its `public` schema**, so point it only at a throwaway database. CI does this with a Postgres service.
+The `npm run` scripts load `.env` if it exists (Node's `--env-file-if-exists`); variables already exported in
+your shell win over it. Running a file with plain `node` doesn't read `.env`: export the variables instead.
+
+To run the tests against a real Postgres instead of PGlite, set `TEST_DATABASE_URL`. Each test creates its
+own `archie_test_<random>` schema and drops only that, but use a database meant for tests anyway. CI uses a
+separate `archie_test` database, and smoke-tests the migrate CLI on a clean one.
 
 ## Migrations
 
 Plain SQL in `packages/db/migrations/NNNN_name.up.sql` and `NNNN_name.down.sql`; every migration needs both.
-Each runs in its own transaction, and an advisory lock stops two migrators from running at once. Enumerated
+Each runs in its own transaction, and an advisory lock stops two migrators from running at once. `status`
+is read-only. `down` rolls back one migration unless given `--steps N` or `--all`; any other argument is an
+error, checked before connecting. Enumerated
 columns are `text` with a `CHECK`, kept in sync with the constants in `packages/core/src/types.js` (a test
 compares them).
 

@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: archie
       POSTGRES_DB: archie
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"   # loopback only: fixed dev password
     volumes:
       - archie-pg:/var/lib/postgresql/data
     healthcheck:
