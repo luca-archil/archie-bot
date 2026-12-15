@@ -34,7 +34,7 @@ const time = async (label, fn) => {
 
 const api = values.fake
   ? createFakeArchil({
-    onRun: async ({ argv }) => (argv[0] === 'archie-cc-run'
+    onRun: async ({ argv }) => (argv.includes('archie-cc-run')
       ? { stdout: JSON.stringify({ type: 'result', status: 'succeeded', reply: 'fake' }) + '\n' }
       : { exitCode: argv[0] === 'touch' ? 1 : 0 }),
   })
@@ -74,6 +74,18 @@ try {
     if (out.result?.status !== 'succeeded') throw new Error(`bot ${i + 1}: ${out.runnerError ?? JSON.stringify(out.result)}`);
   }
 
+  // Each run gets its own cgroup; a second `end` and a late `start` for the same handle must both be harmless.
+  await time('run-group: end is final', async () => {
+    const asRoot = async (...argv) => {
+      const p = await api.run(sandboxId, ['/opt/archie/bin/run-group', ...argv], { user: 'root', cwd: '/' });
+      for await (const chunk of p.output) void chunk;
+      return (await p.wait()).exitCode;
+    };
+    const handle = randomUUID();
+    if (await asRoot('start', handle, RUN_USER.name, 'sh', '-c', 'env -i setsid sleep 300 >/dev/null 2>&1 &') !== 0) throw new Error('start failed');
+    if (await asRoot('end', handle) !== 0) throw new Error('end failed');
+    if (!values.fake && await asRoot('start', handle, RUN_USER.name, 'true') === 0) throw new Error('a late start was accepted');
+  });
   await time('pause', () => prov.pauseUser(userId));
   const wake = await time('cold wake: resume + first run', () => prov.runBot(userId, bots[0], {
     event: { kind: 'message', text: 'after resume' }, runId: `repro-${tag}-wake`, claudeBin: '/opt/archie/bin/fake-claude',

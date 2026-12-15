@@ -50,7 +50,7 @@ test('sandbox image: the build context has the runner workspaces and fake claude
     const pkg = JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8'));
     assert.deepEqual(pkg.workspaces, [...RUNNER_WORKSPACES]);
     for (const p of ['runtime-cc/bin/archie-cc-run.js', 'runtime-cc/test/fake-claude.mjs', 'runtime-cc/test/binary.test.js',
-      'runtime/src', 'packages/core/src/index.js', 'bin/fake-claude']) {
+      'runtime/src', 'packages/core/src/index.js', 'bin/fake-claude', 'bin/run-group']) {
       await stat(path.join(dir, p));
     }
     const walk = async (d) => (await readdir(d, { withFileTypes: true, recursive: true })).map((e) => path.join(e.parentPath, e.name));

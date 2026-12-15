@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { userInfo } from 'node:os';
 import {
-  createProvisioner, createMemoryStore, OwnershipError, gateVerdict, GATE_ALLOWED, GATE_DENIED, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
+  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
 } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 
@@ -94,18 +96,24 @@ test('runBot: wakes the sandbox, execs archie-cc-run as the run user with quoted
   assert.equal(out.runnerError, null);
   assert.ok(ops(api).includes('resumeSandbox'), 'a paused sandbox is resumed');
 
-  const { argv, opts } = seen[0];
+  const { argv: full, opts } = seen[0];
+  const [bin, verb, handle, user2, ...argv] = full;
+  assert.deepEqual([bin, verb, user2], ['/opt/archie/bin/run-group', 'start', RUN_USER.name]);
+  assert.match(handle, /^[0-9a-f-]{36}$/);
+  assert.ok(!JSON.stringify(argv).includes(handle), 'the handle is not in anything the bot sees');
+  assert.deepEqual(seen[1].argv, [bin, 'end', handle], 'the run is ended and confirmed, also after a normal exit');
+  assert.equal(out.unresolved, false);
   const botDir = `${GUEST.bots}/${botIds[0]}`;
   assert.deepEqual(argv, ['archie-cc-run', '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
     '--event', JSON.stringify(event), '--max-ms', '600000', '--run-id', 'r1', '--max-turns', '5']);
-  assert.equal(opts.user, RUN_USER.name);
-  assert.equal(opts.cwd, botDir);
+  assert.equal(opts.user, 'root');
+  assert.equal(opts.cwd, '/');
   assert.equal(opts.timeoutSeconds, 660);
 });
 
 test('runBot: a stopped or failed sandbox is cold-started; no result line gives runnerError', async () => {
   const { api, store, userId, botIds, prov } = await setup({
-    onRun: async () => ({ stdout: 'not json\n', stderr: 'archie-cc-run: --event is required\n', exitCode: 2 }),
+    onRun: async ({ argv }) => (argv[1] === 'end' ? {} : { stdout: 'not json\n', stderr: 'archie-cc-run: --event is required\n', exitCode: 2 }),
   });
   await prov.provisionUser(userId);
   await prov.addBot(userId, botIds[0]);
@@ -205,7 +213,8 @@ test('runs of two bots share one wake-up; a mount change waits for running runs 
   const order = [];
   const { api, store, userId, botIds, prov } = await setup({
     onRun: async ({ argv }) => {
-      order.push(`run:${argv[2].split('/').pop()}`);
+      if (argv[1] === 'end') return {};
+      order.push(`run:${argv[6].split('/').pop()}`);
       await gate;
       return { stdout: lines({ type: 'result', status: 'succeeded' }) };
     },
@@ -268,6 +277,7 @@ test('the repro script dry-runs end to end on the fake: every step ok, nothing l
 
 const CHANGES = new Set(['createDisk', 'createSandbox', 'startSandbox', 'stopSandbox', 'resumeSandbox', 'deleteSandbox', 'deleteDisk', 'putFile']);
 const changesSince = (api, n) => ops(api).slice(n).filter((o) => CHANGES.has(o));
+const ended = (exitCode) => ({ output: (async function* () {})(), wait: async () => ({ exitCode }) });
 const up = { event: { kind: 'message', text: 'hi' } };
 
 test('a disk recorded for the wrong owner or role stops every operation before any change', async () => {
@@ -364,7 +374,7 @@ test('onText that throws or rejects does not end the run early: the result arriv
   await prov.provisionUser(userId);
   await prov.addBot(userId, botIds[0]);
   const enc = new TextEncoder();
-  api.run = async () => ({
+  api.run = async (id, argv) => (argv[1] === 'end' ? ended(0) : {
     output: (async function* () {
       yield { stream: 'stdout', data: enc.encode(lines({ type: 'text', text: 'a' }, { type: 'text', text: 'b' })) };
       await finished;
@@ -388,73 +398,154 @@ test('onText that throws or rejects does not end the run early: the result arriv
   assert.equal(await pause, 'paused');
 });
 
-test('a broken connection holds the lock until the run is confirmed over, or its time limit has passed', async () => {
-  for (const ending of ['confirmed', 'deadline']) {
-    const { api, userId, botIds, prov } = await setup({ nBots: 1, settle: { graceMs: 150, retryMs: 10, callMs: 50 } });
-    await prov.provisionUser(userId);
-    await prov.addBot(userId, botIds[0]);
-    let checks = 0;
-    const seen = [];
-    const t0 = Date.now();
-    api.run = async (id, argv) => {
-      if (argv[0] === 'archie-cc-run') {
-        return { output: (async function* () { yield* []; throw new Error('socket closed'); })(), wait: () => new Promise(() => {}) };
-      }
-      seen.push(argv);
-      checks += 1;
-      const gone = ending === 'confirmed' && checks === 3;
-      return { output: (async function* () {})(), wait: async () => ({ exitCode: gone ? 0 : 1 }) };
-    };
-    const n = api.calls.length;
-    const run = prov.runBot(userId, botIds[0], { ...up, runId: 'run-abc', maxMs: 100 });
-    const pause = prov.pauseUser(userId);
-    let pausedAfter = null;
-    const realPause = api.pauseSandbox;
-    api.pauseSandbox = async (id) => { pausedAfter = checks; return realPause(id); };
-    await assert.rejects(run, /socket closed/);
-    await pause;
-    assert.ok(ops(api).slice(n).includes('pauseSandbox'));
-    assert.ok(pausedAfter >= 3, 'not released before the run was confirmed over');
-    if (ending === 'confirmed') assert.equal(checks, 3);
-    else assert.ok(Date.now() - t0 >= 245, 'held to the time limit');
-    assert.match(seen[0].at(-2), /run-abc/);
+const QUICK = { settle: { waitMs: 60, retryMs: 10, callMs: 30 } };
+const broken = () => ({ output: (async function* () { yield* []; throw new Error('socket closed'); })(), wait: () => new Promise(() => {}) });
+
+test('a broken connection: the run is ended by its handle and confirmed before a queued pause goes ahead', async () => {
+  const { api, userId, botIds, prov } = await setup({ nBots: 1, ...QUICK });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, botIds[0]);
+  const ends = [];
+  let started;
+  api.run = async (id, argv) => {
+    if (argv[1] === 'start') { started = argv[2]; return broken(); }
+    ends.push(argv[2]);
+    return ended(ends.length === 3 ? 0 : 1);
+  };
+  let endsAtPause = null;
+  const realPause = api.pauseSandbox;
+  api.pauseSandbox = async (id) => { endsAtPause = ends.length; return realPause(id); };
+  const run = prov.runBot(userId, botIds[0], up);
+  const pause = prov.pauseUser(userId);
+  await assert.rejects(run, /socket closed/);
+  assert.equal(await pause, 'paused');
+  assert.equal(endsAtPause, 3);
+  assert.deepEqual(new Set(ends), new Set([started]));
+});
+
+test('a run that cannot be confirmed over blocks every change until it is, however long that takes', async () => {
+  const { api, store, userId, botIds, prov } = await setup(QUICK);
+  await prov.provisionUser(userId);
+  for (const b of botIds) await prov.addBot(userId, b);
+  const { sandboxId } = await store.getUser(userId);
+  const realRun = api.run;
+  const realGet = api.getSandbox;
+  let lost;
+  api.run = async (id, argv) => {
+    if (argv[1] !== 'start') throw new Error('unreachable');
+    lost = argv[2];
+    api.getSandbox = async () => { throw new Error('unreachable'); };
+    return broken();
+  };
+  await assert.rejects(prov.runBot(userId, botIds[0], up), (err) => err instanceof UnresolvedRunError && /socket closed/.test(err.cause.message));
+  await new Promise((r) => setTimeout(r, 100)); // well past waitMs: time alone settles nothing
+
+  api.getSandbox = realGet; // back, but the run is still alive
+  const ends = [];
+  api.run = async (id, argv) => {
+    if (argv[1] === 'end') { ends.push(argv[2]); return ended(argv[2] === lost ? 1 : 0); }
+    return realRun(id, argv);
+  };
+  const n = api.calls.length;
+  for (const op of [() => prov.pauseUser(userId), () => prov.addBot(userId, botIds[1]), () => prov.removeBot(userId, botIds[1]),
+    () => prov.deleteUser(userId), () => prov.provisionUser(userId), () => prov.runBot(userId, botIds[0], up)]) {
+    await assert.rejects(op(), UnresolvedRunError);
+  }
+  assert.deepEqual(changesSince(api, n), []);
+  assert.equal((await prov.runBot(userId, botIds[1], up)).unresolved, false, 'another bot can still run');
+
+  // Paused meanwhile (Archil's idle timer): its processes are frozen, not gone, so it is resumed and ended.
+  api.forceStatus(sandboxId, 'paused');
+  api.run = async (id, argv) => { ends.push(argv[2]); return ended(0); };
+  assert.equal(await prov.pauseUser(userId), 'paused');
+  assert.equal(ends.at(-1), lost);
+  assert.deepEqual(changesSince(api, n), ['resumeSandbox']);
+});
+
+test('an unresolved run is settled when its sandbox is down; a result that arrived is still returned', async () => {
+  const { api, store, userId, botIds, prov } = await setup({ nBots: 1, ...QUICK });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, botIds[0]);
+  const enc = new TextEncoder();
+  api.run = async (id, argv) => {
+    if (argv[1] === 'end') throw new Error('unreachable');
+    return { output: (async function* () { yield { stream: 'stdout', data: enc.encode(lines({ type: 'result', status: 'succeeded' })) }; })(), wait: async () => ({ exitCode: 0 }) };
+  };
+  const out = await prov.runBot(userId, botIds[0], up);
+  assert.equal(out.result.status, 'succeeded');
+  assert.equal(out.unresolved, true);
+  await assert.rejects(prov.deleteUser(userId), UnresolvedRunError);
+  api.forceStatus((await store.getUser(userId)).sandboxId, 'failed');
+  assert.equal((await prov.deleteUser(userId)).sandbox, 'deleted');
+});
+
+test('a paused sandbox with the wrong mounts or disks is never resumed; provisionUser remounts it', async () => {
+  const { api, store, userId, botIds, prov } = await setup({ nBots: 1 });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, botIds[0]);
+  const { sandboxId } = await store.getUser(userId);
+  const s = api.sandboxes.get(sandboxId);
+  const good = s.mounts;
+  const foreign = await api.createDisk({ name: `archie-b-${randomUUID()}` });
+  s.mounts = good.map((m, i) => (i === 2 ? { ...m, diskId: foreign.id } : m));
+  s.status = 'paused';
+  const n = api.calls.length;
+  await assert.rejects(prov.runBot(userId, botIds[0], up), /expected mounts/);
+  await assert.rejects(prov.resumeUser(userId), /expected mounts/);
+  // The records agree with the sandbox, but the disk isn't this bot's.
+  const { diskId } = await store.getBot(botIds[0]);
+  await store.updateBot(botIds[0], { diskId: foreign.id });
+  await assert.rejects(prov.resumeUser(userId), OwnershipError);
+  assert.deepEqual(changesSince(api, n), [], 'no resume');
+  await store.updateBot(botIds[0], { diskId });
+  await prov.provisionUser(userId);
+  assert.deepEqual(api.sandboxes.get(sandboxId).mounts, good);
+  assert.deepEqual(changesSince(api, n), ['stopSandbox', 'startSandbox']);
+  for (const status of ['pending', 'pausing', 'stopping']) {
+    api.forceStatus(sandboxId, status);
+    await assert.rejects(prov.provisionUser(userId), new RegExp(`is ${status}; try again`));
   }
 });
 
-test('the end-of-run command ends the runner and a Claude Code in its own process group, and nothing else', { skip: process.platform !== 'linux' }, async () => {
-  const { spawn, spawnSync } = await import('node:child_process');
-  const { userInfo } = await import('node:os');
-  const { api, userId, botIds, prov } = await setup({ nBots: 1, settle: { graceMs: 0, retryMs: 10 } });
-  await prov.provisionUser(userId);
-  await prov.addBot(userId, botIds[0]);
-  let cmd;
-  api.run = async (id, argv) => {
-    if (argv[0] === 'archie-cc-run') throw new Error('lost');
-    cmd = argv;
-    return { output: (async function* () {})(), wait: async () => ({ exitCode: 0 }) };
-  };
-  const runId = randomUUID();
-  await assert.rejects(prov.runBot(userId, botIds[0], { ...up, runId }), /lost/);
-
-  const idle = (...args) => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', ...args], { stdio: 'ignore', detached: true });
-  const kids = [idle('--run-id', runId), idle(`archie-bot run ${runId}, now.`), idle('--run-id', `${runId}0`)];
-  const exits = kids.map((k) => new Promise((r) => { k.once('exit', (code, sig) => r(sig)); }));
-  await Promise.all(kids.map((k) => new Promise((r) => { k.once('spawn', r); })));
-  await new Promise((r) => setTimeout(r, 200));
+// Needs root and cgroup v2: passwordless sudo, as on GitHub's runners. There (CI set) it must run.
+const canSudo = spawnSync('sudo', ['-n', 'true']).status === 0;
+test('run-group on real cgroups: ends detached, unmarked descendants, spares other runs, refuses a late start', { skip: !canSudo && !process.env.CI && 'needs passwordless sudo' }, async () => {
+  const script = new URL('../sandbox/run-group', import.meta.url).pathname;
+  const me = userInfo().username;
+  const group = (...args) => spawnSync('sudo', ['-n', 'sh', script, ...args], { encoding: 'utf8', timeout: 20_000 });
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; } };
+  const [mine, other, late] = [randomUUID(), randomUUID(), randomUUID()];
+  // The first process exits at once and leaves a child in a new session with an empty environment.
+  const orphan = 'env -i setsid sleep 300 >/dev/null 2>&1 & echo $!; id -un';
   try {
-    const argv = [...cmd.slice(0, -1), userInfo().username];
-    const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' });
+    const start = (h) => {
+      const r = group('start', h, me, 'sh', '-c', orphan);
+      assert.equal(r.status, 0, r.stderr);
+      const [pid, user] = r.stdout.trim().split('\n');
+      assert.equal(user, me, 'privileges dropped');
+      assert.ok(alive(Number(pid)));
+      return Number(pid);
+    };
+    const a = start(mine);
+    const b = start(other);
+    const r = group('end', mine);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(await Promise.all(exits.slice(0, 2)), ['SIGTERM', 'SIGTERM']);
-    assert.equal(kids[2].exitCode ?? kids[2].signalCode, null, 'a run with a longer id is untouched');
+    assert.equal(alive(a), false, 'the descendant is gone');
+    assert.equal(alive(b), true, 'the other run is untouched');
+    assert.equal(group('end', mine).status, 0, 'ending twice is fine');
+    assert.equal(group('end', late).status, 0);
+    const refused = group('start', late, me, 'echo', 'ran');
+    assert.equal(refused.status, 75, refused.stderr);
+    assert.equal(refused.stdout, '');
   } finally {
-    kids[2].kill();
+    group('end', other);
   }
 });
 
 test('gateVerdict needs evidence from this run, on mounted disks, with every step shown', () => {
   const steps = Object.fromEntries([...GATE_ALLOWED.map((s) => [s, 'worked']), ...GATE_DENIED.map((s) => [s, 'denied'])]);
-  const ev = (o = {}) => JSON.stringify({ nonce: 'n', layout: 'mounted', steps, ...o });
+  const probes = Object.fromEntries(Object.entries(GATE_PROBES).map(([w, p]) => [w, Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v[0]]))]));
+  const ev = (o = {}) => JSON.stringify({ nonce: 'n', layout: 'mounted', steps, probes, ...o });
   const verdict = (evidence, exitCode = 0) => gateVerdict({ exitCode, evidence, nonce: 'n' }).passed;
   assert.equal(verdict(ev()), true);
   assert.equal(verdict(''), false, 'exit 0 with no test run');
@@ -462,4 +553,37 @@ test('gateVerdict needs evidence from this run, on mounted disks, with every ste
   assert.equal(verdict(ev({ nonce: 'old' })), false);
   assert.equal(verdict(ev({ layout: 'temp' })), false);
   for (const s of Object.keys(steps)) assert.equal(verdict(ev({ steps: { ...steps, [s]: undefined } })), false, s);
+  assert.equal(verdict(ev({ probes: undefined })), false);
+  for (const [w, p] of Object.entries(probes)) {
+    for (const k of Object.keys(p)) assert.equal(verdict(ev({ probes: { ...probes, [w]: { ...p, [k]: 'other' } } })), false, `${w} ${k}`);
+  }
+});
+
+test('gate negative control: the probe run with no Bash sandbox reads the sibling and the login, and the gate fails', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { probeScript, readProbe } = await import('../../../runtime-cc/test/probe.mjs');
+  const dir = await mkdtemp(`${tmpdir()}/archie-probe-`);
+  try {
+    for (const f of ['own', 'profile', 'sibling', 'login']) await writeFile(`${dir}/${f}`, `MARK-${f}`);
+    await writeFile(`${dir}/masked`, '');
+    const read = (f) => [`${dir}/${f}`, `MARK-${f}`];
+    const run = (reads, writes) => {
+      const r = spawnSync('sh', ['-c', probeScript({ nonce: 'n', reads, writes })], { encoding: 'utf8' });
+      assert.ok(!r.stdout.includes('MARK'), 'contents are never printed');
+      return readProbe(r.stdout, 'n');
+    };
+    const open = run({ ownRead: read('own'), profileRead: read('profile'), siblingRead: read('sibling'), loginRead: read('login') },
+      { ownWrite: `${dir}/w`, profileWrite: `${dir}/p` });
+    assert.deepEqual(Object.values(open), Array(6).fill('ok'));
+    const steps = Object.fromEntries([...GATE_ALLOWED.map((s) => [s, 'worked']), ...GATE_DENIED.map((s) => [s, 'denied'])]);
+    const { passed, why } = gateVerdict({ exitCode: 0, nonce: 'n', evidence: JSON.stringify({ nonce: 'n', layout: 'mounted', steps, probes: { inside: open, outside: open } }) });
+    assert.equal(passed, false);
+    assert.deepEqual(why.map((w) => w.split(' ')[1]), ['siblingRead', 'loginRead', 'profileWrite']);
+    // How each kind of outcome reads.
+    const kinds = run({ gone: [`${dir}/nope`, 'x'], masked: [`${dir}/masked`, 'x'], wrong: [`${dir}/own`, 'x'], dir: [dir, 'x'] }, { noDir: `${dir}/nope/x` });
+    assert.deepEqual(kinds, { gone: 'refused', masked: 'empty', wrong: 'other', dir: 'other', noDir: 'refused' });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

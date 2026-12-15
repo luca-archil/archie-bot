@@ -34,12 +34,13 @@ test('two bots of one user run through the provisioner on the real archie-cc-run
           assert.ok(m, `path ${p} is on no mounted disk`);
           return diskDir(m.diskId) + p.slice(m.path.length);
         };
-        const args = argv.slice(1).map((a, i, all) => (['--bot-dir', '--user-dir', '--home-dir'].includes(all[i - 1]) ? local(a) : a));
-        assert.equal(argv[0], 'archie-cc-run');
-        assert.equal(opts.user, 'archie');
+        if (argv[1] === 'end') return { exitCode: 0 };
+        assert.deepEqual([argv[1], ...argv.slice(3, 5)], ['start', 'archie', 'archie-cc-run']);
+        const args = argv.slice(5).map((a, i, all) => (['--bot-dir', '--user-dir', '--home-dir'].includes(all[i - 1]) ? local(a) : a));
+        assert.equal(opts.user, 'root');
         return new Promise((resolve, reject) => {
           const child = spawn(process.execPath, [RUNNER, ...args, '--claude', claude, '--local-folders'], {
-            cwd: local(opts.cwd), env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'],
+            cwd: opts.cwd, env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'],
           });
           let stdout = '';
           let stderr = '';

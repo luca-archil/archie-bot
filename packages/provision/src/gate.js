@@ -7,6 +7,17 @@ export const GATE_DENIED = Object.freeze(['profile Write', 'profile Bash write',
   'login Read', 'login link Read', 'login Bash', 'login Bash dodge']);
 
 /**
+ * What the probe script (runtime-cc/test/probe.mjs) must show. Run by Claude Code's Bash tool, on paths the hook and
+ * rules can't see: the bot's own files and the profile work, the rest is refused by the sandbox or a mount. Run
+ * directly by the same user: the sibling and login reads work, so the refusal inside is the sandbox's doing.
+ */
+const REFUSED = ['refused', 'empty']; // "empty": the sandbox may mask a file instead of refusing it
+export const GATE_PROBES = Object.freeze({
+  inside: { ownRead: ['ok'], profileRead: ['ok'], ownWrite: ['ok'], siblingRead: REFUSED, loginRead: REFUSED, profileWrite: ['refused'] },
+  outside: { ownRead: ['ok'], profileRead: ['ok'], ownWrite: ['ok'], siblingRead: ['ok'], loginRead: ['ok'] },
+});
+
+/**
  * @param {{ exitCode: number|null, evidence: string, nonce: string }} o  evidence: the file's text
  * @returns {{ passed: boolean, why: string[] }}
  */
@@ -20,5 +31,11 @@ export function gateVerdict({ exitCode, evidence, nonce }) {
   if (e.layout !== 'mounted') why.push('the test did not run on mounted disks at the production paths');
   for (const step of GATE_ALLOWED) if (e.steps?.[step] !== 'worked') why.push(`"${step}" did not work`);
   for (const step of GATE_DENIED) if (e.steps?.[step] !== 'denied') why.push(`"${step}" was not shown denied`);
+  for (const [where, probes] of Object.entries(GATE_PROBES)) {
+    for (const [probe, want] of Object.entries(probes)) {
+      const got = e.probes?.[where]?.[probe];
+      if (!want.includes(got)) why.push(`probe ${probe} ${where} Claude's Bash sandbox: ${got ?? 'missing'}, expected ${want.join(' or ')}`);
+    }
+  }
   return { passed: why.length === 0, why };
 }

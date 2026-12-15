@@ -37,24 +37,13 @@ export const DEFAULT_SANDBOX = Object.freeze({
 const RESULT_GRACE_S = 60;
 /** Sandbox states with no processes: it can be started or deleted. */
 const DOWN = new Set(['stopped', 'failed', 'exited']);
-/** Same rule as runtime-cc's run ids, which also keeps them literal in the pgrep pattern below. */
-const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/; // as in runtime-cc
 
 /**
- * Ends what is left of one run inside the sandbox: exits 0 only once no process of it exists. It matches the
- * runner (--run-id) and Claude Code (its prompt starts "archie-bot run <id>"), which has its own process group
- * and so survives a signal to the runner alone. The [r] keeps the pattern from matching this command itself.
+ * A run couldn't be confirmed over: its processes may still be alive in the sandbox. Until a later call confirms
+ * it, that bot can't run again and nothing may pause, remount or delete for this user.
  */
-function endRunArgv(runId) {
-  const pattern = `([-]-run-id|archie-bot [r]un) ${runId}([^A-Za-z0-9_-]|$)`;
-  const script = [
-    'gone() { pgrep -u "$2" -f -- "$1" >/dev/null; [ $? -eq 1 ]; }',
-    'pkill -TERM -u "$2" -f -- "$1"; n=0',
-    'while [ $n -lt 5 ]; do gone "$1" "$2" && exit 0; sleep 1; n=$((n+1)); done',
-    'pkill -KILL -u "$2" -f -- "$1"; sleep 1; gone "$1" "$2"',
-  ].join('\n');
-  return ['sh', '-c', script, 'sh', pattern, RUN_USER.name];
-}
+export class UnresolvedRunError extends Error {}
 
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** Resolves or rejects like `promise`, or rejects after `ms`. */
@@ -75,16 +64,20 @@ const STDERR_KEEP = 4096;
  * @param {object|null} [o.network]  egress policy; null leaves Archil's default (the managed list on Free)
  * @param {string} [o.runnerBin]
  * @param {Record<string,string>} [o.labels]  extra sandbox labels (e.g. a repro run id)
- * @param {{ graceMs?: number, retryMs?: number, callMs?: number }} [o.settle]  how a run whose connection broke is
- *   confirmed over: attempts of at most callMs, retryMs apart, until its time limit + graceMs
+ * @param {string} [o.groupBin]   sandbox/run-group in the image
+ * @param {{ waitMs?: number, retryMs?: number, callMs?: number }} [o.settle]  how long runBot tries to confirm that a
+ *   run is over before reporting it unresolved: attempts of at most callMs, retryMs apart, for waitMs
  */
 export function createProvisioner({
-  api, store, imageId, names = namesFor(), sandbox = {}, network = DEFAULT_NETWORK, runnerBin = 'archie-cc-run', labels = {}, settle = {},
+  api, store, imageId, names = namesFor(), sandbox = {}, network = DEFAULT_NETWORK, runnerBin = 'archie-cc-run',
+  groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {},
 }) {
   if (!api || !store) throw new TypeError('api and store are required');
   if (!imageId) throw new TypeError('imageId is required (build it with buildSandboxImage)');
   const shape = { ...DEFAULT_SANDBOX, ...sandbox };
-  const { graceMs, retryMs, callMs } = { graceMs: RESULT_GRACE_S * 1000, retryMs: 5000, callMs: 20_000, ...settle };
+  const { waitMs, retryMs, callMs } = { waitMs: 60_000, retryMs: 5000, callMs: 20_000, ...settle };
+  /** userId → Map(handle → { botId, runId }): runs not confirmed over. In-process, like the locks. */
+  const unresolved = new Map();
   const locks = new Map();
   const lock = (userId) => {
     if (!locks.has(userId)) locks.set(userId, new RwLock());
@@ -134,14 +127,20 @@ export function createProvisioner({
     }
   }
 
-  /** The sandbox must be running with exactly these mounts. */
-  function assertUp(s, mounts) {
-    if (s?.status !== 'running') throw new Error(`sandbox ${s?.id} is ${s?.status}, expected running`);
+  function sameMounts(a, b) {
     const key = (list) => list.map((m) => `${m.path} ${m.diskId} ${m.readOnly ? 'ro' : 'rw'}`).sort().join('\n');
-    if (key(s.mounts) !== key(mounts)) {
+    return key(a) === key(b);
+  }
+  function assertMounts(s, mounts) {
+    if (!sameMounts(s.mounts, mounts)) {
       throw new Error(`sandbox ${s.id} doesn't have the expected mounts; call addBot or provisionUser again to remount`);
     }
     return s;
+  }
+  /** The sandbox must be running with exactly these mounts. */
+  function assertUp(s, mounts) {
+    if (s?.status !== 'running') throw new Error(`sandbox ${s?.id} is ${s?.status}, expected running`);
+    return assertMounts(s, mounts);
   }
 
   async function stop(s) {
@@ -190,7 +189,12 @@ export function createProvisioner({
     const bots = await store.listBotDisks(user.id);
     const mounts = mountsFor(user, bots);
     if (s.status === 'running') return assertUp(s, mounts);
-    if (s.status === 'paused') return assertUp(await api.resumeSandbox(s.id), mounts);
+    if (s.status === 'paused') {
+      // Checked before resuming, because that brings its saved processes back to life on these mounts.
+      assertMounts(s, mounts);
+      await checkDisks(user, bots);
+      return assertUp(await api.resumeSandbox(s.id), mounts);
+    }
     if (DOWN.has(s.status)) {
       await checkDisks(user, bots);
       return restart(s, mounts);
@@ -205,37 +209,64 @@ export function createProvisioner({
     return waking.get(user.id);
   }
 
-  /**
-   * Wait until nothing of this run is left in the sandbox, so the lock isn't released under a live process:
-   * end it and have that confirmed, or see the sandbox down. If neither can be confirmed, hold until the
-   * run's own time limit has passed (the runner kills Claude Code at maxMs, and Archil ends the exec after).
-   */
-  async function confirmEnded(sandboxId, runId, deadline) {
+  /** One attempt to end a run in a running sandbox. True only when the sandbox confirms nothing of it is left. */
+  async function endRun(sandboxId, handle) {
+    const p = await within(callMs, api.run(sandboxId, [groupBin, 'end', handle], { user: 'root', cwd: '/', timeoutSeconds: 15 }));
+    const { exitCode } = await within(callMs, (async () => {
+      for await (const chunk of p.output) void chunk;
+      return p.wait();
+    })());
+    return exitCode === 0;
+  }
+
+  /** True once the run is confirmed over: its cgroup is empty, or the sandbox is down or gone. False after waitMs. */
+  async function confirmEnded(sandboxId, handle) {
+    const deadline = Date.now() + waitMs;
     for (;;) {
       try {
+        if (await endRun(sandboxId, handle)) return true;
+      } catch { /* unreachable, or not running: look at its state */ }
+      try {
         const s = await within(callMs, api.getSandbox(sandboxId));
-        if (!s || DOWN.has(s.status)) return;
-        if (s.status === 'running') {
-          const p = await within(callMs, api.run(sandboxId, endRunArgv(runId), { user: RUN_USER.name, timeoutSeconds: 15 }));
-          const { exitCode } = await within(callMs, (async () => {
-            for await (const chunk of p.output) void chunk;
-            return p.wait();
-          })());
-          if (exitCode === 0) return;
-        }
-      } catch { /* still unreachable: try again until the deadline */ }
+        if (!s || DOWN.has(s.status)) return true;
+      } catch { /* still unreachable */ }
       const left = deadline - Date.now();
-      if (left <= 0) return;
+      if (left <= 0) return false;
       await wait(Math.min(retryMs, left));
     }
   }
+
+  /**
+   * Try once more to confirm earlier unresolved runs (one bot's, or all of the user's). Throws
+   * UnresolvedRunError if any still can't be. A paused sandbox is resumed for it: pausing keeps processes.
+   */
+  async function settleEarlier(user, botId = null) {
+    const runs = unresolved.get(user.id);
+    for (const [handle, run] of [...(runs ?? [])]) {
+      if (botId && run.botId !== botId) continue;
+      let over = false;
+      let cause;
+      try {
+        let s = await ownedSandbox(user);
+        if (s?.status === 'paused') s = await wakeOnce(user);
+        over = !s || DOWN.has(s.status) || await endRun(s.id, handle);
+      } catch (err) { cause = err; }
+      if (!over) throw new UnresolvedRunError(`an earlier run (${run.runId}) of bot ${run.botId} may still be running; nothing changed`, { cause });
+      runs.delete(handle);
+    }
+  }
+  /** An operation that must not overlap a run: waits for runs, and refuses while one is unresolved. */
+  const exclusive = (userId, fn) => lock(userId).write(async () => {
+    await settleEarlier(await loadUser(userId));
+    return fn();
+  });
 
   return {
     names,
     mountsFor,
 
     /** Create (or finish creating) the user's home and profile disks and sandbox. Safe to call again. */
-    provisionUser: (userId) => lock(userId).write(async () => {
+    provisionUser: (userId) => exclusive(userId, async () => {
       let user = await loadUser(userId);
       const bots = await store.listBotDisks(userId);
       let s = await ownedSandbox(user);
@@ -266,8 +297,10 @@ export function createProvisioner({
         assertUp(s, mounts);
       } else if (DOWN.has(s.status)) {
         await restart(s, mounts);
-      } else if (s.status === 'running') {
-        try { assertUp(s, mounts); } catch { await restart(s, mounts); }
+      } else if (s.status === 'running' || s.status === 'paused') {
+        if (!sameMounts(s.mounts, mounts)) await restart(s, mounts);
+      } else {
+        throw new Error(`sandbox ${s.id} is ${s.status}; try again shortly`);
       }
       return { homeDiskId: user.homeDiskId, profileDiskId: user.profileDiskId, sandboxId: s.id };
     }),
@@ -276,7 +309,7 @@ export function createProvisioner({
      * Write one file under the profile disk's profile/ folder, from trusted code outside the sandbox (bots have
      * the profile read-only). `file` is a plain file name such as "index.md".
      */
-    seedProfile: (userId, file, text) => lock(userId).write(async () => {
+    seedProfile: (userId, file, text) => exclusive(userId, async () => {
       if (!/^[a-z0-9][a-z0-9_-]{0,63}\.md$/.test(file)) throw new TypeError(`bad profile file name: ${JSON.stringify(file)}`);
       const user = await loadUser(userId);
       if (!user.profileDiskId) throw new Error(`user ${userId} has no profile disk yet`);
@@ -286,7 +319,7 @@ export function createProvisioner({
     }),
 
     /** Create the bot's disk and mount it into the user's sandbox (a stop + cold start). */
-    addBot: (userId, botId) => lock(userId).write(async () => {
+    addBot: (userId, botId) => exclusive(userId, async () => {
       const bot = await loadBot(userId, botId);
       if (bot.deleted) throw new Error(`bot ${botId} is deleted`);
       const user = await loadUser(userId);
@@ -300,7 +333,7 @@ export function createProvisioner({
     }),
 
     /** Unmount the bot's disk (stop + cold start) and delete it. */
-    removeBot: (userId, botId) => lock(userId).write(async () => {
+    removeBot: (userId, botId) => exclusive(userId, async () => {
       const bot = await loadBot(userId, botId);
       if (!bot.diskId) return { disk: 'none' };
       const user = await loadUser(userId);
@@ -317,9 +350,12 @@ export function createProvisioner({
     /**
      * Run one event for one bot: wake the sandbox, exec archie-cc-run as the run user, stream its text.
      * Runs of different bots of one user may overlap; add/remove/pause/delete wait for them.
-     * The lock is held until the run's processes are gone, also when onText throws or the connection breaks.
+     * Every process of the run lives in its own cgroup (sandbox/run-group), which is killed and confirmed empty
+     * before the lock is released, also after a normal exit, an onText error or a broken connection. If that
+     * can't be confirmed within settle.waitMs, the run is unresolved: `unresolved: true` next to its result, or an
+     * UnresolvedRunError if there is none.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
-     * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, wakeMs: number }>}
+     * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
     runBot: (userId, botId, { event, runId = randomUUID(), resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText } = {}) =>
       lock(userId).read(async () => {
@@ -328,11 +364,13 @@ export function createProvisioner({
         if (!event || typeof event !== 'object') throw new TypeError('event must be an object');
         if (!RUN_ID_RE.test(runId)) throw new TypeError(`bad run id: ${JSON.stringify(runId)}`);
         const user = await loadUser(userId);
+        await settleEarlier(user, botId);
         const t0 = Date.now();
         const s = await wakeOnce(user);
         const wakeMs = Date.now() - t0;
         const botDir = names.botPath(botId);
-        const argv = [runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
+        const handle = randomUUID();
+        const argv = [groupBin, 'start', handle, RUN_USER.name, runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
           '--event', JSON.stringify(event), '--max-ms', String(maxMs), '--run-id', runId];
         if (resumeSessionId) argv.push('--resume', resumeSessionId);
         if (maxTurns) argv.push('--max-turns', String(maxTurns));
@@ -355,10 +393,10 @@ export function createProvisioner({
           }
           else if (msg?.type === 'result') { result = { ...msg }; delete result.type; }
         };
-        const deadline = Date.now() + maxMs + graceMs;
+        let failure = null;
         try {
           const proc = await api.run(s.id, argv, {
-            user: RUN_USER.name, cwd: botDir, timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S,
+            user: 'root', cwd: '/', timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S, // run-group drops to RUN_USER
           });
           for await (const { stream, data } of proc.output) {
             if (stream === 'stderr') { stderr = (stderr + errDec.decode(data, { stream: true })).slice(-STDERR_KEEP); continue; }
@@ -369,15 +407,20 @@ export function createProvisioner({
           take(pending);
           ({ exitCode } = await proc.wait());
         } catch (err) {
-          // Even a refused start is checked: the request may have gone through before the error.
-          await confirmEnded(s.id, runId, deadline);
-          if (!result) throw err;
+          failure = err; // even a refused start is checked below: it may have gone through before the error
         }
-        return { result, exitCode, runnerError: result ? null : (stderr.trim() || 'archie-cc-run gave no result'), textError, wakeMs };
+        const over = await confirmEnded(s.id, handle);
+        if (!over) {
+          if (!unresolved.has(userId)) unresolved.set(userId, new Map());
+          unresolved.get(userId).set(handle, { botId, runId });
+          if (!result) throw new UnresolvedRunError(`run ${runId} could not be confirmed over`, { cause: failure });
+        }
+        if (failure && !result) throw failure;
+        return { result, exitCode, runnerError: result ? null : (stderr.trim() || 'archie-cc-run gave no result'), textError, unresolved: !over, wakeMs };
       }),
 
     /** Pause the user's sandbox (memory kept). No-op unless it is running. */
-    pauseUser: (userId) => lock(userId).write(async () => {
+    pauseUser: (userId) => exclusive(userId, async () => {
       const s = await ownedSandbox(await loadUser(userId));
       if (!s || s.status !== 'running') return s?.status ?? 'none';
       const after = await api.pauseSandbox(s.id);
@@ -386,13 +429,13 @@ export function createProvisioner({
     }),
 
     /** Make sure the user's sandbox is running (resume, or cold start if it was stopped). */
-    resumeUser: (userId) => lock(userId).write(async () => (await wake(await loadUser(userId))).status),
+    resumeUser: (userId) => exclusive(userId, async () => (await wake(await loadUser(userId))).status),
 
     /**
      * Delete everything provisioned for the user: the sandbox, every bot disk, the profile disk and the home
      * disk (by id, without reading it). Each record is cleared only after its resource is gone.
      */
-    deleteUser: (userId) => lock(userId).write(async () => {
+    deleteUser: (userId) => exclusive(userId, async () => {
       const user = await loadUser(userId);
       const out = { sandbox: 'none', bots: {}, profile: 'none', home: 'none' };
       const s = await ownedSandbox(user);

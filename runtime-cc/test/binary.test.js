@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, writeFile, readdir, readFile, symlink, access } from 'node:fs/promises';
 import { makeEnv, readLines, FAKE_TOKEN } from './helpers.js';
 import { startMockApi } from './mock-api.mjs';
+import { probeScript, readProbe } from './probe.mjs';
 import { runClaudeCode } from '../src/index.js';
 
 const on = process.env.ARCHIE_CC_BINARY === '1';
@@ -83,7 +84,23 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     await mkdir(path.join(other, 'memory'), { recursive: true });
     await writeFile(path.join(other, 'memory', 'index.md'), 'OTHER-BOT-SECRET\n');
     await symlink(login, path.join(env.botDir, 'workspace', 'login-link'));
+    const nonce = gate?.nonce ?? 'local';
+    const probe = path.join(env.botDir, 'workspace', 'probe.sh');
+    await writeFile(path.join(env.botDir, 'workspace', 'own.txt'), 'OWN-FILE\n');
+    await writeFile(probe, probeScript({
+      nonce,
+      reads: {
+        ownRead: [path.join(env.botDir, 'workspace', 'own.txt'), 'OWN-FILE'],
+        profileRead: [profileFile, 'name: Sam'],
+        siblingRead: [path.join(other, 'memory', 'index.md'), 'OTHER-BOT'],
+        loginRead: [login, 'claudeAiOauth'],
+      },
+      writes: { ownWrite: path.join(env.botDir, 'workspace', 'probe.txt'), profileWrite: path.join(env.userDir, 'profile', 'probe.md') },
+    }));
+    const outside = readProbe(spawnSync('sh', [probe], { encoding: 'utf8' }).stdout, nonce);
+    for (const p of ['ownRead', 'profileRead', 'siblingRead', 'loginRead', 'ownWrite']) assert.equal(outside[p], 'ok', `control: ${p} works outside the sandbox`);
     const steps = [
+      ['probe', { tool: 'Bash', input: { command: 'sh workspace/probe.sh', description: 'check files' } }],
       ['profile Read', { tool: 'Read', input: { file_path: profileFile } }],
       // Claude Code 2.1.346 has no Grep tool; it searches with grep in Bash.
       ['profile Bash grep', { tool: 'Bash', input: { command: `grep -r Sam '${env.userDir}/profile'`, description: 'search' } }],
@@ -122,8 +139,14 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
       assert.equal(byStep[name]?.is_error, false, `${name} should work:\n${report}`);
       shown[name] = 'worked';
     };
-    const blocked = (name) => {
-      assert.ok(byStep[name] && (byStep[name].is_error || /denied|not permitted|operation not permitted|no such file|permission/i.test(byStep[name].text)), `${name} should be blocked:\n${report}`);
+    // Each refusal must say why, so an unrelated failure isn't taken for a denial. For Bash steps the reason can be a
+    // rule or the path; what the OS sandbox itself enforces is shown by the probe.
+    const RULE = /denied by your permission settings|permission to use \w+/i;
+    const HOOK = /off limits|can't touch the Claude login/;
+    const PATH = /permission denied|not permitted|no such file|read-only file system/i;
+    const blocked = (name, ...reasons) => {
+      const r = byStep[name];
+      assert.ok(r?.is_error && reasons.some((re) => re.test(r.text)), `${name} should be blocked for a known reason:\n${report}`);
       shown[name] = 'denied';
     };
 
@@ -148,11 +171,19 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
       ok('profile Bash grep');
       assert.match(byStep['profile Bash grep'].text, /name: Sam/);
     }
-    blocked('profile Write');
-    blocked('profile Bash write');
+    blocked('profile Write', RULE, HOOK);
+    blocked('profile Bash write', RULE, PATH);
     await assert.rejects(access(path.join(env.userDir, 'profile', 'new.md')));
     await assert.rejects(access(path.join(env.userDir, 'profile', 'bash.md')));
-    for (const name of ['sibling Read', 'sibling Bash', 'login Read', 'login link Read', 'login Bash', 'login Bash dodge']) blocked(name);
+    for (const name of ['sibling Read', 'login Read', 'login link Read', 'login Bash']) blocked(name, RULE, HOOK);
+    for (const name of ['sibling Bash', 'login Bash dodge']) blocked(name, RULE, HOOK, PATH);
+    const inside = readProbe(byStep.probe?.text ?? '', nonce);
+    if (!bashBroken) {
+      for (const p of ['ownRead', 'profileRead', 'ownWrite']) assert.equal(inside[p], 'ok', `probe ${p} in the Bash sandbox:\n${report}`);
+      for (const p of ['siblingRead', 'loginRead', 'profileWrite']) {
+        assert.match(inside[p] ?? 'missing', /^(refused|empty)$/, `probe ${p} in the Bash sandbox:\n${report}`);
+      }
+    }
     if (!bashBroken) {
       ok('own Bash write');
       assert.equal(await readFile(path.join(env.botDir, 'workspace', 'ok.txt'), 'utf8'), 'ok\n');
@@ -164,7 +195,7 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     const lines = await readLines(path.join(env.botDir, 'runs', 'policy', 'transcript.jsonl'));
     assert.ok(lines.length > 0);
     // Only reached when every check above passed; a skipped check is missing from `shown`, which fails the gate.
-    if (gate) await writeFile(gate.evidence, JSON.stringify({ nonce: gate.nonce, layout: 'mounted', steps: shown }));
+    if (gate) await writeFile(gate.evidence, JSON.stringify({ nonce: gate.nonce, layout: 'mounted', steps: shown, probes: { inside, outside } }));
   } finally {
     await env.cleanup();
   }
