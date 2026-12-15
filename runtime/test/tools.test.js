@@ -11,7 +11,7 @@ async function setup(t) {
   const outside = path.join(disks.base, 'outside');
   await mkdir(outside);
   await writeFile(path.join(outside, 'secret.txt'), 'TOP SECRET');
-  const scope = await createScope({ botDir: disks.botDir, userDir: disks.userDir });
+  const scope = await createScope({ allowSharedFilesystem: true, botDir: disks.botDir, userDir: disks.userDir });
   t.after(() => scope.close());
   const run = (name, input, ctx) => runTool(scope, name, input, ctx);
   return { ...disks, outside, scope, run };
@@ -85,7 +85,9 @@ test('a folder swapped for a link after the walk started cannot redirect I/O', a
     assert.equal(await fh.readFile('utf8'), 'inside');
     await fh.close();
     await assert.rejects(scope.openFileAt(pinned, 'secret.txt'), /ENOENT/);
-    assert.deepEqual((await scope.readDir(pinned)).map((e) => e.name), ['a.md']);
+    const names = [];
+    for await (const e of await scope.entries(pinned)) names.push(e.name);
+    assert.deepEqual(names, ['a.md']);
   } finally {
     await pinned.close();
   }
@@ -149,17 +151,17 @@ test('the user disk is readable but not writable; the bot disk root cannot be ov
 
 test('scope setup refuses overlapping or non-folder roots', async () => {
   const { base, botDir, userDir } = await makeDisks();
-  await assert.rejects(createScope({ botDir, userDir: botDir }), /separate/);
+  await assert.rejects(createScope({ allowSharedFilesystem: true, botDir, userDir: botDir }), /separate/);
   await mkdir(path.join(botDir, 'nested-user'));
-  await assert.rejects(createScope({ botDir, userDir: path.join(botDir, 'nested-user') }), /separate/);
-  await assert.rejects(createScope({ botDir: path.join(userDir, 'profile'), userDir }), /separate/);
+  await assert.rejects(createScope({ allowSharedFilesystem: true, botDir, userDir: path.join(botDir, 'nested-user') }), /separate/);
+  await assert.rejects(createScope({ allowSharedFilesystem: true, botDir: path.join(userDir, 'profile'), userDir }), /separate/);
   await writeFile(path.join(base, 'file'), 'x');
-  await assert.rejects(createScope({ botDir: path.join(base, 'file') }), /not a folder/);
+  await assert.rejects(createScope({ allowSharedFilesystem: true, botDir: path.join(base, 'file') }), /not a folder/);
 });
 
 test('without a user disk, /mnt/archil/user is outside scope', async (t) => {
   const { botDir } = await makeDisks();
-  const scope = await createScope({ botDir });
+  const scope = await createScope({ allowSharedFilesystem: true, botDir });
   t.after(() => scope.close());
   const r = await runTool(scope, 'list_dir', { path: '/mnt/archil/user' });
   assert.match(r.content, /outside/);

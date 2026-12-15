@@ -25,7 +25,7 @@ test('prompt files reached through links are not loaded, and outside data never 
   await symlink(outside, path.join(botDir, 'memory'));
   await symlink(path.join(outside, 'index.md'), path.join(userDir, 'profile', 'index.md'));
   const provider = createScriptedProvider([say('hi')]);
-  const result = await runBot({ botDir, userDir, provider, event: { kind: 'message', text: 'x' } });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, userDir, provider, event: { kind: 'message', text: 'x' } });
   assert.equal(result.status, 'succeeded');
   const sent = JSON.stringify(provider.calls);
   assert.doesNotMatch(sent, /TOP SECRET/);
@@ -38,7 +38,7 @@ test('prompt files are size-capped and special files do not block', async () => 
   await mkdir(path.join(botDir, 'memory'));
   execFileSync('mkfifo', [path.join(botDir, 'memory', 'index.md')]);
   const provider = createScriptedProvider([say('hi')]);
-  await runBot({ botDir, provider, event: { kind: 'message', text: 'x' } });
+  await runBot({ allowSharedFilesystem: true, botDir, provider, event: { kind: 'message', text: 'x' } });
   const { system } = provider.calls[0];
   assert.match(system, new RegExp(`A{${PROMPT_FILE_BYTES}}\\n\\[\\.\\.\\. cut at ${PROMPT_FILE_BYTES} bytes`));
   assert.ok(system.length < PROMPT_FILE_BYTES * 2);
@@ -49,7 +49,7 @@ test('run logs cannot be redirected through a links: runs/ as a link fails the r
   const { botDir, outside } = await withOutside();
   await symlink(outside, path.join(botDir, 'runs'));
   await assert.rejects(
-    runBot({ botDir, provider: createScriptedProvider([say('hi')]), event: { kind: 'message', text: 'x' }, runId: 'r1' }),
+    runBot({ allowSharedFilesystem: true, botDir, provider: createScriptedProvider([say('hi')]), event: { kind: 'message', text: 'x' }, runId: 'r1' }),
     /not a folder/,
   );
   assert.deepEqual((await readdir(outside)).sort(), ['index.md', 'secret.md']);
@@ -59,13 +59,13 @@ test('a log file planted as a link inside a fresh run folder is impossible: the 
   const { botDir, outside } = await withOutside();
   await mkdir(path.join(botDir, 'runs', 'r1'), { recursive: true });
   await symlink(path.join(outside, 'secret.md'), path.join(botDir, 'runs', 'r1', 'result.json'));
-  await assert.rejects(runBot({ botDir, provider: createScriptedProvider([say('hi')]), event: { kind: 'message', text: 'x' }, runId: 'r1' }), /EEXIST/);
+  await assert.rejects(runBot({ allowSharedFilesystem: true, botDir, provider: createScriptedProvider([say('hi')]), event: { kind: 'message', text: 'x' }, runId: 'r1' }), /EEXIST/);
   assert.equal(await readFile(path.join(outside, 'secret.md'), 'utf8'), 'TOP SECRET');
 });
 
 test('the model cannot rewrite its own or older run logs', async () => {
   const { botDir } = await makeDisks();
-  await runBot({ botDir, provider: createScriptedProvider([say('first')]), event: { kind: 'message', text: 'x' }, runId: 'old' });
+  await runBot({ allowSharedFilesystem: true, botDir, provider: createScriptedProvider([say('first')]), event: { kind: 'message', text: 'x' }, runId: 'old' });
   const before = await readFile(path.join(botDir, 'runs', 'old', 'result.json'), 'utf8');
   const provider = createScriptedProvider([
     calls(
@@ -74,7 +74,7 @@ test('the model cannot rewrite its own or older run logs', async () => {
     ),
     say('tried'),
   ]);
-  const result = await runBot({ botDir, provider, event: { kind: 'message', text: 'y' }, runId: 'new' });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, provider, event: { kind: 'message', text: 'y' }, runId: 'new' });
   assert.equal(result.status, 'succeeded');
   const results = provider.calls[1].messages.at(-1).content;
   assert.ok(results.every((r) => r.isError && /written by the system only/.test(r.content)));
@@ -92,7 +92,7 @@ test('tool calls do not start once the deadline has passed', async (t) => {
       return calls(call('write_file', { path: '/mnt/archil/bot/late.md', content: 'x' }));
     },
   ]);
-  const result = await runBot({ botDir, provider, event: { kind: 'message', text: 'x' }, budget: { maxMs: 30_000 } });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, provider, event: { kind: 'message', text: 'x' }, budget: { maxMs: 30_000 } });
   assert.deepEqual([result.status, result.reason, result.reply], ['failed', 'budget', REPLIES.budget]);
   await assert.rejects(readFile(path.join(botDir, 'late.md')), /ENOENT/);
 });
@@ -101,6 +101,7 @@ test('token threshold: tools do not start after it is crossed, but a finished an
   const { botDir } = await makeDisks();
   const heavy = (turn) => ({ ...turn, usage: { inputTokens: 900, outputTokens: 200 } });
   const toolTurn = await runBot({
+    allowSharedFilesystem: true,
     botDir,
     provider: createScriptedProvider([heavy(calls(call('write_file', { path: '/mnt/archil/bot/x.md', content: 'x' })))]),
     event: { kind: 'message', text: 'x' },
@@ -109,6 +110,6 @@ test('token threshold: tools do not start after it is crossed, but a finished an
   assert.deepEqual([toolTurn.reason, toolTurn.turns], ['budget', 1]);
   await assert.rejects(readFile(path.join(botDir, 'x.md')), /ENOENT/);
 
-  const answer = await runBot({ botDir, provider: createScriptedProvider([heavy(say('done'))]), event: { kind: 'message', text: 'x' }, budget: { maxTokens: 1000 } });
+  const answer = await runBot({ allowSharedFilesystem: true, botDir, provider: createScriptedProvider([heavy(say('done'))]), event: { kind: 'message', text: 'x' }, budget: { maxTokens: 1000 } });
   assert.deepEqual([answer.status, answer.reply], ['succeeded', 'done']);
 });

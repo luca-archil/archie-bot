@@ -13,6 +13,7 @@ test('live: Claude remembers a fact in run 1 and uses it in run 2', { skip: !liv
   const { botDir, userDir } = await makeDisks();
   const budget = { maxTurns: 10, maxMs: 3 * 60_000 };
   const run1 = await runBot({
+    allowSharedFilesystem: true,
     botDir, userDir, budget, provider: createAnthropicProvider(),
     event: { kind: 'message', text: "Remember for next time: I'm vegetarian." },
   });
@@ -20,6 +21,7 @@ test('live: Claude remembers a fact in run 1 and uses it in run 2', { skip: !liv
   assert.match(await readFile(path.join(botDir, 'memory', 'index.md'), 'utf8'), /vegetarian/i);
 
   const run2 = await runBot({
+    allowSharedFilesystem: true,
     botDir, userDir, budget, provider: createAnthropicProvider(),
     event: { kind: 'message', text: 'Suggest one dinner for tonight, and say which of my dietary needs it respects.' },
   });

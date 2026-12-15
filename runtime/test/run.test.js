@@ -15,7 +15,7 @@ test('writes event, transcript and result under runs/<id>/ and sums usage', asyn
     { ...say('done'), usage: { inputTokens: 1200, outputTokens: 20, cacheReadTokens: 1000, cacheWriteTokens: 100 } },
   ]);
   const fixed = new Date('2026-12-15T09:00:00Z');
-  const result = await runBot({ botDir, userDir, provider, event: msg('hello'), runId: 'r1', now: () => fixed });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, userDir, provider, event: msg('hello'), runId: 'r1', now: () => fixed });
   assert.deepEqual(result, {
     runId: 'r1', status: 'succeeded', reason: null, reply: 'done', turns: 2, error: null,
     usage: { inputTokens: 2200, outputTokens: 70, cacheReadTokens: 1800, cacheWriteTokens: 100 },
@@ -39,15 +39,15 @@ test('writes event, transcript and result under runs/<id>/ and sums usage', asyn
 
 test('the runs/ folder shows up in list_dir after a run, and a run id cannot be reused', async () => {
   const { botDir } = await makeDisks();
-  await runBot({ botDir, provider: createScriptedProvider([say('a')]), event: msg('x'), runId: 'same' });
-  await assert.rejects(runBot({ botDir, provider: createScriptedProvider([say('b')]), event: msg('y'), runId: 'same' }), /EEXIST/);
-  await assert.rejects(runBot({ botDir, provider: createScriptedProvider([]), event: msg('y'), runId: '../escape' }), /bad runId/);
+  await runBot({ allowSharedFilesystem: true, botDir, provider: createScriptedProvider([say('a')]), event: msg('x'), runId: 'same' });
+  await assert.rejects(runBot({ allowSharedFilesystem: true, botDir, provider: createScriptedProvider([say('b')]), event: msg('y'), runId: 'same' }), /EEXIST/);
+  await assert.rejects(runBot({ allowSharedFilesystem: true, botDir, provider: createScriptedProvider([]), event: msg('y'), runId: '../escape' }), /bad runId/);
 });
 
 test('rejects unknown event kinds and providers missing step()', async () => {
   const { botDir } = await makeDisks();
-  await assert.rejects(runBot({ botDir, provider: createScriptedProvider([]), event: { kind: 'carrier-pigeon' } }), /event.kind/);
-  await assert.rejects(runBot({ botDir, provider: { name: 'x' }, event: msg('hi') }), /missing step/);
+  await assert.rejects(runBot({ allowSharedFilesystem: true, botDir, provider: createScriptedProvider([]), event: { kind: 'carrier-pigeon' } }), /event.kind/);
+  await assert.rejects(runBot({ allowSharedFilesystem: true, botDir, provider: { name: 'x' }, event: msg('hi') }), /missing step/);
 });
 
 test('tool errors go back to the model and the run continues', async () => {
@@ -63,7 +63,7 @@ test('tool errors go back to the model and the run continues', async () => {
       return say('ok');
     },
   ]);
-  const result = await runBot({ botDir, provider, event: msg('hi') });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, provider, event: msg('hi') });
   assert.equal(result.status, 'succeeded');
   assert.equal(provider.calls[1].messages.at(-1).content.length, 2, 'both results in one user message');
 });
@@ -72,14 +72,14 @@ test('stops at the turn budget', async () => {
   const { botDir } = await makeDisks();
   const forever = () => calls(call('list_dir', { path: '/mnt/archil/bot' }));
   const provider = createScriptedProvider(Array.from({ length: 10 }, () => forever));
-  const result = await runBot({ botDir, provider, event: msg('loop'), budget: { maxTurns: 3 } });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, provider, event: msg('loop'), budget: { maxTurns: 3 } });
   assert.deepEqual([result.status, result.reason, result.turns, result.reply], ['failed', 'budget', 3, REPLIES.budget]);
 });
 
 test('stops at the token budget', async () => {
   const { botDir } = await makeDisks();
   const big = () => ({ ...calls(call('list_dir', { path: '/mnt/archil/bot' })), usage: { inputTokens: 600, outputTokens: 0 } });
-  const result = await runBot({ botDir, provider: createScriptedProvider([big, big, big, big]), event: msg('x'), budget: { maxTokens: 1000 } });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, provider: createScriptedProvider([big, big, big, big]), event: msg('x'), budget: { maxTokens: 1000 } });
   assert.deepEqual([result.reason, result.turns], ['budget', 2]);
 });
 
@@ -93,7 +93,7 @@ test('stops at the time budget and aborts the hanging model call', async () => {
       return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))));
     },
   };
-  const result = await runBot({ botDir, provider, event: msg('x'), budget: { maxMs: 50 } });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, provider, event: msg('x'), budget: { maxMs: 50 } });
   assert.deepEqual([result.status, result.reason], ['failed', 'budget']);
   assert.equal(seenSignal.aborted, true);
 });
@@ -101,7 +101,7 @@ test('stops at the time budget and aborts the hanging model call', async () => {
 test('a refusal ends the run with a neutral reply', async () => {
   const { botDir } = await makeDisks();
   const provider = createScriptedProvider([{ content: [], stopReason: 'refusal', detail: 'cyber' }]);
-  const result = await runBot({ botDir, provider, event: msg('x') });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, provider, event: msg('x') });
   assert.deepEqual([result.status, result.reason, result.reply], ['failed', 'refusal', REPLIES.refusal]);
   const transcript = await readFile(path.join(botDir, 'runs', result.runId, 'transcript.jsonl'), 'utf8');
   assert.match(transcript, /"detail":"cyber"/);
@@ -112,7 +112,7 @@ test('tool calls from a turn cut off at max_tokens are not run', async () => {
   const provider = createScriptedProvider([
     { content: [call('write_file', { path: '/mnt/archil/bot/half.md', content: 'trunc' })], stopReason: 'max_tokens' },
   ]);
-  const result = await runBot({ botDir, provider, event: msg('x') });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, provider, event: msg('x') });
   assert.equal(result.reason, 'max_tokens');
   await assert.rejects(readFile(path.join(botDir, 'half.md')), /ENOENT/);
 });
@@ -120,7 +120,7 @@ test('tool calls from a turn cut off at max_tokens are not run', async () => {
 test('a provider error fails the run but still writes result.json', async () => {
   const { botDir } = await makeDisks();
   const provider = { name: 'broken', step: async () => { throw new Error('upstream 529'); } };
-  const result = await runBot({ botDir, provider, event: msg('x') });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, provider, event: msg('x') });
   assert.deepEqual([result.status, result.reason, result.error, result.reply], ['failed', 'error', 'upstream 529', REPLIES.error]);
   const saved = JSON.parse(await readFile(path.join(botDir, 'runs', result.runId, 'result.json'), 'utf8'));
   assert.equal(saved.error, 'upstream 529');
@@ -129,7 +129,7 @@ test('a provider error fails the run but still writes result.json', async () => 
 test('a bot with no AGENTS.md still runs and the prompt says so', async () => {
   const { botDir } = await makeDisks({ agents: null });
   const provider = createScriptedProvider([say('hi')]);
-  await runBot({ botDir, provider, event: { kind: 'schedule', text: 'daily summary' } });
+  await runBot({ allowSharedFilesystem: true, botDir, provider, event: { kind: 'schedule', text: 'daily summary' } });
   assert.match(provider.calls[0].system, /missing: ask the user what this bot is for/);
   assert.match(provider.calls[0].messages[0].content[0].text, /Woken by a schedule/);
 });

@@ -26,7 +26,7 @@ test('a fact remembered in run 1 is used in run 2', async () => {
       return say("Got it, I'll keep meals vegetarian.");
     },
   ]);
-  const run1 = await runBot({ botDir, userDir, provider: run1Provider, event: { kind: 'message', text: "I'm vegetarian, remember that." } });
+  const run1 = await runBot({ allowSharedFilesystem: true, botDir, userDir, provider: run1Provider, event: { kind: 'message', text: "I'm vegetarian, remember that." } });
   assert.equal(run1.status, 'succeeded');
   assert.equal(await readFile(path.join(botDir, 'memory', 'index.md'), 'utf8'), '- diet: the user is vegetarian\n');
 
@@ -44,7 +44,7 @@ test('a fact remembered in run 1 is used in run 2', async () => {
       return say('How about a chickpea curry? (No meat, since you are vegetarian.)');
     },
   ]);
-  const run2 = await runBot({ botDir, userDir, provider: run2Provider, event: { kind: 'message', text: 'What should I cook tonight?' } });
+  const run2 = await runBot({ allowSharedFilesystem: true, botDir, userDir, provider: run2Provider, event: { kind: 'message', text: 'What should I cook tonight?' } });
   assert.equal(run2.status, 'succeeded');
   assert.match(run2.reply, /vegetarian/);
   assert.notEqual(run1.runId, run2.runId);
@@ -64,7 +64,7 @@ test('the shared user profile index is loaded, but the bot cannot write to it', 
       return say('ok');
     },
   ]);
-  const result = await runBot({ botDir, userDir, provider, event: { kind: 'message', text: 'hi' } });
+  const result = await runBot({ allowSharedFilesystem: true, botDir, userDir, provider, event: { kind: 'message', text: 'hi' } });
   assert.equal(result.status, 'succeeded');
   assert.equal(await readFile(path.join(userDir, 'profile', 'index.md'), 'utf8'), '- name: Ada\n- timezone: Europe/Rome\n');
 });
