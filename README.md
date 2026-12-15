@@ -4,7 +4,7 @@ Personal bots that sleep, wake on a message, a schedule, a task or a watched cha
 Discord. Each bot has its own Archil disk and shares a profile of its user with the user's other bots.
 See [docs/architecture.md](docs/architecture.md) for the design and the decisions behind it.
 
-Status: **skeleton** (build step 1). No product logic yet.
+Status: build step 2. The bot runtime runs one bot on a local folder ([runtime/README.md](runtime/README.md)); no chat surfaces or provisioning yet.
 
 ## Run it
 

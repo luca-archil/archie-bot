@@ -14,7 +14,7 @@
     "apps/worker"
   ],
   "scripts": {
-    "test": "node --test --test-concurrency=1 \"packages/*/test/*.test.js\" \"apps/*/test/*.test.js\"",
+    "test": "node --test --test-concurrency=1 \"packages/*/test/*.test.js\" \"apps/*/test/*.test.js\" \"runtime/test/*.test.js\"",
     "lint": "eslint .",
     "migrate": "node --env-file-if-exists=.env packages/db/bin/migrate.js up",
     "migrate:down": "node --env-file-if-exists=.env packages/db/bin/migrate.js down",

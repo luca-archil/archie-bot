@@ -41,6 +41,11 @@ jobs:
       - run: npm run lint
       - name: Create the test database
         run: PGPASSWORD=archie psql -h localhost -U archie -d archie -v ON_ERROR_STOP=1 -c 'CREATE DATABASE archie_test'
+      # The runtime's mount-boundary tests bind-mount folders inside a private user+mount namespace
+      # (unshare -rm). Ubuntu's AppArmor blocks unprivileged user namespaces by default; allow them on
+      # this throwaway runner. With CI set, those tests fail instead of skipping if this doesn't work.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm test
       - name: Migrate CLI smoke check (up, down --all, up) on a clean database
         run: scripts/migrate-smoke.sh
