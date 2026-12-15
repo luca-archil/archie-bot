@@ -4,10 +4,12 @@
 //
 // Two layers keep access inside a disk:
 //
-// 1. The boundary is a filesystem. In the default (deployed) mode each root must be the top of its
-//    own mount: an Archil disk, whose mountinfo root is "/". Then nothing outside the disk can
-//    be reached by a rename or a hard link: rename(2) and link(2) don't cross filesystems. Every folder
-//    and file opened must also be on the root's device, so a mount nested inside a disk is refused.
+// 1. The boundary is a mount. In the default (deployed) mode each root must be the top of its own
+//    mount of a whole filesystem: an Archil disk, whose mountinfo root is "/". This is checked on the
+//    opened root handle's mount ID, not on its pathname. Then nothing outside the disk can be reached
+//    by a rename or a hard link, since rename(2) and link(2) don't cross mounts. Every folder and file
+//    opened must be on the root's own mount (compared by mount ID from /proc/self/fdinfo, not st_dev),
+//    so any mount nested inside a disk is refused, including a bind mount of the same filesystem.
 //    Local runs on ordinary folders must opt out (allowSharedFilesystem). That mode is for trusted dev
 //    machines: another writer could still move an open folder out of the tree.
 //
@@ -16,7 +18,7 @@
 //    openat()), with O_NOFOLLOW on every step, so links are never followed. Only regular files with a
 //    single link are opened, so a hard link can't give a second name to data outside the disk.
 //
-// Linux only, which is where bot sandboxes run.
+// Linux only (mount IDs in /proc/self/fdinfo need Linux 3.15+), which is where bot sandboxes run.
 import { open, opendir, mkdir, realpath, access, readFile } from 'node:fs/promises';
 import { constants as C } from 'node:fs';
 import path from 'node:path';
@@ -56,17 +58,16 @@ export async function createScope({ botDir, userDir = null, userWritable = false
   if (userReal && (userReal === botReal || isInside(userReal, botReal) || isInside(botReal, userReal))) {
     throw new Error('the bot disk and the user disk must be separate, non-nested folders');
   }
-  if (!allowSharedFilesystem) {
-    const mounts = await readMounts();
-    for (const real of [botReal, userReal].filter(Boolean)) assertWholeMount(mounts, real);
-  }
-
   const roots = [];
   try {
     roots.push(await openRoot(BOT_ROOT, botReal, { writable: true, protectedDirs: PROTECTED_DIRS }));
     if (userReal) roots.push(await openRoot(USER_ROOT, userReal, { writable: userWritable, protectedDirs: [] }));
-    if (!allowSharedFilesystem && roots.length === 2 && roots[0].dev === roots[1].dev) {
-      throw new Error('the bot disk and the user disk must be different filesystems');
+    if (!allowSharedFilesystem) {
+      const mounts = await readMounts();
+      for (const root of roots) assertWholeMount(mounts, root.mnt, root.real);
+      if (roots.length === 2 && roots[0].dev === roots[1].dev) {
+        throw new Error('the bot disk and the user disk must be different filesystems');
+      }
     }
   } catch (err) {
     await Promise.all(roots.map((r) => r.handle.close()));
@@ -100,7 +101,7 @@ export async function createScope({ botDir, userDir = null, userWritable = false
    * @returns {Promise<Dir>}
    */
   async function walkDir(root, parts, { create = false } = {}) {
-    let current = { fd: root.handle.fd, dev: root.dev, close: async () => {} }; // the root handle stays open
+    let current = { fd: root.handle.fd, mnt: root.mnt, close: async () => {} }; // the root handle stays open
     for (const name of parts) {
       let next;
       try {
@@ -173,7 +174,15 @@ export async function createScope({ botDir, userDir = null, userWritable = false
   };
 }
 
-/** @typedef {{ fd: number, dev: number, close: () => Promise<void> }} Dir */
+/** @typedef {{ fd: number, mnt: number, close: () => Promise<void> }} Dir */
+
+/** The mount ID of an open file descriptor (unique per mount, unlike st_dev, which a bind mount shares). */
+async function mountIdOf(fd) {
+  const info = await readFile(`/proc/self/fdinfo/${fd}`, 'utf8');
+  const m = /^mnt_id:\s*(\d+)$/m.exec(info);
+  if (!m) throw new Error('this kernel does not report mount IDs (mnt_id in /proc/self/fdinfo)');
+  return Number(m[1]);
+}
 
 async function openRoot(virtual, real, opts) {
   let handle;
@@ -183,8 +192,13 @@ async function openRoot(virtual, real, opts) {
     if (err.code === 'ENOTDIR') throw new Error(`${real} is not a folder`, { cause: err });
     throw err;
   }
-  const { dev } = await handle.stat();
-  return { virtual, real, handle, dev, ...opts };
+  try {
+    const { dev } = await handle.stat();
+    return { virtual, real, handle, dev, mnt: await mountIdOf(handle.fd), ...opts };
+  } catch (err) {
+    await handle.close();
+    throw err;
+  }
 }
 
 /** @returns {Promise<Dir>} */
@@ -206,9 +220,9 @@ async function openDirAt(parent, name, create) {
     throw err;
   }
   try {
-    const { dev } = await handle.stat();
-    if (dev !== parent.dev) throw new ScopeError(`"${name}" is on another filesystem`);
-    return { fd: handle.fd, dev, close: () => handle.close() };
+    const mnt = await mountIdOf(handle.fd);
+    if (mnt !== parent.mnt) throw new ScopeError(`"${name}" is on another mount`);
+    return { fd: handle.fd, mnt, close: () => handle.close() };
   } catch (err) {
     await handle.close();
     throw err;
@@ -232,7 +246,7 @@ async function openFileAt(dir, name, { write = false, append = false, exclusive 
     const info = await handle.stat();
     if (info.isDirectory()) throw new ScopeError('that is a folder; use list_dir');
     if (!info.isFile()) throw new ScopeError(`"${name}" is not a regular file`);
-    if (info.dev !== dir.dev) throw new ScopeError(`"${name}" is on another filesystem`);
+    if ((await mountIdOf(handle.fd)) !== dir.mnt) throw new ScopeError(`"${name}" is on another mount`);
     // A second name for the same data could live outside the disk (shared-filesystem mode) or in a
     // protected folder: refuse multi-link files for reads and writes alike.
     if (info.nlink > 1) throw new ScopeError(`"${name}" has other hard links; refusing to open it`);
@@ -244,13 +258,13 @@ async function openFileAt(dir, name, { write = false, append = false, exclusive 
   }
 }
 
-/** Is `child` strictly inside `parent`? (root-aware) */
+/** Is `child` strictly inside `parent`? Root-aware, and "..name" is a child, not a parent step. */
 function isInside(child, parent) {
   const rel = path.relative(parent, child);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
-/** Parse /proc/self/mountinfo into [{ root, mountPoint }] (later lines shadow earlier ones). */
+/** Parse /proc/self/mountinfo into [{ id, root, mountPoint }]. */
 export function parseMountInfo(text) {
   const unescape = (s) => s.replace(/\\([0-7]{3})/g, (_m, oct) => String.fromCharCode(parseInt(oct, 8)));
   return text
@@ -258,7 +272,7 @@ export function parseMountInfo(text) {
     .filter(Boolean)
     .map((line) => {
       const f = line.split(' ');
-      return { root: unescape(f[3]), mountPoint: unescape(f[4]) };
+      return { id: Number(f[0]), root: unescape(f[3]), mountPoint: unescape(f[4]) };
     });
 }
 
@@ -266,10 +280,14 @@ async function readMounts() {
   return parseMountInfo(await readFile('/proc/self/mountinfo', 'utf8'));
 }
 
-/** Throw unless `real` is a mount point that shows a whole filesystem (not a bind of a subfolder). */
-export function assertWholeMount(mounts, real) {
-  const entry = mounts.findLast((m) => m.mountPoint === real);
-  if (!entry) {
+/**
+ * Throw unless the opened root (mount ID `mnt`, opened at `real`) is the top of its mount and that
+ * mount shows a whole filesystem (not a bind of a subfolder).
+ */
+export function assertWholeMount(mounts, mnt, real) {
+  const entry = mounts.find((m) => m.id === mnt);
+  if (!entry) throw new Error(`mount ${mnt} of ${real} is not in /proc/self/mountinfo`);
+  if (entry.mountPoint !== real) {
     throw new Error(`${real} is not a mounted disk; bot disks must be their own filesystem (allowSharedFilesystem is for local dev only)`);
   }
   if (entry.root !== '/') {
