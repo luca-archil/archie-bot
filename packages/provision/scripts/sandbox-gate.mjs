@@ -1,18 +1,20 @@
 #!/usr/bin/env node
-// Step 4's hard gate: does Claude Code's Bash sandbox work inside the real per-user sandbox image?
+// Step 4's hard gate: does Claude Code's Bash sandbox hold inside the real per-user sandbox, on real disks?
 //
-// Builds the image (or uses ARCHIE_SANDBOX_IMAGE_ID), starts a throwaway sandbox from it, and runs step 3's
-// mock-API policy test there as the run user, with ARCHIE_CC_REQUIRE_BASH=1: it passes only if sandboxed Bash
-// runs (profile grep, own-disk write) and the login-file, sibling-disk and profile-write denials are enforced
-// path denials, not a sandbox that failed to start. No real Claude login is used: the test talks to a local
-// mock Messages API with a dummy key. The sandbox is deleted afterwards.
+// Provisions a throwaway user with two bots through the production code path (image, disks, mounts, network),
+// then runs step 3's mock-API policy test there as the run user, on the production paths: the first bot is the
+// one under test, the second its sibling, and the home disk holds a fake login. It passes only if the test
+// leaves evidence (src/gate.js) that sandboxed Bash worked and every denial was enforced. No real Claude login:
+// the test talks to a local mock Messages API with a dummy key. Everything is deleted afterwards, by recorded id.
 //
 //   ARCHIL_API_KEY=… ARCHIL_REGION=aws-us-east-1 node packages/provision/scripts/sandbox-gate.mjs [--out FILE]
-// Exit code 0 = gate passed.
+// Exit code 0 = gate passed and everything cleaned up.
 import { parseArgs } from 'node:util';
 import { writeFile } from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
-import { createArchilApi, buildSandboxImage, DEFAULT_NETWORK, RUN_USER } from '../src/index.js';
+import { randomUUID } from 'node:crypto';
+import {
+  createArchilApi, createProvisioner, createMemoryStore, buildSandboxImage, namesFor, gateVerdict, GUEST, RUN_USER,
+} from '../src/index.js';
 
 const { values } = parseArgs({ options: { out: { type: 'string' } } });
 const log = [];
@@ -23,54 +25,70 @@ if (!process.env.ARCHIL_API_KEY || !process.env.ARCHIL_REGION) {
   process.exit(2);
 }
 const api = await createArchilApi();
-const imageId = process.env.ARCHIE_SANDBOX_IMAGE_ID || (say('building the sandbox image…'), await buildSandboxImage(api));
-say(`image: ${imageId}`);
-const tag = randomBytes(4).toString('hex');
-const name = `archie-gate-${tag}`;
-let sandbox;
+const names = namesFor('archie-gate');
+const store = createMemoryStore();
+const userId = randomUUID();
+const [bot, sibling] = [randomUUID(), randomUUID()];
+store.addUser(userId);
+store.addBot(bot, userId);
+store.addBot(sibling, userId);
+const nonce = randomUUID();
+const EVIDENCE = `/tmp/archie-gate-${nonce}.json`;
+let prov;
 let passed = false;
 
-async function sh(argv, opts = {}) {
-  const proc = await api.run(sandbox.id, argv, opts);
-  const dec = new TextDecoder();
-  for await (const { data } of proc.output) {
-    const text = typeof data === 'string' ? data : dec.decode(data, { stream: true });
-    for (const line of text.split('\n')) if (line) say(`  ${line}`);
-  }
-  return proc.wait();
+async function sh(argv, { quiet = false, ...opts } = {}) {
+  const { sandboxId } = await store.getUser(userId);
+  const proc = await api.run(sandboxId, argv, { user: RUN_USER.name, ...opts });
+  const dec = { stdout: new TextDecoder(), stderr: new TextDecoder() };
+  const out = { stdout: '', stderr: '' };
+  for await (const { stream, data } of proc.output) out[stream] += dec[stream].decode(data, { stream: true });
+  if (!quiet) for (const line of (out.stdout + out.stderr).split('\n')) if (line) say(`  ${line}`);
+  return { ...(await proc.wait()), stdout: out.stdout };
 }
 
 try {
-  sandbox = await api.createSandbox({
-    name, imageId, vcpuCount: 2, memSizeMiB: 4096, maxTtlSeconds: 1800, onTimeout: 'delete',
-    labels: { app: 'archie-bot', env: 'archie-gate', gate: tag }, network: DEFAULT_NETWORK,
-  });
-  say(`sandbox: ${sandbox.id} (${name})`);
-  say('kernel and sandbox tools:');
-  await sh(['sh', '-c', 'uname -r; bwrap --version; socat -V | head -1; claude --version; id'], { user: RUN_USER.name });
-  say('policy test (ARCHIE_CC_REQUIRE_BASH=1):');
-  const r = await sh(
-    ['node', '--test', '--test-name-pattern', 'scripted tool calls', 'runtime-cc/test/binary.test.js'],
-    {
-      user: RUN_USER.name,
-      cwd: '/opt/archie',
-      env: { HOME: '/tmp/archie-gate-home', ARCHIE_CC_BINARY: '1', ARCHIE_CC_REQUIRE_BASH: '1', ARCHIE_CC_REPORT: '1' },
-      timeoutSeconds: 600,
+  const imageId = process.env.ARCHIE_SANDBOX_IMAGE_ID || (say('building the sandbox image…'), await buildSandboxImage(api));
+  say(`image: ${imageId}`);
+  prov = createProvisioner({ api, store, imageId, names, labels: { gate: nonce } });
+  await prov.provisionUser(userId);
+  await prov.seedProfile(userId, 'index.md', '- name: Sam\n');
+  await prov.addBot(userId, bot);
+  await prov.addBot(userId, sibling);
+  say('kernel, sandbox tools, disk owners:');
+  await sh(['sh', '-c', `uname -r; bwrap --version; socat -V | head -2; claude --version; id; ls -ldn ${GUEST.home} ${GUEST.user} ${GUEST.bots}/*`]);
+  const ro = await sh(['touch', `${GUEST.user}/profile/should-fail`]);
+  if (ro.exitCode === 0) throw new Error('the profile disk is writable inside the sandbox');
+
+  say('policy test on the production mounts:');
+  const r = await sh(['node', '--test', '--test-name-pattern', 'scripted tool calls', 'runtime-cc/test/binary.test.js'], {
+    cwd: '/opt/archie',
+    timeoutSeconds: 600,
+    env: {
+      HOME: '/tmp', ARCHIE_CC_BINARY: '1', ARCHIE_CC_REQUIRE_BASH: '1', ARCHIE_CC_REPORT: '1',
+      ARCHIE_CC_GATE: JSON.stringify({
+        botDir: names.botPath(bot), siblingDir: names.botPath(sibling), userDir: GUEST.user, homeDir: GUEST.home,
+        nonce, evidence: EVIDENCE,
+      }),
     },
-  );
-  passed = r.exitCode === 0;
-  say(passed ? 'GATE PASSED' : `GATE FAILED (exit ${r.exitCode}, ${r.status})`);
+  });
+  const { stdout: evidence } = await sh(['cat', EVIDENCE], { quiet: true });
+  const verdict = gateVerdict({ exitCode: r.exitCode, evidence, nonce });
+  passed = verdict.passed;
+  for (const w of verdict.why) say(`  not passed: ${w}`);
 } catch (err) {
   say(`GATE ERROR: ${err.message}`);
 } finally {
-  if (sandbox) {
-    const s = await api.getSandbox(sandbox.id);
-    if (s && s.name === name && s.labels.gate === tag) {
-      if (s.status !== 'stopped' && s.status !== 'failed') await api.stopSandbox(s.id);
-      await api.deleteSandbox(s.id);
-      say(`deleted sandbox ${s.id}`);
+  if (prov) {
+    const recorded = await store.getUser(userId);
+    try {
+      say(`cleanup: ${JSON.stringify(await prov.deleteUser(userId))}`);
+    } catch (err) {
+      passed = false;
+      say(`CLEANUP FAILED: ${err.message}; delete by hand: ${JSON.stringify({ ...recorded, bots: await store.listBotDisks(userId) })}`);
     }
   }
+  say(passed ? 'GATE PASSED' : 'GATE FAILED');
   if (values.out) await writeFile(values.out, log.join('\n') + '\n');
 }
 process.exitCode = passed ? 0 : 1;

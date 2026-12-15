@@ -36,7 +36,7 @@ const api = values.fake
   ? createFakeArchil({
     onRun: async ({ argv }) => (argv[0] === 'archie-cc-run'
       ? { stdout: JSON.stringify({ type: 'result', status: 'succeeded', reply: 'fake' }) + '\n' }
-      : { exitCode: 0 }),
+      : { exitCode: argv[0] === 'touch' ? 1 : 0 }),
   })
   : await createArchilApi();
 const tag = randomBytes(4).toString('hex');
@@ -56,9 +56,16 @@ try {
   for (const [i, b] of bots.entries()) await time(`add bot ${i + 1} (disk + remount)`, () => prov.addBot(userId, b));
 
   const { sandboxId } = await store.getUser(userId);
-  const prep = await api.run(sandboxId, ['mkdir', '-p', `${GUEST.user}/profile`], { user: RUN_USER.name });
-  for await (const chunk of prep.output) void chunk; // drain
-  await prep.wait();
+  await time('seed profile (from outside the sandbox)', () => prov.seedProfile(userId, 'index.md', '- name: Sam\n'));
+  const inside = async (...argv) => {
+    const p = await api.run(sandboxId, argv, { user: RUN_USER.name });
+    for await (const chunk of p.output) void chunk;
+    return (await p.wait()).exitCode;
+  };
+  await time('profile is readable and read-only in the sandbox', async () => {
+    if (await inside('cat', `${GUEST.user}/profile/index.md`) !== 0) throw new Error('the run user cannot read the profile');
+    if (await inside('touch', `${GUEST.user}/profile/should-fail`) === 0) throw new Error('the profile is writable');
+  });
 
   for (const [i, b] of bots.entries()) {
     const out = await time(`run bot ${i + 1} (fake claude)`, () => prov.runBot(userId, b, {

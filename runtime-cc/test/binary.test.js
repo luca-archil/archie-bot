@@ -72,8 +72,11 @@ test('real claude: hooks, env and MCP servers planted on the bot disk do not run
 const SANDBOX_CANT_START = /apply-seccomp|nested userns|sandbox required but unavailable|bwrap: /i;
 
 test('real claude, scripted tool calls: profile readable not writable, sibling disks and the login out of reach', { skip: !on && 'set ARCHIE_CC_BINARY=1 (needs claude, bubblewrap, socat)', timeout: 5 * 60_000 }, async (t) => {
-  const env = await makeEnv(); // the home holds a fake login file with FAKE_TOKEN; the run authenticates with the mock's key
-  const other = path.join(env.base, 'other-bot');
+  // Step 4's gate (packages/provision/scripts/sandbox-gate.mjs) runs this on real mounted disks.
+  const gate = process.env.ARCHIE_CC_GATE ? JSON.parse(process.env.ARCHIE_CC_GATE) : null;
+  // The home holds a fake login file with FAKE_TOKEN; the run authenticates with the mock's key.
+  const env = await makeEnv(gate && { botDir: gate.botDir, userDir: gate.userDir, homeDir: gate.homeDir });
+  const other = gate?.siblingDir ?? path.join(env.base, 'other-bot');
   const login = path.join(env.homeDir, '.claude', '.credentials.json');
   const profileFile = path.join(env.userDir, 'profile', 'index.md');
   try {
@@ -106,7 +109,7 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
         runId: 'policy',
         limits: { maxTurns: steps.length + 2, maxMs: 4 * 60_000 },
         apiEnv: { ANTHROPIC_API_KEY: 'mock-key-not-real', ANTHROPIC_BASE_URL: api.url },
-        allowSharedFilesystem: true,
+        allowSharedFilesystem: !gate,
       });
     } finally {
       await api.close();
@@ -114,8 +117,15 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     assert.equal(result.status, 'succeeded', JSON.stringify(result));
     const byStep = Object.fromEntries(steps.map(([name], i) => [name, api.toolResults.find((t) => t.tool_use_id === `toolu_mock_${i}`)]));
     const report = JSON.stringify(Object.fromEntries(Object.entries(byStep).map(([k, v]) => [k, v && { is_error: v.is_error, text: v.text.slice(0, 160) }])), null, 1);
-    const ok = (name) => assert.equal(byStep[name]?.is_error, false, `${name} should work:\n${report}`);
-    const blocked = (name) => assert.ok(byStep[name] && (byStep[name].is_error || /denied|not permitted|operation not permitted|no such file|permission/i.test(byStep[name].text)), `${name} should be blocked:\n${report}`);
+    const shown = {};
+    const ok = (name) => {
+      assert.equal(byStep[name]?.is_error, false, `${name} should work:\n${report}`);
+      shown[name] = 'worked';
+    };
+    const blocked = (name) => {
+      assert.ok(byStep[name] && (byStep[name].is_error || /denied|not permitted|operation not permitted|no such file|permission/i.test(byStep[name].text)), `${name} should be blocked:\n${report}`);
+      shown[name] = 'denied';
+    };
 
     if (process.env.ARCHIE_CC_REPORT) console.log(report);
     // Where the kernel won't give Claude Code's sandbox a nested user namespace (GitHub's hosted runners),
@@ -153,6 +163,8 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     assert.ok(!seen.includes('OTHER-BOT-SECRET'), `a sibling disk reached the model:\n${report}`);
     const lines = await readLines(path.join(env.botDir, 'runs', 'policy', 'transcript.jsonl'));
     assert.ok(lines.length > 0);
+    // Only reached when every check above passed; a skipped check is missing from `shown`, which fails the gate.
+    if (gate) await writeFile(gate.evidence, JSON.stringify({ nonce: gate.nonce, layout: 'mounted', steps: shown }));
   } finally {
     await env.cleanup();
   }

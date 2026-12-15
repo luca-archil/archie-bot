@@ -4,12 +4,13 @@
 # - Claude Code is pinned to the version runtime-cc was checked against (runtime-cc/src/settings.js).
 # - bubblewrap + socat: Claude Code's Bash sandbox. Whether it can start on Archil's kernel is the step-4
 #   hard gate (scripts/sandbox-gate.mjs).
+# - procps: pgrep/pkill, which the provisioner uses to confirm an interrupted run is really over.
 # - Runs happen as the unprivileged `archie` user (uid/gid 1001, src/names.js RUN_USER), which owns the
 #   mounted disks' roots; Archil itself runs commands as root unless told otherwise.
 FROM node:22-bookworm
 
 RUN apt-get update -q \
- && apt-get install -y -q --no-install-recommends bubblewrap socat ca-certificates \
+ && apt-get install -y -q --no-install-recommends bubblewrap socat procps ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g @anthropic-ai/claude-code@2.1.346 \
