@@ -497,7 +497,9 @@ test('a provisioner restarted mid-run still blocks changes until that run is con
   });
   prov.runBot(userId, botIds[0], { ...up, runId: 'lost-run' });
   await started;
-  assert.deepEqual(onRecord, [{ handle: launched, userId, botId: botIds[0], sandboxId, runId: 'lost-run' }], 'recorded before the exec');
+  const [{ leaseId, ...record }] = onRecord;
+  assert.deepEqual([onRecord.length, record], [1, { handle: launched, userId, botId: botIds[0], sandboxId, runId: 'lost-run' }], 'recorded before the exec');
+  assert.match(leaseId, /^[0-9a-f-]{36}$/);
 
   const { imageId } = api.calls.slice(image).find((c) => c[0] === 'createSandbox')[1];
   const prov2 = createProvisioner({ api, store, imageId, ...QUICK });

@@ -29,7 +29,7 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await store.updateBot(b1, { diskId: 'dsk-b1' });
     assert.deepEqual(await store.listBotDisks(u), [{ id: b1, diskId: 'dsk-b1' }, { id: b2, diskId: 'dsk-b2' }]);
     assert.deepEqual(await store.getBot(b1), { id: b1, userId: u, diskId: 'dsk-b1', deleted: false });
-    const launch = { handle: randomUUID(), userId: u, botId: b1, sandboxId: 'sbx-1', runId: 'r1' };
+    const launch = { handle: randomUUID(), userId: u, botId: b1, sandboxId: 'sbx-1', runId: 'r1', leaseId: randomUUID() };
     await store.addLaunch(launch);
     assert.deepEqual(await store.listLaunches(u), [launch]);
     await assert.rejects(store.addLaunch(launch), /unique|duplicate/i);
@@ -37,10 +37,12 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await assert.rejects(store.addLaunch({ ...launch, handle: randomUUID(), botId: randomUUID() }), /foreign key/i);
     await store.removeLaunch(launch.handle);
     await store.removeLaunch(launch.handle);
-    const signIn = { handle: randomUUID(), userId: u, botId: null, sandboxId: 'sbx-1', runId: 'sign-in' };
+    const signIn = { handle: randomUUID(), userId: u, botId: null, sandboxId: 'sbx-1', runId: 'sign-in', leaseId: null };
     await store.addLaunch(signIn);
     assert.deepEqual(await store.listLaunches(u), [signIn]);
+    await migrateDown(db, { steps: (await appliedVersions(db)).filter((v) => Number(v) > 3).length });
     await assert.rejects(migrateDown(db), /null/, 'it must be settled before this migration is undone');
+    await migrateUp(db);
     await store.removeLaunch(signIn.handle);
     assert.deepEqual(await store.listLaunches(u), []);
     await store.updateUser(u, { sandboxId: null, sandboxImageId: null });
@@ -138,12 +140,10 @@ test('migration 0002 down refuses while users have recorded Archil resources', a
     // An open launch alone also blocks it, and nothing is lost.
     const b = randomUUID();
     await db.query("INSERT INTO bots (id, user_id, name) VALUES ($1, $2, 'b')", [b, u]);
-    const launch = { handle: randomUUID(), userId: u, botId: b, sandboxId: 'sbx-1', runId: 'r1' };
-    const store = createPgStore(db);
-    await store.addLaunch(launch);
+    await db.query("INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id) VALUES ($1, $2, $3, 'sbx-1', 'r1')", [randomUUID(), u, b]);
     await assert.rejects(migrateDown(db), /recorded Archil resources/);
-    assert.deepEqual(await store.listLaunches(u), [launch]);
-    await store.removeLaunch(launch.handle);
+    assert.equal((await db.query('SELECT run_id FROM run_launches')).rows[0].run_id, 'r1');
+    await db.query('DELETE FROM run_launches');
     await migrateDown(db);
   } finally {
     await db.close();

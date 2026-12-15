@@ -13,6 +13,7 @@
 //     mountsFor() is the one place that puts it in a mount list, and this package has no other way to mount
 //     a disk. Deleting a user deletes the home disk by id without reading it.
 import { randomUUID } from 'node:crypto';
+import { createLocalLocks } from './locks.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
@@ -43,8 +44,9 @@ const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/; // as in runtime-cc
 /**
  * A run couldn't be confirmed over: its processes may still be alive in the sandbox. Until a later call confirms
  * it, that bot can't run again and nothing may pause, remount or delete for this user.
+ * `started`: it is about the work that was asked for, not about an earlier run in its way.
  */
-export class UnresolvedRunError extends Error {}
+export class UnresolvedRunError extends Error { started = false; }
 
 /** A Claude login or key may only be used in a sandbox made from the image that passed the gate. This one wasn't. */
 export class ImageNotApprovedError extends Error {}
@@ -77,22 +79,17 @@ const STDERR_KEEP = 4096;
  *   isn't confirmed, the first gives null and the second throws.
  * @param {string|null} [o.approvedImageId]  the image that passed the gate. openLogin, checkClaude and adding a key
  *   refuse any sandbox not made from it. null: all of them.
+ * @param {ReturnType<typeof createLocalLocks>} [o.locks]  createPgLocks(db) when more than one process works on these users
  */
 export function createProvisioner({
   api, store, imageId, names = namesFor(), sandbox = {}, network = DEFAULT_NETWORK, runnerBin = 'archie-cc-run',
   groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {}, claudeKey = async () => null, approvedImageId = null,
+  locks = createLocalLocks(),
 }) {
   if (!api || !store) throw new TypeError('api and store are required');
   if (!imageId) throw new TypeError('imageId is required (build it with buildSandboxImage)');
   const shape = { ...DEFAULT_SANDBOX, ...sandbox };
   const { waitMs, retryMs, callMs } = { waitMs: 60_000, retryMs: 5000, callMs: 20_000, ...settle };
-  /** Handles of runs this process is driving right now. Every other launch in the store is one to settle. */
-  const active = new Set();
-  const locks = new Map();
-  const lock = (userId) => {
-    if (!locks.has(userId)) locks.set(userId, new RwLock());
-    return locks.get(userId);
-  };
   const waking = new Map();
 
   async function loadUser(userId) {
@@ -266,7 +263,9 @@ export function createProvisioner({
   async function settleEarlier(user, botId = null) {
     for (const run of await store.listLaunches(user.id)) {
       // A sign-in or check (no bot) holds up every bot.
-      if ((botId && run.botId && run.botId !== botId) || active.has(run.handle)) continue;
+      if (botId && run.botId && run.botId !== botId) continue;
+      // Someone's work in progress, here or in another process.
+      if (await locks.isLive(user.id, run.leaseId)) continue;
       let over;
       let cause;
       try {
@@ -282,9 +281,15 @@ export function createProvisioner({
     }
   }
   /** An operation that must not overlap a run: waits for runs, and refuses while one is unresolved. */
-  const exclusive = (userId, fn) => lock(userId).write(async () => {
+  const exclusive = (userId, fn) => locks.change(userId, async (lease) => {
     await settleEarlier(await loadUser(userId));
-    return fn();
+    return fn(lease);
+  });
+  /** Rejects when the lease is lost: what was started under it must then be ended. */
+  const whileHeld = (lease, promise) => new Promise((resolve, reject) => {
+    const lost = () => reject(lease.signal.reason);
+    if (lease.signal.aborted) lost(); else lease.signal.addEventListener('abort', lost, { once: true });
+    promise.then(resolve, reject).finally(() => lease.signal.removeEventListener('abort', lost));
   });
 
   /**
@@ -292,25 +297,26 @@ export function createProvisioner({
    * afterwards it is confirmed over, or the sandbox is stopped. If neither works it stays on record, and no bot runs
    * and nothing changes for this user until a later call settles it.
    */
-  async function alone(userId, s, runId, fn) {
+  async function alone(userId, lease, s, runId, fn) {
     const handle = randomUUID();
-    await store.addLaunch({ handle, userId, botId: null, sandboxId: s.id, runId });
+    await store.addLaunch({ handle, userId, botId: null, sandboxId: s.id, runId, leaseId: lease.id });
     let out;
     let failure = null;
-    try { out = await fn(handle); } catch (err) { failure = err; }
+    try { out = await whileHeld(lease, fn(handle)); } catch (err) { failure = err; }
     const over = await confirmEnded(s.id, handle)
-      || await within(callMs, api.getSandbox(s.id)).then((now) => now && stop(now)).then(() => true, () => false);
-    if (!over) throw new UnresolvedRunError(`the ${runId} in sandbox ${s.id} could not be confirmed over`, { cause: failure });
+      // Without the lease, others may be using the sandbox: not ours to stop any more.
+      || !lease.signal.aborted && await within(callMs, api.getSandbox(s.id)).then((now) => now && stop(now)).then(() => true, () => false);
+    if (!over) throw Object.assign(new UnresolvedRunError(`the ${runId} in sandbox ${s.id} could not be confirmed over`, { cause: failure }), { started: true });
     await store.removeLaunch(handle);
     if (failure) throw failure;
     return out;
   }
 
   /** One request to Claude with no tools, in a sandbox that is up. */
-  async function ask(userId, s, ownKey) {
+  async function ask(userId, lease, s, ownKey) {
     let stdout = '';
     let exitCode;
-    await alone(userId, s, 'check', async (handle) => {
+    await alone(userId, lease, s, 'check', async (handle) => {
       const proc = await api.run(s.id, [groupBin, 'start', handle, RUN_USER.name, 'env', ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : []), ...CHECK_ARGV],
         { user: 'root', cwd: '/', timeoutSeconds: 120 });
       const dec = new TextDecoder();
@@ -430,16 +436,18 @@ export function createProvisioner({
      * before the lock is released, also after a normal exit, an onText error or a broken connection. If that
      * can't be confirmed within settle.waitMs, the run is unresolved: `unresolved: true` next to its result, or an
      * UnresolvedRunError if there is none.
+     * approvedOnly: refuse a sandbox whose image hasn't passed the gate. Set it wherever a real login or key is used.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, runId = randomUUID(), resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText } = {}) =>
-      lock(userId).read(async () => {
+    runBot: (userId, botId, { event, runId = randomUUID(), resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false } = {}) =>
+      locks.run(userId, async (lease) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
         if (!event || typeof event !== 'object') throw new TypeError('event must be an object');
         if (!RUN_ID_RE.test(runId)) throw new TypeError(`bad run id: ${JSON.stringify(runId)}`);
         const user = await loadUser(userId);
+        if (approvedOnly) needApproved(user.sandboxImageId);
         await settleEarlier(user, botId);
         const ownKey = !!await claudeKey(userId);
         const t0 = Date.now();
@@ -472,16 +480,15 @@ export function createProvisioner({
           else if (msg?.type === 'result') { result = { ...msg }; delete result.type; }
         };
         // On record before Archil can accept the exec, so a crash from here on still leaves the run to settle.
-        await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId });
-        active.add(handle);
+        await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId, leaseId: lease.id });
         let failure = null;
-        let over;
         try {
-          try {
+          await whileHeld(lease, (async () => {
             const proc = await api.run(s.id, argv, {
               user: 'root', cwd: '/', timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S, // run-group drops to RUN_USER
             });
             for await (const { stream, data } of proc.output) {
+              if (lease.signal.aborted) return;
               if (stream === 'stderr') { stderr = (stderr + errDec.decode(data, { stream: true })).slice(-STDERR_KEEP); continue; }
               pending += dec.decode(data, { stream: true });
               let i;
@@ -489,17 +496,15 @@ export function createProvisioner({
             }
             take(pending);
             ({ exitCode } = await proc.wait());
-          } catch (err) {
-            failure = err; // even a refused start is checked below: it may have gone through before the error
-          }
-          over = await confirmEnded(s.id, handle);
-          // If clearing the record fails, the run stays unresolved and a later call confirms it again.
-          if (over) over = await store.removeLaunch(handle).then(() => true, () => false);
-        } finally {
-          active.delete(handle);
+          })());
+        } catch (err) {
+          failure = err; // even a refused start is checked below: it may have gone through before the error
         }
+        let over = await confirmEnded(s.id, handle);
+        // If clearing the record fails, the run stays unresolved and a later call confirms it again.
+        if (over) over = await store.removeLaunch(handle).then(() => true, () => false);
         if (!over) {
-          if (!result) throw new UnresolvedRunError(`run ${runId} could not be confirmed over`, { cause: failure });
+          if (!result) throw Object.assign(new UnresolvedRunError(`run ${runId} could not be confirmed over`, { cause: failure }), { started: true });
         }
         if (failure && !result) throw failure;
         return { result, exitCode, runnerError: result ? null : (stderr.trim() || 'archie-cc-run gave no result'), textError, unresolved: !over, wakeMs };
@@ -517,7 +522,7 @@ export function createProvisioner({
     openLogin: (userId, { cols, rows, onOutput, signal, maxMs = 10 * 60_000 }) => new Promise((opened, failed) => {
       let finish;
       const done = new Promise((r) => { finish = r; });
-      exclusive(userId, async () => {
+      exclusive(userId, async (lease) => {
         signal?.throwIfAborted();
         const user = await loadUser(userId);
         needApproved(user.sandboxImageId);
@@ -529,7 +534,7 @@ export function createProvisioner({
         const closed = new Promise((r) => { close = r; });
         const timer = setTimeout(close, maxMs);
         signal?.addEventListener('abort', close, { once: true });
-        await alone(userId, s, 'sign-in', async (handle) => {
+        await alone(userId, lease, s, 'sign-in', async (handle) => {
           signal?.throwIfAborted();
           const term = await api.openTerminal(s.id, [groupBin, 'start', handle, RUN_USER.name, ...LOGIN_ARGV], {
             user: 'root', cwd: '/', cols, rows, timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S,
@@ -551,11 +556,11 @@ export function createProvisioner({
      * Ask Claude Code for a one-word reply, with no tools, to see whether the user's sign-in or key works.
      * @returns {Promise<{ ok: boolean, reason: string|null, detail: string|null }>}  see readCheck()
      */
-    checkClaude: (userId) => exclusive(userId, async () => {
+    checkClaude: (userId) => exclusive(userId, async (lease) => {
       const user = await loadUser(userId);
       needApproved(user.sandboxImageId);
       const ownKey = !!await claudeKey(userId);
-      return ask(userId, await wake(user), ownKey);
+      return ask(userId, lease, await wake(user), ownKey);
     }),
 
     /**
@@ -564,7 +569,7 @@ export function createProvisioner({
      * If this rejects, the policy may still hold the new key: call applyClaudeKey before Claude is used again.
      * @param {(check: { ok: boolean, reason: string|null, detail: string|null }) => Promise<boolean>} keep
      */
-    tryClaudeKey: (userId, key, keep) => exclusive(userId, async () => {
+    tryClaudeKey: (userId, key, keep) => exclusive(userId, async (lease) => {
       const user = await loadUser(userId);
       needApproved(user.sandboxImageId);
       const before = await networkOf(userId, user.sandboxImageId);
@@ -572,7 +577,7 @@ export function createProvisioner({
       let kept = false;
       try {
         await api.updateNetwork(s.id, networkWithKey(network, key));
-        const check = await ask(userId, s, true);
+        const check = await ask(userId, lease, s, true);
         kept = await keep(check);
         return check;
       } finally {
@@ -630,32 +635,4 @@ export function createProvisioner({
       return out;
     }),
   };
-}
-
-/** Readers (runs) share; a writer (mount changes, pause, delete) waits for them and runs alone. In-process only. */
-class RwLock {
-  #readers = 0;
-  #writer = false;
-  #queue = [];
-  read(fn) { return this.#acquire(false).then(() => this.#run(fn, false)); }
-  write(fn) { return this.#acquire(true).then(() => this.#run(fn, true)); }
-  async #run(fn, w) {
-    try { return await fn(); } finally {
-      if (w) this.#writer = false; else this.#readers--;
-      this.#drain();
-    }
-  }
-  #acquire(w) {
-    return new Promise((resolve) => { this.#queue.push({ w, resolve }); this.#drain(); });
-  }
-  #drain() {
-    while (this.#queue.length) {
-      const next = this.#queue[0];
-      if (next.w ? (this.#writer || this.#readers) : this.#writer) return;
-      this.#queue.shift();
-      if (next.w) this.#writer = true; else this.#readers++;
-      next.resolve();
-      if (next.w) return;
-    }
-  }
 }

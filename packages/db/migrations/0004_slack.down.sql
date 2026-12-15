@@ -1,0 +1,12 @@
+DROP TABLE surface_events;
+DROP TABLE chores;
+DROP TABLE threads;
+DROP INDEX runs_queued_idx;
+ALTER TABLE runs DROP COLUMN lease_until;
+ALTER TABLE runs DROP COLUMN worker_id;
+ALTER TABLE runs DROP COLUMN not_before;
+ALTER TABLE runs DROP COLUMN attempts;
+ALTER TABLE runs DROP COLUMN dedupe_key;
+ALTER TABLE runs DROP COLUMN reply_to;
+ALTER TABLE run_launches DROP COLUMN lease_id;
+DROP TABLE user_locks;

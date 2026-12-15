@@ -1,6 +1,6 @@
 import { loadConfig } from '@archie/core';
 import { connect } from '@archie/db';
-import { createArchilApi, createPgStore, createProvisioner } from '@archie/provision';
+import { createArchilApi, createPgLocks, createPgStore, createProvisioner } from '@archie/provision';
 import { createOAuth } from './oauth.js';
 import { claudeKeyFrom, createOnboarding } from './onboarding.js';
 import { createWeb } from './server.js';
@@ -15,7 +15,7 @@ const db = await connect(config.databaseUrl);
 const vault = env.ARCHIE_VAULT_KEY && env.ARCHIE_VAULT_FILE ? openVault({ file: env.ARCHIE_VAULT_FILE, key: env.ARCHIE_VAULT_KEY }) : null;
 const { region, imageId, gatePassedImageId } = config.archil;
 const provisioner = env.ARCHIL_API_KEY && region && imageId
-  ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), imageId, approvedImageId: gatePassedImageId, claudeKey: claudeKeyFrom({ db, vault }) }) : null;
+  ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), locks: createPgLocks(db), imageId, approvedImageId: gatePassedImageId, claudeKey: claudeKeyFrom({ db, vault }) }) : null;
 
 const server = createWeb({
   db, origin, log,
