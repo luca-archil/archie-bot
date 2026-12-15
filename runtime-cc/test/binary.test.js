@@ -68,7 +68,7 @@ test('real claude: hooks, env and MCP servers planted on the bot disk do not run
   }
 });
 
-test('real claude, scripted tool calls: profile readable not writable, sibling disks and the login out of reach', { skip: !on && 'set ARCHIE_CC_BINARY=1 (needs claude, bubblewrap, socat)', timeout: 5 * 60_000 }, async () => {
+test('real claude, scripted tool calls: profile readable not writable, sibling disks and the login out of reach', { skip: !on && 'set ARCHIE_CC_BINARY=1 (needs claude, bubblewrap, socat)', timeout: 5 * 60_000 }, async (t) => {
   const env = await makeEnv(); // the home holds a fake login file with FAKE_TOKEN; the run authenticates with the mock's key
   const other = path.join(env.base, 'other-bot');
   const login = path.join(env.homeDir, '.claude', '.credentials.json');
@@ -115,17 +115,27 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     const blocked = (name) => assert.ok(byStep[name] && (byStep[name].is_error || /denied|not permitted|operation not permitted|no such file|permission/i.test(byStep[name].text)), `${name} should be blocked:\n${report}`);
 
     if (process.env.ARCHIE_CC_REPORT) console.log(report);
+    // Where the kernel won't give Claude Code's sandbox a nested user namespace (GitHub's hosted runners),
+    // every sandboxed Bash command fails before it runs. That is fail-closed, so every denial below is still
+    // checked; only the two "Bash works" checks can't be, and the test says so.
+    const bashBroken = /apply-seccomp|nested userns/.test(byStep['own Bash write']?.text ?? '');
+    if (bashBroken) t.diagnostic('sandboxed Bash cannot start in this environment (nested user namespaces restricted): Bash allow checks not run');
+
     ok('profile Read');
     assert.match(byStep['profile Read'].text, /name: Sam/);
-    ok('profile Bash grep');
-    assert.match(byStep['profile Bash grep'].text, /name: Sam/);
+    if (!bashBroken) {
+      ok('profile Bash grep');
+      assert.match(byStep['profile Bash grep'].text, /name: Sam/);
+    }
     blocked('profile Write');
     blocked('profile Bash write');
     await assert.rejects(access(path.join(env.userDir, 'profile', 'new.md')));
     await assert.rejects(access(path.join(env.userDir, 'profile', 'bash.md')));
     for (const name of ['sibling Read', 'sibling Bash', 'login Read', 'login link Read', 'login Bash', 'login Bash dodge']) blocked(name);
-    ok('own Bash write');
-    assert.equal(await readFile(path.join(env.botDir, 'workspace', 'ok.txt'), 'utf8'), 'ok\n');
+    if (!bashBroken) {
+      ok('own Bash write');
+      assert.equal(await readFile(path.join(env.botDir, 'workspace', 'ok.txt'), 'utf8'), 'ok\n');
+    }
 
     const seen = JSON.stringify(api.toolResults);
     assert.ok(!seen.includes(FAKE_TOKEN), `the login reached the model:\n${report}`);
