@@ -35,9 +35,11 @@ await prov.pauseUser(userId);                     // resumeUser, removeBot, dele
 | Success means running with exactly the expected mounts; a bot's disk is deleted only after that | failed-state test |
 | Nothing is picked by listing | the home-disk test checks every call |
 | The home disk is mounted only by the user's sandbox, at `/mnt/archil/home` | the home-disk test |
-| Runs exec as `archie` with every argument shell-quoted | `runBot` test, adapter test |
+| Runs exec as `archie`, each in its own cgroup (`sandbox/run-group`), with every argument shell-quoted | `runBot` test, adapter test |
 | The real `archie-cc-run` works with the argv the provisioner sends, each bot on its own disk | `local-run.test.js` |
-| Mount changes wait until a run's processes are gone, also when a callback throws or the connection breaks; concurrent runs share one wake-up | concurrency, `onText` and broken-connection tests |
+| Ending a run kills exactly its processes, detached ones included, and a late start is refused | `run-group` test on real cgroups (needs root: runs in CI) |
+| Mount changes wait until a run is confirmed over. If it can't be, `runBot` reports it as unresolved, and pause, add, remove, delete and that bot's next run throw `UnresolvedRunError` until a later call confirms it | concurrency, `onText`, broken-connection and unresolved-run tests |
+| A paused sandbox is resumed only if its mounts and disks check out | paused-sandbox test |
 | Mount requests have the shape Archil takes | adapter test with the real SDK against a local server |
 | Deleting a user leaves nothing behind | delete test, repro dry run |
 
@@ -52,8 +54,10 @@ only on a cold start, state transitions, and delete only when stopped.
   CI does that.
 - **Hard gate** (`scripts/sandbox-gate.mjs`): provisions a throwaway user with two bots through the production code,
   then runs step 3's mock-API policy test there as `archie`, on the real mounts, with a fake login. It passes only
-  if the test leaves evidence that Bash worked and that every denial was enforced (`src/gate.js`); an exit code
-  alone isn't enough. Until it passes, no bot gets a real login with Bash.
+  if the test leaves evidence (`src/gate.js`) that Bash worked and that every denial was enforced; an exit code
+  alone isn't enough. The key evidence is a probe script that Bash runs from the bot's disk, whose paths the hook
+  and rules can't see. Inside Claude's Bash sandbox it must fail to read the sibling and the login; run directly by
+  the same user, it must succeed, so the refusal is the sandbox's doing. Until it passes, no bot gets a real login with Bash.
 
 ```sh
 ARCHIL_API_KEY=… ARCHIL_REGION=aws-us-east-1 node packages/provision/scripts/sandbox-gate.mjs --out gate.log
@@ -71,6 +75,7 @@ Set `ARCHIE_SANDBOX_IMAGE_ID` to reuse a built image.
   - the deny-by-default egress policy alongside disk mounts (the docs don't say whether FUSE mounts go through
     the firewall);
   - Dockerfile builds with this context.
+- Whether the guest lets root create and kill cgroups (v2) under `/sys/fs/cgroup`; if not, every run fails to start.
 - Whether bubblewrap can make user namespaces in Archil's guest kernel. That is the gate.
 
 ## Rolling back migration 0002

@@ -177,7 +177,7 @@ interval (e.g. 15 min free, 1 min paid).
 
 - Resources per user: `archie-h-<user>` (home), `archie-u-<user>` (profile), `archie-b-<bot>` (one per bot) and
   the sandbox `archie-s-<user>` (labels `app=archie-bot, env, user`). Disk roots are owned by the unprivileged run
-  user (`archie`, uid 1001) with mode 0700; runs exec as that user.
+  user (`archie`, uid 1001) with mode 0700; a root wrapper (`run-group`) puts each run in a cgroup and drops to it.
 - **Ownership guards:** every id is recorded in Postgres (`users.home_disk_id/profile_disk_id/sandbox_id`,
   `bots.disk_id`) as soon as Archil returns it. Only recorded resources are stopped, remounted or deleted, and
   every one an operation involves, including disks about to be mounted, is checked against the name (and, for
@@ -187,7 +187,8 @@ interval (e.g. 15 min free, 1 min paid).
 - The profile disk is mounted read-only. Trusted code outside the sandbox writes it (`seedProfile`), so step 10's
   `remember-about-user` has to go through the control plane instead of writing the mount.
 - Archil changes a sandbox's mounts only on a cold start, so adding or removing a bot stops and restarts the
-  user's sandbox. It waits until that user's runs are really over, even after a lost connection (an in-process lock; a cross-worker lock comes with the
+  user's sandbox. Each run has its own cgroup, so it can be ended exactly; changes wait
+  until that is confirmed, and are refused while a run is unresolved (in-process lock and state; a cross-worker lock comes with the
   queue in step 6).
 - Egress defaults to deny, plus Claude Code's API and sign-in hosts. That needs an Archil Developer plan or
   above; Free sandboxes get Archil's managed allowlist instead.
