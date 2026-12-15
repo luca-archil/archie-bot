@@ -12,7 +12,7 @@ is assumed to be a separate service (undecided item 2 below), so nothing here im
 | `packages/db` | Postgres schema as plain-SQL up/down migrations, migrator + CLI | step 1 |
 | `apps/gateway` | Stateless HTTP service for chat surfaces (health check only so far) | step 1 stub; Slack 4, Discord 5 |
 | `apps/worker` | Queue consumer that wakes bot sandboxes and runs the runtime (stub) | step 1 stub; 3–4 |
-| `runtime` | Headless agent loop that runs inside a bot's sandbox (placeholder) | step 2 |
+| `runtime` | Headless agent loop that runs inside a bot's sandbox: file tools scoped to the two disks, budgets, run logs, Anthropic provider ([runtime/README.md](../runtime/README.md)) | step 2 |
 
 Each folder is its own npm workspace and depends on others only by package name (`@archie/core`, ...), so the
 tree can move into another repo as is.
