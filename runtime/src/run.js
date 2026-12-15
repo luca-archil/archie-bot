@@ -12,7 +12,10 @@ export const DEFAULT_BUDGET = Object.freeze({
   // Input (incl. cached) + output tokens, summed over the run's model calls. A threshold, not a hard
   // cap: once reached, no new model call or tool call starts, but a turn already in flight can cross it.
   maxTokens: 400_000,
-  maxMs: 10 * 60_000, // wall clock for the whole run: setup, model calls and tools
+  // Wall clock for the whole run. Cooperative: checked before every model call, tool call, prompt file
+  // and search entry, and the model request is aborted at the deadline. One slow filesystem call is
+  // not interrupted; a hard kill belongs to the worker that supervises the sandbox.
+  maxMs: 10 * 60_000,
 });
 
 export const REPLIES = Object.freeze({
@@ -33,6 +36,7 @@ const RUN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
  * @param {string} [opts.runId]
  * @param {Partial<typeof DEFAULT_BUDGET>} [opts.budget]
  * @param {() => Date} [opts.now]
+ * @param {boolean} [opts.allowSharedFilesystem]  local dev and tests only: see scope.js
  * @returns {Promise<RunResult>}
  *
  * @typedef {object} RunResult
@@ -44,7 +48,7 @@ const RUN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
  * @property {{ inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number }} usage
  * @property {string|null} error
  */
-export async function runBot({ botDir, userDir = null, provider, event, runId, budget = {}, now = () => new Date() }) {
+export async function runBot({ botDir, userDir = null, provider, event, runId, budget = {}, now = () => new Date(), allowSharedFilesystem = false }) {
   assertImplements('Provider', provider, PROVIDER_METHODS);
   if (!event || !TRIGGER_KINDS.includes(event.kind)) throw new TypeError(`event.kind must be one of ${TRIGGER_KINDS.join(', ')}`);
   if (event.text !== undefined && typeof event.text !== 'string') throw new TypeError('event.text must be a string');
@@ -53,19 +57,22 @@ export async function runBot({ botDir, userDir = null, provider, event, runId, b
   runId ??= newRunId(now());
   if (!RUN_ID_RE.test(runId)) throw new TypeError(`bad runId "${runId}"`);
 
-  const scope = await createScope({ botDir, userDir });
-  const logDir = `${BOT_ROOT}/runs/${runId}`;
+  const scope = await createScope({ botDir, userDir, allowSharedFilesystem });
+  // Run logs go through the scope too (no links followed). The folder must be new, and all three
+  // files are created inside the handle we made it with, so they stay together even if the folder
+  // is moved mid-run.
+  let logDir;
   let transcript;
   try {
-    // Run logs go through the scope too (no links followed); the folder must be new.
-    await (await scope.makeDirExclusive(logDir, { system: true })).close();
-    transcript = await scope.openFile(`${logDir}/transcript.jsonl`, { write: true, append: true, exclusive: true, system: true });
+    logDir = await scope.makeDirExclusive(`${BOT_ROOT}/runs/${runId}`, { system: true });
+    transcript = await scope.openFileAt(logDir, 'transcript.jsonl', { write: true, append: true, exclusive: true });
   } catch (err) {
+    await logDir?.close();
     await scope.close();
     throw err;
   }
   const writeLog = async (name, data) => {
-    const fh = await scope.openFile(`${logDir}/${name}`, { write: true, exclusive: true, system: true });
+    const fh = await scope.openFileAt(logDir, name, { write: true, exclusive: true });
     try {
       await fh.writeFile(JSON.stringify(data, null, 2));
     } finally {
@@ -82,7 +89,7 @@ export async function runBot({ botDir, userDir = null, provider, event, runId, b
 
   try {
     await writeLog('event.json', { runId, event, startedAt });
-    const system = await buildSystemPrompt(scope);
+    const system = await buildSystemPrompt(scope, { deadline });
     const messages = [{ role: 'user', content: [{ type: 'text', text: eventMessage(event, { runId, now: startedAt }) }] }];
     await log({ type: 'message', message: messages[0] });
 
@@ -146,6 +153,7 @@ export async function runBot({ botDir, userDir = null, provider, event, runId, b
       await writeLog('result.json', { ...result, startedAt, finishedAt: now(), limits });
     } finally {
       await transcript.close();
+      await logDir.close();
       await scope.close();
     }
   }
