@@ -25,10 +25,13 @@ export function loadConfig(env = process.env) {
       // The image that passed step 4's hard gate. Claude sign-in stays off unless it is the one in use.
       gatePassedImageId: str('ARCHIE_GATE_PASSED_IMAGE_ID'),
     },
-    slack: { appId: str('SLACK_APP_ID'), clientId: str('SLACK_CLIENT_ID') },
+    slack: { appId: str('SLACK_APP_ID'), teamId: str('SLACK_TEAM_ID'), clientId: str('SLACK_CLIENT_ID') },
     discord: { appId: str('DISCORD_APP_ID') },
     runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
   };
+  const { archil } = config;
+  // Bots may run: there is an image, and it is the one that passed the gate.
+  archil.ready = !!(archil.region && archil.imageId && archil.imageId === archil.gatePassedImageId);
   return Object.freeze({ ...config, missing: missingInputs(config) });
 }
 
@@ -56,6 +59,7 @@ function missingInputs(config) {
   if (!config.archil.imageId) out.push('ARCHIE_SANDBOX_IMAGE_ID');
   if (!config.web.origin) out.push('ARCHIE_WEB_URL');
   if (!config.slack.appId) out.push('SLACK_APP_ID');
+  if (!config.slack.teamId) out.push('SLACK_TEAM_ID');
   if (!config.slack.clientId) out.push('SLACK_CLIENT_ID');
   if (!config.discord.appId) out.push('DISCORD_APP_ID');
   return out;

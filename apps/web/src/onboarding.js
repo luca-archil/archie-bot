@@ -234,7 +234,7 @@ export const claudeKeyFrom = ({ db, vault }) => async (userId, { forPolicy = fal
   const { rows } = await db.query("SELECT secret_ref, status FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
   if (!rows[0]) return null;
   if (rows[0].status !== 'active') {
-    if (!forPolicy) throw new Error("the user's own API key is still being changed or removed in their sandbox");
+    if (!forPolicy) throw Object.assign(new Error("the user's own API key is still being changed or removed in their sandbox"), { code: 'key_pending' });
     if (rows[0].status === 'revoked') return null;
   }
   const key = await vault?.get(rows[0].secret_ref);

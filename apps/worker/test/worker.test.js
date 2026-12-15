@@ -1,15 +1,291 @@
-import { test } from 'node:test';
+// Slack end to end on fakes: signed requests into the real gateway, the real queue, database, provisioner and worker,
+// with a fake Slack and a fake Archil. The fake bot answers from what it is sent.
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { loadConfig } from '@archie/core';
+import { migrateUp } from '@archie/db';
+import { createGateway } from '@archie/gateway';
+import { createRouter } from '@archie/gateway/router';
+import { createPgLocks, createPgStore, createProvisioner } from '@archie/provision';
+import { createSlack } from '@archie/slack';
+import { createFakeSlack } from '@archie/slack/fake';
+import { createOnboarding } from '@archie/web';
 import { createWorker } from '@archie/worker';
+import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
 
-test('worker: starts and stops', async () => {
-  const lines = [];
-  const worker = createWorker(loadConfig({}), { log: (m) => lines.push(m) });
-  assert.equal(worker.running, false);
-  await worker.start();
-  assert.equal(worker.running, true);
-  await worker.stop();
-  assert.equal(worker.running, false);
-  assert.equal(lines.length, 2);
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const until = async (ok, what = 'that') => { for (let i = 0; i < 500; i++) { const v = await ok(); if (v) return v; await sleep(10); } throw new Error(`never happened: ${what}`); };
+
+let db;
+before(async () => { db = await openTestDb(); await migrateUp(db); });
+after(() => db.close());
+
+/** @param {{ bot?: (x: { text: string, resume: string|null, say: (t: string) => void }) => Promise<object|void>, botsOn?: boolean }} [o] */
+async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {} } = {}) {
+  await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')"); // left by an earlier test
+  const fake = createFakeSlack();
+  const runs = [];
+  const archil = createFakeArchil({
+    onRun: async ({ argv }) => {
+      const opt = (name) => { const i = argv.indexOf(name); return i < 0 ? null : argv[i + 1]; };
+      if (!argv.includes('archie-cc-run')) return {};
+      const r = { botId: opt('--bot-dir').split('/').at(-1), text: JSON.parse(opt('--event')).text, resume: opt('--resume'), from: Date.now() };
+      runs.push(r);
+      const out = [];
+      const result = await bot({ ...r, say: (text) => out.push({ type: 'text', text }) });
+      r.to = Date.now();
+      if (result === null) return { exitCode: 1 };
+      out.push({ type: 'result', status: 'succeeded', reason: null, reply: `did: ${r.text}`, sessionId: r.resume ?? randomUUID(), usage: { inputTokens: 3, outputTokens: 4 }, ...result });
+      return { stdout: `${out.map((x) => JSON.stringify(x)).join('\n')}\n` };
+    },
+  });
+  const { imageId } = await archil.buildImage({ dockerfile: 'FROM x' });
+  const logged = [];
+  const log = (event, f) => logged.push(`${event} ${JSON.stringify(f ?? {})}`);
+  const process = () => {
+    const provisioner = createProvisioner({ api: archil, store: createPgStore(db), locks: createPgLocks(db, { ttlMs: 2000, pollMs: 10 }), imageId, approvedImageId: approved ? imageId : null, settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
+    return { provisioner, onboarding: createOnboarding({ db, provisioner, vault: null, log }) };
+  };
+  const { provisioner, onboarding } = process();
+  const surfaces = { slack: createSlack({ ...fake, fetch: fake.fetch }) };
+  const origin = 'https://archie.example.com';
+  const gateway = createGateway(loadConfig({}), { slack: surfaces.slack, route: createRouter({ db, surfaces, origin, botsOn }), log });
+  gateway.listen(0, '127.0.0.1');
+  await once(gateway, 'listening');
+  const workers = [];
+  const work = async (o) => {
+    const w = createWorker({ db, ...process(), surfaces, origin, log, pollMs: 10, leaseMs: 2000, editMs: 5, retryMs: 20, ...more, ...o });
+    workers.push(w);
+    await w.start();
+    return w;
+  };
+  t.after(async () => { await Promise.all(workers.map((w) => w.stop({ graceMs: 500 }))); gateway.close(); gateway.closeAllConnections(); });
+
+  const send = (r, p = r.headers['content-type'].includes('json') ? 'events' : 'commands') => fetch(`http://127.0.0.1:${gateway.address().port}/slack/${p}`, r);
+  const command = async (who, text) => (await (await send(fake.command(who, text))).json()).text;
+  /** Someone who has been through onboarding, with these bots. */
+  const person = async (...names) => {
+    const who = `U${randomBytes(4).toString('hex').toUpperCase()}`;
+    const [{ id }] = (await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id')).rows;
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', $2)", [id, who]);
+    await provisioner.provisionUser(id);
+    for (const name of names) await onboarding.createBot(id, { name, job: `be ${name}` });
+    return { who, id };
+  };
+  const nameOf = async (r) => (await db.query('SELECT name FROM bots WHERE id = $1', [r.botId])).rows[0].name;
+  return { fake, archil, provisioner, onboarding, runs, logged, send, command, person, work, nameOf };
+}
+const idle = () => until(async () => (await db.query("SELECT 1 FROM runs WHERE status IN ('queued', 'running') UNION ALL SELECT 1 FROM chores WHERE status IN ('queued', 'running')")).rows.length === 0, 'the queue is empty');
+
+test('a direct message gets its answer in its thread, streamed into one message, and follow-ups go on with the session', async (t) => {
+  const w = await start(t, { bot: async ({ say }) => { say('looking it up'); say('almost there'); } });
+  const { who, id } = await w.person('notes');
+  await w.work();
+  const res = await w.send(w.fake.dmFrom(who, 'milk and eggs', { ts: '5.1' }));
+  assert.deepEqual([res.status, await res.json()], [200, {}]);
+  await until(() => w.fake.texts(`D${who}`, '5.1').includes('did: milk and eggs'));
+  await idle();
+  assert.deepEqual(w.fake.texts(`D${who}`, '5.1'), ['did: milk and eggs'], 'one message');
+  await w.send(w.fake.dmFrom(who, 'and bread', { ts: '5.2', thread_ts: '5.1' }));
+  await until(() => w.fake.texts(`D${who}`, '5.1').includes('did: and bread'));
+  await w.send(w.fake.dmFrom(who, 'new topic', { ts: '6.1' }));
+  await until(() => w.fake.texts(`D${who}`, '6.1').includes('did: new topic'));
+  await idle();
+  const { rows: [{ session_id: session }] } = await db.query("SELECT session_id FROM threads WHERE thread_id = '5.1' AND user_id = $1", [id]);
+  assert.deepEqual(w.runs.map((r) => r.resume), [null, session, null]);
+  const { rows } = await db.query('SELECT status, error FROM runs WHERE user_id = $1', [id]);
+  assert.deepEqual(rows, Array(3).fill({ status: 'succeeded', error: null }));
+  assert.equal((await db.query('SELECT sum(quantity)::int AS n FROM usage_events WHERE user_id = $1', [id])).rows[0].n, 21);
+  assert.ok(!w.logged.join().includes('milk'), 'what people write is not logged');
+});
+
+test('an event Slack sends again makes one run and one answer', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  const stranger = `U${randomBytes(4).toString('hex').toUpperCase()}`;
+  const again = [w.fake.dmFrom(who, 'once'), w.fake.dmFrom(stranger, 'hi')];
+  for (const r of again) await Promise.all([w.send(r), w.send(r), w.send(r)]);
+  await w.work();
+  await idle();
+  await w.send(again[0]);
+  await idle();
+  assert.equal((await db.query('SELECT 1 FROM runs WHERE user_id = $1', [id])).rows.length, 1);
+  assert.deepEqual(w.fake.texts(`D${who}`), ['did: once']);
+  assert.equal(w.fake.texts(`D${stranger}`).length, 1);
+});
+
+test('two quick messages to one bot run one after the other, in order, also with several workers; another bot needn\'t wait', async (t) => {
+  let go;
+  const held = new Promise((r) => { go = r; });
+  const w = await start(t, { bot: async ({ text }) => { if (text === 'one') await held; } });
+  const { who } = await w.person('a', 'b');
+  for (let i = 0; i < 3; i++) await w.work();
+  await w.send(w.fake.dmFrom(who, 'a one'));
+  await w.send(w.fake.dmFrom(who, 'a two'));
+  await w.send(w.fake.dmFrom(who, 'b three'));
+  await until(() => w.fake.texts(`D${who}`).includes('did: three'));
+  assert.deepEqual(w.runs.map((r) => r.text).toSorted(), ['one', 'three'], '"two" waits');
+  go();
+  await idle();
+  const [one, two] = ['one', 'two'].map((x) => w.runs.find((r) => r.text === x));
+  assert.ok(two.from >= one.to);
+  assert.equal(w.runs.length, 3);
+});
+
+test('which bot: by name, then the thread\'s, then the only one; otherwise archie asks', async (t) => {
+  const w = await start(t);
+  const { who } = await w.person('notes', 'research');
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'hello?', { ts: '1.1' }));
+  await until(() => w.fake.texts(`D${who}`, '1.1').length);
+  assert.match(w.fake.texts(`D${who}`, '1.1')[0], /Which bot\?.*notes, research/);
+  await w.send(w.fake.mention(who, 'Research: whales', { ts: '2.1' }));
+  await until(() => w.fake.texts('C1', '2.1').includes('did: whales'));
+  await w.send(w.fake.mention(who, 'and dolphins', { ts: '2.2', thread_ts: '2.1' }));
+  await until(() => w.fake.texts('C1', '2.1').includes('did: and dolphins'));
+  await w.send(w.fake.mention(who, 'notes keep that', { ts: '2.3', thread_ts: '2.1' }));
+  await until(() => w.fake.texts('C1', '2.1').includes('did: keep that'));
+  assert.deepEqual(await Promise.all(w.runs.map(w.nameOf)), ['research', 'research', 'notes']);
+  assert.equal(w.runs[2].resume, null, "another bot doesn't get that bot's session");
+  // Someone else in the same thread reaches their own bot, never this one.
+  const other = await w.person('mine');
+  await w.send(w.fake.mention(other.who, 'hi', { ts: '2.4', thread_ts: '2.1' }));
+  await until(() => w.fake.texts('C1', '2.1').includes('did: hi'));
+  assert.deepEqual([await w.nameOf(w.runs[3]), w.runs[3].resume], ['mine', null]);
+});
+
+test('strangers and signed-out people get a private link, never in the channel', async (t) => {
+  const w = await start(t);
+  const who = `U${randomBytes(4).toString('hex').toUpperCase()}`;
+  await w.send(w.fake.mention(who, 'hi', { ts: '3.1' }));
+  await until(() => w.fake.messages.some((m) => m.only === who));
+  assert.match(w.fake.texts(`D${who}`)[0], /https:\/\/archie\.example\.com\/#connect=/);
+  for (const m of w.fake.messages.filter((x) => x.channel === 'C1')) assert.ok(!m.text.includes('#connect=') && m.only === who);
+  assert.match(await w.command(who, 'list'), /#connect=/);
+
+  const { who: out, id } = await w.person('notes');
+  await db.query('UPDATE users SET claude_signed_in = false WHERE id = $1', [id]);
+  await w.send(w.fake.dmFrom(out, 'hi'));
+  await until(() => w.fake.texts(`D${out}`).some((x) => /sign in to Claude \(again\)[\s\S]*#connect=/.test(x)));
+  assert.equal((await db.query('SELECT 1 FROM runs WHERE user_id = $1', [id])).rows.length, 0);
+});
+
+test('/archie new, list and delete', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('one');
+  await w.work();
+  const heard = (re) => until(() => w.fake.texts(`D${who}`).find((x) => re.test(x)), String(re));
+  assert.match(await w.command(who, ''), /\/archie new/);
+  assert.match(await w.command(who, 'new Bad_Name "x"'), /A name is/);
+  assert.match(await w.command(who, 'new two'), /Say what it should do/);
+  assert.match(await w.command(who, 'new one "x"'), /already have/);
+  assert.match(await w.command(who, 'new two “Keep my <list>.”'), /Making two/);
+  await heard(/two is ready/);
+  assert.ok([...w.archil.disks.values()].some((d) => d.files?.get('AGENTS.md') === '# two\n\nKeep my <list>.\n'));
+  assert.equal(await w.command(who, 'list'), 'one: be one\ntwo: Keep my &lt;list&gt;.');
+  await w.command(who, 'new three "x"');
+  await heard(/three is ready/);
+  assert.match(await w.command(who, 'new four "x"'), /3 bots/);
+
+  const disks = w.archil.disks.size;
+  assert.match(await w.command(who, 'delete two'), /can't be undone.*delete two yes/);
+  await idle();
+  assert.equal(w.archil.disks.size, disks, 'asked first');
+  assert.match(await w.command(who, 'delete nope yes'), /no bot called nope/);
+  await w.command(who, 'delete two yes');
+  await heard(/two is gone/);
+  assert.equal(w.archil.disks.size, disks - 1);
+  assert.equal(await w.command(who, 'list'), 'one: be one\nthree: x');
+  const other = await w.person();
+  assert.match(await w.command(other.who, 'delete one yes'), /no bot called one/, "someone else's");
+  assert.equal((await db.query('SELECT 1 FROM bots WHERE user_id = $1 AND deleted_at IS NULL', [id])).rows.length, 2);
+});
+
+test('a worker that dies mid-run: the person is told, the bot goes on with the next message, and nothing runs twice', async (t) => {
+  const w = await start(t, { worker: { leaseMs: 300 } });
+  const { who, id } = await w.person('notes');
+  await w.send(w.fake.dmFrom(who, 'half done', { ts: '7.1' }));
+  await w.send(w.fake.dmFrom(who, 'next', { ts: '7.2' }));
+  // What such a worker leaves: its run taken, and its launch on record under a lease nobody renews.
+  await db.query(`UPDATE runs SET status = 'running', worker_id = $2, attempts = 1, lease_until = now() + interval '200 milliseconds'
+    WHERE user_id = $1 AND event->>'text' = 'half done'`, [id, randomUUID()]);
+  const [{ id: botId }] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
+  const handle = randomUUID();
+  await createPgStore(db).addLaunch({ handle, userId: id, botId, sandboxId: (await createPgStore(db).getUser(id)).sandboxId, runId: 'x', leaseId: randomUUID() });
+  await w.work();
+  await w.work();
+  await until(() => w.fake.texts(`D${who}`, '7.2').includes('did: next'));
+  await idle();
+  assert.deepEqual(w.fake.texts(`D${who}`, '7.1').map((x) => /interrupted/.test(x)), [true]);
+  assert.deepEqual(w.runs.map((r) => r.text), ['next']);
+  const endAt = w.archil.calls.findIndex(([m, , argv]) => m === 'run' && argv[1] === 'end' && argv[2] === handle);
+  const startAt = w.archil.calls.findIndex(([m, , argv]) => m === 'run' && argv.includes('archie-cc-run'));
+  assert.ok(endAt >= 0 && endAt < startAt, 'the old run is ended before the new one starts');
+});
+
+test('when something from before is in the way the run waits its turn, and a failed one says so', async (t) => {
+  const w = await start(t, { bot: async ({ text }) => (text === 'crash' ? null : text === 'expired' ? { status: 'failed', reason: 'login_expired', loginExpired: true, reply: 'Your Claude sign-in has expired.' } : {}) });
+  const { who, id } = await w.person('notes');
+  const { run, stopSandbox } = w.archil;
+  let stuck = true;
+  w.archil.run = async (sid, argv, o) => { if (stuck && argv[1] === 'end') throw new Error('no answer'); return run(sid, argv, o); };
+  const [{ id: botId }] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
+  await createPgStore(db).addLaunch({ handle: randomUUID(), userId: id, botId, sandboxId: (await createPgStore(db).getUser(id)).sandboxId, runId: 'x', leaseId: null });
+  await w.work({ retryMs: 100 });
+  await w.send(w.fake.dmFrom(who, 'patience', { ts: '8.1' }));
+  await until(() => w.fake.texts(`D${who}`, '8.1').some((x) => /Waiting for something/.test(x)));
+  assert.equal(w.runs.length, 0);
+  stuck = false;
+  await until(() => w.fake.texts(`D${who}`, '8.1').includes('did: patience'));
+  w.archil.stopSandbox = stopSandbox;
+
+  await w.send(w.fake.dmFrom(who, 'crash', { ts: '8.2' }));
+  await until(() => w.fake.texts(`D${who}`, '8.2').some((x) => /went wrong/.test(x)));
+  await w.send(w.fake.dmFrom(who, 'expired', { ts: '8.3' }));
+  await until(() => w.fake.texts(`D${who}`).some((x) => /Sign in to Claude again[\s\S]*#connect=/.test(x)));
+  await idle();
+  assert.equal((await db.query('SELECT claude_signed_in AS s FROM users WHERE id = $1', [id])).rows[0].s, false);
+});
+
+test('a machine from an older image does nothing until it is updated, and its owner is told how', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  await db.query("UPDATE users SET sandbox_image_id = 'older' WHERE id = $1", [id]);
+  await w.work();
+  await w.send(w.fake.mention(who, 'hi', { ts: '9.1' }));
+  await until(() => w.fake.texts(`D${who}`).some((x) => /needs an update[\s\S]*#connect=/.test(x)));
+  await idle();
+  assert.ok(!w.fake.texts('C1', '9.1').join().includes('#connect='));
+  assert.equal(w.runs.length, 0);
+});
+
+test('bots off: archie says it isn\'t open yet, starts nothing, and a worker takes nothing', async (t) => {
+  const w = await start(t, { botsOn: false, approved: false });
+  const who = 'UOFF';
+  await w.send(w.fake.dmFrom(who, 'hi'));
+  await until(() => w.fake.texts(`D${who}`).some((x) => /isn't open yet/.test(x)));
+  assert.match(await w.command(who, 'new a "b"'), /isn't open yet/);
+  assert.equal((await w.work()).running, false);
+});
+
+test('gateway: unsigned requests are refused, a full queue says so, and a database that is away makes Slack try again', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  assert.equal((await w.send(createFakeSlack().dmFrom(who, 'forged'))).status, 401);
+  assert.equal((await w.send({ method: 'POST', body: 'x'.repeat(300_000), headers: { 'content-type': 'application/json' } })).status, 413);
+  for (let i = 0; i < 21; i++) assert.equal((await w.send(w.fake.dmFrom(who, `m${i}`))).status, 200);
+  await until(() => w.fake.texts(`D${who}`).some((x) => /a lot waiting/.test(x)));
+  assert.equal((await db.query('SELECT 1 FROM runs WHERE user_id = $1', [id])).rows.length, 20);
+  const { query } = db;
+  db.query = async () => { throw new Error('away'); };
+  try { assert.equal((await w.send(w.fake.dmFrom(who, 'lost?'))).status, 500); } finally { db.query = query; }
+  // The same for someone who should get a link: the repeated event still gets one.
+  const hello = w.fake.dmFrom('UNEW', 'hi');
+  db.query = async (sql, ...a) => { if (sql.includes('INSERT INTO connect_links')) throw new Error('away'); return query.call(db, sql, ...a); };
+  try { assert.equal((await w.send(hello)).status, 500); } finally { db.query = query; }
+  await w.send(hello);
+  await until(() => w.fake.texts('DUNEW').some((x) => x.includes('#connect=')));
 });

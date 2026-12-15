@@ -1,0 +1,123 @@
+// Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+const SKEW_S = 5 * 60;
+const TEXT_IN = 20_000;
+/** One message. Slack takes more, but shows long ones badly. */
+export const TEXT_OUT = 3500;
+
+/** The request didn't come from our Slack app, or can't be read. Answer 401 and nothing else. */
+export class NotFromSlack extends Error {}
+
+const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+/** A bot's words can't ping people or channels, or hide a link's address: Slack's markup needs < and >. */
+const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** Cut at line or word ends where possible, never inside a character. */
+export function split(text, max = TEXT_OUT) {
+  const out = [];
+  let rest = text;
+  while (rest.length > max) {
+    const part = rest.slice(0, max);
+    let at = Math.max(part.lastIndexOf('\n'), part.lastIndexOf(' '));
+    if (at < max / 2) at = /[\uD800-\uDBFF]$/.test(part) ? max - 1 : max;
+    out.push(rest.slice(0, at).trimEnd());
+    rest = rest.slice(at).trimStart();
+  }
+  if (rest || !out.length) out.push(rest);
+  return out;
+}
+
+/**
+ * One app in one workspace.
+ * @param {{ appId: string, teamId: string, signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
+ *   the gateway needs both secrets, the worker only the token
+ */
+export function createSlack({ appId, teamId, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now }) {
+  if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
+
+  function verify(headers, raw) {
+    if (!signingSecret) throw new TypeError('no Slack signing secret');
+    const at = String(headers['x-slack-request-timestamp'] ?? '');
+    const got = Buffer.from(String(headers['x-slack-signature'] ?? ''));
+    if (!/^\d{1,12}$/.test(at) || Math.abs(now() / 1000 - Number(at)) > SKEW_S) throw new NotFromSlack('old or missing timestamp');
+    const want = Buffer.from(`v0=${createHmac('sha256', signingSecret).update(`v0:${at}:`).update(raw).digest('hex')}`);
+    if (got.length !== want.length || !timingSafeEqual(got, want)) throw new NotFromSlack('bad signature');
+  }
+
+  async function call(method, body) {
+    if (!botToken) throw new Error('no Slack bot token');
+    for (let tries = 0; ; tries++) {
+      const res = await fetch(`https://slack.com/api/${method}`, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+        headers: { authorization: `Bearer ${botToken}`, 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(body),
+      });
+      // Only "too many requests" is tried again: after any other failure the message may be there already.
+      if (res.status === 429 && tries < 3) {
+        const s = Number(res.headers.get('retry-after'));
+        await new Promise((r) => { setTimeout(r, Math.min(Number.isFinite(s) && s >= 0 ? s : 1, 30) * 1000); });
+        continue;
+      }
+      const answer = await res.json().catch(() => null);
+      if (!answer?.ok) throw new Error(`Slack ${method}: ${/^[a-z_]{1,60}$/.test(answer?.error ?? '') ? answer.error : `HTTP ${res.status}`}`);
+      return answer;
+    }
+  }
+  const post = (channel, thread, text) => call('chat.postMessage', {
+    channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}) });
+
+  return {
+    name: 'slack',
+
+    /**
+     * Events and slash commands. Throws NotFromSlack unless the request is signed by our app's secret, recently.
+     * @param {{ headers: Record<string, string|string[]|undefined>, raw: Buffer }} req
+     * @returns {Promise<null | { challenge: string } | import('@archie/core').Incoming>}  null: nothing to do
+     */
+    async receive({ headers, raw }) {
+      verify(headers, raw);
+      const text = raw.toString('utf8');
+      if (String(headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded')) {
+        const f = new URLSearchParams(text);
+        if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id')) return null;
+        return { kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) };
+      }
+      let body;
+      try { body = JSON.parse(text); } catch { throw new NotFromSlack('not JSON'); }
+      if (body?.type === 'url_verification') return { challenge: String(body.challenge ?? '') };
+      const e = body?.event;
+      if (body?.type !== 'event_callback' || body.api_app_id !== appId || body.team_id !== teamId || !e || !body.event_id) return null;
+      // People's own new messages only: no bots (us included), edits, joins or other changes.
+      const dm = e.type === 'message' && e.channel_type === 'im';
+      if ((!dm && e.type !== 'app_mention') || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
+      // Someone from another company in a shared channel isn't a member of this workspace.
+      if ([e.user_team, e.source_team, e.team].some((t) => t && t !== teamId)) return null;
+      const self = (body.authorizations ?? []).find((a) => a?.is_bot)?.user_id;
+      const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');
+      return {
+        kind: 'message', dedupeKey: `slack:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user,
+        channelId: e.channel, threadId: e.thread_ts ?? e.ts, private: dm, text: unescape(said).trim().slice(0, TEXT_IN),
+      };
+    },
+
+    parts: (text) => split(text),
+
+    /** Post in a thread. Returns what edit() needs. */
+    async reply({ channelId, threadId }, text) {
+      const { ts } = await post(channelId, threadId, text);
+      return { channelId, messageId: ts };
+    },
+    async edit({ channelId, messageId }, text) {
+      await call('chat.update', { channel: channelId, ts: messageId, text: escape(text) });
+    },
+    /** Only this person sees it, in the thread they wrote in. */
+    async whisper({ channelId, threadId, externalUserId }, text) {
+      await call('chat.postEphemeral', { channel: channelId, user: externalUserId, text: escape(text), thread_ts: threadId });
+    },
+    async dm({ externalUserId }, text) {
+      const { channel } = await call('conversations.open', { users: externalUserId });
+      const { ts } = await post(channel.id, null, text);
+      return { channelId: channel.id, messageId: ts };
+    },
+  };
+}

@@ -47,6 +47,6 @@ Log lines are fixed words, a user id and an error's class. Never log an error's 
   default policy), and adds the key there for users with their own.
 - The terminal's bytes are readable in this server's memory while they pass, and on Archil's side. We don't know whether
   Archil keeps any of them, or who there could see them. Find out before real logins.
-- A sign-in or check is on record before it starts, so after a crash the next bot run or change ends it first. The lock
-  itself is in-process until step 6: a worker in another process would end a sign-in that is still open.
+- A sign-in or check is on record before it starts, so after a crash the next bot run or change ends it first. While
+  it is open, workers in other processes wait for it.
 - Deleting a user doesn't remove their vault entry yet (there is no delete flow).
