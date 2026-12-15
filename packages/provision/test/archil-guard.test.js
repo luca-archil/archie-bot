@@ -152,6 +152,77 @@ test('guard: a create with no clear answer stops every further write, deletes in
   }
 });
 
+// What Archil might answer to a create that says nothing certain about what now exists.
+const UNCLEAR = (status, idField, id) => ({
+  'empty body': { status, raw: '' },
+  'not JSON': { status, raw: '<html>gateway</html>' },
+  'cut-off JSON': { status, raw: `{"success":true,"data":{"${idField}":"${id}"` },
+  'JSON null': { status, raw: 'null' },
+  'an array': { status, raw: '[]' },
+  'no data': { status, json: { success: true } },
+  'null data': { status, json: { success: true, data: null } },
+  'data is a string': { status, json: { success: true, data: id } },
+  'data is a list': { status, json: { success: true, data: [{ [idField]: id }] } },
+  'no id': { status, json: { success: true, data: { name: 'x' } } },
+  'id of the wrong type': { status, json: { success: true, data: { [idField]: { id } } } },
+  'id of the wrong form': { status, json: { success: true, data: { [idField]: '../other' } } },
+  'no success flag': { status, json: { data: { [idField]: id } } },
+  'success false': { status, json: { success: false, data: { [idField]: id } } },
+  'another success status': { status: 206, json: { success: true, data: { [idField]: id } } },
+  'a server error with an id': { status: 500, json: { success: true, data: { [idField]: id } } },
+});
+
+for (const [kind, { path: route, status, idField, id }] of Object.entries({
+  disk: { path: '/api/disks', status: 201, idField: 'diskId', id: 'dsk-00000000000000aa' },
+  sandbox: { path: '/api/sandboxes', status: 202, idField: 'sandbox_id', id: '019d158e-7100-7000-8000-0123456789ab' },
+  image: { path: '/api/images', status: 202, idField: 'image_id', id: 'ab'.repeat(32) },
+})) {
+  test(`guard: an empty or malformed answer to a ${kind} create is unclear, halts every write, and authorises no id`, async (t) => {
+    for (const [what, answer] of Object.entries(UNCLEAR(status, idField, id))) {
+      const w = await world(t);
+      const ours = await w.api.createDisk({ name: w.names.disks[0] });
+      const imageId = kind === 'sandbox' ? (await w.image()).imageId : null;
+      const creates = () => w.writes().filter((x) => x === `POST ${route}`).length;
+      const earlier = creates();
+      w.hook.fn = ({ method, path: p }) => (method === 'POST' && p === route ? answer : null);
+      const network = (await import('../src/index.js')).DEFAULT_NETWORK;
+      const err = await {
+        disk: () => w.api.createDisk({ name: w.names.disks[1] }),
+        sandbox: () => w.api.createSandbox({ name: w.names.sandboxes[0], imageId, mounts: [{ diskId: ours.id, path: '/a' }], network }),
+        image: () => w.image(),
+      }[kind]().then(() => null, (e) => e);
+      w.hook.fn = null;
+      assert.ok(err, `${what}: the caller gets an error`);
+      assert.equal(creates() - earlier, 1, `${what}: not sent again`);
+      assert.equal(w.guard.halted()?.level, 'unclear', what);
+      assert.deepEqual(w.journal.pending(), [], `${what}: the request has a recorded outcome`);
+      assert.deepEqual(w.journal.entries.filter((e) => e.op === 'unclear').map((e) => e.kind), [kind], what);
+      assert.equal(w.journal.has(kind, id), false, what);
+
+      // Nothing is written any more: not with the uncertain id, not to what is ours, and no new creates.
+      const n = w.writes().length;
+      const start = { mounts: [{ disk_id: ours.id, path: '/a', read_only: false }] };
+      for (const [method, p, body] of [
+        ['DELETE', `/api/disks/${id}`], ['DELETE', `/api/sandboxes/${id}`], ['PUT', `/s3/${id}/profile/index.md`, {}],
+        ['POST', `/api/sandboxes/${id}/stop`], ['POST', `/api/sandboxes/${id}/pause`], ['POST', `/api/sandboxes/${id}/resume`],
+        ['POST', `/api/sandboxes/${id}/connections`], ['POST', `/api/sandboxes/${id}/start`, start],
+        ['POST', '/api/sandboxes', { name: w.names.sandboxes[1], image_id: id, mounts: [], network }],
+        ['POST', '/api/images', { dockerfile: w.dockerfile }], ['POST', '/api/images/contexts', { sha256: 'a', size_bytes: 1 }],
+        ['DELETE', `/api/disks/${ours.id}`], ['POST', '/api/disks', { name: w.names.disks[2] }],
+      ]) assert.equal((await raw(w.guard, method, p, body)).status, 403, `${what}: ${method} ${p}`);
+      assert.deepEqual(w.writes().slice(n), [], what);
+
+      // The id isn't authorised on its own account either, in a later guard that isn't halted.
+      const later = await startGuard({ target: w.up.url, s3Target: w.up.url, apiKey: 'real-key', journal: w.journal, plan: w.names, before: w.before });
+      t.after(() => later.close());
+      for (const [method, p] of [['DELETE', `/api/disks/${id}`], ['DELETE', `/api/sandboxes/${id}`], ['POST', `/api/sandboxes/${id}/stop`]]) {
+        assert.match((await (await raw(later, method, p)).json()).error, /was not created by this run/, `${what}: ${method} ${p}`);
+      }
+      assert.deepEqual(w.writes().slice(n), [], what);
+    }
+  });
+}
+
 test('guard: a refused network policy stops the run; what was created can still be deleted', async (t) => {
   const w = await world(t);
   const { imageId } = await w.image();
@@ -272,6 +343,56 @@ test('guard: our sandbox is not started, resumed or entered if it mounts or is n
   assert.match((await (await raw(w.guard, 'PUT', `/s3/${disk.id}/profile/index.md`, {})).json()).error, /not a profile disk/);
   assert.deepEqual(w.writes().slice(n), []);
 });
+
+for (const op of ['start', 'resume', 'connections']) {
+  const label = op === 'connections' ? 'an exec token' : op;
+  test(`guard: ${label} is refused without mount information, or with a disk that isn't ours attached`, async (t) => {
+    const w = await world(t);
+    const { imageId } = await w.image();
+    const disk = await w.api.createDisk({ name: w.names.disks[0] });
+    const { DEFAULT_NETWORK } = await import('../src/index.js');
+    const s = await w.api.createSandbox({ name: w.names.sandboxes[0], imageId, mounts: [{ diskId: disk.id, path: '/a' }], network: DEFAULT_NETWORK });
+    const ours = { disk_id: disk.id, path: '/a', read_only: false };
+    const theirs = { disk_id: w.others[0].id, path: '/theirs', read_only: false };
+    if (op !== 'connections') w.up.fake.forceStatus(s.id, op === 'start' ? 'stopped' : 'paused');
+    const live = { sandbox_id: s.id, name: w.names.sandboxes[0], status: 'running', labels: {} };
+    const ask = (mounts = [ours]) => raw(w.guard, 'POST', `/api/sandboxes/${s.id}/${op}`, op === 'start' ? { mounts } : undefined);
+    const reads = { fn: null };
+    w.hook.fn = ({ method, path: p }) => (method === 'GET' && p === `/api/sandboxes/${s.id}` ? reads.fn?.() : null);
+    const n = w.writes().length;
+    const answer = (data) => ({ status: 200, json: { success: true, data } });
+    for (const [what, reply, why] of [
+      ['mounts missing', answer(live), /no mount information/],
+      ['mounts null', answer({ ...live, mounts: null }), /no mount information/],
+      ['mounts not a list', answer({ ...live, mounts: { 0: ours } }), /no mount information/],
+      ['a mount without a disk', answer({ ...live, mounts: [{ path: '/a' }] }), /not created by this run/],
+      ['an empty mount', answer({ ...live, mounts: [null] }), /not created by this run/],
+      ['their disk', answer({ ...live, mounts: [theirs] }), /not created by this run/],
+      ['their disk next to ours', answer({ ...live, mounts: [ours, theirs] }), /not created by this run/],
+      ['another sandbox', answer({ ...live, sandbox_id: w.theirs.id, mounts: [ours] }), /could not be checked/],
+      ['no data', answer(null), /could not be checked/],
+      ['empty answer', { status: 200, raw: '' }, /could not be checked/],
+      ['server error', { status: 500, json: { success: false } }, /could not be checked/],
+      ['not found', { status: 404, json: { success: false } }, /could not be checked/],
+      ['no answer', 'hang-up', /no answer from Archil/],
+    ]) {
+      reads.fn = () => reply;
+      const r = await ask();
+      const body = await r.text();
+      assert.equal(r.status, 403, what);
+      assert.match(JSON.parse(body).error, why, what);
+      assert.ok(!body.includes('token'), what);
+    }
+    reads.fn = null;
+    if (op === 'start') assert.match((await (await ask([ours, theirs])).json()).error, /not created by this run/, 'their disk in the request');
+    assert.deepEqual(w.writes().slice(n), [], 'nothing was sent');
+    // Control: with a good answer the same request goes through.
+    const ok = await ask();
+    assert.equal(ok.status, 200);
+    if (op === 'connections') assert.equal((await ok.json()).data.token, 't');
+    assert.deepEqual(w.writes().slice(n), [`POST /api/sandboxes/${s.id}/${op}`]);
+  });
+}
 
 const bound = (over = {}) => ({ planSha256: 'a'.repeat(64), commit: 'b'.repeat(40), region: 'aws-us-west-2', runId: 'ab'.repeat(8), ...over });
 const fileSha = async (f) => createHash('sha256').update(await readFile(f)).digest('hex');

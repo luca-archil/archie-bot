@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { createFakeArchil } from '../src/fake-archil.js';
 
 /** @param {{ pageSize?: number, intercept?: (req: {method: string, path: string, body: any}) => any }} [o]
- *   intercept may return { status, json }, 'hang-up', or nothing to let the request through */
+ *   intercept may return { status, json }, { status, raw } for any text, 'hang-up', or nothing to let the request through */
 export async function startFakeArchil({ pageSize = 2, intercept = () => null } = {}) {
   const fake = createFakeArchil();
   const requests = [];
@@ -76,7 +76,7 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null } =
     } catch (err) { r = { status: err.status ?? 500, json: { success: false, error: err.message, code: err.code } }; }
     if (r === 'hang-up') { req.socket.destroy(); return; }
     res.writeHead(r.status, { 'content-type': 'application/json' });
-    res.end(r.json ? JSON.stringify(r.json) : undefined);
+    res.end(r.raw ?? (r.json ? JSON.stringify(r.json) : undefined));
   });
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
   const url = `http://127.0.0.1:${server.address().port}`;

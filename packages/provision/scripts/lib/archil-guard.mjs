@@ -104,12 +104,13 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     if (reserved.has(name) || journal.entries.some((e) => e.op === 'intent' && e.kind === kind && e.name === name)) refuse(`${kind} ${name} was already requested once`);
     reserved.add(name);
   };
-  /** Our sandbox as it is now: still ours by name, and mounting only our disks. */
+  /** Our sandbox as it is now: still ours by name, and mounting only our disks. No mount list is not "no mounts". */
   const checkLive = async (id) => {
     const res = await call('GET', `${target}/api/sandboxes/${id}`);
-    const s = res.status === 200 ? (await res.json()).data : null;
-    if (s?.sandbox_id !== id || s.name !== journal.nameOf('sandbox', id) || !Array.isArray(s.mounts)) refuse(`sandbox ${id} could not be checked before use`);
-    for (const m of s.mounts) mine('disk', m.disk_id);
+    const s = res.status === 200 ? (await res.json().catch(() => null))?.data : null;
+    if (s?.sandbox_id !== id || s.name !== journal.nameOf('sandbox', id)) refuse(`sandbox ${id} could not be checked before use`);
+    if (!Array.isArray(s.mounts)) refuse(`sandbox ${id} could not be checked before use: no mount information`);
+    for (const m of s.mounts) mine('disk', m?.disk_id);
   };
   const checkMounts = (mounts) => {
     for (const m of mounts ?? []) { onlyKeys(m, MOUNT_KEYS, 'mount'); mine('disk', m.disk_id); }
@@ -132,18 +133,30 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       throw err;
     }
     let json = null;
-    try { json = JSON.parse(text); } catch { /* handled as unclear below unless refused */ }
-    if (res.status >= 400 && res.status < 500 && res.status !== 408) outcome('refused', 'refused', `HTTP ${res.status} ${json?.code ?? ''}`.trim());
-    else if (kind === 'disk' && res.status === 200) outcome('refused', 'refused', 'HTTP 200: it already existed; not ours');
-    else {
-      const id = json?.success === true ? idOf(json) : null;
-      const old = existed(json, sentAt);
-      if (res.status !== created || typeof id !== 'string' || !ID_RE[kind].test(id)) outcome('unclear', 'unclear', `HTTP ${res.status} without a clear new id`);
-      else if (preexisting[kind]?.has(id)) outcome('refused', 'refused', `${id} was in the inventory before this run; not ours`);
-      else if (old) outcome('refused', 'refused', `${old}; not ours`);
-      else journal.add({ op: 'created', kind, id, name });
+    try { json = JSON.parse(text); } catch { /* not a valid answer; judged below */ }
+    const { status } = res;
+    if (status >= 400 && status < 500 && status !== 408) {
+      outcome('refused', 'refused', `HTTP ${status} ${json?.code ?? ''}`.trim());
+      return { status, text };
     }
-    return { status: res.status, text, json };
+    if (kind === 'disk' && status === 200) outcome('refused', 'refused', 'HTTP 200: it already existed; not ours');
+    else {
+      // The status and the shape of the answer come first; only a complete answer is looked at any further.
+      const data = json?.success === true ? json.data : null;
+      const id = status === created && data && typeof data === 'object' && !Array.isArray(data) ? idOf(data) : null;
+      if (typeof id !== 'string' || !ID_RE[kind].test(id)) outcome('unclear', 'unclear', `HTTP ${status} without a clear new id`);
+      else if (preexisting[kind]?.has(id)) outcome('refused', 'refused', `${id} was in the inventory before this run; not ours`);
+      else {
+        const old = existed(data, sentAt);
+        if (old) outcome('refused', 'refused', `${old}; not ours`);
+        else {
+          journal.add({ op: 'created', kind, id, name });
+          return { status, text };
+        }
+      }
+    }
+    // The caller never sees an id that isn't ours, or may not be.
+    return refuse(halted.why);
   }
 
   async function mustNotExist(kind, name) {
@@ -181,7 +194,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       reserve('disk', body.name);
       await mustNotExist('disk', body.name);
       canCreate();
-      return create({ kind: 'disk', name: body.name, url: upstream, body, created: 201, idOf: (j) => j.data?.diskId });
+      return create({ kind: 'disk', name: body.name, url: upstream, body, created: 201, idOf: (d) => d.diskId });
     }
     if (at === 'POST /api/sandboxes') {
       canCreate();
@@ -195,7 +208,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       await mustNotExist('sandbox', body.name);
       canCreate();
       return create({ kind: 'sandbox', name: body.name, url: upstream, body, created: 202,
-        idOf: (j) => (j.data?.name === body.name ? j.data.sandbox_id : null) });
+        idOf: (d) => (d.name === body.name ? d.sandbox_id : null) });
     }
     if (at === 'POST /api/images') {
       canCreate();
@@ -208,9 +221,9 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       if (!imageBody) {
         imageBody = digest;
         return create({
-          kind: 'image', name: imageName, url: upstream, body, created: 202, idOf: (j) => j.data?.image_id,
-          existed: ({ data } = {}, sentAt) => {
-            if (data?.status !== 'building' || data.digest) return `the image is already ${data?.status}${data?.digest ? ' with a digest' : ''}`;
+          kind: 'image', name: imageName, url: upstream, body, created: 202, idOf: (d) => d.image_id,
+          existed: (data, sentAt) => {
+            if (data.status !== 'building' || data.digest) return `the image is already ${data.status}${data.digest ? ' with a digest' : ''}`;
             const at = Date.parse(data.created_at);
             return at >= sentAt - CLOCK_SKEW_MS ? null : `the image was created at ${data.created_at}`;
           },
