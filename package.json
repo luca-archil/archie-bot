@@ -9,6 +9,7 @@
   "workspaces": [
     "packages/core",
     "packages/db",
+    "packages/provision",
     "runtime",
     "runtime-cc",
     "apps/gateway",

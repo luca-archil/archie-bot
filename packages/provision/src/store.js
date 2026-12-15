@@ -1,0 +1,83 @@
+// Where provisioning records the Archil resources it created. These records are the ownership guard: we
+// only ever stop, unmount or delete a resource whose id we recorded here, never one found by listing.
+//
+// Store:
+//   getUser(userId)            → { id, homeDiskId, profileDiskId, sandboxId } | null
+//   updateUser(userId, patch)  patch keys: homeDiskId, profileDiskId, sandboxId (null clears)
+//   getBot(botId)              → { id, userId, diskId, deleted } | null
+//   updateBot(botId, patch)    patch keys: diskId
+//   listBotDisks(userId)       → [{ id, diskId }] for the user's bots that have a disk, oldest first
+
+const USER_COLS = { homeDiskId: 'home_disk_id', profileDiskId: 'profile_disk_id', sandboxId: 'sandbox_id' };
+const BOT_COLS = { diskId: 'disk_id' };
+
+function setClause(patch, cols) {
+  const keys = Object.keys(patch);
+  if (!keys.length) throw new TypeError('empty patch');
+  for (const k of keys) if (!(k in cols)) throw new TypeError(`unknown field ${k}`);
+  return { sql: keys.map((k, i) => `${cols[k]} = $${i + 2}`).join(', '), values: keys.map((k) => patch[k]) };
+}
+
+/** Postgres store over a { query(sql, params) } handle (packages/db). */
+export function createPgStore(db) {
+  return {
+    async getUser(userId) {
+      const { rows } = await db.query(
+        'SELECT id, home_disk_id, profile_disk_id, sandbox_id FROM users WHERE id = $1', [userId]);
+      const r = rows[0];
+      return r ? { id: r.id, homeDiskId: r.home_disk_id, profileDiskId: r.profile_disk_id, sandboxId: r.sandbox_id } : null;
+    },
+    async updateUser(userId, patch) {
+      const { sql, values } = setClause(patch, USER_COLS);
+      const { rowCount } = await db.query(`UPDATE users SET ${sql} WHERE id = $1`, [userId, ...values]);
+      if (rowCount !== 1) throw new Error(`user ${userId} not found`);
+    },
+    async getBot(botId) {
+      const { rows } = await db.query('SELECT id, user_id, disk_id, deleted_at FROM bots WHERE id = $1', [botId]);
+      const r = rows[0];
+      return r ? { id: r.id, userId: r.user_id, diskId: r.disk_id, deleted: r.deleted_at !== null } : null;
+    },
+    async updateBot(botId, patch) {
+      const { sql, values } = setClause(patch, BOT_COLS);
+      const { rowCount } = await db.query(`UPDATE bots SET ${sql} WHERE id = $1`, [botId, ...values]);
+      if (rowCount !== 1) throw new Error(`bot ${botId} not found`);
+    },
+    async listBotDisks(userId) {
+      const { rows } = await db.query(
+        'SELECT id, disk_id FROM bots WHERE user_id = $1 AND disk_id IS NOT NULL ORDER BY created_at, id', [userId]);
+      return rows.map((r) => ({ id: r.id, diskId: r.disk_id }));
+    },
+  };
+}
+
+/** In-memory store for tests and the repro script. `addUser`/`addBot` stand in for the onboarding rows. */
+export function createMemoryStore() {
+  const users = new Map();
+  const bots = new Map();
+  let seq = 0;
+  return {
+    users,
+    bots,
+    addUser(id) { users.set(id, { id, homeDiskId: null, profileDiskId: null, sandboxId: null }); },
+    addBot(id, userId) { bots.set(id, { id, userId, diskId: null, deleted: false, seq: seq++ }); },
+    async getUser(id) { const u = users.get(id); return u ? { ...u } : null; },
+    async updateUser(id, patch) {
+      setClause(patch, USER_COLS);
+      if (!users.has(id)) throw new Error(`user ${id} not found`);
+      Object.assign(users.get(id), patch);
+    },
+    async getBot(id) {
+      const b = bots.get(id);
+      return b ? { id: b.id, userId: b.userId, diskId: b.diskId, deleted: b.deleted } : null;
+    },
+    async updateBot(id, patch) {
+      setClause(patch, BOT_COLS);
+      if (!bots.has(id)) throw new Error(`bot ${id} not found`);
+      Object.assign(bots.get(id), patch);
+    },
+    async listBotDisks(userId) {
+      return [...bots.values()].filter((b) => b.userId === userId && b.diskId)
+        .sort((a, b) => a.seq - b.seq).map((b) => ({ id: b.id, diskId: b.diskId }));
+    },
+  };
+}

@@ -1,0 +1,4 @@
+#!/bin/sh
+# A stand-in `claude` for the provisioning repro: replays runtime-cc's "success" fixture, so the repro runs
+# the real runner on real disks without a Claude login or a model call.
+exec node /opt/archie/runtime-cc/test/fake-claude.mjs /opt/archie/runtime-cc/test/fixtures/success.jsonl /tmp/archie-fake-claude-args.json "$@"

@@ -1,0 +1,121 @@
+// The narrow slice of Archil that provisioning uses, over the official `disk` SDK. Everything else in this
+// package talks to this shape only, so tests and the dry-run repro use src/fake-archil.js instead.
+//
+// Deliberately missing: listing disks (we never pick a target by listing; see provisioner.js), serverless
+// exec on a disk (it would mount a disk outside the user's sandbox, and must never be used on a home disk),
+// and disk tokens (Archil mounts disks into sandboxes itself).
+//
+// ArchilApi:
+//   createDisk({ name, rootAttrs })            → { id, name }
+//   getDisk(id)                                → { id, name } | null when it doesn't exist
+//   deleteDisk(id)                             → true, or false when it didn't exist
+//   createSandbox(spec)                        → SandboxInfo  (spec: name, imageId, vcpuCount, memSizeMiB, mounts,
+//                                                labels, idleTtlSeconds, maxTtlSeconds, network)
+//   getSandbox(id)                             → SandboxInfo | null
+//   listSandboxesByLabels(labels)              → SandboxInfo[]   (only to *verify* cleanup, never to pick targets)
+//   startSandbox(id, { mounts })               → SandboxInfo   (cold start; replaces mounts)
+//   stopSandbox(id) / pauseSandbox(id) / resumeSandbox(id) → SandboxInfo
+//   deleteSandbox(id)                          → true, or false when it didn't exist
+//   run(id, argv, { user, cwd, env, timeoutSeconds }) → { output: AsyncIterable<{stream, data}>, wait(), kill() }
+//   buildImage({ dockerfile, contextDir })     → { imageId, status, failureReason? }
+// SandboxInfo: { id, name, status, labels, mounts: [{ diskId, path, readOnly }] }
+
+import { shellQuote } from './shell.js';
+
+/**
+ * @param {{ apiKey?: string, region?: string, client?: object }} opts
+ *   apiKey/region default to ARCHIL_API_KEY / ARCHIL_REGION (the SDK reads them too). In Spindle the key
+ *   is a placeholder and the real one is added at egress.
+ */
+export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, region = process.env.ARCHIL_REGION, client } = {}) {
+  if (!client) {
+    if (!apiKey) throw new Error('ARCHIL_API_KEY is not set');
+    if (!region) throw new Error('ARCHIL_REGION is not set');
+    const { Archil } = await import('disk');
+    client = new Archil({ apiKey, region });
+  }
+  const info = (s) => ({
+    id: s.id,
+    name: s.name,
+    status: s.status,
+    labels: { ...(s.labels ?? {}) },
+    mounts: (s.mounts ?? []).map((m) => ({ diskId: m.diskId, path: m.path, readOnly: !!m.readOnly })),
+  });
+  const notFound = (err) => err?.status === 404;
+  const sandbox = (id) => client.sandboxes.get(id);
+
+  return {
+    async createDisk({ name, rootAttrs }) {
+      const { disk } = await client.disks.create({ name, rootAttrs });
+      return { id: disk.id, name: disk.name };
+    },
+    async getDisk(id) {
+      try {
+        const d = await client.disks.get(id);
+        return { id: d.id, name: d.name };
+      } catch (err) {
+        if (notFound(err)) return null;
+        throw err;
+      }
+    },
+    async deleteDisk(id) {
+      try {
+        await (await client.disks.get(id)).delete();
+        return true;
+      } catch (err) {
+        if (notFound(err)) return false;
+        throw err;
+      }
+    },
+    async createSandbox(spec) {
+      return info(await client.sandboxes.create(spec));
+    },
+    async getSandbox(id) {
+      try {
+        return info(await sandbox(id));
+      } catch (err) {
+        if (notFound(err)) return null;
+        throw err;
+      }
+    },
+    async listSandboxesByLabels(labels) {
+      return (await client.sandboxes.list({ labels })).map(info);
+    },
+    async startSandbox(id, { mounts } = {}) {
+      return info(await (await sandbox(id)).start(mounts ? { mounts } : {}));
+    },
+    async stopSandbox(id) {
+      return info(await (await sandbox(id)).stop());
+    },
+    async pauseSandbox(id) {
+      return info(await (await sandbox(id)).pause());
+    },
+    async resumeSandbox(id) {
+      return info(await (await sandbox(id)).resume());
+    },
+    async deleteSandbox(id) {
+      try {
+        await (await sandbox(id)).delete();
+        return true;
+      } catch (err) {
+        if (notFound(err)) return false;
+        throw err;
+      }
+    },
+    async run(id, argv, { user, cwd, env, timeoutSeconds } = {}) {
+      const proc = await (await sandbox(id)).run(shellQuote(argv), { user, cwd, env, timeoutSeconds, collectOutput: false });
+      return {
+        output: proc.output,
+        wait: async () => {
+          const r = await proc.wait();
+          return { status: r.status, exitCode: r.exitCode ?? null };
+        },
+        kill: () => proc.kill(),
+      };
+    },
+    async buildImage({ dockerfile, contextDir }) {
+      const image = await client.images.build({ dockerfile, context: contextDir });
+      return { imageId: image.imageId, status: image.status, failureReason: image.failureReason ?? null };
+    },
+  };
+}
