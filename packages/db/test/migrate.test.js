@@ -59,6 +59,41 @@ test('schema enforces ownership, unique names and one running run per bot', asyn
   }
 });
 
+test('bot_connections only links a bot to a connection of the same user', async () => {
+  const db = await openTestDb();
+  try {
+    await migrateUp(db);
+    const one = async (sql, params) => (await db.query(sql, params)).rows[0];
+    const ada = await one(`INSERT INTO users (display_name) VALUES ('ada') RETURNING id`);
+    const bob = await one(`INSERT INTO users (display_name) VALUES ('bob') RETURNING id`);
+    const adaBot = await one(`INSERT INTO bots (user_id, name) VALUES ($1, 'inbox') RETURNING id`, [ada.id]);
+    const adaConn = await one(`INSERT INTO connections (user_id, provider, secret_ref) VALUES ($1, 'google', 'vault:a') RETURNING id`, [ada.id]);
+    const bobConn = await one(`INSERT INTO connections (user_id, provider, secret_ref) VALUES ($1, 'google', 'vault:b') RETURNING id`, [bob.id]);
+
+    await db.query(`INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3)`, [ada.id, adaBot.id, adaConn.id]);
+    // Ada's bot with Bob's connection: rejected whichever owner the row claims.
+    for (const owner of [ada.id, bob.id]) {
+      await assert.rejects(
+        db.query(`INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3)`, [owner, adaBot.id, bobConn.id]),
+        /foreign key/i,
+      );
+    }
+    assert.equal((await one(`SELECT count(*)::int AS n FROM bot_connections`)).n, 1);
+  } finally {
+    await db.close();
+  }
+});
+
+test('appliedVersions is read-only: no ledger means nothing applied, and none is created', async () => {
+  const db = await openTestDb();
+  try {
+    assert.deepEqual(await appliedVersions(db), []);
+    assert.deepEqual(await tableNames(db), []);
+  } finally {
+    await db.close();
+  }
+});
+
 test('CHECK lists in the schema match the constants in @archie/core', async () => {
   const sql = await readFile(path.join(MIGRATIONS_DIR, '0001_init.up.sql'), 'utf8');
   const checkList = (column) => {

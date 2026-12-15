@@ -35,8 +35,10 @@ async function ensureTable(db) {
   )`);
 }
 
+/** Applied versions, read-only: with no ledger yet, nothing has been applied. */
 export async function appliedVersions(db) {
-  await ensureTable(db);
+  const { rows: [ledger] } = await db.query(`SELECT to_regclass('schema_migrations') IS NOT NULL AS exists`);
+  if (!ledger.exists) return [];
   const { rows } = await db.query('SELECT version FROM schema_migrations ORDER BY version');
   return rows.map((r) => r.version);
 }
@@ -64,6 +66,7 @@ async function inTransaction(db, fn) {
 /** Apply every pending migration. Returns the versions applied. */
 export async function migrateUp(db, { dir } = {}) {
   return withLock(db, async () => {
+    await ensureTable(db);
     const done = new Set(await appliedVersions(db));
     const applied = [];
     for (const m of await listMigrations(dir)) {
