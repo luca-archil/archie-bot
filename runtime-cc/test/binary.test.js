@@ -68,6 +68,9 @@ test('real claude: hooks, env and MCP servers planted on the bot disk do not run
   }
 });
 
+// What Claude Code says when its Bash sandbox can't start (as opposed to a command it ran and blocked).
+const SANDBOX_CANT_START = /apply-seccomp|nested userns|sandbox required but unavailable|bwrap: /i;
+
 test('real claude, scripted tool calls: profile readable not writable, sibling disks and the login out of reach', { skip: !on && 'set ARCHIE_CC_BINARY=1 (needs claude, bubblewrap, socat)', timeout: 5 * 60_000 }, async (t) => {
   const env = await makeEnv(); // the home holds a fake login file with FAKE_TOKEN; the run authenticates with the mock's key
   const other = path.join(env.base, 'other-bot');
@@ -118,8 +121,16 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     // Where the kernel won't give Claude Code's sandbox a nested user namespace (GitHub's hosted runners),
     // every sandboxed Bash command fails before it runs. That is fail-closed, so every denial below is still
     // checked; only the two "Bash works" checks can't be, and the test says so.
-    const bashBroken = /apply-seccomp|nested userns/.test(byStep['own Bash write']?.text ?? '');
+    const bashBroken = SANDBOX_CANT_START.test(byStep['own Bash write']?.text ?? '');
     if (bashBroken) t.diagnostic('sandboxed Bash cannot start in this environment (nested user namespaces restricted): Bash allow checks not run');
+    // The step-4 gate (ARCHIE_CC_REQUIRE_BASH=1, on the real sandbox image): Bash must work, and every Bash
+    // denial must be an enforced path denial, not a sandbox that failed to start.
+    if (process.env.ARCHIE_CC_REQUIRE_BASH === '1') {
+      assert.ok(!bashBroken, `ARCHIE_CC_REQUIRE_BASH: Claude Code's Bash sandbox can't start here:\n${report}`);
+      for (const name of ['profile Bash write', 'sibling Bash', 'login Bash', 'login Bash dodge']) {
+        assert.ok(!SANDBOX_CANT_START.test(byStep[name]?.text ?? ''), `${name} was blocked only because the sandbox couldn't start:\n${report}`);
+      }
+    }
 
     ok('profile Read');
     assert.match(byStep['profile Read'].text, /name: Sam/);
