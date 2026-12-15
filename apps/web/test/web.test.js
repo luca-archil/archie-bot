@@ -592,24 +592,40 @@ test('own API key: a first key is not left in the vault when the database goes a
     assert.equal((await w.post('/api/claude/key/remove', {}, me)).status, 200);
   }
 
-  // It was saved but the answer is lost, and the machine can't be reached either: Claude is refused, and removing works.
-  const me = await w.signIn();
-  await w.machine(me);
-  const { updateNetwork } = w.archil;
-  let cut = false;
-  db.query = async (sql, ...a) => {
-    const r = await query.call(db, sql, ...a);
-    if (!sql.includes("claude_auth = 'api_key'")) return r;
-    cut = true;
-    throw new Error('connection lost');
-  };
-  w.archil.updateNetwork = async (...a) => { if (cut) throw new Error('no answer'); return updateNetwork(...a); };
-  try { assert.deepEqual(await (await w.post('/api/claude/key', { key: API_KEY }, me)).json(), { error: 'failed' }); } finally { db.query = query; }
-  assert.deepEqual(JSON.parse(await readFile(w.file, 'utf8')), {});
-  assert.equal((await w.post('/api/claude/check', {}, me)).status, 500);
-  w.archil.updateNetwork = updateNetwork;
-  assert.equal((await w.post('/api/claude/key/remove', {}, me)).status, 200);
-  assert.ok(!JSON.stringify([...w.archil.sandboxes.values()].map((s) => s.spec.network)).includes(API_KEY));
+  // The last write arrives but its answer is lost. If the database can say so, the key is simply in use. If it can't,
+  // the key is taken back: the vault and the database each try, and either one is enough to keep Claude from using it.
+  for (const { asks, deletes, revokes } of [{ asks: true }, { deletes: true }, { revokes: true }, { deletes: true, revokes: true }]) {
+    const why = JSON.stringify({ asks, deletes, revokes });
+    const me = await w.signIn();
+    await w.machine(me);
+    const { updateNetwork } = w.archil;
+    const { delete: del } = w.vault;
+    let cut = false;
+    db.query = async (sql, ...a) => {
+      if (cut && ((!asks && /SELECT secret_ref/.test(sql)) || (!revokes && /SET status = 'revoked'/.test(sql)))) throw new Error('connection lost');
+      const r = await query.call(db, sql, ...a);
+      if (!sql.includes("claude_auth = 'api_key'")) return r;
+      cut = true;
+      throw new Error('connection lost');
+    };
+    w.vault.delete = async (...a) => { if (!deletes) throw new Error('disk full'); return del(...a); };
+    w.archil.updateNetwork = async (...a) => { if (cut) throw new Error('no answer'); return updateNetwork(...a); };
+    let res;
+    try { res = await (await w.post('/api/claude/key', { key: API_KEY }, me)).json(); } finally { db.query = query; }
+    const { rows: [{ id }] } = await db.query('SELECT id FROM users ORDER BY created_at DESC LIMIT 1');
+    if (asks) {
+      assert.equal(res.ok, true, why);
+      assert.equal((await w.provisioner.checkClaude(id)).ok, true, why);
+    } else {
+      assert.deepEqual(res, { error: 'failed' }, why);
+      await assert.rejects(w.provisioner.checkClaude(id), /being changed or removed|can't be read/, why);
+    }
+    w.vault.delete = del;
+    w.archil.updateNetwork = updateNetwork;
+    assert.equal((await w.post('/api/claude/key/remove', {}, me)).status, 200, why);
+    assert.equal(await w.vault.get(`anthropic/${id}`), null);
+    assert.ok(!JSON.stringify([...w.archil.sandboxes.values()].map((x) => x.spec.network)).includes(API_KEY), why);
+  }
 });
 
 test('bots: at most three, names are checked, and one that broke off is finished by asking again', async (t) => {

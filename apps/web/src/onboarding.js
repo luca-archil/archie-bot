@@ -181,14 +181,16 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
           return true;
         });
         if (works(r)) {
-          // Last, once the vault and the machine agree: whether or not this arrives, nothing needs undoing for a swap.
+          // Last, once the vault and the machine agree.
           try {
             await db.query(`WITH k AS (UPDATE connections SET secret_ref = $2, status = 'active' WHERE user_id = $1 AND provider = 'anthropic')
               UPDATE users SET claude_auth = 'api_key', claude_signed_in = true, claude_checked_at = now() WHERE id = $1`, [userId, ref]);
           } catch (err) {
+            // It may have been saved with only the answer lost. Then the key is in use everywhere, which is what was asked.
+            if ((await keyRow(userId).catch(() => null))?.status === 'active') return r;
             if (old) { await settleKey(userId); return r; }
-            await vault.delete(ref);
-            await dropKey(userId);
+            // Either of these alone keeps Claude from using the key, so one failing doesn't stop the other.
+            await Promise.allSettled([vault.delete(ref), dropKey(userId)]);
             throw err;
           }
           return r;
