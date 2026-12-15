@@ -14,6 +14,7 @@ const PROBLEMS = {
   not_configured: "This part of archie isn't set up yet.",
   gate_closed: "Signing in to Claude isn't open yet. We're still finishing the safety checks on the machines.",
   no_machine: 'Create your machine first.',
+  old_machine: 'Update your machine first.',
   busy: 'Still working on the last step. Give it a moment.',
   too_soon: 'Just checked. Try again in a few seconds.',
   key_in_use: 'Remove your API key first to sign in with a Claude plan.',
@@ -30,6 +31,7 @@ const PROBLEMS = {
 const CHECKS = {
   not_signed_in: "Claude isn't signed in yet, or the sign-in has expired.",
   key_rejected: "Anthropic didn't accept that key, so we removed it.",
+  key_unchecked: "We couldn't check that key with Anthropic just now, so we didn't keep it. Try again in a minute.",
   usage_limit: "You're signed in, but your plan's usage limit is reached for now.",
   busy: "You're signed in, but Claude is busy right now.",
   error: "We couldn't get an answer from Claude. Check again in a minute.",
@@ -98,9 +100,11 @@ function render() {
     none: 'A private machine in the cloud where your bots run. Only your bots use it.',
     starting: 'Creating your machine. This can take a minute.',
     ready: 'Ready.',
+    old: 'Your machine needs an update before you can sign in to Claude. Your bots and their files stay.',
     failed: "Creating your machine didn't work. Try again; it picks up where it stopped.",
   }[machine];
-  show('machine-start', machine === 'none' || machine === 'failed');
+  show('machine-start', ['none', 'failed', 'old'].includes(machine));
+  $('machine-start').textContent = machine === 'old' ? 'Update my machine' : 'Create my machine';
 
   const ready = machine === 'ready';
   const key = claude.auth === 'api_key';
@@ -115,7 +119,7 @@ function render() {
   show('own-key', state.ownKeyOpen);
   show('terminal-box', terminalOpen);
   show('check', ready && state.signInOpen && !terminalOpen && (claude.checkedAt !== null || key));
-  show('key-remove', ready && key);
+  show('key-remove', (ready || machine === 'old') && key);
 
   $('bots').replaceChildren(...bots.map((b) => Object.assign(document.createElement('li'), { textContent: b.ready ? `${b.name} is ready.` : `${b.name} isn't finished. Create it again with the same name.` })));
   show('bot-form', ready && (bots.length < state.maxBots || bots.some((b) => !b.ready)));
@@ -134,18 +138,21 @@ function tellCheck(r) {
   notice(r.reason === 'refused' ? `Claude said: ${r.detail}` : CHECKS[r.reason] ?? CHECKS.error);
 }
 
+/** Links in the terminal open only if they go to Claude. */
+function openLink(_event, uri) {
+  const url = URL.canParse(uri) ? new URL(uri) : null;
+  if (url?.protocol === 'https:' && /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/.test(url.hostname)) window.open(url.href, '_blank', 'noopener');
+}
+
 /** Claude Code's own sign-in, in a terminal on the person's machine. Resolves when it is over. */
 function login() {
   return new Promise((resolve, reject) => {
     terminalOpen = true;
     render();
-    const term = new Terminal({ cursorBlink: true, fontSize: 14, scrollback: 500 });
+    const term = new Terminal({ cursorBlink: true, fontSize: 14, scrollback: 500, linkHandler: { activate: openLink } });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon((_event, uri) => {
-      const url = URL.canParse(uri) ? new URL(uri) : null;
-      if (url?.protocol === 'https:' && /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/.test(url.hostname)) window.open(url.href, '_blank', 'noopener');
-    }));
+    term.loadAddon(new WebLinksAddon(openLink));
     term.open($('terminal'));
     fit.fit();
     term.write('Waking up your machine...\r\n');
@@ -194,7 +201,11 @@ $('bot-form').onsubmit = (e) => {
     $('bot-name').value = '';
   });
 };
-$('logout').onclick = () => act(() => call('/api/logout', {}));
+$('logout').onclick = async () => { // also while a sign-in is open, which it ends
+  if (terminalOpen) $('login-cancel').onclick();
+  try { await call('/api/logout', {}); } catch (err) { problem(err.code); }
+  await refresh();
+};
 
 const token = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
 const came = new URLSearchParams(location.search).get('problem');

@@ -8,7 +8,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { closeSession, openSession, redeemLink, sessionUser, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
+import { closeSession, openSession, findSession, redeemLink, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
 import { Refused } from './onboarding.js';
 
 const SESSION = '__Host-archie_session';
@@ -17,6 +17,7 @@ const BODY_MAX = 16 * 1024;
 const FRAME_MAX = 16 * 1024;
 const TYPED_MAX = 256 * 1024; // far more than a sign-in needs
 const PRINTED_MAX = 4 * 1024 * 1024;
+const RECHECK_MS = 20_000; // how soon a terminal notices that its session was ended by another server
 const BEHIND_MAX = 1024 * 1024; // a browser that stops reading
 
 const own = (f) => new URL(`../public/${f}`, import.meta.url);
@@ -45,10 +46,10 @@ function cookies(req) {
 }
 
 /**
- * @param {{ db: object, origin: string, oauth: object, onboarding: object, log?: (event: string, fields?: Record<string, string>) => void }} o
+ * @param {{ db: object, origin: string, oauth: object, onboarding: object, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
  */
-export function createWeb({ db, origin, oauth, onboarding, log = () => {} }) {
-  const terminals = new Map(); // user id → ends their open terminal
+export function createWeb({ db, origin, oauth, onboarding, log = () => {}, recheckMs = RECHECK_MS }) {
+  const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
     'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
       + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'", // xterm adds its own <style>
@@ -63,7 +64,8 @@ export function createWeb({ db, origin, oauth, onboarding, log = () => {} }) {
     res.writeHead(status, { ...headers, 'content-type': 'application/json', ...more });
     res.end(JSON.stringify(body));
   };
-  const userOf = (req) => sessionUser(db, cookies(req)[SESSION]);
+  const sessionOf = (req) => findSession(db, cookies(req)[SESSION]);
+  const userOf = async (req) => (await sessionOf(req))?.user ?? null;
 
   async function json(req) {
     if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new Refused('bad_request');
@@ -145,8 +147,9 @@ export function createWeb({ db, origin, oauth, onboarding, log = () => {} }) {
     const user = await userOf(req);
     if (!user) return send(res, 401, { error: 'signed_out' });
     if (at === 'POST /api/logout') {
-      terminals.get(user)?.();
-      await closeSession(db, cookies(req)[SESSION]);
+      const id = cookies(req)[SESSION];
+      await closeSession(db, id);
+      for (const t of terminals) if (t.session === id) t.end();
       return send(res, 200, { ok: true }, { 'set-cookie': cookie(SESSION, '', 0) });
     }
     const run = Object.hasOwn(api, at) && api[at];
@@ -171,17 +174,18 @@ export function createWeb({ db, origin, oauth, onboarding, log = () => {} }) {
     const refuse = (status) => socket.end(`HTTP/1.1 ${status}\r\nconnection: close\r\n\r\n`);
     // A browser sends cookies with a websocket from any site, so the origin decides.
     if (req.url !== '/api/terminal' || req.headers.origin !== origin) { refuse('403 Forbidden'); return; }
-    userOf(req).then((user) => {
-      if (!user) refuse('401 Unauthorized');
-      else wss.handleUpgrade(req, socket, head, (ws) => terminal(ws, user));
+    sessionOf(req).then((session) => {
+      if (!session) refuse('401 Unauthorized');
+      else wss.handleUpgrade(req, socket, head, (ws) => terminal(ws, session));
     }).catch(() => refuse('500 Internal Server Error'));
   });
 
   /**
    * Binary frames are what is typed and printed. Text frames are ours: { cols, rows } from the page (the first one
    * starts it), and { opened }, { ended } or { error } to it.
+   * It lives only as long as the web session it came with, also before it has started.
    */
-  function terminal(ws, user) {
+  function terminal(ws, { id, user, expiresAt }) {
     const gone = new AbortController();
     let term = null;
     let started = false;
@@ -191,13 +195,23 @@ export function createWeb({ db, origin, oauth, onboarding, log = () => {} }) {
     const tell = (msg) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg)); };
     const stop = (error) => { if (error) tell({ error }); gone.abort(); ws.close(); };
     const text = new TextDecoder();
-    const beat = setInterval(() => { if (!alive) { ws.terminate(); return; } alive = false; ws.ping(); }, 20_000);
+    const valid = () => findSession(db, id).then(Boolean, () => false);
+    const entry = { session: id, end: () => stop('signed_out') };
+    terminals.add(entry);
+    const expiry = setTimeout(entry.end, Math.max(0, expiresAt - Date.now()));
+    const beat = setInterval(async () => {
+      if (!alive) { ws.terminate(); return; }
+      alive = false;
+      ws.ping();
+      if (!await valid()) entry.end();
+    }, recheckMs);
     ws.on('pong', () => { alive = true; });
     ws.on('error', () => {});
-    ws.on('close', () => { clearInterval(beat); gone.abort(); });
+    ws.on('close', () => { clearInterval(beat); clearTimeout(expiry); terminals.delete(entry); gone.abort(); });
 
     const begin = async (size) => {
       try {
+        if (!await valid()) { entry.end(); return; }
         const { exitCode } = await onboarding.signIn(user, {
           ...size,
           signal: gone.signal,
@@ -208,7 +222,6 @@ export function createWeb({ db, origin, oauth, onboarding, log = () => {} }) {
           },
         }, (t) => {
           term = t;
-          terminals.set(user, () => stop());
           log('terminal opened', { user });
           tell({ opened: true });
         });
@@ -216,12 +229,13 @@ export function createWeb({ db, origin, oauth, onboarding, log = () => {} }) {
       } catch (err) {
         tell({ error: err instanceof Refused ? err.code : 'failed' });
       } finally {
-        if (term) { terminals.delete(user); log('terminal closed', { user }); }
+        if (term) log('terminal closed', { user });
         ws.close();
       }
     };
 
     ws.on('message', (data, binary) => {
+      if (gone.signal.aborted) return;
       if (binary) {
         typed += data.length;
         if (typed > TYPED_MAX) { stop('too_much_input'); return; }

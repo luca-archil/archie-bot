@@ -52,7 +52,8 @@ function fakeProviders(seen) {
   };
 }
 
-async function start(t, { gatePassed = true, withVault = true, configured = true } = {}) {
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs } = {}) {
   const claude = { signedIn: false, acceptKeys: true, refusal: null };
   const typed = [];
   const archil = createFakeArchil({
@@ -71,6 +72,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
     onRun: async ({ sandbox, argv }) => {
       if (argv[1] === 'end') return {};
       const rule = archil.sandboxes.get(sandbox.id).spec.network.egress.allow.find((x) => x.target);
+      if (claude.broken) return { stdout: 'garbage', exitCode: 1 };
       if (claude.refusal) return { stdout: said({ is_error: true, result: claude.refusal }), exitCode: 1 };
       if (argv.some((a) => a.startsWith('ANTHROPIC_API_KEY='))) {
         return rule?.transform.headers['x-api-key'] === API_KEY && claude.acceptKeys ? { stdout: said() } : { stdout: said({ is_error: true, result: 'Invalid API key' }), exitCode: 1 };
@@ -81,9 +83,9 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
   const { imageId } = await archil.buildImage({ dockerfile: 'FROM x' });
   const file = path.join(dir, `${randomBytes(4).toString('hex')}.json`);
   const vault = withVault ? openVault({ file, key: randomBytes(32).toString('base64') }) : null;
-  const provisioner = configured ? createProvisioner({ api: archil, store: createPgStore(db), imageId, claudeKey: claudeKeyFrom({ db, vault }), settle: { waitMs: 40, retryMs: 5, callMs: 20 } }) : null;
+  const provisioner = configured ? createProvisioner({ api: archil, store: createPgStore(db), imageId, approvedImageId: gatePassed ? imageId : null, claudeKey: claudeKeyFrom({ db, vault }), settle: { waitMs: 40, retryMs: 5, callMs: 20 } }) : null;
   const log = (event, fields) => logged.push(`${event} ${JSON.stringify(fields)}`);
-  const onboarding = createOnboarding({ db, provisioner, vault, gatePassed, log });
+  const onboarding = createOnboarding({ db, provisioner, vault, log });
   const seen = [];
   // The port has to be known before the origin is: a second server on the same handlers.
   const probe = createWeb({ db, origin: 'http://localhost:1', oauth: {}, onboarding });
@@ -94,7 +96,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
   const origin = `http://127.0.0.1:${port}`;
   const oauth = createOAuth({ redirectUri: `${origin}/auth/callback`, fetch: fakeProviders(seen),
     slack: { clientId: 'slack-id', clientSecret: 'slack-client-secret' }, discord: { clientId: 'discord-id', clientSecret: 'discord-client-secret' } });
-  const server = createWeb({ db, origin, oauth, onboarding, log });
+  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((r) => { server.close(r); server.closeAllConnections(); }));
@@ -143,7 +145,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
     if (type) await out.closed;
     return out;
   };
-  return { origin, archil, vault, file, claude, typed, seen, post, link, begin, back, signIn, state, machine, terminal };
+  return { origin, provisioner, archil, vault, file, claude, typed, seen, post, link, begin, back, signIn, state, machine, terminal };
 }
 
 async function everythingStored() {
@@ -321,6 +323,76 @@ test('terminal: one at a time, ended when the page goes away or signs out, with 
   assert.equal(w.claude.signedIn, false);
 });
 
+test('terminal: it ends with its web session, whether it is idle, starting or open, and only with its own', async (t) => {
+  const w = await start(t, { recheckMs: 20 });
+  const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
+  const me = await w.signIn(who);
+  await w.machine(me);
+  const free = async (x) => { while ((await w.state(x)).busy) await sleep(5); };
+  const opened = async (x) => { while (!x.messages.length) await once(x.ws, 'message'); };
+  const idle = async (x) => { const ws = new WebSocket(`${w.origin.replace('http', 'ws')}/api/terminal`, { headers: { ...x, origin: w.origin } }); await once(ws, 'open'); return ws; };
+  const begun = () => w.archil.calls.filter(([m]) => m === 'openTerminal').length;
+
+  // Logging out while the machine is still getting the terminal ready.
+  const { getSandbox } = w.archil;
+  let go;
+  const held = new Promise((r) => { go = r; });
+  w.archil.getSandbox = async (...a) => { await held; return getSandbox(...a); };
+  const starting = await w.terminal(me, { type: null });
+  while ((await w.state(me)).busy !== 'sign-in') await sleep(5);
+  const waiting = await idle(me);
+  const waitingClosed = once(waiting, 'close');
+  await w.post('/api/logout', {}, me);
+  await Promise.all([starting.closed, waitingClosed]);
+  go();
+  w.archil.getSandbox = getSandbox;
+  assert.deepEqual(starting.messages, [{ error: 'signed_out' }]);
+
+  // Another session of the same person goes on when the first one ends. Ended elsewhere, it ends here soon after.
+  const again = await w.signIn(who);
+  await free(again);
+  assert.equal(begun(), 0, 'it was never opened');
+  const other = await w.signIn(who);
+  const open = await w.terminal(again, { type: null });
+  await opened(open);
+  await w.post('/api/logout', {}, other);
+  await sleep(60);
+  assert.deepEqual(open.messages, [{ opened: true }]);
+  await db.query("UPDATE web_sessions SET expires_at = now() - interval '1 second'");
+  await open.closed;
+  assert.deepEqual(open.messages.at(-1), { error: 'signed_out' });
+
+  // The session's own time limit, on a server that never looks again, and one that ended before the terminal was asked for.
+  const x = await start(t, { recheckMs: 1e6 });
+  const short = await x.signIn(who);
+  await x.machine(short);
+  await db.query("UPDATE web_sessions SET expires_at = now() + interval '300 milliseconds'");
+  await once(await idle(short), 'close');
+  const gone = await x.signIn(who);
+  const late = await idle(gone);
+  await db.query('DELETE FROM web_sessions');
+  late.send(JSON.stringify({ cols: 80, rows: 24 }));
+  await once(late, 'close');
+  assert.equal(x.archil.calls.filter(([m]) => m === 'openTerminal').length, 0);
+});
+
+test('hard gate: a machine made from another image is refused until it is replaced, and the bots stay', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'x' }, me)).status, 200);
+  const [old] = w.archil.sandboxes.keys();
+  await db.query("UPDATE users SET sandbox_image_id = 'an-older-image' WHERE sandbox_id = $1", [old]);
+  assert.equal((await w.state(me)).machine, 'old');
+  assert.deepEqual((await w.terminal(me)).messages, [{ error: 'old_machine' }]);
+  for (const [p, body] of [['/api/claude/check', {}], ['/api/claude/key', { key: API_KEY }]]) assert.deepEqual(await (await w.post(p, body, me)).json(), { error: 'old_machine' });
+  assert.equal(w.archil.calls.filter(([m]) => ['openTerminal', 'run', 'updateNetwork'].includes(m)).length, 0);
+  assert.equal((await w.machine(me)).machine, 'ready');
+  const [now] = w.archil.sandboxes.values();
+  assert.deepEqual([w.archil.sandboxes.size, now.id !== old, now.mounts.length], [1, true, 3]);
+  assert.deepEqual((await w.terminal(me)).messages.at(-1), { ended: true, ok: true });
+});
+
 test('a wrong code, a plan that is refused and a used-up plan are told apart', async (t) => {
   const w = await start(t);
   const me = await w.signIn();
@@ -365,16 +437,32 @@ test('own API key: plan tokens are refused, a rejected key is not kept, and remo
   assert.ok(policy().includes(API_KEY));
   assert.deepEqual((await w.terminal(me)).messages, [{ error: 'key_in_use' }]);
 
-  // If the machine can't be told, the page keeps offering to remove it.
+  // If the machine can't be told, the page keeps offering to remove it, and Claude isn't used there meanwhile.
   const { updateNetwork } = w.archil;
   w.archil.updateNetwork = async () => { throw new Error(`could not send ${API_KEY}`); };
   assert.equal((await w.post('/api/claude/key/remove', {}, me)).status, 500);
   assert.equal((await w.state(me)).claude.auth, 'api_key');
   assert.ok(!logged.join('\n').includes(API_KEY), 'an error that quotes the key is not logged');
+  assert.ok(policy().includes(API_KEY), 'still added at egress');
+  const n = w.archil.calls.length;
+  assert.equal((await w.post('/api/claude/check', {}, me)).status, 500);
+  assert.deepEqual((await w.terminal(me)).messages, [{ error: 'failed' }]);
+  const { rows: [{ user_id: user }] } = await db.query("SELECT user_id FROM connections WHERE status = 'revoked'");
+  await assert.rejects(w.provisioner.checkClaude(user), /still being removed/);
+  await assert.rejects(w.provisioner.openLogin(user, { cols: 80, rows: 24, onOutput: () => {} }), /still being removed/);
+  assert.ok(!w.archil.calls.slice(n).some(([m]) => ['run', 'openTerminal'].includes(m)));
   w.archil.updateNetwork = updateNetwork;
   assert.equal((await w.post('/api/claude/key/remove', {}, me)).status, 200);
   assert.ok(!policy().includes(API_KEY));
   assert.equal((await w.state(me)).claude.auth, null);
+
+  // A check with no usable answer proves nothing: the key isn't kept, and an earlier "signed in" doesn't stay either.
+  await db.query('UPDATE users SET claude_signed_in = true, claude_auth = $1 WHERE id = $2', ['plan', user]);
+  w.claude.broken = true;
+  assert.equal((await setKey(API_KEY)).reason, 'key_unchecked');
+  assert.ok(!policy().includes(API_KEY));
+  assert.deepEqual(JSON.parse(await readFile(w.file, 'utf8')), {});
+  assert.deepEqual((await w.state(me)).claude, { auth: null, signedIn: false, checkedAt: null });
 
   const off = await start(t, { withVault: false });
   const you = await off.signIn();

@@ -205,13 +205,15 @@ interval (e.g. 15 min free, 1 min paid).
   in to Claude again later.
 - **Claude sign-in** is `claude auth login` on a terminal in the user's own sandbox, run as `archie` in its own
   cgroup. It is the only command that terminal can run. Our services pass the bytes between the browser and the
-  sandbox and never read, keep or log them, and never open `~/.claude`. No bot runs meanwhile. `claude setup-token`
+  sandbox and never parse, keep or log them, and never open `~/.claude`. No bot runs meanwhile. `claude setup-token`
   tokens are refused everywhere.
 - **Check:** one request with no tools. Stored: plan or API key, signed in yes/no, and when we last looked.
 - **Own API key instead:** sealed in a vault file outside Postgres, and added to requests to `api.anthropic.com` by
-  that user's sandbox egress policy. Inside the sandbox there is only a placeholder.
-- **Hard gate:** sign-in, check and API keys are refused unless `ARCHIE_GATE_PASSED_IMAGE_ID` is the sandbox image in
-  use, so an unset value or a new image closes them.
+  that user's sandbox egress policy. Inside the sandbox there is only a placeholder. Kept only if a check shows it works.
+  Until its removal is confirmed, Claude isn't used in that sandbox.
+- **Hard gate:** sign-in, check and API keys are refused unless the user's own sandbox was made from
+  `ARCHIE_GATE_PASSED_IMAGE_ID`. We record each sandbox's image when we create it. An unset value or a new image closes
+  them, and a sandbox from an older image has to be replaced first (its disks stay).
 
 ## MVP (concrete)
 

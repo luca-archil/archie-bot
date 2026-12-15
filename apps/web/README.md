@@ -28,9 +28,9 @@ const url = await createConnectLink(db, { origin, surface: 'slack', workspaceId,
 | What is typed, printed or pasted, links, sessions, OAuth codes and tokens, and API keys are in no table and no log line | the first test: the whole flow, then a search through every table and all output |
 | A link works once, only for its account, only in the browser that started | "a link works once…" |
 | Another site can't use the session, for requests or the terminal | "other sites and people…" |
-| No sign-in, check or key with an image that hasn't passed the gate | "hard gate…" |
-| One terminal per user; it ends with the page, the session or the limits (10 minutes, 256 KB typed, 4 MB printed) | "terminal…", `packages/provision/test/claude-login.test.js` |
-| Plan tokens aren't accepted as keys; a rejected key isn't kept; removing one clears the vault and the egress policy | "own API key…" |
+| No sign-in, check or key unless the person's own sandbox was made from the image that passed the gate. One from another image has to be replaced first; disks and bots stay | both "hard gate…" tests, `claude-login.test.js` |
+| One terminal per user; it ends with the page, its web session (also while starting) or the limits (10 minutes, 256 KB typed, 4 MB printed). A session ended by another server is noticed within 20 seconds | both "terminal…" tests, `packages/provision/test/claude-login.test.js` |
+| Plan tokens aren't accepted as keys; a key that isn't confirmed to work isn't kept; removing one clears the vault and the egress policy, and until that is confirmed Claude isn't used there | "own API key…" |
 
 Log lines are fixed words, a user id and an error's class. Never log an error's message here: it can quote what was sent.
 
@@ -45,6 +45,8 @@ Log lines are fixed words, a user id and an error's class. Never log an error's 
   login` behaves on Archil's terminal, and whether an egress header replaces the placeholder key, needs the real thing.
 - Archil's proxy decrypts traffic to `api.anthropic.com` in every user's sandbox already (`drain_on_pause` in the
   default policy), and adds the key there for users with their own.
-- If this server dies while a sign-in is open, the sign-in process can live on in the user's sandbox for up to 11
-  minutes, and a bot could run next to it. The lock between bots and sign-in is in-process until step 6.
+- The terminal's bytes are readable in this server's memory while they pass, and on Archil's side. We don't know whether
+  Archil keeps any of them, or who there could see them. Find out before real logins.
+- A sign-in or check is on record before it starts, so after a crash the next bot run or change ends it first. The lock
+  itself is in-process until step 6: a worker in another process would end a sign-in that is still open.
 - Deleting a user doesn't remove their vault entry yet (there is no delete flow).

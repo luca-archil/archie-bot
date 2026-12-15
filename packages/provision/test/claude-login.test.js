@@ -2,10 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createArchilApi, createMemoryStore, createProvisioner, DEFAULT_NETWORK, KEY_PLACEHOLDER, networkWithKey, readCheck } from '../src/index.js';
+import { ImageNotApprovedError, UnresolvedRunError, createArchilApi, createMemoryStore, createProvisioner, DEFAULT_NETWORK, KEY_PLACEHOLDER, networkWithKey, readCheck } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 
 const SETTLE = { waitMs: 40, retryMs: 5, callMs: 20 };
+const TYPED = 'typed-Zq7-not-hex';
 const tick = (ms = 10) => new Promise((r) => { setTimeout(r, ms); });
 
 async function setup({ onRun, onTerminal, claudeKey } = {}) {
@@ -16,11 +17,11 @@ async function setup({ onRun, onTerminal, claudeKey } = {}) {
   store.addUser(userId);
   store.addBot(botId, userId);
   const { imageId } = await api.buildImage({ dockerfile: 'FROM x' });
-  const prov = createProvisioner({ api, store, imageId, settle: SETTLE, claudeKey });
+  const prov = createProvisioner({ api, store, imageId, approvedImageId: imageId, settle: SETTLE, claudeKey });
   await prov.provisionUser(userId);
   api.calls.length = 0;
   const { sandboxId } = await store.getUser(userId);
-  return { api, store, prov, userId, botId, sandboxId, of: (m) => api.calls.filter(([x]) => x === m) };
+  return { api, store, prov, imageId, userId, botId, sandboxId, of: (m) => api.calls.filter(([x]) => x === m) };
 }
 
 test('openLogin: runs only `claude auth login`, as the run user in its own group, and passes bytes both ways', async () => {
@@ -32,17 +33,17 @@ test('openLogin: runs only `claude auth login`, as the run user in its own group
   let printed = '';
   const term = await w.prov.openLogin(w.userId, { cols: 80, rows: 24, onOutput: (d) => { printed += Buffer.from(d).toString(); } });
   await term.resize({ cols: 100, rows: 30 });
-  await term.write('abc');
+  await term.write(TYPED);
   await term.write('\r');
-  assert.deepEqual(await term.done, { exitCode: 0 });
-  assert.deepEqual([typed, printed], ['abc\r', 'code? ok']);
+  assert.deepEqual(await term.done, { exitCode: 0, unresolved: false });
+  assert.deepEqual([typed, printed], [`${TYPED}\r`, 'code? ok']);
   const [[, , argv, opts]] = w.of('openTerminal');
   assert.deepEqual([argv[0], argv[1], argv[3]], ['/opt/archie/bin/run-group', 'start', 'archie']);
   assert.deepEqual(argv.slice(4), ['env', 'HOME=/mnt/archil/home', 'DISABLE_AUTOUPDATER=1', 'TERM=xterm-256color', 'claude', 'auth', 'login', '--claudeai']);
   assert.deepEqual([opts.user, opts.cols, opts.rows, opts.timeoutSeconds], ['root', 80, 24, 660]);
   // Ended and confirmed, with the same handle, before anything else may run there.
   assert.deepEqual(w.of('run').map(([, , a]) => a), [['/opt/archie/bin/run-group', 'end', argv[2]]]);
-  assert.ok(!JSON.stringify(w.api.calls).includes('abc'));
+  assert.ok(!JSON.stringify(w.api.calls).includes(TYPED));
 });
 
 test('openLogin: no bot runs while it is open; it ends on close, on abort and at the time limit', async () => {
@@ -56,7 +57,7 @@ test('openLogin: no bot runs while it is open; it ends on close, on abort and at
   await tick();
   assert.equal(ran, false);
   a.close();
-  assert.deepEqual(await a.done, { exitCode: null });
+  assert.deepEqual(await a.done, { exitCode: null, unresolved: false });
   await run;
 
   const gone = new AbortController();
@@ -75,6 +76,59 @@ test('openLogin: if its end cannot be confirmed, the sandbox is stopped', async 
   term.close();
   await term.done;
   assert.equal((await w.api.getSandbox(w.sandboxId)).status, 'stopped');
+});
+
+test('a sign-in or check that cannot be confirmed over stays on record, and no bot runs until it is', async () => {
+  let stuck = true;
+  const w = await setup({ onTerminal: () => {}, onRun: async ({ argv }) => (argv[1] === 'end' ? { exitCode: stuck ? 1 : 0 }
+    : { stdout: argv.includes('archie-cc-run') ? `${JSON.stringify({ type: 'result', status: 'succeeded' })}\n` : said() }) });
+  await w.prov.addBot(w.userId, w.botId);
+  const { stopSandbox } = w.api;
+  const bots = () => w.of('run').filter(([, , a]) => a.includes('archie-cc-run')).length;
+  for (const begin of [async () => { const t = await w.prov.openLogin(w.userId, { cols: 80, rows: 24, onOutput: () => {} }); t.close(); assert.deepEqual(await t.done, { exitCode: null, unresolved: true }); },
+    () => assert.rejects(w.prov.checkClaude(w.userId), UnresolvedRunError)]) {
+    stuck = true;
+    w.api.stopSandbox = async () => { throw new Error('no answer'); };
+    const n = bots();
+    await begin();
+    assert.equal((await w.store.listLaunches(w.userId)).length, 1);
+    await assert.rejects(w.prov.runBot(w.userId, w.botId, { event: { kind: 'message' } }), UnresolvedRunError);
+    await assert.rejects(w.prov.pauseUser(w.userId), UnresolvedRunError);
+    assert.equal(bots(), n);
+    stuck = false;
+    w.api.stopSandbox = stopSandbox;
+    assert.equal((await w.prov.runBot(w.userId, w.botId, { event: { kind: 'message' } })).result.status, 'succeeded');
+    assert.deepEqual(await w.store.listLaunches(w.userId), []);
+  }
+});
+
+test('only a sandbox made from the approved image may hold a login or key; provisionUser replaces another one', async () => {
+  const w = await setup({ onRun: async ({ argv }) => (argv[1] === 'end' ? {} : { stdout: said() }) });
+  await w.prov.addBot(w.userId, w.botId);
+  const next = (await w.api.buildImage({ dockerfile: 'FROM y' })).imageId;
+  const make = (o) => createProvisioner({ api: w.api, store: w.store, settle: SETTLE, ...o });
+  const login = (p) => p.openLogin(w.userId, { cols: 80, rows: 24, onOutput: () => {} });
+  w.api.calls.length = 0;
+  for (const p of [make({ imageId: next, approvedImageId: next }), make({ imageId: w.imageId }), make({ imageId: w.imageId, approvedImageId: next })]) {
+    await assert.rejects(login(p), ImageNotApprovedError);
+    await assert.rejects(p.checkClaude(w.userId), ImageNotApprovedError);
+  }
+  const keyed = make({ imageId: next, approvedImageId: next, claudeKey: async () => 'k' });
+  await assert.rejects(keyed.applyClaudeKey(w.userId), ImageNotApprovedError);
+  await assert.rejects(make({ imageId: next, claudeKey: async () => 'k' }).provisionUser(w.userId), ImageNotApprovedError);
+  assert.ok(!w.api.calls.some(([m]) => ['run', 'openTerminal', 'updateNetwork', 'stopSandbox', 'deleteSandbox'].includes(m)), 'refused before anything changed');
+  await w.store.updateUser(w.userId, { sandboxImageId: null });
+  await assert.rejects(login(w.prov), ImageNotApprovedError, 'not known is not approved');
+
+  const p = make({ imageId: next, approvedImageId: next });
+  const before = await w.store.getUser(w.userId);
+  await p.provisionUser(w.userId);
+  const after = await w.store.getUser(w.userId);
+  assert.notEqual(after.sandboxId, before.sandboxId);
+  assert.deepEqual([after.homeDiskId, after.profileDiskId, after.sandboxImageId], [before.homeDiskId, before.profileDiskId, next]);
+  assert.equal(w.api.specOf(after.sandboxId).imageId, next);
+  assert.equal(w.api.specOf(after.sandboxId).mounts.length, 3);
+  assert.equal((await p.checkClaude(w.userId)).ok, true);
 });
 
 const said = (o) => `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's', ...o })}\n`;

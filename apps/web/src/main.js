@@ -15,8 +15,7 @@ const db = await connect(config.databaseUrl);
 const vault = env.ARCHIE_VAULT_KEY && env.ARCHIE_VAULT_FILE ? openVault({ file: env.ARCHIE_VAULT_FILE, key: env.ARCHIE_VAULT_KEY }) : null;
 const { region, imageId, gatePassedImageId } = config.archil;
 const provisioner = env.ARCHIL_API_KEY && region && imageId
-  ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), imageId, claudeKey: claudeKeyFrom({ db, vault }) }) : null;
-const gatePassed = !!imageId && gatePassedImageId === imageId;
+  ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), imageId, approvedImageId: gatePassedImageId, claudeKey: claudeKeyFrom({ db, vault }) }) : null;
 
 const server = createWeb({
   db, origin, log,
@@ -25,12 +24,12 @@ const server = createWeb({
     slack: { clientId: config.slack.clientId, clientSecret: env.SLACK_CLIENT_SECRET },
     discord: { clientId: config.discord.appId, clientSecret: env.DISCORD_CLIENT_SECRET },
   }),
-  onboarding: createOnboarding({ db, provisioner, vault, gatePassed, log }),
+  onboarding: createOnboarding({ db, provisioner, vault, log }),
 });
 server.listen(config.web.port, () => {
   console.log(`web listening on :${server.address().port} for ${origin}`);
   if (!provisioner) console.log('machines are off: set ARCHIL_API_KEY, ARCHIL_REGION and ARCHIE_SANDBOX_IMAGE_ID');
-  if (!gatePassed) console.log("Claude sign-in is off: the sandbox image in use hasn't passed the step 4 gate");
+  if (provisioner && !provisioner.approved) console.log("Claude sign-in is off: the sandbox image in use hasn't passed the step 4 gate");
   if (!vault) console.log('own API keys are off: set ARCHIE_VAULT_KEY and ARCHIE_VAULT_FILE');
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(() => process.exit(0)); server.closeAllConnections(); });

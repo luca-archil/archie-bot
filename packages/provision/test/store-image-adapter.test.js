@@ -21,7 +21,7 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await db.query("INSERT INTO bots (id, user_id, name, created_at) VALUES ($1, $2, 'one', now() - interval '1 minute'), ($3, $2, 'two', now())", [b1, u, b2]);
     const store = createPgStore(db);
 
-    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: null, profileDiskId: null, sandboxId: null });
+    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: null, profileDiskId: null, sandboxId: null, sandboxImageId: null });
     await store.updateUser(u, { homeDiskId: 'dsk-h', profileDiskId: 'dsk-u' });
     await store.updateUser(u, { sandboxId: 'sbx-1' });
     assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: 'dsk-h', profileDiskId: 'dsk-u', sandboxId: 'sbx-1' });
@@ -38,7 +38,7 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await store.removeLaunch(launch.handle);
     await store.removeLaunch(launch.handle);
     assert.deepEqual(await store.listLaunches(u), []);
-    await store.updateUser(u, { sandboxId: null });
+    await store.updateUser(u, { sandboxId: null, sandboxImageId: null });
     assert.equal((await store.getUser(u)).sandboxId, null);
 
     assert.equal(await store.getUser(randomUUID()), null);

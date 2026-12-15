@@ -46,6 +46,9 @@ const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/; // as in runtime-cc
  */
 export class UnresolvedRunError extends Error {}
 
+/** A Claude login or key may only be used in a sandbox made from the image that passed the gate. This one wasn't. */
+export class ImageNotApprovedError extends Error {}
+
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** Resolves or rejects like `promise`, or rejects after `ms`. */
 function within(ms, promise) {
@@ -70,10 +73,14 @@ const STDERR_KEEP = 4096;
  *   run is over before reporting it unresolved: attempts of at most callMs, retryMs apart, for waitMs
  * @param {(userId: string) => Promise<string|null>} [o.claudeKey]  the user's own Anthropic API key, if they use one
  *   instead of a Claude plan. It goes only into the sandbox's egress policy; inside there is a placeholder.
+ *   Called with { forPolicy: true } for that policy, and without it before Claude is used: while the removal of a key
+ *   isn't confirmed, the first gives null and the second throws.
+ * @param {string|null} [o.approvedImageId]  the image that passed the gate. openLogin, checkClaude and adding a key
+ *   refuse any sandbox not made from it. null: all of them.
  */
 export function createProvisioner({
   api, store, imageId, names = namesFor(), sandbox = {}, network = DEFAULT_NETWORK, runnerBin = 'archie-cc-run',
-  groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {}, claudeKey = async () => null,
+  groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {}, claudeKey = async () => null, approvedImageId = null,
 }) {
   if (!api || !store) throw new TypeError('api and store are required');
   if (!imageId) throw new TypeError('imageId is required (build it with buildSandboxImage)');
@@ -146,7 +153,15 @@ export function createProvisioner({
     return assertMounts(s, mounts);
   }
 
-  const networkOf = async (userId) => networkWithKey(network, await claudeKey(userId));
+  function needApproved(sandboxImageId) {
+    if (!approvedImageId || sandboxImageId !== approvedImageId) throw new ImageNotApprovedError("this sandbox's image hasn't passed the gate");
+  }
+  /** The egress policy for this user in a sandbox made from that image. */
+  async function networkOf(userId, sandboxImageId) {
+    const key = await claudeKey(userId, { forPolicy: true });
+    if (key) needApproved(sandboxImageId);
+    return networkWithKey(network, key);
+  }
 
   async function stop(s) {
     if (DOWN.has(s.status)) return;
@@ -250,7 +265,8 @@ export function createProvisioner({
    */
   async function settleEarlier(user, botId = null) {
     for (const run of await store.listLaunches(user.id)) {
-      if ((botId && run.botId !== botId) || active.has(run.handle)) continue;
+      // A sign-in or check (no bot) holds up every bot.
+      if ((botId && run.botId && run.botId !== botId) || active.has(run.handle)) continue;
       let over;
       let cause;
       try {
@@ -262,7 +278,7 @@ export function createProvisioner({
         over = false;
         cause = err;
       }
-      if (!over) throw new UnresolvedRunError(`an earlier run (${run.runId}) of bot ${run.botId} may still be running in sandbox ${run.sandboxId}; nothing changed`, { cause });
+      if (!over) throw new UnresolvedRunError(`an earlier run (${run.runId}) ${run.botId ? `of bot ${run.botId} ` : ''}may still be running in sandbox ${run.sandboxId}; nothing changed`, { cause });
     }
   }
   /** An operation that must not overlap a run: waits for runs, and refuses while one is unresolved. */
@@ -271,11 +287,36 @@ export function createProvisioner({
     return fn();
   });
 
+  /**
+   * Run something that isn't a bot's run (a sign-in or check) under the user's exclusive lock. On record before it starts;
+   * afterwards it is confirmed over, or the sandbox is stopped. If neither works it stays on record, and no bot runs
+   * and nothing changes for this user until a later call settles it.
+   */
+  async function alone(userId, s, runId, fn) {
+    const handle = randomUUID();
+    await store.addLaunch({ handle, userId, botId: null, sandboxId: s.id, runId });
+    let out;
+    let failure = null;
+    try { out = await fn(handle); } catch (err) { failure = err; }
+    const over = await confirmEnded(s.id, handle)
+      || await within(callMs, api.getSandbox(s.id)).then((now) => now && stop(now)).then(() => true, () => false);
+    if (!over) throw new UnresolvedRunError(`the ${runId} in sandbox ${s.id} could not be confirmed over`, { cause: failure });
+    await store.removeLaunch(handle);
+    if (failure) throw failure;
+    return out;
+  }
+
   return {
     names,
     mountsFor,
+    imageId,
+    /** New sandboxes may hold a Claude login or key. */
+    approved: !!approvedImageId && approvedImageId === imageId,
 
-    /** Create (or finish creating) the user's home and profile disks and sandbox. Safe to call again. */
+    /**
+     * Create (or finish creating) the user's home and profile disks and sandbox. Safe to call again. A sandbox made
+     * from another image is replaced; everything worth keeping is on the disks.
+     */
     provisionUser: (userId) => exclusive(userId, async () => {
       let user = await loadUser(userId);
       const bots = await store.listBotDisks(userId);
@@ -289,8 +330,14 @@ export function createProvisioner({
       }
       user = await loadUser(userId);
       const mounts = mountsFor(user, bots);
+      const policy = await networkOf(userId, s && user.sandboxImageId === imageId ? user.sandboxImageId : imageId);
+      if (s && user.sandboxImageId !== imageId) {
+        await stop(s);
+        await api.deleteSandbox(s.id);
+        await store.updateUser(userId, { sandboxId: null, sandboxImageId: null });
+        s = null;
+      }
       if (!s) {
-        const policy = await networkOf(userId);
         s = await api.createSandbox({
           name: names.sandbox(userId),
           imageId,
@@ -304,7 +351,7 @@ export function createProvisioner({
           ...(policy ? { network: policy } : {}),
         });
         // Recorded before its state is checked, so a failed one can be retried or deleted.
-        await store.updateUser(userId, { sandboxId: s.id });
+        await store.updateUser(userId, { sandboxId: s.id, sandboxImageId: imageId });
         assertUp(s, mounts);
       } else if (DOWN.has(s.status)) {
         await restart(s, mounts);
@@ -380,6 +427,7 @@ export function createProvisioner({
         if (!RUN_ID_RE.test(runId)) throw new TypeError(`bad run id: ${JSON.stringify(runId)}`);
         const user = await loadUser(userId);
         await settleEarlier(user, botId);
+        const ownKey = !!await claudeKey(userId);
         const t0 = Date.now();
         const s = await wakeOnce(user);
         const wakeMs = Date.now() - t0;
@@ -390,7 +438,7 @@ export function createProvisioner({
         if (resumeSessionId) argv.push('--resume', resumeSessionId);
         if (maxTurns) argv.push('--max-turns', String(maxTurns));
         if (claudeBin) argv.push('--claude', claudeBin);
-        if (await claudeKey(userId)) argv.push('--own-api-key', KEY_PLACEHOLDER);
+        if (ownKey) argv.push('--own-api-key', KEY_PLACEHOLDER);
 
         let result = null;
         let exitCode = null;
@@ -449,22 +497,26 @@ export function createProvisioner({
      * What is typed and printed passes through here and is never stored or logged.
      * @param {{ cols: number, rows: number, onOutput: (data: Uint8Array) => void, signal?: AbortSignal, maxMs?: number }} o
      * @returns {Promise<{ write: (text: string) => Promise<void>, resize: (size: {cols: number, rows: number}) => Promise<void>,
-     *   close: () => void, done: Promise<{ exitCode: number|null }> }>}  done: after every process of it is gone
+     *   close: () => void, done: Promise<{ exitCode: number|null, unresolved: boolean }> }>}  done: after every process of it
+     *   is gone, or unresolved if that couldn't be confirmed
      */
     openLogin: (userId, { cols, rows, onOutput, signal, maxMs = 10 * 60_000 }) => new Promise((opened, failed) => {
       let finish;
       const done = new Promise((r) => { finish = r; });
       exclusive(userId, async () => {
         signal?.throwIfAborted();
-        const s = await wake(await loadUser(userId));
+        const user = await loadUser(userId);
+        needApproved(user.sandboxImageId);
+        await claudeKey(userId); // throws while a key is still being removed
+        const s = await wake(user);
         signal?.throwIfAborted();
-        const handle = randomUUID();
         let exitCode = null;
         let close;
         const closed = new Promise((r) => { close = r; });
         const timer = setTimeout(close, maxMs);
         signal?.addEventListener('abort', close, { once: true });
-        try {
+        await alone(userId, s, 'sign-in', async (handle) => {
+          signal?.throwIfAborted();
           const term = await api.openTerminal(s.id, [groupBin, 'start', handle, RUN_USER.name, ...LOGIN_ARGV], {
             user: 'root', cwd: '/', cols, rows, timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S,
           });
@@ -475,14 +527,10 @@ export function createProvisioner({
           })();
           pump.catch(() => {}); // a broken connection: ended below like a close
           await Promise.race([pump.catch(() => {}), closed]);
-        } finally {
-          clearTimeout(timer);
-          signal?.removeEventListener('abort', close);
-          // Nothing of it may outlive the lock. If that can't be confirmed, the sandbox is stopped instead.
-          if (!await confirmEnded(s.id, handle)) await stop(await api.getSandbox(s.id));
-        }
+        }).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', close); });
         return exitCode;
-      }).then((exitCode) => finish({ exitCode }), (err) => { failed(err); finish({ exitCode: null }); });
+      }).then((exitCode) => finish({ exitCode, unresolved: false }),
+        (err) => { failed(err); finish({ exitCode: null, unresolved: err instanceof UnresolvedRunError }); });
     }),
 
     /**
@@ -490,27 +538,28 @@ export function createProvisioner({
      * @returns {Promise<{ ok: boolean, reason: string|null, detail: string|null }>}  see readCheck()
      */
     checkClaude: (userId) => exclusive(userId, async () => {
-      const s = await wake(await loadUser(userId));
+      const user = await loadUser(userId);
+      needApproved(user.sandboxImageId);
       const ownKey = !!await claudeKey(userId);
-      const handle = randomUUID();
+      const s = await wake(user);
       let stdout = '';
       let exitCode;
-      try {
+      await alone(userId, s, 'check', async (handle) => {
         const proc = await api.run(s.id, [groupBin, 'start', handle, RUN_USER.name, 'env', ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : []), ...CHECK_ARGV],
           { user: 'root', cwd: '/', timeoutSeconds: 120 });
         const dec = new TextDecoder();
         for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
         ({ exitCode } = await proc.wait());
-      } finally {
-        if (!await confirmEnded(s.id, handle)) await stop(await api.getSandbox(s.id));
-      }
+      });
       return readCheck({ stdout, exitCode, ownKey });
     }),
 
     /** Put the user's current choice (own API key or not) into the sandbox's egress policy. No run is going on then. */
     applyClaudeKey: (userId) => exclusive(userId, async () => {
-      const s = await wake(await loadUser(userId));
-      await api.updateNetwork(s.id, await networkOf(userId) ?? {});
+      const user = await loadUser(userId);
+      const policy = await networkOf(userId, user.sandboxImageId);
+      const s = await wake(user);
+      await api.updateNetwork(s.id, policy ?? {});
     }),
 
     /** Pause the user's sandbox (memory kept). No-op unless it is running. */
@@ -539,7 +588,7 @@ export function createProvisioner({
         await stop(s);
         out.sandbox = (await api.deleteSandbox(s.id)) ? 'deleted' : 'missing';
       } else if (user.sandboxId) out.sandbox = 'missing';
-      if (user.sandboxId) await store.updateUser(userId, { sandboxId: null });
+      if (user.sandboxId) await store.updateUser(userId, { sandboxId: null, sandboxImageId: null });
       for (const b of bots) {
         out.bots[b.id] = await deleteOwnedDisk(b.diskId, names.botDisk(b.id));
         await store.updateBot(b.id, { diskId: null });

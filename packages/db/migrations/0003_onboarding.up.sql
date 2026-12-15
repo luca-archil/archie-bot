@@ -34,5 +34,12 @@ ALTER TABLE users ADD COLUMN claude_auth text CHECK (claude_auth IN ('plan', 'ap
 ALTER TABLE users ADD COLUMN claude_signed_in boolean NOT NULL DEFAULT false;
 ALTER TABLE users ADD COLUMN claude_checked_at timestamptz;
 
+-- The image the user's sandbox was made from. Archil doesn't report it, and a Claude login may only be used in a
+-- sandbox from the image that passed step 4's gate. NULL: not known, so not that one.
+ALTER TABLE users ADD COLUMN sandbox_image_id text;
+
+-- A Claude sign-in or check is recorded like a run, without a bot: nothing may overlap one that isn't confirmed over.
+ALTER TABLE run_launches ALTER COLUMN bot_id DROP NOT NULL;
+
 -- Set once the bot's disk holds its AGENTS.md and is mounted. Until then, creating it again finishes the job.
 ALTER TABLE bots ADD COLUMN ready_at timestamptz;

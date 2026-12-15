@@ -70,10 +70,11 @@ export async function openSession(db, userId) {
   return id;
 }
 
-export async function sessionUser(db, id) {
+/** The live session with this id, or null. */
+export async function findSession(db, id) {
   if (typeof id !== 'string' || !TOKEN_RE.test(id)) return null;
-  const { rows } = await db.query('SELECT user_id FROM web_sessions WHERE id_hash = $1 AND expires_at > now()', [hash(id)]);
-  return rows[0]?.user_id ?? null;
+  const { rows } = await db.query('SELECT user_id, expires_at FROM web_sessions WHERE id_hash = $1 AND expires_at > now()', [hash(id)]);
+  return rows[0] ? { id, user: rows[0].user_id, expiresAt: new Date(rows[0].expires_at).getTime() } : null;
 }
 
 export async function closeSession(db, id) {
