@@ -37,8 +37,7 @@ separate `archie_test` database, and smoke-tests the migrate CLI on a clean one.
 
 ## CI
 
-The workflow lives at `docs/ci.yml.example` until someone with permission to push workflow files moves it to
-`.github/workflows/ci.yml`. It runs lint, the tests on a Postgres 16 service, and `scripts/migrate-smoke.sh`.
+`.github/workflows/ci.yml` runs lint, the tests on a Postgres 16 service, and `scripts/migrate-smoke.sh`.
 
 ## Migrations
 
