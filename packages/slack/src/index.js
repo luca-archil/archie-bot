@@ -59,7 +59,9 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
         continue;
       }
       const answer = await res.json().catch(() => null);
-      if (!answer?.ok) throw new Error(`Slack ${method}: ${/^[a-z_]{1,60}$/.test(answer?.error ?? '') ? answer.error : `HTTP ${res.status}`}`);
+      // refused: Slack said no, so nothing was posted. Without that, it may have been.
+      const said = answer?.ok === false && /^[a-z_]{1,60}$/.test(answer.error ?? '') && !['internal_error', 'fatal_error', 'request_timeout', 'service_unavailable'].includes(answer.error);
+      if (!answer?.ok) throw Object.assign(new Error(`Slack ${method}: ${said ? answer.error : `HTTP ${res.status}`}`), { refused: said });
       return answer;
     }
   }
@@ -79,7 +81,7 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
       const text = raw.toString('utf8');
       if (String(headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded')) {
         const f = new URLSearchParams(text);
-        if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id')) return null;
+        if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id') || !f.get('trigger_id')) return null;
         return { kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) };
       }
       let body;

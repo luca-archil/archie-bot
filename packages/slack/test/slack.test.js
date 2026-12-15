@@ -57,7 +57,14 @@ test('slack: a bot\'s words can\'t ping anyone or disguise a link, and a busy Sl
   await slack.dm({ externalUserId: 'U9' }, 'hi');
   assert.deepEqual(fake.texts('DU9'), ['hi']);
   const denied = createSlack({ ...fake, botToken: 'wrong-token', fetch: fake.fetch });
-  await assert.rejects(denied.reply({ channelId: 'C1' }, 'x'), (err) => /invalid_auth/.test(err.message) && !err.message.includes('wrong-token'));
+  await assert.rejects(denied.reply({ channelId: 'C1' }, 'x'), (err) => err.refused === true && /invalid_auth/.test(err.message) && !err.message.includes('wrong-token'));
+});
+
+test('slack: an error says whether Slack refused, or whether the message may be there', async () => {
+  for (const [body, status, refused] of [['{"ok":false,"error":"message_not_found"}', 200, true], ['{"ok":false,"error":"internal_error"}', 200, false], ['oops', 502, false]]) {
+    const s = createSlack({ ...fake, fetch: async () => new Response(body, { status }) });
+    await assert.rejects(s.edit({ channelId: 'C1', messageId: '1' }, 'x'), (err) => err.refused === refused, body);
+  }
 });
 
 test('split: long replies are cut at words or lines, nothing is lost, characters stay whole', () => {

@@ -6,18 +6,21 @@ CREATE TABLE user_locks (
   user_id       uuid PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
   change_id     uuid,
   change_until  timestamptz,
-  runs          jsonb NOT NULL DEFAULT '{}'::jsonb   -- lease id → its end, in ms since the epoch
+  runs          jsonb NOT NULL DEFAULT '{}'::jsonb,  -- lease id → its end, in ms since the epoch
+  -- The lease that has sent Archil a change (stop, start, new mounts…) with no clear answer yet. Until busy_until
+  -- nobody else gets in, also when that lease is over; after that, the next one looks at the sandbox first.
+  busy_id       uuid,
+  busy_until    timestamptz
 );
 -- The lease a launch belongs to. While it is live, the launch is someone's work in progress, not something to settle.
 ALTER TABLE run_launches ADD COLUMN lease_id uuid;
 
 -- Where a run's reply goes: { surface, workspaceId, channelId, threadId }.
 ALTER TABLE runs ADD COLUMN reply_to jsonb;
--- The surface's id for the message. Chat services send an event again when we are slow; it makes one run.
-ALTER TABLE runs ADD COLUMN dedupe_key text UNIQUE;
 ALTER TABLE runs ADD COLUMN attempts integer NOT NULL DEFAULT 0;
 ALTER TABLE runs ADD COLUMN not_before timestamptz;
-ALTER TABLE runs ADD COLUMN worker_id uuid;
+-- One worker's hold on one attempt. It ends when lease_until passes, and is never given out again.
+ALTER TABLE runs ADD COLUMN claim_id uuid;
 ALTER TABLE runs ADD COLUMN lease_until timestamptz;
 CREATE INDEX runs_queued_idx ON runs (created_at) WHERE status = 'queued';
 
@@ -46,15 +49,17 @@ CREATE TABLE chores (
   status       text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'done', 'failed')),
   attempts     integer NOT NULL DEFAULT 0,
   not_before   timestamptz,
-  worker_id    uuid,
+  claim_id     uuid,
   lease_until  timestamptz,
   created_at   timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX chores_open_idx ON chores (created_at) WHERE status IN ('queued', 'running');
 CREATE UNIQUE INDEX chores_one_running_per_user_idx ON chores (user_id) WHERE status = 'running';
 
--- Events answered without a run (a sign-in link, "which bot?"), so a repeated one isn't answered twice.
+-- Every event dealt with, written in the same statement as the run or chore it led to. Chat services send an event again
+-- when we are slow or fail; a repeated one starts nothing and gets the same answer.
 CREATE TABLE surface_events (
   dedupe_key  text PRIMARY KEY,
+  answer      text,   -- to a command; null when it held a sign-in link, which isn't kept
   created_at  timestamptz NOT NULL DEFAULT now()
 );

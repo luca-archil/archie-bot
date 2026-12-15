@@ -194,7 +194,11 @@ interval (e.g. 15 min free, 1 min paid).
   recorded in Postgres (`run_launches`) before they start, so this survives a restart.
 - The per-user lock holds across processes: each holder has a 60-second lease in `user_locks` that it keeps renewing, and
   every launch names its lease. Another process leaves a launch alone while that lease is live, and ends it once its
-  owner is gone. A holder that can't renew stops its own work before the lease runs out.
+  owner is gone. A holder that can't renew stops its own work before the lease runs out, and checks its lease right before
+  every start or change.
+- A change sent to Archil that gets no clear answer (a stop, a start, new mounts) keeps everyone else out for two minutes after
+  its sender was last heard of. The next holder then looks at the sandbox before touching it. A request that Archil carries
+  out even later than that isn't caught.
 - Egress defaults to deny, plus Claude Code's API and sign-in hosts. That needs an Archil Developer plan or
   above; Free sandboxes get Archil's managed allowlist instead.
 - The image (`packages/provision/sandbox/Dockerfile`) is built by Archil from the Dockerfile and a build context
@@ -223,12 +227,13 @@ interval (e.g. 15 min free, 1 min paid).
 
 - **In:** Slack sends mentions, direct messages and `/archie` over https. Each request's signature and time are checked.
   Bots' messages, edits and people from other workspaces are ignored. The run is in Postgres before Slack gets its
-  answer, under the event's id, so an event sent again makes no second run.
+  answer, in one statement with the event's id, so an event sent again starts nothing and gets the same answer.
 - **Which bot:** the name at the start of the message, else the bot already in that thread, else the person's only bot,
   else archie asks. People only ever reach their own bots, also in someone else's thread. In a channel, each message needs a mention.
 - **Queue:** the `runs` table. One run at a time per bot, oldest message first, one message per run (they aren't folded
-  together yet). At most 20 waiting per person. Workers lease what they take. If one dies, its run is closed and the
-  person is told: it may have done half its work, so it isn't repeated. A run blocked by unfinished earlier work waits and is tried again.
+  together yet). At most 20 waiting per person. Workers claim each attempt. If a claim runs out, the bot is
+  first confirmed stopped, its next message waiting until then; then the run is closed and the person is told. It may have
+  done half its work, so it isn't repeated. A run blocked by unfinished earlier work waits and is tried again.
 - **Out:** one message in the thread that is edited while the bot works, then holds the reply. Bots' text is escaped, so it
   can't ping anyone or disguise a link. A thread keeps its Claude Code session.
 - **`/archie new` and `delete`** are done by the worker (the `chores` table), which says so in a direct message. Delete asks first.

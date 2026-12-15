@@ -6,11 +6,11 @@ import { randomUUID } from 'node:crypto';
 import { migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createFakeArchil } from '../src/fake-archil.js';
-import { createPgLocks, createPgStore, createProvisioner } from '../src/index.js';
+import { createPgLocks, createPgStore, createProvisioner, UnresolvedRunError } from '../src/index.js';
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const until = async (ok) => { for (let i = 0; i < 400; i++) { if (await ok()) return; await sleep(10); } throw new Error('never happened'); };
-const FAST = { ttlMs: 800, pollMs: 10 };
+const FAST = { ttlMs: 800, pollMs: 10, graceMs: 2000 };
 const said = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' })}\n`;
 
 let db;
@@ -161,6 +161,87 @@ test("one process leaves another's live run of the same bot alone, and a changed
   await createPgStore(db).addLaunch({ handle: randomUUID(), userId: w.userId, botId: w.botId, sandboxId: [...w.api.sandboxes.keys()][0], runId: 'lost', leaseId: randomUUID() });
   await w.worker.runBot(w.userId, w.botId, up);
   assert.deepEqual(await createPgStore(db).listLaunches(w.userId), []);
+});
+
+const changes = (w) => w.api.calls.filter(([m]) => ['stopSandbox', 'startSandbox', 'resumeSandbox', 'pauseSandbox'].includes(m)).map(([m]) => m);
+const anotherBot = async (w, name) => (await db.query('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [w.userId, name])).rows[0].id;
+
+test('a process that loses the lock while a stop is on its way starts nothing afterwards, and nobody gets in between', async () => {
+  const w = await pair();
+  const [b2, b3] = [await anotherBot(w, 'b'), await anotherBot(w, 'c')];
+  const { stopSandbox } = w.api;
+  let answer;
+  w.api.stopSandbox = async (id) => {
+    w.api.stopSandbox = stopSandbox;
+    const r = await stopSandbox(id);
+    await new Promise((ok) => { answer = ok; });
+    return r;
+  };
+  const old = w.web.addBot(w.userId, b2);
+  old.catch(() => {});
+  await until(() => answer);
+  w.first.dead = true;
+  const before = changes(w).length;
+  const next = w.worker.addBot(w.userId, b3);
+  await sleep(1200); // longer than the lease, shorter than the grace of a change without an answer
+  assert.equal(changes(w).length, before, 'the next one waits');
+  answer();
+  await assert.rejects(old, /lost the lock/);
+  await next;
+  assert.deepEqual(changes(w).slice(before), ['stopSandbox', 'startSandbox'].slice(-changes(w).slice(before).length), 'only the next one changed anything');
+  const [box] = [...w.api.sandboxes.values()];
+  assert.equal(box.status, 'running');
+  assert.equal(box.mounts.length, 5, 'home, profile and all three bots');
+});
+
+test('a change that was never answered: the next one looks at the sandbox first, and waits while it is in between', async () => {
+  const w = await pair();
+  const b2 = await anotherBot(w, 'b');
+  const { stopSandbox } = w.api;
+  const [box] = [...w.api.sandboxes.values()];
+  w.api.stopSandbox = async () => { box.status = 'stopping'; throw new Error('timed out'); };
+  await assert.rejects(w.web.addBot(w.userId, b2), /timed out/);
+  w.api.stopSandbox = stopSandbox;
+  const before = changes(w).length;
+  const at = Date.now();
+  await assert.rejects(w.worker.runBot(w.userId, w.botId, up), UnresolvedRunError);
+  assert.ok(Date.now() - at > 1000, 'the grace comes first');
+  assert.equal(changes(w).length, before);
+  assert.equal(w.bots(), 0);
+  box.status = 'stopped';
+  assert.equal((await w.worker.runBot(w.userId, w.botId, up)).result.status, 'succeeded');
+});
+
+test('a change Archil refused holds nobody up', async () => {
+  const w = await pair();
+  const { stopSandbox } = w.api;
+  w.api.stopSandbox = async () => { throw Object.assign(new Error('conflict'), { status: 409 }); };
+  const b2 = await anotherBot(w, 'b');
+  await assert.rejects(w.web.addBot(w.userId, b2), /conflict/);
+  w.api.stopSandbox = stopSandbox;
+  const at = Date.now();
+  await w.worker.addBot(w.userId, b2);
+  assert.ok(Date.now() - at < 1000);
+});
+
+for (const what of ['lock', 'claim']) {
+  test(`a bot isn't started when the ${what} is lost just before`, async () => {
+    const w = await pair();
+    const { query } = db;
+    db.query = async (sql, ...a) => { const r = await query.call(db, sql, ...a); if (what === 'lock' && /INSERT INTO run_launches/.test(sql)) w.first.dead = true; return r; };
+    const claim = async () => { if (what === 'claim') throw new Error('not yours any more'); };
+    try { await assert.rejects(w.web.runBot(w.userId, w.botId, { ...up, claim }), what === 'lock' ? /lost the lock/ : /not yours/); } finally { db.query = query; }
+    assert.equal(w.bots(), 0);
+    assert.deepEqual(await createPgStore(db).listLaunches(w.userId), []);
+  });
+}
+
+test('two processes that both find the sandbox paused wake it once', async () => {
+  const w = await pair();
+  await w.web.pauseUser(w.userId);
+  const out = await Promise.all([w.web.runBot(w.userId, w.botId, up), w.worker.runBot(w.userId, w.botId, up)]);
+  assert.deepEqual(out.map((o) => o.result.status), ['succeeded', 'succeeded']);
+  assert.equal(changes(w).filter((m) => m === 'resumeSandbox').length, 1);
 });
 
 test('approvedOnly: a run is refused in a sandbox whose image has not passed the gate', async () => {

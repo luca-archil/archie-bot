@@ -1,12 +1,17 @@
 // Worker: takes runs off the queue (the runs table), runs the bot in its user's sandbox and puts the reply in the
 // thread it came from. Also makes and deletes bots asked for in chat (the chores table). Any number of workers can run.
 //
-// What a worker takes is leased to it. If the worker dies, a run is closed as interrupted and the person is told: it may
-// have done half its work, so it isn't simply run again. Making or deleting a bot is safe to repeat, so that is.
+// What a worker takes is claimed for one attempt. If the claim runs out, the worker stops what it was doing, or is dead.
+// Another one then makes sure the bot has really stopped, and only after that closes the run as interrupted and tells the
+// person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
+// Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
 import { ImageNotApprovedError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink } from '@archie/web/access';
+
+/** This attempt isn't ours any more: do nothing about it, and tell nobody. */
+class ClaimLost extends Error {}
 
 const MAX_TRIES = 10;
 const WORKING = 'On it…';
@@ -33,18 +38,33 @@ const NEW_BOT = {
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
 export function createWorker({ db, provisioner, onboarding, surfaces, origin, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000 }) {
-  const me = randomUUID();
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;
   const busy = new Set();
   let running = false;
   let timer = null;
 
-  /** Keep a row leased while fn works. mine() renews it and says whether it is still ours. */
-  async function leased(table, id, fn) {
-    const mine = async () => (await rows(`UPDATE ${table} SET lease_until = ${LEASE} WHERE id = $1 AND worker_id = $2 AND status = 'running' RETURNING 1`, [id, me])).length > 0;
-    const beat = setInterval(() => { mine().catch(() => {}); }, leaseMs / 4);
-    try { return await fn(mine); } finally { clearInterval(beat); }
+  /**
+   * Keep a claimed row while fn(claim) works.
+   * claim: { id, signal, check() }. check() throws ClaimLost unless it is certainly still ours; signal aborts when it isn't.
+   */
+  async function claimed(table, { id, claim_id: claimId }, from, fn) {
+    const lost = new AbortController();
+    const gone = () => { if (!lost.signal.aborted) lost.abort(new ClaimLost()); return lost.signal.reason; };
+    // A little before the database does, measured from before the request.
+    const late = () => Date.now() > from + leaseMs * 0.8;
+    const renew = async () => {
+      const asked = Date.now();
+      const ok = (await rows(`UPDATE ${table} SET lease_until = ${LEASE} WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1`, [id, claimId])).length > 0;
+      if (ok) from = Math.max(from, asked);
+      return ok;
+    };
+    const check = async () => { if (lost.signal.aborted || !await renew().catch(() => false) || lost.signal.aborted || late()) throw gone(); };
+    const beat = setInterval(() => {
+      if (late()) gone();
+      else renew().then((ok) => { if (!ok) gone(); }, () => {});
+    }, leaseMs / 8);
+    try { return await fn({ id: claimId, signal: lost.signal, check }); } finally { clearInterval(beat); }
   }
   const signInLink = async (userId, { surface, workspaceId }) => {
     const [who] = await rows('SELECT external_user_id AS id FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3 ORDER BY created_at LIMIT 1', [userId, surface, workspaceId]);
@@ -59,16 +79,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
   async function takeRun() {
     // The oldest message of each bot first, also when that one has to wait. The database allows one running run per bot.
     const taken = await rows(
-      `UPDATE runs SET status = 'running', started_at = now(), worker_id = $1, lease_until = ${LEASE}, attempts = attempts + 1
+      `UPDATE runs SET status = 'running', started_at = now(), claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1
        WHERE id = (SELECT r.id FROM runs r JOIN bots b ON b.id = r.bot_id AND b.deleted_at IS NULL
          WHERE r.status = 'queued' AND r.reply_to IS NOT NULL AND (r.not_before IS NULL OR r.not_before <= now())
            AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (r.created_at, r.id))))
          ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
-       RETURNING id, user_id, bot_id, event, reply_to, attempts`, [me]).catch((err) => { if (err.code === '23505') return []; throw err; });
+       RETURNING id, user_id, bot_id, event, reply_to, attempts, claim_id`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
     return taken[0] ?? null;
   }
 
-  async function doRun(run, mine) {
+  async function doRun(run, claim) {
     const surface = surfaces[run.reply_to.surface];
     const to = run.reply_to;
     const key = [to.surface, to.workspaceId, to.channelId, to.threadId, run.user_id];
@@ -83,7 +103,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
     const show = (text) => {
       wanted = surface.parts(text)[0];
       editing ??= (async () => {
-        while (wanted !== null && shown) {
+        while (wanted !== null && shown && !claim.signal.aborted) {
           const pause = nextAt - Date.now();
           if (pause > 0) await new Promise((r) => { setTimeout(r, pause); });
           const now = wanted;
@@ -97,25 +117,28 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
       wanted = null;
       await editing;
       const [head, ...more] = surface.parts(text);
-      await (shown ? surface.edit(shown, head).catch(() => surface.reply(to, head)) : surface.reply(to, head));
+      // Only if the edit was refused: after any other failure the reply may be there already.
+      await (shown ? surface.edit(shown, head).catch((err) => { if (!err.refused) throw err; return surface.reply(to, head); }) : surface.reply(to, head));
       for (const part of more) await surface.reply(to, part);
     };
-    const end = (status, error = null) => rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND worker_id = $2 AND status = 'running'", [run.id, me, status, error]);
+    const end = (status, error = null) => rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, status, error]);
     const tell = async (text) => { try { await answer(text); return null; } catch (err) { log('reply not delivered', { run: run.id, error: err.message }); return 'reply not delivered'; } };
 
     shown = await surface.reply(to, WORKING).catch(() => null);
     let out;
     try {
-      out = await provisioner.runBot(run.user_id, run.bot_id, { event: run.event, runId: run.id, approvedOnly: true, onText: show, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+      out = await provisioner.runBot(run.user_id, run.bot_id, { event: run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
     } catch (err) {
       log('run failed', { run: run.id, error: err.name });
-      if (!await mine()) return;
-      if (err instanceof UnresolvedRunError && !err.started && run.attempts < MAX_TRIES) {
+      await claim.check();
+      // It ran and may still be running. The row stays with the bot until that is settled; see lostRun.
+      if (err instanceof UnresolvedRunError && err.started) { await release(run.id, claim.id, 0); return; }
+      if (err instanceof UnresolvedRunError && run.attempts < MAX_TRIES) {
         if (shown) await surface.edit(shown, 'Waiting for something from before to finish on your machine…').catch(() => {});
-        await rows("UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', lease_until = NULL WHERE id = $1 AND worker_id = $2", [run.id, me, retryMs]);
+        await rows("UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, retryMs]);
         return;
       }
-      const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : err instanceof UnresolvedRunError && !err.started ? 'stuck' : 'failed';
+      const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : err instanceof UnresolvedRunError ? 'stuck' : 'failed';
       const link = ['old_machine', 'key_pending'].includes(why);
       await tell(link ? "I can't work right now. I've sent you a direct message about it." : SAY[why]);
       if (link) await sendLink(run, SAY[why]).catch((e) => log('link not sent', { error: e.message }));
@@ -123,8 +146,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
       return;
     }
     const { result } = out;
-    // Someone else closed it as interrupted and has told the person.
-    if (!await mine()) { log('run lost', { run: run.id }); return; }
+    await claim.check();
     const undelivered = await tell(result?.reply || SAY.failed);
     if (result?.loginExpired) {
       await db.query('UPDATE users SET claude_signed_in = false WHERE id = $1', [run.user_id]);
@@ -139,72 +161,100 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
     else await end('failed', result?.reason ?? 'no result');
   }
 
+  /** Give a run up to lostRun, in ms from now. */
+  const release = (id, claimId, ms) => rows("UPDATE runs SET claim_id = NULL, lease_until = now() + $3 * interval '1 millisecond' WHERE id = $1 AND claim_id = $2 AND status = 'running'", [id, claimId, ms]);
+
+  /** A run whose claim ran out. It stays "running", so nothing else of that bot starts. */
+  async function takeLostRun() {
+    return (await rows(`UPDATE runs SET claim_id = $1, lease_until = ${LEASE} WHERE id = (SELECT id FROM runs WHERE status = 'running' AND lease_until < now()
+      ORDER BY lease_until LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, user_id, reply_to, claim_id`, [randomUUID()]))[0] ?? null;
+  }
+  async function lostRun(run, claim) {
+    try { await provisioner.settle(run.user_id, { runId: run.id }); } catch (err) {
+      log('interrupted run not settled yet', { run: run.id, error: err.name });
+      await release(run.id, claim.id, retryMs);
+      return;
+    }
+    const closed = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [run.id, claim.id]);
+    if (closed.length) await surfaces[run.reply_to?.surface]?.reply(run.reply_to, SAY.interrupted).catch((err) => log('could not tell', { run: run.id, error: err.message }));
+  }
+
+  /** Other work nobody is doing any more: a sign-in whose process died, or a bot that answered but didn't stop. */
+  const settling = new Set();
+  let sweepAt = 0;
+  async function sweep() {
+    if (Date.now() < sweepAt) return;
+    sweepAt = Date.now() + retryMs;
+    for (const userId of await provisioner.abandoned()) {
+      if (settling.has(userId) || busy.size >= slots) continue;
+      settling.add(userId);
+      const p = provisioner.settle(userId).catch((err) => log('earlier work not settled yet', { error: err.name })).finally(() => { settling.delete(userId); busy.delete(p); });
+      busy.add(p);
+    }
+  }
+
   async function takeChore() {
     const taken = await rows(
-      `UPDATE chores SET status = 'running', worker_id = $1, lease_until = ${LEASE}, attempts = attempts + 1
+      `UPDATE chores SET status = 'running', claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1
        WHERE id = (SELECT c.id FROM chores c WHERE c.status = 'queued' AND (c.not_before IS NULL OR c.not_before <= now())
          AND NOT EXISTS (SELECT 1 FROM chores o WHERE o.user_id = c.user_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (c.created_at, c.id))))
          ORDER BY c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
-       RETURNING id, user_id, kind, args, tell, attempts`, [me]).catch((err) => { if (err.code === '23505') return []; throw err; });
+       RETURNING id, user_id, kind, args, tell, attempts, claim_id`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
     return taken[0] ?? null;
   }
 
-  async function doChore(c, mine) {
+  async function doChore(c, claim) {
     const { name } = c.args;
     let text;
     let status = 'done';
     try {
       if (c.kind === 'new_bot') {
-        await onboarding.createBot(c.user_id, c.args);
+        await onboarding.createBot(c.user_id, c.args, { claim: claim.check });
         text = `${name} is ready. Write "${name}" and then what you need.`;
       } else {
+        await claim.check();
         // Nothing new starts for it, and what was waiting is dropped, before its disk goes.
         await rows('UPDATE bots SET deleted_at = coalesce(deleted_at, now()) WHERE id = $1 AND user_id = $2', [c.args.botId, c.user_id]);
         await rows("UPDATE runs SET status = 'cancelled', finished_at = now() WHERE bot_id = $1 AND status = 'queued'", [c.args.botId]);
-        await provisioner.removeBot(c.user_id, c.args.botId);
+        await provisioner.removeBot(c.user_id, c.args.botId, { claim: claim.check });
         text = `${name} is gone, with its memory and files.`;
       }
     } catch (err) {
+      await claim.check();
       const code = err instanceof Refused ? err.code : null;
       if (code === 'name_taken' && c.attempts > 1) text = `${name} is ready. Write "${name}" and then what you need.`; // made just before a crash
       else if (Object.hasOwn(NEW_BOT, code ?? '')) { status = 'failed'; text = NEW_BOT[code](name); }
       else {
         log('chore failed', { chore: c.id, error: err.name });
         if (c.attempts < MAX_TRIES) {
-          await rows("UPDATE chores SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', lease_until = NULL WHERE id = $1 AND worker_id = $2 AND status = 'running'", [c.id, me, retryMs]);
+          await rows("UPDATE chores SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [c.id, claim.id, retryMs]);
           return;
         }
         status = 'failed';
         text = c.kind === 'new_bot' ? `I couldn't make ${name}. Try again later with /archie new.` : `I couldn't finish deleting ${name}. It's switched off, but its files may still be there.`;
       }
     }
-    if (!await mine()) return;
-    await rows('UPDATE chores SET status = $3, lease_until = NULL WHERE id = $1 AND worker_id = $2', [c.id, me, status]);
+    if (!(await rows("UPDATE chores SET status = $3, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [c.id, claim.id, status])).length) return;
     await surfaces[c.tell.surface].dm(c.tell, text).catch((err) => log('could not tell', { chore: c.id, error: err.message }));
   }
 
-  /** What dead workers left behind. */
-  async function reap() {
-    const lost = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE status = 'running' AND lease_until < now() RETURNING id, reply_to");
-    for (const r of lost) await surfaces[r.reply_to?.surface]?.reply(r.reply_to, SAY.interrupted).catch((err) => log('could not tell', { run: r.id, error: err.message }));
-    await rows("UPDATE chores SET status = 'queued', lease_until = NULL WHERE status = 'running' AND lease_until < now()");
-  }
-
-  function start(table, job, work) {
-    const p = leased(table, job.id, (mine) => work(job, mine))
-      .catch((err) => log(`${table} job broke`, { id: job.id, error: err.name })) // its lease runs out, and it is dealt with then
+  function start(table, job, from, work) {
+    const p = claimed(table, job, from, (claim) => work(job, claim))
+      .catch((err) => log(err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, error: err.name })) // its claim runs out, and it is dealt with then
       .finally(() => { busy.delete(p); if (running) wake(0); });
     busy.add(p);
   }
   async function poll() {
-    await reap();
-    for (const [take, table, work] of [[takeChore, 'chores', doChore], [takeRun, 'runs', doRun]]) {
+    await rows("UPDATE chores SET status = 'queued', claim_id = NULL, lease_until = NULL WHERE status = 'running' AND lease_until < now()");
+    for (const [take, table, work] of [[takeLostRun, 'runs', lostRun], [takeChore, 'chores', doChore], [takeRun, 'runs', doRun]]) {
       while (running && busy.size < slots) {
+        const from = Date.now();
         const job = await take();
         if (!job) break;
-        start(table, job, work);
+        start(table, job, from, work);
       }
     }
+    if (running) await sweep();
   }
   let polling = null;
   let again = false;

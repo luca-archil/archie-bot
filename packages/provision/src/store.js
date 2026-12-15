@@ -10,6 +10,7 @@
 //   addLaunch({ handle, userId, botId, sandboxId, runId, leaseId })   a run about to be sent to that sandbox; botId null: a Claude sign-in or check
 //   removeLaunch(handle)       once the run is confirmed over (no error if it's already gone)
 //   listLaunches(userId)       → the user's launches not confirmed over, oldest first
+//   listAbandoned()            → ids of users with launches whose lease is over and that aren't a running run's
 
 const USER_COLS = { homeDiskId: 'home_disk_id', profileDiskId: 'profile_disk_id', sandboxId: 'sandbox_id', sandboxImageId: 'sandbox_image_id' };
 const BOT_COLS = { diskId: 'disk_id' };
@@ -62,6 +63,15 @@ export function createPgStore(db) {
         'SELECT handle, user_id, bot_id, sandbox_id, run_id, lease_id FROM run_launches WHERE user_id = $1 ORDER BY created_at, handle', [userId]);
       return rows.map((r) => ({ handle: r.handle, userId: r.user_id, botId: r.bot_id, sandboxId: r.sandbox_id, runId: r.run_id, leaseId: r.lease_id }));
     },
+    async listAbandoned() {
+      // A running run's launch is dealt with together with the run, by whoever takes it over.
+      const { rows } = await db.query(
+        `SELECT DISTINCT l.user_id FROM run_launches l LEFT JOIN user_locks k ON k.user_id = l.user_id
+         WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.id::text = l.run_id AND r.status = 'running')
+           AND NOT coalesce(k.change_id = l.lease_id AND k.change_until > clock_timestamp(), false)
+           AND NOT coalesce((k.runs -> l.lease_id::text)::numeric > extract(epoch FROM clock_timestamp()) * 1000, false)`);
+      return rows.map((r) => r.user_id);
+    },
   };
 }
 
@@ -100,6 +110,7 @@ export function createMemoryStore() {
       launches.set(handle, { handle, userId, botId, sandboxId, runId, leaseId });
     },
     async removeLaunch(handle) { launches.delete(handle); },
+    async listAbandoned() { return [...new Set([...launches.values()].map((l) => l.userId))]; },
     async listLaunches(userId) { return [...launches.values()].filter((l) => l.userId === userId).map((l) => ({ ...l })); },
   };
 }

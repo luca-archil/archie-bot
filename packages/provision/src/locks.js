@@ -1,9 +1,17 @@
 // Per-user locks: runs share, a change (sign-in, new mounts, pause, delete) is alone.
-// Each holder gets a lease: { id, signal }. `signal` aborts if the lease is lost, and then the holder must end what it
-// started, because someone else may take over.
 //
 // Locks: run(userId, fn(lease)), change(userId, fn(lease)), isLive(userId, leaseId)
+// Lease:
+//   id
+//   signal        aborts if the lease is lost. What was started under it must then be ended: someone else may take over
+//   hold()        throws unless the lease is certainly still ours. Call it right before starting anything in the sandbox
+//   act(fn)       for changes to the sandbox or disks. fn(send) makes each one with send(() => api.change()), which checks
+//                 the lease first. Until the answer is in, nobody else gets the lock, even if this holder is gone.
+//                 send.record(save) saves what an answer said, unless someone else has taken over by then
+//   leftover      an earlier holder's change was never answered. Look at the sandbox, then call reconciled()
 import { randomUUID } from 'node:crypto';
+
+const plainSend = Object.assign((call) => call(), { record: (save) => save() });
 
 /** For one process. */
 export function createLocalLocks() {
@@ -14,69 +22,127 @@ export function createLocalLocks() {
     return locks.get(userId)[mode](async () => {
       const id = randomUUID();
       live.add(id);
-      try { return await fn({ id, signal: new AbortController().signal }); } finally { live.delete(id); }
+      try {
+        return await fn({ id, signal: new AbortController().signal, hold: async () => {}, act: (work) => work(plainSend), leftover: false, reconciled: async () => {} });
+      } finally { live.delete(id); }
     });
   };
   return { run: held('read'), change: held('write'), isLive: async (_userId, id) => live.has(id) };
 }
 
-const UNTIL = "(clock_timestamp() + $3::int * interval '1 millisecond')";
+const IN = (n) => `(clock_timestamp() + $${n}::int * interval '1 millisecond')`;
 const NOW_MS = '(extract(epoch FROM clock_timestamp()) * 1000)';
+const CHANGING = 'change_id = $2 AND change_until > clock_timestamp()';
+const RUNNING = `(runs -> $2::uuid::text)::numeric > ${NOW_MS}`;
+const NO_CHANGE = '(change_until IS NULL OR change_until < clock_timestamp()) AND (busy_until IS NULL OR busy_until < clock_timestamp())';
+// While its sender is alive, a change on its way keeps its full grace.
+const STAY_BUSY = `busy_until = CASE WHEN busy_id = $2 THEN ${IN(4)} ELSE busy_until END`;
 const SQL = {
   // Each is one UPDATE of one row whose condition reads only that row, so two processes can't both succeed.
   change: {
-    take: `UPDATE user_locks SET change_id = $2, change_until = ${UNTIL}, runs = '{}' WHERE user_id = $1
-      AND (change_until IS NULL OR change_until < clock_timestamp())
-      AND NOT EXISTS (SELECT 1 FROM jsonb_each(runs) r WHERE (r.value)::numeric > ${NOW_MS}) RETURNING 1`,
-    renew: `UPDATE user_locks SET change_until = ${UNTIL} WHERE user_id = $1 AND change_id = $2 AND change_until > clock_timestamp() RETURNING 1`,
+    take: `UPDATE user_locks SET change_id = $2, change_until = ${IN(3)}, runs = '{}' WHERE user_id = $1 AND ${NO_CHANGE}
+      AND NOT EXISTS (SELECT 1 FROM jsonb_each(runs) r WHERE (r.value)::numeric > ${NOW_MS}) RETURNING busy_id`,
+    renew: `UPDATE user_locks SET change_until = ${IN(3)}, ${STAY_BUSY} WHERE user_id = $1 AND ${CHANGING} RETURNING 1`,
     drop: 'UPDATE user_locks SET change_id = NULL, change_until = NULL WHERE user_id = $1 AND change_id = $2',
+    live: CHANGING,
   },
   run: {
-    take: `UPDATE user_locks SET runs = runs || jsonb_build_object($2::uuid::text, ${NOW_MS} + $3::int) WHERE user_id = $1
-      AND (change_until IS NULL OR change_until < clock_timestamp()) RETURNING 1`,
-    renew: `UPDATE user_locks SET runs = runs || jsonb_build_object($2::uuid::text, ${NOW_MS} + $3::int) WHERE user_id = $1
-      AND (runs -> $2::uuid::text)::numeric > ${NOW_MS} RETURNING 1`,
+    take: `UPDATE user_locks SET runs = runs || jsonb_build_object($2::uuid::text, ${NOW_MS} + $3::int) WHERE user_id = $1 AND ${NO_CHANGE} RETURNING busy_id`,
+    renew: `UPDATE user_locks SET runs = runs || jsonb_build_object($2::uuid::text, ${NOW_MS} + $3::int), ${STAY_BUSY} WHERE user_id = $1 AND ${RUNNING} RETURNING 1`,
     drop: 'UPDATE user_locks SET runs = runs - $2::uuid::text WHERE user_id = $1',
+    live: RUNNING,
   },
 };
+
+/** Archil said no: the change didn't happen. Anything else, a timeout or a 5xx, leaves it open. */
+const refused = (err) => err?.status >= 400 && err.status < 500 && err.status !== 408;
 
 /**
  * For several processes on one database. Within a process, waiting is first come first served; between processes it
  * is whoever asks first once the lock is free.
  * @param {{ query: Function }} db
- * @param {{ ttlMs?: number, pollMs?: number }} [o]  a crashed holder blocks others for at most ttlMs
+ * @param {{ ttlMs?: number, pollMs?: number, graceMs?: number }} [o]  a crashed holder blocks others for at most ttlMs, or
+ *   graceMs after it was last heard of if it had sent a change that was never answered
  */
-export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500 } = {}) {
+export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500, graceMs = 120_000 } = {}) {
   const local = createLocalLocks();
+  const pause = () => new Promise((r) => { setTimeout(r, pollMs); });
   const held = (mode) => (userId, fn) => local[mode](userId, async () => {
     const id = randomUUID();
     const sql = SQL[mode];
+    const did = async (text, ...params) => (await db.query(text, [userId, id, ...params])).rows.length > 0;
     await db.query('INSERT INTO user_locks (user_id) VALUES ($1) ON CONFLICT DO NOTHING', [userId]);
     let from;
+    let left;
     for (;;) {
       from = Date.now();
-      if ((await db.query(sql.take, [userId, id, ttlMs])).rows.length) break;
-      await new Promise((r) => { setTimeout(r, pollMs); });
+      const { rows } = await db.query(sql.take, [userId, id, ttlMs]);
+      if (rows.length) { left = rows[0].busy_id; break; }
+      await pause();
     }
     const lost = new AbortController();
+    const gone = () => { if (!lost.signal.aborted) lost.abort(new Error("lost the lock on this user's sandbox")); return lost.signal.reason; };
     let over = false;
     let timer;
     // Given up on a little before the database does, measured from before the request, so there is no overlap.
     const giveUpAt = () => from + ttlMs * 0.8;
-    const beat = async () => {
+    const renew = async () => {
       const asked = Date.now();
-      let gone = false;
+      if (!await did(sql.renew, ttlMs, graceMs)) return false;
+      from = Math.max(from, asked);
+      return true;
+    };
+    const beat = async () => {
+      let no = false;
       await Promise.race([
-        db.query(sql.renew, [userId, id, ttlMs]).then(({ rows }) => { if (rows.length) from = asked; else gone = true; }, () => {}),
-        new Promise((r) => { setTimeout(r, Math.max(0, giveUpAt() - asked)).unref?.(); }),
+        renew().then((ok) => { no = !ok; }, () => {}),
+        new Promise((r) => { setTimeout(r, Math.max(0, giveUpAt() - Date.now())).unref?.(); }),
       ]);
       if (over) return;
-      if (gone || Date.now() >= giveUpAt()) lost.abort(new Error("lost the lock on this user's sandbox"));
+      if (no || Date.now() >= giveUpAt()) gone();
       else timer = setTimeout(beat, Math.min(ttlMs / 4, giveUpAt() - Date.now()));
     };
     timer = setTimeout(beat, ttlMs / 4);
+
+    const hold = async () => {
+      if (lost.signal.aborted) throw lost.signal.reason;
+      // No answer counts as lost: better to stop than to act without the lock.
+      if (!await renew().catch(() => false) || lost.signal.aborted || Date.now() >= giveUpAt()) throw gone();
+    };
+    /** Say that a change is on its way. Waits for one that another run has sent. */
+    const mark = async () => {
+      for (;;) {
+        await hold();
+        if (await did(`UPDATE user_locks SET busy_id = $2, busy_until = ${IN(3)} WHERE user_id = $1 AND ${sql.live}
+          AND (busy_id IS NULL OR busy_id = $2 OR busy_until < clock_timestamp()) RETURNING 1`, graceMs)) {
+          if (lost.signal.aborted || Date.now() >= giveUpAt()) throw gone();
+          return;
+        }
+        await pause();
+      }
+    };
+    let open = false; // a change of ours that was never clearly answered: only time closes it
+    const act = async (work) => {
+      await mark();
+      const send = async (call) => {
+        await mark();
+        try { return await call(); } catch (err) { if (!refused(err)) open = true; throw err; }
+      };
+      // Also after the lease is lost: until the grace is over nobody else has got in, and the answer is worth keeping.
+      send.record = async (save) => {
+        if (!await did(`UPDATE user_locks SET busy_until = ${IN(3)} WHERE user_id = $1 AND busy_id = $2 AND busy_until > clock_timestamp() RETURNING 1`, graceMs)) throw gone();
+        return save();
+      };
+      try { return await work(send); } finally {
+        if (!open) await db.query('UPDATE user_locks SET busy_id = NULL, busy_until = NULL WHERE user_id = $1 AND busy_id = $2', [userId, id]).catch(() => {});
+      }
+    };
+    const reconciled = async () => {
+      await hold();
+      await db.query('UPDATE user_locks SET busy_id = NULL, busy_until = NULL WHERE user_id = $1 AND busy_id = $2 AND busy_until < clock_timestamp()', [userId, left]);
+    };
     try {
-      return await fn({ id, signal: lost.signal });
+      return await fn({ id, signal: lost.signal, hold, act, leftover: !!left, reconciled });
     } finally {
       over = true;
       clearTimeout(timer);
@@ -88,8 +154,7 @@ export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500 } = {}) {
     change: held('change'),
     async isLive(userId, id) {
       if (!id) return false;
-      const { rows } = await db.query(`SELECT 1 FROM user_locks WHERE user_id = $1 AND ((change_id = $2 AND change_until > clock_timestamp())
-        OR (runs -> $2::uuid::text)::numeric > ${NOW_MS})`, [userId, id]);
+      const { rows } = await db.query(`SELECT 1 FROM user_locks WHERE user_id = $1 AND ((${CHANGING}) OR ${RUNNING})`, [userId, id]);
       return rows.length > 0;
     },
   };

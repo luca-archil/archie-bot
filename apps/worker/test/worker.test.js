@@ -46,7 +46,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
   const logged = [];
   const log = (event, f) => logged.push(`${event} ${JSON.stringify(f ?? {})}`);
   const process = () => {
-    const provisioner = createProvisioner({ api: archil, store: createPgStore(db), locks: createPgLocks(db, { ttlMs: 2000, pollMs: 10 }), imageId, approvedImageId: approved ? imageId : null, settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
+    const provisioner = createProvisioner({ api: archil, store: createPgStore(db), locks: createPgLocks(db, { ttlMs: 2000, pollMs: 10, graceMs: 2000 }), imageId, approvedImageId: approved ? imageId : null, settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
     return { provisioner, onboarding: createOnboarding({ db, provisioner, vault: null, log }) };
   };
   const { provisioner, onboarding } = process();
@@ -76,7 +76,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
     return { who, id };
   };
   const nameOf = async (r) => (await db.query('SELECT name FROM bots WHERE id = $1', [r.botId])).rows[0].name;
-  return { fake, archil, provisioner, onboarding, runs, logged, send, command, person, work, nameOf };
+  return { fake, surfaces, origin, archil, provisioner, onboarding, runs, logged, send, command, person, work, nameOf };
 }
 const idle = () => until(async () => (await db.query("SELECT 1 FROM runs WHERE status IN ('queued', 'running') UNION ALL SELECT 1 FROM chores WHERE status IN ('queued', 'running')")).rows.length === 0, 'the queue is empty');
 
@@ -210,7 +210,7 @@ test('a worker that dies mid-run: the person is told, the bot goes on with the n
   await w.send(w.fake.dmFrom(who, 'half done', { ts: '7.1' }));
   await w.send(w.fake.dmFrom(who, 'next', { ts: '7.2' }));
   // What such a worker leaves: its run taken, and its launch on record under a lease nobody renews.
-  await db.query(`UPDATE runs SET status = 'running', worker_id = $2, attempts = 1, lease_until = now() + interval '200 milliseconds'
+  await db.query(`UPDATE runs SET status = 'running', claim_id = $2, attempts = 1, lease_until = now() + interval '200 milliseconds'
     WHERE user_id = $1 AND event->>'text' = 'half done'`, [id, randomUUID()]);
   const [{ id: botId }] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
   const handle = randomUUID();
@@ -224,6 +224,134 @@ test('a worker that dies mid-run: the person is told, the bot goes on with the n
   const endAt = w.archil.calls.findIndex(([m, , argv]) => m === 'run' && argv[1] === 'end' && argv[2] === handle);
   const startAt = w.archil.calls.findIndex(([m, , argv]) => m === 'run' && argv.includes('archie-cc-run'));
   assert.ok(endAt >= 0 && endAt < startAt, 'the old run is ended before the new one starts');
+});
+
+/** A worker whose updates of this kind no longer reach the database, while the rest of it works. */
+const cutOff = (update) => {
+  const p = { cut: false, query: (sql, ...a) => (p.cut && sql.includes(update) ? Promise.reject(new Error('cut off')) : db.query(sql, ...a)) };
+  return p;
+};
+const told = (w, who, thread) => w.fake.texts(`D${who}`, thread).filter((x) => /interrupted/.test(x)).length;
+const sent = (w, what) => w.archil.calls.findIndex(([m, , argv]) => m === 'run' && what(argv));
+
+test('a worker that comes back after its run was closed as interrupted does not start the bot', async (t) => {
+  const w = await start(t);
+  const { who } = await w.person('notes');
+  const p = cutOff('UPDATE runs');
+  let release;
+  const slow = { ...w.surfaces.slack, reply: async (...a) => { await new Promise((r) => { release = r; }); return w.surfaces.slack.reply(...a); } };
+  await w.work({ db: p, surfaces: { slack: slow }, leaseMs: 400 });
+  await w.send(w.fake.dmFrom(who, 'late', { ts: '10.1' }));
+  await until(() => release);
+  p.cut = true;
+  await w.work({ leaseMs: 400 });
+  await until(() => told(w, who, '10.1'));
+  release();
+  await sleep(300);
+  assert.equal(w.runs.length, 0);
+  assert.equal(told(w, who, '10.1'), 1);
+});
+
+test('a bot whose run lost its claim is stopped before it is called interrupted or gets its next message', async (t) => {
+  let answered = false;
+  const w = await start(t, { bot: ({ text }) => (text === 'long' ? new Promise(() => {}) : {}) });
+  const { who } = await w.person('notes');
+  const { run } = w.archil;
+  w.archil.run = async (sid, argv, o) => { if (argv[1] === 'end' && !answered) throw new Error('no answer'); return run(sid, argv, o); };
+  const p = cutOff('UPDATE runs');
+  await w.work({ db: p, leaseMs: 400 });
+  await w.send(w.fake.dmFrom(who, 'long', { ts: '11.1' }));
+  await until(() => w.runs.length === 1);
+  await w.send(w.fake.dmFrom(who, 'next', { ts: '11.2' }));
+  p.cut = true;
+  await w.work({ leaseMs: 400 });
+  await sleep(1200);
+  assert.deepEqual([w.runs.length, told(w, who, '11.1')], [1, 0], 'it may still be running');
+  answered = true;
+  await until(() => w.fake.texts(`D${who}`, '11.2').includes('did: next'));
+  assert.equal(told(w, who, '11.1'), 1);
+  const starts = w.archil.calls.map(([m, , argv], i) => (m === 'run' && argv.includes('archie-cc-run') ? i : -1)).filter((i) => i >= 0);
+  const handle = w.archil.calls[starts[0]][2][2];
+  const end = sent(w, (argv) => argv[1] === 'end' && argv[2] === handle);
+  assert.ok(end > starts[0] && end < starts[1]);
+});
+
+test('what a dead worker or a dead sign-in left running is ended also when nobody writes again', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  await w.send(w.fake.dmFrom(who, 'half done', { ts: '12.1' }));
+  const { rows: [r] } = await db.query(`UPDATE runs SET status = 'running', claim_id = $2, attempts = 1, lease_until = now() WHERE user_id = $1 RETURNING id, bot_id`, [id, randomUUID()]);
+  const store = createPgStore(db);
+  const { sandboxId } = await store.getUser(id);
+  const [bot, signIn] = [randomUUID(), randomUUID()];
+  await store.addLaunch({ handle: bot, userId: id, botId: r.bot_id, sandboxId, runId: r.id, leaseId: randomUUID() });
+  await store.addLaunch({ handle: signIn, userId: id, botId: null, sandboxId, runId: 'sign-in', leaseId: randomUUID() });
+  await w.work();
+  await until(() => told(w, who, '12.1'));
+  await until(async () => (await store.listLaunches(id)).length === 0);
+  for (const h of [bot, signIn]) assert.ok(sent(w, (argv) => argv[1] === 'end' && argv[2] === h) >= 0);
+  assert.equal(w.runs.length, 0);
+});
+
+test('a worker that lost its claim on a new bot leaves it to the next one', async (t) => {
+  const w = await start(t);
+  const { who } = await w.person();
+  const p = cutOff('UPDATE chores SET lease_until');
+  p.cut = true;
+  const boards = [];
+  const board = (name) => ({ ...w.onboarding, createBot: async (...a) => { await w.onboarding.createBot(...a); boards.push(name); } });
+  await w.work({ db: p, leaseMs: 400, onboarding: board('old') });
+  await w.command(who, 'new notes "x"');
+  await sleep(100);
+  await w.work({ leaseMs: 400, onboarding: board('new') });
+  await until(() => w.fake.texts(`D${who}`).some((x) => /notes is ready/.test(x)));
+  await idle();
+  assert.deepEqual(boards, ['new']);
+  assert.equal(w.fake.texts(`D${who}`).length, 1);
+});
+
+test('an answer Slack may have shown already is not posted again; one it refused to edit in is', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  const { edit } = w.surfaces.slack;
+  await w.work();
+  for (const [ts, refused, texts, error] of [['13.1', false, ['did: hi'], 'reply not delivered'], ['13.2', true, ['On it…', 'did: hi'], null]]) {
+    w.surfaces.slack.edit = async (...a) => { if (!refused) await edit(...a); throw Object.assign(new Error('x'), { refused }); };
+    await w.send(w.fake.dmFrom(who, 'hi', { ts }));
+    await until(() => w.fake.texts(`D${who}`, ts).includes('did: hi'));
+    await idle();
+    assert.deepEqual(w.fake.texts(`D${who}`, ts), texts);
+    assert.equal((await db.query('SELECT error FROM runs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1', [id])).rows[0].error, error);
+  }
+});
+
+test('an event sent again gets what was decided the first time, and another chance if nothing was', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  const count = async (table) => (await db.query(`SELECT count(*)::int AS n FROM ${table} WHERE user_id = $1`, [id])).rows[0].n;
+  // A command that failed before anything was saved works the second time, and the third changes nothing.
+  const again = w.fake.command(who, 'new two "x"');
+  const { query } = db;
+  db.query = async (sql, ...a) => { if (/INSERT INTO chores/.test(sql)) throw new Error('away'); return query.call(db, sql, ...a); };
+  try { assert.equal((await w.send(again)).status, 500); } finally { db.query = query; }
+  const answers = [];
+  for (let i = 0; i < 2; i++) answers.push((await (await w.send(again)).json()).text);
+  assert.match(answers[0], /Making two/);
+  assert.equal(answers[1], answers[0]);
+  assert.equal(await count('chores'), 1);
+  // A message answered with a sign-in link doesn't turn into a run because the person has signed in since.
+  await db.query('UPDATE users SET claude_signed_in = false WHERE id = $1', [id]);
+  const early = w.fake.dmFrom(who, 'hi');
+  await w.send(early);
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [id]);
+  await w.send(early);
+  assert.equal(await count('runs'), 0);
+  // Links aren't kept in the database.
+  const stranger = w.fake.command('UCMD', 'list');
+  const links = [];
+  for (let i = 0; i < 2; i++) links.push((await (await w.send(stranger)).json()).text);
+  assert.ok(links.every((x) => /#connect=/.test(x)));
+  assert.equal((await db.query("SELECT 1 FROM surface_events WHERE answer LIKE '%connect=%'")).rows.length, 0);
 });
 
 test('when something from before is in the way the run waits its turn, and a failed one says so', async (t) => {
