@@ -1,0 +1,46 @@
+# archie-bot
+
+Personal bots that sleep, wake on a message, a schedule, a task or a watched change, and live in Slack and
+Discord. Each bot has its own Archil disk and shares a profile of its user with the user's other bots.
+See [docs/architecture.md](docs/architecture.md) for the design and the decisions behind it.
+
+Status: **skeleton** (build step 1). No product logic yet.
+
+## Run it
+
+Node 22 (`.nvmrc`).
+
+```sh
+npm install
+npm test          # all tests; uses in-process PGlite, no Docker needed
+npm run lint
+```
+
+With a local Postgres (Docker):
+
+```sh
+cp .env.example .env    # optional; defaults match docker-compose.yml
+npm run db:up           # Postgres 16 on :5432
+npm run migrate         # apply migrations
+node packages/db/bin/migrate.js status
+npm run migrate:down    # roll back the latest one (--all for everything, --steps N)
+npm run dev:gateway     # GET http://localhost:8080/healthz
+npm run dev:worker
+```
+
+To run the tests against a real Postgres instead of PGlite, set `TEST_DATABASE_URL`. **The tests drop and
+recreate its `public` schema**, so point it only at a throwaway database. CI does this with a Postgres service.
+
+## Migrations
+
+Plain SQL in `packages/db/migrations/NNNN_name.up.sql` and `NNNN_name.down.sql`; every migration needs both.
+Each runs in its own transaction, and an advisory lock stops two migrators from running at once. Enumerated
+columns are `text` with a `CHECK`, kept in sync with the constants in `packages/core/src/types.js` (a test
+compares them).
+
+## Not configured yet
+
+Archil account/region, the Postgres host, the Slack app, the Discord application and billing are still
+undecided. Their settings are empty placeholders in `.env.example`; services start without them, and
+`/healthz` lists which are missing (names only, never values). Keys are never read from files in deployed
+environments: they're injected at egress.

@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: archie
+          POSTGRES_PASSWORD: archie
+          POSTGRES_DB: archie
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U archie -d archie"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      # Used by the migrate CLI step below.
+      DATABASE_URL: postgres://archie:archie@localhost:5432/archie
+      # Tests drop and recreate the public schema here, so it must be a throwaway database.
+      # Without it (local dev) tests use in-process PGlite instead.
+      TEST_DATABASE_URL: postgres://archie:archie@localhost:5432/archie
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - name: Migrate up, down, up against Postgres
+        run: npm run migrate && npm run migrate:down -- --all && npm run migrate
