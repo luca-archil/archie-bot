@@ -6,6 +6,7 @@
 //
 //   archie-cc-run --bot-dir DIR --home-dir DIR [--user-dir DIR] --event '{"kind":"message","text":"hi"}'
 //                 [--run-id ID] [--resume SESSION_ID] [--max-turns N] [--max-ms MS] [--claude PATH]
+//                 [--own-api-key PLACEHOLDER]   the user's own API key is added at egress; this stands in for it
 //                 [--local-folders]   plain folders instead of mounted disks (local dev only)
 import { parseArgs } from 'node:util';
 import { runClaudeCode } from '../src/index.js';
@@ -21,6 +22,7 @@ const { values } = parseArgs({
     'max-turns': { type: 'string' },
     'max-ms': { type: 'string' },
     claude: { type: 'string' },
+    'own-api-key': { type: 'string' },
     'local-folders': { type: 'boolean', default: false },
   },
 });
@@ -40,6 +42,7 @@ try {
     resumeSessionId: values.resume ?? null,
     limits,
     claudeBin: values.claude ?? 'claude',
+    apiEnv: values['own-api-key'] ? { ANTHROPIC_API_KEY: values['own-api-key'] } : {},
     allowSharedFilesystem: values['local-folders'],
     onText: (text) => emit({ type: 'text', text }),
   });

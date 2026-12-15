@@ -1,0 +1,427 @@
+// archie web end to end on fakes: the real server, database, provisioner and vault; a fake Slack/Discord and a fake
+// Archil whose terminal plays `claude auth login`.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { WebSocket } from 'ws';
+import { migrateUp } from '@archie/db';
+import { createPgStore, createProvisioner } from '@archie/provision';
+import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createWeb, openVault } from '../src/index.js';
+import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
+
+const LOGIN_CODE = 'login-code-4f1d9a';
+const PRINTED = 'https://claude.ai/oauth/authorize?secret-looking-state';
+const API_KEY = `sk-ant-api03-${'k3yK3y_-'.repeat(8)}`;
+const said = (o) => `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', ...o })}\n`;
+
+let dir;
+let db;
+const logged = [];
+const realConsole = {};
+before(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'archie-web-'));
+  db = await openTestDb();
+  await migrateUp(db);
+  for (const m of ['log', 'info', 'warn', 'error', 'debug']) {
+    realConsole[m] = console[m];
+    console[m] = (...a) => { logged.push(a.map(String).join(' ')); };
+  }
+});
+after(async () => {
+  Object.assign(console, realConsole);
+  await db.close();
+  await rm(dir, { recursive: true, force: true });
+});
+
+/** A fake Slack and Discord: the code says who signed in. */
+function fakeProviders(seen) {
+  return async (url, init) => {
+    const body = init.body ? Object.fromEntries(init.body) : null;
+    seen.push({ url, auth: init.headers.authorization, body });
+    const ok = (x) => new Response(JSON.stringify(x));
+    if (url.endsWith('openid.connect.token')) return body.code.startsWith('bad') ? ok({ ok: false, error: `no ${body.code}` }) : ok({ ok: true, access_token: `access-${body.code}` });
+    if (url.endsWith('oauth2/token')) return ok({ access_token: `access-${body.code}` });
+    const [, team, user] = /^Bearer access-code\.(\w*)\.(\w+)$/.exec(init.headers.authorization);
+    if (url.endsWith('userInfo')) return ok({ ok: true, 'https://slack.com/team_id': team, 'https://slack.com/user_id': user, name: 'Sam' });
+    return ok({ id: user, username: 'sam' });
+  };
+}
+
+async function start(t, { gatePassed = true, withVault = true, configured = true } = {}) {
+  const claude = { signedIn: false, acceptKeys: true, refusal: null };
+  const typed = [];
+  const archil = createFakeArchil({
+    onTerminal: (term) => {
+      term.print(`Open ${PRINTED}\r\nPaste code: `);
+      let line = '';
+      term.onInput((s) => {
+        typed.push(s);
+        line += s;
+        if (!line.includes('\r')) return;
+        claude.signedIn = line.startsWith(LOGIN_CODE);
+        term.print(line);
+        term.exit(claude.signedIn ? 0 : 1);
+      });
+    },
+    onRun: async ({ sandbox, argv }) => {
+      if (argv[1] === 'end') return {};
+      const rule = archil.sandboxes.get(sandbox.id).spec.network.egress.allow.find((x) => x.target);
+      if (claude.refusal) return { stdout: said({ is_error: true, result: claude.refusal }), exitCode: 1 };
+      if (argv.some((a) => a.startsWith('ANTHROPIC_API_KEY='))) {
+        return rule?.transform.headers['x-api-key'] === API_KEY && claude.acceptKeys ? { stdout: said() } : { stdout: said({ is_error: true, result: 'Invalid API key' }), exitCode: 1 };
+      }
+      return claude.signedIn ? { stdout: said() } : { stdout: said({ is_error: true, result: 'Not logged in · Please run /login' }), exitCode: 1 };
+    },
+  });
+  const { imageId } = await archil.buildImage({ dockerfile: 'FROM x' });
+  const file = path.join(dir, `${randomBytes(4).toString('hex')}.json`);
+  const vault = withVault ? openVault({ file, key: randomBytes(32).toString('base64') }) : null;
+  const provisioner = configured ? createProvisioner({ api: archil, store: createPgStore(db), imageId, claudeKey: claudeKeyFrom({ db, vault }), settle: { waitMs: 40, retryMs: 5, callMs: 20 } }) : null;
+  const log = (event, fields) => logged.push(`${event} ${JSON.stringify(fields)}`);
+  const onboarding = createOnboarding({ db, provisioner, vault, gatePassed, log });
+  const seen = [];
+  // The port has to be known before the origin is: a second server on the same handlers.
+  const probe = createWeb({ db, origin: 'http://localhost:1', oauth: {}, onboarding });
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  await new Promise((r) => { probe.close(r); });
+  const origin = `http://127.0.0.1:${port}`;
+  const oauth = createOAuth({ redirectUri: `${origin}/auth/callback`, fetch: fakeProviders(seen),
+    slack: { clientId: 'slack-id', clientSecret: 'slack-client-secret' }, discord: { clientId: 'discord-id', clientSecret: 'discord-client-secret' } });
+  const server = createWeb({ db, origin, oauth, onboarding, log });
+  server.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((r) => { server.close(r); server.closeAllConnections(); }));
+
+  const post = (p, body, { cookie, from = origin, type = 'application/json' } = {}) => fetch(origin + p, {
+    method: 'POST', body: JSON.stringify(body), headers: { 'content-type': type, ...(from ? { origin: from } : {}), ...(cookie ? { cookie } : {}) } });
+  const link = (who) => createConnectLink(db, { origin, ...who });
+  const begin = async (url) => {
+    const res = await post('/api/connect', { token: url.split('#connect=')[1] });
+    const body = await res.json();
+    return { res, body, cookie: res.headers.get('set-cookie')?.split(';')[0], state: body.url && new URL(body.url).searchParams.get('state') };
+  };
+  const back = async ({ state, cookie }, code) => {
+    const res = await fetch(`${origin}/auth/callback?${new URLSearchParams({ ...(code ? { code } : { error: 'access_denied' }), state })}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+    const set = res.headers.getSetCookie().find((c) => c.startsWith('__Host-archie_session='));
+    return { to: res.headers.get('location'), session: set?.split(';')[0] ?? null, set };
+  };
+  const signIn = async (who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` }) => {
+    const r = await back(await begin(await link(who)), `code.${who.workspaceId ?? ''}.${who.externalUserId}`);
+    assert.equal(r.to, '/');
+    return { cookie: r.session };
+  };
+  const state = async (me) => (await fetch(`${origin}/api/state`, { headers: me })).json();
+  const machine = async (me) => {
+    assert.equal((await post('/api/provision', {}, me)).status, 200);
+    for (let i = 0; i < 200; i++) {
+      const s = await state(me);
+      if (s.machine !== 'starting') return s;
+      await new Promise((r) => { setTimeout(r, 10); });
+    }
+    throw new Error('the machine never got ready');
+  };
+  const terminal = async (me, { from = origin, type = LOGIN_CODE } = {}) => {
+    const ws = new WebSocket(`${origin.replace('http', 'ws')}/api/terminal`, { headers: { ...me, origin: from } });
+    const out = { printed: '', messages: [], status: null, ws };
+    ws.on('error', () => {}); // a refused one is reported by its status
+    ws.on('unexpected-response', (_req, res) => { out.status = res.statusCode; res.resume(); ws.terminate(); });
+    ws.on('open', () => ws.send(JSON.stringify({ cols: 80, rows: 24 })));
+    ws.on('message', (data, binary) => {
+      if (binary) { out.printed += data; return; }
+      const msg = JSON.parse(data);
+      out.messages.push(msg);
+      if (msg.opened && type) for (const ch of `${type}\r`) ws.send(Buffer.from(ch));
+    });
+    out.closed = new Promise((r) => { ws.on('close', r); });
+    if (type) await out.closed;
+    return out;
+  };
+  return { origin, archil, vault, file, claude, typed, seen, post, link, begin, back, signIn, state, machine, terminal };
+}
+
+async function everythingStored() {
+  const { rows } = await db.query("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'");
+  let text = '';
+  for (const { table_name: name } of rows) text += JSON.stringify((await db.query(`SELECT * FROM "${name}"`)).rows);
+  return text;
+}
+
+test('a person connects, signs in to Claude and makes a bot; nothing they typed, saw or hold is in the database or the logs', async (t) => {
+  const w = await start(t);
+  const who = { surface: 'slack', workspaceId: 'T1', externalUserId: 'U1' };
+  const url = await w.link(who);
+  const begun = await w.begin(url);
+  const asked = new URL(begun.body.url);
+  assert.equal(asked.origin + asked.pathname, 'https://slack.com/openid/connect/authorize');
+  assert.deepEqual([asked.searchParams.get('client_id'), asked.searchParams.get('team'), asked.searchParams.get('redirect_uri')], ['slack-id', 'T1', `${w.origin}/auth/callback`]);
+  const { to, session, set } = await w.back(begun, 'code.T1.U1');
+  assert.equal(to, '/');
+  assert.match(set, /; Path=\/; Secure; HttpOnly; SameSite=Lax/);
+  const me = { cookie: session };
+  assert.equal((await w.state(me)).machine, 'none');
+  assert.equal((await w.machine(me)).machine, 'ready');
+
+  const term = await w.terminal(me);
+  assert.ok(term.printed.includes(PRINTED));
+  assert.deepEqual(term.messages, [{ opened: true }, { ended: true, ok: true }]);
+  assert.equal(w.typed.join(''), `${LOGIN_CODE}\r`);
+  assert.deepEqual(await (await w.post('/api/claude/check', {}, me)).json(), { ok: true, reason: null, detail: null });
+  let s = await w.state(me);
+  assert.deepEqual([s.claude.auth, s.claude.signedIn, typeof s.claude.checkedAt], ['plan', true, 'string']);
+
+  assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
+  s = await w.state(me);
+  assert.deepEqual(s.bots, [{ name: 'notes', ready: true }]);
+  const disk = [...w.archil.disks.values()].find((d) => d.files?.get('AGENTS.md'));
+  assert.match(disk.files.get('AGENTS.md'), /^# notes\n\nKeep track of/);
+
+  // And the other way in: an API key.
+  const key = await w.post('/api/claude/key', { key: API_KEY }, me);
+  assert.deepEqual(await key.json(), { ok: true, reason: null, detail: null });
+  assert.equal((await w.state(me)).claude.auth, 'api_key');
+
+  const token = url.split('#connect=')[1];
+  const secrets = { LOGIN_CODE, PRINTED, API_KEY, token, session: session.split('=')[1], state: begun.state, oauthCode: 'code.T1.U1', access: 'access-code', client: 'slack-client-secret' };
+  const stored = await everythingStored();
+  assert.ok(stored.includes('U1') && stored.includes('notes'), 'the dump really has the rows');
+  const logs = logged.join('\n');
+  assert.ok(logs.includes('terminal opened'), 'the logs are really captured');
+  for (const [what, secret] of Object.entries(secrets)) {
+    assert.ok(!stored.includes(secret), `${what} in the database`);
+    assert.ok(!logs.includes(secret), `${what} in the logs`);
+    if (what !== 'client') assert.ok(!JSON.stringify(w.archil.calls).includes(secret), `${what} in a command`);
+  }
+  // Typed one character at a time, so a log of single keystrokes would not contain the code: there is no line per key.
+  assert.equal(logged.filter((l) => l.includes('terminal')).length, 2);
+  assert.ok(!(await readFile(w.file, 'utf8')).includes(API_KEY), 'sealed in the vault file');
+  assert.equal((await stat(w.file)).mode & 0o777, 0o600);
+});
+
+test('a link works once, only for its own account, and only in the browser that started', async (t) => {
+  const w = await start(t);
+  const url = await w.link({ surface: 'slack', workspaceId: 'T1', externalUserId: 'U7' });
+  // Looking at the page, as a link preview does, doesn't use it up; the server never sees the token.
+  assert.equal((await fetch(url)).status, 200);
+  assert.equal((await w.back(await w.begin(url), 'code.T1.U8')).to, '/?problem=wrong_account');
+  assert.equal((await w.back(await w.begin(url), 'code.T2.U7')).to, '/?problem=wrong_account');
+  assert.equal((await w.back({ ...(await w.begin(url)), cookie: null }, 'code.T1.U7')).to, '/?problem=start_again');
+  const other = await w.begin(url);
+  assert.equal((await w.back({ state: (await w.begin(url)).state, cookie: other.cookie }, 'code.T1.U7')).to, '/?problem=start_again');
+  assert.equal((await w.back(await w.begin(url), null)).to, '/?problem=cancelled');
+  assert.equal((await w.back(await w.begin(url), 'bad.T1.U7')).to, '/?problem=provider_failed');
+
+  const good = await w.begin(url);
+  const late = await w.begin(url);
+  assert.ok((await w.back(good, 'code.T1.U7')).session);
+  assert.equal((await w.back(good, 'code.T1.U7')).to, '/?problem=link_expired', 'a state counts once');
+  assert.equal((await w.back(late, 'code.T1.U7')).to, '/?problem=link_expired', 'a link counts once');
+  assert.deepEqual((await w.begin(url)).body, { error: 'link_expired' });
+
+  const old = await w.link({ surface: 'slack', workspaceId: 'T1', externalUserId: 'U7' });
+  await db.query("UPDATE connect_links SET expires_at = now() - interval '1 second' WHERE used_at IS NULL");
+  assert.deepEqual((await w.begin(old)).body, { error: 'link_expired' });
+  assert.deepEqual((await (await w.post('/api/connect', { token: 'x' })).json()), { error: 'link_expired' });
+
+  // A second link for the same account is the same user; Discord works the same way.
+  const users = async () => Number((await db.query('SELECT count(*) AS n FROM users')).rows[0].n);
+  const n = await users();
+  await w.signIn({ surface: 'slack', workspaceId: 'T1', externalUserId: 'U7' });
+  assert.equal(await users(), n);
+  await w.signIn({ surface: 'discord', externalUserId: '1234' });
+  assert.equal(await users(), n + 1);
+  assert.equal(w.seen.at(-2).auth, `Basic ${Buffer.from('discord-id:discord-client-secret').toString('base64')}`);
+  assert.equal(w.seen.at(-2).body.client_secret, undefined);
+});
+
+test('other sites and people without a session get nowhere', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  for (const [p, body] of [['/api/provision', {}], ['/api/claude/check', {}], ['/api/claude/key', { key: API_KEY }], ['/api/claude/key/remove', {}], ['/api/bots', { name: 'x', job: 'y' }], ['/api/logout', {}]]) {
+    assert.equal((await w.post(p, body, { ...me, from: 'https://evil.example' })).status, 403, p);
+    assert.equal((await w.post(p, body, { ...me, from: null })).status, 403, p);
+    assert.equal((await w.post(p, body)).status, 401, p);
+  }
+  assert.equal((await w.post('/api/bots', { name: 'x', job: 'y' }, { ...me, type: 'text/plain' })).status, 400);
+  assert.equal((await w.post('/api/bots', { name: 'x', job: 'y'.repeat(20_000) }, me)).status, 400);
+  assert.equal((await w.post('/api/constructor', {}, me)).status, 404);
+  assert.equal((await fetch(`${w.origin}/api/state`)).status, 401);
+  assert.equal((await fetch(`${w.origin}/../src/main.js`)).status, 404);
+  assert.equal((await w.terminal(me, { from: 'https://evil.example' })).status, 403);
+  assert.equal((await w.terminal({})).status, 401);
+  assert.equal((await w.terminal({ cookie: `__Host-archie_session=${'A'.repeat(43)}` })).status, 401);
+  assert.equal(w.archil.calls.filter(([m]) => m === 'openTerminal').length, 0);
+
+  const page = await fetch(w.origin);
+  const csp = page.headers.get('content-security-policy');
+  for (const part of ["default-src 'none'", "script-src 'self';", "frame-ancestors 'none'", "form-action 'none'"]) assert.ok(csp.includes(part), part);
+  assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+
+  assert.equal((await w.post('/api/logout', {}, me)).status, 200);
+  assert.equal((await fetch(`${w.origin}/api/state`, { headers: me })).status, 401);
+  const expired = await w.signIn();
+  await db.query("UPDATE web_sessions SET expires_at = now() - interval '1 second'");
+  assert.equal((await fetch(`${w.origin}/api/state`, { headers: expired })).status, 401);
+});
+
+test("hard gate: with an image that hasn't passed, no sign-in, check or key, whatever is asked", async (t) => {
+  const w = await start(t, { gatePassed: false });
+  const me = await w.signIn();
+  const s = await w.machine(me);
+  assert.deepEqual([s.machine, s.signInOpen, s.ownKeyOpen], ['ready', false, false]);
+  assert.deepEqual((await w.terminal(me)).messages, [{ error: 'gate_closed' }]);
+  for (const [p, body] of [['/api/claude/check', {}], ['/api/claude/key', { key: API_KEY }]]) {
+    assert.deepEqual(await (await w.post(p, body, me)).json(), { error: 'gate_closed' });
+  }
+  assert.equal(w.archil.calls.filter(([m]) => ['openTerminal', 'run', 'updateNetwork'].includes(m)).length, 0);
+  await assert.rejects(stat(w.file), { code: 'ENOENT' });
+});
+
+test('terminal: one at a time, ended when the page goes away or signs out, with limits on what passes', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  assert.deepEqual((await w.terminal(me)).messages, [{ error: 'no_machine' }]);
+  await w.machine(me);
+  const opened = async (x) => { while (!x.messages.length) await once(x.ws, 'message'); };
+  const free = async () => { while ((await w.state(me)).busy) await new Promise((r) => { setTimeout(r, 5); }); };
+
+  const first = await w.terminal(me, { type: null });
+  await opened(first);
+  assert.deepEqual((await w.terminal(me)).messages, [{ error: 'busy' }]);
+  assert.deepEqual(await (await w.post('/api/bots', { name: 'x', job: 'y' }, me)).json(), { error: 'busy' });
+  first.ws.terminate();
+  await free();
+
+  const second = await w.terminal(me, { type: null });
+  await opened(second);
+  for (let i = 0; i < 20; i++) second.ws.send(Buffer.alloc(16 * 1024, 97));
+  await second.closed;
+  assert.ok(second.messages.some((m) => m.error === 'too_much_input'));
+  await free();
+
+  const third = await w.terminal(me, { type: null });
+  await opened(third);
+  third.ws.send(JSON.stringify({ cols: 100, rows: 40 }));
+  third.ws.send(JSON.stringify({ cols: 'x' }));
+  await third.closed;
+  assert.ok(w.archil.calls.some(([m, , size]) => m === 'resize' && size.cols === 100));
+  await free();
+
+  const fourth = await w.terminal(me, { type: null });
+  await opened(fourth);
+  await w.post('/api/logout', {}, me);
+  await fourth.closed;
+  assert.equal(w.claude.signedIn, false);
+});
+
+test('a wrong code, a plan that is refused and a used-up plan are told apart', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.deepEqual((await w.terminal(me, { type: 'wrong' })).messages.at(-1), { ended: true, ok: false });
+  const r = await (await w.post('/api/claude/check', {}, me)).json();
+  assert.deepEqual([r.ok, r.reason], [false, 'not_signed_in']);
+  assert.equal((await w.state(me)).claude.signedIn, false);
+  assert.deepEqual(await (await w.post('/api/claude/check', {}, me)).json(), { error: 'too_soon' });
+
+  const other = await w.signIn();
+  await w.machine(other);
+  w.claude.refusal = 'Your organization has disabled Claude Code';
+  assert.deepEqual(await (await w.post('/api/claude/check', {}, other)).json(), { ok: false, reason: 'refused', detail: w.claude.refusal });
+  assert.ok(!(await everythingStored()).includes(w.claude.refusal) && !logged.join('\n').includes(w.claude.refusal));
+  const third = await w.signIn();
+  await w.machine(third);
+  w.claude.refusal = "You've hit your weekly limit";
+  assert.equal((await (await w.post('/api/claude/check', {}, third)).json()).reason, 'usage_limit');
+  assert.equal((await w.state(third)).claude.signedIn, true);
+});
+
+test('own API key: plan tokens are refused, a rejected key is not kept, and removing one takes it out everywhere', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const policy = () => JSON.stringify([...w.archil.sandboxes.values()].map((s) => s.spec.network));
+  const setKey = async (key) => (await w.post('/api/claude/key', { key }, me)).json();
+  assert.deepEqual(await setKey(`sk-ant-oat01-${'a'.repeat(60)}`), { error: 'not_an_api_key' });
+  assert.deepEqual(await setKey(`${API_KEY}\nx-other: y`), { error: 'bad_key' });
+  assert.deepEqual(await setKey({}), { error: 'not_an_api_key' });
+  await assert.rejects(stat(w.file), { code: 'ENOENT' });
+
+  w.claude.acceptKeys = false;
+  assert.equal((await setKey(API_KEY)).reason, 'key_rejected');
+  assert.ok(!policy().includes(API_KEY));
+  assert.deepEqual(JSON.parse(await readFile(w.file, 'utf8')), {});
+  assert.equal((await w.state(me)).claude.auth, null);
+
+  w.claude.acceptKeys = true;
+  assert.equal((await setKey(API_KEY)).ok, true);
+  assert.ok(policy().includes(API_KEY));
+  assert.deepEqual((await w.terminal(me)).messages, [{ error: 'key_in_use' }]);
+
+  // If the machine can't be told, the page keeps offering to remove it.
+  const { updateNetwork } = w.archil;
+  w.archil.updateNetwork = async () => { throw new Error(`could not send ${API_KEY}`); };
+  assert.equal((await w.post('/api/claude/key/remove', {}, me)).status, 500);
+  assert.equal((await w.state(me)).claude.auth, 'api_key');
+  assert.ok(!logged.join('\n').includes(API_KEY), 'an error that quotes the key is not logged');
+  w.archil.updateNetwork = updateNetwork;
+  assert.equal((await w.post('/api/claude/key/remove', {}, me)).status, 200);
+  assert.ok(!policy().includes(API_KEY));
+  assert.equal((await w.state(me)).claude.auth, null);
+
+  const off = await start(t, { withVault: false });
+  const you = await off.signIn();
+  assert.equal((await off.machine(you)).ownKeyOpen, false);
+  assert.deepEqual(await (await off.post('/api/claude/key', { key: API_KEY }, you)).json(), { error: 'not_configured' });
+});
+
+test('bots: at most three, names are checked, and one that broke off is finished by asking again', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const make = async (body) => { const r = await w.post('/api/bots', body, me); return r.status === 200 ? 'ok' : (await r.json()).error; };
+  assert.equal(await make({ name: 'Bad Name', job: 'x' }), 'bad_name');
+  assert.equal(await make({ name: 'a', template: 'constructor' }), 'bad_job');
+  assert.equal(await make({ name: 'a', job: 'x'.repeat(4001) }), 'bad_job');
+  const { putFile } = w.archil;
+  w.archil.putFile = async () => { throw new Error('storage is down'); };
+  assert.equal(await make({ name: 'a', job: 'first' }), 'failed');
+  assert.deepEqual((await w.state(me)).bots, [{ name: 'a', ready: false }]);
+  w.archil.putFile = putFile;
+  assert.equal(await make({ name: 'a', job: 'second' }), 'ok');
+  assert.equal(await make({ name: 'a', job: 'third' }), 'name_taken');
+  assert.deepEqual([...w.archil.disks.values()].filter((d) => d.files?.get('AGENTS.md')).map((d) => d.files.get('AGENTS.md')), ['# a\n\nsecond\n']);
+  assert.deepEqual([await make({ name: 'b', template: 'writing' }), await make({ name: 'c', job: 'x' }), await make({ name: 'd', job: 'x' })], ['ok', 'ok', 'too_many_bots']);
+});
+
+test('nothing configured: the page and health check still work, and each missing part says so', async (t) => {
+  const w = await start(t, { configured: false });
+  const me = await w.signIn();
+  assert.equal((await fetch(`${w.origin}/healthz`)).status, 200);
+  assert.deepEqual(await (await w.post('/api/provision', {}, me)).json(), { error: 'not_configured' });
+  assert.equal((await w.state(me)).signInOpen, false);
+  const bare = createOAuth({ redirectUri: 'x', slack: { clientId: 'a' }, discord: { clientId: null } });
+  assert.deepEqual([bare.configured('slack'), bare.configured('discord')], [false, false]);
+});
+
+test('vault: an entry opens only under its own name and key', async () => {
+  const file = path.join(dir, 'v.json');
+  const key = randomBytes(32).toString('base64');
+  const v = openVault({ file, key });
+  await Promise.all([v.set('a', 'one'), v.set('b', 'two')]);
+  assert.deepEqual([await v.get('a'), await v.get('b'), await v.get('c'), await v.get('toString')], ['one', 'two', null, null]);
+  const all = JSON.parse(await readFile(file, 'utf8'));
+  const { writeFile } = await import('node:fs/promises');
+  await writeFile(file, JSON.stringify({ a: all.b }));
+  await assert.rejects(v.get('a'));
+  await writeFile(file, JSON.stringify(all));
+  await assert.rejects(openVault({ file, key: randomBytes(32).toString('base64') }).get('a'));
+  assert.throws(() => openVault({ file, key: 'short' }), /32 bytes/);
+});

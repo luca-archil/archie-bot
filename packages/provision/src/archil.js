@@ -3,8 +3,8 @@
 //
 // Deliberately missing: listing disks (we never pick a target by listing; see provisioner.js), serverless
 // exec on a disk (it would mount a disk outside the user's sandbox, and must never be used on a home disk),
-// and disk tokens (Archil mounts disks into sandboxes itself). putFile exists for the profile disk only; the
-// provisioner never calls it with another disk.
+// and disk tokens (Archil mounts disks into sandboxes itself). putFile is for the profile disk and a new bot's
+// AGENTS.md; the provisioner never calls it with a home disk.
 //
 // ArchilApi:
 //   createDisk({ name, rootAttrs })            → { id, name }
@@ -19,6 +19,9 @@
 //   stopSandbox(id) / pauseSandbox(id) / resumeSandbox(id) → SandboxInfo
 //   deleteSandbox(id)                          → true, or false when it didn't exist
 //   run(id, argv, { user, cwd, env, timeoutSeconds }) → { output: AsyncIterable<{stream, data}>, wait(), kill() }
+//   openTerminal(id, argv, { user, cwd, cols, rows, timeoutSeconds })
+//                                              → the same, plus write(text) and resize({ cols, rows })
+//   updateNetwork(id, network)                 → replaces a running sandbox's egress policy; kept across restarts
 //   buildImage({ dockerfile, contextDir })     → { imageId, status, failureReason? }
 // SandboxInfo: { id, name, status, labels, mounts: [{ diskId, path, readOnly }] }
 
@@ -128,6 +131,22 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
         },
         kill: () => proc.kill(),
       };
+    },
+    async openTerminal(id, argv, { user, cwd, cols, rows, timeoutSeconds } = {}) {
+      const proc = await (await sandbox(id)).run(shellQuote(argv), { user, cwd, timeoutSeconds, terminal: { cols, rows }, collectOutput: false });
+      return {
+        output: proc.output,
+        write: (text) => proc.sendInput(text),
+        resize: (size) => proc.resize(size),
+        wait: async () => {
+          const r = await proc.wait();
+          return { status: r.status, exitCode: r.exitCode ?? null };
+        },
+        kill: () => proc.kill(),
+      };
+    },
+    async updateNetwork(id, network) {
+      await (await sandbox(id)).updateNetwork(network);
     },
     async buildImage({ dockerfile, contextDir }) {
       const image = await client.images.build({ dockerfile, context: contextDir });

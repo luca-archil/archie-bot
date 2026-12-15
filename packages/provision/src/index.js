@@ -4,4 +4,5 @@ export { createProvisioner, OwnershipError, UnresolvedRunError, DEFAULT_NETWORK,
 export { createPgStore, createMemoryStore } from './store.js';
 export { buildSandboxImage, writeBuildContext, RUNNER_WORKSPACES } from './image.js';
 export { gateVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from './gate.js';
+export { KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 export { shellQuote } from './shell.js';

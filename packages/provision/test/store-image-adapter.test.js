@@ -4,7 +4,7 @@ import { readFile, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { migrateUp, migrateDown } from '@archie/db';
+import { migrateUp, appliedVersions, migrateDown } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createPgStore, createArchilApi, writeBuildContext, RUNNER_WORKSPACES } from '../src/index.js';
 import { buildSandboxImage, SANDBOX_DIR } from '../src/image.js';
@@ -123,6 +123,7 @@ test('migration 0002 down refuses while users have recorded Archil resources', a
   const db = await openTestDb();
   try {
     await migrateUp(db);
+    await migrateDown(db, { steps: (await appliedVersions(db)).filter((v) => Number(v) > 2).length }); // later ones first
     const u = randomUUID();
     await db.query("INSERT INTO users (id, home_disk_id) VALUES ($1, 'dsk-h')", [u]);
     await assert.rejects(migrateDown(db), /recorded Archil resources/);

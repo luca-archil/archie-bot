@@ -26,6 +26,7 @@ npm run migrate:status
 npm run migrate:down    # roll back the latest one; add -- --steps N or -- --all
 npm run dev:gateway     # GET http://localhost:8080/healthz
 npm run dev:worker
+npm run dev:web         # http://localhost:8081 (apps/web/README.md)
 ```
 
 The `npm run` scripts load `.env` if it exists (Node's `--env-file-if-exists`); variables already exported in

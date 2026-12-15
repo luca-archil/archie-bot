@@ -14,4 +14,5 @@ export default [
       'no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
     },
   },
+  { files: ['apps/web/public/**'], languageOptions: { globals: { ...globals.browser } } },
 ];

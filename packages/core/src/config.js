@@ -10,19 +10,37 @@ const DEFAULT_DATABASE_URL = 'postgres://archie:archie@localhost:5432/archie';
  */
 export function loadConfig(env = process.env) {
   const str = (k) => (env[k] && env[k].trim()) || null;
-  const port = Number(str('PORT') ?? 8080);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error(`PORT must be an integer 0-65535, got ${env.PORT}`);
-  }
+  const portOf = (k, fallback) => {
+    const port = Number(str(k) ?? fallback);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`${k} must be an integer 0-65535, got ${env[k]}`);
+    return port;
+  };
   const config = {
     databaseUrl: str('DATABASE_URL') ?? DEFAULT_DATABASE_URL,
-    gateway: { port },
-    archil: { region: str('ARCHIL_REGION') },
-    slack: { appId: str('SLACK_APP_ID') },
+    gateway: { port: portOf('PORT', 8080) },
+    web: { port: portOf('ARCHIE_WEB_PORT', 8081), origin: origin(str('ARCHIE_WEB_URL')) },
+    archil: {
+      region: str('ARCHIL_REGION'),
+      imageId: str('ARCHIE_SANDBOX_IMAGE_ID'),
+      // The image that passed step 4's hard gate. Claude sign-in stays off unless it is the one in use.
+      gatePassedImageId: str('ARCHIE_GATE_PASSED_IMAGE_ID'),
+    },
+    slack: { appId: str('SLACK_APP_ID'), clientId: str('SLACK_CLIENT_ID') },
     discord: { appId: str('DISCORD_APP_ID') },
     runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
   };
   return Object.freeze({ ...config, missing: missingInputs(config) });
+}
+
+/** The public origin of archie web: https, or http on this machine. No path, so cookies and redirects can't differ. */
+function origin(value) {
+  if (value === null) return null;
+  const url = URL.canParse(value) ? new URL(value) : null;
+  const local = url?.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+  if (!url || (url.protocol !== 'https:' && !local) || url.pathname !== '/' || url.search || url.hash || url.username) {
+    throw new Error('ARCHIE_WEB_URL must be an https origin without a path, like https://archie.example.com');
+  }
+  return url.origin;
 }
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -35,7 +53,10 @@ function effort(value) {
 function missingInputs(config) {
   const out = [];
   if (!config.archil.region) out.push('ARCHIL_REGION');
+  if (!config.archil.imageId) out.push('ARCHIE_SANDBOX_IMAGE_ID');
+  if (!config.web.origin) out.push('ARCHIE_WEB_URL');
   if (!config.slack.appId) out.push('SLACK_APP_ID');
+  if (!config.slack.clientId) out.push('SLACK_CLIENT_ID');
   if (!config.discord.appId) out.push('DISCORD_APP_ID');
   return out;
 }

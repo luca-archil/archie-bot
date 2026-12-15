@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up archie</title>
+<link rel="stylesheet" href="/xterm.css">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<main>
+  <header><strong>archie</strong><button id="logout" class="quiet" hidden>Sign out</button></header>
+  <p id="notice" role="alert" hidden></p>
+
+  <section id="welcome" hidden>
+    <h1 id="welcome-title">Set up archie</h1>
+    <p id="welcome-text"></p>
+    <button id="connect" hidden>Continue</button>
+  </section>
+
+  <ol id="steps" hidden>
+    <li id="step-machine">
+      <h2>Your machine</h2>
+      <p id="machine-text"></p>
+      <button id="machine-start">Create my machine</button>
+    </li>
+    <li id="step-claude">
+      <h2>Sign in to Claude</h2>
+      <p id="claude-text"></p>
+      <div id="claude-ways">
+        <p>You're signing in to Claude Code on your own machine. archie never sees your Claude login.</p>
+        <button id="login">Sign in with my Claude plan</button>
+        <details id="own-key">
+          <summary>Use an Anthropic API key instead</summary>
+          <p>Anthropic bills you for what your bots use. The key is stored encrypted and added to requests on their way to Anthropic; it never enters your machine. Make one just for archie in the <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">Claude Console</a>.</p>
+          <form id="key-form">
+            <label for="key">API key</label>
+            <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api…" required>
+            <button>Check and save</button>
+          </form>
+        </details>
+      </div>
+      <div id="terminal-box" hidden>
+        <p id="terminal-text">Open the link below, approve, and paste the code it gives you back here.</p>
+        <div id="terminal"></div>
+        <button id="login-cancel" class="quiet">Cancel</button>
+      </div>
+      <div class="row">
+        <button id="check" class="quiet" hidden>Check again</button>
+        <button id="key-remove" class="quiet" hidden>Remove my API key</button>
+      </div>
+    </li>
+    <li id="step-bot">
+      <h2>Your first bot</h2>
+      <ul id="bots"></ul>
+      <form id="bot-form">
+        <label for="bot-name">Name</label>
+        <input id="bot-name" maxlength="40" pattern="[a-z0-9][a-z0-9\-]*" autocomplete="off" autocapitalize="none" required aria-describedby="name-hint">
+        <small id="name-hint">Lowercase letters, numbers and dashes.</small>
+        <label for="bot-template">Start from</label>
+        <select id="bot-template"></select>
+        <label for="bot-job">Its job</label>
+        <textarea id="bot-job" rows="5" maxlength="4000" required></textarea>
+        <button>Create bot</button>
+      </form>
+    </li>
+  </ol>
+</main>
+</body>
+</html>

@@ -14,6 +14,7 @@
 //     a disk. Deleting a user deletes the home disk by id without reading it.
 import { randomUUID } from 'node:crypto';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
+import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
 export class OwnershipError extends Error {}
 
@@ -67,10 +68,12 @@ const STDERR_KEEP = 4096;
  * @param {string} [o.groupBin]   sandbox/run-group in the image
  * @param {{ waitMs?: number, retryMs?: number, callMs?: number }} [o.settle]  how long runBot tries to confirm that a
  *   run is over before reporting it unresolved: attempts of at most callMs, retryMs apart, for waitMs
+ * @param {(userId: string) => Promise<string|null>} [o.claudeKey]  the user's own Anthropic API key, if they use one
+ *   instead of a Claude plan. It goes only into the sandbox's egress policy; inside there is a placeholder.
  */
 export function createProvisioner({
   api, store, imageId, names = namesFor(), sandbox = {}, network = DEFAULT_NETWORK, runnerBin = 'archie-cc-run',
-  groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {},
+  groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {}, claudeKey = async () => null,
 }) {
   if (!api || !store) throw new TypeError('api and store are required');
   if (!imageId) throw new TypeError('imageId is required (build it with buildSandboxImage)');
@@ -142,6 +145,8 @@ export function createProvisioner({
     if (s?.status !== 'running') throw new Error(`sandbox ${s?.id} is ${s?.status}, expected running`);
     return assertMounts(s, mounts);
   }
+
+  const networkOf = async (userId) => networkWithKey(network, await claudeKey(userId));
 
   async function stop(s) {
     if (DOWN.has(s.status)) return;
@@ -285,6 +290,7 @@ export function createProvisioner({
       user = await loadUser(userId);
       const mounts = mountsFor(user, bots);
       if (!s) {
+        const policy = await networkOf(userId);
         s = await api.createSandbox({
           name: names.sandbox(userId),
           imageId,
@@ -295,7 +301,7 @@ export function createProvisioner({
           onTimeout: 'pause',
           mounts,
           labels: { ...labels, ...names.sandboxLabels(userId) },
-          ...(network ? { network } : {}),
+          ...(policy ? { network: policy } : {}),
         });
         // Recorded before its state is checked, so a failed one can be retried or deleted.
         await store.updateUser(userId, { sandboxId: s.id });
@@ -323,8 +329,11 @@ export function createProvisioner({
       await api.putFile(d.id, `profile/${file}`, text, { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 });
     }),
 
-    /** Create the bot's disk and mount it into the user's sandbox (a stop + cold start). */
-    addBot: (userId, botId) => exclusive(userId, async () => {
+    /**
+     * Create the bot's disk and mount it into the user's sandbox (a stop + cold start). `agents` is the text of its
+     * AGENTS.md (its job), written before the disk is mounted.
+     */
+    addBot: (userId, botId, { agents } = {}) => exclusive(userId, async () => {
       const bot = await loadBot(userId, botId);
       if (bot.deleted) throw new Error(`bot ${botId} is deleted`);
       const user = await loadUser(userId);
@@ -333,6 +342,7 @@ export function createProvisioner({
       await checkDisks(user, await store.listBotDisks(userId));
       const diskId = bot.diskId
         ?? await createDisk(names.botDisk(botId), (id) => store.updateBot(botId, { diskId: id }));
+      if (agents !== undefined) await api.putFile(diskId, 'AGENTS.md', agents, { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 });
       await restart(s, mountsFor(user, await store.listBotDisks(userId)));
       return { diskId, path: names.botPath(botId) };
     }),
@@ -380,6 +390,7 @@ export function createProvisioner({
         if (resumeSessionId) argv.push('--resume', resumeSessionId);
         if (maxTurns) argv.push('--max-turns', String(maxTurns));
         if (claudeBin) argv.push('--claude', claudeBin);
+        if (await claudeKey(userId)) argv.push('--own-api-key', KEY_PLACEHOLDER);
 
         let result = null;
         let exitCode = null;
@@ -431,6 +442,76 @@ export function createProvisioner({
         if (failure && !result) throw failure;
         return { result, exitCode, runnerError: result ? null : (stderr.trim() || 'archie-cc-run gave no result'), textError, unresolved: !over, wakeMs };
       }),
+
+    /**
+     * Open Anthropic's own sign-in (`claude auth login`, nothing else) on a terminal in the user's sandbox. It holds
+     * the user's lock: no bot runs while the person types, and it waits for, or is refused by, a run that isn't over.
+     * What is typed and printed passes through here and is never stored or logged.
+     * @param {{ cols: number, rows: number, onOutput: (data: Uint8Array) => void, signal?: AbortSignal, maxMs?: number }} o
+     * @returns {Promise<{ write: (text: string) => Promise<void>, resize: (size: {cols: number, rows: number}) => Promise<void>,
+     *   close: () => void, done: Promise<{ exitCode: number|null }> }>}  done: after every process of it is gone
+     */
+    openLogin: (userId, { cols, rows, onOutput, signal, maxMs = 10 * 60_000 }) => new Promise((opened, failed) => {
+      let finish;
+      const done = new Promise((r) => { finish = r; });
+      exclusive(userId, async () => {
+        signal?.throwIfAborted();
+        const s = await wake(await loadUser(userId));
+        signal?.throwIfAborted();
+        const handle = randomUUID();
+        let exitCode = null;
+        let close;
+        const closed = new Promise((r) => { close = r; });
+        const timer = setTimeout(close, maxMs);
+        signal?.addEventListener('abort', close, { once: true });
+        try {
+          const term = await api.openTerminal(s.id, [groupBin, 'start', handle, RUN_USER.name, ...LOGIN_ARGV], {
+            user: 'root', cwd: '/', cols, rows, timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S,
+          });
+          opened({ write: (text) => term.write(text), resize: (size) => term.resize(size), close, done });
+          const pump = (async () => {
+            for await (const { data } of term.output) onOutput(data);
+            ({ exitCode } = await term.wait());
+          })();
+          pump.catch(() => {}); // a broken connection: ended below like a close
+          await Promise.race([pump.catch(() => {}), closed]);
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', close);
+          // Nothing of it may outlive the lock. If that can't be confirmed, the sandbox is stopped instead.
+          if (!await confirmEnded(s.id, handle)) await stop(await api.getSandbox(s.id));
+        }
+        return exitCode;
+      }).then((exitCode) => finish({ exitCode }), (err) => { failed(err); finish({ exitCode: null }); });
+    }),
+
+    /**
+     * Ask Claude Code for a one-word reply, with no tools, to see whether the user's sign-in or key works.
+     * @returns {Promise<{ ok: boolean, reason: string|null, detail: string|null }>}  see readCheck()
+     */
+    checkClaude: (userId) => exclusive(userId, async () => {
+      const s = await wake(await loadUser(userId));
+      const ownKey = !!await claudeKey(userId);
+      const handle = randomUUID();
+      let stdout = '';
+      let exitCode;
+      try {
+        const proc = await api.run(s.id, [groupBin, 'start', handle, RUN_USER.name, 'env', ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : []), ...CHECK_ARGV],
+          { user: 'root', cwd: '/', timeoutSeconds: 120 });
+        const dec = new TextDecoder();
+        for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
+        ({ exitCode } = await proc.wait());
+      } finally {
+        if (!await confirmEnded(s.id, handle)) await stop(await api.getSandbox(s.id));
+      }
+      return readCheck({ stdout, exitCode, ownKey });
+    }),
+
+    /** Put the user's current choice (own API key or not) into the sandbox's egress policy. No run is going on then. */
+    applyClaudeKey: (userId) => exclusive(userId, async () => {
+      const s = await wake(await loadUser(userId));
+      await api.updateNetwork(s.id, await networkOf(userId) ?? {});
+    }),
 
     /** Pause the user's sandbox (memory kept). No-op unless it is running. */
     pauseUser: (userId) => exclusive(userId, async () => {

@@ -19,10 +19,13 @@ export class FakeArchilError extends Error {
 }
 
 /**
- * @param {{ onRun?: (ctx: { sandbox: object, argv: string[], opts: object }) => Promise<{ stdout?: string, stderr?: string, exitCode?: number }> }} [o]
- *   onRun handles processes; the default prints nothing and exits 0.
+ * @param {{ onRun?: (ctx: { sandbox: object, argv: string[], opts: object }) => Promise<{ stdout?: string, stderr?: string, exitCode?: number }>,
+ *           onTerminal?: (t: { sandbox: object, argv: string[], opts: object, print: (s: string) => void,
+ *             exit: (code: number) => void, onInput: (fn: (s: string) => void) => void }) => void }} [o]
+ *   onRun handles processes; the default prints nothing and exits 0. onTerminal plays an interactive one; the
+ *   default exits at once. Typed text is not recorded in `calls`.
  */
-export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }) } = {}) {
+export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }), onTerminal = (t) => t.exit(0) } = {}) {
   const disks = new Map();
   const sandboxes = new Map();
   const images = new Map();
@@ -165,6 +168,40 @@ export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }) } = {})
         },
         kill: async () => {},
       };
+    },
+    async openTerminal(id, argv, opts = {}) {
+      calls.push(['openTerminal', id, [...argv], structuredClone(opts)]);
+      const s = get(id);
+      need(s, ['running'], 'open a terminal in');
+      const queue = [];
+      let wakeReader = () => {};
+      let code = null;
+      let input = () => {};
+      const enc = new TextEncoder();
+      let finished;
+      const over = new Promise((r) => { finished = r; });
+      const exit = (c) => { if (code === null) { code = c; wakeReader(); finished(); } };
+      onTerminal({ sandbox: info(s), argv: [...argv], opts, exit, onInput: (fn) => { input = fn; },
+        print: (text) => { if (code === null) { queue.push(enc.encode(text)); wakeReader(); } } });
+      return {
+        output: (async function* () {
+          for (;;) {
+            while (queue.length) yield { stream: 'stdout', data: queue.shift() };
+            if (code !== null) return;
+            await new Promise((r) => { wakeReader = r; });
+          }
+        })(),
+        write: async (text) => { if (code !== null) throw new Error('Process has exited'); input(text); },
+        resize: async (size) => { calls.push(['resize', id, size]); },
+        wait: async () => { await over; return { status: code === 0 ? 'completed' : 'failed', exitCode: code }; },
+        kill: async () => exit(137),
+      };
+    },
+    async updateNetwork(id, network) {
+      calls.push(['updateNetwork', id]);
+      const s = get(id);
+      need(s, ['running'], 'change the network of');
+      s.spec.network = structuredClone(network);
     },
     async buildImage({ dockerfile, contextDir }) {
       calls.push(['buildImage', { contextDir }]);

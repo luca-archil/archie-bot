@@ -11,6 +11,7 @@ is assumed to be a separate service (undecided item 2 below), so nothing here im
 | `packages/core` | Domain types (User, Identity, Bot, Connection, Trigger, Run), `Surface` and `Provider` interfaces, config loading | step 1 |
 | `packages/db` | Postgres schema as plain-SQL up/down migrations, migrator + CLI | step 1 |
 | `apps/gateway` | Stateless HTTP service for chat surfaces (health check only so far) | step 1 stub; Slack 4, Discord 5 |
+| `apps/web` | The page where a person connects their chat account, signs in to Claude on their own machine and makes a first bot ([apps/web/README.md](../apps/web/README.md)) | step 5 |
 | `apps/worker` | Queue consumer that wakes bot sandboxes and runs the runtime (stub) | step 1 stub; 3–4 |
 | `runtime` | **Frozen** (decision 6): the step-2 headless agent loop with its own file tools and an Anthropic API provider. Kept for its disk scope, run-log format and `Provider` interface (non-Claude providers later); not on the MVP path ([runtime/README.md](../runtime/README.md)) | step 2 |
 | `packages/provision` | Archil provisioning: per-user home + profile disks, one disk per bot, the per-user sandbox and its image; runs `archie-cc-run` in it; ownership guards ([packages/provision/README.md](../packages/provision/README.md)) | step 4 |
@@ -195,6 +196,22 @@ interval (e.g. 15 min free, 1 min paid).
   above; Free sandboxes get Archil's managed allowlist instead.
 - The image (`packages/provision/sandbox/Dockerfile`) is built by Archil from the Dockerfile and a build context
   holding the runner, so no registry is needed. It pins the same Claude Code as CI.
+
+### Sign-in and onboarding (`apps/web`, step 5)
+
+- A DM carries a **one-time connect link** (15 minutes) made for one Slack or Discord account. Its secret is in the
+  URL fragment, so link previews and access logs never see it. The person then signs in with Slack or Discord, and
+  the link counts only if that is the account it was made for. A two-hour session follows. The same link signs someone
+  in to Claude again later.
+- **Claude sign-in** is `claude auth login` on a terminal in the user's own sandbox, run as `archie` in its own
+  cgroup. It is the only command that terminal can run. Our services pass the bytes between the browser and the
+  sandbox and never read, keep or log them, and never open `~/.claude`. No bot runs meanwhile. `claude setup-token`
+  tokens are refused everywhere.
+- **Check:** one request with no tools. Stored: plan or API key, signed in yes/no, and when we last looked.
+- **Own API key instead:** sealed in a vault file outside Postgres, and added to requests to `api.anthropic.com` by
+  that user's sandbox egress policy. Inside the sandbox there is only a placeholder.
+- **Hard gate:** sign-in, check and API keys are refused unless `ARCHIE_GATE_PASSED_IMAGE_ID` is the sandbox image in
+  use, so an unset value or a new image closes them.
 
 ## MVP (concrete)
 

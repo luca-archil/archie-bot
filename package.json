@@ -13,7 +13,8 @@
     "runtime",
     "runtime-cc",
     "apps/gateway",
-    "apps/worker"
+    "apps/worker",
+    "apps/web"
   ],
   "scripts": {
     "test": "node --test --test-concurrency=1 \"packages/*/test/*.test.js\" \"apps/*/test/*.test.js\" \"runtime/test/*.test.js\" \"runtime-cc/test/*.test.js\"",
@@ -24,7 +25,8 @@
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
     "dev:gateway": "node --env-file-if-exists=.env apps/gateway/src/main.js",
-    "dev:worker": "node --env-file-if-exists=.env apps/worker/src/main.js"
+    "dev:worker": "node --env-file-if-exists=.env apps/worker/src/main.js",
+    "dev:web": "node --env-file-if-exists=.env apps/web/src/main.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

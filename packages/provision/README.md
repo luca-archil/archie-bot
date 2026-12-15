@@ -18,6 +18,11 @@ await prov.seedProfile(userId, 'index.md', text); // trusted writes to the profi
 await prov.addBot(userId, botId);                 // bot disk, remount (stop + cold start)
 const { result } = await prov.runBot(userId, botId, { event, onText });
 await prov.pauseUser(userId);                     // resumeUser, removeBot, deleteUser
+
+// Step 5 (src/claude-login.js). No bot runs meanwhile. Callers must refuse these until the gate has passed.
+const term = await prov.openLogin(userId, { cols, rows, onOutput, signal }); // `claude auth login` only; term.done
+await prov.checkClaude(userId);                   // one request, no tools → { ok, reason }
+await prov.applyClaudeKey(userId);                // own API key: added by the sandbox's egress policy, never inside
 ```
 
 | Guest path | Disk | Notes |
