@@ -129,6 +129,9 @@ const SANDBOX_RE = /sandbox required but unavailable/i;
 // "resets 3pm", "resets Mon 9:30am (Europe/Rome)": parsed into parts and rebuilt, never copied.
 const RESET_RE = /\bresets? (?:at |on )?(?:(mon|tue|wed|thu|fri|sat|sun)[a-z]{0,6} )?(\d{1,2})(?::(\d{2}))? ?(am|pm)(?: \(([A-Za-z]{1,20}(?:\/[A-Za-z_]{1,30})?)\))?/i;
 const DAYS = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
+// Time zones come from a closed set (IANA names this Node knows, plus UTC) and are replaced by the canonical
+// name from that set; anything else is dropped, so no text from the child is ever copied.
+const ZONES = new Map(['UTC', ...Intl.supportedValuesOf('timeZone')].map((z) => [z.toLowerCase(), z]));
 
 /** A reset time in seconds since the epoch, if it is a sane one (2020-2100). */
 function epochSeconds(v) {
@@ -143,7 +146,8 @@ function resetTextOf(said) {
   const hour = Number(h);
   if (hour < 1 || hour > 12 || (min !== undefined && Number(min) > 59)) return null;
   const time = `${hour}${min !== undefined ? `:${min}` : ''}${ampm.toLowerCase()}`;
-  return `${day ? `${DAYS[day.toLowerCase()]} ` : ''}${time}${tz ? ` (${tz})` : ''}`;
+  const zone = tz ? ZONES.get(tz.toLowerCase()) : undefined;
+  return `${day ? `${DAYS[day.toLowerCase()]} ` : ''}${time}${zone ? ` (${zone})` : ''}`;
 }
 
 /**

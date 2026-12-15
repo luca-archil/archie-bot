@@ -204,6 +204,22 @@ test('reset times are rebuilt from parsed parts or validated epochs; other diagn
 
   const tz = classify(state({ result: res("You've hit your weekly limit · resets Mon 9:30am (Europe/Rome)") }), proc());
   assert.equal(tz.limitHit.resetText, 'Mon 9:30am (Europe/Rome)');
+  const utc = classify(state({ result: res("You've hit your weekly limit · resets 3pm (utc)") }), proc());
+  assert.equal(utc.limitHit.resetText, '3pm (UTC)');
+
+  // A marker in the time-zone position: the time is kept, the zone dropped, from stderr and from result errors.
+  for (const zoneMarker of ['DummyMarker', 'Dummy/Marker']) {
+    const said = `You've hit your session limit · resets 3pm (${zoneMarker})`;
+    for (const c of [
+      classify(state({ result: res('x') }), proc({ stderr: said })),
+      classify(state({ result: { type: 'result', subtype: 'error_during_execution', is_error: true, errors: [said] } }), proc()),
+      classify(state({ result: res(said) }), proc()),
+    ]) {
+      assert.equal(c.reason, 'usage_limit');
+      assert.equal(c.limitHit.resetText, '3pm');
+      assert.ok(!JSON.stringify(c).includes('Dummy'), JSON.stringify(c));
+    }
+  }
 
   const marker = "You've hit your session limit · Resets at DUMMY RESET MARKER.";
   for (const c of [
