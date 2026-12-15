@@ -31,9 +31,13 @@ export async function writeBuildContext(repoRoot = REPO_ROOT) {
   return dir;
 }
 
-/** Build the image with Archil. Throws unless the build is ready. */
-export async function buildSandboxImage(api, { repoRoot = REPO_ROOT } = {}) {
-  const dockerfile = await readFile(path.join(SANDBOX_DIR, 'Dockerfile'), 'utf8');
+/**
+ * Build the image with Archil. Throws unless the build is ready. The same files give the same image id; `runId`
+ * adds a label that makes it a new one.
+ */
+export async function buildSandboxImage(api, { repoRoot = REPO_ROOT, runId } = {}) {
+  let dockerfile = await readFile(path.join(SANDBOX_DIR, 'Dockerfile'), 'utf8');
+  if (runId) dockerfile += `\nLABEL archie.run=${runId}\n`;
   const contextDir = await writeBuildContext(repoRoot);
   try {
     const image = await api.buildImage({ dockerfile, contextDir });

@@ -25,16 +25,16 @@
 import { shellQuote } from './shell.js';
 
 /**
- * @param {{ apiKey?: string, region?: string, client?: object }} opts
+ * @param {{ apiKey?: string, region?: string, baseUrl?: string, client?: object }} opts
  *   apiKey/region default to ARCHIL_API_KEY / ARCHIL_REGION (the SDK reads them too). In Spindle the key
  *   is a placeholder and the real one is added at egress.
  */
-export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, region = process.env.ARCHIL_REGION, client } = {}) {
+export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, region = process.env.ARCHIL_REGION, baseUrl, client } = {}) {
   if (!client) {
     if (!apiKey) throw new Error('ARCHIL_API_KEY is not set');
     if (!region) throw new Error('ARCHIL_REGION is not set');
     const { Archil } = await import('disk');
-    client = new Archil({ apiKey, region });
+    client = new Archil({ apiKey, region, ...(baseUrl ? { baseUrl } : {}) });
   }
   const info = (s) => ({
     id: s.id,
@@ -75,7 +75,16 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
       await (await client.disks.get(id)).putObject(key, text, { uid, gid, mode, contentType: 'text/plain' });
     },
     async createSandbox(spec) {
-      return info(await client.sandboxes.create({ ...spec, ...(spec.mounts ? { mounts: request(spec.mounts) } : {}) }));
+      // Not waiting in the create call: if the start fails or the wait breaks, the caller still gets the id.
+      const s = await client.sandboxes.create({ ...spec, ...(spec.mounts ? { mounts: request(spec.mounts) } : {}) }, { wait: false });
+      let now = s;
+      try {
+        for (let i = 0; now.status === 'pending' && i < 300; i++) {
+          await new Promise((r) => { setTimeout(r, 1000); });
+          now = await sandbox(s.id);
+        }
+      } catch { /* still pending as far as we know; the caller records the id and checks the state */ }
+      return info(now);
     },
     async getSandbox(id) {
       try {

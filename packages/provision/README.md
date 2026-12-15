@@ -60,12 +60,14 @@ only on a cold start, state transitions, and delete only when stopped.
   and rules can't see. Inside Claude's Bash sandbox it must fail to read the sibling and the login; run directly by
   the same user, it must succeed, so the refusal is the sandbox's doing. Until it passes, no bot gets a real login with Bash.
 
-```sh
-ARCHIL_API_KEY=… ARCHIL_REGION=aws-us-east-1 node packages/provision/scripts/sandbox-gate.mjs --out gate.log
-ARCHIL_API_KEY=… ARCHIL_REGION=aws-us-east-1 node packages/provision/scripts/provision-repro.mjs --out repro.json
-```
+Both run through `scripts/shared-account.mjs`: a local guard
+(`scripts/lib/archil-guard.mjs`) holds the key, allows only the planned names to be created and only this run's ids
+to be changed, and stops on any unclear create. The scripts refuse to reach Archil without it.
 
-Set `ARCHIE_SANDBOX_IMAGE_ID` to reuse a built image.
+```sh
+# runs the gate, then the repro if it passed; needs ARCHIL_API_KEY
+node --use-system-ca packages/provision/scripts/shared-account.mjs run --plan PLAN.json --plan-sha256 HEX --commit SHA --dir OUT
+```
 
 ## Not verified yet (needs the key)
 

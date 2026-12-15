@@ -3,7 +3,7 @@
 // user's sandbox for each, pause and resume, delete everything, and check nothing is left. Prints a JSON report
 // with timings, including cold wake (resume from pause) and cold start (start from stopped).
 //
-//   ARCHIL_API_KEY=… ARCHIL_REGION=aws-us-east-1 node packages/provision/scripts/provision-repro.mjs [--out FILE]
+// For real it is run by shared-account.mjs, which puts a guard in front of Archil; it refuses to run without one.
 //   node packages/provision/scripts/provision-repro.mjs --fake     dry run against the in-memory fake
 //
 // Resources are named archie-test-* and labelled with this run's tag; cleanup runs even if a step fails.
@@ -18,6 +18,10 @@ import {
 import { createFakeArchil } from '../src/fake-archil.js';
 
 const { values } = parseArgs({ options: { fake: { type: 'boolean', default: false }, out: { type: 'string' } } });
+if (!values.fake && (!process.env.ARCHIE_GUARD_URL || !process.env.ARCHIE_SANDBOX_IMAGE_ID || !process.env.ARCHIE_IDS)) {
+  console.error('provision-repro: run it through shared-account.mjs, or with --fake');
+  process.exit(2);
+}
 const report = { mode: values.fake ? 'fake' : 'archil', steps: [], timingsMs: {}, ok: false };
 const time = async (label, fn) => {
   const t0 = performance.now();
@@ -38,18 +42,17 @@ const api = values.fake
       ? { stdout: JSON.stringify({ type: 'result', status: 'succeeded', reply: 'fake' }) + '\n' }
       : { exitCode: argv[0] === 'touch' ? 1 : 0 }),
   })
-  : await createArchilApi();
+  : await createArchilApi({ baseUrl: process.env.ARCHIE_GUARD_URL });
 const tag = randomBytes(4).toString('hex');
 const names = namesFor('archie-test');
 const store = createMemoryStore();
-const userId = randomUUID();
-const bots = [randomUUID(), randomUUID()];
+const [userId, ...bots] = values.fake ? [randomUUID(), randomUUID(), randomUUID()] : process.env.ARCHIE_IDS.split(',');
 store.addUser(userId);
 for (const b of bots) store.addBot(b, userId);
 
 let prov;
 try {
-  const imageId = process.env.ARCHIE_SANDBOX_IMAGE_ID || await time('build image', () => buildSandboxImage(api));
+  const imageId = values.fake ? await time('build image', () => buildSandboxImage(api)) : process.env.ARCHIE_SANDBOX_IMAGE_ID;
   prov = createProvisioner({ api, store, imageId, names, labels: { repro: tag } });
 
   await time('provision user (home + profile disks, sandbox)', () => prov.provisionUser(userId));

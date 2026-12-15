@@ -129,6 +129,15 @@ test('migration 0002 down refuses while users have recorded Archil resources', a
     const { rows } = await db.query('SELECT home_disk_id FROM users WHERE id = $1', [u]);
     assert.equal(rows[0].home_disk_id, 'dsk-h');
     await db.query('UPDATE users SET home_disk_id = NULL');
+    // An open launch alone also blocks it, and nothing is lost.
+    const b = randomUUID();
+    await db.query("INSERT INTO bots (id, user_id, name) VALUES ($1, $2, 'b')", [b, u]);
+    const launch = { handle: randomUUID(), userId: u, botId: b, sandboxId: 'sbx-1', runId: 'r1' };
+    const store = createPgStore(db);
+    await store.addLaunch(launch);
+    await assert.rejects(migrateDown(db), /recorded Archil resources/);
+    assert.deepEqual(await store.listLaunches(u), [launch]);
+    await store.removeLaunch(launch.handle);
     await migrateDown(db);
   } finally {
     await db.close();

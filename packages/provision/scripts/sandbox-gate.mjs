@@ -7,28 +7,27 @@
 // leaves evidence (src/gate.js) that sandboxed Bash worked and every denial was enforced. No real Claude login:
 // the test talks to a local mock Messages API with a dummy key. Everything is deleted afterwards, by recorded id.
 //
-//   ARCHIL_API_KEY=… ARCHIL_REGION=aws-us-east-1 node packages/provision/scripts/sandbox-gate.mjs [--out FILE]
+// Run by shared-account.mjs, which puts a guard in front of Archil; it refuses to run without one.
 // Exit code 0 = gate passed and everything cleaned up.
 import { parseArgs } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import {
-  createArchilApi, createProvisioner, createMemoryStore, buildSandboxImage, namesFor, gateVerdict, GUEST, RUN_USER,
+  createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, GUEST, RUN_USER,
 } from '../src/index.js';
 
 const { values } = parseArgs({ options: { out: { type: 'string' } } });
 const log = [];
 const say = (s) => { log.push(s); process.stdout.write(s + '\n'); };
 
-if (!process.env.ARCHIL_API_KEY || !process.env.ARCHIL_REGION) {
-  console.error('sandbox-gate: needs ARCHIL_API_KEY and ARCHIL_REGION (a test Archil account)');
+if (!process.env.ARCHIE_GUARD_URL || !process.env.ARCHIE_SANDBOX_IMAGE_ID || !process.env.ARCHIE_IDS) {
+  console.error('sandbox-gate: run it through shared-account.mjs');
   process.exit(2);
 }
-const api = await createArchilApi();
+const api = await createArchilApi({ baseUrl: process.env.ARCHIE_GUARD_URL });
 const names = namesFor('archie-gate');
 const store = createMemoryStore();
-const userId = randomUUID();
-const [bot, sibling] = [randomUUID(), randomUUID()];
+const [userId, bot, sibling] = process.env.ARCHIE_IDS.split(',');
 store.addUser(userId);
 store.addBot(bot, userId);
 store.addBot(sibling, userId);
@@ -48,7 +47,7 @@ async function sh(argv, { quiet = false, ...opts } = {}) {
 }
 
 try {
-  const imageId = process.env.ARCHIE_SANDBOX_IMAGE_ID || (say('building the sandbox image…'), await buildSandboxImage(api));
+  const imageId = process.env.ARCHIE_SANDBOX_IMAGE_ID;
   say(`image: ${imageId}`);
   prov = createProvisioner({ api, store, imageId, names, labels: { gate: nonce } });
   await prov.provisionUser(userId);
