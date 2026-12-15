@@ -39,10 +39,12 @@ const result = await runBot({
 
 ## Files and safety
 - Only `/mnt/archil/bot` (read/write) and `/mnt/archil/user` (read-only) are reachable.
-- **The boundary is a filesystem.** By default each disk must be the top of its own mount, a whole
-  filesystem (checked in `/proc/self/mountinfo`), as an Archil disk is. Then `rename(2)` and
-  `link(2)` can't move a folder out of the disk or give outside data a name inside it. Every folder
-  and file opened must be on the disk's own device, so mounts nested inside a disk are refused.
+- **The boundary is a mount.** By default each disk must be the top of its own mount of a whole
+  filesystem, as an Archil disk is. That's checked in `/proc/self/mountinfo` against the opened root
+  handle's mount ID, not its path. Then `rename(2)` and `link(2)` can't move a folder out of the disk
+  or give outside data a name inside it. Every folder and file opened must be on the disk's own mount,
+  compared by mount ID from `/proc/self/fdinfo`, not `st_dev`. So any mount nested inside a disk is
+  refused, including a bind mount of the same filesystem.
 - **Local folders need an opt-in:** `allowSharedFilesystem: true` (CLI: `--local-folders`), used by
   the tests and local runs. On a shared filesystem another writer could move an open folder out of the
   tree, so use it only on a machine you trust.
