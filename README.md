@@ -35,6 +35,11 @@ To run the tests against a real Postgres instead of PGlite, set `TEST_DATABASE_U
 own `archie_test_<random>` schema and drops only that, but use a database meant for tests anyway. CI uses a
 separate `archie_test` database, and smoke-tests the migrate CLI on a clean one.
 
+## CI
+
+The workflow lives at `docs/ci.yml.example` until someone with permission to push workflow files moves it to
+`.github/workflows/ci.yml`. It runs lint, the tests on a Postgres 16 service, and `scripts/migrate-smoke.sh`.
+
 ## Migrations
 
 Plain SQL in `packages/db/migrations/NNNN_name.up.sql` and `NNNN_name.down.sql`; every migration needs both.

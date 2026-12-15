@@ -1,3 +1,5 @@
+# GitHub Actions workflow, parked here because the bot that pushed this branch may not create workflow files.
+# To enable CI: git mv docs/ci.yml.example .github/workflows/ci.yml (needs a push with the workflows permission).
 name: CI
 
 on:
