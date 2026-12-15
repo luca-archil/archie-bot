@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createAnthropicProvider, TOOL_DEFS } from '@archie/runtime';
-import { buildRequest, parseResponse, DEFAULTS } from '../src/providers/anthropic.js';
+import { buildRequest, parseResponse, parseUsage, DEFAULTS } from '../src/providers/anthropic.js';
 
 const apiResponse = (over = {}) => ({
   model: 'claude-opus-5-5',
@@ -70,8 +70,8 @@ test('parseResponse: neutral blocks, native content kept, usage includes cache t
 
 test('parseResponse: stop reasons, refusal category, unknown blocks ignored', () => {
   const stop = (s) => parseResponse(apiResponse({ stop_reason: s })).stopReason;
-  assert.deepEqual(['end_turn', 'stop_sequence', 'tool_use', 'max_tokens', 'refusal', 'pause_turn', 'something_new'].map(stop),
-    ['end', 'end', 'tool_use', 'max_tokens', 'refusal', 'pause', 'end']);
+  assert.deepEqual(['end_turn', 'stop_sequence', 'tool_use', 'max_tokens', 'model_context_window_exceeded', 'refusal', 'pause_turn', 'something_new'].map(stop),
+    ['end', 'end', 'tool_use', 'max_tokens', 'max_tokens', 'refusal', 'pause', 'end']);
   const refused = parseResponse(apiResponse({ stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber' }, content: [] }));
   assert.equal(refused.detail, 'cyber');
   const fallback = parseResponse(apiResponse({
@@ -92,4 +92,24 @@ test('step() calls beta.messages.create with the request and passes the abort si
   assert.equal(turn.stopReason, 'end');
   assert.equal(seen[0].body.output_config.effort, 'high');
   assert.equal(seen[0].options.signal, signal);
+});
+
+test('usage after a server-side fallback counts every attempt (usage.iterations), not just the served one', () => {
+  const response = apiResponse({
+    stop_reason: 'end_turn',
+    model: 'claude-opus-4-8',
+    usage: {
+      // top level: only the attempt that produced the message
+      input_tokens: 40, output_tokens: 300, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+      iterations: [
+        { type: 'message', input_tokens: 1000, output_tokens: 120, cache_read_input_tokens: 5000, cache_creation_input_tokens: 0 },
+        { type: 'fallback_message', input_tokens: 40, output_tokens: 300, cache_read_input_tokens: 0, cache_creation_input_tokens: 6000 },
+      ],
+    },
+  });
+  assert.deepEqual(parseResponse(response).usage, { inputTokens: 12040, outputTokens: 420, cacheReadTokens: 5000, cacheWriteTokens: 6000 });
+  // Without iterations the top-level counters are used.
+  assert.deepEqual(parseUsage({ input_tokens: 5, output_tokens: 1 }), { inputTokens: 5, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  assert.deepEqual(parseUsage({ input_tokens: 5, output_tokens: 1, iterations: [] }), { inputTokens: 5, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  assert.deepEqual(parseUsage(undefined), { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
 });

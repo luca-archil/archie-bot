@@ -18,6 +18,7 @@ const STOP_REASONS = {
   stop_sequence: 'end',
   tool_use: 'tool_use',
   max_tokens: 'max_tokens',
+  model_context_window_exceeded: 'max_tokens', // also cut off: same handling
   refusal: 'refusal',
   pause_turn: 'pause',
 };
@@ -93,20 +94,31 @@ export function parseResponse(response) {
     else if (block.type === 'tool_use') content.push({ type: 'tool_call', id: block.id, name: block.name, input: block.input });
     // thinking, fallback and any newer block types live only in `native`
   }
-  const u = response.usage ?? {};
-  const cacheRead = u.cache_read_input_tokens ?? 0;
-  const cacheWrite = u.cache_creation_input_tokens ?? 0;
   return {
     content,
     native: { provider: 'anthropic', content: response.content },
     stopReason: STOP_REASONS[response.stop_reason] ?? 'end',
-    usage: {
-      inputTokens: (u.input_tokens ?? 0) + cacheRead + cacheWrite,
-      outputTokens: u.output_tokens ?? 0,
-      cacheReadTokens: cacheRead,
-      cacheWriteTokens: cacheWrite,
-    },
+    usage: parseUsage(response.usage),
     model: response.model,
     detail: response.stop_reason === 'refusal' ? (response.stop_details?.category ?? null) : null,
   };
+}
+
+/**
+ * Token usage for the whole call. After a server-side fallback the top-level counters cover only the
+ * attempt that produced the message; `usage.iterations` lists every attempt (declined ones too) and is
+ * the source of truth when present.
+ */
+export function parseUsage(u = {}) {
+  const attempts = Array.isArray(u?.iterations) && u.iterations.length ? u.iterations : [u ?? {}];
+  const total = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  for (const a of attempts) {
+    const cacheRead = a.cache_read_input_tokens ?? 0;
+    const cacheWrite = a.cache_creation_input_tokens ?? 0;
+    total.inputTokens += (a.input_tokens ?? 0) + cacheRead + cacheWrite;
+    total.outputTokens += a.output_tokens ?? 0;
+    total.cacheReadTokens += cacheRead;
+    total.cacheWriteTokens += cacheWrite;
+  }
+  return total;
 }
