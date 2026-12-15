@@ -39,6 +39,7 @@ await prov.pauseUser(userId);                     // resumeUser, removeBot, dele
 | The real `archie-cc-run` works with the argv the provisioner sends, each bot on its own disk | `local-run.test.js` |
 | Ending a run kills exactly its processes, detached ones included, and a late start is refused | `run-group` test on real cgroups (needs root: runs in CI) |
 | Mount changes wait until a run is confirmed over. If it can't be, `runBot` reports it as unresolved, and pause, add, remove, delete and that bot's next run throw `UnresolvedRunError` until a later call confirms it | concurrency, `onText`, broken-connection and unresolved-run tests |
+| That survives a worker restart: each launch is recorded in `run_launches` with its sandbox id before the exec, and only evidence from that sandbox clears it | restart, changed-sandbox and store-failure tests |
 | A paused sandbox is resumed only if its mounts and disks check out | paused-sandbox test |
 | Mount requests have the shape Archil takes | adapter test with the real SDK against a local server |
 | Deleting a user leaves nothing behind | delete test, repro dry run |

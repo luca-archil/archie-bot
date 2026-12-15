@@ -7,6 +7,9 @@
 //   getBot(botId)              → { id, userId, diskId, deleted } | null
 //   updateBot(botId, patch)    patch keys: diskId
 //   listBotDisks(userId)       → [{ id, diskId }] for the user's bots that have a disk, oldest first
+//   addLaunch({ handle, userId, botId, sandboxId, runId })   a run about to be sent to that sandbox
+//   removeLaunch(handle)       once the run is confirmed over (no error if it's already gone)
+//   listLaunches(userId)       → the user's launches not confirmed over, oldest first
 
 const USER_COLS = { homeDiskId: 'home_disk_id', profileDiskId: 'profile_disk_id', sandboxId: 'sandbox_id' };
 const BOT_COLS = { diskId: 'disk_id' };
@@ -47,6 +50,18 @@ export function createPgStore(db) {
         'SELECT id, disk_id FROM bots WHERE user_id = $1 AND disk_id IS NOT NULL ORDER BY created_at, id', [userId]);
       return rows.map((r) => ({ id: r.id, diskId: r.disk_id }));
     },
+    async addLaunch({ handle, userId, botId, sandboxId, runId }) {
+      await db.query('INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id) VALUES ($1, $2, $3, $4, $5)',
+        [handle, userId, botId, sandboxId, runId]);
+    },
+    async removeLaunch(handle) {
+      await db.query('DELETE FROM run_launches WHERE handle = $1', [handle]);
+    },
+    async listLaunches(userId) {
+      const { rows } = await db.query(
+        'SELECT handle, user_id, bot_id, sandbox_id, run_id FROM run_launches WHERE user_id = $1 ORDER BY created_at, handle', [userId]);
+      return rows.map((r) => ({ handle: r.handle, userId: r.user_id, botId: r.bot_id, sandboxId: r.sandbox_id, runId: r.run_id }));
+    },
   };
 }
 
@@ -54,6 +69,7 @@ export function createPgStore(db) {
 export function createMemoryStore() {
   const users = new Map();
   const bots = new Map();
+  const launches = new Map();
   let seq = 0;
   return {
     users,
@@ -79,5 +95,11 @@ export function createMemoryStore() {
       return [...bots.values()].filter((b) => b.userId === userId && b.diskId)
         .sort((a, b) => a.seq - b.seq).map((b) => ({ id: b.id, diskId: b.diskId }));
     },
+    async addLaunch({ handle, userId, botId, sandboxId, runId }) {
+      if (launches.has(handle)) throw new Error(`launch ${handle} already recorded`);
+      launches.set(handle, { handle, userId, botId, sandboxId, runId });
+    },
+    async removeLaunch(handle) { launches.delete(handle); },
+    async listLaunches(userId) { return [...launches.values()].filter((l) => l.userId === userId).map((l) => ({ ...l })); },
   };
 }

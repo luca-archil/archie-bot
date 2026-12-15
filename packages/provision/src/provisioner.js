@@ -76,8 +76,8 @@ export function createProvisioner({
   if (!imageId) throw new TypeError('imageId is required (build it with buildSandboxImage)');
   const shape = { ...DEFAULT_SANDBOX, ...sandbox };
   const { waitMs, retryMs, callMs } = { waitMs: 60_000, retryMs: 5000, callMs: 20_000, ...settle };
-  /** userId → Map(handle → { botId, runId }): runs not confirmed over. In-process, like the locks. */
-  const unresolved = new Map();
+  /** Handles of runs this process is driving right now. Every other launch in the store is one to settle. */
+  const active = new Set();
   const locks = new Map();
   const lock = (userId) => {
     if (!locks.has(userId)) locks.set(userId, new RwLock());
@@ -174,7 +174,9 @@ export function createProvisioner({
 
   async function ownedSandbox(user) {
     if (!user.sandboxId) return null;
-    const s = await api.getSandbox(user.sandboxId);
+    return assertOwned(await api.getSandbox(user.sandboxId), user);
+  }
+  function assertOwned(s, user) {
     if (!s) return null;
     const want = names.sandboxLabels(user.id);
     if (s.name !== names.sandbox(user.id) || Object.entries(want).some(([k, v]) => s.labels[k] !== v)) {
@@ -237,22 +239,25 @@ export function createProvisioner({
   }
 
   /**
-   * Try once more to confirm earlier unresolved runs (one bot's, or all of the user's). Throws
-   * UnresolvedRunError if any still can't be. A paused sandbox is resumed for it: pausing keeps processes.
+   * Try once more to confirm earlier launches still on record (one bot's, or all of the user's), including ones
+   * from before this process started. Throws UnresolvedRunError if any still can't be. Evidence counts only from
+   * the sandbox the run was launched in. A paused one is resumed for it, since pausing keeps processes.
    */
   async function settleEarlier(user, botId = null) {
-    const runs = unresolved.get(user.id);
-    for (const [handle, run] of [...(runs ?? [])]) {
-      if (botId && run.botId !== botId) continue;
-      let over = false;
+    for (const run of await store.listLaunches(user.id)) {
+      if ((botId && run.botId !== botId) || active.has(run.handle)) continue;
+      let over;
       let cause;
       try {
-        let s = await ownedSandbox(user);
-        if (s?.status === 'paused') s = await wakeOnce(user);
-        over = !s || DOWN.has(s.status) || await endRun(s.id, handle);
-      } catch (err) { cause = err; }
-      if (!over) throw new UnresolvedRunError(`an earlier run (${run.runId}) of bot ${run.botId} may still be running; nothing changed`, { cause });
-      runs.delete(handle);
+        let s = assertOwned(await api.getSandbox(run.sandboxId), user);
+        if (s?.status === 'paused' && s.id === user.sandboxId) s = await wakeOnce(user);
+        over = !s || DOWN.has(s.status) || await endRun(s.id, run.handle);
+        if (over) await store.removeLaunch(run.handle);
+      } catch (err) {
+        over = false;
+        cause = err;
+      }
+      if (!over) throw new UnresolvedRunError(`an earlier run (${run.runId}) of bot ${run.botId} may still be running in sandbox ${run.sandboxId}; nothing changed`, { cause });
     }
   }
   /** An operation that must not overlap a run: waits for runs, and refuses while one is unresolved. */
@@ -393,26 +398,34 @@ export function createProvisioner({
           }
           else if (msg?.type === 'result') { result = { ...msg }; delete result.type; }
         };
+        // On record before Archil can accept the exec, so a crash from here on still leaves the run to settle.
+        await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId });
+        active.add(handle);
         let failure = null;
+        let over;
         try {
-          const proc = await api.run(s.id, argv, {
-            user: 'root', cwd: '/', timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S, // run-group drops to RUN_USER
-          });
-          for await (const { stream, data } of proc.output) {
-            if (stream === 'stderr') { stderr = (stderr + errDec.decode(data, { stream: true })).slice(-STDERR_KEEP); continue; }
-            pending += dec.decode(data, { stream: true });
-            let i;
-            while ((i = pending.indexOf('\n')) >= 0) { take(pending.slice(0, i)); pending = pending.slice(i + 1); }
+          try {
+            const proc = await api.run(s.id, argv, {
+              user: 'root', cwd: '/', timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S, // run-group drops to RUN_USER
+            });
+            for await (const { stream, data } of proc.output) {
+              if (stream === 'stderr') { stderr = (stderr + errDec.decode(data, { stream: true })).slice(-STDERR_KEEP); continue; }
+              pending += dec.decode(data, { stream: true });
+              let i;
+              while ((i = pending.indexOf('\n')) >= 0) { take(pending.slice(0, i)); pending = pending.slice(i + 1); }
+            }
+            take(pending);
+            ({ exitCode } = await proc.wait());
+          } catch (err) {
+            failure = err; // even a refused start is checked below: it may have gone through before the error
           }
-          take(pending);
-          ({ exitCode } = await proc.wait());
-        } catch (err) {
-          failure = err; // even a refused start is checked below: it may have gone through before the error
+          over = await confirmEnded(s.id, handle);
+          // If clearing the record fails, the run stays unresolved and a later call confirms it again.
+          if (over) over = await store.removeLaunch(handle).then(() => true, () => false);
+        } finally {
+          active.delete(handle);
         }
-        const over = await confirmEnded(s.id, handle);
         if (!over) {
-          if (!unresolved.has(userId)) unresolved.set(userId, new Map());
-          unresolved.get(userId).set(handle, { botId, runId });
           if (!result) throw new UnresolvedRunError(`run ${runId} could not be confirmed over`, { cause: failure });
         }
         if (failure && !result) throw failure;

@@ -29,6 +29,15 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await store.updateBot(b1, { diskId: 'dsk-b1' });
     assert.deepEqual(await store.listBotDisks(u), [{ id: b1, diskId: 'dsk-b1' }, { id: b2, diskId: 'dsk-b2' }]);
     assert.deepEqual(await store.getBot(b1), { id: b1, userId: u, diskId: 'dsk-b1', deleted: false });
+    const launch = { handle: randomUUID(), userId: u, botId: b1, sandboxId: 'sbx-1', runId: 'r1' };
+    await store.addLaunch(launch);
+    assert.deepEqual(await store.listLaunches(u), [launch]);
+    await assert.rejects(store.addLaunch(launch), /unique|duplicate/i);
+    await assert.rejects(db.query('DELETE FROM users WHERE id = $1', [u]), /foreign key/i, 'an open launch blocks deleting the user');
+    await assert.rejects(store.addLaunch({ ...launch, handle: randomUUID(), botId: randomUUID() }), /foreign key/i);
+    await store.removeLaunch(launch.handle);
+    await store.removeLaunch(launch.handle);
+    assert.deepEqual(await store.listLaunches(u), []);
     await store.updateUser(u, { sandboxId: null });
     assert.equal((await store.getUser(u)).sandboxId, null);
 

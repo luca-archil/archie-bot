@@ -7,7 +7,7 @@ import { migrateUp, migrateDown, listMigrations, appliedVersions, MIGRATIONS_DIR
 import { TRIGGER_KINDS, RUN_STATUSES, SURFACES, USAGE_KINDS } from '@archie/core';
 import { openTestDb, tableNames } from './helpers.js';
 
-const TABLES = ['bot_connections', 'bots', 'connections', 'identities', 'runs', 'schema_migrations', 'triggers', 'usage_events', 'users'];
+const TABLES = ['bot_connections', 'bots', 'connections', 'identities', 'run_launches', 'runs', 'schema_migrations', 'triggers', 'usage_events', 'users'];
 
 test('schema migrates up, down and up again', async () => {
   const db = await openTestDb();

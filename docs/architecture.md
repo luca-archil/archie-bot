@@ -188,7 +188,8 @@ interval (e.g. 15 min free, 1 min paid).
   `remember-about-user` has to go through the control plane instead of writing the mount.
 - Archil changes a sandbox's mounts only on a cold start, so adding or removing a bot stops and restarts the
   user's sandbox. Each run has its own cgroup, so it can be ended exactly; changes wait
-  until that is confirmed, and are refused while a run is unresolved (in-process lock and state; a cross-worker lock comes with the
+  until that is confirmed, and are refused while a run is unresolved. Launches are
+  recorded in Postgres (`run_launches`) before they start, so this survives a restart (the lock itself is in-process; a cross-worker lock comes with the
   queue in step 6).
 - Egress defaults to deny, plus Claude Code's API and sign-in hosts. That needs an Archil Developer plan or
   above; Free sandboxes get Archil's managed allowlist instead.

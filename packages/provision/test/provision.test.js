@@ -479,6 +479,92 @@ test('an unresolved run is settled when its sandbox is down; a result that arriv
   assert.equal((await prov.deleteUser(userId)).sandbox, 'deleted');
 });
 
+test('a provisioner restarted mid-run still blocks changes until that run is confirmed over', async () => {
+  const { api, store, userId, botIds, prov } = await setup(QUICK);
+  const image = api.calls.length;
+  await prov.provisionUser(userId);
+  for (const b of botIds) await prov.addBot(userId, b);
+  const { sandboxId } = await store.getUser(userId);
+  const realRun = api.run;
+  let launched;
+  let onRecord;
+  const started = new Promise((resolve) => {
+    api.run = async (id, argv) => {
+      [launched, onRecord] = [argv[2], await store.listLaunches(userId)];
+      resolve();
+      return new Promise(() => {}); // the first worker dies here, with the exec's fate unknown
+    };
+  });
+  prov.runBot(userId, botIds[0], { ...up, runId: 'lost-run' });
+  await started;
+  assert.deepEqual(onRecord, [{ handle: launched, userId, botId: botIds[0], sandboxId, runId: 'lost-run' }], 'recorded before the exec');
+
+  const { imageId } = api.calls.slice(image).find((c) => c[0] === 'createSandbox')[1];
+  const prov2 = createProvisioner({ api, store, imageId, ...QUICK });
+  const ends = [];
+  let alive = true;
+  api.run = async (id, argv) => {
+    if (argv[1] !== 'end') return realRun(id, argv);
+    ends.push([id, argv[2]]);
+    return ended(alive && argv[2] === launched ? 1 : 0);
+  };
+  const n = api.calls.length;
+  for (const op of [() => prov2.pauseUser(userId), () => prov2.addBot(userId, botIds[1]), () => prov2.removeBot(userId, botIds[0]),
+    () => prov2.deleteUser(userId), () => prov2.provisionUser(userId), () => prov2.seedProfile(userId, 'index.md', 'x'),
+    () => prov2.runBot(userId, botIds[0], up)]) {
+    await assert.rejects(op(), UnresolvedRunError);
+  }
+  assert.deepEqual(changesSince(api, n), []);
+  assert.deepEqual(ends[0], [sandboxId, launched]);
+
+  alive = false;
+  assert.equal(await prov2.pauseUser(userId), 'paused');
+  assert.deepEqual(await store.listLaunches(userId), []);
+});
+
+test('a run is settled only by the sandbox it was launched in, not by the one recorded now', async () => {
+  const { api, store, userId, botIds, prov } = await setup({ nBots: 1, ...QUICK });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, botIds[0]);
+  const { sandboxId } = await store.getUser(userId);
+  const handle = randomUUID();
+  await store.addLaunch({ handle, userId, botId: botIds[0], sandboxId, runId: 'r-old' });
+  const asked = [];
+  api.run = async (id, argv) => { asked.push([id, argv[2]]); return ended(id === sandboxId ? 1 : 0); };
+  for (const now of [null, randomUUID()]) { // the association was cleared, or points at a sandbox that doesn't exist
+    await store.updateUser(userId, { sandboxId: now });
+    await assert.rejects(prov.provisionUser(userId), UnresolvedRunError);
+    await assert.rejects(prov.deleteUser(userId), UnresolvedRunError);
+    api.forceStatus(sandboxId, 'paused'); // frozen, not over, and not ours to resume under this association
+    await assert.rejects(prov.deleteUser(userId), UnresolvedRunError);
+    api.forceStatus(sandboxId, 'running');
+  }
+  assert.ok(asked.length > 0 && asked.every(([id, h]) => id === sandboxId && h === handle));
+  assert.equal(api.disks.size, 3);
+  await store.updateUser(userId, { sandboxId });
+  api.forceStatus(sandboxId, 'stopped'); // shut down: that does settle it
+  assert.equal((await prov.deleteUser(userId)).sandbox, 'deleted');
+  assert.deepEqual(await store.listLaunches(userId), []);
+});
+
+test('nothing is launched if it cannot be recorded; a record that cannot be cleared leaves the run unresolved', async () => {
+  const { api, store, userId, botIds, prov } = await setup({ nBots: 1, ...QUICK, onRun: async () => ({ stdout: lines({ type: 'result', status: 'succeeded' }) }) });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, botIds[0]);
+  const { addLaunch, removeLaunch } = store;
+  const n = api.calls.length;
+  store.addLaunch = async () => { throw new Error('db down'); };
+  await assert.rejects(prov.runBot(userId, botIds[0], up), /db down/);
+  assert.ok(!ops(api).slice(n).includes('run'));
+  store.addLaunch = addLaunch;
+  store.removeLaunch = async () => { throw new Error('db down'); };
+  const out = await prov.runBot(userId, botIds[0], up);
+  assert.deepEqual([out.result.status, out.unresolved], ['succeeded', true]);
+  await assert.rejects(prov.pauseUser(userId), UnresolvedRunError);
+  store.removeLaunch = removeLaunch;
+  assert.equal(await prov.pauseUser(userId), 'paused');
+});
+
 test('a paused sandbox with the wrong mounts or disks is never resumed; provisionUser remounts it', async () => {
   const { api, store, userId, botIds, prov } = await setup({ nBots: 1 });
   await prov.provisionUser(userId);
