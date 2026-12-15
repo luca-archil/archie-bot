@@ -8,7 +8,7 @@ Status: **skeleton** (build step 1). No product logic yet.
 
 ## Run it
 
-Node 22.9 or later (`.nvmrc`).
+Node 22.13 or later (`.nvmrc`).
 
 ```sh
 npm install

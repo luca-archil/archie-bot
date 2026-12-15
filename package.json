@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Personal bots that sleep, wake on a message, schedule, task or watch, and live in Slack and Discord.",
   "engines": {
-    "node": ">=22.9"
+    "node": ">=22.13"
   },
   "workspaces": [
     "packages/core",
