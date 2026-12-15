@@ -1,0 +1,4 @@
+{"$fake":"stderr","text":"Your login expires in 3 days · run /login to renew"}
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"/fake","model":"claude-opus-5-5","permissionMode":"dontAsk","tools":["Read","Write","Edit","Glob","Grep","Bash"],"mcp_servers":[],"apiKeySource":"none"}
+{"$fake":"say","text":"Done: the report is in workspace/report.md."}
+{"$fake":"result","result":"Done: the report is in workspace/report.md."}

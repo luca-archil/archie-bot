@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"/fake","model":"claude-opus-5-5","permissionMode":"dontAsk","tools":["Read","Write","Edit","Glob","Grep","Bash"],"mcp_servers":[],"apiKeySource":"none"}
+{"type":"system","subtype":"api_retry","attempt":1,"max_retries":0,"error":"authentication_failed","error_status":401}
+{"$fake":"result","is_error":true,"result":"Failed to authenticate: your claude.ai login expired · Please run /login","num_turns":0}
+{"$fake":"exit","code":1}

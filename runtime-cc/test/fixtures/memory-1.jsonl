@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"/fake","model":"claude-opus-5-5","permissionMode":"dontAsk","tools":["Read","Write","Edit","Glob","Grep","Bash"],"mcp_servers":[],"apiKeySource":"none"}
+{"$fake":"tool","name":"Write","input":{"file_path":"memory/facts/favorite-color.md","content":"The user's favorite color is teal.\n"}}
+{"$fake":"tool","name":"Write","input":{"file_path":"memory/index.md","content":"- favorite-color: the user's favorite color is teal\n"}}
+{"$fake":"result","result":"Got it, I'll remember that."}

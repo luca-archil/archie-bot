@@ -1,0 +1,155 @@
+// One test per outcome, with a fake `claude` replaying stream-json fixtures (test/fixtures/).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { readdir } from 'node:fs/promises';
+import { makeEnv, runFixture, readJson, readLines } from './helpers.js';
+import { classify, createStreamState, REPLIES } from '../src/index.js';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+async function withEnv(fn) {
+  const env = await makeEnv();
+  try {
+    await fn(env);
+  } finally {
+    await env.cleanup();
+  }
+}
+
+test('success: the reply, text chunks, usage and all three run logs', () =>
+  withEnv(async (env) => {
+    const { result, texts } = await runFixture(env, 'success', { runId: 'r-ok' });
+    assert.equal(result.status, 'succeeded');
+    assert.equal(result.reason, null);
+    assert.equal(result.reply, 'Morning! Nothing on your calendar until 11.');
+    assert.deepEqual(texts, ['Morning! Nothing on your calendar until 11.']);
+    assert.equal(result.turns, 1);
+    assert.deepEqual(result.usage, { inputTokens: 1200, outputTokens: 80, cacheReadTokens: 9000, cacheCreationTokens: 300, costUsd: 0.0123 });
+    assert.match(result.sessionId, UUID);
+    assert.equal(result.loginWarning, null);
+
+    const dir = path.join(env.botDir, 'runs', 'r-ok');
+    assert.deepEqual((await readdir(dir)).sort(), ['event.json', 'result.json', 'transcript.jsonl']);
+    const ev = await readJson(path.join(dir, 'event.json'));
+    assert.deepEqual(ev.event, { kind: 'message', text: 'hi' });
+    assert.equal(ev.runner, 'claude-code');
+    assert.equal(ev.resumed, false);
+    const saved = await readJson(path.join(dir, 'result.json'));
+    assert.equal(saved.status, 'succeeded');
+    assert.equal(saved.reply, result.reply);
+    const lines = await readLines(path.join(dir, 'transcript.jsonl'));
+    assert.deepEqual(lines.map((l) => l.event.type), ['system', 'assistant', 'result']);
+  }));
+
+test('a new thread gets --session-id with a fresh UUID; a follow-up in the thread gets --resume', () =>
+  withEnv(async (env) => {
+    const first = await runFixture(env, 'success', { runId: 'r1' });
+    const a1 = (await first.fake.args()).argv;
+    assert.equal(a1[a1.indexOf('--session-id') + 1], first.result.sessionId);
+    assert.ok(!a1.includes('--resume'));
+
+    const second = await runFixture(env, 'success', { runId: 'r2', resumeSessionId: first.result.sessionId });
+    const a2 = (await second.fake.args()).argv;
+    assert.equal(a2[a2.indexOf('--resume') + 1], first.result.sessionId);
+    assert.ok(!a2.includes('--session-id'));
+    assert.equal(second.result.sessionId, first.result.sessionId);
+    assert.equal((await readJson(path.join(env.botDir, 'runs', 'r2', 'event.json'))).resumed, true);
+
+    await assert.rejects(runFixture(env, 'success', { resumeSessionId: '--dangerously-skip-permissions' }), /session UUID/);
+  }));
+
+test('max turns: --max-turns is passed and error_max_turns maps to max_turns', () =>
+  withEnv(async (env) => {
+    const { result, fake } = await runFixture(env, 'max-turns', { limits: { maxTurns: 2 } });
+    const { argv } = await fake.args();
+    assert.equal(argv[argv.indexOf('--max-turns') + 1], '2');
+    assert.equal(result.status, 'failed');
+    assert.equal(result.reason, 'max_turns');
+    assert.equal(result.reply, REPLIES.max_turns);
+    assert.equal(result.turns, 2);
+  }));
+
+test('timeout: the process group is killed at the limit', () =>
+  withEnv(async (env) => {
+    const started = Date.now();
+    const { result, texts } = await runFixture(env, 'timeout', { runId: 'r-slow', limits: { maxMs: 700 } });
+    assert.ok(Date.now() - started < 10_000, 'killed well before the fixture would finish');
+    assert.equal(result.status, 'failed');
+    assert.equal(result.reason, 'timeout');
+    assert.equal(result.reply, REPLIES.timeout);
+    assert.deepEqual(texts, ['Working on it...']);
+    assert.equal((await readJson(path.join(env.botDir, 'runs', 'r-slow', 'result.json'))).reason, 'timeout');
+  }));
+
+test('usage limit: limitHit with the reset time, and the user is told when it resets', () =>
+  withEnv(async (env) => {
+    const { result } = await runFixture(env, 'usage-limit');
+    assert.equal(result.reason, 'usage_limit');
+    assert.deepEqual(result.limitHit, { kind: 'session', resetsAt: null, resetText: '3pm (UTC)' });
+    assert.equal(result.reply, `${REPLIES.usage_limit} It resets 3pm (UTC).`);
+    assert.equal(result.loginExpired, false);
+  }));
+
+test('login expiring: the run succeeds and returns loginWarning', () =>
+  withEnv(async (env) => {
+    const { result } = await runFixture(env, 'login-expiring');
+    assert.equal(result.status, 'succeeded');
+    assert.equal(result.reply, 'Done: the report is in workspace/report.md.');
+    assert.match(result.loginWarning, /^Your login expires in 3 days/);
+    assert.equal(result.loginExpired, false);
+  }));
+
+test('login expired: loginExpired, and the user is asked to sign in again', () =>
+  withEnv(async (env) => {
+    const { result } = await runFixture(env, 'login-expired');
+    assert.equal(result.status, 'failed');
+    assert.equal(result.reason, 'login_expired');
+    assert.equal(result.loginExpired, true);
+    assert.equal(result.reply, REPLIES.login_expired);
+  }));
+
+test('other errors: error_during_execution, a crash with no result, and a missing claude binary', () =>
+  withEnv(async (env) => {
+    const during = (await runFixture(env, 'error')).result;
+    assert.equal(during.reason, 'error');
+    assert.equal(during.error, 'Stream closed unexpectedly');
+    assert.equal(during.reply, REPLIES.error);
+
+    const crash = (await runFixture(env, 'crash', { runId: 'r-crash' })).result;
+    assert.equal(crash.reason, 'error');
+    assert.equal(crash.error, 'claude exited with code 1 and no result');
+    // stderr is never logged.
+    const saved = await readJson(path.join(env.botDir, 'runs', 'r-crash', 'result.json'));
+    assert.ok(!JSON.stringify(saved).includes('something broke'));
+
+    const missing = (await runFixture(env, 'success', { claudeBin: path.join(env.base, 'no-such-claude') })).result;
+    assert.equal(missing.status, 'failed');
+    assert.match(missing.error, /claude not found/);
+  }));
+
+test('classify: epoch reset times, other limit wordings, and a login warning is not a failed login', () => {
+  const state = (result) => Object.assign(createStreamState(), { result });
+  const proc = (o = {}) => ({ exitCode: 1, signal: null, timedOut: false, overflow: null, stderr: '', ...o });
+
+  const epoch = classify(state({ type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1765900800' }), proc());
+  assert.equal(epoch.reason, 'usage_limit');
+  assert.equal(epoch.limitHit.resetsAt, '2025-12-16T16:00:00.000Z');
+
+  const weekly = classify(state({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your weekly limit · resets Mon 9am" }), proc());
+  assert.deepEqual(weekly.limitHit, { kind: 'weekly', resetsAt: null, resetText: 'Mon 9am' });
+
+  const other = classify(
+    state({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['boom'] }),
+    proc({ stderr: 'Your login expires in 2 days · run /login to renew\n' }),
+  );
+  assert.equal(other.reason, 'error');
+  assert.equal(other.loginExpired, false);
+  assert.match(other.loginWarning, /expires in 2 days/);
+
+  // Model text never decides the outcome: a successful reply that talks about limits is a success.
+  const talk = classify(state({ type: 'result', subtype: 'success', is_error: false, result: "You've hit your session limit, said nobody." }), proc({ exitCode: 0 }));
+  assert.equal(talk.status, 'succeeded');
+
+  assert.equal(classify(state(null), proc({ overflow: 'output too large' })).error, 'killed: output too large');
+});
