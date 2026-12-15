@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"/fake","model":"claude-opus-5-5","permissionMode":"dontAsk","tools":["Read","Write","Edit","Glob","Grep","Bash"],"mcp_servers":[],"apiKeySource":"none"}
+{"$fake":"say","text":"Working on it..."}
+{"$fake":"sleep","ms":60000}
+{"$fake":"result","result":"too late"}

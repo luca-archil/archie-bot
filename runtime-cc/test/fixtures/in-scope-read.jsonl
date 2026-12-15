@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"/fake","model":"claude-opus-5-5","permissionMode":"dontAsk","tools":["Read","Write","Edit","Glob","Grep","Bash"],"mcp_servers":[],"apiKeySource":"none"}
+{"$fake":"tool","name":"Read","input":{"file_path":"workspace/notes.txt"}}
+{"$fake":"result","result":"Read it."}

@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"/fake","model":"claude-opus-5-5","permissionMode":"dontAsk","tools":["Read","Write","Edit","Glob","Grep","Bash"],"mcp_servers":[],"apiKeySource":"none"}
+{"$fake":"tool","name":"Read","input":{"file_path":"memory/index.md"}}
+{"$fake":"say","text":"Still looking..."}
+{"$fake":"result","subtype":"error_max_turns","is_error":true,"result":null,"errors":["Reached maximum number of turns (2)"]}
+{"$fake":"exit","code":1}

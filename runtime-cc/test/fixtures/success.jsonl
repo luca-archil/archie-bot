@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"/fake","model":"claude-opus-5-5","permissionMode":"dontAsk","tools":["Read","Write","Edit","Glob","Grep","Bash"],"mcp_servers":[],"apiKeySource":"none"}
+{"$fake":"say","text":"Morning! Nothing on your calendar until 11."}
+{"$fake":"result","result":"Morning! Nothing on your calendar until 11."}

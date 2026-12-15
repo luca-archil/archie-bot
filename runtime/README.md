@@ -1,5 +1,9 @@
 # @archie/runtime
 
+> **Frozen** (plan v3, decision 6): bots run through Claude Code on each user's own login
+> ([runtime-cc](../runtime-cc/README.md)). This package stays for its disk scope and run-log format, which
+> `runtime-cc` reuses, and as the place for non-Claude providers later. No new work before the MVP ships.
+
 The bot runtime: one run = wake on an event, loop model turns and tool calls, log the run on the
 bot's disk, return the reply. It runs inside a bot's sandbox with the bot's disk at `/mnt/archil/bot`
 and the user's profile disk at `/mnt/archil/user`. In tests and local runs those are temp folders,

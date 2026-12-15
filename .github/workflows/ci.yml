@@ -46,6 +46,17 @@ jobs:
       # this throwaway runner. With CI set, those tests fail instead of skipping if this doesn't work.
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # runtime-cc's real-binary test runs the published Claude Code CLI with an empty home (no login, so no
+      # model call) to check that config planted on a bot's disk isn't loaded. Its Bash sandbox needs
+      # bubblewrap and socat. The version is pinned to the one the runner was checked against.
+      - name: Install Claude Code and its sandbox tools for the real-binary test
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap socat
+          npm install -g @anthropic-ai/claude-code@2.1.346
+          claude --version
       - run: npm test
+        env:
+          ARCHIE_CC_BINARY: '1'
       - name: Migrate CLI smoke check (up, down --all, up) on a clean database
         run: scripts/migrate-smoke.sh

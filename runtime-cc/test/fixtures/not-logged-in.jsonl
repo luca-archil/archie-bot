@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"/fake","model":"claude-opus-5-5","permissionMode":"dontAsk","tools":["Read","Write","Edit","Glob","Grep","Bash"],"mcp_servers":[],"apiKeySource":"none"}
+{"type":"assistant","session_id":"{{SESSION_ID}}","parent_tool_use_id":null,"error":"authentication_failed","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"Not logged in · Please run /login"}]}}
+{"$fake":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","num_turns":1,"terminal_reason":"api_error"}
+{"$fake":"exit","code":1}

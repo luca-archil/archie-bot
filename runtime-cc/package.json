@@ -1,0 +1,16 @@
+{
+  "name": "@archie/runtime-cc",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "bin": {
+    "archie-cc-run": "./bin/archie-cc-run.js"
+  },
+  "dependencies": {
+    "@archie/core": "0.0.0",
+    "@archie/runtime": "0.0.0"
+  }
+}
