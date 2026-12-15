@@ -180,7 +180,11 @@ const UNCLEAR = (status, idField, id) => ({
   'a 4xx without the success flag': { status: 400, json: { error: 'no' } },
   'a 4xx that says success': { status: 400, json: { success: true, error: 'no' } },
   'a 4xx list': { status: 400, json: [{ success: false, error: 'no' }] },
+  'a 4xx with a list for its code': { status: 403, json: { success: false, error: 'no', code: ['plan'] } },
+  'a 4xx with null for its code': { status: 403, json: { success: false, error: 'no', code: null } },
   'an empty 200': { status: 200, raw: '' },
+  'a 200 with a list for its id': { status: 200, json: { success: true, data: { [idField]: [id] } } },
+  'a 200 with a list for its data': { status: 200, json: { success: true, data: [{ [idField]: id }] } },
   'a server error with an id': { status: 500, json: { success: true, data: { [idField]: id } } },
 });
 
@@ -302,7 +306,9 @@ test('guard: an image that already exists is never adopted, rebuilt twice or use
   await assert.rejects(w.api.buildImage({ dockerfile: w.dockerfile }), /build context isn't the one/);
   assert.deepEqual(w.writes(), []);
   // A context Archil already holds, or no clear answer about it, stops before any build.
-  for (const answer of [{ status: 200, json: { success: true, data: { present: true } } }, { status: 504, json: {} }, 'hang-up']) {
+  const odd = (o) => ({ status: 200, json: { success: true, data: { present: false, upload_url: 'http://127.0.0.1:1/u', ...o } } });
+  for (const answer of [{ status: 200, json: { success: true, data: { present: true } } }, { status: 504, json: {} }, 'hang-up', { ...odd(), json: { ...odd().json, success: undefined } },
+    odd({ present: 'false' }), odd({ present: undefined }), odd({ upload_url: ['http://127.0.0.1:1/u'] }), odd({ upload_url: 'nonsense' }), odd({ upload_headers: ['a'] }), odd({ upload_headers: { a: ['b'] } })]) {
     const c = await world(t);
     c.hook.fn = ({ path: p }) => (p === '/api/images/contexts' ? answer : null);
     await assert.rejects(c.image());
@@ -450,10 +456,15 @@ test('guard: an exec token is kept back, and all writes stop, if the sandbox cha
     'another path': (s) => ({ ...s, mounts: [{ ...s.mounts[0], path: '/b' }] }),
     'now read-only': (s) => ({ ...s, mounts: [{ ...s.mounts[0], read_only: true }] }),
     'ours detached': (s) => ({ ...s, mounts: [] }),
+    'another subdirectory': (s) => ({ ...s, mounts: [{ ...s.mounts[0], subdirectory: 'other' }] }),
+    'now conditional': (s) => ({ ...s, mounts: [{ ...s.mounts[0], conditional: true }] }),
+    'another wait': (s) => ({ ...s, mounts: [{ ...s.mounts[0], queue_ms: 5 }] }),
+    'a list for a disk id': (s) => ({ ...s, mounts: [{ ...s.mounts[0], disk_id: [s.mounts[0].disk_id] }] }),
     'mounts missing': (s) => ({ ...s, mounts: undefined }),
     'another name': (s) => ({ ...s, name: 'other' }),
     'another id': (s, w) => ({ ...s, sandbox_id: w.theirs.id }),
     'no answer': () => null,
+    'not a success': () => 'failed',
   })) {
     const w = await world(t);
     const { imageId } = await w.image();
@@ -468,6 +479,7 @@ test('guard: an exec token is kept back, and all writes stop, if the sandbox cha
       if (!issued) return { status: 200, json: { success: true, data: live } };
       readsAfter++;
       const data = second(live, w);
+      if (data === 'failed') return { status: 200, json: { success: false, data: live } };
       return data ? { status: 200, json: { success: true, data } } : 'hang-up';
     };
     const res = await raw(w.guard, 'POST', `/api/sandboxes/${s.id}/connections`);
@@ -674,10 +686,12 @@ for (const op of ['start', 'resume', 'connections']) {
       ['mounts missing', answer(live), /no mount information/],
       ['mounts null', answer({ ...live, mounts: null }), /no mount information/],
       ['mounts not a list', answer({ ...live, mounts: { 0: ours } }), /no mount information/],
-      ['a mount without a disk', answer({ ...live, mounts: [{ path: '/a' }] }), /not created by this run/],
-      ['an empty mount', answer({ ...live, mounts: [null] }), /not created by this run/],
+      ['a mount without a disk', answer({ ...live, mounts: [{ path: '/a' }] }), /malformed mount/],
+      ['an empty mount', answer({ ...live, mounts: [null] }), /malformed mount/],
       ['their disk', answer({ ...live, mounts: [theirs] }), /not created by this run/],
       ['their disk next to ours', answer({ ...live, mounts: [ours, theirs] }), /not created by this run/],
+      ['a list for a disk id', answer({ ...live, mounts: [{ ...ours, disk_id: [disk.id] }] }), /malformed mount/],
+      ['not a success', { status: 200, json: { data: { ...live, mounts: [ours] } } }, /could not be checked/],
       ['another sandbox', answer({ ...live, sandbox_id: w.theirs.id, mounts: [ours] }), /could not be checked/],
       ['no data', answer(null), /could not be checked/],
       ['empty answer', { status: 200, raw: '' }, /could not be checked/],
@@ -826,7 +840,7 @@ const ROOT_LINE = '27 1 254:0 / / rw,relatime shared:1 - ext4 /dev/vda rw';
  * Answers for the commands the gate and the repro run. The mount check in front of each is really run, on what the
  * sandbox mounts (changed by `seen`); of the command itself only the outcome is simulated.
  */
-function fakeGuest({ gatePasses = true, seen = (lines) => lines, log = [] } = {}, { root, sandbox }) {
+function fakeGuest({ gatePasses = true, seen = (lines) => lines, log = [] } = {}, { root, sandbox, tenant }) {
   const ended = new Set();
   let nonce = null;
   return ({ sandboxId, command, env }) => {
@@ -834,7 +848,7 @@ function fakeGuest({ gatePasses = true, seen = (lines) => lines, log = [] } = {}
     const [cmd, ...args] = uncheckedArgv(argv);
     const file = path.join(root, 'mountinfo');
     const { mounts } = sandbox(sandboxId);
-    writeFileSync(file, [ROOT_LINE, ...seen(mounts.map(mountLine), [cmd, ...args])].join('\n') + '\n');
+    writeFileSync(file, [ROOT_LINE, ...seen(mounts.map(mountLine), [cmd, ...args], { sandbox: sandbox(sandboxId), tenant: tenant() })].join('\n') + '\n');
     const check = argv.slice(0, argv.length - args.length - 1);
     assert.deepEqual(check, checkedArgv(check.at(-1).split(' '), []), 'every command carries the check');
     const { status } = spawnSync(check[0], [...check.slice(1, 4), file, check.at(-1), 'true']);
@@ -857,7 +871,7 @@ function fakeGuest({ gatePasses = true, seen = (lines) => lines, log = [] } = {}
 
 async function rehearse(t, { intercept, guest } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'archie-rehearsal-'));
-  const up = await startFakeArchil({ pageSize: 50, intercept, onExec: fakeGuest(guest, { root, sandbox: (id) => up.fake.sandboxes.get(id) }) });
+  const up = await startFakeArchil({ pageSize: 50, intercept, onExec: fakeGuest(guest, { root, sandbox: (id) => up.fake.sandboxes.get(id), tenant: () => disk.id }) });
   t.after(async () => { await up.close(); await rm(root, { recursive: true, force: true }); });
   const disk = await up.fake.createDisk({ name: 'tenant' });
   const theirs = await up.fake.createSandbox({ name: 'tenant-app', mounts: [{ diskId: disk.id, path: '/data' }] });
@@ -879,7 +893,7 @@ async function rehearse(t, { intercept, guest } = {}) {
     if (id) assert.ok(ours.has(id), `${x.method} ${x.path} is ours`);
   }
   const sent = (what) => up.requests.filter((x) => `${x.method} ${x.path}` === what).length;
-  return { up, code, summary, journal, read, sent, theirs, said };
+  return { up, code, summary, journal, read, sent, theirs, said, tenant: disk.id };
 }
 
 test('rehearsal: the whole run passes against the fake with one build, exec included, and leaves only the image', async (t) => {
@@ -934,4 +948,60 @@ test('rehearsal: the first command that sees a foreign disk is the last one sent
     if (what.startsWith('repro')) assert.notEqual(r.summary.repro, 0, what);
     else assert.deepEqual([r.summary.gate, r.summary.repro], [1, null], what);
   }
+});
+
+test("rehearsal: a refusal on the very last run's end fails the repro and the run, though that run had succeeded", async (t) => {
+  let last = null;
+  const log = [];
+  const r = await rehearse(t, { guest: { log, seen: (lines, cmd, { tenant }) => {
+    if (cmd[1] === 'start' && cmd.some((a) => a.endsWith('-cold'))) last = cmd[2];
+    return last && cmd[1] === 'end' && cmd[2] === last ? [...lines, mountLine({ path: '/theirs', diskId: tenant }, 9)] : lines;
+  } } });
+  assert.deepEqual([log.at(-1)[0], log.at(-1)[2], log.at(-1)[3]], [MOUNTS_REFUSED, 'end', last]);
+  const repro = JSON.parse(await r.read('repro.json'));
+  assert.ok(repro.steps.every((x) => x.ok), 'every step on its own went well');
+  assert.deepEqual([repro.ok, r.summary.gate, r.summary.repro, r.code], [false, 0, 1, 1]);
+  assert.match(repro.mountProblem, /doesn't show only this run's disks/);
+  assert.deepEqual([r.summary.leftOpen, r.summary.oursLeft], [[], []]);
+});
+
+test('rehearsal: with a foreign disk really attached during stop and delete, nothing is sent to that disk', async (t) => {
+  for (const hit of [(cmd) => cmd[0] === 'node', (cmd) => cmd.includes('archie-cc-run')]) {
+    let attached = null;
+    const r = await rehearse(t, { guest: { seen: (lines, cmd, { sandbox, tenant }) => {
+      if (!hit(cmd)) return lines;
+      attached = { diskId: tenant, path: '/theirs', readOnly: false };
+      sandbox.mounts.push(attached);
+      return sandbox.mounts.map(mountLine);
+    } } });
+    assert.equal(attached.diskId, r.tenant);
+    assert.equal(r.code, 1);
+    assert.deepEqual(r.up.requests.filter((x) => x.path.includes(r.tenant) || JSON.stringify(x.body ?? null).includes(r.tenant)), []);
+    assert.equal(r.up.requests.filter((x) => x.method === 'DELETE' && x.path.startsWith('/api/sandboxes/')).length, r.sent('POST /api/sandboxes'));
+    assert.deepEqual([r.summary.leftOpen, r.summary.oursLeft, r.summary.othersGone], [[], [], []]);
+  }
+});
+
+test('guard: a delete is recorded only when the answer says so', async (t) => {
+  for (const [answer, gone] of [[{ status: 200, raw: '' }, false], [{ status: 200, json: { success: false } }, false], [{ status: 202, json: { success: true } }, false],
+    [{ status: 404, raw: '<html>' }, false], [{ status: 404, json: { success: false, error: 'not found' } }, true], [{ status: 200, json: { success: true } }, true], [{ status: 204 }, true]]) {
+    const w = await world(t);
+    const disk = await w.api.createDisk({ name: w.names.disks[0] });
+    w.hook.fn = ({ method }) => (method === 'DELETE' ? answer : null);
+    await raw(w.guard, 'DELETE', `/api/disks/${disk.id}`);
+    assert.equal(w.journal.open().length, gone ? 0 : 1, JSON.stringify(answer));
+  }
+});
+
+test('lists from Archil are checked before use: the inventory and the name lookup', async (t) => {
+  const w = await world(t);
+  const item = { id: 'dsk-00000000000000aa', name: 'x' };
+  for (const json of [{ data: [item] }, { success: false, data: [item] }, { success: true, data: item }, { success: true, data: [[item]] }, { success: true, data: [{ ...item, id: [item.id] }] },
+    { success: true, data: [null] }, { success: true, data: [item], nextCursor: ['1'] }, { success: true, data: [item], nextCursor: { a: 1 } }]) {
+    w.hook.fn = ({ path: p }) => (p === '/api/disks' ? { status: 200, json } : null);
+    await assert.rejects(inventory({ target: w.up.url, apiKey: 'real-key' }), /inventory/, JSON.stringify(json));
+  }
+  w.hook.fn = ({ method, path: p }) => (method === 'GET' && p === '/api/disks' ? { status: 200, json: { data: [] } } : null);
+  await assert.rejects(w.api.createDisk({ name: w.names.disks[0] }), /could not check whether/);
+  assert.deepEqual(w.writes(), []);
 });

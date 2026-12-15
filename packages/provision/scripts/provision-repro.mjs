@@ -124,6 +124,10 @@ try {
   if (left.length) report.ok = false;
 }
 
+// Last, and whatever the results above say.
+const mounts = api.mountProblem();
+if (mounts) { report.ok = false; report.mountProblem = mounts; }
+
 const text = JSON.stringify(report, null, 2);
 process.stdout.write(text + '\n');
 if (values.out) await writeFile(values.out, text + '\n');

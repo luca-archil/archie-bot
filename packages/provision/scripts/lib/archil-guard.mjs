@@ -34,6 +34,12 @@ const IMAGE_STATES = ['building', 'ready', 'failed'];
 const CLOCK_SKEW_MS = 120_000;
 const ID_RE = { disk: /^dsk-[0-9a-f]{16}$/, sandbox: /^[A-Za-z0-9-]{8,64}$/, image: /^[0-9a-f]{64}$/ };
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
+/** The data of a successful answer, or null. Nothing in it is checked yet: every field used needs its own type check. */
+const dataOf = (text) => { const j = parse(text); return isObject(j) && j.success === true ? j.data ?? null : null; };
+/** The same text for the same value, whatever the order of its keys. */
+const canonical = (x) => JSON.stringify(x, (_k, v) => (isObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 
 /** The `source` Archil gives a Dockerfile image: a hash of the Dockerfile, a NUL, and the context as sent. */
@@ -113,7 +119,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     headers: { ...headers, ...(auth ? { authorization: `Bearer ${apiKey}` } : {}) },
   });
   const onlyKeys = (o, allowed, what) => {
-    if (!o || typeof o !== 'object' || Array.isArray(o)) refuse(`${what}: not an object`);
+    if (!isObject(o)) refuse(`${what}: not an object`);
     for (const k of Object.keys(o)) if (!allowed.has(k)) refuse(`${what}: "${k}" is not allowed`);
   };
   const mine = (kind, id) => {
@@ -126,14 +132,17 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     if (reserved.has(name) || journal.entries.some((e) => e.op === 'intent' && e.kind === kind && e.name === name)) refuse(`${kind} ${name} was already requested once`);
     reserved.add(name);
   };
-  /** Our sandbox as it is now: still ours by name, and mounting only our disks. No mount list is not "no mounts". Returns the mounts, to compare. */
+  /** Our sandbox as it is now: still ours by name, and mounting only our disks. No mount list is not "no mounts". Returns the mounts, whole, to compare. */
   const checkLive = async (id) => {
     const res = await call('GET', `${target}/api/sandboxes/${id}`);
-    const s = res.status === 200 ? (await res.json().catch(() => null))?.data : null;
-    if (s?.sandbox_id !== id || s.name !== journal.nameOf('sandbox', id)) refuse(`sandbox ${id} could not be checked before use`);
+    const s = res.status === 200 ? dataOf(await res.text()) : null;
+    if (!isObject(s) || s.sandbox_id !== id || s.name !== journal.nameOf('sandbox', id)) refuse(`sandbox ${id} could not be checked before use`);
     if (!Array.isArray(s.mounts)) refuse(`sandbox ${id} could not be checked before use: no mount information`);
-    for (const m of s.mounts) mine('disk', m?.disk_id);
-    return JSON.stringify(s.mounts.map((m) => [m.path, m.disk_id, !!m.read_only]).sort());
+    for (const m of s.mounts) {
+      if (!isObject(m) || typeof m.disk_id !== 'string') refuse(`sandbox ${id} could not be checked before use: malformed mount`);
+      mine('disk', m.disk_id);
+    }
+    return JSON.stringify(s.mounts.map(canonical).sort());
   };
   const checkMounts = (mounts) => {
     for (const m of mounts ?? []) { onlyKeys(m, MOUNT_KEYS, 'mount'); mine('disk', m.disk_id); }
@@ -150,11 +159,9 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     const res = await call('GET', `${target}/api/images/${id}`);
     const text = await res.text();
     if (res.status === 429 || res.status >= 500) return { status: res.status, text, image: null };
-    let json = null;
-    try { json = JSON.parse(text); } catch { /* judged below */ }
-    const image = json?.success === true ? json.data : null;
+    const image = dataOf(text);
     const wrong = res.status !== 200 ? `HTTP ${res.status}`
-      : !image || typeof image !== 'object' || Array.isArray(image) ? 'no image in the answer'
+      : !isObject(image) ? 'no image in the answer'
         : image.image_id !== id ? `it names image ${image.image_id}`
           : !IMAGE_STATES.includes(image.status) ? `status ${image.status}`
             : image.source !== source ? `source ${image.source}` : null;
@@ -162,7 +169,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       halt('unclear', `image ${id}: ${wrong}`);
       refuse(`image ${id}: ${wrong}`);
     }
-    if (image.status === 'failed' && !halted) halt('refused', `the image build failed (${image.failure_reason ?? 'no reason given'}); it is not requested again`);
+    if (image.status === 'failed' && !halted) halt('refused', `the image build failed (${typeof image.failure_reason === 'string' ? image.failure_reason : 'no reason given'}); it is not requested again`);
     return { status: 200, text, image };
   }
 
@@ -180,19 +187,20 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       outcome('unclear', 'unclear', `no clear answer (${err.name}: ${err.cause?.code ?? err.message})`);
       throw err;
     }
-    let json = null;
-    try { json = JSON.parse(text); } catch { /* not a valid answer; judged below */ }
     const { status } = res;
+    const json = parse(text);
+    const data = dataOf(text);
+    const denied = isObject(json) && json.success === false && typeof json.error === 'string' && json.error !== ''
+      && (json.code === undefined || typeof json.code === 'string');
     // A refusal counts only as Archil words one. Anything else leaves open what happened, so nothing is written after it.
-    if (status >= 400 && status < 500 && status !== 408 && json?.success === false && typeof json.error === 'string' && json.error) {
-      outcome('refused', 'refused', `HTTP ${status} ${typeof json.code === 'string' ? json.code : ''}`.trim());
+    if (status >= 400 && status < 500 && status !== 408 && denied) {
+      outcome('refused', 'refused', `HTTP ${status} ${json.code ?? ''}`.trim());
       return { status, text };
     }
-    if (kind === 'disk' && status === 200 && json?.success === true && ID_RE.disk.test(json.data?.diskId)) outcome('refused', 'refused', 'HTTP 200: it already existed; not ours');
+    if (kind === 'disk' && status === 200 && isObject(data) && typeof data.diskId === 'string' && ID_RE.disk.test(data.diskId)) outcome('refused', 'refused', 'HTTP 200: it already existed; not ours');
     else {
       // The status and the shape of the answer come first; only a complete answer is looked at any further.
-      const data = json?.success === true ? json.data : null;
-      const id = status === created && data && typeof data === 'object' && !Array.isArray(data) ? idOf(data) : null;
+      const id = status === created && isObject(data) ? idOf(data) : null;
       if (typeof id !== 'string' || !ID_RE[kind].test(id)) outcome('unclear', 'unclear', `HTTP ${status} without a clear new id`);
       else if (odd(data)) outcome('unclear', 'unclear', odd(data));
       else if (preexisting[kind]?.has(id)) outcome('refused', 'refused', `${id} was in the inventory before this run; not ours`);
@@ -211,8 +219,8 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
 
   async function mustNotExist(kind, name) {
     const res = await call('GET', `${target}/api/${kind === 'disk' ? 'disks' : 'sandboxes'}?name=${encodeURIComponent(name)}`);
-    const json = res.status === 200 ? await res.json() : null;
-    const list = kind === 'disk' ? json?.data : json?.data?.sandboxes;
+    const data = res.status === 200 ? dataOf(await res.text()) : null;
+    const list = kind === 'disk' ? data : data?.sandboxes;
     if (!Array.isArray(list)) refuse(`could not check whether ${kind} ${name} exists (HTTP ${res.status})`);
     if (list.length) {
       halt('refused', `${kind} ${name} already exists`);
@@ -306,19 +314,19 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       if (context) refuse('only one build context per run');
       context = { sha256: body.sha256, size: body.size_bytes, done: false };
       const r = await pass(upstream).catch((err) => { halt('unclear', `build context: ${err.message}`); throw err; });
-      let data = null;
-      try { data = JSON.parse(r.text).data; } catch { /* checked below */ }
+      const data = dataOf(r.text);
       // It holds this run's random value, so Archil can't have it already.
-      if (data?.present) { halt('refused', 'the build context already exists'); refuse('the build context already exists; not ours'); }
-      let dest = null;
-      try { dest = new URL(data.upload_url); } catch { /* checked below */ }
+      if (r.status === 200 && isObject(data) && data.present === true) { halt('refused', 'the build context already exists'); refuse('the build context already exists; not ours'); }
+      const given = isObject(data) ? data.upload_headers ?? {} : null;
+      const shaped = isObject(data) && data.present === false && typeof data.upload_url === 'string' && isObject(given) && Object.values(given).every((v) => typeof v === 'string');
+      const dest = shaped && URL.canParse(data.upload_url) ? new URL(data.upload_url) : null;
       const control = new Set([new URL(target).host, s3Target && new URL(s3Target).host]);
       const testing = new URL(target).protocol === 'http:';
       if (r.status >= 300 || !dest || (!testing && (dest.protocol !== 'https:' || control.has(dest.host)))) {
         halt('unclear', `build context answered HTTP ${r.status} without a usable upload address`);
         refuse('no usable upload address for the build context');
       }
-      Object.assign(context, { url: data.upload_url, headers: data.upload_headers ?? {} });
+      Object.assign(context, { url: data.upload_url, headers: given });
       journal.add({ op: 'context', sha256: context.sha256, size: context.size, host: dest.host });
       return { status: r.status, text: JSON.stringify({ success: true, data: { ...data, upload_url: `${base}/upload` } }) };
     }
@@ -371,7 +379,9 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       const kind = m[1] === 'disks' ? 'disk' : 'sandbox';
       mine(kind, m[2]);
       const r = await pass(upstream);
-      if ((r.status >= 200 && r.status < 300) || r.status === 404) journal.add({ op: 'deleted', kind, id: m[2], status: r.status });
+      // Recorded as gone only on an answer that says so. Otherwise it stays listed as left behind.
+      const gone = r.status === 204 || (r.status === 200 && parse(r.text)?.success === true) || (r.status === 404 && parse(r.text)?.success === false);
+      if (gone) journal.add({ op: 'deleted', kind, id: m[2], status: r.status });
       return r;
     }
     return refuse(`no route for ${at}`);
@@ -419,16 +429,19 @@ export async function inventory({ target, apiKey }) {
       const q = new URLSearchParams({ limit: '100', ...(cursor ? { cursor } : {}) });
       const res = await fetch(`${target}/api/${kind}?${q}`, { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(60_000) });
       if (res.status !== 200) throw new Error(`inventory: listing ${kind} answered HTTP ${res.status}`);
-      const body = await res.json();
-      const page = kind === 'disks' ? body.data : body.data?.sandboxes;
+      const text = await res.text();
+      const data = dataOf(text);
+      const page = kind === 'disks' ? data : data?.sandboxes;
       if (!Array.isArray(page)) throw new Error(`inventory: unexpected answer listing ${kind}`);
       for (const x of page) {
+        if (!isObject(x)) throw new Error(`inventory: a ${kind} entry that is not an object`);
         const id = kind === 'disks' ? x.id : x.sandbox_id;
         if (typeof id !== 'string' || typeof x.name !== 'string') throw new Error(`inventory: a ${kind} entry without id or name`);
         if (kind === 'sandboxes' && typeof x.status !== 'string') throw new Error('inventory: a sandbox without a status');
         items.push({ id, name: x.name, ...(kind === 'sandboxes' ? { status: x.status } : {}) });
       }
-      cursor = body.nextCursor ?? null;
+      cursor = parse(text).nextCursor ?? null;
+      if (cursor !== null && typeof cursor !== 'string') throw new Error(`inventory: listing ${kind} gave a malformed cursor`);
       if (cursor && seen.has(cursor)) throw new Error(`inventory: listing ${kind} repeats a page`);
       seen.add(cursor);
     } while (cursor);

@@ -88,6 +88,9 @@ try {
       say(`CLEANUP FAILED: ${err.message}; delete by hand: ${JSON.stringify({ ...recorded, bots: await store.listBotDisks(userId) })}`);
     }
   }
+  // Last, and whatever the results above say.
+  const mounts = api.mountProblem();
+  if (mounts) { passed = false; say(`  not passed: ${mounts}`); }
   say(passed ? 'GATE PASSED' : 'GATE FAILED');
   if (values.out) await writeFile(values.out, log.join('\n') + '\n');
 }

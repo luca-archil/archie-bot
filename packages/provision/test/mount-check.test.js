@@ -53,6 +53,7 @@ test('mount check: anything else stops before the command', async (t) => {
     ['another format', [archil(`archil:${OURS[0]}`)]],
     ['an empty id', [archil('dsk-[aws-us-west-2]')]],
     ['a pattern for an id', [archil('dsk-*[aws-us-west-2]')]],
+    ['a line that ends after the type', [archil(A), '13:35 27 0:31 / /a rw - fuse.archil']],
     ['a missing source', ['13:35 27 0:31 / /a rw - fuse.archil ']],
     ['a line with no separator', [archil(A), '13:35 27 0:31 / /a rw']],
     ['none of ours yet', [archil(A)], []],
@@ -76,6 +77,7 @@ test('mount check: a refused command is the last one, its sandbox is stopped, an
   const s = await api.createSandbox({ name: 's', mounts: [{ diskId: disk.id, path: '/a' }] });
   const run = async () => (await api.run(s.id, ['true'], { user: 'root' })).wait();
   assert.equal((await run()).exitCode, 3);
+  assert.equal(api.mountProblem(), null);
   const sent = fake.calls.filter(([m]) => m === 'run');
   assert.deepEqual(sent[0].slice(1, 3), [s.id, checkedArgv([disk.id], ['true'])]);
   exitCode = MOUNTS_REFUSED;
@@ -88,4 +90,14 @@ test('mount check: a refused command is the last one, its sandbox is stopped, an
   assert.equal(fake.calls.filter(([m]) => m === 'run').length, 2, 'not sent');
   assert.equal(await api.deleteSandbox(s.id), true);
   assert.equal(await api.deleteDisk(disk.id), true);
+  assert.match(api.mountProblem(), /doesn't show only/);
+});
+
+test('mount check: a command whose exit code never came back is a problem too', async () => {
+  const proc = (wait) => async () => ({ output: [], kill: async () => {}, wait });
+  for (const run of [async () => { throw new Error('connection lost'); }, proc(async () => { throw new Error('connection lost'); }), proc(async () => ({ exitCode: null }))]) {
+    const api = withMountCheck({ run });
+    await api.run('s', ['true'], {}).then((p) => p.wait()).catch(() => {});
+    assert.match(api.mountProblem(), /no exit code seen for 1 command/);
+  }
 });
