@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { migrateUp } from '@archie/db';
+import { createServer } from 'node:http';
+import { migrateUp, migrateDown } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createPgStore, createArchilApi, writeBuildContext, RUNNER_WORKSPACES } from '../src/index.js';
 import { buildSandboxImage, SANDBOX_DIR } from '../src/image.js';
@@ -69,6 +70,60 @@ test('sandbox image: the build context has the runner workspaces and fake claude
   assert.match(await buildSandboxImage(api), /^img-/);
   const failing = { ...api, buildImage: async () => ({ imageId: 'img-x', status: 'failed', failureReason: 'apt failed' }) };
   await assert.rejects(buildSandboxImage(failing), /failed: apt failed/);
+});
+
+test('Archil adapter with the real SDK: create and start send mounts in the shape Archil takes', async () => {
+  const { Archil } = await import('disk');
+  const sent = [];
+  const wire = {
+    sandbox_id: '11111111-1111-4111-8111-111111111111', name: 's', status: 'running', vcpu_count: 1, mem_size_mib: 1024,
+    max_ttl_seconds: 60, idle_ttl_seconds: 0, max_concurrent_execs: 1, base_image: '', enable_service_ingress: false,
+    mounts: [{ disk_id: 'dsk-0000000000000001', path: '/a', read_only: true }], created_at: new Date().toISOString(), last_active_at: new Date().toISOString(),
+  };
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      sent.push({ method: req.method, path: req.url.split('?')[0], body: body && JSON.parse(body) });
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ success: true, data: wire }));
+    });
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  try {
+    const client = new Archil({ apiKey: 'dummy-not-real', region: 'aws-us-east-1', baseUrl: `http://127.0.0.1:${server.address().port}` });
+    const api = await createArchilApi({ client });
+    const mounts = [{ diskId: 'dsk-0000000000000001', path: '/a', readOnly: true }, { diskId: 'dsk-0000000000000002', path: '/b' }];
+    const info = await api.createSandbox({ name: 's', mounts });
+    assert.deepEqual(info.mounts, [{ diskId: 'dsk-0000000000000001', path: '/a', readOnly: true }]);
+    await api.startSandbox(wire.sandbox_id, { mounts });
+    await api.startSandbox(wire.sandbox_id);
+    const posts = sent.filter((s) => s.method === 'POST');
+    for (const p of posts.slice(0, 2)) {
+      assert.deepEqual(p.body.mounts.map((m) => [m.disk_id, m.path, !!m.read_only]),
+        [['dsk-0000000000000001', '/a', true], ['dsk-0000000000000002', '/b', false]], p.path);
+    }
+    assert.ok(posts[2].path.endsWith('/start'));
+    assert.equal(posts[2].body?.mounts, undefined, 'a plain start keeps the saved mounts');
+  } finally {
+    await new Promise((r) => { server.close(r); server.closeAllConnections(); });
+  }
+});
+
+test('migration 0002 down refuses while users have recorded Archil resources', async () => {
+  const db = await openTestDb();
+  try {
+    await migrateUp(db);
+    const u = randomUUID();
+    await db.query("INSERT INTO users (id, home_disk_id) VALUES ($1, 'dsk-h')", [u]);
+    await assert.rejects(migrateDown(db), /recorded Archil resources/);
+    const { rows } = await db.query('SELECT home_disk_id FROM users WHERE id = $1', [u]);
+    assert.equal(rows[0].home_disk_id, 'dsk-h');
+    await db.query('UPDATE users SET home_disk_id = NULL');
+    await migrateDown(db);
+  } finally {
+    await db.close();
+  }
 });
 
 test('Archil adapter: maps the SDK objects to plain info, treats 404 as missing, quotes argv for exec', async () => {

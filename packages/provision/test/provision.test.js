@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
-  createProvisioner, createMemoryStore, OwnershipError, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
+  createProvisioner, createMemoryStore, OwnershipError, gateVerdict, GATE_ALLOWED, GATE_DENIED, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
 } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 
@@ -38,7 +38,7 @@ test('provisionUser: home and profile disks owned by the run user, a sandbox mou
   assert.equal(spec.name, `archie-s-${userId}`);
   assert.deepEqual(spec.mounts, [
     { diskId: user.homeDiskId, path: GUEST.home },
-    { diskId: user.profileDiskId, path: GUEST.user },
+    { diskId: user.profileDiskId, path: GUEST.user, readOnly: true },
   ]);
   assert.deepEqual(spec.labels, { app: 'archie-bot', env: 'archie', user: userId });
   assert.deepEqual(spec.network, DEFAULT_NETWORK);
@@ -264,4 +264,202 @@ test('the repro script dry-runs end to end on the fake: every step ok, nothing l
   assert.deepEqual(report.leftBehind, []);
   assert.ok(report.steps.every((s) => s.ok));
   assert.deepEqual(report.deleted.bots && Object.values(report.deleted.bots), ['deleted', 'deleted']);
+});
+
+const CHANGES = new Set(['createDisk', 'createSandbox', 'startSandbox', 'stopSandbox', 'resumeSandbox', 'deleteSandbox', 'deleteDisk', 'putFile']);
+const changesSince = (api, n) => ops(api).slice(n).filter((o) => CHANGES.has(o));
+const up = { event: { kind: 'message', text: 'hi' } };
+
+test('a disk recorded for the wrong owner or role stops every operation before any change', async () => {
+  for (const role of ['home', 'profile', 'bot']) {
+    const { api, store, userId, botIds, prov } = await setup();
+    await prov.provisionUser(userId);
+    await prov.addBot(userId, botIds[0]);
+    const foreign = await api.createDisk({ name: `archie-h-${randomUUID()}` }); // another user's home disk
+    if (role === 'home') await store.updateUser(userId, { homeDiskId: foreign.id });
+    if (role === 'profile') await store.updateUser(userId, { profileDiskId: foreign.id });
+    if (role === 'bot') await store.updateBot(botIds[0], { diskId: foreign.id });
+    const { sandboxId } = await store.getUser(userId);
+    const n = api.calls.length;
+    await assert.rejects(prov.addBot(userId, botIds[1]), OwnershipError, role);
+    await assert.rejects(prov.removeBot(userId, botIds[0]), OwnershipError, role);
+    await assert.rejects(prov.deleteUser(userId), OwnershipError, role);
+    await assert.rejects(prov.provisionUser(userId), OwnershipError, role);
+    api.forceStatus(sandboxId, 'stopped');
+    await assert.rejects(prov.runBot(userId, botIds[0], up), OwnershipError, role); // a cold start would mount it
+    if (role === 'profile') await assert.rejects(prov.seedProfile(userId, 'index.md', 'x'), OwnershipError);
+    // Also when the sandbox doesn't exist yet and would be created with the wrong disk.
+    await store.updateUser(userId, { sandboxId: null });
+    await assert.rejects(prov.provisionUser(userId), OwnershipError, role);
+    assert.deepEqual(changesSince(api, n), [], role);
+  }
+});
+
+test('deletion can be retried when some disks are already gone; a missing disk is never mounted', async () => {
+  const { api, store, userId, botIds, prov } = await setup();
+  await prov.provisionUser(userId);
+  for (const b of botIds) await prov.addBot(userId, b);
+  api.disks.delete((await store.getBot(botIds[0])).diskId);
+  const n = api.calls.length;
+  await assert.rejects(prov.removeBot(userId, botIds[1]), /no longer exists/);
+  assert.deepEqual(changesSince(api, n), []);
+  assert.deepEqual(await prov.removeBot(userId, botIds[0]), { disk: 'missing' });
+  api.disks.delete((await store.getUser(userId)).homeDiskId);
+  assert.equal((await prov.deleteUser(userId)).home, 'missing');
+  assert.equal(api.disks.size, 0);
+});
+
+test('a start, create or resume that resolves as failed or with other mounts is an error, and no disk is deleted', async () => {
+  const { api, store, userId, botIds, prov } = await setup();
+  const realCreate = api.createSandbox;
+  api.createSandbox = async (spec) => {
+    const s = await realCreate(spec);
+    api.forceStatus(s.id, 'failed');
+    return { ...s, status: 'failed' };
+  };
+  await assert.rejects(prov.provisionUser(userId), /is failed, expected running/);
+  const { sandboxId } = await store.getUser(userId);
+  assert.ok(sandboxId, 'the failed sandbox is recorded');
+  await prov.provisionUser(userId); // retry restarts the same one
+  assert.equal(api.sandboxes.size, 1);
+  assert.equal(api.sandboxes.get(sandboxId).status, 'running');
+  await prov.addBot(userId, botIds[0]);
+
+  const realStart = api.startSandbox;
+  const failStart = async (id, o) => {
+    const s = await realStart(id, o);
+    api.forceStatus(id, 'failed');
+    return { ...s, status: 'failed' };
+  };
+  api.startSandbox = failStart;
+  await assert.rejects(prov.addBot(userId, botIds[1]), /is failed, expected running/);
+  const { diskId } = await store.getBot(botIds[0]);
+  await assert.rejects(prov.removeBot(userId, botIds[0]), /is failed, expected running/);
+  assert.ok(api.disks.has(diskId), 'disk kept');
+  assert.equal((await store.getBot(botIds[0])).diskId, diskId, 'record kept for a retry');
+  api.startSandbox = async (id, o) => ({ ...(await realStart(id, o)), mounts: [] });
+  await assert.rejects(prov.removeBot(userId, botIds[0]), /expected mounts/);
+  assert.ok(api.disks.has(diskId));
+  api.startSandbox = realStart;
+  await prov.addBot(userId, botIds[1]); // the retry reuses the recorded disk
+  assert.equal([...api.disks.values()].filter((d) => d.name === `archie-b-${botIds[1]}`).length, 1);
+
+  api.forceStatus(sandboxId, 'paused');
+  const realResume = api.resumeSandbox;
+  api.resumeSandbox = async (id) => ({ ...(await realResume(id)), status: 'failed' });
+  await assert.rejects(prov.runBot(userId, botIds[0], up), /is failed, expected running/);
+});
+
+test('addBot without a sandbox says so and creates nothing', async () => {
+  const { api, store, userId, botIds, prov } = await setup();
+  await assert.rejects(prov.addBot(userId, botIds[0]), /has no sandbox; call provisionUser first/);
+  assert.equal(api.disks.size, 0);
+  assert.equal((await store.getBot(botIds[0])).diskId, null);
+});
+
+test('onText that throws or rejects does not end the run early: the result arrives and a queued pause waits', async () => {
+  let finish;
+  const finished = new Promise((r) => { finish = r; });
+  const { api, userId, botIds, prov } = await setup({ nBots: 1 });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, botIds[0]);
+  const enc = new TextEncoder();
+  api.run = async () => ({
+    output: (async function* () {
+      yield { stream: 'stdout', data: enc.encode(lines({ type: 'text', text: 'a' }, { type: 'text', text: 'b' })) };
+      await finished;
+      yield { stream: 'stdout', data: enc.encode(lines({ type: 'result', status: 'succeeded' })) };
+    })(),
+    wait: async () => ({ status: 'completed', exitCode: 0 }),
+  });
+  let calls = 0;
+  const run = prov.runBot(userId, botIds[0], {
+    ...up, onText: () => { calls += 1; if (calls === 1) throw new Error('slack is down'); return Promise.reject(new Error('later')); },
+  });
+  const n = api.calls.length;
+  const pause = prov.pauseUser(userId);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(!ops(api).slice(n).includes('pauseSandbox'), 'pause waits for the run');
+  finish();
+  const out = await run;
+  assert.equal(calls, 2);
+  assert.equal(out.result.status, 'succeeded');
+  assert.equal(out.textError.message, 'slack is down');
+  assert.equal(await pause, 'paused');
+});
+
+test('a broken connection holds the lock until the run is confirmed over, or its time limit has passed', async () => {
+  for (const ending of ['confirmed', 'deadline']) {
+    const { api, userId, botIds, prov } = await setup({ nBots: 1, settle: { graceMs: 150, retryMs: 10, callMs: 50 } });
+    await prov.provisionUser(userId);
+    await prov.addBot(userId, botIds[0]);
+    let checks = 0;
+    const seen = [];
+    const t0 = Date.now();
+    api.run = async (id, argv) => {
+      if (argv[0] === 'archie-cc-run') {
+        return { output: (async function* () { yield* []; throw new Error('socket closed'); })(), wait: () => new Promise(() => {}) };
+      }
+      seen.push(argv);
+      checks += 1;
+      const gone = ending === 'confirmed' && checks === 3;
+      return { output: (async function* () {})(), wait: async () => ({ exitCode: gone ? 0 : 1 }) };
+    };
+    const n = api.calls.length;
+    const run = prov.runBot(userId, botIds[0], { ...up, runId: 'run-abc', maxMs: 100 });
+    const pause = prov.pauseUser(userId);
+    let pausedAfter = null;
+    const realPause = api.pauseSandbox;
+    api.pauseSandbox = async (id) => { pausedAfter = checks; return realPause(id); };
+    await assert.rejects(run, /socket closed/);
+    await pause;
+    assert.ok(ops(api).slice(n).includes('pauseSandbox'));
+    assert.ok(pausedAfter >= 3, 'not released before the run was confirmed over');
+    if (ending === 'confirmed') assert.equal(checks, 3);
+    else assert.ok(Date.now() - t0 >= 245, 'held to the time limit');
+    assert.match(seen[0].at(-2), /run-abc/);
+  }
+});
+
+test('the end-of-run command ends the runner and a Claude Code in its own process group, and nothing else', { skip: process.platform !== 'linux' }, async () => {
+  const { spawn, spawnSync } = await import('node:child_process');
+  const { userInfo } = await import('node:os');
+  const { api, userId, botIds, prov } = await setup({ nBots: 1, settle: { graceMs: 0, retryMs: 10 } });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, botIds[0]);
+  let cmd;
+  api.run = async (id, argv) => {
+    if (argv[0] === 'archie-cc-run') throw new Error('lost');
+    cmd = argv;
+    return { output: (async function* () {})(), wait: async () => ({ exitCode: 0 }) };
+  };
+  const runId = randomUUID();
+  await assert.rejects(prov.runBot(userId, botIds[0], { ...up, runId }), /lost/);
+
+  const idle = (...args) => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', ...args], { stdio: 'ignore', detached: true });
+  const kids = [idle('--run-id', runId), idle(`archie-bot run ${runId}, now.`), idle('--run-id', `${runId}0`)];
+  const exits = kids.map((k) => new Promise((r) => { k.once('exit', (code, sig) => r(sig)); }));
+  await Promise.all(kids.map((k) => new Promise((r) => { k.once('spawn', r); })));
+  await new Promise((r) => setTimeout(r, 200));
+  try {
+    const argv = [...cmd.slice(0, -1), userInfo().username];
+    const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(await Promise.all(exits.slice(0, 2)), ['SIGTERM', 'SIGTERM']);
+    assert.equal(kids[2].exitCode ?? kids[2].signalCode, null, 'a run with a longer id is untouched');
+  } finally {
+    kids[2].kill();
+  }
+});
+
+test('gateVerdict needs evidence from this run, on mounted disks, with every step shown', () => {
+  const steps = Object.fromEntries([...GATE_ALLOWED.map((s) => [s, 'worked']), ...GATE_DENIED.map((s) => [s, 'denied'])]);
+  const ev = (o = {}) => JSON.stringify({ nonce: 'n', layout: 'mounted', steps, ...o });
+  const verdict = (evidence, exitCode = 0) => gateVerdict({ exitCode, evidence, nonce: 'n' }).passed;
+  assert.equal(verdict(ev()), true);
+  assert.equal(verdict(''), false, 'exit 0 with no test run');
+  assert.equal(verdict(ev(), 1), false);
+  assert.equal(verdict(ev({ nonce: 'old' })), false);
+  assert.equal(verdict(ev({ layout: 'temp' })), false);
+  for (const s of Object.keys(steps)) assert.equal(verdict(ev({ steps: { ...steps, [s]: undefined } })), false, s);
 });

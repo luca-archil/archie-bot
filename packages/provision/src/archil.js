@@ -3,12 +3,14 @@
 //
 // Deliberately missing: listing disks (we never pick a target by listing; see provisioner.js), serverless
 // exec on a disk (it would mount a disk outside the user's sandbox, and must never be used on a home disk),
-// and disk tokens (Archil mounts disks into sandboxes itself).
+// and disk tokens (Archil mounts disks into sandboxes itself). putFile exists for the profile disk only; the
+// provisioner never calls it with another disk.
 //
 // ArchilApi:
 //   createDisk({ name, rootAttrs })            → { id, name }
 //   getDisk(id)                                → { id, name } | null when it doesn't exist
 //   deleteDisk(id)                             → true, or false when it didn't exist
+//   putFile(id, key, text, { uid, gid, mode }) → writes one file on a disk without mounting it
 //   createSandbox(spec)                        → SandboxInfo  (spec: name, imageId, vcpuCount, memSizeMiB, mounts,
 //                                                labels, idleTtlSeconds, maxTtlSeconds, network)
 //   getSandbox(id)                             → SandboxInfo | null
@@ -41,6 +43,8 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
     labels: { ...(s.labels ?? {}) },
     mounts: (s.mounts ?? []).map((m) => ({ diskId: m.diskId, path: m.path, readOnly: !!m.readOnly })),
   });
+  // The SDK takes `disk` in request mounts and returns `diskId` in responses.
+  const request = (mounts) => mounts.map((m) => ({ disk: m.diskId, path: m.path, ...(m.readOnly ? { readOnly: true } : {}) }));
   const notFound = (err) => err?.status === 404;
   const sandbox = (id) => client.sandboxes.get(id);
 
@@ -67,8 +71,11 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
         throw err;
       }
     },
+    async putFile(id, key, text, { uid, gid, mode } = {}) {
+      await (await client.disks.get(id)).putObject(key, text, { uid, gid, mode, contentType: 'text/plain' });
+    },
     async createSandbox(spec) {
-      return info(await client.sandboxes.create(spec));
+      return info(await client.sandboxes.create({ ...spec, ...(spec.mounts ? { mounts: request(spec.mounts) } : {}) }));
     },
     async getSandbox(id) {
       try {
@@ -82,7 +89,7 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
       return (await client.sandboxes.list({ labels })).map(info);
     },
     async startSandbox(id, { mounts } = {}) {
-      return info(await (await sandbox(id)).start(mounts ? { mounts } : {}));
+      return info(await (await sandbox(id)).start(mounts ? { mounts: request(mounts) } : {}));
     },
     async stopSandbox(id) {
       return info(await (await sandbox(id)).stop());

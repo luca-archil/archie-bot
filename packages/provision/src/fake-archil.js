@@ -84,6 +84,12 @@ export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }) } = {})
       disks.delete(id);
       return true;
     },
+    async putFile(id, key, text, attrs) {
+      calls.push(['putFile', id, key, attrs]);
+      const d = disks.get(id);
+      if (!d) throw err(404, 'not_found', `disk ${id} not found`);
+      (d.files ??= new Map()).set(key, text);
+    },
     async createSandbox(spec) {
       calls.push(['createSandbox', structuredClone(spec)]);
       if (!spec.name || !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(spec.name)) throw err(400, 'bad_name', 'sandbox name');
@@ -108,7 +114,7 @@ export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }) } = {})
     async startSandbox(id, { mounts } = {}) {
       calls.push(['startSandbox', id, structuredClone({ mounts })]);
       const s = get(id);
-      need(s, ['stopped', 'failed'], 'start');
+      need(s, ['stopped', 'failed', 'exited'], 'start');
       s.mounts = checkMounts(mounts ?? s.mounts, id);
       s.status = 'running';
       return info(s);
@@ -137,7 +143,7 @@ export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }) } = {})
       calls.push(['deleteSandbox', id]);
       const s = sandboxes.get(id);
       if (!s) return false;
-      need(s, ['stopped', 'failed'], 'delete');
+      need(s, ['stopped', 'failed', 'exited'], 'delete');
       sandboxes.delete(id);
       return true;
     },
