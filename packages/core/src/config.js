@@ -20,8 +20,16 @@ export function loadConfig(env = process.env) {
     archil: { region: str('ARCHIL_REGION') },
     slack: { appId: str('SLACK_APP_ID') },
     discord: { appId: str('DISCORD_APP_ID') },
+    runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
   };
   return Object.freeze({ ...config, missing: missingInputs(config) });
+}
+
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+function effort(value) {
+  if (value === null) return 'medium';
+  if (!EFFORTS.includes(value)) throw new Error(`ARCHIE_EFFORT must be one of ${EFFORTS.join(', ')}, got ${value}`);
+  return value;
 }
 
 function missingInputs(config) {

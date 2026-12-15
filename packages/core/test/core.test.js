@@ -8,6 +8,7 @@ test('loadConfig: defaults and undecided inputs reported as missing', () => {
   assert.match(c.databaseUrl, /^postgres:\/\//);
   assert.deepEqual(c.missing, ['ARCHIL_REGION', 'SLACK_APP_ID', 'DISCORD_APP_ID']);
   assert.ok(Object.isFrozen(c));
+  assert.deepEqual(c.runtime, { model: 'claude-opus-5-5', effort: 'medium' });
 });
 
 test('loadConfig: reads env and rejects a bad port', () => {
@@ -17,11 +18,14 @@ test('loadConfig: reads env and rejects a bad port', () => {
   assert.equal(c.databaseUrl, 'postgres://x/y');
   assert.ok(!c.missing.includes('ARCHIL_REGION'));
   assert.throws(() => loadConfig({ PORT: 'abc' }), /PORT/);
+  assert.equal(loadConfig({ ARCHIE_EFFORT: 'high' }).runtime.effort, 'high');
+  assert.throws(() => loadConfig({ ARCHIE_EFFORT: 'extreme' }), /ARCHIE_EFFORT/);
 });
 
 test('assertImplements: accepts complete adapters, names what is missing', () => {
   const surface = { name: 'fake', receive: async () => null, reply: async () => ({}), dm: async () => ({}) };
   assert.equal(assertImplements('Surface', surface, SURFACE_METHODS), surface);
   assert.throws(() => assertImplements('Surface', { name: 'half', receive() {} }, SURFACE_METHODS), /missing reply, dm/);
-  assert.throws(() => assertImplements('Provider', { run() {} }, PROVIDER_METHODS), /missing name/);
+  assert.throws(() => assertImplements('Provider', { step() {} }, PROVIDER_METHODS), /missing name/);
+  assert.throws(() => assertImplements('Provider', { name: 'p', run() {} }, PROVIDER_METHODS), /missing step/);
 });
