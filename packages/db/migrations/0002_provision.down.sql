@@ -1,0 +1,2 @@
+ALTER TABLE users DROP COLUMN IF EXISTS sandbox_id;
+ALTER TABLE users DROP COLUMN IF EXISTS home_disk_id;
