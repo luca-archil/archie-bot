@@ -9,13 +9,13 @@ import { createFakeDiscord } from '../src/fake-discord.js';
 const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const until = async (ok, what) => { for (let i = 0; i < 500; i++) { if (await ok()) return; await pause(10); } assert.fail(`never happened: ${what}`); };
 
-async function start(t, { fakeOptions, live, onIncoming, ...o } = {}) {
-  const fake = await createFakeDiscord(fakeOptions).start();
+async function start(t, { fakeOptions, live, onIncoming, store, on, ...o } = {}) {
+  const fake = on ?? await createFakeDiscord(fakeOptions).start();
   const heard = [];
   const logged = [];
   const discord = createDiscord({ ...fake, log: (e) => logged.push(e), live: { waitMs: 5, tickMs: 20, ...live }, ...o });
-  const stop = discord.listen(onIncoming ?? (async (m) => { heard.push(m); }));
-  t.after(async () => { await stop(); await fake.stop(); });
+  const stop = discord.listen(onIncoming ?? (async (m) => { heard.push(m); }), store);
+  t.after(async () => { await stop(); if (!on) await fake.stop(); });
   return { fake, heard, logged, stop, texts: () => heard.map((m) => m.text) };
 }
 const sessionsMade = (fake) => fake.seen.filter(([op]) => op === 2).length;
@@ -157,4 +157,102 @@ test('live: a message that fails while we are stopping is not tried again', asyn
   fail(new Error('database away'));
   await stopping;
   assert.ok(Date.now() - from < 1000 && tried === 1);
+});
+
+/** Like the gateway's, for several processes one after the other. */
+function shared() {
+  const kept = { session: null, owner: null, fail: false, slow: 0 };
+  kept.open = () => {
+    const me = {};
+    return {
+      async load() { kept.owner = me; return kept.session; },
+      async save(s) {
+        if (kept.fail) throw new Error('database away');
+        await pause(kept.slow);
+        if (kept.owner !== me) return false;
+        kept.session = structuredClone(s);
+        return true;
+      },
+    };
+  };
+  return kept;
+}
+
+test('live: after a restart the next process goes on with the same session and hears what came in between', async (t) => {
+  const kept = shared();
+  const one = await start(t, { store: kept.open() });
+  const { fake } = one;
+  await until(fake.connected, 'connected');
+  fake.dmFrom('1', 'before');
+  await until(() => one.heard.length === 1, 'the first');
+  kept.slow = 50;
+  fake.dmFrom('1', 'just before');
+  await until(() => one.heard.length === 2, 'the second');
+  await one.stop(); // waits until it is written down
+  kept.slow = 0;
+  fake.dmFrom('1', 'while away');
+  const two = await start(t, { on: fake, store: kept.open() });
+  await until(() => two.heard.length, 'what came in between');
+  fake.dmFrom('1', 'after');
+  await until(() => two.heard.length === 2, 'the next');
+  assert.deepEqual([one.texts(), two.texts()], [['before', 'just before'], ['while away', 'after']]);
+  assert.equal(sessionsMade(fake), 1);
+});
+
+test('live: what a process had received but not handled when it ended comes again', async (t) => {
+  for (const how of ['stopped', 'died']) {
+    const kept = shared();
+    let tried = 0;
+    const one = await start(t, { store: kept.open(), live: { waitMs: 10_000 },
+      onIncoming: async ({ text }) => { if (text !== 'done') { tried++; throw new Error('database away'); } } });
+    const { fake } = one;
+    await until(fake.connected, 'connected');
+    for (const x of ['done', 'stuck', 'behind it']) fake.dmFrom('1', x);
+    await until(() => tried, 'tried');
+    if (how === 'stopped') await one.stop();
+    const two = await start(t, { on: fake, store: kept.open() });
+    await until(() => two.heard.length >= 2, 'both');
+    assert.deepEqual(two.texts(), ['stuck', 'behind it'], how);
+    assert.equal(sessionsMade(fake), 1);
+  }
+});
+
+test('live: a process that was replaced but still runs leaves the session alone', async (t) => {
+  const kept = shared();
+  const old = await start(t, { store: kept.open() });
+  const { fake } = old;
+  await until(fake.connected, 'connected');
+  await until(() => kept.session, 'kept');
+  const { id } = kept.session;
+  const next = await start(t, { on: fake, store: kept.open() });
+  await until(() => next.logged.includes('discord connected again'), 'taken over');
+  await next.stop();
+  fake.cut();
+  await until(() => sessionsMade(fake) === 2, 'a session of its own');
+  assert.ok(old.logged.includes('a newer process has the discord session'));
+  fake.dmFrom('1', 'still here');
+  await until(() => old.heard.length, 'it goes on');
+  assert.equal(kept.session.id, id);
+});
+
+test('live: a session that is too old makes a new one, and a store that fails is only said', async (t) => {
+  const kept = shared();
+  kept.session = { id: 'long-gone', url: null, self: '1', seq: 7 };
+  const fake = await createFakeDiscord().start();
+  t.after(() => fake.stop());
+  kept.session.url = fake.url;
+  const a = await start(t, { on: fake, store: kept.open() });
+  await until(fake.connected, 'connected');
+  await until(() => kept.session.id !== 'long-gone', 'the new one is kept');
+  kept.fail = true;
+  fake.dmFrom('1', 'hello');
+  await until(() => a.logged.includes('could not save the discord session'), 'said');
+  kept.fail = false;
+  fake.dmFrom('1', 'again');
+  await until(() => a.heard.length === 2, 'both');
+  await a.stop();
+  const b = await start(t, { on: fake, store: kept.open() });
+  await until(() => b.logged.includes('discord connected again'), 'connected again');
+  await pause(30);
+  assert.deepEqual([a.texts(), b.texts()], [['hello', 'again'], []]);
 });
