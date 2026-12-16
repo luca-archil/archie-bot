@@ -7,20 +7,22 @@ import { after, before } from 'node:test';
 import { rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { createConnectLink } from '@archie/web/access';
 import { CODE, filesWith, sleep, startWorld, tokenIn, until } from './app.js';
 import { playIn, scenario, wording } from './pieces.js';
 
 const SAM = 'U1';
 const KIM = 'U2';
 const STRANGER = 'U9'; // not on the list of allowed people
-const SAM_DISCORD = '5001';
+const SAM_DISCORD = '300000000000005001';
 const DM = `D${SAM}`;
 const OWN_KEY = `sk-ant-api03-${'e2eOwnKey'.repeat(5)}`;
+const PEOPLE = [`slack:${SAM}`, `slack:${KIM}`, `discord:${SAM_DISCORD}`];
 let w;
 let sam; // Sam's browser
 let kim;
 
-before(async () => { w = await startWorld({ people: [`slack:${SAM}`, `slack:${KIM}`, `discord:${SAM_DISCORD}`] }); }, { timeout: 60_000 });
+before(async () => { w = await startWorld({ people: PEOPLE }); }, { timeout: 60_000 });
 after(() => w?.close(), { timeout: 60_000 });
 
 playIn(() => w);
@@ -248,17 +250,57 @@ scenario('everything dies while a bot is working: the person is told, and the bo
   assert.ok(![...w.archil.processes.values()].some((p) => p.handle === work.handle), 'and not started again');
 });
 
-// --- Pieces that aren't here yet (see pieces.js)
+// --- Pieces that came later, or aren't here yet (see pieces.js)
+
+const NOT_INVITED = /only for people who were invited/;
 
 scenario('someone who is not on the list gets no link, no bot and no run', { needs: ['G'] }, async () => {
   const before = (await runs()).length;
   const from = w.slack.messages.length;
-  await w.deliver(w.slack.dmFrom(STRANGER, 'hi'));
-  await w.command(STRANGER, 'new sneaky "Get in"');
-  await sleep(3000);
-  assert.ok(!w.slack.messages.slice(from).some((m) => /#connect=/.test(m.text)));
+  await w.say(STRANGER, 'hi', NOT_INVITED);
+  await w.deliver(w.slack.mention(STRANGER, 'hello there'));
+  const hint = await w.heard('C1', NOT_INVITED, { from });
+  assert.equal(hint.only, STRANGER, 'the channel does not see it');
+  for (const text of ['new sneaky "Get in"', 'list']) assert.match(await w.command(STRANGER, text), NOT_INVITED);
+  assert.ok(!w.slack.messages.slice(from).some((m) => /#connect=/.test(m.text)), 'no link');
+
+  // Even with a link of their own, as from before they were taken off the list.
+  const link = await createConnectLink(w.db, { origin: w.origin, surface: 'slack', workspaceId: w.slack.teamId, externalUserId: STRANGER });
+  const browser = w.browser();
+  const { url } = await browser.post('/api/connect', { token: tokenIn(link) });
+  const back = await browser.get(`/auth/callback?code=code.${w.slack.teamId}.${STRANGER}&state=${encodeURIComponent(new URL(url).searchParams.get('state'))}`);
+  assert.equal(back.headers.get('location'), '/?problem=not_invited');
+  assert.deepEqual(await browser.state(), { error: 'signed_out' });
+
   assert.equal((await runs()).length, before);
   assert.equal((await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [STRANGER])).rows.length, 0);
+});
+
+scenario('someone taken off the list is shut out at once, waiting work included, and finds everything again when invited back', { needs: ['G'], base: true }, async () => {
+  const from = w.slack.messages.length;
+  await w.deliver(w.slack.dmFrom(KIM, 'notes take 200 seconds over the old work'));
+  await until(async () => (await runs("status = 'running'")).length, "Kim's bot to be at work");
+  await w.deliver(w.slack.dmFrom(KIM, 'notes the waiting work'));
+  await until(async () => (await runs("status = 'queued'")).length, 'the second message to wait');
+  await w.crash();
+  await w.timePasses();
+  await w.start(PEOPLE.filter((p) => p !== `slack:${KIM}`));
+
+  await w.say(KIM, 'notes are you there', NOT_INVITED);
+  assert.match(await w.command(KIM, 'delete notes'), NOT_INVITED);
+  assert.deepEqual(await kim.state(), { error: 'signed_out' });
+  assert.equal((await kim.try('/api/bots', { name: 'another', job: 'Get in' })).status, 401);
+  const [waiting] = await finished('the waiting work', 90_000);
+  assert.deepEqual([waiting.status, waiting.error], ['cancelled', 'not invited']);
+  await w.say(SAM, 'notes still here', /You said: still here/);
+  assert.ok(!w.slack.messages.slice(from).some((m) => m.channel === `D${KIM}` && /You said/.test(m.text)), "Kim's bot said nothing");
+  assert.notEqual((await finished('the old work', 90_000))[0].status, 'succeeded');
+  assert.ok(![...w.archil.processes.values()].some((p) => p.handle && p.child.exitCode === null && !p.child.signalCode), 'nor does it work on');
+
+  await w.stop();
+  await w.start();
+  assert.deepEqual((await kim.state()).bots.map((b) => b.name), ['notes'], 'still signed in on the page, with the bot');
+  await w.say(KIM, 'notes back again', /You said: back again/, { ms: 60_000 });
 });
 
 scenario('the same bots answer in Discord, and remember there too', { needs: ['G', 'D'] }, async () => {

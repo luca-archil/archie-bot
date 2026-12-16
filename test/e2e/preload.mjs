@@ -1,10 +1,11 @@
-// Loaded into every process of the app before its own code (NODE_OPTIONS=--import). It changes where requests go,
-// nothing else, so the app runs unmodified:
+// Loaded into every process of the app before its own code (NODE_OPTIONS=--import). It changes where requests go
+// and can slow down saving a key, nothing else, so the app runs unmodified:
 //   - Slack, Discord and *.e2e.test (pages to watch) → E2E_PROVIDERS_URL/<host><path>
 //   - Archil's SDK → E2E_ARCHIL_URL
 //   - any other connection that leaves this machine is refused and reported, so a test can't reach a real service
+import fs from 'node:fs';
 import net from 'node:net';
-import { registerHooks } from 'node:module';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
 
 const { E2E_PROVIDERS_URL: providers, E2E_ARCHIL_URL: archil } = process.env;
 if (!providers || !archil) throw new Error('the e2e preload needs E2E_PROVIDERS_URL and E2E_ARCHIL_URL');
@@ -41,3 +42,23 @@ net.Socket.prototype.connect = function guarded(...args) {
   }
   return connect.apply(this, args);
 };
+
+// The key file (ARCHIE_VAULT_FILE), to see web and worker change it at the same moment: `<file>.trace` gets a line
+// "<worker or other> <open or rename>" per step, and while `<file>.hold` is there, the worker stops between reading the
+// file and putting the new one in place, for 8 seconds at most.
+const vault = process.env.ARCHIE_VAULT_FILE;
+const me = /apps\/worker\//.test(process.argv[1] ?? '') ? 'worker' : 'other';
+const { open, rename } = fs.promises;
+const trace = (what) => fs.appendFileSync(`${vault}.trace`, `${me} ${what}\n`);
+fs.promises.open = (file, ...rest) => {
+  if (file === `${vault}.lock`) trace('open');
+  return open(file, ...rest);
+};
+fs.promises.rename = async (from, to) => {
+  if (to === vault) {
+    trace('rename');
+    for (let i = 0; me === 'worker' && i < 80 && fs.existsSync(`${vault}.hold`); i += 1) await new Promise((r) => { setTimeout(r, 100); });
+  }
+  return rename(from, to);
+};
+syncBuiltinESMExports();

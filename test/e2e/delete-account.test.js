@@ -3,7 +3,7 @@
 // Not covered: a crash right after a tool was asked to take back its sign-in (the stand-in for that comes with C).
 import assert from 'node:assert/strict';
 import { after, before } from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createConnectLink } from '@archie/web/access';
 import { openVault } from '@archie/web';
@@ -139,17 +139,22 @@ scenario('deleting an account goes on after a crash at every step, and leaves no
     ['the profile disk', noDisk(lee.profile)],
     ['the login disk', noDisk(lee.login)],
     ['the saved keys', async () => !(await saved()).some((k) => lee.keys.includes(k))],
-    ['the sign-in links', noRows('SELECT 1 FROM connect_links WHERE external_user_id = $1', [LEE])],
+    ['the sign-in links', noRows( // the used ones; the others went when it was accepted
+      'SELECT 1 FROM connect_links WHERE external_user_id = $1', [LEE])],
     ['the account', noRows('SELECT 1 FROM users WHERE id = $1', [lee.id])],
   ];
   for (const [i, [what, done]] of steps.entries()) {
+    assert.ok(!(await done()), `${what}: already so before this start, so crashing on it would prove nothing`);
     const crashed = w.crashWhen(done, what);
     crashed.catch(() => {}); // awaited below
     if (i) await w.start().catch((err) => { if (!/ended while starting/.test(err.message)) throw err; }); // it may be that quick
     else await lee.browser.try(DELETE, YES).catch(() => {}); // the app dies before it can answer
     await crashed;
     await w.timePasses();
-    if (!i) await makeDue(lee.id);
+    if (!i) {
+      await makeDue(lee.id);
+      assert.equal(await one('SELECT 1 FROM connect_links WHERE external_user_id = $1 AND used_at IS NULL', [LEE]), undefined, 'links not used yet go at once');
+    }
     if (i < steps.length - 1) assert.equal(gone(), 0, `told that it's gone right after ${what}`);
   }
   await w.start();
@@ -185,14 +190,25 @@ scenario('deleting an account finishes after Archil failed 11 times, and loses n
   } finally { w.archil.failing.deletes = false; }
   assert.equal(dms(MAX, wording.gone, from).length, 0);
 
-  let last;
-  let n = 0;
-  await until(async () => {
-    last = apiKey(`kim${n += 1}x`);
-    await kim.post('/api/claude/key', { key: last });
-    await w.db.query("UPDATE chores SET not_before = NULL WHERE user_id = $1 AND status = 'queued'", [max.id]);
-    return !(await saved()).some((k) => max.keys.includes(k));
-  }, "Max's keys to go", 60_000);
+  // The worker is stopped halfway through removing Max's key from the file, and then Kim saves one (see preload.mjs).
+  const file = path.join(w.base, 'vault.json');
+  const steps = async (who) => (await readFile(`${file}.trace`, 'utf8')).split('\n').filter((x) => x.startsWith(who)).length;
+  const last = apiKey('kimlast');
+  const [byWorker, byOthers] = [await steps('worker rename'), await steps('other')];
+  await writeFile(`${file}.hold`, '');
+  let saving;
+  try {
+    await until(async () => {
+      await w.db.query("UPDATE chores SET not_before = NULL WHERE user_id = $1 AND status = 'queued'", [max.id]);
+      return await steps('worker rename') > byWorker;
+    }, "the worker to be removing Max's keys", 60_000);
+    assert.ok((await saved()).some((k) => max.keys.includes(k)), 'not removed yet');
+    saving = kim.post('/api/claude/key', { key: last });
+    saving.catch(() => {}); // awaited below
+    await until(async () => await steps('other') > byOthers, "Kim's key to be on its way into the file", 7000);
+    await sleep(300); // without a lock, it's in the file by now, and the worker is about to write over it
+  } finally { await rm(`${file}.hold`, { force: true }); }
+  await saving;
   await w.heard(`D${MAX}`, wording.gone, { from });
   const keys = await Promise.all((await recorded(KIM)).keys.map((k) => vault.get(k)));
   assert.ok(keys.includes(last), 'the key Kim saved last is there');
