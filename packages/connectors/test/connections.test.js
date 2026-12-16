@@ -143,7 +143,7 @@ test('disconnecting during a renewal leaves nothing behind', async (t) => {
 test('no vault entry is ever off the record before it is deleted', async (t) => {
   const w = await setup(t);
   const onRecord = async () => (await w.db.query('SELECT ref FROM connection_secrets ORDER BY ref')).rows.map((r) => r.ref);
-  const old = () => w.db.query("UPDATE connection_secrets SET touched_at = now() - interval '11 minutes'");
+  const old = () => w.db.query("UPDATE connection_secrets SET writing_until = now() - interval '1 second' WHERE writing_until IS NOT NULL");
   const change = (key) => w.c.add(w.sam.id, { ...KEYED, key }, back);
   // Two changes at once: one of them stays, and nothing of the other.
   await change('key-number-0');
@@ -157,20 +157,28 @@ test('no vault entry is ever off the record before it is deleted', async (t) => 
   assert.ok(done.some((d) => d.status === 'fulfilled'));
   assert.equal(w.sealed.size, 1);
   assert.equal((await w.c.list(w.sam.id))[0].state, 'ready');
-  // A delete that fails is done again later, also when the tool is long gone.
+  // A delete that fails is done again later: the tool stays on the list until then.
   const del = w.vault.delete;
   w.vault.delete = async () => { throw new Error('vault down'); };
   await assert.rejects(w.c.remove(w.sam.id, 'keyed'), /vault down/);
   await w.c.settled(w.sam.id, (await w.c.forSandbox(w.sam.id)).gone);
-  assert.deepEqual([(await w.c.list(w.sam.id)).length, w.sealed.size], [0, 1]);
+  assert.deepEqual([(await w.c.list(w.sam.id))[0].state, w.sealed.size], ['removing', 1]);
   assert.ok((await onRecord()).includes([...w.sealed.keys()][0]));
   w.vault.delete = del;
-  await w.c.settled(w.sam.id, []);
-  assert.equal(w.sealed.size, 0);
-  assert.ok((await onRecord()).length, 'for someone who may still be writing it');
+  await w.c.remove(w.sam.id, 'keyed');
+  await w.c.settled(w.sam.id, (await w.c.forSandbox(w.sam.id)).gone);
+  assert.deepEqual([w.sealed.size, await w.c.list(w.sam.id), await onRecord()], [0, [], []]);
+  // A write that may still arrive keeps its record, and the tool.
+  w.vault.set = async () => { throw new Error('no answer'); };
+  await assert.rejects(change('key-number-4'), /no answer/);
+  w.vault.set = set;
+  await w.c.remove(w.sam.id, 'keyed');
+  const { gone } = await w.c.forSandbox(w.sam.id);
+  await w.c.settled(w.sam.id, gone);
+  assert.deepEqual([(await w.c.list(w.sam.id)).length, (await onRecord()).length], [1, 1]);
   await old();
-  await w.c.settled(w.sam.id, []);
-  assert.deepEqual(await onRecord(), []);
+  await w.c.settled(w.sam.id, gone);
+  assert.deepEqual([await w.c.list(w.sam.id), await onRecord()], [[], []]);
   // One in use stays, however old.
   await change('key-number-3');
   await old();

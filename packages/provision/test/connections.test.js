@@ -187,6 +187,10 @@ test('mount-tools: what it takes away and mounts', () => {
   assert.deepEqual(go(a, [ax], {}), [[ax], [ax, ay]], "one it doesn't know");
   assert.deepEqual(go(b, [ax], { [ax]: { url: 'https://x.dev/' } }, () => false), [[ax], [bx]], 'a dead one');
   assert.deepEqual(go(null, [`/mcp/${a}/z`], {}), [[`/mcp/${a}/z`], []]);
+  // Unmounted, but its process goes on: stopped halfway the last time. Also if it's wanted again.
+  const left = (bot, list) => { const p = plan({ bot, bots: list }, { mounts: [], served: [ax], state: { [ax]: { url: 'https://x.dev/' } }, alive: () => true }); return [p.remove, p.add.map((m) => m.dir)]; };
+  assert.deepEqual(left(null, {}), [[ax], []]);
+  assert.deepEqual(left(a, bots), [[ax], [ax, ay]]);
   for (const bad of [{ '../x': [] }, { [a]: [{ name: '../x', url: 'https://x.dev/' }] }, { [a]: [{ name: 'x', url: 'http://x.dev/' }] }]) {
     assert.throws(() => plan({ bot: a, bots: bad }, { mounts: [], state: {}, alive: () => true }), /bad/);
   }

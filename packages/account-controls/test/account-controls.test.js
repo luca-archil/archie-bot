@@ -148,8 +148,14 @@ test('confirmation records one deletion, stops work, and removes only the reques
     vault: { async delete(name) { steps.push('key'); keys.delete(name); } },
     tell: async (target, text) => { steps.push(text); assert.equal(target.externalUserId, 'U1'); },
   });
+  // While a key may still be on its way to the vault, the account stays: it would arrive after the clean-up.
   await remove(await f.take(), claim);
-  assert.deepEqual(steps, ['settle', 'revoke', 'disks', 'key', 'key', 'key', 'Your archie account is gone.']);
+  assert.ok(keys.has('owner-old') && (await f.rows('SELECT id FROM users')).length === 2);
+  await f.rows('UPDATE connection_secrets SET writing_until = NULL');
+  await f.rows("UPDATE chores SET not_before = now() WHERE kind = 'delete_user'");
+  steps.length = 0;
+  await remove(await f.take(), claim);
+  assert.deepEqual(steps, ['settle', 'disks', 'key', 'key', 'key', 'Your archie account is gone.']);
   assert.deepEqual([...resources], [f.other]);
   assert.deepEqual([...keys], ['other-tool', 'other-old', `anthropic/${f.other}`]);
   assert.deepEqual(await f.rows('SELECT id FROM users'), [{ id: f.other }]);

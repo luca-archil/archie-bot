@@ -14,8 +14,9 @@ const USER = { uid: 1001, gid: 1001 };  // archie (Dockerfile)
 const WAIT_MS = 15_000;
 const BOT = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-/** What to take away and what to mount. mounts: the folders mounted now; alive(dir): does it still answer? */
-export function plan({ bot, bots }, { mounts, state, alive }) {
+/** What to take away and what to mount. mounts: the folders mounted now; served: those with a
+ * process, mounted or not; alive(dir): does it still answer? */
+export function plan({ bot, bots }, { mounts, served = [], state, alive }) {
   const want = new Map();
   for (const [id, list] of Object.entries(bots)) {
     if (!BOT.test(id)) throw new Error('bad bot id');
@@ -26,17 +27,23 @@ export function plan({ bot, bots }, { mounts, state, alive }) {
   }
   const keep = new Set(mounts.filter((d) => want.has(d) && state[d]?.url === want.get(d).url && alive(d)));
   return {
-    remove: mounts.filter((d) => !keep.has(d)),
+    remove: [...new Set([...mounts, ...served])].filter((d) => !keep.has(d)),
     add: [...want].filter(([d, w]) => w.bot === bot && !keep.has(d)).map(([dir, w]) => ({ dir, ...w })),
   };
 }
 
 const mounted = () => [...new Set(readFileSync('/proc/mounts', 'utf8').split('\n').map((l) => l.split(' ')[1]).filter((d) => d?.startsWith(`${ROOT}/`)))];
-/** The mcpfs processes serving that folder. Asked of the system: what we wrote down may be missing or out of date. */
-const serving = (dir) => readdirSync('/proc').filter((pid) => {
-  if (!/^\d+$/.test(pid)) return false;
-  try { const argv = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0'); return path.basename(argv[0]) === 'mcpfs-fusefs' && argv.includes(dir); } catch { return false; }
+/**
+ * The mcpfs processes and their folders. Asked of the system: what we wrote down may be missing or out of date, and a
+ * folder can be unmounted while its process is still connected (umount -l, and then we were stopped).
+ */
+const processes = () => readdirSync('/proc').filter((pid) => /^\d+$/.test(pid)).flatMap((pid) => {
+  let argv;
+  try { argv = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0'); } catch { return []; } // over meanwhile
+  const dir = path.basename(argv[0]) === 'mcpfs-fusefs' && argv.find((a) => a.startsWith(`${ROOT}/`));
+  return dir ? [{ pid: Number(pid), dir }] : [];
 });
+const serving = (dir) => processes().filter((p) => p.dir === dir).map((p) => p.pid);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
@@ -45,7 +52,7 @@ async function main() {
   try { state = JSON.parse(readFileSync(STATE, 'utf8')); } catch { /* first time */ }
   // Only the user who mounted it can look inside. A hung one counts as dead.
   const alive = (d) => spawnSync('timeout', ['-s', 'KILL', '3', 'ls', d], { ...USER, stdio: 'ignore' }).status === 0;
-  const { remove, add } = plan(input, { mounts: mounted(), state, alive });
+  const { remove, add } = plan(input, { mounts: mounted(), served: processes().map((p) => p.dir), state, alive });
   for (const d of remove) {
     spawnSync('umount', ['-l', d]);
     // With its process its connections are gone too: new network rules alone leave open ones be.
