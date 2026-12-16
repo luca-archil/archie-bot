@@ -9,7 +9,9 @@ import { randomUUID } from 'node:crypto';
 import { ImageNotApprovedError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
+import { createDeleteAccount } from './steps/delete-account.js';
 import { STEPS } from './steps/index.js';
+import { quotaReset } from './steps/limits.js';
 
 /** This attempt isn't ours any more: do nothing about it, and tell nobody. */
 class ClaimLost extends Error {}
@@ -22,7 +24,6 @@ const SAY = {
   failed: 'Something went wrong on my side and I could not finish this. Try again in a few minutes.',
   old_machine: 'Your machine needs an update before I can work. Open this and press the button:',
   key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
-  signed_out: 'Sign in to Claude again here:',
 };
 const NEW_BOT = {
   name_taken: (n) => `You already have a bot called ${n}.`, too_many_bots: () => 'You have the most bots you can have. Delete one first with /archie delete <name>.',
@@ -40,16 +41,21 @@ const NEW_BOT = {
  * @param {import('@archie/core').CreateStep[]} [o.steps]
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, allowed = () => false, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, allowed = () => false, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;
-  const steps = makers.map((make) => make({ db, surfaces, log, allowed }));
+  const deleteAccount = createDeleteAccount({
+    db, provisioner, vault, revokers, log,
+    tell: async (target, text) => surfaces[target.surface]?.dm(target, text),
+  });
+  const botsOn = !!provisioner?.approved && Object.keys(surfaces).length > 0;
+  const steps = makers.map((make) => make({ db, surfaces, origin, log, allowed }));
   /** Each step's part, in turn. A hold ends it: the run isn't for the steps after that yet. */
   async function each(part, ...args) {
     for (const step of steps) {
       try {
         const said = await step[part]?.(...args);
-        if (part === 'beforeRun' && said?.notBefore) return said.notBefore;
+        if (part === 'beforeRun' && (said?.notBefore || typeof said?.reply === 'string')) return said;
       } catch (err) { log('step failed', { step: step.name, part, error: err.name }); }
     }
     return null;
@@ -83,7 +89,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
   const signInLink = async (userId, { surface, workspaceId }) => {
     const [who] = await rows('SELECT external_user_id AS id FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3 ORDER BY created_at LIMIT 1', [userId, surface, workspaceId]);
     if (!who) return null;
-    return { to: { externalUserId: who.id }, url: await createConnectLink(db, { origin, surface, workspaceId, externalUserId: who.id }) };
+    const url = await createConnectLink(db, { origin, surface, workspaceId, externalUserId: who.id });
+    return url ? { to: { externalUserId: who.id }, url } : null;
   };
   async function sendLink(run, why, claim) {
     const l = await signInLink(run.user_id, run.to);
@@ -98,12 +105,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
   async function takeRun() {
     // The oldest message of each bot first, also when that one has to wait: an answer may build on the one before. A run
     // nobody is waiting for doesn't hold up others while it has to. The database allows one running run per bot.
+    // A verified credential change invalidates only quota-related holds.
+    const due = (r) => `(${r}.not_before IS NULL OR ${r}.not_before <= now() OR ${r}.quota_hold_epoch <> u.quota_epoch)`;
     const taken = await rows(
-      `UPDATE runs SET status = 'running', started_at = now(), claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1
+      `UPDATE runs SET status = 'running', started_at = now(), claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1, quota_hold_epoch = NULL
        WHERE id = (SELECT r.id FROM runs r JOIN bots b ON b.id = r.bot_id AND b.deleted_at IS NULL
-         WHERE r.status = 'queued' AND (r.reply_to IS NOT NULL OR b.home_channel IS NOT NULL) AND (r.not_before IS NULL OR r.not_before <= now())
+         JOIN users u ON u.id = r.user_id AND u.deleting_at IS NULL
+         WHERE r.status = 'queued' AND (r.reply_to IS NOT NULL OR b.home_channel IS NOT NULL) AND ${due('r')}
            AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (r.created_at, r.id)
-             AND (o.reply_to IS NOT NULL OR (b.home_channel IS NOT NULL AND (o.not_before IS NULL OR o.not_before <= now()))))))
+             AND (o.reply_to IS NOT NULL OR (b.home_channel IS NOT NULL AND ${due('o')})))))
          ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
        RETURNING ${RUN}`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
     return taken[0] ?? null;
@@ -133,11 +143,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
       await end(run, claim, { status: 'cancelled', reason: surface ? 'not invited' : 'no such surface' });
       return;
     }
-    const hold = await each('beforeRun', run);
-    if (hold) {
+    await claim.check();
+    const decision = await each('beforeRun', run);
+    if (decision?.notBefore) {
       // Not a try. Never at once again, so that a date that has passed can't keep the worker busy.
-      const at = new Date(Math.max(new Date(hold).getTime() || 0, Date.now() + pollMs));
-      await rows("UPDATE runs SET status = 'queued', not_before = $3, attempts = attempts - 1, started_at = NULL, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, at]);
+      const at = new Date(Math.max(new Date(decision.notBefore).getTime() || 0, Date.now() + pollMs));
+      await rows(`UPDATE runs SET status = 'queued', not_before = $3, quota_hold_epoch = $4,
+        attempts = attempts - 1, started_at = NULL, claim_id = NULL, lease_until = NULL
+        WHERE id = $1 AND claim_id = $2 AND status = 'running'`, [run.id, claim.id, at, decision.quotaEpoch ?? null]);
       return;
     }
     const key = asked ? [to.surface, to.workspaceId, to.channelId, to.threadId, run.user_id] : [null, null, null, null, run.user_id];
@@ -212,6 +225,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
       await claim.check();
       return send().catch((err) => { if (err instanceof ClaimLost) throw err; return null; });
     };
+    if (typeof decision?.reply === 'string') {
+      const delivery = await tell(decision.reply);
+      await end(run, claim, { status: delivery ? 'failed' : 'succeeded', reason: delivery });
+      return;
+    }
     if (asked) shown = await aside(() => surface.reply(to, WORKING, claim));
     if (run.trigger_id) {
       await claim.check();
@@ -249,22 +267,30 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
     }
     const { result } = out;
     await claim.check();
-    const undelivered = await tell(result?.reply || SAY.failed);
     const signedOut = !!result?.loginExpired;
+    const now = new Date();
+    const quota = result?.status === 'failed' ? quotaReset(result.limitHit, now) : null;
+    const limited = result?.status !== 'succeeded' && !!result?.limitHit;
+    const short = signedOut ? 'Your Claude login expired.' : limited ? 'Your Claude plan reached its usage limit.' : null;
+    const undelivered = short ? (asked ? await tell(short) : null) : await tell(result?.reply || SAY.failed);
     // A session that led to an unexplained error may be what's broken. The next message starts a new one.
     const keep = result && result.reason !== 'error' ? result.sessionId ?? null : null;
     const tokens = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].reduce((n, k) => n + (Number(result?.usage?.[k]) || 0), 0);
     const ok = result?.status === 'succeeded';
     // All of it or nothing: once the run is someone else's, its thread and its owner's sign-in may have moved on.
-    const saved = await rows(`WITH mine AS (
+    // Deletion locks the owner before cancelling runs. Save in the same order.
+    const saved = await rows(`WITH owner AS (
+        SELECT id FROM users WHERE id = $5 AND deleting_at IS NULL FOR NO KEY UPDATE
+      ), mine AS (
         UPDATE runs SET status = $7, error = $8, finished_at = now(), lease_until = NULL
-        WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now() RETURNING id, user_id, bot_id),
+        WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now()
+          AND EXISTS (SELECT 1 FROM owner) RETURNING id, user_id, bot_id, started_at),
       t AS (UPDATE threads SET session_id = $6, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
-      u AS (UPDATE users SET claude_signed_in = false FROM mine WHERE users.id = mine.user_id AND $11::boolean),
       n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint FROM mine WHERE $12::bigint > 0)
-      SELECT 1 FROM mine`, [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id, signedOut, tokens]);
+      SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
+    [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
+      signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok]);
     if (!saved.length) throw new ClaimLost();
-    if (signedOut) await sendLink(run, SAY.signed_out).catch((e) => log('link not sent', { error: e.message }));
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }
 
@@ -309,14 +335,22 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
   async function takeChore() {
     const taken = await rows(
       `UPDATE chores SET status = 'running', claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1
-       WHERE id = (SELECT c.id FROM chores c WHERE c.status = 'queued' AND (c.not_before IS NULL OR c.not_before <= now())
+       WHERE id = (SELECT c.id FROM chores c WHERE c.status = 'queued' AND ($2 OR c.kind = 'delete_user')
+         AND (c.not_before IS NULL OR c.not_before <= now())
          AND NOT EXISTS (SELECT 1 FROM chores o WHERE o.user_id = c.user_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (c.created_at, c.id))))
          ORDER BY c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
-       RETURNING id, user_id, kind, args, tell, attempts, claim_id`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
+       RETURNING id, user_id, kind, args, tell, attempts, claim_id`, [randomUUID(), botsOn]).catch((err) => { if (err.code === '23505') return []; throw err; });
     return taken[0] ?? null;
   }
 
   async function doChore(c, claim) {
+    // The person confirmed deletion while signed in. Finish that privacy
+    // request even if someone takes their invite away in the meantime.
+    if (c.kind === 'delete_user') return deleteAccount(c, claim);
+    if (!(await rows('SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NULL', [c.user_id])).length) {
+      await rows("UPDATE chores SET status = 'failed', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [c.id, claim.id]);
+      return;
+    }
     const { name } = c.args;
     // As for runs: whoever asked may have been taken off the list since, or the list may be new.
     if (!allowed(c.tell) || !await isInvited(db, c.user_id, allowed)) {
@@ -364,10 +398,24 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
       .finally(() => { busy.delete(p); if (running) wake(0); });
     busy.add(p);
   }
+  let purgeAt = 0;
   async function poll() {
-    await rows("UPDATE chores SET status = 'queued', claim_id = NULL, lease_until = NULL WHERE status = 'running' AND lease_until < now()");
-    if (steps.length) await each('tick');
-    for (const [take, table, work] of [[takeLostRun, 'runs', lostRun], [takeChore, 'chores', doChore], [takeRun, 'runs', doRun]]) {
+    const now = Date.now();
+    if (now >= purgeAt) {
+      await rows("DELETE FROM surface_events WHERE user_id IS NULL AND created_at < now() - interval '30 days'");
+      purgeAt = now + 3_600_000;
+    }
+    await rows(`UPDATE chores c SET status = CASE WHEN c.kind <> 'delete_user' AND u.deleting_at IS NOT NULL THEN 'failed' ELSE 'queued' END,
+      claim_id = NULL, lease_until = NULL FROM users u WHERE u.id = c.user_id
+        AND ((c.status = 'running' AND c.lease_until < now())
+          OR (c.status = 'queued' AND c.kind <> 'delete_user' AND u.deleting_at IS NOT NULL))`);
+    if (botsOn && steps.length) await each('tick');
+    const queues = [[takeChore, 'chores', doChore]];
+    if (botsOn) {
+      queues.unshift([takeLostRun, 'runs', lostRun]);
+      queues.push([takeRun, 'runs', doRun]);
+    }
+    for (const [take, table, work] of queues) {
       while (running && busy.size < slots) {
         const from = Date.now();
         const job = await take();
@@ -375,7 +423,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
         start(table, job, from, work);
       }
     }
-    if (running) await sweep();
+    if (running && botsOn) await sweep();
   }
   let polling = null;
   let again = false;
@@ -394,7 +442,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
   return {
     get running() { return running; },
     async start() {
-      if (!provisioner?.approved) { log('bots are off: no sandbox image has passed the step 4 gate'); return; }
+      if (!botsOn) log('bots are off: running account deletion only');
       running = true;
       wake(0);
       log('worker started');

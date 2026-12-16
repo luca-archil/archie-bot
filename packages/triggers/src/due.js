@@ -6,7 +6,8 @@ const PER_DAY = 20;
 const MIN_CHECK_MS = 15 * 60_000;
 const LAST_DATE_MS = 8.64e15;
 const DUE_BATCH = 32;
-const READY = 'b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL';
+const READY = `b.deleted_at IS NULL AND b.ready_at IS NOT NULL AND b.home_channel IS NOT NULL
+  AND EXISTS (SELECT 1 FROM users ready_user WHERE ready_user.id = b.user_id AND ready_user.deleting_at IS NULL)`;
 
 function nextCheck(spec, now) {
   const interval = Number(spec.intervalMinutes) * 60_000;
@@ -67,7 +68,7 @@ export function createDuePicker({ db, allowed = () => false, fetchPage = createP
   }
 
   async function invited(userId) {
-    return (await invitedOwners('SELECT 1 WHERE i.user_id = $1', [userId])).length > 0;
+    return (await invitedOwners('SELECT 1 FROM users u WHERE u.id = $1 AND i.user_id = u.id AND u.deleting_at IS NULL', [userId])).length > 0;
   }
 
   async function releaseWatch(trigger, claim, next = trigger.due_token) {

@@ -5,6 +5,8 @@ import { createConnectLink } from '@archie/web/access';
 import { COMMANDS } from './commands/index.js';
 import { PRESSES } from './presses/index.js';
 
+const DELETING = 'Your account is being deleted.';
+
 export const MAX_QUEUED = 20; // per user
 
 const CLOSED = "archie isn't open yet: bots and signing in to Claude are still switched off. I'll be more use soon.";
@@ -23,17 +25,17 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
 export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, commands = COMMANDS, presses = PRESSES }) {
   const help = `You can write:\n${commands.map((c) => c.help).join('\n')}\nThen message me, starting with the bot's name.`;
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
-  const link = (m) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId });
+  const link = (m, accountSettings = false) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings });
   const bots = (userId) => rows('SELECT id, name, job, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
-  const userOf = async (m) => (await rows(`SELECT u.id, u.claude_signed_in, u.sandbox_id FROM identities i JOIN users u ON u.id = i.user_id
+  const userOf = async (m) => (await rows(`SELECT u.id, u.claude_signed_in, u.login_expired_at, u.sandbox_id, u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
     WHERE i.surface = $1 AND i.workspace_id = $2 AND i.external_user_id = $3`, [m.surface, m.workspaceId, m.externalUserId]))[0] ?? null;
   // What was decided about an event is written once, in the same statement as the run or chore it leads to. Until then a
   // repeated event is a new one; afterwards it starts nothing, whatever has changed since.
   const seen = async (m) => (await rows('SELECT answer FROM surface_events WHERE dedupe_key = $1', [m.dedupeKey]))[0] ?? null;
   /** True if this delivery decided: the event leads to an answer only. */
-  async function first(m, answer = null) {
-    await db.query("DELETE FROM surface_events WHERE created_at < now() - interval '1 day'");
-    return (await rows('INSERT INTO surface_events (dedupe_key, answer) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1', [m.dedupeKey, answer])).length > 0;
+  async function first(m, answer = null, userId = null) {
+    await db.query("DELETE FROM surface_events WHERE user_id IS NOT NULL AND created_at < now() - interval '1 day'");
+    return (await rows('INSERT INTO surface_events (dedupe_key, answer, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING 1', [m.dedupeKey, answer, userId])).length > 0;
   }
 
   /** What somebody who can't use archie now is told, whatever they wrote; null for everyone else. */
@@ -42,19 +44,21 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   async function message(m) {
     if (await seen(m)) return {};
     const surface = surfaces[m.surface];
+    const no = refusal(m);
+    const user = no ? null : await userOf(m);
     /** Say it where they wrote, but so that only they see it. */
     const say = async (text) => {
-      if (!await first(m)) return {};
+      if (!await first(m, null, user?.id)) return {};
       return { later: () => (m.private ? surface.reply(m, text) : surface.whisper(m, text)) };
     };
-    const no = refusal(m);
     if (no) return say(no);
-    const user = await userOf(m);
+    if (user?.deleting_at) return say(DELETING);
     const all = user ? await bots(user.id) : [];
     const ready = all.filter((b) => b.ready);
-    if (!user?.claude_signed_in || !all.length) {
+    if ((!user?.claude_signed_in && !user?.login_expired_at) || !all.length) {
       const url = await link(m); // before first(): if it fails, the event must still count as new when it is sent again
-      if (!await first(m)) return {};
+      if (!url) return say(DELETING);
+      if (!await first(m, null, user?.id)) return {};
       const why = !user ? 'Hi, I\'m archie. To get started, connect your account and sign in to Claude here:'
         : !user.claude_signed_in ? 'You need to sign in to Claude (again) before your bots can work:' : 'You have no bots yet. Make your first one here:';
       return { later: async () => {
@@ -79,7 +83,8 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
 
     // One statement, so a message either has its run and its thread, or nothing of it is on record and the service sends it again.
     const made = await rows(
-      `WITH event AS (INSERT INTO surface_events (dedupe_key) VALUES ($5) ON CONFLICT DO NOTHING RETURNING 1),
+      `WITH active AS (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE),
+       event AS (INSERT INTO surface_events (dedupe_key, user_id) SELECT $5, id FROM active ON CONFLICT DO NOTHING RETURNING 1),
        run AS (
          INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to)
          SELECT $1, $2, 'message', $3::jsonb, $4::jsonb FROM event
@@ -98,39 +103,49 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     return { later: () => (m.private ? surface.reply(m, full) : surface.whisper(m, full)) };
   }
 
-  const linkAnswer = async (m) => ({ answer: `First connect your account and sign in to Claude here:\n${await link(m)}\nIt works once, for 15 minutes, and only for you.` });
+  const linkAnswer = async (m) => {
+    const url = await link(m);
+    return { answer: url ? `First connect your account and sign in to Claude here:\n${url}\nIt works once, for 15 minutes, and only for you.` : DELETING };
+  };
   async function command(m) {
     // Also for one sent again: what it was answered then may not be for them any more.
-    const no = refusal(m);
+    const [, verb = '', args = ''] = /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
+    const asked = commands.find((c) => c.name === verb || c.aliases?.includes(verb));
+    const no = asked?.availableWhenClosed ? (!allowed(m) ? invitedOnly(m) : null) : refusal(m);
     if (no) { await first(m, no); return { answer: no }; }
-    const { answer, chore, userId, secret } = await seen(m) ? {} : await decide(m);
+    const user = await userOf(m);
+    if (user?.deleting_at) return { answer: DELETING };
+    const { answer, chore, secret } = await seen(m) ? {} : await decide(m, user, asked, args);
+    const userId = user?.id ?? null;
     if (answer) {
       // Links aren't stored: they let someone in. A repeated command gets a new one.
       const mine = chore ? (await rows(
-        `WITH event AS (INSERT INTO surface_events (dedupe_key, answer) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1)
+        `WITH active AS (SELECT id FROM users WHERE id = $3 AND deleting_at IS NULL FOR SHARE),
+        event AS (INSERT INTO surface_events (dedupe_key, answer, user_id) SELECT $1, $2, id FROM active ON CONFLICT DO NOTHING RETURNING 1)
          INSERT INTO chores (user_id, kind, args, tell) SELECT $3, $4, $5::jsonb, $6::jsonb FROM event RETURNING 1`,
         [m.dedupeKey, answer, userId, chore.kind, JSON.stringify(chore.args), JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId })])).length > 0
-        : await first(m, secret ? null : answer);
+        : await first(m, secret ? null : answer, userId);
       if (mine) return { answer };
     }
     const before = await seen(m);
-    return before?.answer ? { answer: before.answer } : linkAnswer(m);
+    if (before?.answer) return { answer: before.answer };
+    if (asked?.privateLink && user) return { answer: (await decide(m, user, asked, args)).answer };
+    return linkAnswer(m);
   }
   /** What a command leads to. */
-  async function decide(m) {
-    const [, verb = '', args = ''] = /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
-    const asked = commands.find((c) => c.name === verb || c.aliases?.includes(verb));
+  async function decide(m, user, asked, args) {
     if (!asked) return { answer: help };
-    const user = await userOf(m);
-    if (!user?.sandbox_id) return { ...await linkAnswer(m), secret: true };
-    return { ...await asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey }), userId: user.id };
+    if (!user || (!user.sandbox_id && asked.needsMachine !== false)) return { ...await linkAnswer(m), secret: true };
+    return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings) });
   }
 
   /** Whoever may not press gets no answer. Done once, even when it fails: the person can press again. */
   async function press(m) {
     const asked = presses.find((p) => p.handles(m.action));
     const user = asked && !refusal(m) ? await userOf(m) : null;
-    if (!user || !await first(m)) return {};
+    if (!user) return {};
+    if (user.deleting_at) return { later: () => surfaces[m.surface].dm(m, DELETING) };
+    if (!await first(m, null, user.id)) return {};
     const text = await asked.run({ user, action: m.action, message: m.message, db });
     return text ? { later: () => surfaces[m.surface].edit(m.message, text) } : {};
   }

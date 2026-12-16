@@ -91,8 +91,8 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
 
   /** Back from Slack or Discord. Every way it can go wrong ends on the page with a fixed code. */
   async function callback(req, res, url) {
-    const back = (code, set = []) => {
-      res.writeHead(303, { ...headers, location: code ? `/?problem=${code}` : '/', 'set-cookie': [cookie(STATE, '', 0), ...set] });
+    const back = (code, set = [], next = '/') => {
+      res.writeHead(303, { ...headers, location: code ? `/?problem=${code}` : next, 'set-cookie': [cookie(STATE, '', 0), ...set] });
       res.end();
     };
     const state = url.searchParams.get('state');
@@ -114,8 +114,10 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
     if (!allowed(link)) return back('not_invited');
     const user = await redeemLink(db, link, who.name);
     if (!user) return back('link_expired');
+    const session = await openSession(db, user);
+    if (!session) return back('link_expired');
     log('signed in', { user });
-    return back(null, [cookie(SESSION, await openSession(db, user), SESSION_TTL_MS)]);
+    return back(null, [cookie(SESSION, session, SESSION_TTL_MS)], link.accountSettings ? '/#account' : '/');
   }
 
   async function handle(req, res) {

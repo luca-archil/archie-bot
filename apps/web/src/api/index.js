@@ -2,6 +2,7 @@
 import { claude } from './claude.js';
 import { setup } from './setup.js';
 import { triggers } from './triggers.js';
+import { accountRoutes } from './account.js';
 
 /** @type {Record<string, import('@archie/core').ApiHandler>} */
-export const API = { ...setup, ...claude, ...triggers };
+export const API = { ...setup, ...claude, ...triggers, ...accountRoutes };
