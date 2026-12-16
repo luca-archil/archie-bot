@@ -131,7 +131,8 @@ test('someone who isn\'t on the list gets no bot, no run and no link, and their 
   const w = await start(t, { allowed: allowList([`slack:${who}`]), presses });
   await w.toSlack(w.fake.dmFrom(who, 'hello'), 'events');
   await w.toSlack(w.fake.press(who, 'x', { channel: 'C1', ts: '1.1' }));
-  assert.deepEqual([await count('runs', 'user_id = $1', [user]), pressed.length], [1, 1], 'control: listed');
+  await until(() => pressed.length === 1);
+  assert.equal(await count('runs', 'user_id = $1', [user]), 1, 'control: listed');
 });
 
 test('a command sent again after its person was taken off the list gets neither the old answer nor a link', async (t) => {
