@@ -219,16 +219,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
       await claim.check();
       // It ran and may still be running. The row stays with the bot until that is settled; see lostRun.
       if (err instanceof UnresolvedRunError && err.started) { await release(run.id, claim.id, 0); return; }
-      if (err instanceof UnresolvedRunError && run.attempts < MAX_TRIES) {
-        if (shown) await aside(() => surface.edit(shown, 'Waiting for something from before to finish on your machine…', claim));
-        const [changed] = await rows(`UPDATE runs SET status = CASE WHEN wake_state = 'cancelled' THEN 'cancelled' ELSE 'queued' END,
-          not_before = now() + $3 * interval '1 millisecond',
-          finished_at = CASE WHEN wake_state = 'cancelled' THEN now() END,
-          wake_state = NULL, claim_id = NULL, lease_until = NULL
-          WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING status`,
-        [run.id, claim.id, retryMs]);
-        if (changed?.status === 'cancelled') await each('afterRun', run, { status: 'cancelled', reason: 'wake cancelled' });
-        return;
+      if (err instanceof UnresolvedRunError) {
+        const retry = run.attempts < MAX_TRIES;
+        if (shown && retry) await aside(() => surface.edit(shown, 'Waiting for something from before to finish on your machine…', claim));
+        const [{ status }] = await rows('SELECT retry_unstarted_run($1, $2, $3, $4) AS status',
+          [run.id, claim.id, run.trigger_id, retry ? retryMs : null]);
+        if (status === 'cancelled') await each('afterRun', run, { status, reason: 'wake cancelled' });
+        if (retry || status === 'cancelled') return;
       }
       const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : err instanceof UnresolvedRunError ? 'stuck' : 'failed';
       const link = ['old_machine', 'key_pending'].includes(why);
