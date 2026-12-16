@@ -134,6 +134,28 @@ test('someone who isn\'t on the list gets no bot, no run and no link, and their 
   assert.deepEqual([await count('runs', 'user_id = $1', [user]), pressed.length], [1, 1], 'control: listed');
 });
 
+test('a command sent again after its person was taken off the list gets neither the old answer nor a link', async (t) => {
+  const who = id();
+  const user = await person('discord', who);
+  const stranger = id(); // no account: was answered with a link
+  const list = { kind: 'command', dedupeKey: `d:${who}:list`, externalUserId: who, text: 'list' };
+  const make = { ...list, dedupeKey: `d:${who}:new`, text: 'new extra "be extra"' };
+  const hello = { ...list, dedupeKey: `d:${stranger}:list`, externalUserId: stranger };
+  const open = await start(t);
+  const said = async (w, m) => (await w.toDiscord(m))[1].data;
+  const first = [await said(open, list), await said(open, make), await said(open, hello)];
+  assert.equal(first[0], 'notes: be notes');
+  assert.match(first[2], /https:/);
+  const before = await count('connect_links');
+  const removed = await start(t, { allowed: allowList([]) });
+  for (const m of [list, make, hello]) assert.match(await said(removed, m), /only for people who were invited/);
+  const closed = await start(t, { allowed: allowList([]), botsOn: false });
+  for (const m of [list, make, hello]) assert.match(await said(closed, m), /isn't open yet/);
+  assert.deepEqual([await count('connect_links'), await count('chores', 'user_id = $1', [user])], [before, 1]);
+  assert.deepEqual([await said(open, list), await said(open, make)], first.slice(0, 2), 'control: still on the list, the same answers');
+  assert.equal(await count('chores', 'user_id = $1', [user]), 1);
+});
+
 test('without an Archil key archie says it isn\'t open yet', async (t) => {
   const env = { ARCHIL_REGION: 'r', ARCHIE_SANDBOX_IMAGE_ID: 'i', ARCHIE_GATE_PASSED_IMAGE_ID: 'i' };
   const who = `U${id()}`;
