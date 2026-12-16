@@ -111,3 +111,39 @@ test('a file write is checked too, and reads are not', async () => {
   assert.ok(asked.length && asked.every((x) => x.startsWith('GET ')), asked.join());
   server.closeAllConnections(); server.close();
 });
+
+// How long others wait after a first try at waking the sandbox failed and the SDK's second one worked.
+async function wokeOnSecondTry(t, status, code, workMs) {
+  let tries = 0;
+  const server = http.createServer((req, res) => {
+    const fail = req.method === 'POST' && tries++ === 0;
+    const now = new Date().toISOString();
+    res.writeHead(fail ? status : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(fail ? { success: false, error: 'x', code } : { success: true, data: { sandbox_id: 's1', name: 'x', labels: {}, status: 'running', created_at: now, last_active_at: now, mounts: [] } }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const api = await createArchilApi({ apiKey: 'local-fake', region: 'aws-us-west-2', baseUrl: `http://127.0.0.1:${server.address().port}` });
+  const userId = (await db.query('INSERT INTO users DEFAULT VALUES RETURNING id')).rows[0].id;
+  let woke;
+  const first = createPgLocks(db, FAST).run(userId, async (lease) => {
+    await lease.act((send) => send(() => api.resumeSandbox('s1')));
+    woke = Date.now();
+    await sleep(workMs);
+  });
+  await until(() => woke);
+  let waited;
+  await Promise.all([first, createPgLocks(db, FAST).run(userId, async () => { waited = Date.now() - woke; })]);
+  assert.equal(tries, 2);
+  return waited;
+}
+
+test("no room at first, then it works: the person's other bots needn't wait", async (t) => {
+  const waited = await wokeOnSecondTry(t, 503, 'no_capacity', 1500);
+  assert.ok(waited < 1000, `waited ${waited} ms`);
+});
+
+test('no answer at first, then it works: others wait for the grace, but not for the whole run as well', async (t) => {
+  const waited = await wokeOnSecondTry(t, 502, undefined, 4000);
+  assert.ok(waited > 1500 && waited < 3500, `waited ${waited} ms of a ${FAST.graceMs} ms grace`);
+});

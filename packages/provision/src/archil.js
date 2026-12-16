@@ -25,7 +25,7 @@
 //   buildImage({ dockerfile, contextDir })     → { imageId, status, failureReason? }
 // SandboxInfo: { id, name, status, labels, mounts: [{ diskId, path, readOnly }] }
 
-import { sending } from './locks.js';
+import { saidNo, sending } from './locks.js';
 import { shellQuote } from './shell.js';
 
 /**
@@ -42,12 +42,13 @@ function checkWrites(client) {
       const change = sending.getStore();
       if (!change || !isWrite(args)) return send(...args);
       await change.check();
-      let status = 0;
+      let clear = false;
       try {
         const r = await send(...args);
-        status = (r.response ?? r).status;
+        const { ok, status } = r.response ?? r;
+        clear = ok || saidNo(status, r.error?.code);
         return r;
-      } finally { if (!status || status >= 500 || status === 408) change.unclear = true; }
+      } finally { if (!clear) change.unclear = true; }
     };
   };
   for (const name of ['POST', 'PUT', 'PATCH', 'DELETE']) wrap(name, () => true);

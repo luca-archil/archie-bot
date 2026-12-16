@@ -100,6 +100,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
     let wanted = null;
     let editing = null;
     let nextAt = 0;
+    let maybe = null; // the last edit Slack gave no clear answer to: { text, err }
     const show = (text) => {
       wanted = surface.parts(text)[0];
       editing ??= (async () => {
@@ -109,15 +110,20 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
           const now = wanted;
           wanted = null;
           nextAt = Date.now() + editMs;
-          if (now) await surface.edit(shown, now).catch(() => {}); // only a preview
+          if (now) await surface.edit(shown, now).catch((err) => { if (!err.refused) maybe = { text: now, err }; }); // only a preview
         }
       })().finally(() => { editing = null; });
     };
-    /** The same edit twice does no harm, so it is tried again unless Slack says no. */
+    /**
+     * The same edit twice does no harm, so it is tried again unless Slack says no. After a try without a clear answer
+     * the text may be there already, so a later no doesn't count: the answer would be posted twice.
+     */
     const finalEdit = async (text) => {
+      let unclear = maybe?.text === text ? maybe.err : null;
       for (let i = 0; ; i++) {
         try { return await surface.edit(shown, text); } catch (err) {
-          if (err.refused || i >= 3 || claim.signal.aborted) throw err;
+          if (!err.refused) unclear = err;
+          if (!unclear || i >= 3 || claim.signal.aborted) throw unclear ?? err;
           await new Promise((r) => { setTimeout(r, editMs * 2 ** i); });
         }
       }

@@ -338,6 +338,31 @@ test('one passing Slack failure on the last edit does not lose the answer', asyn
   assert.deepEqual(w.fake.texts(`D${who}`, '14.1'), ['did: hi']);
 });
 
+for (const [what, tries, bot] of [
+  ['and the next try is refused', ['lost', 'refused', 'ok']],
+  ['and every other try is refused', ['lost', 'refused', 'refused', 'refused']],
+  // The last preview already says all of it.
+  ['in a preview, and every last edit is refused', ['lost', 'refused', 'refused', 'refused', 'refused'], async ({ say }) => say('did: hi')],
+]) {
+  test(`an edit that went through but whose answer got lost, ${what}: the answer is not posted again`, async (t) => {
+    const w = await start(t, { bot });
+    const { who } = await w.person('notes');
+    const { edit } = w.surfaces.slack;
+    const left = [...tries];
+    w.surfaces.slack.edit = async (...a) => {
+      const how = left.shift();
+      if (how === 'refused') throw Object.assign(new Error('ratelimited'), { refused: true });
+      await edit(...a);
+      if (how === 'lost') throw Object.assign(new Error('socket'), { refused: false });
+    };
+    await w.work();
+    await w.send(w.fake.dmFrom(who, 'hi', { ts: '15.1' }));
+    await until(() => !left.length);
+    await idle();
+    assert.deepEqual(w.fake.texts(`D${who}`, '15.1'), ['did: hi']);
+  });
+}
+
 test('an event sent again gets what was decided the first time, and another chance if nothing was', async (t) => {
   const w = await start(t);
   const { who, id } = await w.person('notes');
