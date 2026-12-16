@@ -10,13 +10,17 @@ test('the newest process has the live session; an older one can\'t write over it
   await migrateUp(db);
   const [one, two, other] = [liveSession(db, 'discord:1'), liveSession(db, 'discord:1'), liveSession(db, 'discord:2')];
   const session = { id: 's', url: 'wss://x', self: '9', seq: 4 };
-  assert.equal(await one.load(), null);
+  assert.deepEqual(await one.load(), { session: null, wait: 0 });
   assert.equal(await one.save(session), true);
-  assert.deepEqual(await two.load(), session);
+  assert.deepEqual(await two.load(), { session, wait: 0 });
   assert.equal(await one.save({ ...session, seq: 99 }), false);
   assert.equal(await two.save({ ...session, seq: 5 }), true);
-  assert.equal((await liveSession(db, 'discord:1').load()).seq, 5);
-  assert.equal(await other.load(), null, 'another app has its own');
+  assert.equal(await two.save({ ...session, seq: 6 }, 60_000), true);
+  for (const p of [liveSession(db, 'discord:1'), liveSession(db, 'discord:1')]) {
+    const { session: { seq }, wait } = await p.load();
+    assert.ok(seq === 6 && wait > 50_000 && wait <= 60_000, 'the next ones wait for the one that is coming back');
+  }
+  assert.equal((await other.load()).session, null, 'another app has its own');
 });
 
 test('a save that waits for a newer process to take the session is refused', { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
@@ -35,7 +39,7 @@ test('a save that waits for a newer process to take the session is refused', { s
   await old.load();
   await old.save({ seq: 4 });
   await b.exec('BEGIN');
-  assert.deepEqual(await next.load(), { seq: 4 });
+  assert.deepEqual((await next.load()).session, { seq: 4 });
   const late = old.save({ seq: 5 });
   let waits = false;
   for (let i = 0; i < 200 && !waits; i++) {
