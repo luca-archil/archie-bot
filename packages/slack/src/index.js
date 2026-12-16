@@ -164,10 +164,12 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
       if (!url) return send(await open(incoming.externalUserId), null, message);
       // The callback URL is its own credential. Keep it out of routing state
       // and logs, and send it neither the bot token nor a redirect.
+      const body = answer(message);
+      if (incoming.kind === 'press') body.replace_original = false;
       try {
         const response = await fetch(url, {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
-          headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(answer(message)),
+          headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(body),
         });
         await response.body?.cancel();
         if (!response.ok) throw new Error('Slack rejected the deferred response');

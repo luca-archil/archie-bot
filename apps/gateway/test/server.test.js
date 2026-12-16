@@ -45,40 +45,51 @@ test('gateway: a malformed request target gets 400 and the gateway keeps serving
   }
 });
 
-test('a slow Slack command is acknowledged before routing completes and replies privately', async (t) => {
-  const fake = createFakeSlack();
-  const callback = 'https://hooks.slack.com/commands/T1/1/stand-in';
-  const release = Promise.withResolvers();
-  const followUp = Promise.withResolvers();
-  const slack = createSlack({ ...fake, async fetch(url, init) {
-    followUp.resolve({ url, init });
-    return new Response(null, { status: 200 });
-  } });
-  const config = loadConfig({});
-  const server = createGateway(config, { surfaces: { slack }, async route(incoming) {
-    await release.promise;
-    assert.ok(!Object.values(incoming).includes(callback));
-    return { answer: 'A private <answer>' };
-  } });
-  server.listen(0, '127.0.0.1');
-  t.after(() => { release.resolve(); server.close(); });
-  await once(server, 'listening');
-  const form = new URLSearchParams(fake.command('U1', 'list').body);
-  form.set('response_url', callback);
-  const command = fake.sign(form.toString(), 'application/x-www-form-urlencoded');
-  const base = `http://127.0.0.1:${server.address().port}`;
+for (const kind of ['command', 'press']) {
+  test(`Slack acknowledges a ${kind} before routing completes and follows up privately`, async (t) => {
+    const fake = createFakeSlack();
+    const path = kind === 'press' ? 'actions' : 'commands';
+    const callback = `https://hooks.slack.com/${path}/T1/1/stand-in`;
+    const release = Promise.withResolvers();
+    const followUp = Promise.withResolvers();
+    const slack = createSlack({ ...fake, async fetch(url, init) {
+      followUp.resolve({ url, init });
+      return new Response(null, { status: 200 });
+    } });
+    const config = loadConfig({});
+    const server = createGateway(config, { surfaces: { slack }, async route(incoming) {
+      await release.promise;
+      assert.equal(incoming.kind, kind);
+      assert.ok(!Object.values(incoming).includes(callback));
+      if (kind === 'press') throw new Error('stand-in handler failure');
+      return { answer: 'A private <answer>' };
+    } });
+    server.listen(0, '127.0.0.1');
+    t.after(() => { release.resolve(); server.close(); });
+    await once(server, 'listening');
+    const form = new URLSearchParams(fake.command('U1', 'list').body);
+    form.set('response_url', callback);
+    const interaction = kind === 'press'
+      ? fake.press('U1', 'keep:1', { channel: 'C1', ts: '1.1' }, { response_url: callback })
+      : fake.sign(form.toString(), 'application/x-www-form-urlencoded');
+    const base = `http://127.0.0.1:${server.address().port}`;
 
-  const response = await fetch(`${base}/slack/commands`, { ...command, signal: AbortSignal.timeout(2500) });
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {});
-  release.resolve();
+    const endpoint = kind === 'press' ? 'interactions' : 'commands';
+    const response = await fetch(`${base}/slack/${endpoint}`, { ...interaction, signal: AbortSignal.timeout(2500) });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {});
+    release.resolve();
 
-  const { url, init } = await Promise.race([
-    followUp.promise, new Promise((_, reject) => { setTimeout(() => reject(new Error('missing follow-up')), 2500).unref(); }),
-  ]);
-  assert.equal(url, callback);
-  assert.equal(init.method, 'POST');
-  assert.equal(init.redirect, 'error');
-  assert.equal(init.headers.authorization, undefined);
-  assert.deepEqual(JSON.parse(init.body), { response_type: 'ephemeral', text: 'A private &lt;answer&gt;' });
-});
+    const { url, init } = await Promise.race([
+      followUp.promise, new Promise((_, reject) => { setTimeout(() => reject(new Error('missing follow-up')), 2500).unref(); }),
+    ]);
+    assert.equal(url, callback);
+    assert.equal(init.method, 'POST');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.headers.authorization, undefined);
+    const expected = kind === 'press'
+      ? { response_type: 'ephemeral', replace_original: false, text: 'Archie could not finish that. Try again in a moment.' }
+      : { response_type: 'ephemeral', text: 'A private &lt;answer&gt;' };
+    assert.deepEqual(JSON.parse(init.body), expected);
+  });
+}
