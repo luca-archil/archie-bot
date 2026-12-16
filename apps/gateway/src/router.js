@@ -19,10 +19,11 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
  * @param {string} o.origin    archie web, for sign-in links
  * @param {boolean} o.botsOn   false: say that archie isn't open yet, and start nothing
  * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.allowed]   allowList() in packages/core; without it, nobody
+ * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.watchAllowed]
  * @param {import('@archie/core').Command[]} [o.commands]
  * @param {import('@archie/core').Press[]} [o.presses]
  */
-export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, commands = COMMANDS, presses = PRESSES }) {
+export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, watchAllowed = allowed, commands = COMMANDS, presses = PRESSES }) {
   const help = `You can write:\n${commands.map((c) => c.help).join('\n')}\nThen message me, starting with the bot's name.`;
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const link = (m, accountSettings = false) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings });
@@ -113,6 +114,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const asked = commands.find((c) => c.name === verb || c.aliases?.includes(verb));
     const no = asked?.availableWhenClosed ? (!allowed(m) ? invitedOnly(m) : null) : refusal(m);
     if (no) { await first(m, no); return { answer: no }; }
+    if (asked?.name === 'watch' && !watchAllowed(m)) return { answer: "Watches aren't open yet." };
     const user = await userOf(m);
     if (user?.deleting_at) return { answer: DELETING };
     const { answer, chore, secret } = await seen(m) ? {} : await decide(m, user, asked, args);

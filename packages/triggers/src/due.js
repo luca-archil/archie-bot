@@ -59,16 +59,18 @@ function commitSql(match) {
 const finishDue = commitSql("t.kind IN ('task', 'schedule') AND t.next_run_at = $2::timestamptz");
 const finishWatch = commitSql("t.kind = 'watch' AND t.watch_claim = $2::uuid");
 
-export function createDuePicker({ db, allowed = () => false, fetchPage = createPageFetcher(), clock = Date.now, log = () => {} }) {
-  async function invitedOwners(scope, params) {
+export function createDuePicker({ db, allowed = () => false, watchAllowed = allowed, fetchPage = createPageFetcher(), clock = Date.now, log = () => {} }) {
+  async function eligibleIdentities(scope, params) {
     const { rows } = await db.query(
       `SELECT DISTINCT i.user_id, i.surface, i.external_user_id AS "externalUserId"
        FROM identities i WHERE EXISTS (${scope})`, params);
-    return [...new Set(rows.filter((identity) => allowed(identity)).map(({ user_id }) => user_id))];
+    return rows.filter(allowed);
   }
 
+  const ownersOf = (identities) => [...new Set(identities.map(({ user_id }) => user_id))];
+
   async function invited(userId) {
-    return (await invitedOwners('SELECT 1 FROM users u WHERE u.id = $1 AND i.user_id = u.id AND u.deleting_at IS NULL', [userId])).length > 0;
+    return (await eligibleIdentities('SELECT 1 FROM users u WHERE u.id = $1 AND i.user_id = u.id AND u.deleting_at IS NULL', [userId])).length > 0;
   }
 
   async function releaseWatch(trigger, claim, next = trigger.due_token) {
@@ -87,10 +89,10 @@ export function createDuePicker({ db, allowed = () => false, fetchPage = createP
          AND b.id = t.bot_id AND ${READY} RETURNING t.last_hash`,
         [trigger.id, trigger.due_token, new Date(next), claim]);
       if (!taken) return;
-      const admitted = async () => (await invitedOwners(
+      const admitted = async () => (await eligibleIdentities(
         `SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id
          WHERE t.id = $1 AND t.enabled AND t.watch_claim = $2 AND b.user_id = i.user_id AND ${READY}`,
-        [trigger.id, claim])).length > 0;
+        [trigger.id, claim])).some(watchAllowed);
       if (!await admitted()) return releaseWatch(trigger, claim);
       let page = null;
       try { page = await fetchPage(trigger.spec.url, { admitted }); } catch (err) {
@@ -121,10 +123,12 @@ export function createDuePicker({ db, allowed = () => false, fetchPage = createP
     invited,
     async tick() {
       const now = new Date(clock());
-      const owners = await invitedOwners(
+      const identities = await eligibleIdentities(
         `SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id
          WHERE b.user_id = i.user_id AND t.enabled AND t.next_run_at <= $1 AND ${READY}`, [now]);
-      if (!owners.length) return;
+      if (!identities.length) return;
+      const owners = ownersOf(identities);
+      const watchOwners = ownersOf(identities.filter(watchAllowed));
       const { rows } = await db.query(
         `WITH due AS NOT MATERIALIZED (
            SELECT t.id, t.kind, t.spec, t.created_at, t.next_run_at, t.next_run_at::text AS due_token, u.time_zone AS timezone, b.user_id
@@ -133,8 +137,8 @@ export function createDuePicker({ db, allowed = () => false, fetchPage = createP
          )
          (SELECT * FROM due WHERE kind IN ('schedule', 'task') ORDER BY next_run_at, id LIMIT $2)
          UNION ALL
-         (SELECT * FROM due WHERE kind = 'watch' ORDER BY next_run_at, id LIMIT $3)`,
-        [now, DUE_BATCH, 8, owners]);
+         (SELECT * FROM due WHERE kind = 'watch' AND user_id = ANY($5::uuid[]) ORDER BY next_run_at, id LIMIT $3)`,
+        [now, DUE_BATCH, 8, owners, watchOwners]);
       // Separate batches prevent slow or numerous watches from delaying timed triggers.
       const timed = rows.filter((trigger) => trigger.kind !== 'watch');
       const watches = rows.filter((trigger) => trigger.kind === 'watch');

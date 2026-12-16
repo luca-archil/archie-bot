@@ -38,10 +38,11 @@ const NEW_BOT = {
  * @param {Record<string, import('@archie/core').Surface>} o.surfaces
  * @param {string} o.origin
  * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.allowed]   allowList() in packages/core; without it, nobody
+ * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.watchAllowed]
  * @param {import('@archie/core').CreateStep[]} [o.steps]
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, allowed = () => false, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;
   const deleteAccount = createDeleteAccount({
@@ -49,7 +50,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     tell: async (target, text) => surfaces[target.surface]?.dm(target, text),
   });
   const botsOn = !!provisioner?.approved && Object.keys(surfaces).length > 0;
-  const steps = makers.map((make) => make({ db, surfaces, origin, log, allowed }));
+  const steps = makers.map((make) => make({ db, surfaces, origin, log, allowed, watchAllowed }));
   /** Each step's part, in turn. A hold ends it: the run isn't for the steps after that yet. */
   async function each(part, ...args) {
     for (const step of steps) {
