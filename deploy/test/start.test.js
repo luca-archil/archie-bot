@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { copyFile, mkdtemp, rm } from 'node:fs/promises';
@@ -11,7 +12,7 @@ import { createFakeSlack } from '@archie/slack/fake';
 import { start } from '../start.js';
 import { openTestDb } from '../../packages/db/test/helpers.js';
 
-async function run(t, env = {}, { real = false, stopMs } = {}) {
+async function run(t, env = {}, { real = false, ...more } = {}) {
   let apps;
   if (!real) {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'archie-start-'));
@@ -20,7 +21,7 @@ async function run(t, env = {}, { real = false, stopMs } = {}) {
     for (const name of ['gateway', 'worker', 'web']) await copyFile(new URL('app.mjs', import.meta.url), apps[name] = path.join(dir, `${name}.mjs`));
   }
   const lines = [];
-  const service = start({ env: { PATH: process.env.PATH, PORT: '0', ...env }, apps, stopMs, log: (l) => lines.push(l) });
+  const service = start({ env: { PATH: process.env.PATH, PORT: '0', ...env }, apps, ...more, log: (l) => lines.push(l) });
   t.after(async () => { service.stop(); await service.done; });
   await once(service.server, 'listening');
   const { port } = service.server.address();
@@ -78,6 +79,64 @@ test('/healthz is only ok when all three are up', async (t) => {
   for (let i = 0; i < 100 && (await fetch(s.base)).status === 503; i++) await new Promise((r) => { setTimeout(r, 50); });
   assert.equal((await fetch(s.base)).status, 207, 'web is up');
   assert.equal(await s.health(), 503);
+});
+
+test('/healthz notices a program that hangs after it was up', async (t) => {
+  for (const where of ['/hang', '/slack/hang']) {
+    const s = await run(t, {}, { stopMs: 300, answerMs: 200 });
+    await s.ready();
+    fetch(s.base + where, { method: 'POST' }).catch(() => {});
+    await new Promise((r) => { setTimeout(r, 100); });
+    assert.equal(await s.health(), 503, where);
+    s.stop();
+    assert.equal(await s.done, 0);
+  }
+  const s = await run(t, { TEST_WORKER: 'once' }, { beatMs: 1000 });
+  await s.ready();
+  await new Promise((r) => { setTimeout(r, 1100); });
+  assert.equal(await s.health(), 503, 'the worker went quiet');
+});
+
+test('a websocket that the other side keeps open, refused or not, does not hold up stopping', async (t) => {
+  for (const env of [{ TEST_WEB: 'slow' }, { TEST_WEB: 'stubborn' }]) {
+    const s = await run(t, env, { stopMs: 300 });
+    if (env.TEST_WEB === 'stubborn') await s.ready();
+    const socket = net.connect({ port: s.port, host: '127.0.0.1', allowHalfOpen: true });
+    t.after(() => socket.destroy());
+    socket.on('error', () => {});
+    socket.write('GET /api/terminal HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n');
+    const [first] = await once(socket, 'data');
+    assert.match(String(first), env.TEST_WEB === 'slow' ? /^HTTP\/1\.1 503/ : /^HTTP\/1\.1 101/);
+    s.stop();
+    const code = await Promise.race([s.done, new Promise((r) => { setTimeout(r, 3000, 'still going'); })]);
+    assert.equal(code, 0, JSON.stringify(env));
+  }
+});
+
+test('a request with headers that cannot be passed on gets a 400, and everything stays up', async (t) => {
+  const s = await run(t);
+  await s.ready();
+  for (const [head, status] of [['GET / HTTP/1.1\r\nTrailer: a', 400], ['POST /slack/events HTTP/1.1\r\nTrailer: a\r\nContent-Length: 2', 400], ['GET / HTTP/1.1', 207]]) {
+    const socket = net.connect(s.port, '127.0.0.1');
+    socket.write(`${head}\r\nHost: x\r\nConnection: close\r\n\r\n${head.includes('Length') ? '{}' : ''}`);
+    const [first] = await once(socket, 'data');
+    assert.match(String(first), new RegExp(`^HTTP/1\\.1 ${status} `), head);
+    socket.destroy();
+    assert.equal(await s.health(), 200);
+  }
+});
+
+test('the real programs stop when the launcher is killed', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL' }, async (t) => {
+  const launcher = spawn(process.execPath, ['deploy/start.js'], { cwd: new URL('../..', import.meta.url), stdio: ['ignore', 'pipe', 'inherit'], env: { PATH: process.env.PATH, PORT: '0', DATABASE_URL: process.env.TEST_DATABASE_URL } });
+  t.after(() => launcher.kill('SIGKILL'));
+  let out = '';
+  // The programs write to the same pipe, so it only closes when all of them are gone.
+  const closed = once(launcher.stdout, 'close');
+  launcher.stdout.on('data', (d) => { out += d; });
+  for (let i = 0; i < 200 && !(/gateway listening/.test(out) && /web listening/.test(out) && /worker: bots are off/.test(out)); i++) await new Promise((r) => { setTimeout(r, 50); });
+  await new Promise((r) => { setTimeout(r, 300); });
+  launcher.kill('SIGKILL');
+  assert.notEqual(await Promise.race([closed, new Promise((r) => { setTimeout(r, 5000, 'still running'); })]), 'still running');
 });
 
 test('one program that ends, also without an error, stops the others, and the whole exits with an error', async (t) => {

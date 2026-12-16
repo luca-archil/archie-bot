@@ -23,3 +23,4 @@ server.listen(config.gateway.port, config.host, () => {
   else if (!config.archil.ready) console.log("bots are off: there is no sandbox image that has passed the step 4 gate");
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));
+if (process.send) process.on('disconnect', () => process.kill(process.pid, 'SIGTERM')); // deploy/start.js is gone
