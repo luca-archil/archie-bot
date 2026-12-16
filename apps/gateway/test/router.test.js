@@ -166,3 +166,21 @@ test('without an Archil key archie says it isn\'t open yet', async (t) => {
   const open = await start(t, { botsOn: loadConfig({ ...env, ARCHIL_API_KEY: 'fake' }).archil.ready });
   assert.equal((await open.toSlack(open.fake.command(who, 'list'), 'commands'))[1].text, 'notes: be notes');
 });
+
+test('a two-day-old Slack event is still deduplicated after pruning', async (t) => {
+  const w = await start(t);
+  const who = `U${id()}`;
+  const user = await person('slack', who);
+  const eventId = `Ev${id()}`;
+  const staleId = `slack:event:Ev${id()}`;
+  const otherId = `discord:event:${id()}`;
+  await db.query(`INSERT INTO surface_events (user_id, dedupe_key, created_at)
+    VALUES ($1, $2, now() - interval '2 days'), ($1, $3, now() - interval '4 days'),
+      ($1, $4, now() - interval '2 days')`, [user, `slack:event:${eventId}`, staleId, otherId]);
+
+  await w.toSlack(w.fake.command(who, 'list'), 'commands');
+  const event = w.fake.event({ type: 'message', channel_type: 'im', channel: `D${who}`, user: who, text: 'hello' }, { event_id: eventId });
+  assert.equal((await w.toSlack(event, 'events'))[0], 200);
+  assert.equal(await count('runs', 'user_id = $1', [user]), 0);
+  assert.equal(await count('surface_events', 'dedupe_key = ANY($1)', [[staleId, otherId]]), 0);
+});
