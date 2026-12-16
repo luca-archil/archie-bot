@@ -115,9 +115,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
 
   return {
     async state(userId) {
+      const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
-      const { rows } = await db.query('SELECT name, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
-      const doing = busy.get(userId) ?? null;
+      const { rows } = await db.query('SELECT name, job, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
+      const { rows: [chat = null] } = await db.query('SELECT surface, workspace_id AS "workspaceId" FROM identities WHERE user_id = $1 ORDER BY created_at, id LIMIT 1', [userId]);
       return {
         name: u.display_name,
         busy: doing,
@@ -127,6 +128,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
         ownKeyOpen: gatePassed && !!vault,
         claude: { auth: await keyRow(userId) ? 'api_key' : u.claude_auth, signedIn: u.claude_signed_in, checkedAt: u.claude_checked_at },
         bots: rows,
+        chat,
         maxBots: MAX_BOTS,
         templates: Object.entries(TEMPLATES).map(([id, t]) => ({ id, ...t })),
       };
