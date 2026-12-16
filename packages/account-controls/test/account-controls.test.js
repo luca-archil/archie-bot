@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createWeb } from '@archie/web';
+import { createOnboarding, createWeb } from '@archie/web';
+import { createRouter } from '@archie/gateway/router';
 import { createConnectLink, openSession, redeemLink, startSignIn, takeState } from '@archie/web/access';
 import { createWorker } from '@archie/worker';
 import { connect, migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { accountRoutes } from '../../../apps/web/src/api/account.js';
 import { createDeleteAccount } from '../../../apps/worker/src/steps/delete-account.js';
-import { createLimitNotifier, createLimitStep } from '../../../apps/worker/src/steps/limits.js';
+import { createLimitNotifier, createLimitStep, quotaReset } from '../../../apps/worker/src/steps/limits.js';
 
 async function fixture(t) {
   const db = await openTestDb();
@@ -34,6 +35,23 @@ async function fixture(t) {
   return { db, rows, one, user, other, route, take, makeRun };
 }
 
+async function saveOutcome(f, step, run, result, now = Date.now()) {
+  const quota = quotaReset(result.limitHit, new Date(now));
+  await f.rows(`SELECT save_claude_outcome(user_id, started_at, $3, $4, $5, $6, $7)
+    FROM runs WHERE id = $1 AND claim_id IS NOT DISTINCT FROM $2::uuid`,
+  [run.id, run.claim_id, new Date(now), !!result.loginExpired, quota?.until ?? null, quota?.known ?? false, result.status === 'succeeded']);
+  await step.afterRun(run, result);
+}
+
+async function until(read, message) {
+  for (let i = 0; i < 500; i++) {
+    const found = await read();
+    if (found) return found;
+    await delay(10);
+  }
+  assert.fail(message);
+}
+
 const confirmation = { confirm: 'delete my account' };
 const claim = { check: async () => {} };
 class OwnershipMismatch extends Error {}
@@ -47,8 +65,8 @@ test('a plan limit is reported once, foreground gets a short reply, and backlog 
   const first = await f.makeRun(f.user, new Date(now));
   const second = await f.makeRun(f.user, new Date(now));
   const reset = new Date(now + 3_600_000);
-  await step.afterRun(foreground, { limitHit: { resetsAt: reset.toISOString() } });
-  await step.afterRun(second, { limitHit: { resetsAt: reset.toISOString() } });
+  await saveOutcome(f, step, foreground, { limitHit: { resetsAt: reset.toISOString() } }, now);
+  await saveOutcome(f, step, second, { limitHit: { resetsAt: reset.toISOString() } }, now);
   assert.equal(notices.length, 1);
   assert.match(notices[0].text, /2027-02-01 13:00 UTC/);
   assert.deepEqual(await step.beforeRun(first), { notBefore: reset });
@@ -69,19 +87,18 @@ test('an expired login asks for a sign-in once per login and ignores earlier res
   const notices = [];
   const step = createLimitStep({ db: f.db, clock: () => now, notify: async (_run, notice) => { notices.push(notice); } });
   const run = await f.makeRun(f.user, new Date(now - 1000));
-  await f.rows('UPDATE users SET claude_signed_in = false, login_expired_at = $2 WHERE id = $1', [f.user, new Date(now)]);
-  await step.afterRun(run, { loginExpired: true });
+  await saveOutcome(f, step, run, { loginExpired: true }, now);
   await step.afterRun(run, { loginExpired: true });
   assert.deepEqual(notices.map(({ kind }) => kind), ['login_expired']);
   assert.deepEqual(await step.beforeRun(run), { notBefore: new Date(now + 60_000) });
   now += 5000;
-  await f.rows('UPDATE users SET claude_signed_in = true, claude_checked_at = $2 WHERE id = $1', [f.user, new Date(now)]);
+  await f.rows('UPDATE users SET claude_signed_in = true, claude_checked_at = $2, login_expired_at = NULL, login_noticed_at = NULL WHERE id = $1', [f.user, new Date(now)]);
   await step.afterRun(run, { loginExpired: true });
   assert.equal(notices.length, 1);
   assert.equal(await step.beforeRun(run), undefined);
   const next = await f.makeRun(f.user, new Date(now + 1000));
   now += 2000;
-  await step.afterRun(next, { loginExpired: true });
+  await saveOutcome(f, step, next, { loginExpired: true }, now);
   assert.equal(notices.length, 2);
 });
 
@@ -177,7 +194,7 @@ test('the expiry notification gives the owner a local app sign-in link through a
     db: f.db, origin: 'https://archie.example', allowed: () => true,
     surfaces: { slack: { async dm(target, text) { messages.push({ target, text }); } } },
   });
-  await createLimitStep({ db: f.db, notify }).afterRun(run, { loginExpired: true });
+  await saveOutcome(f, createLimitStep({ db: f.db, notify }), run, { loginExpired: true });
   assert.equal(messages.length, 1);
   assert.deepEqual(messages[0].target, { externalUserId: 'U1', workspaceId: 'T1', surface: 'slack' });
   assert.ok(messages[0].text.includes('https://archie.example/#connect='));
@@ -224,15 +241,15 @@ test('a quota with no reset time sends one notice until a probe succeeds', async
   const hit = { limitHit: { resetsAt: null } };
   const check = () => f.makeRun(f.user, new Date(now));
   let run = await check();
-  await step.afterRun(run, hit);
+  await saveOutcome(f, step, run, hit, now);
   assert.match(notices[0].text, /did not give a reset time/);
   now += 15 * 60_000;
   run = await check();
-  await step.afterRun(run, hit);
+  await saveOutcome(f, step, run, hit, now);
   assert.equal(notices.length, 1);
   now += 15 * 60_000;
-  await step.afterRun(await check(), { status: 'succeeded' });
-  await step.afterRun(await check(), hit);
+  await saveOutcome(f, step, await check(), { status: 'succeeded' }, now);
+  await saveOutcome(f, step, await check(), hit, now);
   assert.equal(notices.length, 2);
 });
 
@@ -245,7 +262,7 @@ test('a result from an earlier run claim cannot mark the current login expired',
   await step.afterRun(run, { loginExpired: true });
   assert.equal((await f.one('SELECT claude_signed_in FROM users WHERE id = $1', [f.user])).claude_signed_in, true);
   assert.equal(notices.length, 0);
-  await step.afterRun({ ...run, claim_id }, { loginExpired: true });
+  await saveOutcome(f, step, { ...run, claim_id }, { loginExpired: true });
   assert.equal(notices.length, 1);
 });
 
@@ -351,5 +368,142 @@ test('the authenticated deletion route stops an active worker run and the identi
     await worker.stop({ graceMs: 500 });
     web.closeAllConnections();
     await new Promise((resolve) => web.close(resolve));
+  }
+});
+
+test('an account with a pending first key stays locked until the worker can clean its vault', async (t) => {
+  const f = await fixture(t);
+  await f.rows("INSERT INTO connections (user_id, provider, status) VALUES ($1, 'anthropic', 'revoked')", [f.user]);
+  await f.route(confirmation);
+  const removed = [];
+  const notices = [];
+  const provisioner = {
+    approved: false,
+    settle: async () => {},
+    abandoned: async () => [],
+    deleteUser: async (id, { claim }) => { await claim(); removed.push(id); },
+  };
+  const options = { db: f.db, provisioner, pollMs: 10, leaseMs: 1000, surfaces: {
+    slack: { dm: async (_to, text) => { notices.push(text); } },
+  } };
+  const off = createWorker(options);
+  try {
+    await off.start();
+    await until(() => f.one("SELECT 1 FROM chores WHERE kind = 'delete_user' AND status = 'queued' AND attempts = 1"), 'the deletion was retried');
+    assert.ok(await f.one('SELECT id FROM users WHERE id = $1', [f.user]));
+    assert.deepEqual(removed, []);
+    assert.deepEqual(notices, []);
+  } finally {
+    await off.stop();
+  }
+
+  const refs = new Set([`anthropic/${f.user}`]);
+  await f.rows("UPDATE chores SET not_before = now() WHERE kind = 'delete_user'");
+  const ready = createWorker({ ...options, vault: { delete: async (key) => refs.delete(key) } });
+  try {
+    await ready.start();
+    await until(() => notices.length, 'the worker confirmed deletion while bot execution was off');
+    assert.deepEqual(removed, [f.user]);
+    assert.equal(refs.size, 0);
+    assert.deepEqual(notices, ['Your archie account is gone.']);
+  } finally {
+    await ready.stop();
+  }
+});
+
+test('signed-out owners get unstored private links for confirmation and sign-in recovery', async (t) => {
+  const f = await fixture(t);
+  const route = createRouter({ db: f.db, origin: 'https://archie.example', botsOn: false, allowed: () => true, surfaces: {} });
+  for (const [text, settings] of [['delete-account', true], ['sign-in', false]]) {
+    const command = { kind: 'command', dedupeKey: text, surface: 'slack', workspaceId: 'T1', externalUserId: 'U1', text };
+    const first = await route(command);
+    const second = await route(command);
+    assert.notEqual(first.answer, second.answer);
+    const token = /#connect=([\w-]+)/.exec(first.answer)[1];
+    const started = await startSignIn(f.db, token);
+    const link = await takeState(f.db, started.state);
+    assert.equal(!!link.accountSettings, settings);
+    assert.equal(await redeemLink(f.db, link, 'Owner'), f.user);
+    assert.equal((await f.one('SELECT answer FROM surface_events WHERE dedupe_key = $1', [text])).answer, null);
+  }
+});
+
+test('a clearly refused expiry notice is retried after restart', async (t) => {
+  const f = await fixture(t);
+  let now = Date.now();
+  const run = await f.makeRun(f.user, new Date(now - 1));
+  const refused = createLimitStep({ db: f.db, clock: () => now, notify: async () => {
+    throw Object.assign(new Error('stood-in refusal'), { refused: true });
+  } });
+  await saveOutcome(f, refused, run, { loginExpired: true }, now);
+  const account = () => f.one('SELECT login_noticed_at, login_notice_retry_at FROM users WHERE id = $1', [f.user]);
+  assert.equal((await account()).login_noticed_at, null);
+  assert.equal(+(await account()).login_notice_retry_at, now + 60_000);
+  now += 61_000;
+  const sent = [];
+  const restarted = createLimitStep({ db: f.db, clock: () => now, notify: async (_run, notice) => { sent.push(notice.kind); } });
+  await restarted.tick();
+  await until(() => sent.length, 'the restarted step sent the expiry notice');
+  await restarted.afterRun(run, { loginExpired: true });
+  assert.deepEqual(sent, ['login_expired']);
+});
+
+test('verified key activation clears the old plan limit and fences late outcomes', async (t) => {
+  const f = await fixture(t);
+  const now = Date.now();
+  const old = await f.makeRun(f.user, new Date(now - 1000), { surface: 'slack' });
+  const step = createLimitStep({ db: f.db, notify: async () => {} });
+  const quota = { limitHit: { resetsAt: new Date(now + 3_600_000).toISOString() } };
+  await saveOutcome(f, step, old, quota, now);
+  assert.match((await step.beforeRun(old)).reply, /usage limit/);
+  await f.rows("UPDATE users SET sandbox_id = 'local-sandbox', sandbox_image_id = 'local-image' WHERE id = $1", [f.user]);
+  const onboarding = createOnboarding({ db: f.db, provisioner: {
+    approved: true, imageId: 'local-image',
+    async tryClaudeKey(_user, _key, keep) { const outcome = { ok: true }; await keep(outcome); return outcome; },
+  }, vault: { get: async () => null, set: async () => {} } });
+  await onboarding.setKey(f.user, `sk-ant-api03-${'test-only'.repeat(10)}`);
+  assert.equal(await step.beforeRun(old), undefined);
+  await saveOutcome(f, step, old, quota, now);
+  assert.equal(await step.beforeRun(old), undefined);
+});
+
+test('a second worker sees the quota while the first worker is still sending its notice', async (t) => {
+  const f = await fixture(t);
+  const limitedUntil = new Date(Date.now() + 60_000);
+  const notice = Promise.withResolvers();
+  const delivered = Promise.withResolvers();
+  const notices = [];
+  const launched = [];
+  const home = { surface: 'slack', workspaceId: 'T1', externalUserId: 'U1' };
+  await f.rows('UPDATE bots SET home_channel = $2, ready_at = now() WHERE user_id = $1', [f.user, home]);
+  const now = Date.now();
+  const first = await f.makeRun(f.user, new Date(now - 10));
+  const second = await f.makeRun(f.user, new Date(now));
+  const surfaces = { slack: { parts: (text) => [text], async dm(_to, text) {
+    notices.push(text);
+    notice.resolve();
+    await delivered.promise;
+  } } };
+  const options = { db: f.db, surfaces, allowed: () => true, origin: 'https://archie.example', slots: 1, pollMs: 10, leaseMs: 1000,
+    provisioner: { approved: true, abandoned: async () => [],
+      async runBot(_user, _bot, run) {
+        launched.push(run.runId);
+        return { result: { status: 'failed', reason: 'usage_limit', limitHit: { resetsAt: limitedUntil.toISOString() } } };
+      },
+    },
+  };
+  const a = createWorker(options);
+  const b = createWorker(options);
+  try {
+    await a.start();
+    assert.equal(await Promise.race([notice.promise.then(() => true), delay(5000, false)]), true);
+    assert.equal(+(await f.one('SELECT limited_until FROM users WHERE id = $1', [f.user])).limited_until, +limitedUntil);
+    await b.start();
+    await until(async () => +(await f.one('SELECT not_before FROM runs WHERE id = $1', [second.id])).not_before === +limitedUntil, 'the second worker deferred the wake');
+    assert.deepEqual(launched, [first.id]);
+    assert.equal(notices.length, 1);
+  } finally {
+    delivered.resolve();
+    await Promise.all([a.stop(), b.stop()]);
   }
 });

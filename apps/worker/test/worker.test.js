@@ -562,13 +562,14 @@ test('a machine from an older image does nothing until it is updated, and its ow
   assert.equal(w.runs.length, 0);
 });
 
-test('bots off: archie says it isn\'t open yet, starts nothing, and a worker takes nothing', async (t) => {
+test('bots off: archie says it isn\'t open yet and the worker only polls for account deletion', async (t) => {
   const w = await start(t, { botsOn: false, approved: false });
   const who = 'UOFF';
   await w.send(w.fake.dmFrom(who, 'hi'));
   await until(() => w.fake.texts(`D${who}`).some((x) => /isn't open yet/.test(x)));
   assert.match(await w.command(who, 'new a "b"'), /isn't open yet/);
-  assert.equal((await w.work()).running, false);
+  assert.equal((await w.work()).running, true);
+  assert.equal(w.runs.length, 0);
 });
 
 test('gateway: unsigned requests are refused, a full queue says so, and a database that is away makes Slack try again', async (t) => {

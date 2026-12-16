@@ -34,6 +34,11 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
     const live = "id = $1 AND claim_id = $2 AND user_id = $3 AND kind = 'delete_user' AND status = 'running' AND lease_until > clock_timestamp()";
     try {
       await claim.check();
+      if (!provisioner) throw new Error('Provisioner unavailable for account deletion');
+      const { rows: [credentials] } = await query(
+        `SELECT EXISTS (SELECT 1 FROM connections WHERE user_id = $1
+          AND (provider = 'anthropic' OR secret_ref IS NOT NULL)) AS saved`, [job.user_id]);
+      if (credentials.saved && !vault) throw new Error('Vault unavailable for account deletion');
       await provisioner.settle(job.user_id, { claim: claim.check, deleting: true });
       const { rows: unsettled } = await query('SELECT 1 FROM run_launches WHERE user_id = $1 LIMIT 1', [job.user_id]);
       if (unsettled.length) throw new Error('The account still has an unconfirmed launch');
@@ -86,7 +91,7 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
       const { rows } = await query(`UPDATE chores SET status = 'queued', claim_id = NULL, lease_until = NULL,
         not_before = now() + $4 * interval '1 millisecond' WHERE ${live} RETURNING id`, [...ids, retryDelay(job.attempts)]);
       if (rows.length) {
-        log('account deletion will retry', { user: job.user_id, error: err.name });
+        log('account deletion will retry', { user: job.user_id, error: err.message === 'Provisioner unavailable for account deletion' || err.message === 'Vault unavailable for account deletion' ? err.message : err.name });
         if (job.attempts === 10) {
           log('account deletion is taking longer than expected', { user: job.user_id, attempts: job.attempts });
           await tell(job.tell, 'Deleting your account is taking longer than expected. I’ll keep trying.')

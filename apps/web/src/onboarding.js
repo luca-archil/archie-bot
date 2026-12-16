@@ -78,6 +78,9 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
 
   /** Claude answered this account. Being too busy to answer proves nothing about it. */
   const works = (r) => r.ok || r.reason === 'usage_limit';
+  const clearClaudeState = `limited_until = NULL, limit_noticed_at = NULL, limit_notice_pending = false,
+    limit_reset_known = false, background_resume_after = NULL, login_expired_at = NULL, login_noticed_at = NULL,
+    login_notice_retry_at = NULL, claude_recheck_after_login = false`;
   const forget = (userId) => db.query('UPDATE users SET claude_auth = NULL, claude_signed_in = false, claude_checked_at = NULL WHERE id = $1', [userId]);
 
   /** Ask Claude for one word and keep only "works: yes or no" and when. */
@@ -87,8 +90,13 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
     const r = await provisioner.checkClaude(userId);
     // Out of quota still means the sign-in is good. Too busy, or no usable answer, says nothing about it.
     if (!['busy', 'error'].includes(r.reason)) {
-      await db.query('UPDATE users SET claude_auth = $2, claude_signed_in = $3, claude_checked_at = now() WHERE id = $1',
-        [userId, auth, works(r)]);
+      await db.query(`WITH changed AS (
+          UPDATE users SET claude_auth = $2, claude_signed_in = true, claude_checked_at = now(), ${clearClaudeState}
+          WHERE id = $1 AND deleting_at IS NULL AND $3
+            AND (claude_auth IS DISTINCT FROM $2 OR NOT claude_signed_in OR claude_recheck_after_login)
+          RETURNING id
+        ) UPDATE users SET claude_auth = $2, claude_signed_in = $3, claude_checked_at = now()
+          WHERE id = $1 AND deleting_at IS NULL AND NOT EXISTS (SELECT 1 FROM changed)`, [userId, auth, works(r)]);
     }
     return r;
   }
@@ -148,7 +156,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
       const { exitCode, unresolved } = await term.done;
       if (unresolved) throw new Error('the sign-in could not be confirmed over');
       // The last look was at the sign-in before this one, so it's no reason to wait with the next.
-      if (exitCode === 0) checkedAt.delete(userId);
+      if (exitCode === 0) {
+        await db.query('UPDATE users SET claude_recheck_after_login = true WHERE id = $1 AND deleting_at IS NULL', [userId]);
+        checkedAt.delete(userId);
+      }
       return { exitCode };
     }),
 
@@ -186,7 +197,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
           // Last, once the vault and the machine agree.
           try {
             await db.query(`WITH k AS (UPDATE connections SET secret_ref = $2, status = 'active' WHERE user_id = $1 AND provider = 'anthropic')
-              UPDATE users SET claude_auth = 'api_key', claude_signed_in = true, claude_checked_at = now() WHERE id = $1`, [userId, ref]);
+              UPDATE users SET claude_auth = 'api_key', claude_signed_in = true, claude_checked_at = now(), ${clearClaudeState} WHERE id = $1`, [userId, ref]);
           } catch (err) {
             // It may have been saved with only the answer lost. Then the key is in use everywhere, which is what was asked.
             if ((await keyRow(userId).catch(() => null))?.status === 'active') return r;

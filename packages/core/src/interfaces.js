@@ -65,14 +65,17 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * writes itself must come to the same when done again with the same `requestId`.
  * @typedef {object} Command
  * @property {string} name
+ * @property {boolean} [availableWhenClosed]   available to invited people when bot execution is off
+ * @property {boolean} [privateLink]   issue a fresh private link on each command delivery
  * @property {boolean} [needsMachine]   false for commands available before provisioning
  * @property {string[]} [aliases]
  * @property {string} help   its lines in the help text
- * @property {(o: { user: object, args: string, bots: object[], db: object, requestId: string, origin: string }) => Promise<CommandResult>} run
+ * @property {(o: { user: object, args: string, bots: object[], db: object, requestId: string, origin: string, connect: (accountSettings?: boolean) => Promise<string|null> }) => Promise<CommandResult>} run
  *   bots: the person's own. The answer goes to that person only
  *
  * @typedef {object} CommandResult
  * @property {string} answer
+ * @property {boolean} [secret]   do not store the answer
  * @property {{ kind: string, args: object }} [chore]   for the worker
  */
 

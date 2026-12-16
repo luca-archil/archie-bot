@@ -3,7 +3,11 @@ export default {
   name: 'delete-account',
   help: '/archie delete-account',
   needsMachine: false,
-  async run({ origin }) {
-    return { answer: `Open your archie account settings to review and confirm deletion: ${origin}/#account` };
+  availableWhenClosed: true,
+  privateLink: true,
+  async run({ connect }) {
+    const url = await connect(true);
+    return { secret: true, answer: url ? `Open this private link to review and confirm account deletion.
+${url}` : 'Your account is being deleted.' };
   },
 };

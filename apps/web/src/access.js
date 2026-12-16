@@ -16,7 +16,7 @@ const inMs = (ms) => new Date(Date.now() + ms).toISOString();
  * A one-time link for one Slack or Discord account, for a DM to that person only: the first sign-in, or a new one.
  * The secret part comes after "#", so it reaches no server log, and opening or previewing the page doesn't use it up.
  */
-export async function createConnectLink(db, { origin, surface, workspaceId = '', externalUserId }) {
+export async function createConnectLink(db, { origin, surface, workspaceId = '', externalUserId, accountSettings = false }) {
   if (!SURFACES.includes(surface)) throw new TypeError(`unknown surface: ${surface}`);
   if (!externalUserId || (surface === 'slack' && !workspaceId)) throw new TypeError('a link needs the account it is for');
   await db.query("DELETE FROM connect_links WHERE expires_at < now() - interval '1 day'");
@@ -26,9 +26,9 @@ export async function createConnectLink(db, { origin, surface, workspaceId = '',
        SELECT u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
        WHERE (i.surface, i.workspace_id, i.external_user_id) = ($2, $3, $4) FOR SHARE OF u
      )
-     INSERT INTO connect_links (token_hash, surface, workspace_id, external_user_id, expires_at)
-     SELECT $1, $2, $3, $4, $5 WHERE NOT EXISTS (SELECT 1 FROM known WHERE deleting_at IS NOT NULL)
-     RETURNING 1`, [hash(t), surface, surface === 'discord' ? '' : workspaceId, externalUserId, inMs(LINK_TTL_MS)]);
+     INSERT INTO connect_links (token_hash, surface, workspace_id, external_user_id, expires_at, account_settings)
+     SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS (SELECT 1 FROM known WHERE deleting_at IS NOT NULL)
+     RETURNING 1`, [hash(t), surface, surface === 'discord' ? '' : workspaceId, externalUserId, inMs(LINK_TTL_MS), accountSettings]);
   return rows.length ? `${origin}/#connect=${t}` : null;
 }
 
@@ -50,13 +50,13 @@ export async function takeState(db, state) {
   if (typeof state !== 'string' || !TOKEN_RE.test(state)) return null;
   const { rows } = await db.query(
     `WITH s AS (DELETE FROM oauth_states WHERE state_hash = $1 RETURNING link_hash, expires_at)
-     SELECT l.token_hash, l.surface, l.workspace_id, l.external_user_id FROM s JOIN connect_links l ON l.token_hash = s.link_hash
+     SELECT l.token_hash, l.surface, l.workspace_id, l.external_user_id, l.account_settings FROM s JOIN connect_links l ON l.token_hash = s.link_hash
      WHERE s.expires_at > now() AND l.used_at IS NULL AND l.expires_at > now()
        AND NOT EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id
          WHERE (i.surface, i.workspace_id, i.external_user_id) = (l.surface, l.workspace_id, l.external_user_id)
            AND u.deleting_at IS NOT NULL)`, [hash(state)]);
   const r = rows[0];
-  return r ? { id: r.token_hash, surface: r.surface, workspaceId: r.workspace_id, externalUserId: r.external_user_id } : null;
+  return r ? { id: r.token_hash, surface: r.surface, workspaceId: r.workspace_id, externalUserId: r.external_user_id, ...(r.account_settings ? { accountSettings: true } : {}) } : null;
 }
 
 /** Use up the link and return its user, created on first sight. One statement, so a link can't count twice. */

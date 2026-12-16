@@ -25,7 +25,7 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
 export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, commands = COMMANDS, presses = PRESSES }) {
   const help = `You can write:\n${commands.map((c) => c.help).join('\n')}\nThen message me, starting with the bot's name.`;
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
-  const link = (m) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId });
+  const link = (m, accountSettings = false) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings });
   const bots = (userId) => rows('SELECT id, name, job, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
   const userOf = async (m) => (await rows(`SELECT u.id, u.claude_signed_in, u.login_expired_at, u.sandbox_id, u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
     WHERE i.surface = $1 AND i.workspace_id = $2 AND i.external_user_id = $3`, [m.surface, m.workspaceId, m.externalUserId]))[0] ?? null;
@@ -109,11 +109,13 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   };
   async function command(m) {
     // Also for one sent again: what it was answered then may not be for them any more.
-    const no = refusal(m);
+    const [, verb = '', args = ''] = /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
+    const asked = commands.find((c) => c.name === verb || c.aliases?.includes(verb));
+    const no = asked?.availableWhenClosed ? (!allowed(m) ? invitedOnly(m) : null) : refusal(m);
     if (no) { await first(m, no); return { answer: no }; }
     const user = await userOf(m);
     if (user?.deleting_at) return { answer: DELETING };
-    const { answer, chore, secret } = await seen(m) ? {} : await decide(m, user);
+    const { answer, chore, secret } = await seen(m) ? {} : await decide(m, user, asked, args);
     const userId = user?.id ?? null;
     if (answer) {
       // Links aren't stored: they let someone in. A repeated command gets a new one.
@@ -126,15 +128,15 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
       if (mine) return { answer };
     }
     const before = await seen(m);
-    return before?.answer ? { answer: before.answer } : linkAnswer(m);
+    if (before?.answer) return { answer: before.answer };
+    if (asked?.privateLink && user) return { answer: (await decide(m, user, asked, args)).answer };
+    return linkAnswer(m);
   }
   /** What a command leads to. */
-  async function decide(m, user) {
-    const [, verb = '', args = ''] = /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
-    const asked = commands.find((c) => c.name === verb || c.aliases?.includes(verb));
+  async function decide(m, user, asked, args) {
     if (!asked) return { answer: help };
     if (!user || (!user.sandbox_id && asked.needsMachine !== false)) return { ...await linkAnswer(m), secret: true };
-    return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin });
+    return asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey, origin, connect: (accountSettings) => link(m, accountSettings) });
   }
 
   /** Whoever may not press gets no answer. Done once, even when it fails: the person can press again. */
