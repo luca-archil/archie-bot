@@ -19,6 +19,8 @@ async function fixture(t) {
   const updates = [];
   let failCreate = false;
   let healthyImage;
+  let staleRelease;
+  const checks = [];
   const archil = {
     disks: {
       async create({ name }) {
@@ -44,7 +46,7 @@ async function fixture(t) {
   };
   const postgres = {
     async create({ name }) {
-      const database = { id: 'database-id', name, connectionString: 'postgresql://stand-in/fixture' };
+      const database = { id: `database-${name}`, name, connectionString: 'postgresql://stand-in/fixture' };
       calls.push('database');
       databases.set(database.id, database);
       return database;
@@ -54,19 +56,28 @@ async function fixture(t) {
   const maintenance = {
     async backup() { calls.push('backup'); },
     async migrate() { calls.push('migrate'); },
-    async restore({ backup }) { calls.push(`restore:${backup}`); },
+    async restore({ data, databaseUrl, backup }) {
+      assert.equal(data.name, 'archie-restore-data');
+      assert.equal(databaseUrl, 'postgresql://stand-in/fixture');
+      calls.push(`restore:${backup}`);
+    },
   };
   const make = () => createArchilDeployment({
     archil, postgres, record, maintenance, region: 'aws-us-west-2',
-    checkHealth: async () => services.get('svc-archie').imageId === healthyImage,
+    checkHealth: async (origin, expectedRelease) => {
+      const service = [...services.values()].find(({ hostname }) => `https://${hostname}` === origin);
+      const serving = staleRelease && origin === 'https://archie.example.com' ? staleRelease : service.command.at(-1);
+      checks.push({ expectedRelease, serving });
+      return serving === expectedRelease && (!healthyImage || service.imageId === healthyImage);
+    },
   });
-  return { make, calls, updates, services, disks, record, path, fail: () => { failCreate = true; },
+  return { make, calls, updates, services, disks, record, path, checks, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
     healthy: (id) => { healthyImage = id; } };
 }
 
 test('creation resumes from recorded IDs and keeps keeper settings and the record free of secrets', async (t) => {
   const f = await fixture(t);
-  const settings = { source: image('a'), env: { ARCHIL_API_KEY: 'stand-in-host-key' } };
+  const settings = { source: image('a'), keeper: true, env: { ARCHIL_API_KEY: 'stand-in-host-key' } };
   assert.deepEqual(await f.make().create(settings), {
     origin: 'https://archie.example.com', keeperOrigin: 'https://archie-keeper.example.com',
   });
@@ -88,12 +99,19 @@ test('an unclear create answer is recorded and never makes a second disk', async
 test('update backs up and migrates, leaves service settings intact, and rolls back an unhealthy image', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false });
-  f.healthy(image('a'));
-  await assert.rejects(f.make().update({ source: image('b') }), /old image was restored/);
+  assert.equal(f.services.has('svc-archie-keeper'), false);
+  await assert.rejects(f.make().update({ source: image('b') }), /backward-compatible/);
+  const oldRelease = f.services.get('svc-archie').command.at(-1);
+  f.stale(oldRelease);
+  const update = { source: image('b'), migrationPolicy: 'backward-compatible' };
+  await assert.rejects(f.make().update(update), /old image was restored/);
+  assert.ok(f.checks.some(({ expectedRelease, serving }) => expectedRelease !== serving && serving === oldRelease));
+  f.stale(null);
   assert.deepEqual(f.calls.slice(-3), ['build', 'backup', 'migrate']);
-  assert.deepEqual(f.updates.slice(-2), [{ imageId: image('b') }, { imageId: image('a') }]);
+  assert.deepEqual(f.updates.slice(-2).map(({ imageId }) => imageId), [image('b'), image('a')]);
+  assert.ok(f.updates.slice(-2).every((patch) => !('env' in patch)));
   f.healthy(image('b'));
-  await f.make().update({ source: image('b') });
+  await f.make().update(update);
   assert.equal((await f.make().status()).origin, 'https://archie.example.com');
   assert.equal((await f.record.read()).image, image('b'));
 });
@@ -103,4 +121,17 @@ test('a recorded ID with a different name refuses restore', async (t) => {
   await f.make().create({ source: image('a'), keeper: false });
   f.disks.get('disk-archie-backups').name = 'someone-elses';
   await assert.rejects(f.make().restore('2026-12-16T12-00-00-000Z'), /does not match archie-backups/);
+});
+
+
+test('restore prepares and reuses dedicated empty resources with no services running there', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a') });
+  const backup = '2026-12-16T12-00-00-000Z';
+  const destination = { diskId: 'disk-archie-restore-data', databaseId: 'database-archie-restore-db' };
+  assert.deepEqual(await f.make().restore(backup), destination);
+  assert.deepEqual(await f.make().restore(backup), destination);
+  assert.deepEqual(f.calls.slice(-3), ['disk:archie-restore-data', 'database', `restore:${backup}`]);
+  assert.equal(f.services.size, 1);
+  assert.equal((await f.record.read()).database, 'database-archie-db');
 });

@@ -56,11 +56,11 @@ const maintenance = {
   },
 };
 
-async function checkHealth(origin) {
+async function checkHealth(origin, build) {
   for (let attempt = 0; attempt < 15; attempt++) {
     try {
       const response = await fetch(`${origin}/healthz`, { redirect: 'error', signal: AbortSignal.timeout(4000) });
-      if (response.ok && (await response.json()).ok === true) return true;
+      if (response.ok && response.headers.get('x-archie-release') === build && (await response.json()).ok === true) return true;
     } catch { /* give the new service time to wake */ }
     await sleep(2000);
   }
