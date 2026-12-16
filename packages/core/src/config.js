@@ -30,7 +30,7 @@ export function loadConfig(env = process.env) {
       hasKey: !!str('ARCHIL_API_KEY'),
     },
     slack: { appId: str('SLACK_APP_ID'), teamId: str('SLACK_TEAM_ID'), clientId: str('SLACK_CLIENT_ID') },
-    discord: { appId: str('DISCORD_APP_ID') },
+    discord: { appId: str('DISCORD_APP_ID'), publicKey: str('DISCORD_PUBLIC_KEY') },
     // Who may use this archie. Nobody listed: nobody gets in.
     allowed: people(str('ARCHIE_ALLOWED_PEOPLE')),
     runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
@@ -87,6 +87,7 @@ function missingInputs(config) {
   if (!config.slack.teamId) out.push('SLACK_TEAM_ID');
   if (!config.slack.clientId) out.push('SLACK_CLIENT_ID');
   if (!config.discord.appId) out.push('DISCORD_APP_ID');
+  if (!config.discord.publicKey) out.push('DISCORD_PUBLIC_KEY');
   if (!config.allowed.length) out.push('ARCHIE_ALLOWED_PEOPLE');
   return out;
 }

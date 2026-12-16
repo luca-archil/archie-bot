@@ -1,6 +1,6 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { NotFromSurface, ACTION_MAX } from '@archie/core';
+import { NotFromSurface, ACTION_MAX, split as cut } from '@archie/core';
 
 const SKEW_S = 5 * 60;
 const TEXT_IN = 20_000;
@@ -17,20 +17,7 @@ const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&
 /** A bot's words can't ping people or channels, or hide a link's address: Slack's markup needs < and >. */
 const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-/** Cut at line or word ends where possible, never inside a character. */
-export function split(text, max = TEXT_OUT) {
-  const out = [];
-  let rest = text;
-  while (rest.length > max) {
-    const part = rest.slice(0, max);
-    let at = Math.max(part.lastIndexOf('\n'), part.lastIndexOf(' '));
-    if (at < max / 2) at = /[\uD800-\uDBFF]$/.test(part) ? max - 1 : max;
-    out.push(rest.slice(0, at).trimEnd());
-    rest = rest.slice(at).trimStart();
-  }
-  if (rest || !out.length) out.push(rest);
-  return out;
-}
+export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /**
  * One app in one workspace.

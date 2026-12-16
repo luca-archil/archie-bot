@@ -47,12 +47,10 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
     if (!incoming.kind) return send(res, 200, incoming);
     const deferred = surface.defer?.(incoming);
     if (deferred) {
+      // Not taken any more: the person has been told it failed, so doing it now would surprise them.
       if (!await sent(res, deferred)) return log('gone before it was answered', { surface: surface.name });
-      const done = await route(incoming).catch((err) => {
-        log('request failed', { surface: surface.name, error: err.name });
-        return null;
-      });
-      await surface.finish(incoming, done?.answer ?? null, !done).catch((err) => log('could not answer', { error: err.name }));
+      const done = await route(incoming).catch((err) => { log('request failed', { surface: surface.name, error: err.name }); return null; });
+      await surface.finish(incoming, done?.answer ?? null, !done).catch((err) => log('could not answer', { error: err.message }));
       return done?.later?.().catch((err) => log('could not answer', { error: err.message }));
     }
     const { answer, later } = await route(incoming);
@@ -60,6 +58,13 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
     await later?.().catch((err) => log('could not answer', { error: err.message }));
   }
 }
+
+/** What a surface's listen() calls: like a request, but there is nobody to tell that it failed, so that is thrown. */
+export const listener = (route, log) => async (incoming) => {
+  const { answer, later } = await route(incoming);
+  later?.().catch((err) => log('could not answer', { error: err.message }));
+  return answer ?? null;
+};
 
 async function read(req) {
   const parts = [];
@@ -72,7 +77,7 @@ async function read(req) {
   return Buffer.concat(parts);
 }
 
-/** A closed connection can't receive an acknowledgement. */
+/** True once it is on its way; false if nobody is there any more. */
 const sent = (res, body) => new Promise((resolve) => {
   if (res.destroyed) return resolve(false);
   res.once('finish', () => resolve(true));
