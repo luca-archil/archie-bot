@@ -243,6 +243,91 @@ test('a link works once, only for its own account, and only in the browser that 
   assert.equal(w.seen.at(-2).body.client_secret, undefined);
 });
 
+test('a second chat account joins the same archie only after a yes, in the browser that is signed in', async (t) => {
+  const w = await start(t);
+  const id = () => String(BigInt(`0x${randomBytes(7).toString('hex')}`));
+  const slack = () => ({ surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` });
+  const owner = async (who) => (await db.query('SELECT user_id FROM identities WHERE external_user_id = $1', [who.externalUserId])).rows[0]?.user_id;
+  const come = async (me, who, url) => {
+    const begun = await w.begin(url ?? await w.link(who));
+    const res = await fetch(`${w.origin}/auth/callback?code=code.${who.workspaceId ?? ''}.${who.externalUserId}&state=${begun.state}`,
+      { redirect: 'manual', headers: { cookie: `${begun.cookie}; ${me.cookie}` } });
+    const set = res.headers.getSetCookie().map((c) => c.split(';')[0]);
+    return { to: res.headers.get('location'), state: begun.cookie, offer: set.find((c) => c.startsWith('__Host-archie_adding=')), session: set.find((c) => c.startsWith('__Host-archie_session=')) };
+  };
+  const ask = async (cookie) => { const r = await fetch(`${w.origin}/api/adding`, { headers: { cookie } }); return [r.status, await r.json()]; };
+  const say = async (cookie, add, o) => (await w.post('/api/adding', { add }, { cookie, ...o })).status;
+
+  const sam = slack();
+  const me = await w.signIn(sam);
+  const discord = { surface: 'discord', externalUserId: id() };
+  const url = await w.link(discord);
+  const r = await come(me, discord, url);
+  assert.deepEqual([r.to, r.session], ['/#add', undefined]);
+  assert.equal(await owner(discord), undefined, 'nothing is added before the yes');
+  const both = `${me.cookie}; ${r.offer}`;
+  assert.deepEqual(await ask(both), [200, { surface: 'discord', name: 'sam' }]);
+
+  // Not from another site, another person's browser, with another name on it, or with the state of a sign-in that isn't finished.
+  const kim = await w.signIn(slack());
+  const state = (await w.begin(url)).state;
+  assert.equal(await say(both, true, { from: 'https://evil.example' }), 403);
+  assert.equal(await say(both, 'yes'), 400);
+  assert.equal(await say(r.offer, true), 401);
+  for (const cookie of [me.cookie, `${kim.cookie}; ${r.offer}`, `${me.cookie}; ${r.offer.split('.')[0]}.${Buffer.from('max').toString('base64url')}`, `${me.cookie}; __Host-archie_adding=${state}.`]) {
+    assert.equal((await ask(cookie))[0], 409);
+    assert.equal(await say(cookie, true), 409);
+  }
+  assert.equal(await owner(discord), undefined);
+
+  // No: nothing changes, and the link still works for a separate archie.
+  assert.equal(await say(both, false), 200);
+  assert.equal(await say(both, true), 409);
+  const again = await come(me, discord, url);
+  assert.equal(await say(`${me.cookie}; ${again.offer}`, true), 200);
+  assert.equal(await owner(discord), await owner(sam));
+  assert.equal(await say(`${me.cookie}; ${again.offer}`, true), 409, 'once');
+  assert.deepEqual((await w.begin(url)).body, { error: 'link_expired' });
+  const back = await come({ cookie: '' }, discord);
+  assert.ok(back.session, 'and it signs in to the same archie from anywhere');
+  assert.deepEqual((await w.state({ cookie: back.session })).bots, (await w.state(me)).bots);
+
+  // An account with its own archie stays apart; the link stays good for it, and nobody is signed out.
+  const apart = { surface: 'discord', externalUserId: id() };
+  await w.signIn(apart);
+  const own = await owner(apart);
+  const link = await w.link(apart);
+  const refused = await come(kim, apart, link);
+  assert.deepEqual([refused.to, refused.offer, refused.session], ['/?problem=separate_account', undefined, undefined]);
+  assert.equal(await owner(apart), own);
+  assert.equal((await come({ cookie: '' }, apart, link)).to, '/');
+
+  // It got its own archie, or they logged out, while the question was open.
+  for (const meanwhile of ['taken', 'out']) {
+    const late = { surface: 'discord', externalUserId: id() };
+    const lee = await w.signIn(slack());
+    const offered = await come(lee, late);
+    if (meanwhile === 'taken') await w.signIn(late);
+    else await w.post('/api/logout', {}, lee);
+    const before = await owner(late);
+    assert.equal(await say(`${lee.cookie}; ${offered.offer}`, true), meanwhile === 'taken' ? 409 : 401);
+    assert.equal(await owner(late), before);
+  }
+
+  // Someone else on the same service, in the same browser, signs in as themselves, as before.
+  const other = slack();
+  const switched = await come(me, other);
+  assert.ok(switched.session);
+  assert.notEqual(await owner(other), await owner(sam));
+});
+
+test('an account that is not invited is not offered', async (t) => {
+  const w = await start(t, { allowed: ({ surface }) => surface === 'slack' });
+  const me = await w.signIn();
+  const b = await w.begin(await w.link({ surface: 'discord', externalUserId: '778899' }));
+  assert.equal((await w.back({ state: b.state, cookie: `${b.cookie}; ${me.cookie}` }, 'code..778899')).to, '/?problem=not_invited');
+});
+
 test('only people on the list get in, and someone taken off it is out at once, terminal included', async (t) => {
   const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex').toUpperCase()}` };
   const people = new Set([`slack:${who.externalUserId}`]);

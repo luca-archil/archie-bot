@@ -9,11 +9,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { API } from './api/index.js';
-import { closeSession, openSession, findSession, isInvited, redeemLink, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
+import { accountPlace, addAccount, closeSession, dropOffer, findSession, isInvited, offerAccount, offeredAccount, openSession, redeemLink, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
 import { Refused } from './onboarding.js';
 
 const SESSION = '__Host-archie_session';
 const STATE = '__Host-archie_state';
+const ADDING = '__Host-archie_adding'; // an account that waits for the person's yes: <secret>.<its name>
 const BODY_MAX = 16 * 1024;
 const FRAME_MAX = 16 * 1024;
 const TYPED_MAX = 256 * 1024; // far more than a sign-in needs
@@ -37,6 +38,10 @@ const FILES = new Map(Object.entries({
 
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const cookie = (name, value, ms) => `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}`;
+const offerIn = (req) => {
+  const [secret, name = ''] = (cookies(req)[ADDING] ?? '').split('.');
+  return { secret, name: Buffer.from(name, 'base64url').toString('utf8') };
+};
 function cookies(req) {
   const out = {};
   for (const part of (req.headers.cookie ?? '').split(';')) {
@@ -112,6 +117,14 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
     // The link is for one account. Anyone else who gets hold of it stops here, and it stays usable for its owner.
     if (who.externalUserId !== link.externalUserId || who.workspaceId !== link.workspaceId) return back('wrong_account');
     if (!allowed(link)) return back('not_invited');
+    // Signed in here already: an account nobody has yet can join that archie, but only once the person says so.
+    const here = link.accountSettings ? null : await sessionOf(req);
+    const place = here && await accountPlace(db, link, here.user);
+    if (place === 'apart') return back('separate_account');
+    if (place === 'new') {
+      const offer = await offerAccount(db, link, here.id, who.name);
+      return back(null, [cookie(ADDING, `${offer.secret}.${Buffer.from(offer.name).toString('base64url')}`, STATE_TTL_MS)], '/#add');
+    }
     const user = await redeemLink(db, link, who.name);
     if (!user) return back('link_expired');
     const session = await openSession(db, user);
@@ -135,6 +148,13 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
       const user = await userOf(req);
       return user ? send(res, 200, await onboarding.state(user)) : send(res, 401, { error: 'signed_out' });
     }
+    if (at === 'GET /api/adding') {
+      const session = await sessionOf(req);
+      if (!session) return send(res, 401, { error: 'signed_out' });
+      const offer = offerIn(req);
+      const surface = await offeredAccount(db, session.id, offer);
+      return surface ? send(res, 200, { surface, name: offer.name }) : send(res, 409, { error: 'link_expired' });
+    }
     if (req.method !== 'POST') return send(res, 404, { error: 'not_found' });
     if (req.headers.origin !== origin) return send(res, 403, { error: 'bad_request' });
     if (at === 'POST /api/connect') {
@@ -150,6 +170,15 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
       await closeSession(db, id);
       for (const t of terminals) if (t.session === id) t.end();
       return send(res, 200, { ok: true }, { 'set-cookie': cookie(SESSION, '', 0) });
+    }
+    if (at === 'POST /api/adding') {
+      const id = cookies(req)[SESSION];
+      const { add } = await json(req);
+      if (typeof add !== 'boolean') throw new Refused('bad_request');
+      if (add && !await addAccount(db, id, offerIn(req))) throw new Refused('link_expired');
+      await dropOffer(db, id, offerIn(req));
+      if (add) log('account added', { user });
+      return send(res, 200, { ok: true }, { 'set-cookie': cookie(ADDING, '', 0) });
     }
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });

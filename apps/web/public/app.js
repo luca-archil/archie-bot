@@ -11,6 +11,7 @@ const PROBLEMS = {
   provider_failed: "We couldn't confirm your account just now. Open the link from your direct message to try again.",
   wrong_account: "You're signed in to a different account than the one this link was sent to. Switch accounts, then open the link again.",
   not_invited: 'archie is only for people who were invited, for now. Whoever runs it can add you. After that, ask archie for a new link in a direct message.',
+  separate_account: 'That account already has its own archie, so it can’t be added to the one you’re signed in to here. To open its own, log out below, then open the link again.',
   signed_out: 'Your session has ended. Ask archie for a new link in a direct message.',
   not_configured: "This part of archie isn't set up yet.",
   gate_closed: "Signing in to Claude isn't open yet. We're still finishing the safety checks on the machines.",
@@ -209,6 +210,7 @@ $('logout').onclick = async () => { // also while a sign-in is open, which it en
 };
 
 const token = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
+const adding = location.hash === '#add';
 const came = new URLSearchParams(location.search).get('problem');
 history.replaceState(null, '', '/'); // the link's secret doesn't stay in the address bar or the history
 if (token) {
@@ -221,4 +223,20 @@ if (token) {
 } else {
   await refresh();
   if (came) problem(came);
+  if (adding) await askToAdd();
+}
+
+/** Someone signed in here has just signed in to another chat account: add it to the same archie? */
+async function askToAdd() {
+  let account;
+  try { account = await call('/api/adding'); } catch (err) { problem(err.code); return; }
+  const service = { slack: 'Slack', discord: 'Discord' }[account.surface];
+  $('adding-text').textContent = `Add the ${service} account ${account.name ? `“${account.name}”` : 'you just signed in to'} to the archie you’re signed in to here? It will reach the same bots, and can do everything you can.`;
+  show('adding', true);
+  const answer = (add, text) => async () => {
+    show('adding', false);
+    try { await call('/api/adding', { add }); notice(text); } catch (err) { problem(err.code); }
+  };
+  $('adding-yes').onclick = answer(true, `Added. Your bots now answer you in ${service} too.`);
+  $('adding-no').onclick = answer(false, 'Not added. To give that account its own archie, log out below, then open the link again.');
 }

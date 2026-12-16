@@ -212,6 +212,8 @@ interval (e.g. 15 min free, 1 min paid).
   URL fragment, so link previews and access logs never see it. The person then signs in with Slack or Discord, and
   the link counts only if that is the account it was made for. A two-hour session follows. The same link signs someone
   in to Claude again later.
+- **A second chat account** joins the same archie when its link is opened in a browser that is signed in: the page names
+  the account and adds it only after a yes. One that already has its own archie is refused, and stays as it is.
 - **Claude sign-in** is `claude auth login` on a terminal in the user's own sandbox, run as `archie` in its own
   cgroup. It is the only command that terminal can run. Our services pass the bytes between the browser and the
   sandbox and never parse, keep or log them, and never open `~/.claude`. No bot runs meanwhile. `claude setup-token`

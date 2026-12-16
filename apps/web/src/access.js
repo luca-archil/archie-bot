@@ -81,6 +81,60 @@ export async function redeemLink(db, link, displayName) {
   return rows[0]?.user_id ?? null;
 }
 
+/**
+ * Whose the link's account is, for someone signed in already: 'new' (nobody's yet, so it can be added to theirs),
+ * 'apart' (someone else's: it has its own archie) or null (theirs, or they have another account on that service).
+ */
+export async function accountPlace(db, link, userId) {
+  const { rows: [r] } = await db.query(
+    `SELECT (SELECT user_id FROM identities WHERE (surface, workspace_id, external_user_id) = ($1, $2, $3)) AS owner,
+            EXISTS (SELECT 1 FROM identities WHERE user_id = $4 AND surface = $1) AS has`,
+    [link.surface, link.workspaceId, link.externalUserId, userId]);
+  if (r.has) return null;
+  return r.owner ? 'apart' : 'new';
+}
+
+// The proof that this browser signed in to the account, until the person says whether to add it. It is kept beside the
+// sign-in states, but made so that a state can't pass for one, and it holds only with the same web session and name.
+const proof = (sessionId, { secret, name }) => hash(`add:${sessionId}:${secret}:${name}`);
+const PENDING = 'p.expires_at > now() AND l.used_at IS NULL AND l.expires_at > now()';
+
+/** The account has just been confirmed. Returns what the browser keeps until the person has decided. */
+export async function offerAccount(db, link, sessionId, name) {
+  const offer = { secret: token(), name: name ?? '' };
+  await db.query('INSERT INTO oauth_states (state_hash, link_hash, expires_at) VALUES ($1, $2, $3)', [proof(sessionId, offer), link.id, inMs(STATE_TTL_MS)]);
+  return offer;
+}
+
+/** The service of the account that waits to be added, or null. */
+export async function offeredAccount(db, sessionId, offer) {
+  const { rows } = await db.query(
+    `SELECT l.surface FROM oauth_states p JOIN connect_links l ON l.token_hash = p.link_hash WHERE p.state_hash = $1 AND ${PENDING}`, [proof(sessionId, offer)]);
+  return rows[0]?.surface ?? null;
+}
+
+/** Add the account to the signed-in person's archie. One statement: the proof and the link count once. */
+export async function addAccount(db, sessionId, offer) {
+  const { rows } = await db.query(
+    `WITH owner AS (
+           SELECT u.id FROM web_sessions s JOIN users u ON u.id = s.user_id
+           WHERE s.id_hash = $2 AND s.expires_at > now() AND u.deleting_at IS NULL FOR SHARE OF u
+         ), link AS (
+           UPDATE connect_links l SET used_at = now() FROM oauth_states p, owner
+           WHERE p.state_hash = $1 AND l.token_hash = p.link_hash AND ${PENDING}
+             AND NOT EXISTS (SELECT 1 FROM identities i WHERE (i.surface, i.workspace_id, i.external_user_id) = (l.surface, l.workspace_id, l.external_user_id))
+             AND NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = owner.id AND i.surface = l.surface)
+           RETURNING owner.id, l.surface, l.workspace_id, l.external_user_id
+         )
+     INSERT INTO identities (user_id, surface, workspace_id, external_user_id) SELECT * FROM link
+     ON CONFLICT DO NOTHING RETURNING user_id`, [proof(sessionId, offer), hash(sessionId)]);
+  return rows.length > 0;
+}
+
+export async function dropOffer(db, sessionId, offer) {
+  await db.query('DELETE FROM oauth_states WHERE state_hash = $1', [proof(sessionId, offer)]);
+}
+
 export async function openSession(db, userId) {
   await db.query('DELETE FROM web_sessions WHERE expires_at < now()');
   const id = token();
