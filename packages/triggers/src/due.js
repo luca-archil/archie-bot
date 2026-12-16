@@ -186,7 +186,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
         WHERE d.started = $1 AND d.notified_at IS NULL AND ${READY}
           AND d.day = timezone(coalesce(u.time_zone, 'UTC'), $2::timestamptz)::date
           AND ($3::text[] IS NULL OR b.home_channel->>'surface' = ANY($3))`;
-      const owners = await invitedOwners(`SELECT 1 ${from} AND i.user_id = b.user_id`, params);
+      const owners = ownersOf(await eligibleIdentities(`SELECT 1 ${from} AND i.user_id = b.user_id`, params));
       if (!owners.length) return null;
       const { rows } = await db.query(
         `WITH due AS (
