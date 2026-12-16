@@ -30,8 +30,9 @@ export class NotFromSurface extends Error {}
  * @typedef {object} Surface
  * @property {string} name
  * @property {readonly string[]} paths   the web paths its service posts to
- * @property {(req: { headers: object, body: string }) => Promise<Incoming|{ challenge: object }|null>} receive   verify +
- *   normalize an incoming event. null = ignore; challenge: a JSON body to answer with as it is. Throws NotFromSurface
+ * @property {(req: { headers: object, raw: Buffer }) => Promise<Incoming|{ challenge: string }|null>} receive   verify +
+ *   normalize an incoming event. null = ignore; challenge: to be
+ *   sent back. Throws NotFromSurface
  * @property {(text: string) => object} answer    the JSON body that answers a command, for that person only
  * @property {(onIncoming: (m: Incoming) => Promise<string|null>) => () => Promise<void>} [listen]   for a service that
  *   sends events over a live connection: opens it, and returns what closes it
