@@ -5,14 +5,14 @@ import fs, { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { openVault } from '../src/vault.js';
+import { openVault, VaultWriteUncertain } from '../src/vault.js';
 
 const vaultModule = new URL('../src/vault.js', import.meta.url).href;
 const fixtureKey = Buffer.alloc(32, 42).toString('base64');
 const ENTRIES = 16;
 const program = `
   import { once } from 'node:events';
-  import { openVault } from ${JSON.stringify(vaultModule)};
+  import { openVault, VaultWriteUncertain } from ${JSON.stringify(vaultModule)};
   const [file, actor] = process.argv.slice(1);
   const vault = openVault({ file, key: ${JSON.stringify(fixtureKey)} });
   const start = once(process, 'message');
@@ -120,4 +120,30 @@ test('a failed post-rename sync restores the previous ciphertext before reportin
   await assert.rejects(vault.set('owner', 'next-fixture'), /directory sync failure/);
   assert.equal(attempts, 2);
   assert.equal(await vault.get('owner'), 'previous-fixture');
+});
+
+
+test('a deletion stays unconfirmed when both directory sync and rollback fail', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'archie-vault-uncertain-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const file = join(folder, 'keys.json');
+  const vault = openVault({ file, key: fixtureKey });
+  await vault.set('owner', 'previous-fixture');
+  const realOpen = fs.open;
+  let failure = 0;
+  const mock = t.mock.method(fs, 'open', async (...args) => {
+    const handle = await realOpen(...args);
+    if (args[0] === folder || args[0] === `${file}.pending-write`) {
+      const sync = handle.sync.bind(handle);
+      t.mock.method(handle, 'sync', async () => {
+        if (++failure === 1) await sync();
+        else throw new Error('test disk sync failure');
+      });
+    }
+    return handle;
+  });
+  await assert.rejects(vault.delete('owner'), VaultWriteUncertain);
+  mock.mock.restore();
+  await vault.delete('owner');
+  assert.equal(await vault.get('owner'), null);
 });

@@ -7,6 +7,13 @@ import { constants } from 'node:fs';
 import fs, { readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
+export class VaultWriteUncertain extends Error {
+  constructor(cause) {
+    super('The sealed vault change could not be confirmed on disk', { cause });
+    this.name = 'VaultWriteUncertain';
+  }
+}
+
 /** @param {{ file: string, key: string }} o  key: 32 random bytes as base64 (ARCHIE_VAULT_KEY) */
 export function openVault({ file, key }) {
   const secret = Buffer.from(key, 'base64');
@@ -20,7 +27,7 @@ export function openVault({ file, key }) {
     }
   };
   /** The sidecar inode stays put while each new vault file is renamed into place. */
-  async function change(fn) {
+  async function withLock(work) {
     const lock = await fs.open(`${file}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
     try {
       // flock and Node share the open file description. The lock outlives
@@ -35,50 +42,55 @@ export function openVault({ file, key }) {
           else reject(new Error('Unable to acquire the vault lock'));
         });
       });
-      const all = await load();
-      const previous = JSON.stringify(all);
-      fn(all);
-      // A process may die while writing. The next writer holds the same
-      // lock and removes the abandoned ciphertext before writing its own.
-      const tmp = `${file}.pending-write`;
-      await unlink(tmp).catch((err) => { if (err.code !== 'ENOENT') throw err; });
-      async function replace(value) {
-        const handle = await fs.open(tmp, 'wx', 0o600);
-        try {
-          await handle.writeFile(value);
-          await handle.sync();
-        } finally { await handle.close(); }
-        await rename(tmp, file);
-      }
-      try {
-        const directory = await fs.open(dirname(file), constants.O_RDONLY | constants.O_DIRECTORY);
-        try {
-          await replace(JSON.stringify(all));
-          try { await directory.sync(); }
-          catch (error) {
-            // A failed directory sync leaves the rename visible. Restore the
-            // old ciphertext under the same lock before reporting failure.
-            try { await replace(previous); }
-            catch {
-              // The replacement is still visible. Let callers finish applying
-              // it and report the durability failure without printing secrets.
-              console.error('vault: could not sync or restore the sealed vault');
-              return;
-            }
-            await directory.sync();
-            throw error;
-          }
-        } finally {
-          await directory.close().catch(() => console.error('vault: could not close its directory'));
-        }
-      } finally {
-        await unlink(tmp).catch(() => {});
-      }
+      return await work();
     } finally {
       await lock.close();
     }
   }
+
+  async function inDirectory(work) {
+    const directory = await fs.open(dirname(file), constants.O_RDONLY | constants.O_DIRECTORY);
+    try { return await work(directory); }
+    finally { await directory.close().catch(() => console.error('vault: could not close its directory')); }
+  }
+
+  const change = (fn) => withLock(async () => {
+    const all = await load();
+    const previous = JSON.stringify(all);
+    fn(all);
+    // A process may die while writing. The next writer holds the same
+    // lock and removes the abandoned ciphertext before writing its own.
+    const tmp = `${file}.pending-write`;
+    await unlink(tmp).catch((err) => { if (err.code !== 'ENOENT') throw err; });
+    async function replace(value) {
+      const handle = await fs.open(tmp, 'wx', 0o600);
+      try {
+        await handle.writeFile(value);
+        await handle.sync();
+      } finally { await handle.close(); }
+      await rename(tmp, file);
+    }
+    try {
+      await inDirectory(async (directory) => {
+        await replace(JSON.stringify(all));
+        try { await directory.sync(); }
+        catch (error) {
+          // Restore the previous ciphertext before telling callers the write failed.
+          try {
+            await replace(previous);
+            await directory.sync();
+          } catch (cause) {
+            throw new VaultWriteUncertain(cause);
+          }
+          throw error;
+        }
+      });
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
+  });
   return {
+    confirm: () => withLock(() => inDirectory((directory) => directory.sync())),
     set: (name, value) => change((all) => {
       const iv = randomBytes(12);
       const c = createCipheriv('aes-256-gcm', secret, iv).setAAD(Buffer.from(name));
