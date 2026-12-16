@@ -115,7 +115,7 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
          WHERE t.id = $1 AND b.user_id = $2 AND t.kind = $3 AND b.deleted_at IS NULL`, [id, userId, kind]);
       const now = clock();
       let next = null;
-      if (trigger && !trigger.enabled && trigger.nextRunAt !== null) {
+      if (trigger && !trigger.enabled && (kind !== 'task' || trigger.nextRunAt !== null)) {
         next = kind === 'schedule' ? nextRun(parseWhen(trigger.spec.when), trigger.timezone, now, +trigger.created_at)
           : Math.max(now, +trigger.nextRunAt);
       }
