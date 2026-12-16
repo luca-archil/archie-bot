@@ -14,6 +14,7 @@ const { provisioner, onboarding } = await createMachines({ config, env, db, log 
 const worker = createWorker({ db, log, onboarding, provisioner: slack ? provisioner : null, surfaces: { slack }, origin: config.web.origin ?? `http://localhost:${config.web.port}` });
 if (!slack) log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID and SLACK_BOT_TOKEN');
 await worker.start();
+process.send?.({ up: true }); // when started by deploy/start.js
 const keepAlive = setInterval(() => {}, 1 << 30); // also when bots are off, so a supervisor doesn't restart it
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {

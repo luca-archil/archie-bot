@@ -20,7 +20,8 @@ const server = createWeb({
   }),
   onboarding,
 });
-server.listen(config.web.port, () => {
+server.listen(config.web.port, config.host, () => {
+  process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js
   console.log(`web listening on :${server.address().port} for ${origin}`);
   if (!provisioner) console.log('machines are off: set ARCHIL_API_KEY, ARCHIL_REGION and ARCHIE_SANDBOX_IMAGE_ID');
   if (provisioner && !provisioner.approved) console.log("Claude sign-in is off: the sandbox image in use hasn't passed the step 4 gate");

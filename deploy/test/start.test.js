@@ -1,0 +1,122 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { migrateUp } from '@archie/db';
+import { createFakeSlack } from '@archie/slack/fake';
+import { start } from '../start.js';
+import { openTestDb } from '../../packages/db/test/helpers.js';
+
+async function run(t, env = {}, { real = false, stopMs } = {}) {
+  let apps;
+  if (!real) {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'archie-start-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    apps = {};
+    for (const name of ['gateway', 'worker', 'web']) await copyFile(new URL('app.mjs', import.meta.url), apps[name] = path.join(dir, `${name}.mjs`));
+  }
+  const lines = [];
+  const service = start({ env: { PATH: process.env.PATH, PORT: '0', ...env }, apps, stopMs, log: (l) => lines.push(l) });
+  t.after(async () => { service.stop(); await service.done; });
+  await once(service.server, 'listening');
+  const { port } = service.server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const health = async () => (await fetch(`${base}/healthz`)).status;
+  const ready = async () => { for (let i = 0; i < 200; i++) { if (await health() === 200) return; await new Promise((r) => { setTimeout(r, 50); }); } assert.fail('never up'); };
+  return { ...service, base, port, health, ready, lines };
+}
+
+test('/slack/ goes to the gateway and the rest to web, with the body and headers as they were sent', async (t) => {
+  const s = await run(t, { RENDER_EXTERNAL_URL: 'https://archie.onrender.com' });
+  await s.ready();
+  const body = Buffer.from([0, 255, 13, 10, 123, 34, 226, 130, 172]);
+  const sent = ['Host', 'archie.example', 'X-Slack-Signature', 'v0=AbC', 'x-Twice', '1', 'x-Twice', '2', 'Content-Length', String(body.length)];
+  const ask = async (url) => {
+    const req = http.request({ host: '127.0.0.1', port: s.port, method: 'POST', path: url, headers: sent });
+    req.end(body);
+    const [res] = await once(req, 'response');
+    const parts = [];
+    for await (const p of res) parts.push(p);
+    return { res, got: JSON.parse(Buffer.concat(parts)) };
+  };
+  for (const [url, name] of [['/slack/events?a=%2F', 'gateway'], ['/slack/commands', 'gateway'], ['/', 'web'], ['/api/state', 'web'], ['/slackish', 'web'], ['//x', 'web']]) {
+    const { res, got } = await ask(url);
+    assert.equal(got.name, name, url);
+    assert.equal(got.url, url);
+    assert.deepEqual(got.headers.slice(0, sent.length), sent);
+    assert.deepEqual(Buffer.from(got.body, 'base64'), body);
+    assert.equal(res.statusCode, 207);
+    assert.deepEqual(res.headers['set-cookie'], ['a=1', 'b=2']);
+    assert.deepEqual(got.env, { origin: 'https://archie.onrender.com', host: '127.0.0.1' });
+  }
+});
+
+test('ARCHIE_WEB_URL wins over the address the host gives', async (t) => {
+  const s = await run(t, { RENDER_EXTERNAL_URL: 'https://archie.onrender.com', ARCHIE_WEB_URL: 'https://archie.example.com' });
+  await s.ready();
+  assert.equal((await (await fetch(s.base)).json()).env.origin, 'https://archie.example.com');
+});
+
+test("web's websocket passes through both ways, and ends when the browser goes", async (t) => {
+  const s = await run(t);
+  await s.ready();
+  const socket = net.connect(s.port, '127.0.0.1');
+  socket.write('GET /api/terminal HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\nearly');
+  let got = '';
+  socket.on('data', (d) => { got += d.toString('latin1'); if (got.endsWith('early')) socket.write('later\x00\xff', 'latin1'); if (got.endsWith('later\x00\xff')) socket.end(); });
+  await once(socket, 'close');
+  assert.match(got, /^HTTP\/1\.1 101 [^]*x-from: web/);
+  assert.equal(got.split('\r\n\r\n')[1], 'earlylater\x00\xff');
+});
+
+test('/healthz is only ok when all three are up', async (t) => {
+  const s = await run(t, { TEST_WORKER: 'slow' });
+  for (let i = 0; i < 100 && (await fetch(s.base)).status === 503; i++) await new Promise((r) => { setTimeout(r, 50); });
+  assert.equal((await fetch(s.base)).status, 207, 'web is up');
+  assert.equal(await s.health(), 503);
+});
+
+test('one program that ends, also without an error, stops the others, and the whole exits with an error', async (t) => {
+  for (const env of [{ TEST_WORKER: 'fail' }, {}]) {
+    const s = await run(t, env);
+    if (!env.TEST_WORKER) { await s.ready(); await fetch(`${s.base}/slack/exit`, { method: 'POST' }).catch(() => {}); }
+    assert.equal(await s.done, 1);
+    await assert.rejects(fetch(s.base));
+  }
+});
+
+test('told to stop: all three are told, it ends without an error, and one that does not listen is ended', async (t) => {
+  const s = await run(t, { TEST_WEB: 'stubborn' }, { stopMs: 300 });
+  await s.ready();
+  s.stop();
+  assert.equal(await s.done, 0);
+});
+
+test('the real programs, Slack only: up, Slack is answered, the page opens, bots are off', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL' }, async (t) => {
+  const db = await openTestDb();
+  await migrateUp(db);
+  const url = new URL(process.env.TEST_DATABASE_URL);
+  url.searchParams.set('options', `-c search_path=${db.schema}`);
+  const slack = createFakeSlack();
+  const s = await run(t, {
+    DATABASE_URL: url.href, RENDER_EXTERNAL_URL: 'https://archie.onrender.com',
+    SLACK_APP_ID: slack.appId, SLACK_TEAM_ID: slack.teamId, SLACK_SIGNING_SECRET: slack.signingSecret, SLACK_BOT_TOKEN: slack.botToken,
+  }, { real: true });
+  await s.ready();
+  const hello = await fetch(`${s.base}/slack/events`, slack.sign(JSON.stringify({ type: 'url_verification', challenge: 'abc' }), 'application/json'));
+  assert.deepEqual([hello.status, await hello.json()], [200, { challenge: 'abc' }]);
+  const command = await fetch(`${s.base}/slack/commands`, slack.command('U1', 'new'));
+  assert.match((await command.json()).text, /isn't open yet/);
+  const forged = slack.command('U1', 'list');
+  assert.equal((await fetch(`${s.base}/slack/commands`, { ...forged, body: `${forged.body}x` })).status, 401);
+  const page = await fetch(s.base);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-security-policy'), /wss:\/\/archie\.onrender\.com/);
+  s.stop();
+  assert.equal(await s.done, 0);
+  await db.close();
+});

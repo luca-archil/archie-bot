@@ -1,0 +1,23 @@
+// Stands in for one of the three programs. Says what it was asked, byte for byte, and does what TEST_<NAME> tells it to.
+import http from 'node:http';
+
+const name = process.argv[1].match(/(gateway|worker|web)\.mjs$/)[1];
+const how = process.env[`TEST_${name.toUpperCase()}`];
+const up = (port) => process.send({ up: true, port });
+const server = http.createServer(async (req, res) => {
+  const parts = [];
+  for await (const p of req) parts.push(p);
+  if (req.url.endsWith('/exit')) process.exit(0);
+  res.writeHead(207, { 'x-from': name, 'set-cookie': ['a=1', 'b=2'] });
+  res.end(JSON.stringify({ name, method: req.method, url: req.url, headers: req.rawHeaders, body: Buffer.concat(parts).toString('base64'), env: { origin: process.env.ARCHIE_WEB_URL, host: process.env.ARCHIE_HOST } }));
+});
+server.on('upgrade', (req, socket, head) => {
+  socket.on('error', () => {});
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: test\r\nconnection: upgrade\r\nx-from: ${name}\r\n\r\n`);
+  socket.write(head);
+  socket.pipe(socket);
+});
+if (how === 'fail') process.exit(3);
+if (how !== 'slow') server.listen(0, '127.0.0.1', () => up(server.address().port));
+else setInterval(() => {}, 1000);
+process.on('SIGTERM', () => { if (how === 'stubborn') return; console.log(`${name} told to stop`); process.exit(0); });
