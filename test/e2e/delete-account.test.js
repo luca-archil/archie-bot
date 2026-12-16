@@ -1,5 +1,5 @@
-// "Delete everything, account included": the checks at the end of L2 in the plan. Waits for that piece and the ones
-// whose things it removes. Written against the plan, so expect to correct names (see `wording`) when they land.
+// "Delete everything, account included": the checks at the end of L2 in the plan. Saved facts and connected tools join
+// in once those pieces are here.
 // Not covered: a crash right after a tool was asked to take back its sign-in (the stand-in for that comes with C).
 import assert from 'node:assert/strict';
 import { after, before } from 'node:test';
@@ -90,6 +90,9 @@ async function settleIn(user) {
   assert.equal(atArchil(r).length, 5, 'a machine and four disks');
   assert.ok(r.keys.length >= (here('C') ? 2 : 1), 'a key of their own, and one for the tool');
   assert.equal((await one('SELECT count(*)::int AS n FROM triggers WHERE bot_id IN (SELECT id FROM bots WHERE user_id = $1)', [r.id])).n, 2);
+  // The first look at the page is over, and nothing wakes by itself until a scenario says so.
+  await until(() => one("SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id WHERE b.user_id = $1 AND t.kind = 'watch' AND t.last_hash IS NOT NULL AND t.watch_claim IS NULL", [r.id]), 'the first look at the page');
+  await w.db.query("UPDATE triggers SET next_run_at = now() + interval '1 day' WHERE bot_id IN (SELECT id FROM bots WHERE user_id = $1)", [r.id]);
   return { browser, ...r };
 }
 
@@ -106,7 +109,6 @@ const makeDue = (id) => w.db.query("UPDATE triggers SET next_run_at = now() - in
 
 scenario('deleting an account: first, someone else who must not notice', { needs, base: true }, async () => {
   ({ browser: kim } = await settleIn(KIM));
-  await w.db.query("UPDATE triggers SET next_run_at = now() + interval '1 day' WHERE bot_id IN (SELECT id FROM bots WHERE user_id = $1)", [await userId(KIM)]); // so they stay as they are
   kimBefore = await belongings(KIM);
 });
 
@@ -116,13 +118,13 @@ scenario('deleting an account needs the exact words, from the page itself, and o
   const mine = await belongings(LEE);
   const refused = async (body, from) => {
     const r = await lee.browser.try(DELETE, body, from);
-    assert.ok(r.status >= 400 && r.status < 500, `${JSON.stringify(body)} from ${from ?? 'the page'}: HTTP ${r.status}`);
+    assert.ok(r.status < 500 && r.body?.error, `${JSON.stringify(body)} from ${from ?? 'the page'}: HTTP ${r.status} ${JSON.stringify(r.body)}`);
   };
   for (const body of [{}, { confirm: '' }, { confirm: true }, { confirm: 'yes' }, { confirm: `${YES.confirm}s` }]) await refused(body);
   await refused(YES, 'https://elsewhere.e2e.test');
   const other = await userId(KIM);
   for (const name of ['id', 'userId', 'user_id']) await refused({ ...YES, [name]: other });
-  assert.notEqual((await w.browser().try(DELETE, YES)).status, 200, 'not signed in');
+  assert.deepEqual((await w.browser().try(DELETE, YES)).body, { error: 'signed_out' });
   await sleep(2000);
   assert.deepEqual(await belongings(LEE), mine);
   assert.deepEqual(await belongings(KIM), kimBefore);
@@ -156,7 +158,7 @@ scenario('deleting an account goes on after a crash at every step, and leaves no
     await w.timePasses();
     if (!i) {
       await makeDue(lee.id);
-      assert.equal(await one('SELECT 1 FROM connect_links WHERE external_user_id = $1 ', [LEE]), undefined, 'their links go at once');
+      assert.equal(await one('SELECT 1 FROM connect_links WHERE external_user_id = $1', [LEE]), undefined, 'their links go at once');
     }
     if (i < steps.length - 1) assert.equal(gone(), 0, `told that it's gone right after ${what}`);
   }

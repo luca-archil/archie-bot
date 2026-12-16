@@ -169,11 +169,11 @@ export async function startWorld({ people }) {
 
     browser: () => createBrowser(origin),
     /** Opens the link archie sent and signs in as the person it was for. */
-    async openLink(browser, text, { workspace = slack.teamId, user }) {
+    async openLink(browser, text, { workspace = slack.teamId, user, to = '/' }) {
       const { url } = await browser.post('/api/connect', { token: tokenIn(text) });
       const state = new URL(url).searchParams.get('state');
       const back = await browser.get(`/auth/callback?code=code.${workspace}.${user}&state=${encodeURIComponent(state)}`);
-      assert.equal(back.headers.get('location'), '/', 'signed in');
+      assert.equal(back.headers.get('location'), to, 'signed in');
       return url;
     },
     /** From a first Slack message to a machine that is signed in to Claude. @returns {Promise<Browser>} */

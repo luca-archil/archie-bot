@@ -15,9 +15,11 @@ const SAM = 'U1';
 const KIM = 'U2';
 const STRANGER = 'U9'; // not on the list of allowed people
 const SAM_DISCORD = '300000000000005001';
+const SAM_TOO = '300000000000005002'; // the Discord account Sam adds to the Slack one
+const DISCORD_STRANGER = '300000000000005009';
 const DM = `D${SAM}`;
 const OWN_KEY = `sk-ant-api03-${'e2eOwnKey'.repeat(5)}`;
-const PEOPLE = [`slack:${SAM}`, `slack:${KIM}`, `discord:${SAM_DISCORD}`];
+const PEOPLE = [`slack:${SAM}`, `slack:${KIM}`, `discord:${SAM_DISCORD}`, `discord:${SAM_TOO}`];
 let w;
 let sam; // Sam's browser
 let kim;
@@ -300,7 +302,8 @@ scenario('someone taken off the list is shut out at once, waiting work included,
   await w.say(SAM, 'notes still here', /You said: still here/);
   assert.ok(!w.slack.messages.slice(from).some((m) => m.channel === `D${KIM}` && /You said/.test(m.text)), "Kim's bot said nothing");
   assert.notEqual((await finished('the old work', 90_000))[0].status, 'succeeded');
-  assert.ok(![...w.archil.processes.values()].some((p) => p.handle && p.child.exitCode === null && !p.child.signalCode), 'nor does it work on');
+  const { sandbox_id: machine } = (await w.db.query('SELECT u.sandbox_id FROM users u JOIN identities i ON i.user_id = u.id WHERE i.external_user_id = $1', [KIM])).rows[0];
+  await until(() => ![...w.archil.processes.values()].some((p) => p.sandboxId === machine && p.handle && p.child.exitCode === null && !p.child.signalCode), 'the old work to be ended, long before its 200 seconds are over', 10_000);
 
   await w.stop();
   await w.start();
@@ -308,26 +311,45 @@ scenario('someone taken off the list is shut out at once, waiting work included,
   await w.say(KIM, 'notes back again', /You said: back again/, { ms: 60_000 });
 });
 
-scenario('someone in Discord signs up, makes a bot, and it answers and remembers there', { needs: ['G', 'D'] }, async () => {
-  const heard = (expected, from) => until(() => w.discord.messages.slice(from).find((m) => m.channel === `9${SAM_DISCORD}` && expected.test(m.text)),
+const inDiscord = (user) => {
+  const heard = (expected, from) => until(() => w.discord.messages.slice(from).find((m) => m.channel === `9${user}` && expected.test(m.text)),
     () => `${expected} in Discord. It had: ${JSON.stringify(w.discord.messages.slice(from).map((m) => m.text))}`);
-  const say = (text, expected) => { const from = w.discord.messages.length; w.discord.dmFrom(SAM_DISCORD, text); return heard(expected, from); };
+  return {
+    heard,
+    say: (text, expected) => { const from = w.discord.messages.length; w.discord.dmFrom(user, text); return heard(expected, from); },
+    async run(text, expected) {
+      const command = w.discord.command(user, text);
+      const first = await (await fetch(`${w.origin}/discord/interactions`, command)).json();
+      assert.deepEqual(first, { type: 5, data: { flags: 64 } }, 'Discord gets its answer in time, and only that person sees what follows');
+      await until(() => w.discord.answerTo(command), `the answer to ${text}`);
+      assert.match(w.discord.answerTo(command), expected);
+      return command;
+    },
+  };
+};
+
+scenario('someone who is not on the list gets nothing in Discord either', { needs: ['G', 'D'] }, async () => {
+  await until(() => w.discord.connected, 'the live connection to Discord');
+  const before = (await runs()).length;
+  const from = w.discord.messages.length;
+  const { say, run } = inDiscord(DISCORD_STRANGER);
+  await say('hi', NOT_INVITED);
+  for (const text of ['new sneaky "Get in"', 'list']) await run(text, NOT_INVITED);
+  assert.ok(!w.discord.messages.slice(from).some((m) => /#connect=/.test(m.text)), 'no link');
+  assert.equal((await runs()).length, before);
+  assert.equal((await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [DISCORD_STRANGER])).rows.length, 0);
+});
+
+scenario('someone in Discord signs up, makes a bot, and it answers and remembers there', { needs: ['G', 'D'] }, async () => {
+  const { heard, say, run } = inDiscord(SAM_DISCORD);
   await until(() => w.discord.connected, 'the live connection to Discord');
   const { text: link } = await say('hi', /#connect=/);
-  // Someone new in Discord: their own account, machine and bots. (Reaching one's Slack bots from Discord isn't built yet.)
+  // Someone new in Discord: their own account, machine and bots.
   const browser = w.browser();
   await w.openLink(browser, link, { workspace: '', user: SAM_DISCORD });
   await browser.post('/api/provision', {});
   await until(async () => (await browser.state()).machine === 'ready', 'a machine for the person in Discord');
   assert.equal((await browser.signInToClaude(CODE)).check.ok, true);
-  const run = async (text, expected) => {
-    const command = w.discord.command(SAM_DISCORD, text);
-    const first = await (await fetch(`${w.origin}/discord/interactions`, command)).json();
-    assert.deepEqual(first, { type: 5, data: { flags: 64 } }, 'Discord gets its answer in time, and only that person sees what follows');
-    await until(() => w.discord.answerTo(command), `the answer to ${text}`);
-    assert.match(w.discord.answerTo(command), expected);
-    return command;
-  };
   const from = w.discord.messages.length;
   await run('new diver "Answer about the sea"', /diver/);
   await heard(/diver is ready/, from);
@@ -337,6 +359,18 @@ scenario('someone in Discord signs up, makes a bot, and it answers and remembers
   const command = await run('list', /diver: Answer about the sea/);
   const forged = await fetch(`${w.origin}/discord/interactions`, { ...command, headers: { ...command.headers, 'x-signature-ed25519': '0'.repeat(128) } });
   assert.equal(forged.status, 401);
+});
+
+scenario('a Discord account added to the Slack one: the same bots answer there, and remember', { needs: ['G', 'D', 'A'] }, async () => {
+  const { say, run } = inDiscord(SAM_TOO);
+  const { text: link } = await say('hi', /#connect=/);
+  await w.openLink(sam, link, { workspace: '', user: SAM_TOO, to: '/#add' }); // in the browser where Sam is signed in already
+  const added = async () => (await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [SAM_TOO])).rows.length;
+  assert.equal(await added(), 0, 'not before they say yes');
+  await sam.post('/api/adding', { add: true });
+  await say('notes what do you remember', /blue-42/);
+  await say('scout what is your job', /Find things out for me/);
+  await run('list', /notes: Keep my meeting notes/);
 });
 
 const makeDue = (kind) => w.db.query("UPDATE triggers SET next_run_at = now() - interval '1 minute' WHERE kind = $1 AND enabled", [kind]);

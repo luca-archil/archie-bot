@@ -14,6 +14,7 @@ const uses = (folder, what) => has(folder) && readdirSync(at(folder), { recursiv
 export const PIECES = {
   G: { name: 'groundwork (allowed people, buttons, home channel)', landed: () => migration('0005') && uses('apps/gateway/src', /\ballowed\b|allowList/) && uses('apps/web/src', /\ballowed\b|allowList/) },
   D: { name: 'Discord', landed: () => uses('apps/gateway/src', /@archie\/discord/) && uses('packages/discord/src', /^export (?!\{\s*\})/m) },
+  A: { name: 'one archie for a Slack and a Discord account', landed: () => uses('apps/web/src', /\/api\/adding/) },
   W: { name: 'schedules, tasks and watches', landed: () => migration('0006') && has('apps/worker/src/steps/due.js') },
   M: { name: 'memory about the person', landed: () => migration('0007') && has('apps/worker/src/steps/outbox.js') },
   C: { name: 'connected tools', landed: () => migration('0008') && has('apps/web/src/api/connections.js') },
