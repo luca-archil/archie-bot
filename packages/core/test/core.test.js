@@ -6,7 +6,7 @@ test('loadConfig: defaults and undecided inputs reported as missing', () => {
   const c = loadConfig({});
   assert.equal(c.gateway.port, 8080);
   assert.match(c.databaseUrl, /^postgres:\/\//);
-  assert.deepEqual(c.missing, ['ARCHIL_API_KEY', 'ARCHIL_REGION', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_WEB_URL', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'DISCORD_APP_ID', 'ARCHIE_ALLOWED_PEOPLE']);
+  assert.deepEqual(c.missing, ['ARCHIL_API_KEY', 'ARCHIL_REGION', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_WEB_URL', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY', 'ARCHIE_ALLOWED_PEOPLE']);
   assert.ok(Object.isFrozen(c));
   assert.deepEqual(c.runtime, { model: 'claude-opus-5-5', effort: 'medium' });
 });

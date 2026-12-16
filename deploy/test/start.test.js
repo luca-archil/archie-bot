@@ -31,7 +31,7 @@ async function run(t, env = {}, { real = false, ...more } = {}) {
   return { ...service, base, port, health, ready, lines };
 }
 
-test('/slack/ goes to the gateway and the rest to web, with the body and headers as they were sent', async (t) => {
+test('/slack/ and /discord/ go to the gateway and the rest to web, with the body and headers as they were sent', async (t) => {
   const s = await run(t, { RENDER_EXTERNAL_URL: 'https://archie.onrender.com' });
   await s.ready();
   const body = Buffer.from([0, 255, 13, 10, 123, 34, 226, 130, 172]);
@@ -44,7 +44,7 @@ test('/slack/ goes to the gateway and the rest to web, with the body and headers
     for await (const p of res) parts.push(p);
     return { res, got: JSON.parse(Buffer.concat(parts)) };
   };
-  for (const [url, name] of [['/slack/events?a=%2F', 'gateway'], ['/slack/commands', 'gateway'], ['/', 'web'], ['/api/state', 'web'], ['/slackish', 'web'], ['//x', 'web']]) {
+  for (const [url, name] of [['/slack/events?a=%2F', 'gateway'], ['/slack/commands', 'gateway'], ['/discord/interactions', 'gateway'], ['/discordant', 'web'], ['/', 'web'], ['/api/state', 'web'], ['/slackish', 'web'], ['//x', 'web']]) {
     const { res, got } = await ask(url);
     assert.equal(got.name, name, url);
     assert.equal(got.url, url);
