@@ -36,25 +36,43 @@ export function openVault({ file, key }) {
         });
       });
       const all = await load();
+      const previous = JSON.stringify(all);
       fn(all);
       // A process may die while writing. The next writer holds the same
       // lock and removes the abandoned ciphertext before writing its own.
       const tmp = `${file}.pending-write`;
       await unlink(tmp).catch((err) => { if (err.code !== 'ENOENT') throw err; });
-      const handle = await fs.open(tmp, 'wx', 0o600);
-      try {
+      async function replace(value) {
+        const handle = await fs.open(tmp, 'wx', 0o600);
         try {
-          await handle.writeFile(JSON.stringify(all));
+          await handle.writeFile(value);
           await handle.sync();
         } finally { await handle.close(); }
+        await rename(tmp, file);
+      }
+      try {
         const directory = await fs.open(dirname(file), constants.O_RDONLY | constants.O_DIRECTORY);
         try {
-          await rename(tmp, file);
-          await directory.sync();
-        } finally { await directory.close(); }
-      } catch (err) {
+          await replace(JSON.stringify(all));
+          try { await directory.sync(); }
+          catch (error) {
+            // A failed directory sync leaves the rename visible. Restore the
+            // old ciphertext under the same lock before reporting failure.
+            try { await replace(previous); }
+            catch {
+              // The replacement is still visible. Let callers finish applying
+              // it and report the durability failure without printing secrets.
+              console.error('vault: could not sync or restore the sealed vault');
+              return;
+            }
+            await directory.sync();
+            throw error;
+          }
+        } finally {
+          await directory.close().catch(() => console.error('vault: could not close its directory'));
+        }
+      } finally {
         await unlink(tmp).catch(() => {});
-        throw err;
       }
     } finally {
       await lock.close();

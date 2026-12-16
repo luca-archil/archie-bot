@@ -93,3 +93,31 @@ test('the vault syncs ciphertext before replacing the file and syncs its directo
     [folder, 'next-fixture'],
   ]);
 });
+
+test('a failed post-rename sync restores the previous ciphertext before reporting the error', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'archie-vault-rollback-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const file = join(folder, 'keys.json');
+  const vault = openVault({ file, key: fixtureKey });
+  await vault.set('owner', 'previous-fixture');
+  const realOpen = fs.open;
+  let attempts = 0;
+  t.mock.method(fs, 'open', async (...args) => {
+    const handle = await realOpen(...args);
+    if (args[0] === folder) {
+      const realSync = handle.sync.bind(handle);
+      t.mock.method(handle, 'sync', async () => {
+        if (++attempts === 1) {
+          assert.equal(await vault.get('owner'), 'next-fixture');
+          throw new Error('stand-in directory sync failure');
+        }
+        assert.equal(await vault.get('owner'), 'previous-fixture');
+        await realSync();
+      });
+    }
+    return handle;
+  });
+  await assert.rejects(vault.set('owner', 'next-fixture'), /directory sync failure/);
+  assert.equal(attempts, 2);
+  assert.equal(await vault.get('owner'), 'previous-fixture');
+});
