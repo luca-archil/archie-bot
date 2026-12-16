@@ -56,6 +56,14 @@ test('a key tool and a sign-in tool work for the bot they are on for, and not fo
   assert.deepEqual((await w.c.forSandbox(w.sam.id)).rules.map((r) => r.host), ['mcp.notes.dev'], 'a deleted bot needs nothing');
 });
 
+test("an address that became one of ours since it was connected doesn't get the key", async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, KEYED, back);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', true);
+  const later = createConnections({ db: w.db, vault: w.vault, reserved: ['docs.dev'] });
+  await assert.rejects(later.forSandbox(w.sam.id), refused('reserved_address'));
+});
+
 test('a tool that needs no key', async (t) => {
   const w = await setup(t);
   assert.deepEqual(await w.c.add(w.sam.id, { name: 'docs', url: 'https://open.docs.dev/mcp' }, back), { name: 'docs', auth: 'none' });
@@ -79,7 +87,8 @@ test('a sign-in is for the person who started it, once, within ten minutes', asy
 });
 
 test('a sign-in that points somewhere else is refused', async (t) => {
-  for (const o of [{ as: '10.0.0.1' }, { about: { resource: 'https://mcp.other.dev/mcp' } }, { as: 'localhost' }]) {
+  for (const o of [{ as: '10.0.0.1' }, { about: { resource: 'https://mcp.other.dev/mcp' } }, { as: 'localhost' },
+    { service: { issuer: 'https://login.other.dev' } }, { service: { token_endpoint: 'https://10.0.0.1/token' } }, { service: { authorization_endpoint: 'http://login.notes.dev/authorize' } }]) {
     const w = await setup(t, o);
     await assert.rejects(w.c.add(w.sam.id, NOTES, back), refused('needs_key'));
     assert.ok(!w.tool.calls.some((c) => /register|token/.test(c.url)));
@@ -137,7 +146,7 @@ test('disconnecting removes the key at once, and the tool once the sandbox is wi
   assert.equal((await w.c.list(w.sam.id))[0].state, 'removing');
   await assert.rejects(w.c.add(w.sam.id, KEYED, back), refused('being_removed'));
   const got = await w.c.forSandbox(w.sam.id);
-  assert.deepEqual([got.rules, got.bots, got.gone.length], [[], {}, 1]);
+  assert.deepEqual([got.rules, got.bots, got.failed, got.gone.length], [[], {}, {}, 1]);
   await w.c.settled(w.kim.id, got.gone);
   assert.equal((await w.c.list(w.sam.id)).length, 1, "someone else's can't be cleared");
   await w.c.settled(w.sam.id, got.gone);

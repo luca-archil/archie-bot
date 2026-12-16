@@ -1,7 +1,7 @@
 // A tool with a sign-in, as answers to safeFetch: no network. Tokens are made up and counted.
 import { createHash } from 'node:crypto';
 
-export function fakeTool({ host = 'mcp.notes.dev', as = 'login.notes.dev', expiresIn = 3600, register = true, about = {} } = {}) {
+export function fakeTool({ host = 'mcp.notes.dev', as = 'login.notes.dev', expiresIn = 3600, register = true, about = {}, service = {} } = {}) {
   const f = { calls: [], down: false, refuse: null, n: 0, expiresIn, refreshToken: null, challenge: null, duringToken: null };
   const json = (status, body, headers = {}) => ({ status, headers, text: JSON.stringify(body) });
   f.fetch = async (url, o = {}) => {
@@ -13,7 +13,7 @@ export function fakeTool({ host = 'mcp.notes.dev', as = 'login.notes.dev', expir
     if (u.hostname === host && u.pathname === '/mcp') return json(401, {}, { 'www-authenticate': `Bearer resource_metadata="https://${host}/about"` });
     if (u.hostname === host && u.pathname === '/about') return json(200, { resource: `https://${host}/mcp`, authorization_servers: [`https://${as}`], scopes_supported: ['read'], ...about });
     if (u.href === `https://${as}/.well-known/oauth-authorization-server`) {
-      return json(200, { issuer: `https://${as}`, authorization_endpoint: `https://${as}/authorize`, token_endpoint: `https://${as}/token`, ...(register ? { registration_endpoint: `https://${as}/register` } : {}) });
+      return json(200, { issuer: `https://${as}`, authorization_endpoint: `https://${as}/authorize`, token_endpoint: `https://${as}/token`, ...(register ? { registration_endpoint: `https://${as}/register` } : {}), ...service });
     }
     if (u.pathname === '/register') return json(201, { client_id: 'client-1' });
     if (u.pathname === '/token') {

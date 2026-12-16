@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
 import { toolKey, toolName, toolUrl } from '../src/address.js';
-import { isPublicIp, publicLookup } from '../src/safe-fetch.js';
+import { isPublicIp, publicLookup, safeFetch } from '../src/safe-fetch.js';
 
 const code = (fn) => { try { fn(); return null; } catch (e) { return e.code; } };
 
@@ -39,4 +42,23 @@ test('our own requests only go to public machines', async () => {
   assert.deepEqual(await ask([good], { all: true }), [good]);
   assert.equal(await ask([good, { address: '10.0.0.1', family: 4 }]), 'ENOTPUBLIC', 'one private answer is enough');
   assert.equal(await ask([]), 'ENOTPUBLIC');
+});
+
+test('an answer that is too long is dropped, and a redirect is not followed', async (t) => {
+  const asked = [];
+  const server = http.createServer((req, res) => {
+    asked.push(req.url);
+    if (req.url === '/moved') res.writeHead(302, { location: 'https://tool.dev/ok' }).end();
+    else res.end('x'.repeat(req.url === '/long' ? 2000 : 1000));
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  // The same request, to a server here instead of the public one.
+  const to = t.mock.method(https, 'request', (u, o, done) => http.request({ host: '127.0.0.1', port: server.address().port, path: u.pathname, signal: o.signal }, done));
+  syncBuiltinESMExports();
+  t.after(() => { to.mock.restore(); syncBuiltinESMExports(); server.close(); });
+  const get = (path) => safeFetch(`https://tool.dev${path}`, { maxBytes: 1000 });
+  assert.equal((await get('/ok')).text.length, 1000);
+  await assert.rejects(get('/long'), /too long/);
+  assert.equal((await get('/moved')).status, 302);
+  assert.deepEqual(asked, ['/ok', '/long', '/moved']);
 });

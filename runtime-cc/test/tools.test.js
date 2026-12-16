@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
-import { guardDecision } from '../src/index.js';
 import { makeEnv, runFixture } from './helpers.js';
 
 test("a bot is told of its own tools, can read them, and not another bot's", async () => {
@@ -21,9 +21,14 @@ test("a bot is told of its own tools, can read them, and not another bot's", asy
     const prompt = list[list.indexOf('--append-system-prompt') + 1];
     assert.ok(prompt.includes(`folders in ${dir}`));
     assert.match(prompt, /Not working now: linear\..*\/archie connect/);
-    const o = { home: env.homeDir, fence: [path.dirname(env.botDir), path.dirname(mine)], allowed: [env.botDir, mine] };
-    const read = (f) => guardDecision({ tool_name: 'Read', tool_input: { file_path: f }, cwd: env.botDir }, o);
-    assert.deepEqual([path.join(mine, 'notes', 'status'), path.join(theirs, 'notes', 'status')].map((f) => Boolean(read(f))), [false, true]);
+    // The guard as this run was given it.
+    const { command } = settings.hooks.PreToolUse[0].hooks[0];
+    const refused = (f) => {
+      const r = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', input: JSON.stringify({ tool_name: 'Read', tool_input: { file_path: f }, cwd: env.botDir }) });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout.includes('"deny"');
+    };
+    assert.deepEqual([mine, theirs].map((d) => refused(path.join(d, 'notes', 'status'))), [false, true]);
     const without = await runFixture(env, 'success', {});
     assert.ok(!JSON.stringify(await without.fake.args()).includes('outside tools'));
   } finally { await env.cleanup(); }
