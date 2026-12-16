@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { nextRun, parseWhen } from './time.js';
 import { watchUrl } from './page.js';
 
@@ -57,28 +56,38 @@ function validate(kind, id) {
 }
 
 export function createTriggerStore(db, { clock = Date.now } = {}) {
+  async function replay(userId, requestId) {
+    if (!requestId) return undefined;
+    const { rows } = await db.query(
+      'SELECT result FROM wake_command_results WHERE user_id = $1 AND request_id = $2', [userId, requestId]);
+    return rows[0]?.result;
+  }
+
+  function visible(result) {
+    if (result?.error === 'task_fired') throw new TriggerError('This task has already fired.');
+    if (result?.nextRunAt) result.nextRunAt = new Date(result.nextRunAt);
+    return result ?? null;
+  }
+
+  async function change(userId, kind, target, action, requestId, { next = null, expected = null, spec = null, created = null } = {}) {
+    const { rows: [{ result }] } = await db.query(
+      'SELECT change_wake_trigger($1, $2, $3, $4, $5, $6, $7, $8, $9) AS result',
+      [userId, requestId ?? null, action, kind, target, next, expected, spec, created]);
+    return visible(result);
+  }
+
   return {
     async create(userId, botId, kind, input, { requestId } = {}) {
       validate(kind, botId);
+      const saved = await replay(userId, requestId);
+      if (saved !== undefined) return visible(saved);
       const { rows: [bot] } = await db.query(
         `SELECT u.time_zone AS timezone FROM bots b JOIN users u ON b.user_id = u.id
          WHERE b.id = $1 AND b.user_id = $2 AND b.deleted_at IS NULL`, [botId, userId]);
       if (!bot) return null;
-      const id = requestId ? createHash('sha256').update(JSON.stringify([userId, botId, kind, requestId])).digest('hex').slice(0, 32) : null;
-      if (id) {
-        const { rows: [existing] } = await db.query(`SELECT ${fields} FROM triggers t WHERE id = $1 AND bot_id = $2`, [id, botId]);
-        if (existing) return existing;
-      }
       const now = clock();
       const { spec, next } = details(kind, input, bot.timezone, now);
-      const { rows } = await db.query(
-        `INSERT INTO triggers AS t (bot_id, kind, spec, next_run_at, created_at, id)
-         SELECT b.id, $3, $4::jsonb, $5, $6, coalesce($7::uuid, gen_random_uuid()) FROM bots b
-         WHERE b.id = $1 AND b.user_id = $2 AND b.deleted_at IS NULL
-         ON CONFLICT (id) DO NOTHING RETURNING ${fields}`, [botId, userId, kind, JSON.stringify(spec), new Date(next), new Date(now), id]);
-      if (rows[0] || !id) return rows[0] ?? null;
-      const { rows: [existing] } = await db.query(`SELECT ${fields} FROM triggers t WHERE id = $1 AND bot_id = $2`, [id, botId]);
-      return existing ?? null;
+      return change(userId, kind, botId, 'add', requestId, { next: new Date(next), spec, created: new Date(now) });
     },
 
     async list(userId, kind, botId) {
@@ -91,40 +100,33 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
       return rows;
     },
 
-    async pause(userId, kind, id) {
+    pause(userId, kind, id, { requestId } = {}) {
       validate(kind, id);
-      const { rows } = await db.query(
-        `UPDATE triggers t SET enabled = false, watch_claim = NULL
-         FROM bots b WHERE t.id = $1 AND b.id = t.bot_id AND b.user_id = $2 AND t.kind = $3 AND b.deleted_at IS NULL
-         RETURNING ${fields}`, [id, userId, kind]);
-      return rows[0] ?? null;
+      return change(userId, kind, id, 'pause', requestId);
     },
 
-    async resume(userId, kind, id) {
+    async resume(userId, kind, id, { requestId } = {}) {
       validate(kind, id);
+      const saved = await replay(userId, requestId);
+      if (saved !== undefined) return visible(saved);
       const { rows: [trigger] } = await db.query(
-        `SELECT ${fields}, t.created_at, u.time_zone AS timezone FROM triggers t
+        `SELECT ${fields}, t.created_at, t.next_run_at::text AS due_token, u.time_zone AS timezone FROM triggers t
          JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
          WHERE t.id = $1 AND b.user_id = $2 AND t.kind = $3 AND b.deleted_at IS NULL`, [id, userId, kind]);
-      if (!trigger || trigger.enabled) return trigger ?? null;
-      if (kind === 'task' && trigger.nextRunAt === null) throw new TriggerError('This task has already fired.');
       const now = clock();
-      const next = kind === 'schedule' ? nextRun(parseWhen(trigger.spec.when), trigger.timezone, now, +trigger.created_at)
-        : Math.max(now, +trigger.nextRunAt);
-      const { rows } = await db.query(
-        `UPDATE triggers t SET enabled = true, next_run_at = $4 FROM bots b
-         WHERE t.id = $1 AND b.id = t.bot_id AND b.user_id = $2 AND t.kind = $3
-           AND b.deleted_at IS NULL AND NOT t.enabled AND t.next_run_at IS NOT DISTINCT FROM $5::timestamptz
-         RETURNING ${fields}`, [id, userId, kind, new Date(next), trigger.nextRunAt]);
-      return rows[0] ?? null;
+      let next = null;
+      if (trigger && !trigger.enabled && (kind !== 'task' || trigger.nextRunAt !== null)) {
+        next = kind === 'schedule' ? nextRun(parseWhen(trigger.spec.when), trigger.timezone, now, +trigger.created_at)
+          : Math.max(now, +trigger.nextRunAt);
+      }
+      return change(userId, kind, id, 'resume', requestId, {
+        next: next === null ? null : new Date(next), expected: trigger?.due_token ?? null,
+      });
     },
 
-    async remove(userId, kind, id) {
+    async remove(userId, kind, id, { requestId } = {}) {
       validate(kind, id);
-      const { rows } = await db.query(
-        `DELETE FROM triggers t USING bots b WHERE t.id = $1 AND t.bot_id = b.id
-         AND b.user_id = $2 AND t.kind = $3 AND b.deleted_at IS NULL RETURNING t.id`, [id, userId, kind]);
-      return rows.length > 0;
+      return !!await change(userId, kind, id, 'delete', requestId);
     },
   };
 }

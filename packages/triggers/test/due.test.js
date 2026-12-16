@@ -1,20 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFile } from 'node:fs/promises';
-import { connect, migrateUp } from '@archie/db';
+import { connect, migrateDown, migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createDuePicker, createTriggerStore, createWakeStep, triggerCommand, triggerRoutes } from '../src/index.js';
-
-const wakes = (direction) => readFile(new URL(`../migrations/0006_wakes.${direction}.sql`, import.meta.url), 'utf8');
 
 async function fixture(t, time = '2027-03-12T17:00:00Z') {
   const db = await openTestDb();
   t.after(() => db.close());
   await migrateUp(db);
-  // Stand in for Groundwork's timezone column until migration 0005 lands.
-  await db.exec("ALTER TABLE users ADD COLUMN time_zone text");
-  await db.exec(await wakes('up'));
   const { rows: [user] } = await db.query("INSERT INTO users (time_zone) VALUES ('America/Los_Angeles') RETURNING id");
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'U1')", [user.id]);
+  const allowed = ({ surface, externalUserId }) => surface === 'slack' && externalUserId === 'U1';
   const { rows: [other] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
   const { rows: [bot] } = await db.query(
     `INSERT INTO bots (user_id, name, ready_at, home_channel)
@@ -23,9 +19,9 @@ async function fixture(t, time = '2027-03-12T17:00:00Z') {
   const clock = () => now;
   const move = (date) => { now = Date.parse(date); };
   const store = createTriggerStore(db, { clock });
-  const picker = (options = {}) => createDuePicker({ db, clock, ...options });
+  const picker = (options = {}) => createDuePicker({ db, clock, allowed, ...options });
   const runs = async () => (await db.query('SELECT trigger_id, trigger_kind, reply_to, event FROM runs ORDER BY created_at, id')).rows;
-  return { db, user: user.id, other: other.id, bot: bot.id, store, clock, move, picker, runs };
+  return { db, user: user.id, other: other.id, bot: bot.id, store, clock, move, picker, runs, allowed };
 }
 
 test('late schedules coalesce, one-shot tasks fire once, and competing workers do not duplicate either', async (t) => {
@@ -187,9 +183,9 @@ test('web routes enforce ownership and the wake migration rolls back cleanly', a
   assert.deepEqual(await call('list', f.user, {}), { triggers: [{ ...trigger, botName: 'helper' }] });
   assert.deepEqual(await call('delete', f.other, { id: trigger.id, kind: 'watch' }), { error: 'not_found' });
   assert.deepEqual(await call('delete', f.user, { id: trigger.id, kind: 'watch' }), { ok: true });
-  await f.db.exec(await wakes('down'));
+  assert.deepEqual(await migrateDown(f.db), ['0006']);
   assert.equal((await f.db.query("SELECT to_regclass('background_run_days') AS name")).rows[0].name, null);
-  await f.db.exec(await wakes('up'));
+  assert.deepEqual(await migrateUp(f.db), ['0006']);
   assert.deepEqual(await call('list', f.user, {}), { triggers: [] });
 });
 
@@ -200,7 +196,7 @@ test('the worker step sends the cap notice to the owner’s DM and preserves for
   const posted = Promise.withResolvers();
   const sent = [];
   const step = createWakeStep({
-    db: f.db, clock: f.clock,
+    db: f.db, clock: f.clock, allowed: f.allowed,
     surfaces: { slack: {
       async dm(target, text) { sent.push([target, text]); posted.resolve(); },
       async post() { assert.fail('default home channel is the owner’s DM'); },
@@ -214,4 +210,77 @@ test('the worker step sends the cap notice to the owner’s DM and preserves for
   assert.equal(sent.length, 1);
   assert.equal(sent[0][0].externalUserId, 'U1');
   assert.match(sent[0][1], /20 scheduled, task, or watch runs/);
+});
+
+test('a background run waits when the quota database is unavailable, without holding foreground work', async () => {
+  const now = Date.parse('2027-03-12T17:00:00Z');
+  const logged = [];
+  const db = { async query() { throw new Error('database is unavailable'); } };
+  const step = createWakeStep({ db, surfaces: {}, clock: () => now, log: (event) => logged.push(event) });
+  assert.equal(await step.beforeRun({ reply_to: { surface: 'slack' } }), undefined);
+  assert.deepEqual(await step.beforeRun({ reply_to: null }), { notBefore: new Date(now + 30_000) });
+  assert.deepEqual(logged, ['background run budget unavailable']);
+});
+
+test('disinvited owners are skipped before claiming watches or consuming notices', async (t) => {
+  const f = await fixture(t);
+  const watch = await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+  await f.db.query("INSERT INTO background_run_days (bot_id, day, started) VALUES ($1, '2027-03-12', 20)", [f.bot]);
+  let fetched = 0;
+  const fetchPage = async () => { fetched++; return { hash: 'a', text: 'page' }; };
+  const denied = f.picker({ allowed: () => false, fetchPage });
+  for (let i = 0; i < 2; i++) {
+    await denied.tick();
+    assert.equal(await denied.takeLimitNotice(), null);
+  }
+  assert.equal(fetched, 0);
+  const [waiting] = await f.store.list(f.user, 'watch');
+  assert.equal(+waiting.nextRunAt, +watch.nextRunAt);
+  const admitted = f.picker({ fetchPage });
+  await admitted.tick();
+  assert.equal(fetched, 1);
+  assert.equal((await admitted.takeLimitNotice()).user_id, f.user);
+});
+
+test('a manually paused queued task can resume while a task that already ran remains finished', async (t) => {
+  const f = await fixture(t);
+  const create = (prompt) => f.store.create(f.user, f.bot, 'task', { due: '2027-03-12T10:00:00-08:00', prompt });
+  const waiting = await create('waiting');
+  const finished = await create('finished');
+  f.move('2027-03-12T18:00:00Z');
+  await f.picker().tick();
+  await f.db.query("UPDATE runs SET status = 'succeeded' WHERE trigger_id = $1", [finished.id]);
+  const paused = await f.store.pause(f.user, 'task', waiting.id);
+  assert.equal(paused.enabled, false);
+  assert.equal(paused.nextRunAt.toISOString(), '2027-03-12T18:00:00.000Z');
+  assert.deepEqual((await f.db.query("SELECT status FROM runs WHERE trigger_id = $1", [waiting.id])).rows, [{ status: 'cancelled' }]);
+  assert.equal((await f.store.resume(f.user, 'task', waiting.id)).enabled, true);
+  await assert.rejects(f.store.resume(f.user, 'task', finished.id), /already fired/);
+});
+
+test('a pause waiting behind an enqueue lock cancels the run that commits first', { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  const f = await fixture(t);
+  const second = await connect(process.env.TEST_DATABASE_URL);
+  t.after(() => second.close());
+  await second.exec(`SET search_path TO ${f.db.schema}`);
+  const { rows: [{ pid }] } = await second.query('SELECT pg_backend_pid() AS pid');
+  const trigger = await f.store.create(f.user, f.bot, 'schedule', { when: 'every 1h', prompt: 'waiting' });
+  f.move('2027-03-12T18:00:00Z');
+  await f.db.exec('BEGIN');
+  let pause;
+  try {
+    await f.picker().tick();
+    pause = createTriggerStore(second).pause(f.user, 'schedule', trigger.id);
+    let waiting = false;
+    for (let i = 0; i < 100 && !waiting; i++) {
+      const { rows } = await f.db.query('SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted', [pid]);
+      waiting = rows.length > 0;
+      if (!waiting) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(waiting, 'pause reached the enqueue lock');
+  } finally {
+    await f.db.exec('COMMIT');
+    await pause;
+  }
+  assert.deepEqual((await f.db.query('SELECT status FROM runs WHERE trigger_id = $1', [trigger.id])).rows, [{ status: 'cancelled' }]);
 });

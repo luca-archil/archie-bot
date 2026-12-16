@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
@@ -92,4 +95,49 @@ test('caps DNS time, response size and retained text, and refuses compressed or 
   const two = createPageFetcher({ lookupAll, getResponse: async () => response([a + 'c']) });
   assert.equal((await one(url)).text, a);
   assert.notEqual((await one(url)).hash, (await two(url)).hash);
+});
+
+test('the HTTPS transport keeps the checked address and TLS identity through a body timeout', async (t) => {
+  const fake = t.mock.method(https, 'request', (url, options, onResponse) => {
+    assert.equal(url.hostname, 'pages.foo.com');
+    assert.equal(options.rejectUnauthorized, true);
+    assert.equal(options.autoSelectFamily, false);
+    assert.notEqual(options.agent, https.globalAgent);
+    options.lookup(url.hostname, { family: options.family }, (err, address, family) => {
+      assert.ifError(err);
+      assert.deepEqual({ address, family }, PUBLIC);
+    });
+    const req = new EventEmitter();
+    req.end = () => {
+      const res = Object.assign(new Readable({ read() {} }), {
+        statusCode: 200, headers: { 'content-type': 'text/plain' },
+      });
+      options.signal.addEventListener('abort', () => res.destroy(options.signal.reason), { once: true });
+      res.once('close', () => req.emit('close'));
+      onResponse(res);
+    };
+    return req;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { fake.mock.restore(); syncBuiltinESMExports(); });
+
+  const fetch = createPageFetcher({ lookupAll, timeoutMs: 50 });
+  await Promise.all([assert.rejects(fetch('https://pages.foo.com/'), /timed out/), setTimeout(60)]);
+  assert.equal(fake.mock.callCount(), 1);
+});
+
+test('a revoked watch makes no further requests after a redirect', async () => {
+  let allowed = true;
+  let lookups = 0;
+  let requests = 0;
+  const fetch = createPageFetcher({
+    lookupAll: async () => { lookups++; return [PUBLIC]; },
+    getResponse: async () => {
+      requests++;
+      allowed = false;
+      return response([], { location: 'https://cdn.foo.com/' }, 302);
+    },
+  });
+  await assert.rejects(fetch('https://pages.foo.com/', { admitted: () => allowed }), /no longer allowed/);
+  assert.deepEqual([lookups, requests], [1, 1]);
 });

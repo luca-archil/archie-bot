@@ -1,4 +1,4 @@
-import { loadConfig, stopWithLauncher } from '@archie/core';
+import { loadConfig, allowList, stopWithLauncher } from '@archie/core';
 import { connect } from '@archie/db';
 import { createSlack } from '@archie/slack';
 import { createRouter } from './router.js';
@@ -11,16 +11,30 @@ const log = (event, fields = {}) => console.log(['gateway:', event, ...Object.en
 const { appId, teamId } = config.slack;
 // Secrets are read here and nowhere else in this app. The signing secret is used to check each request, so it has to
 // be the real value: a placeholder that is swapped on the way out can't work.
-const slack = appId && teamId && env.SLACK_SIGNING_SECRET && env.SLACK_BOT_TOKEN
-  ? createSlack({ appId, teamId, signingSecret: env.SLACK_SIGNING_SECRET, botToken: env.SLACK_BOT_TOKEN }) : null;
-const db = slack ? await connect(config.databaseUrl) : null;
-const route = slack ? createRouter({ db, surfaces: { slack }, origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
-const server = createGateway(config, { slack, route, log });
+// Each chat service that is set up. A new one is one line here.
+const surfaces = {};
+if (appId && teamId && env.SLACK_SIGNING_SECRET && env.SLACK_BOT_TOKEN) {
+  surfaces.slack = createSlack({ appId, teamId, signingSecret: env.SLACK_SIGNING_SECRET, botToken: env.SLACK_BOT_TOKEN });
+}
+const any = Object.keys(surfaces).length > 0;
+const db = any ? await connect(config.databaseUrl) : null;
+const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
+const server = createGateway(config, { surfaces, route, log });
+const stops = await Promise.all(Object.values(surfaces).filter((s) => s.listen).map((s) => s.listen(async (incoming) => {
+  const { answer, later } = await route(incoming);
+  later?.().catch((err) => log('could not answer', { error: err.message }));
+  return answer ?? null;
+})));
 server.listen(config.gateway.port, config.host, () => {
   process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js
   console.log(`gateway listening on :${server.address().port}`);
   if (config.missing.length) console.log(`not configured yet: ${config.missing.join(', ')}`);
-  if (!slack) console.log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID, SLACK_SIGNING_SECRET and SLACK_BOT_TOKEN');
-  else if (!config.archil.ready) console.log("bots are off: there is no sandbox image that has passed the step 4 gate");
+  if (!surfaces.slack) console.log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID, SLACK_SIGNING_SECRET and SLACK_BOT_TOKEN');
+  if (any && !config.archil.hasKey) console.log("archie isn't open yet: ARCHIL_API_KEY is not set");
+  else if (any && !config.archil.ready) console.log("archie isn't open yet: there is no sandbox image that has passed the step 4 gate");
+  if (any && !config.allowed.length) console.log('nobody can use archie: list people in ARCHIE_ALLOWED_PEOPLE, like slack:U0123ABC');
 });
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
+  server.close(() => process.exit(0));
+  for (const stop of stops) stop().catch(() => {});
+});

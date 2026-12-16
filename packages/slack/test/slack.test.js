@@ -77,6 +77,44 @@ test('slack: an error says whether Slack refused, or whether the message may be 
   }
 });
 
+test('slack: a press of a button says who, which and where; unsigned ones are refused, other apps\' ignored', async () => {
+  const card = { channel: 'C1', ts: '1.1', thread: '1.0' };
+  const r = fake.press('U1', 'save:abc', card);
+  const m = await get(r);
+  assert.match(m.dedupeKey, /^slack:press:\w+$/);
+  assert.deepEqual({ ...m, dedupeKey: '' }, { kind: 'press', dedupeKey: '', surface: 'slack', workspaceId: 'T1', externalUserId: 'U1', action: 'save:abc', message: { channelId: 'C1', messageId: '1.1', threadId: '1.0', card: true } });
+  assert.equal((await get(r)).dedupeKey, m.dedupeKey, 'the same when it is sent again');
+  await assert.rejects(get({ ...r, headers: {} }), NotFromSlack);
+  await assert.rejects(get({ ...r, body: r.body.replace('U1', 'U2') }), NotFromSlack);
+  await assert.rejects(get(createFakeSlack().press('U1', 'save:abc', card)), NotFromSlack, 'other secret');
+  await assert.rejects(get(fake.sign('payload=%7B', 'application/x-www-form-urlencoded')), NotFromSlack, 'not JSON');
+  for (const more of [{ api_app_id: 'A2' }, { team: { id: 'T2' } }, { user: { id: 'U1', team_id: 'T2' } }, { user: {} }, { type: 'view_submission' }, { actions: [] },
+    { actions: [{ action_id: 'x'.repeat(101) }] }, { actions: [{ action_id: 7 }] }, { container: {} }]) {
+    assert.equal(await get(fake.press('U1', 'a', card, more)), null, JSON.stringify(more));
+  }
+  assert.equal(await get(fake.sign('payload=null', 'application/x-www-form-urlencoded')), null);
+});
+
+test('slack: posts in a channel, and cards whose buttons go when they are edited', async () => {
+  await slack.post({ channelId: 'C7' }, '<!channel> hi');
+  assert.deepEqual([fake.messages.at(-1).text, fake.messages.at(-1).thread], ['&lt;!channel&gt; hi', null]);
+  const buttons = [{ action: 'save:1', label: 'Save', style: 'primary' }, { action: 'drop:1', label: 'Discard' }];
+  const sent = await slack.card({ externalUserId: 'U7' }, 'Keep <this>?', buttons);
+  const m = fake.messages.at(-1);
+  assert.deepEqual(sent, { channelId: 'DU7', messageId: m.ts, card: true });
+  assert.deepEqual(m.blocks, [{ type: 'section', text: { type: 'mrkdwn', text: 'Keep &lt;this&gt;?' } }, { type: 'actions', elements: [
+    { type: 'button', action_id: 'save:1', text: { type: 'plain_text', text: 'Save' }, style: 'primary' }, { type: 'button', action_id: 'drop:1', text: { type: 'plain_text', text: 'Discard' } }] }]);
+  await slack.edit((await get(fake.press('U7', 'save:1', m))).message, 'Saved.');
+  assert.deepEqual([m.text, m.blocks], ['Saved.', []]);
+  await slack.card({ channelId: 'C7', threadId: '1.0' }, '&'.repeat(3000), buttons);
+  const long = fake.messages.at(-1);
+  assert.deepEqual([long.channel, long.thread], ['C7', '1.0']);
+  assert.ok(long.blocks.every((b) => !b.text || b.text.text.length <= 3000));
+  assert.equal(long.blocks.map((b) => b.text?.text ?? '').join(''), '&amp;'.repeat(3000));
+  await assert.rejects(slack.card({ channelId: 'C7' }, 'x', [{ action: 'x'.repeat(101), label: 'x' }]), TypeError);
+  assert.deepEqual(slack.answer('a <b>'), { response_type: 'ephemeral', text: 'a &lt;b&gt;' });
+});
+
 test('split: long replies are cut at words or lines, nothing is lost, characters stay whole', () => {
   assert.deepEqual(split(''), ['']);
   const words = Array.from({ length: 3000 }, (_, i) => `w${i}`).join(' ');

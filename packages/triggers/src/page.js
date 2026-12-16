@@ -117,12 +117,16 @@ async function readPage(response) {
 
 /** Fetch a bounded snapshot of a public page. The optional dependencies are for local stand-ins. */
 export function createPageFetcher({ lookupAll = lookup, getResponse = get, timeoutMs = DEADLINE_MS } = {}) {
-  return async (source) => {
+  return async (source, { admitted = () => true } = {}) => {
     const signal = AbortSignal.timeout(timeoutMs);
     try {
       let url = watchUrl(source);
       for (let count = 0; count <= MAX_REDIRECTS; count++) {
+        signal.throwIfAborted();
+        if (!await admitted()) throw new PageError('The watch is no longer allowed.');
         const address = await resolve(url, lookupAll, signal);
+        signal.throwIfAborted();
+        if (!await admitted()) throw new PageError('The watch is no longer allowed.');
         signal.throwIfAborted();
         const response = await getResponse(url, address, signal);
         try {
