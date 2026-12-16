@@ -1,8 +1,9 @@
-// The Claude sign-in runs out and the person doesn't get to the link within its 15 minutes: the next message brings another.
+// The Claude sign-in runs out and the person doesn't get to the link within its 15 minutes: the next message shows how to get another.
+import assert from 'node:assert/strict';
 import { before, after } from 'node:test';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
-import { startWorld } from './app.js';
+import { CODE, startWorld } from './app.js';
 import { playIn, scenario } from './pieces.js';
 
 let w;
@@ -10,7 +11,7 @@ playIn(() => w);
 before(async () => { w = await startWorld({ people: ['slack:U1'] }); });
 after(() => w?.close());
 
-scenario('the sign-in link ran out before they used it: writing again brings a new one', {}, async () => {
+scenario('the sign-in link ran out before they used it: writing again shows the way to a new one', {}, async () => {
   await w.signUp('U1');
   await w.newBot('U1', 'notes', 'Keep notes');
   await rm(path.join((await w.disks('U1')).home, '.claude', '.credentials.json'));
@@ -26,5 +27,11 @@ scenario('the sign-in link ran out before they used it: writing again brings a n
   for (const { name } of rows) await w.db.query(`UPDATE users SET ${name} = ${name} - ${ago}`);
   from = w.slack.messages.length;
   await w.deliver(w.slack.dmFrom('U1', 'notes three'));
-  await w.heard('DU1', /#connect=/, { from });
+  const { text } = await w.heard('DU1', /#connect=|\/archie sign-in/, { from });
+  // Either the link itself, or the command that gives one.
+  const link = /#connect=/.test(text) ? text : await w.command('U1', 'sign-in');
+  const u1 = w.browser();
+  await w.openLink(u1, link, { user: 'U1' });
+  assert.equal((await u1.signInToClaude(CODE)).check.ok, true);
+  await w.say('U1', 'notes four', /You said: four/);
 });

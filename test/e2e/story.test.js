@@ -205,7 +205,7 @@ scenario('the Claude sign-in runs out: one message with a link, and signing in a
   const from = w.slack.messages.length;
   await w.say(SAM, 'notes are you signed in', /(sign-in has|login) expired/);
   const link = await w.heard(DM, /#connect=/, { from });
-  await w.say(SAM, 'notes and now', /need to sign in to Claude|Use the sign-in link I sent you/);
+  await w.say(SAM, 'notes and now', /need to sign in to Claude|login expired\. Use the sign-in link/);
   assert.equal(w.slack.messages.slice(from).filter((m) => m.channel === DM && /Sign in (to Claude )?again here/.test(m.text)).length, 1);
   const { text: newest } = w.slack.messages.findLast((m) => m.channel === DM && /#connect=/.test(m.text)) ?? link;
   await w.openLink(sam, newest, { user: SAM });
