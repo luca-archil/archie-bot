@@ -67,6 +67,7 @@ export async function runClaudeCode({
   botDir,
   userDir = null,
   homeDir,
+  toolsDir = null,
   event,
   runId = randomUUID(),
   resumeSessionId = null,
@@ -94,6 +95,7 @@ export async function runClaudeCode({
   // resolved; nothing inside it is opened).
   const home = await realpath(homeDir);
   if (!(await stat(home)).isDirectory()) throw new Error('homeDir must be a folder');
+  const tools = toolsDir ? await realpath(toolsDir) : null;
   const scope = await createScope({ botDir, userDir, allowSharedFilesystem });
   const real = { botDir: scope.roots[0].real, userDir: userDir ? scope.roots[1].real : null };
   for (const d of [real.botDir, real.userDir].filter(Boolean)) {
@@ -148,9 +150,9 @@ export async function runClaudeCode({
     await writeLog('event.json', { runId, event, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
 
     // The hook fences off the folder that holds the bot disks, except this bot's disk and the profile.
-    const hookArgs = ['--home', home, '--fence', path.dirname(real.botDir), '--allow', real.botDir, ...(real.userDir ? ['--allow', real.userDir] : [])];
+    const hookArgs = ['--home', home, '--fence', path.dirname(real.botDir), '--allow', real.botDir, ...(real.userDir ? ['--allow', real.userDir] : []), ...(tools ? ['--fence', path.dirname(tools), '--allow', tools] : [])];
     const hookCommand = [process.execPath, guardHook, ...hookArgs].map(shellQuote).join(' ');
-    const settings = buildSettings({ botDir: real.botDir, userDir: real.userDir, homeDir: home, hookCommand, allow });
+    const settings = buildSettings({ botDir: real.botDir, userDir: real.userDir, homeDir: home, toolsDir: tools, hookCommand, allow });
     const settingsJson = JSON.stringify(settings);
     // What this run was given, for the record. Nothing on the bot's disk configures Claude Code.
     await writeLog('settings.json', settings);

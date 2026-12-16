@@ -19,6 +19,7 @@
 //    unreadable, writes only to the bot's disk minus runs/ and .claude/ (the profile is denyWrite even
 //    though --add-dir would make it writable), no excluded commands, no unsandboxed fallback, refuse to
 //    start without the sandbox.
+//    The same goes for outside tools: the folder with every bot's is closed, except this bot's own.
 // 4. (Not here) the sandbox's egress allowlist, set up with the user's sandbox in a later step.
 import path from 'node:path';
 
@@ -39,10 +40,12 @@ export function shellQuote(s) {
  * @param {string} o.botDir        real path of the bot's disk (the run's cwd)
  * @param {string|null} [o.userDir] real path of the profile disk (read-only for the bot)
  * @param {string} o.homeDir       canonical path of the user's home disk (holds ~/.claude)
+ * @param {string|null} [o.toolsDir] real path of the folder with this bot's outside tools (mcpfs mounts). The folder
+ *   around it holds every bot's, and is closed but for this one
  * @param {string} o.hookCommand   shell command that runs guard-hook.js
  * @param {string[]} [o.allow]     tools this bot may use (Claude Code rule syntax)
  */
-export function buildSettings({ botDir, userDir = null, homeDir, hookCommand, allow = DEFAULT_ALLOW }) {
+export function buildSettings({ botDir, userDir = null, homeDir, toolsDir = null, hookCommand, allow = DEFAULT_ALLOW }) {
   const fence = path.dirname(botDir); // the folder holding the bot disks
   const loginDir = path.join(homeDir, '.claude');
   const accountFile = path.join(homeDir, '.claude.json');
@@ -80,8 +83,8 @@ export function buildSettings({ botDir, userDir = null, homeDir, hookCommand, al
       excludedCommands: [],
       filesystem: {
         disabled: false,
-        denyRead: [loginDir, accountFile, fence],
-        allowRead: [botDir, ...(userDir ? [userDir] : [])],
+        denyRead: [loginDir, accountFile, fence, ...(toolsDir ? [path.dirname(toolsDir)] : [])],
+        allowRead: [botDir, ...(userDir ? [userDir] : []), ...(toolsDir ? [toolsDir] : [])],
         denyWrite: [path.join(botDir, 'runs'), path.join(botDir, '.claude'), ...(userDir ? [userDir] : [])],
       },
       credentials: { files: [{ path: path.join(loginDir, '.credentials.json'), mode: 'deny' }] },
