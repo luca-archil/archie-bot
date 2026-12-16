@@ -243,6 +243,25 @@ test('a background run waits when the quota database is unavailable, without hol
   assert.deepEqual(logged, ['background run budget unavailable']);
 });
 
+test('the watch allowlist blocks page checks while admitted timed triggers still run', async (t) => {
+  const f = await fixture(t);
+  const watch = await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+  const task = await f.store.create(f.user, f.bot, 'task', { due: '2027-03-12T18:00:00Z', prompt: 'do this' });
+  let checks = 0;
+  let permitted = false;
+  const picker = createDuePicker({
+    db: f.db, allowed: () => true, watchAllowed: () => permitted,
+    clock: () => Math.max(+watch.nextRunAt, +task.nextRunAt),
+    fetchPage: async () => { checks++; return { hash: 'first', text: 'first' }; },
+  });
+  await picker.tick();
+  assert.equal(checks, 0);
+  assert.equal((await f.db.query("SELECT count(*)::int AS n FROM runs WHERE trigger_kind = 'task'")).rows[0].n, 1);
+  permitted = true;
+  await picker.tick();
+  assert.equal(checks, 1);
+});
+
 test('disinvited owners are skipped before claiming watches or consuming notices', async (t) => {
   const f = await fixture(t);
   const watch = await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });

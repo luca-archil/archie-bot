@@ -33,6 +33,7 @@ export function loadConfig(env = process.env) {
     discord: { appId: str('DISCORD_APP_ID'), publicKey: str('DISCORD_PUBLIC_KEY') },
     // Who may use this archie. Nobody listed: nobody gets in.
     allowed: people(str('ARCHIE_ALLOWED_PEOPLE')),
+    watchPeople: str('ARCHIE_WATCH_PEOPLE') === 'all' ? null : people(str('ARCHIE_WATCH_PEOPLE'), 'ARCHIE_WATCH_PEOPLE'),
     runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
   };
   const { archil } = config;
@@ -60,10 +61,10 @@ function effort(value) {
 }
 
 const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
-function people(value) {
+function people(value, name = 'ARCHIE_ALLOWED_PEOPLE') {
   const list = (value ?? '').split(/[\s,]+/).filter(Boolean);
   if (!list.every((p) => PERSON.test(p))) {
-    throw new Error('ARCHIE_ALLOWED_PEOPLE must list people as slack:U0123ABC or discord:123456789, separated by commas');
+    throw new Error(`${name} must list people as slack:U0123ABC or discord:123456789, separated by commas`);
   }
   return Object.freeze(list);
 }
