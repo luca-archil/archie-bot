@@ -106,7 +106,7 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
 /**
  * Web routes: a file in apps/web/src/api, and a line in its index.js: { 'POST /api/x': handler }. Only ever for the
  * signed-in person: ids in `body` are checked against `user`.
- * @typedef {(user: object, body: object, o: { db: object, onboarding: object }) => Promise<object>} ApiHandler
+ * @typedef {(user: { id: string }, body: object, o: { db: object, onboarding: object }) => Promise<object>} ApiHandler
  */
 
 /**

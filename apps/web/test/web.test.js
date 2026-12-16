@@ -54,7 +54,7 @@ function fakeProviders(seen) {
 }
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
-async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs } = {}) {
+async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs, allowed = () => true } = {}) {
   const claude = { signedIn: false, acceptKeys: true, refusal: null };
   const typed = [];
   const archil = createFakeArchil({
@@ -97,7 +97,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
   const origin = `http://127.0.0.1:${port}`;
   const oauth = createOAuth({ redirectUri: `${origin}/auth/callback`, fetch: fakeProviders(seen),
     slack: { clientId: 'slack-id', clientSecret: 'slack-client-secret' }, discord: { clientId: 'discord-id', clientSecret: 'discord-client-secret' } });
-  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs });
+  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((r) => { server.close(r); server.closeAllConnections(); }));
@@ -241,6 +241,38 @@ test('a link works once, only for its own account, and only in the browser that 
   assert.equal(await users(), n + 1);
   assert.equal(w.seen.at(-2).auth, `Basic ${Buffer.from('discord-id:discord-client-secret').toString('base64')}`);
   assert.equal(w.seen.at(-2).body.client_secret, undefined);
+});
+
+test('only people on the list get in, and someone taken off it is out at once, terminal included', async (t) => {
+  const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex').toUpperCase()}` };
+  const people = new Set([`slack:${who.externalUserId}`]);
+  const w = await start(t, { recheckMs: 20, allowed: (p) => people.has(`${p.surface}:${p.externalUserId}`) });
+  for (const other of [{ ...who, externalUserId: 'UOTHER' }, { surface: 'discord', externalUserId: '42' }]) {
+    const { to, session } = await w.back(await w.begin(await w.link(other)), `code.${other.workspaceId ?? ''}.${other.externalUserId}`);
+    assert.deepEqual([to, session], ['/?problem=not_invited', null]);
+    assert.equal((await db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [other.externalUserId])).rows.length, 0, 'no account is made');
+  }
+  const me = await w.signIn(who);
+  await w.machine(me);
+  const open = await w.terminal(me, { type: '' });
+  await sleep(100);
+  assert.deepEqual(open.messages, [{ opened: true }]);
+  people.clear();
+  await open.closed;
+  assert.deepEqual(open.messages.at(-1), { error: 'signed_out' });
+  assert.equal((await fetch(`${w.origin}/api/state`, { headers: me })).status, 401);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'x' }, me)).status, 401);
+  assert.equal((await w.terminal(me)).status, 401);
+});
+
+test('without a list, nobody gets in', async (t) => {
+  const w = await start(t);
+  const server = createWeb({ db, origin: 'http://localhost:1', oauth: {}, onboarding: {} });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((r) => { server.close(r); server.closeAllConnections(); }));
+  const me = await w.signIn();
+  assert.equal((await fetch(`http://127.0.0.1:${server.address().port}/api/state`, { headers: me })).status, 401);
 });
 
 test('other sites and people without a session get nowhere', async (t) => {
@@ -403,6 +435,13 @@ test('a wrong code, a plan that is refused and a used-up plan are told apart', a
   assert.deepEqual([r.ok, r.reason], [false, 'not_signed_in']);
   assert.equal((await w.state(me)).claude.signedIn, false);
   assert.deepEqual(await (await w.post('/api/claude/check', {}, me)).json(), { error: 'too_soon' });
+  // Another wrong one doesn't get a new look any sooner; the right one does, at once.
+  await w.terminal(me, { type: 'wrong' });
+  assert.deepEqual(await (await w.post('/api/claude/check', {}, me)).json(), { error: 'too_soon' });
+  assert.deepEqual((await w.terminal(me)).messages.at(-1), { ended: true, ok: true });
+  assert.equal((await (await w.post('/api/claude/check', {}, me)).json()).ok, true);
+  assert.equal((await w.state(me)).claude.signedIn, true);
+  w.claude.signedIn = false;
 
   const other = await w.signIn();
   await w.machine(other);
@@ -643,6 +682,8 @@ test('bots: at most three, names are checked, and one that broke off is finished
   w.archil.putFile = putFile;
   assert.equal(await make({ name: 'a', job: 'second' }), 'ok');
   assert.equal(await make({ name: 'a', job: 'third' }), 'name_taken');
+  const [{ home_channel: home, ...owner }] = (await db.query("SELECT b.home_channel, i.surface, i.workspace_id, i.external_user_id FROM bots b JOIN identities i USING (user_id) ORDER BY b.created_at DESC LIMIT 1")).rows;
+  assert.deepEqual(home, { surface: owner.surface, workspaceId: owner.workspace_id, externalUserId: owner.external_user_id }, 'it writes to its owner unless told otherwise');
   assert.deepEqual([...w.archil.disks.values()].filter((d) => d.files?.get('AGENTS.md')).map((d) => d.files.get('AGENTS.md')), ['# a\n\nsecond\n']);
   assert.deepEqual([await make({ name: 'b', template: 'writing' }), await make({ name: 'c', job: 'x' }), await make({ name: 'd', job: 'x' })], ['ok', 'ok', 'too_many_bots']);
 });
