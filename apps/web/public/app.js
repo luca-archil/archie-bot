@@ -53,7 +53,10 @@ const problem = (code) => notice(PROBLEMS[code] ?? PROBLEMS.failed);
 const draw = (id, svg) => { if ($(id).dataset.drawn !== svg) { $(id).innerHTML = svg; $(id).dataset.drawn = svg; } };
 const look = (index) => figures.bots[index % figures.bots.length];
 
-/** Ask the server. An answer that comes after the person signed out is dropped: it belongs to the session that ended. */
+/**
+ * Ask the server. An answer that comes after the person signed out is dropped: it belongs to the session that ended.
+ * An answer that says the session has ended, for example in another tab, clears the page, whatever was asked.
+ */
 async function call(path, body) {
   const mine = session;
   const ended = () => { if (mine !== session) throw Object.assign(new Error(), { code: 'signed_out' }); };
@@ -66,6 +69,7 @@ async function call(path, body) {
   }
   const data = await res.json().catch(() => ({}));
   ended();
+  if (data.error === 'signed_out' && state) welcome(PROBLEMS.signed_out);
   if (!res.ok) throw Object.assign(new Error(), { code: data.error });
   return data;
 }
@@ -76,7 +80,7 @@ let asked = 0; // which look at the server is the newest
 let wakes = null; // what is set to wake the bots; null: not known
 let timer = 0;
 let working = false;
-let terminalOpen = false;
+let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
 let want = null; // a screen the person asked for: 'claude', 'bot' or 'ready'
 let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
@@ -120,7 +124,7 @@ async function refresh() {
     offline = false;
   } catch (err) {
     if (mine !== asked) return;
-    if (err.code === 'signed_out') { welcome(state ? PROBLEMS.signed_out : OPEN_LINK); return; }
+    if (err.code === 'signed_out') { welcome(OPEN_LINK); return; }
     if (!state) { welcome(PROBLEMS.failed, 'That didn’t work.'); show('retry', true); return; }
     offline = true;
     problem(err.code);
@@ -144,7 +148,7 @@ function forget() {
   asked++;
   clearTimeout(timer);
   if (terminalOpen) $('login-cancel').onclick();
-  terminalOpen = false;
+  terminalOpen = null;
   state = wakes = want = failure = made = finishing = null;
   working = offline = false;
   unfolded.clear();
@@ -412,7 +416,8 @@ function openLink(_event, uri) {
 /** Claude Code's own sign-in, in a terminal on the person's machine. Resolves when it is over. */
 function login() {
   return new Promise((resolve, reject) => {
-    terminalOpen = true;
+    const me = {};
+    terminalOpen = me;
     failure = null;
     render();
     const term = new Terminal({ cursorBlink: true, fontSize: 14, scrollback: 500, linkHandler: { activate: openLink } });
@@ -435,7 +440,7 @@ function login() {
     ws.onmessage = ({ data }) => {
       if (typeof data !== 'string') { term.write(new Uint8Array(data)); return; }
       const msg = JSON.parse(data);
-      if (msg.opened) { term.reset(); term.focus(); }
+      if (msg.opened && terminalOpen === me) { term.reset(); term.focus(); }
       if (msg.error) over = { code: msg.error };
       if (msg.ended) over = null;
     };
@@ -444,7 +449,7 @@ function login() {
     ws.onclose = () => {
       window.removeEventListener('resize', resized);
       term.dispose();
-      terminalOpen = false;
+      if (terminalOpen === me) terminalOpen = null;
       if (!over) resolve(true); else if (over.cancelled) resolve(false); else reject(Object.assign(new Error(), over));
     };
   });
