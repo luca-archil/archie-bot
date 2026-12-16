@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { migrateUp } from '@archie/db';
 import { createPgStore, createProvisioner } from '@archie/provision';
-import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createWeb, openVault } from '../src/index.js';
+import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createWeb, openVault, TEMPLATES } from '../src/index.js';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
 
@@ -181,7 +181,8 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
 
   assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
   s = await w.state(me);
-  assert.deepEqual(s.bots, [{ name: 'notes', ready: true }]);
+  assert.deepEqual(s.bots, [{ name: 'notes', job: TEMPLATES.notes.job, ready: true }]);
+  assert.deepEqual(s.chat, { surface: 'slack', workspaceId: 'T1' });
   const disk = [...w.archil.disks.values()].find((d) => d.files?.get('AGENTS.md'));
   assert.match(disk.files.get('AGENTS.md'), /^# notes\n\nKeep track of/);
 

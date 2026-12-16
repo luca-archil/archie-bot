@@ -1,6 +1,7 @@
 import { Terminal } from '/xterm.js';
 import { FitAddon } from '/xterm-fit.js';
 import { WebLinksAddon } from '/xterm-links.js';
+import * as figures from '/figures.js';
 
 const $ = (id) => document.getElementById(id);
 const show = (id, on) => { $(id).hidden = !on; };
@@ -30,15 +31,27 @@ const PROBLEMS = {
   failed: 'Something went wrong on our side. Try again in a minute.',
 };
 const CHECKS = {
-  not_signed_in: "Claude isn't signed in yet, or the sign-in has expired.",
+  not_signed_in: "Claude isn't signed in. Sign in again, and paste the whole code Claude gives you.",
   key_rejected: "Anthropic didn't accept that key, so we removed it.",
   key_unchecked: "We couldn't check that key with Anthropic just now, so we didn't keep it. Try again in a minute.",
   usage_limit: "You're signed in, but your plan's usage limit is reached for now.",
   busy: "Claude is too busy to answer right now, so we couldn't check. Try again in a minute.",
   error: "We couldn't get an answer from Claude. Check again in a minute.",
 };
+/** What the sign-in screen is called after a check that didn't pass. */
+const CHECK_TITLES = { usage_limit: 'Your plan is used up for now', key_unchecked: 'We couldn’t check it', busy: 'We couldn’t check it', error: 'We couldn’t check it' };
+const WELCOME_TITLES = { link_expired: 'That link is used up.', not_invited: 'You’re not on the list yet.', cancelled: 'Sign-in cancelled.', wrong_account: 'That’s another account.' };
+const OPEN_LINK = 'Open the link archie sent you in a direct message to start, or to sign in again.';
+/** Something to try with a new bot, by what it started from. */
+const EXAMPLES = { notes: 'remember that the plumber comes on Tuesday', research: 'what should I check before I rent a van?', writing: 'make this shorter: …', '': 'what can you do for me?' };
+const CHATS = {
+  slack: { title: 'Slack', url: (id) => `https://app.slack.com/client/${encodeURIComponent(id)}` },
+  discord: { title: 'Discord', url: () => 'https://discord.com/channels/@me' },
+};
 const notice = (text) => { $('notice').textContent = text ?? ''; show('notice', !!text); };
 const problem = (code) => notice(PROBLEMS[code] ?? PROBLEMS.failed);
+const draw = (id, svg) => { if ($(id).dataset.drawn !== svg) { $(id).innerHTML = svg; $(id).dataset.drawn = svg; } };
+const look = (index) => figures.bots[index % figures.bots.length];
 
 async function call(path, body) {
   let res;
@@ -53,18 +66,27 @@ async function call(path, body) {
 }
 
 let state = null;
+let wakes = null; // what is set to wake the bots; null: not known
 let timer = 0;
 let working = false;
 let terminalOpen = false;
+let want = null; // a screen the person asked for: 'claude', 'bot' or 'ready'
+let failure = null; // why the last sign-in or key didn't work
+let made = null; // the bot just made: { name, template }
+let finishing = null; // the name of an unfinished bot being made again
+let shown = null;
+const unfolded = new Set();
 
 /** Run one action: its buttons wait, problems are shown, and the page is brought up to date after it. */
-async function act(fn) {
+async function act(fn, doing = '') {
   if (working) return;
   working = true;
   notice();
+  $('doing').textContent = doing;
   render();
   try { await fn(); } catch (err) { problem(err.code); }
   working = false;
+  $('doing').textContent = '';
   await refresh();
 }
 
@@ -72,71 +94,259 @@ async function refresh() {
   clearTimeout(timer);
   try {
     state = await call('/api/state');
+    wakes = state.bots.length ? await call('/api/triggers/list', {}).then((r) => r.triggers ?? null, () => null) : null;
   } catch (err) {
-    if (err.code === 'signed_out') { welcome(state ? PROBLEMS.signed_out : 'Open the link archie sent you in a direct message to start, or to sign in again.'); return; }
+    if (err.code === 'signed_out') { welcome(state ? PROBLEMS.signed_out : OPEN_LINK); return; }
+    if (!state) { welcome(PROBLEMS.failed, 'That didn’t work.'); return; }
     problem(err.code);
   }
   render();
   if (state?.machine === 'starting') timer = setTimeout(refresh, 2000);
 }
 
-function welcome(text) {
+function welcome(text, title) {
   state = null;
-  show('steps', false);
-  show('logout', false);
-  show('welcome', true);
+  want = failure = made = finishing = null;
+  clearTimeout(timer);
+  $('welcome-title').textContent = title ?? 'Meet your bots.';
   $('welcome-text').textContent = text;
+  $('crew').classList.toggle('one', !!title);
+  draw('crew', title ? figures.oops : figures.bots.map((b) => b.figure).join(''));
+  for (const id of ['logout', 'nav', 'progress', 'connect', 'connect-note']) show(id, false);
+  go('welcome', 'coral');
+}
+const stopped = (code) => welcome(PROBLEMS[code] ?? PROBLEMS.failed, WELCOME_TITLES[code] ?? 'That didn’t work.');
+
+/** Show one screen. A new one takes the focus to its heading, so it is read out and Tab starts there. */
+function go(id, colour, inside = false) {
+  for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== id;
+  document.body.className = inside ? `${colour} inside` : colour;
+  const room = $(id).querySelector('.do');
+  if (room) {
+    if ($('notice').parentElement !== room) room.prepend($('notice'));
+    if ($('doing').parentElement !== room) room.append($('doing'));
+  } else if ($('notice').nextElementSibling !== $(id)) $(id).before($('notice'), $('doing'));
+  if (shown === id) return;
+  const first = shown === null;
+  shown = id;
+  if (first) return;
+  window.scrollTo(0, 0);
+  $(id).querySelector('h1').focus({ preventScroll: true });
+}
+
+/** The one screen that fits how far this person is. */
+function screen() {
+  const { machine, claude, bots, signInOpen } = state;
+  if (terminalOpen) return 'step-claude';
+  if (machine === 'none' || (machine !== 'ready' && !bots.length)) return 'step-machine';
+  if (want === 'ready' && made) return 'step-ready';
+  if (want === 'claude') return 'step-claude';
+  if (want === 'bot' && machine === 'ready' && (finishing || bots.length < state.maxBots)) return 'step-bot';
+  if (bots.length) return 'home';
+  return claude.signedIn && signInOpen ? 'step-bot' : 'step-claude';
 }
 
 function render() {
   if (!state) return;
-  const { machine, claude, bots } = state;
-  show('welcome', false);
-  show('steps', true);
+  const { bots } = state;
+  const now = screen();
+  const inside = bots.length > 0 && now !== 'step-ready';
   show('logout', true);
-  for (const b of document.querySelectorAll('#steps button')) b.disabled = working || machine === 'starting';
+  show('nav', inside);
+  show('progress', !bots.length);
+  const step = ['step-machine', 'step-claude', 'step-bot'].indexOf(now);
+  [...$('progress').children].forEach((li, i) => {
+    li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
+    if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
+  });
+  for (const [id, on] of [['to-home', now === 'home'], ['to-claude', now === 'step-claude']]) {
+    if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
+  }
+  for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
+  const colour = { 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, home: renderHome }[now]();
+  for (const b of document.querySelectorAll('main button, #nav button')) b.disabled = working || state.machine === 'starting';
   $('login-cancel').disabled = false;
+  go(now, colour, inside);
+}
 
+function renderMachine() {
+  const { machine, claude } = state;
+  $('machine-title').textContent = { none: 'Create your machine', starting: 'Creating your machine', old: 'Update your machine', failed: 'That didn’t work' }[machine];
   $('machine-text').textContent = {
     none: 'A private machine in the cloud where your bots run. Only your bots use it.',
-    starting: 'Creating your machine. This can take a minute.',
-    ready: 'Ready.',
+    starting: 'This can take a minute. You can leave this page open or come back later.',
     old: 'Your machine needs an update before you can sign in to Claude. Your bots and their files stay.',
-    failed: "Creating your machine didn't work. Try again; it picks up where it stopped.",
+    failed: 'Creating your machine didn’t work. Try again; it picks up where it stopped.',
   }[machine];
-  show('machine-start', ['none', 'failed', 'old'].includes(machine));
-  $('machine-start').textContent = machine === 'old' ? 'Update my machine' : 'Create my machine';
+  show('machine-start', machine !== 'starting');
+  $('machine-start').textContent = { old: 'Update my machine', failed: 'Try again' }[machine] ?? 'Create my machine';
+  show('old-key-remove', machine === 'old' && claude.auth === 'api_key');
+  draw('machine-figure', { starting: figures.asleep, failed: figures.oops }[machine] ?? figures.machine);
+  return machine === 'failed' ? 'coral' : 'lilac';
+}
 
-  const ready = machine === 'ready';
+function renderClaude() {
+  const { claude, signInOpen, bots } = state;
+  const open = signInOpen && state.machine === 'ready';
   const key = claude.auth === 'api_key';
-  $('step-claude').classList.toggle('later', !ready);
-  $('step-bot').classList.toggle('later', !ready);
-  const when = claude.checkedAt ? ` Last checked ${new Date(claude.checkedAt).toLocaleString()}.` : '';
-  $('claude-text').textContent = !state.signInOpen ? PROBLEMS.gate_closed
-    : claude.signedIn ? `${key ? 'Using your API key.' : 'Signed in with your Claude plan.'}${when}`
-    : claude.checkedAt ? `Not signed in.${when}` : 'Your bots run on your own Claude account.';
-  show('claude-ways', ready && state.signInOpen && !key && !terminalOpen);
-  $('login').textContent = claude.signedIn ? 'Sign in again' : 'Sign in with my Claude plan';
-  show('own-key', state.ownKeyOpen);
+  const failed = failure && !terminalOpen;
+  const when = claude.checkedAt ? ` Last checked ${new Date(claude.checkedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.` : '';
+  $('claude-title').textContent = failed ? failure.title : claude.signedIn ? 'Claude account' : 'Sign in to Claude';
+  $('claude-text').textContent = failed ? failure.text
+    : !signInOpen ? `${PROBLEMS.gate_closed}${bots.length ? '' : ' You can make your first bot now.'}`
+    : !open ? PROBLEMS.old_machine
+    : claude.signedIn ? `${key ? 'Your bots use your API key.' : 'Your bots use your Claude plan.'}${when}`
+    : 'Your bots run on your own Claude account.';
+  show('claude-text', !terminalOpen);
+  show('claude-rules', open && !key && !failed && !claude.signedIn);
+  show('login', open && !key && !terminalOpen);
+  $('login').textContent = claude.signedIn || failed ? 'Sign in again' : 'Sign in with my Claude plan';
+  show('own-key', open && state.ownKeyOpen && !key && !terminalOpen);
+  if ($('own-key').hidden) unfoldKey(false);
   show('terminal-box', terminalOpen);
-  show('check', ready && state.signInOpen && !terminalOpen && (claude.checkedAt !== null || key));
-  show('key-remove', (ready || machine === 'old') && key);
+  show('check', open && !terminalOpen && (claude.checkedAt !== null || key));
+  show('key-remove', key && !terminalOpen && ['ready', 'old'].includes(state.machine));
+  show('bot-first', !signInOpen && !bots.length);
+  draw('claude-figure', failed ? figures.oops : figures.machine);
+  return failed ? 'coral' : 'sun';
+}
+function unfoldKey(on) {
+  show('key-form', on);
+  $('own-key').setAttribute('aria-expanded', String(on));
+}
 
-  $('bots').replaceChildren(...bots.map((b) => Object.assign(document.createElement('li'), { textContent: b.ready ? `${b.name} is ready.` : `${b.name} isn't finished. Create it again with the same name.` })));
-  show('bot-form', ready && (bots.length < state.maxBots || bots.some((b) => !b.ready)));
-  const pick = $('bot-template');
-  if (!pick.options.length) {
-    pick.append(...state.templates.map((t) => new Option(t.title, t.id)), new Option('Describe it myself', ''));
-    $('bot-job').value = state.templates[0].job;
+function renderBot() {
+  const { bots, templates } = state;
+  const again = bots.findIndex((b) => b.name === finishing);
+  const { figure, colour } = look(again < 0 ? bots.length : again);
+  $('bot-title').textContent = again >= 0 ? `Finish ${finishing}` : bots.length ? 'Make another bot' : 'Make your first bot';
+  $('bot-unfinished').textContent = again >= 0 ? `${finishing} isn’t finished yet. Check its job and create it again.` : '';
+  show('bot-unfinished', again >= 0);
+  $('bot-name').readOnly = again >= 0;
+  show('bot-cancel', bots.length > 0);
+  if (!$('bot-templates').children.length) {
+    for (const t of [...templates, { id: '', title: 'Describe it myself' }]) {
+      const label = document.createElement('label');
+      label.append(Object.assign(document.createElement('input'), { type: 'radio', name: 'template', value: t.id, onchange: () => fillBot(t.id) }), t.title);
+      $('bot-templates').append(label);
+    }
+    fillBot(templates[0].id);
   }
+  $('bot-tag').textContent = $('bot-name').value;
+  draw('bot-figure', figure);
+  return colour;
+}
+const template = () => $('bot-templates').querySelector(':checked')?.value ?? '';
+/** Start the form from a template, with a name that is still free. The person's own name for it stays. */
+function fillBot(id, bot = null) {
+  for (const i of $('bot-templates').querySelectorAll('input')) i.checked = i.value === id;
+  const name = $('bot-name');
+  if (bot) name.value = bot.name;
+  else if (!name.value || state.templates.some((t) => t.id === name.value)) name.value = state.bots.some((b) => b.name === id) ? '' : id;
+  $('bot-job').value = bot?.job ?? state.templates.find((t) => t.id === id)?.job ?? '';
+  typed();
+}
+function typed() {
+  $('bot-tag').textContent = $('bot-name').value;
+  const job = $('bot-job');
+  requestAnimationFrame(() => { job.style.height = 'auto'; job.style.height = `${job.scrollHeight + 5}px`; });
+}
+function makeBot(bot = null) {
+  finishing = bot?.name ?? null;
+  want = 'bot';
+  notice();
+  $('bot-name').value = '';
+  render();
+  fillBot(bot ? '' : (state.templates.find((t) => !state.bots.some((b) => b.name === t.id)) ?? { id: '' }).id, bot);
+}
+
+function renderReady() {
+  const { claude, chat, bots, signInOpen } = state;
+  const { title, url } = CHATS[chat?.surface] ?? { title: 'your chat app' };
+  const can = claude.signedIn && signInOpen;
+  $('ready-title').textContent = `${made.name} is ready`;
+  $('ready-text').textContent = can ? `Open ${title} and send archie a direct message. Start it with the bot’s name, like this:`
+    : signInOpen ? 'It can answer once you’ve signed in to Claude. Then start your message with its name, like this:'
+    : 'It can answer once signing in to Claude opens. Then start your message with its name, like this:';
+  $('ready-say').textContent = `${made.name}, ${EXAMPLES[made.template] ?? EXAMPLES['']}`;
+  show('ready-open', can && !!url);
+  if (url) { $('ready-open').href = url(chat.workspaceId); $('ready-open').textContent = `Open ${title}`; }
+  show('ready-more', bots.length < state.maxBots);
+  const { figure, colour } = look(Math.max(0, bots.findIndex((b) => b.name === made.name)));
+  draw('ready-figure', figure);
+  return colour;
+}
+
+function renderHome() {
+  const { machine, claude, bots, signInOpen } = state;
+  const [text, button, run] = machine === 'starting' ? ['Working on your machine. This can take a minute.']
+    : machine === 'old' ? ['Your machine needs an update. Your bots and their files stay.', 'Update my machine', provision]
+    : machine === 'failed' ? ['Updating your machine didn’t work. Try again; it picks up where it stopped.', 'Try again', provision]
+    : !signInOpen ? [PROBLEMS.gate_closed]
+    : !claude.signedIn ? ['Your bots can’t answer until you sign in to Claude.', 'Sign in to Claude', () => { want = 'claude'; render(); }] : [];
+  show('home-alert', !!text);
+  $('home-alert-text').textContent = text ?? '';
+  show('home-alert-do', !!button);
+  $('home-alert-do').textContent = button ?? '';
+  $('home-alert-do').onclick = run ?? null;
+
+  const now = JSON.stringify([bots, wakes, machine, new Date().toDateString()]);
+  if ($('bots').dataset.drawn === now) return 'paper'; // keeps the place of someone who is reading or tabbing
+  $('bots').dataset.drawn = now;
+  const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
+  $('bots').replaceChildren(...bots.map((b, i) => {
+    const { figure, colour } = look(i);
+    const card = Object.assign(document.createElement('article'), { className: `bot ${colour}` });
+    add(card, 'h2', '', b.name);
+    add(card, 'p', 'wakes', b.ready ? wakeText(b.name) : 'Not finished yet');
+    const job = add(card, 'p', 'job', b.job);
+    if (b.job.length > 320) {
+      const more = add(card, 'button', 'quiet small', '');
+      const fold = () => {
+        const open = unfolded.has(b.name);
+        job.classList.toggle('long', !open);
+        more.textContent = open ? 'Show less' : 'Show all';
+        more.setAttribute('aria-expanded', String(open));
+      };
+      more.onclick = () => { if (!unfolded.delete(b.name)) unfolded.add(b.name); fold(); };
+      fold();
+    }
+    if (!b.ready && machine === 'ready') add(card, 'button', 'small', `Finish ${b.name}`).onclick = () => makeBot(b);
+    add(card, 'div', 'who', '').innerHTML = b.ready ? figure : figures.asleep;
+    return card;
+  }));
+  if (bots.length < state.maxBots && machine === 'ready') {
+    const card = Object.assign(document.createElement('article'), { className: 'bot paper' });
+    add(card, 'h2', '', 'Room for one more');
+    if (state.maxBots - bots.length > 1) card.firstChild.textContent = `Room for ${state.maxBots - bots.length} more`;
+    add(card, 'p', 'job', 'Each bot has its own name and its own job.');
+    add(card, 'button', 'small', 'Make another bot').onclick = () => makeBot();
+    $('bots').append(card);
+  }
+  return 'paper';
+}
+
+/** When a bot wakes by itself next, from what is really set up for it. */
+function wakeText(name) {
+  if (!wakes) return '';
+  const on = wakes.filter((t) => t.botName === name && t.enabled && t.nextRunAt);
+  const next = on.filter((t) => t.kind !== 'watch').map((t) => new Date(t.nextRunAt)).sort((a, b) => a - b)[0];
+  const watch = on.find((t) => t.kind === 'watch');
+  if (next) {
+    const days = Math.round((new Date(next).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
+    const day = days <= 0 ? 'today' : days === 1 ? 'tomorrow' : days < 7 ? next.toLocaleDateString([], { weekday: 'long' }) : next.toLocaleDateString([], { month: 'long', day: 'numeric' });
+    return `Wakes ${day} at ${next.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+  }
+  if (watch) return `Watches ${new URL(watch.spec.url).hostname}`;
+  return 'Wakes when you message it';
 }
 
 async function check() {
-  const r = await call('/api/claude/check', {});
-  if (!r.ok) tellCheck(r);
+  tell(await call('/api/claude/check', {}));
 }
-function tellCheck(r) {
-  notice(r.reason === 'refused' ? `Claude said: ${r.detail}` : CHECKS[r.reason] ?? CHECKS.error);
+function tell(r) {
+  failure = r.ok ? null : { title: CHECK_TITLES[r.reason] ?? 'That didn’t work', text: r.reason === 'refused' ? `Claude said: ${r.detail}` : CHECKS[r.reason] ?? CHECKS.error };
+  if (r.ok && want === 'claude') want = null;
 }
 
 /** Links in the terminal open only if they go to Claude. */
@@ -149,6 +359,7 @@ function openLink(_event, uri) {
 function login() {
   return new Promise((resolve, reject) => {
     terminalOpen = true;
+    failure = null;
     render();
     const term = new Terminal({ cursorBlink: true, fontSize: 14, scrollback: 500, linkHandler: { activate: openLink } });
     const fit = new FitAddon();
@@ -184,41 +395,66 @@ function login() {
   });
 }
 
-$('machine-start').onclick = () => act(() => call('/api/provision', {}));
-$('login').onclick = () => act(async () => { if (await login()) await check(); });
-$('check').onclick = () => act(check);
-$('key-remove').onclick = () => act(() => call('/api/claude/key/remove', {}));
+const provision = () => act(() => call('/api/provision', {}));
+const dropKey = () => act(async () => { await call('/api/claude/key/remove', {}); failure = null; });
+const home = () => { want = null; failure = null; finishing = null; notice(); render(); };
+$('machine-start').onclick = provision;
+$('login').onclick = () => act(async () => {
+  let done;
+  try { done = await login(); } catch (err) { failure = { title: 'That didn’t work', text: PROBLEMS[err.code] ?? PROBLEMS.failed }; return; }
+  if (!done) return;
+  $('doing').textContent = 'Checking with Claude…';
+  await check();
+});
+$('check').onclick = () => act(check, 'Checking with Claude…');
+$('key-remove').onclick = dropKey;
+$('old-key-remove').onclick = dropKey;
+$('own-key').onclick = () => { unfoldKey($('key-form').hidden); if (!$('key-form').hidden) $('key').focus(); };
 $('key-form').onsubmit = (e) => {
   e.preventDefault();
   const key = $('key').value;
   $('key').value = '';
-  act(async () => { const r = await call('/api/claude/key', { key }); if (!r.ok) tellCheck(r); });
+  act(async () => tell(await call('/api/claude/key', { key })), 'Checking the key with Anthropic…');
 };
-$('bot-template').onchange = () => { $('bot-job').value = state.templates.find((t) => t.id === $('bot-template').value)?.job ?? ''; };
+$('bot-first').onclick = () => makeBot();
+$('bot-name').oninput = typed;
+$('bot-job').oninput = typed;
+$('bot-cancel').onclick = home;
 $('bot-form').onsubmit = (e) => {
   e.preventDefault();
+  const bot = { name: $('bot-name').value, template: template(), job: $('bot-job').value };
   act(async () => {
-    await call('/api/bots', { name: $('bot-name').value, template: $('bot-template').value, job: $('bot-job').value });
+    await call('/api/bots', bot);
+    made = bot;
+    want = 'ready';
+    finishing = null;
     $('bot-name').value = '';
-  });
+  }, `Making ${bot.name}…`);
 };
+$('ready-more').onclick = () => makeBot();
+$('ready-home').onclick = home;
+$('to-home').onclick = home;
+$('to-claude').onclick = () => { want = 'claude'; failure = null; notice(); render(); };
 $('logout').onclick = async () => { // also while a sign-in is open, which it ends
   if (terminalOpen) $('login-cancel').onclick();
-  try { await call('/api/logout', {}); } catch (err) { problem(err.code); }
-  await refresh();
+  try { await call('/api/logout', {}); } catch (err) { problem(err.code); await refresh(); return; }
+  notice();
+  welcome(OPEN_LINK, 'You’re signed out.');
 };
+window.addEventListener('resize', typed);
 
 const token = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
 const came = new URLSearchParams(location.search).get('problem');
 history.replaceState(null, '', '/'); // the link's secret doesn't stay in the address bar or the history
 if (token) {
-  welcome('First, confirm that this link was sent to you. You’ll sign in with the chat account you got it on.');
+  welcome('They live in your chat. Give each one a name and a job, then just message it.');
   show('connect', true);
+  show('connect-note', true);
   $('connect').onclick = async () => {
     $('connect').disabled = true;
-    try { location.assign((await call('/api/connect', { token })).url); } catch (err) { problem(err.code); show('connect', false); }
+    try { location.assign((await call('/api/connect', { token })).url); } catch (err) { stopped(err.code); }
   };
 } else {
   await refresh();
-  if (came) problem(came);
+  if (came) { if (state) problem(came); else stopped(came); }
 }
