@@ -1,2 +1,180 @@
-// Discord as a chat surface. Not built yet.
-export {};
+// Discord behind the Surface interface (packages/core). Commands and presses of buttons come as signed web requests,
+// ordinary messages over a live connection (live.js), and replies go out through its web API.
+//
+// Where things are: a direct message is one conversation, with the channel as its thread. A mention in a channel starts
+// a thread on that message, and Discord gives the thread the message's id. A person is the same on every server, so
+// workspaceId is always ''.
+import { createPublicKey, verify as verifySignature } from 'node:crypto';
+import { ACTION_MAX, NotFromSurface, split } from '@archie/core';
+import { openLive } from './live.js';
+
+const API = 'https://discord.com/api/v10';
+const SKEW_S = 5 * 60;
+const TEXT_IN = 20_000;
+/** One message. Discord takes no more. */
+export const TEXT_OUT = 2000;
+const INTENTS = (1 << 0) | (1 << 9) | (1 << 12); // servers, messages there, direct messages. None needs Discord's approval
+const NO_EMBEDS = 1 << 2; // also: Discord doesn't open the links in it, which may work only once
+const ONLY_THEM = 1 << 6;
+const NO_PINGS = { parse: [] };
+const IN_THREAD = [10, 11, 12]; // kinds of channel that are a thread
+const COMMAND = {
+  name: 'archie', type: 1, description: 'Your bots: make, list or delete them', contexts: [0, 1], integration_types: [0],
+  options: [{ type: 3, name: 'text', description: 'For example: list. Leave it empty for help', required: false }],
+};
+
+/** The request didn't come from Discord, or isn't for our app. Answer 401 and nothing else: Discord tests that. */
+export class NotFromDiscord extends NotFromSurface {}
+
+/** A link can't hide where it goes: [text](address) is shown as it is written. */
+const plain = (s) => s.replaceAll('](', ']\\(');
+const parts = (text) => [TEXT_OUT, TEXT_OUT / 2].map((n) => split(text, n)).find((x) => x.every((p) => plain(p).length <= TEXT_OUT));
+/** What fits in one message, for where there can be only one. */
+const fit = (text) => { const [head, ...more] = parts(text); return plain(more.length ? `${parts(text.slice(0, TEXT_OUT / 2 - 1))[0]}…` : head); };
+const body = (content, more) => ({ content, allowed_mentions: NO_PINGS, flags: NO_EMBEDS, ...more });
+
+/**
+ * One app, on any number of servers.
+ * @param {{ appId: string, publicKey?: string|null, botToken: string, fetch?: typeof globalThis.fetch, now?: () => number,
+ *   log?: (event: string, fields?: object) => void, live?: object }} o   only the gateway needs the public key
+ */
+export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.fetch, now = Date.now, log = () => {}, live = {} }) {
+  if (!appId || !botToken) throw new TypeError('Discord needs the app id and the bot token');
+  if (publicKey && !/^[0-9a-f]{64}$/i.test(publicKey)) throw new TypeError('DISCORD_PUBLIC_KEY must be the 64 characters Discord shows as the public key');
+  const key = publicKey ? createPublicKey({ key: Buffer.from(`302a300506032b6570032100${publicKey}`, 'hex'), format: 'der', type: 'spki' }) : null;
+
+  function verify(headers, raw) {
+    if (!key) throw new TypeError('no Discord public key');
+    const at = String(headers['x-signature-timestamp'] ?? '');
+    const sig = String(headers['x-signature-ed25519'] ?? '');
+    if (!/^\d{1,12}$/.test(at) || Math.abs(now() / 1000 - Number(at)) > SKEW_S) throw new NotFromDiscord('old or missing timestamp');
+    if (!/^[0-9a-f]{128}$/i.test(sig) || !verifySignature(null, Buffer.concat([Buffer.from(at), raw]), key, Buffer.from(sig, 'hex'))) throw new NotFromDiscord('bad signature');
+  }
+
+  /** check: called before it is sent again; stops that by throwing. */
+  async function call(method, path, json, { check } = {}) {
+    for (let tries = 0; ; tries++) {
+      const res = await fetch(API + path, {
+        method, redirect: 'error', signal: AbortSignal.timeout(15_000),
+        headers: { authorization: `Bot ${botToken}`, 'user-agent': 'DiscordBot (archie, 1)', ...(json ? { 'content-type': 'application/json' } : {}) },
+        ...(json ? { body: JSON.stringify(json) } : {}),
+      });
+      const answer = await res.json().catch(() => null);
+      // Only "too many requests" is tried again: after any other failure the message may be there already.
+      if (res.status === 429 && tries < 3) {
+        const s = Number(answer?.retry_after ?? res.headers.get('retry-after') ?? 1);
+        await new Promise((r) => { setTimeout(r, Math.min(Number.isFinite(s) && s >= 0 ? s : 1, 30) * 1000); });
+        await check?.();
+        continue;
+      }
+      if (res.ok) return answer;
+      // refused: Discord said no, so nothing was done. Without that, it may have been.
+      const code = Number.isInteger(answer?.code) ? answer.code : null;
+      throw Object.assign(new Error(`Discord ${method}: ${code ?? `HTTP ${res.status}`}`), { code, refused: res.status >= 400 && res.status < 500 && answer !== null });
+    }
+  }
+  const id = (x) => { if (!/^\d{1,20}$/.test(String(x))) throw Object.assign(new TypeError('not a Discord id'), { refused: true }); return x; };
+  async function send(channelId, message, o) {
+    const m = await call('POST', `/channels/${id(channelId)}/messages`, message, o);
+    return { channelId, messageId: m.id };
+  }
+  /** Into the thread, which is started when there is none yet, or as an answer to the message where we may not start one. */
+  async function sendInThread({ channelId, threadId }, message, o) {
+    try { return await send(threadId, message, o); } catch (err) { if (err.code !== 10003 || threadId === channelId) throw err; }
+    await o?.check?.();
+    try { await call('POST', `/channels/${id(channelId)}/messages/${id(threadId)}/threads`, { name: 'archie', auto_archive_duration: 1440 }, o); } catch (err) {
+      if (err.code !== 160004) { // there is one already
+        if (!err.refused) throw Object.assign(err, { refused: true }); // the message itself surely wasn't sent
+        await o?.check?.();
+        return send(channelId, { ...message, message_reference: { message_id: threadId, fail_if_not_exists: false } }, o);
+      }
+    }
+    await o?.check?.();
+    return send(threadId, message, o);
+  }
+  async function open(externalUserId, o) {
+    const channel = await call('POST', '/users/@me/channels', { recipient_id: id(externalUserId) }, o);
+    await o?.check?.();
+    return channel.id;
+  }
+  const dm = async ({ externalUserId }, text, o) => send(await open(externalUserId, o), body(plain(text)), o);
+
+  const channels = new Map(); // id -> the channel it is a thread of, or null
+  async function parentOf(channelId) {
+    if (!channels.has(channelId)) {
+      const c = await call('GET', `/channels/${id(channelId)}`).catch((err) => { if (err.refused) return null; throw err; });
+      if (channels.size >= 1000) channels.clear();
+      channels.set(channelId, IN_THREAD.includes(c?.type) ? c.parent_id : null);
+    }
+    return channels.get(channelId);
+  }
+  /** People's own new messages only, to us: no bots (us included), joins or other notices. */
+  async function message(m, self) {
+    if (![0, 19].includes(m.type) || !m.author?.id || m.author.bot || m.webhook_id) return null;
+    const dmed = !m.guild_id;
+    if (!dmed && !m.mentions?.some((u) => u.id === self)) return null;
+    const parent = dmed ? null : await parentOf(m.channel_id);
+    return {
+      kind: 'message', dedupeKey: `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: dmed,
+      ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: m.id }),
+      text: String(m.content ?? '').replace(new RegExp(`^\\s*<@!?${self}>[\\s,:]*`), '').trim().slice(0, TEXT_IN),
+    };
+  }
+
+  return {
+    name: 'discord',
+    paths: ['/discord/interactions'],
+
+    /** Commands and presses. Throws NotFromDiscord unless Discord signed it for our app, recently. */
+    async receive({ headers, raw }) {
+      verify(headers, raw);
+      let i;
+      try { i = JSON.parse(raw.toString('utf8')); } catch { throw new NotFromDiscord('not JSON'); }
+      if (i?.type === 1) return { type: 1 };
+      const who = i?.member?.user?.id ?? i?.user?.id;
+      if (i?.application_id !== appId || !i.id || !who) return null;
+      const from = { surface: 'discord', workspaceId: '', externalUserId: who };
+      if (i.type === 2 && i.data?.type === 1 && i.data.name === COMMAND.name) {
+        const said = i.data.options?.find((x) => x.name === 'text')?.value;
+        return { kind: 'command', dedupeKey: `discord:command:${i.id}`, ...from, text: String(said ?? '').trim().slice(0, TEXT_IN) };
+      }
+      const action = i.data?.custom_id;
+      if (i.type !== 3 || i.data.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
+      return { kind: 'press', dedupeKey: `discord:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } };
+    },
+    answer: (text, incoming) => (incoming?.kind === 'press' ? { type: 6 }
+      : { type: 4, data: body(fit(text || 'That didn\'t work. Try again.'), { flags: NO_EMBEDS | ONLY_THEM }) }),
+
+    listen(onIncoming) {
+      // Adds /archie, or brings it up to date. Doing it again changes nothing.
+      call('POST', `/applications/${id(appId)}/commands`, COMMAND).catch((err) => log('could not set up /archie', { error: err.message }));
+      return openLive({
+        ...live, log, token: botToken, intents: INTENTS, address: async () => (await call('GET', '/gateway/bot')).url,
+        handle: async (type, data, self) => {
+          const m = type === 'MESSAGE_CREATE' ? await message(data, self) : null;
+          if (m) await onIncoming(m);
+        },
+      });
+    },
+
+    parts,
+    reply: (to, text, o) => sendInThread(to, body(plain(text)), o),
+    post: ({ channelId }, text, o) => send(channelId, body(plain(text)), o),
+    async card({ channelId, threadId, externalUserId }, text, buttons, o) {
+      if (!buttons.length || buttons.length > 5 || buttons.some((b) => !b.action || b.action.length > ACTION_MAX)) throw new TypeError(`a card needs 1 to 5 buttons, with ids of at most ${ACTION_MAX} characters`);
+      const to = channelId ?? await open(externalUserId, o);
+      const put = (message) => (channelId && threadId ? sendInThread({ channelId, threadId }, message, o) : send(to, message, o));
+      const all = parts(text);
+      for (const part of all.slice(0, -1)) { await put(body(plain(part))); await o?.check?.(); }
+      const components = [{ type: 1, components: buttons.map((b) => ({ type: 2, custom_id: b.action, label: b.label, style: { primary: 1, danger: 4 }[b.style] ?? 2 })) }];
+      return { ...await put(body(plain(all.at(-1)), { components })), card: true };
+    },
+    async edit({ channelId, messageId, card }, text, o) {
+      await call('PATCH', `/channels/${id(channelId)}/messages/${id(messageId)}`, body(fit(text), card ? { components: [] } : {}), o);
+    },
+    /** Discord shows something to one person only as the answer to a command. Anything else goes to their own messages. */
+    whispersByDm: true,
+    whisper: async (to, text) => { await dm(to, text); },
+    dm,
+  };
+}

@@ -9,6 +9,7 @@
   "dependencies": {
     "@archie/core": "0.0.0",
     "@archie/db": "0.0.0",
+    "@archie/discord": "0.0.0",
     "@archie/provision": "0.0.0",
     "@archie/slack": "0.0.0",
     "@archie/web": "0.0.0"

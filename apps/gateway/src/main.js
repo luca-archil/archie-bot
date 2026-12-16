@@ -1,5 +1,6 @@
 import { loadConfig, allowList, stopWithLauncher } from '@archie/core';
 import { connect } from '@archie/db';
+import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { createRouter } from './router.js';
 import { createGateway } from './server.js';
@@ -16,6 +17,7 @@ const surfaces = {};
 if (appId && teamId && env.SLACK_SIGNING_SECRET && env.SLACK_BOT_TOKEN) {
   surfaces.slack = createSlack({ appId, teamId, signingSecret: env.SLACK_SIGNING_SECRET, botToken: env.SLACK_BOT_TOKEN });
 }
+if (config.discord.appId && config.discord.publicKey && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ ...config.discord, botToken: env.DISCORD_BOT_TOKEN, log });
 const any = Object.keys(surfaces).length > 0;
 const db = any ? await connect(config.databaseUrl) : null;
 const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
@@ -30,6 +32,7 @@ server.listen(config.gateway.port, config.host, () => {
   console.log(`gateway listening on :${server.address().port}`);
   if (config.missing.length) console.log(`not configured yet: ${config.missing.join(', ')}`);
   if (!surfaces.slack) console.log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID, SLACK_SIGNING_SECRET and SLACK_BOT_TOKEN');
+  if (!surfaces.discord) console.log('Discord is off: set DISCORD_APP_ID, DISCORD_PUBLIC_KEY and DISCORD_BOT_TOKEN');
   if (any && !config.archil.hasKey) console.log("archie isn't open yet: ARCHIL_API_KEY is not set");
   else if (any && !config.archil.ready) console.log("archie isn't open yet: there is no sandbox image that has passed the step 4 gate");
   if (any && !config.allowed.length) console.log('nobody can use archie: list people in ARCHIE_ALLOWED_PEOPLE, like slack:U0123ABC');

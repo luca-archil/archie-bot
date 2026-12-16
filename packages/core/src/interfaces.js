@@ -43,6 +43,7 @@ export class NotFromSurface extends Error {}
  * @property {(message: object, text: string, o?: { check?: () => Promise<void> }) => Promise<void>} edit     replace a posted message's text. An error has
  *   `refused: true` if it surely wasn't done; otherwise it may have been
  * @property {(target: object, text: string) => Promise<void>} whisper   post in a thread so only one person sees it
+ * @property {boolean} [whispersByDm]   it can't do that in a channel: a whisper is a direct message
  * @property {(target: { channelId: string }, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} post   into
  *   a channel, in no thread; returns what edit() takes
  * @property {(target: object, text: string, buttons: Button[], o?: { check?: () => Promise<void> }) => Promise<object>} card   a

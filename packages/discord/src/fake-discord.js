@@ -1,0 +1,138 @@
+// A fake Discord for tests and local tries: signs what it "sends" like the real one, keeps what is posted, and has a
+// live connection that can be dropped. Its rules come from Discord's docs. It hasn't been compared with a real server.
+import { generateKeyPairSync, randomBytes, sign as signWith } from 'node:crypto';
+import { once } from 'node:events';
+import { WebSocketServer } from 'ws';
+
+const SERVER_MESSAGES = 1 << 9;
+const DIRECT_MESSAGES = 1 << 12;
+
+/** Call start() for the live connection, and stop() after it. */
+export function createFakeDiscord({ appId = '100', self = '200', botToken = randomBytes(12).toString('hex'), beatMs = 60_000 } = {}) {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const messages = []; // { channel, id, text, flags, pings, buttons, edits, answers? }
+  const calls = [];
+  const channels = new Map([['300', { id: '300', type: 0 }]]);
+  const commands = new Map();
+  const sessions = new Map(); // id -> { seq, sent: [event], ws }
+  const seen = []; // what was said on the live connection: [op, d]
+  let n = 1000;
+  let busy = 0;
+  let server;
+  let silent = false;
+  const next = () => String(++n);
+  const dmOf = (user) => { const id = `77${user}`; channels.set(id, { id, type: 1 }); return id; };
+
+  const sign = (body, at = Math.floor(Date.now() / 1000), key = privateKey) => ({ method: 'POST', body, headers: {
+    'content-type': 'application/json', 'x-signature-timestamp': String(at), 'x-signature-ed25519': signWith(null, Buffer.from(`${at}${body}`), key).toString('hex') } });
+  const interaction = (user, more) => sign(JSON.stringify({ application_id: appId, id: next(), token: 'secret', version: 1, guild_id: '400', channel_id: '300', member: { user: { id: user } }, ...more }));
+
+  function dispatch(t, d, only) {
+    for (const s of sessions.values()) {
+      if (only && !(s.intents & only)) continue;
+      const event = { op: 0, t, s: ++s.seq, d };
+      s.sent.push(event);
+      if (s.ws?.readyState === 1 && !silent) s.ws.send(JSON.stringify(event));
+    }
+  }
+  function say(m) {
+    const bare = m.guild_id && !m.mentions.some((u) => u.id === self) && m.author.id !== self; // needs an approval we don't have
+    dispatch('MESSAGE_CREATE', bare ? { ...m, content: '' } : m, m.guild_id ? SERVER_MESSAGES : DIRECT_MESSAGES);
+    return m;
+  }
+
+  const fake = {
+    appId, self, botToken, publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
+    messages, calls, channels, commands, sessions, seen, sign, dmOf,
+    texts: (channel) => messages.filter((m) => m.channel === channel).map((m) => m.text),
+    slowDown(times) { busy = times; },
+
+    ping: () => sign(JSON.stringify({ application_id: appId, id: next(), type: 1 })),
+    command: (user, text, more) => interaction(user, { type: 2, data: { type: 1, name: 'archie', options: text ? [{ name: 'text', type: 3, value: text }] : [] }, ...more }),
+    /** card: a message in `messages`. */
+    press: (user, action, card, more) => interaction(user, { type: 3, data: { component_type: 2, custom_id: action }, message: { id: card.id, channel_id: card.channel }, ...more }),
+
+    /** People's messages, over the live connection. */
+    dmFrom: (user, text, more) => say({ id: next(), type: 0, channel_id: dmOf(user), author: { id: user }, content: text, mentions: [], ...more }),
+    chat: (user, text, more) => say({ id: next(), type: 0, channel_id: '300', guild_id: '400', author: { id: user }, content: text, mentions: [], ...more }),
+    mention: (user, text, more) => fake.chat(user, `<@${self}> ${text}`, { mentions: [{ id: self }], ...more }),
+    again: (m) => say(m),
+
+    async start() {
+      server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+      await once(server, 'listening');
+      server.on('connection', (ws) => {
+        const tell = (x) => { if (!silent) ws.send(JSON.stringify(x)); };
+        tell({ op: 10, d: { heartbeat_interval: beatMs } });
+        ws.on('message', (raw) => {
+          const { op, d } = JSON.parse(raw);
+          seen.push([op, d]);
+          if (op === 1) return tell({ op: 11 });
+          if (d.token !== botToken) return ws.close(4004);
+          if (op === 2) {
+            const s = { seq: 1, sent: [], ws, intents: d.intents };
+            const id = randomBytes(8).toString('hex');
+            sessions.clear();
+            sessions.set(id, s);
+            return tell({ op: 0, t: 'READY', s: 1, d: { session_id: id, resume_gateway_url: fake.url, user: { id: self } } });
+          }
+          const s = sessions.get(d.session_id);
+          if (!s) return tell({ op: 9, d: false });
+          s.ws = ws;
+          for (const e of s.sent.filter((x) => x.s > d.seq)) tell(e);
+          tell({ op: 0, t: 'RESUMED', s: ++s.seq, d: {} });
+        });
+      });
+      fake.url = `ws://127.0.0.1:${server.address().port}`;
+      return fake;
+    },
+    /** The line is cut, without a goodbye. */
+    cut() { for (const ws of server.clients) ws.terminate(); },
+    close(code) { for (const ws of server.clients) ws.close(code); },
+    tell(x) { for (const ws of server.clients) ws.send(JSON.stringify(x)); },
+    /** The connection looks open but nothing comes through any more. */
+    silence(on = true) { silent = on; },
+    connected: () => [...sessions.values()].some((s) => s.ws?.readyState === 1),
+    forget() { sessions.clear(); },
+    async stop() { fake.cut(); server.close(); await once(server, 'close'); },
+
+    async fetch(url, init) {
+      const path = url.replace('https://discord.com/api/v10', '');
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push([init.method, path, body]);
+      const answer = (x, status = 200) => new Response(JSON.stringify(x), { status });
+      const no = (code, status = 400) => answer({ code, message: 'no' }, status);
+      if (init.headers.authorization !== `Bot ${botToken}`) return no(0, 401);
+      if (busy > 0) { busy--; return answer({ retry_after: 0, global: false }, 429); }
+      if (path === '/gateway/bot') return answer({ url: fake.url, shards: 1 });
+      if (path === '/users/@me/channels') return answer({ id: dmOf(body.recipient_id), type: 1 });
+      if (path === `/applications/${appId}/commands`) { commands.set(body.name, body); return answer({ id: '1', ...body }); }
+      const [, channel, what, message, threads] = /^\/channels\/(\d+)(?:\/(messages)(?:\/(\d+)(\/threads)?)?)?$/.exec(path) ?? [];
+      const c = channels.get(channel);
+      if (!c) return no(10003, 404);
+      if (!what) return answer(c);
+      if (threads) {
+        if (c.noThreads) return no(50013, 403);
+        if (channels.has(message)) return no(160004);
+        const thread = { id: message, type: 11, parent_id: channel };
+        channels.set(message, thread);
+        return answer(thread, 201);
+      }
+      if (body.content?.length > 2000 || (body.components?.[0]?.components ?? []).some((b) => !b.custom_id || b.custom_id.length > 100)) return no(50035);
+      if (!body.content) return no(50006);
+      const shown = { text: body.content, flags: body.flags ?? 0, pings: body.allowed_mentions ?? 'all' };
+      if (init.method === 'PATCH') {
+        const m = messages.find((x) => x.channel === channel && x.id === message);
+        if (!m) return no(10008, 404);
+        m.edits.push(body.content);
+        Object.assign(m, shown, body.components ? { buttons: body.components.flatMap((r) => r.components) } : {});
+        return answer({ id: m.id });
+      }
+      const m = { channel, id: next(), ...shown, buttons: (body.components ?? []).flatMap((r) => r.components), edits: [], ...(body.message_reference ? { answers: body.message_reference.message_id } : {}) };
+      messages.push(m);
+      say({ id: m.id, type: 0, channel_id: channel, ...(c.type === 1 ? {} : { guild_id: '400' }), author: { id: self, bot: true }, content: m.text, mentions: [] });
+      return answer({ id: m.id });
+    },
+  };
+  return fake;
+}
