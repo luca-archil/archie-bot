@@ -14,6 +14,8 @@ DELETE FROM chores WHERE kind = 'delete_user';
 ALTER TABLE chores DROP CONSTRAINT chores_kind_check;
 ALTER TABLE chores ADD CONSTRAINT chores_kind_check CHECK (kind IN ('new_bot', 'delete_bot'));
 
+ALTER TABLE runs DROP COLUMN quota_hold_epoch;
+
 ALTER TABLE users
   DROP COLUMN tools_revocation_attempted_at,
   DROP COLUMN deleting_at,
@@ -25,4 +27,5 @@ ALTER TABLE users
   DROP COLUMN limit_noticed_at,
   DROP COLUMN limit_notice_pending,
   DROP COLUMN limit_reset_known,
+  DROP COLUMN quota_epoch,
   DROP COLUMN limited_until;

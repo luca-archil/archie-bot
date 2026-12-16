@@ -113,7 +113,7 @@ export function createLimitStep({ db, notify, log = () => {}, clock = Date.now }
       const now = clock();
       const { rows: [state] } = await db.query(
         `WITH person AS (
-           SELECT u.id, u.limited_until, u.background_resume_after,
+           SELECT u.id, u.limited_until, u.background_resume_after, u.quota_epoch,
              u.login_expired_at, u.claude_signed_in, u.deleting_at,
              r.reply_to IS NULL AS background,
              r.created_at <= u.limited_until + $5 * interval '1 millisecond' AS backlog
@@ -133,11 +133,11 @@ export function createLimitStep({ db, notify, log = () => {}, clock = Date.now }
           : { reply: 'Your Claude login expired. Use the sign-in link from archie or run /archie sign-in for a fresh one.' };
       }
       if (+state.limited_until > now) {
-        return state.background ? { notBefore: state.limited_until }
+        return state.background ? { notBefore: state.limited_until, quotaEpoch: state.quota_epoch }
           : { reply: 'Your Claude plan is still at its usage limit.' };
       }
       if (state.background && state.backlog && !state.started && +state.background_resume_after > now) {
-        return { notBefore: state.background_resume_after };
+        return { notBefore: state.background_resume_after, quotaEpoch: state.quota_epoch };
       }
     },
 

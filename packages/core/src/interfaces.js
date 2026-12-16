@@ -103,7 +103,7 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * @property {string} name
  * @property {() => Promise<void>} [tick]   on every poll. Runs wait for it, so anything slow goes
  *   on without being awaited
- * @property {(run: object) => Promise<{ notBefore: Date }|{ reply: string }|void>} [beforeRun]   a date puts the run back until then. A
+ * @property {(run: object) => Promise<{ notBefore: Date, quotaEpoch?: number }|{ reply: string }|void>} [beforeRun]   a date puts the run back until then. A
  *   background run put back doesn't hold up the bot's newer messages. A reply finishes the run without starting Claude.
  * @property {(run: object, result: { status: 'succeeded'|'failed'|'cancelled', reason: string|null }) => Promise<void>} [afterRun]   when it
  *   is over and saved, once at most. result: what the bot's run gave, or only these two if it gave nothing. cancelled: the

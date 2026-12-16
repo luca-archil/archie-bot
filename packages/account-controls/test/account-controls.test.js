@@ -69,14 +69,14 @@ test('a plan limit is reported once, foreground gets a short reply, and backlog 
   await saveOutcome(f, step, second, { limitHit: { resetsAt: reset.toISOString() } }, now);
   assert.equal(notices.length, 1);
   assert.match(notices[0].text, /2027-02-01 13:00 UTC/);
-  assert.deepEqual(await step.beforeRun(first), { notBefore: reset });
+  assert.deepEqual(await step.beforeRun(first), { notBefore: reset, quotaEpoch: 0 });
   assert.match((await step.beforeRun(foreground)).reply, /usage limit/);
   now = +reset;
   assert.equal(await step.beforeRun(first), undefined);
-  assert.deepEqual(await step.beforeRun(second), { notBefore: new Date(now + 30_000) });
+  assert.deepEqual(await step.beforeRun(second), { notBefore: new Date(now + 30_000), quotaEpoch: 0 });
   const dueAtReset = await f.makeRun(f.user, new Date(now + 1000));
   now += 1000;
-  assert.deepEqual(await step.beforeRun(dueAtReset), { notBefore: new Date(+reset + 30_000) });
+  assert.deepEqual(await step.beforeRun(dueAtReset), { notBefore: new Date(+reset + 30_000), quotaEpoch: 0 });
   now = +reset + 30_000;
   assert.equal(await step.beforeRun(second), undefined);
 });
@@ -374,6 +374,9 @@ test('the authenticated deletion route stops an active worker run and the identi
 test('an account with a pending first key stays locked until the worker can clean its vault', async (t) => {
   const f = await fixture(t);
   await f.rows("INSERT INTO connections (user_id, provider, status) VALUES ($1, 'anthropic', 'revoked')", [f.user]);
+  const older = await f.one(`INSERT INTO chores (user_id, kind, args, tell, status, claim_id, lease_until, created_at)
+    VALUES ($1, 'new_bot', '{}', '{}', 'running', gen_random_uuid(), now() + interval '1 minute',
+      now() - interval '1 minute') RETURNING id`, [f.user]);
   await f.route(confirmation);
   const removed = [];
   const notices = [];
@@ -389,7 +392,12 @@ test('an account with a pending first key stays locked until the worker can clea
   const off = createWorker(options);
   try {
     await off.start();
+    await delay(50);
+    assert.equal((await f.one("SELECT attempts FROM chores WHERE kind = 'delete_user'")).attempts, 0);
+    assert.equal((await f.one('SELECT status FROM chores WHERE id = $1', [older.id])).status, 'running');
+    await f.rows("UPDATE chores SET lease_until = now() - interval '1 second' WHERE id = $1", [older.id]);
     await until(() => f.one("SELECT 1 FROM chores WHERE kind = 'delete_user' AND status = 'queued' AND attempts = 1"), 'the deletion was retried');
+    assert.equal((await f.one('SELECT status FROM chores WHERE id = $1', [older.id])).status, 'failed');
     assert.ok(await f.one('SELECT id FROM users WHERE id = $1', [f.user]));
     assert.deepEqual(removed, []);
     assert.deepEqual(notices, []);
@@ -479,16 +487,19 @@ test('a second worker sees the quota while the first worker is still sending its
   const now = Date.now();
   const first = await f.makeRun(f.user, new Date(now - 10));
   const second = await f.makeRun(f.user, new Date(now));
+  const delayed = await f.makeRun(f.user, new Date(now + 10));
+  await f.rows('UPDATE runs SET not_before = $2 WHERE id = $1', [delayed.id, limitedUntil]);
   const surfaces = { slack: { parts: (text) => [text], async dm(_to, text) {
     notices.push(text);
-    notice.resolve();
-    await delivered.promise;
+    if (text.includes('usage limit')) { notice.resolve(); await delivered.promise; }
   } } };
   const options = { db: f.db, surfaces, allowed: () => true, origin: 'https://archie.example', slots: 1, pollMs: 10, leaseMs: 1000,
     provisioner: { approved: true, abandoned: async () => [],
       async runBot(_user, _bot, run) {
         launched.push(run.runId);
-        return { result: { status: 'failed', reason: 'usage_limit', limitHit: { resetsAt: limitedUntil.toISOString() } } };
+        return run.runId === first.id
+          ? { result: { status: 'failed', reason: 'usage_limit', limitHit: { resetsAt: limitedUntil.toISOString() } } }
+          : { result: { status: 'succeeded', reply: 'done' } };
       },
     },
   };
@@ -502,6 +513,16 @@ test('a second worker sees the quota while the first worker is still sending its
     await until(async () => +(await f.one('SELECT not_before FROM runs WHERE id = $1', [second.id])).not_before === +limitedUntil, 'the second worker deferred the wake');
     assert.deepEqual(launched, [first.id]);
     assert.equal(notices.length, 1);
+
+    await f.rows("UPDATE users SET sandbox_id = 'local-sandbox', sandbox_image_id = 'local-image' WHERE id = $1", [f.user]);
+    const onboarding = createOnboarding({ db: f.db, provisioner: {
+      approved: true, imageId: 'local-image',
+      async tryClaudeKey(_user, _key, keep) { const outcome = { ok: true }; await keep(outcome); return outcome; },
+    }, vault: { get: async () => null, set: async () => {} } });
+    await onboarding.setKey(f.user, `sk-ant-api03-${'test-only'.repeat(10)}`);
+    await until(() => f.one("SELECT id FROM runs WHERE id = $1 AND status = 'succeeded'", [second.id]), 'the new credential releases the old quota hold');
+    assert.deepEqual(launched, [first.id, second.id]);
+    assert.deepEqual(await f.one('SELECT status, not_before FROM runs WHERE id = $1', [delayed.id]), { status: 'queued', not_before: limitedUntil });
   } finally {
     delivered.resolve();
     await Promise.all([a.stop(), b.stop()]);

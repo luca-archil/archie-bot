@@ -78,7 +78,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
 
   /** Claude answered this account. Being too busy to answer proves nothing about it. */
   const works = (r) => r.ok || r.reason === 'usage_limit';
-  const clearClaudeState = `limited_until = NULL, limit_noticed_at = NULL, limit_notice_pending = false,
+  const clearClaudeState = `quota_epoch = quota_epoch + 1, limited_until = NULL, limit_noticed_at = NULL, limit_notice_pending = false,
     limit_reset_known = false, background_resume_after = NULL, login_expired_at = NULL, login_noticed_at = NULL,
     login_notice_retry_at = NULL, claude_recheck_after_login = false`;
   const forget = (userId) => db.query('UPDATE users SET claude_auth = NULL, claude_signed_in = false, claude_checked_at = NULL WHERE id = $1', [userId]);

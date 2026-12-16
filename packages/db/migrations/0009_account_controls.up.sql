@@ -1,5 +1,6 @@
 ALTER TABLE users
   ADD COLUMN limited_until timestamptz,
+  ADD COLUMN quota_epoch integer NOT NULL DEFAULT 0,
   ADD COLUMN limit_noticed_at timestamptz,
   ADD COLUMN limit_notice_pending boolean NOT NULL DEFAULT false,
   ADD COLUMN limit_reset_known boolean NOT NULL DEFAULT false,
@@ -10,6 +11,8 @@ ALTER TABLE users
   ADD COLUMN claude_recheck_after_login boolean NOT NULL DEFAULT false,
   ADD COLUMN deleting_at timestamptz,
   ADD COLUMN tools_revocation_attempted_at timestamptz;
+
+ALTER TABLE runs ADD COLUMN quota_hold_epoch integer;
 
 ALTER TABLE chores DROP CONSTRAINT chores_kind_check;
 ALTER TABLE chores ADD CONSTRAINT chores_kind_check CHECK (kind IN ('new_bot', 'delete_bot', 'delete_user'));

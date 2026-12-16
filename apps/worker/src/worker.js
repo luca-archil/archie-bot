@@ -105,13 +105,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   async function takeRun() {
     // The oldest message of each bot first, also when that one has to wait: an answer may build on the one before. A run
     // nobody is waiting for doesn't hold up others while it has to. The database allows one running run per bot.
+    // A verified credential change invalidates only quota-related holds.
+    const due = (r) => `(${r}.not_before IS NULL OR ${r}.not_before <= now() OR ${r}.quota_hold_epoch <> u.quota_epoch)`;
     const taken = await rows(
-      `UPDATE runs SET status = 'running', started_at = now(), claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1
+      `UPDATE runs SET status = 'running', started_at = now(), claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1, quota_hold_epoch = NULL
        WHERE id = (SELECT r.id FROM runs r JOIN bots b ON b.id = r.bot_id AND b.deleted_at IS NULL
          JOIN users u ON u.id = r.user_id AND u.deleting_at IS NULL
-         WHERE r.status = 'queued' AND (r.reply_to IS NOT NULL OR b.home_channel IS NOT NULL) AND (r.not_before IS NULL OR r.not_before <= now())
+         WHERE r.status = 'queued' AND (r.reply_to IS NOT NULL OR b.home_channel IS NOT NULL) AND ${due('r')}
            AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (r.created_at, r.id)
-             AND (o.reply_to IS NOT NULL OR (b.home_channel IS NOT NULL AND (o.not_before IS NULL OR o.not_before <= now()))))))
+             AND (o.reply_to IS NOT NULL OR (b.home_channel IS NOT NULL AND ${due('o')})))))
          ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
        RETURNING ${RUN}`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
     return taken[0] ?? null;
@@ -137,7 +139,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (decision?.notBefore) {
       // Not a try. Never at once again, so that a date that has passed can't keep the worker busy.
       const at = new Date(Math.max(new Date(decision.notBefore).getTime() || 0, Date.now() + pollMs));
-      await rows("UPDATE runs SET status = 'queued', not_before = $3, attempts = attempts - 1, started_at = NULL, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, at]);
+      await rows(`UPDATE runs SET status = 'queued', not_before = $3, quota_hold_epoch = $4,
+        attempts = attempts - 1, started_at = NULL, claim_id = NULL, lease_until = NULL
+        WHERE id = $1 AND claim_id = $2 AND status = 'running'`, [run.id, claim.id, at, decision.quotaEpoch ?? null]);
       return;
     }
     const key = asked ? [to.surface, to.workspaceId, to.channelId, to.threadId, run.user_id] : [null, null, null, null, run.user_id];
@@ -379,7 +383,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     busy.add(p);
   }
   async function poll() {
-    await rows("UPDATE chores SET status = 'queued', claim_id = NULL, lease_until = NULL WHERE status = 'running' AND lease_until < now()");
+    await rows(`UPDATE chores c SET status = CASE WHEN c.kind <> 'delete_user' AND u.deleting_at IS NOT NULL THEN 'failed' ELSE 'queued' END,
+      claim_id = NULL, lease_until = NULL FROM users u WHERE u.id = c.user_id
+        AND ((c.status = 'running' AND c.lease_until < now())
+          OR (c.status = 'queued' AND c.kind <> 'delete_user' AND u.deleting_at IS NOT NULL))`);
     if (botsOn && steps.length) await each('tick');
     const queues = [[takeChore, 'chores', doChore]];
     if (botsOn) {
