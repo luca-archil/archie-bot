@@ -28,7 +28,7 @@ export async function restorePair({ databaseUrl, backup, dump, vault, readVault,
   const folder = await mkdtemp(join(tmpdir(), 'archie-restore-'));
   try {
     const sql = join(folder, 'restore.sql');
-    await postgresTool('pg_restore', ['--no-owner', '--no-privileges'], databaseUrl, {
+    await postgresTool('pg_restore', ['--no-owner', '--no-privileges', '--file', '-'], databaseUrl, {
       input: Readable.from([dump]), output: createWriteStream(sql, { mode: 0o600, flags: 'wx' }),
     });
     if (vault && !existing) await writeVault(vault);
