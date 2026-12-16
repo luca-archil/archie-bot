@@ -14,7 +14,7 @@ is assumed to be a separate service (undecided item 2 below), so nothing here im
 | `packages/slack` | Slack behind the `Surface` interface, and a fake Slack for tests | step 6 |
 | `apps/web` | The page where a person connects their chat account, signs in to Claude on their own machine and makes a first bot ([apps/web/README.md](../apps/web/README.md)) | step 5 |
 | `apps/worker` | Takes runs off the queue, runs the bot and posts the reply; makes and deletes bots asked for in chat | step 6 |
-| `deploy/start.js`, `render.yaml` | Gateway, worker and web as one service behind one port, and a draft setup for Render. The apps don't depend on them | hosting |
+| `deploy/start.js` | Gateway, worker and web behind one port in the Archil disk service, with a separate Postgres app | hosting |
 | `runtime` | **Frozen** (decision 6): the step-2 headless agent loop with its own file tools and an Anthropic API provider. Kept for its disk scope, run-log format and `Provider` interface (non-Claude providers later); not on the MVP path ([runtime/README.md](../runtime/README.md)) | step 2 |
 | `packages/provision` | Archil provisioning: per-user home + profile disks, one disk per bot, the per-user sandbox and its image; runs `archie-cc-run` in it; ownership guards ([packages/provision/README.md](../packages/provision/README.md)) | step 4 |
 | `runtime-cc` | `archie-cc-run`: one bot run through the unmodified Claude Code CLI (`claude -p`) on the user's own Claude login, with per-bot settings, login protection and run logs in the `runtime` format ([runtime-cc/README.md](../runtime-cc/README.md)) | step 3 |
