@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createArchilDeployment } from '../archil.js';
+import { createHostingGuard } from '../archil-guard.js';
+import { createImageControl } from '../archil-image-control.js';
+import { authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings } from '../archil-plan.js';
+
+const FIXTURE = {
+  mode: 'test', deployment: 'rehearsal24', region: 'aws-us-west-2', keeper: true,
+  apiKey: 'fake-operator-key', runtimeApiKey: 'fake-runtime-key',
+  source: `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${'a'.repeat(64)}`,
+  registryAuth: { username: 'fixture', password: 'fake-pull-token' },
+  env: {}, migrationPolicy: 'backward-compatible',
+};
+const CREATED = '2026-12-16T00:00:00.000Z';
+const notFound = () => Object.assign(new Error('not found'), { status: 404 });
+
+function fixture(overrides = {}) {
+  const cfg = { ...FIXTURE, ...overrides };
+  const names = hostingNames(cfg);
+  const writes = [];
+  const disks = new Map();
+  const databases = new Map();
+  const images = new Map();
+  const services = new Map();
+  let number = 0;
+  let signed = {};
+  let failAt = 0;
+  const storage = {
+    async read() { return structuredClone(signed); },
+    async write(value) { signed = structuredClone(value); },
+  };
+  const record = authenticatedRecord(storage, cfg);
+  const read = (map, id) => { if (!map.has(id)) throw notFound(); return map.get(id); };
+  const identity = (id, name) => ({ id, name, createdAt: CREATED });
+  const create = (kind, map, details) => {
+    const item = { ...identity(`own-${++number}`, details.name), ...details };
+    writes.push([`create:${kind}`, item.id]);
+    map.set(item.id, item);
+    if (writes.length === failAt) throw new Error('lost create response');
+    return item;
+  };
+  const remove = (kind, map, id) => { writes.push([`delete:${kind}`, id]); map.delete(id); };
+  function attach(diskInfo) {
+    const attached = new Map();
+    diskInfo.services = {
+      async list() { return [...attached.values()]; },
+      async get(id) { return read(attached, id); },
+      async install(options) {
+        const details = { ...options, hostname: `${options.name}.fixture.example` };
+        const item = create('service', attached, details);
+        services.set(item.id, item);
+        return item;
+      },
+      async update(id, options) { writes.push(['update:service', id]); Object.assign(read(attached, id), options); },
+      async delete(id) { remove('service', attached, id); services.delete(id); },
+    };
+    diskInfo.delete = async () => remove('disk', disks, diskInfo.id);
+    diskInfo.getObject = async () => Buffer.from('{}');
+    diskInfo.putObject = async () => { writes.push(['put:disk', diskInfo.id]); };
+    return diskInfo;
+  }
+
+  const neighbour = attach(identity('spindle-disk', 'af-neighbour'));
+  disks.set(neighbour.id, neighbour);
+  const databaseNeighbour = { ...identity('spindle-db', 'spindle-db'), connectionString: 'postgres://neighbour' };
+  databases.set(databaseNeighbour.id, databaseNeighbour);
+  images.set('spindle-image', { ...identity('spindle-image'), imageId: 'spindle-image', source: 'existing', status: 'ready' });
+  const archil = { disks: {
+    async list() { return [...disks.values()]; },
+    async get(id) { return read(disks, id); },
+    async create({ name }) { return { disk: attach(create('disk', disks, { name })) }; },
+  } };
+  const postgres = {
+    async list() { return [...databases.values()]; },
+    async get(id) { return read(databases, id); },
+    async create({ name }) { return create('database', databases, { name, connectionString: 'postgres://fixture' }); },
+    async delete(id) { remove('database', databases, id); },
+  };
+  const imageControl = {
+    async build({ source, marker }) {
+      const img = create('image', images, { source, marker, status: 'ready' });
+      img.imageId = img.id;
+      return img;
+    },
+    async get(id) { return read(images, id); },
+  };
+  const deployment = () => {
+    const guard = createHostingGuard({ archil, postgres, imageControl, record, cfg });
+    const controller = createArchilDeployment({
+      resources: guard.deployment, record, region: cfg.region, checkHealth: async () => true,
+      maintenance: { async migrate() {}, async backup() {}, async restore() {} },
+    });
+    return { guard, controller };
+  };
+
+  return {
+    cfg, names, disks, databases, images, services, writes, record, storage, imageControl, deployment,
+    failOn: (write) => { failAt = write; },
+    create: () => deployment().controller.create({ ...cfg, env: { ARCHIL_API_KEY: cfg.runtimeApiKey } }),
+  };
+}
+
+test('the settings and plan keep operator and runtime credentials separate and redact invalid input', async () => {
+  assert.deepEqual(parseHostingSettings(JSON.stringify(FIXTURE)), FIXTURE);
+  assert.throws(() => parseHostingSettings('{"apiKey":"fake-secret-from-parse" '), { message: 'Invalid private hosting settings' });
+  for (const change of [{ runtimeApiKey: FIXTURE.apiKey }, { deployment: 'af-Spindle' }, { env: { NODE_OPTIONS: '--import=fixture' } }]) {
+    assert.throws(() => parseHostingSettings(JSON.stringify({ ...FIXTURE, ...change })), /Invalid private hosting settings/);
+  }
+  const args = { action: 'create', cfg: FIXTURE, state: {}, recordFile: '/private/test.json', revision: 'fixture' };
+  const plan = hostingPlan(args);
+  assert.doesNotMatch(JSON.stringify(plan), /fake-operator|fake-runtime|fake-pull/);
+  assert.throws(() => confirmHostingPlan(plan, hostingPlan({ ...args, cfg: { ...FIXTURE, keeper: false } }).fingerprint), /confirmed fingerprint/);
+  confirmHostingPlan(plan, plan.fingerprint);
+});
+
+test('exact collision and ambiguous create refusal leave neighbouring resources untouched', async () => {
+  for (const kind of ['disk', 'database', 'service']) {
+    const f = fixture();
+    if (kind === 'disk') f.disks.get('spindle-disk').name = f.names.data;
+    if (kind === 'database') f.databases.get('spindle-db').name = f.names.database;
+    if (kind === 'service') {
+      await f.disks.get('spindle-disk').services.install({ name: f.names.app });
+      f.writes.length = 0;
+    }
+    await assert.rejects(f.create(), /name is already in use/);
+    assert.deepEqual(f.writes, []);
+  }
+  for (let attempt = 1; attempt <= 7; attempt++) {
+    const f = fixture();
+    f.failOn(attempt);
+    await assert.rejects(f.create(), /lost create response/);
+    await assert.rejects(f.create(), /recorded incomplete/);
+    assert.equal(f.writes.length, attempt);
+    assert.ok(f.writes.every(([, id]) => id.startsWith('own-')));
+  }
+});
+
+test('the guarded rehearsal records every resource and cleanup never mutates a neighbour', async () => {
+  const f = fixture();
+  const first = await f.create();
+  assert.deepEqual(await f.create(), first);
+  const keeper = [...f.services.values()].find(({ name }) => name === f.names.keeper);
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  assert.deepEqual(keeper.env, { ARCHIE_HEALTH_URL: `${first.origin}/healthz` });
+  assert.equal(app.env.ARCHIL_API_KEY, FIXTURE.runtimeApiKey);
+  assert.doesNotMatch(JSON.stringify(await f.storage.read()), /fake-operator|fake-runtime|fake-pull/);
+  const second = `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${'b'.repeat(64)}`;
+  const updateCfg = { ...f.cfg, source: second };
+  const updated = createHostingGuard({ archil: { disks: { list: async () => [...f.disks.values()], get: async (id) => f.disks.get(id) } },
+    postgres: { list: async () => [...f.databases.values()], get: async (id) => f.databases.get(id) },
+    record: f.record, cfg: updateCfg, imageControl: f.imageControl });
+  const deployment = createArchilDeployment({ resources: updated.deployment, record: f.record, region: f.cfg.region,
+    checkHealth: async () => true, maintenance: { async backup() {}, async migrate() {} } });
+  await deployment.update({ ...updateCfg, migrationPolicy: 'backward-compatible' });
+  await f.deployment().controller.restore('2026-12-16T12-00-00-000Z');
+
+  for (const slot of Object.keys((await f.record.read()).entries)) {
+    const state = await f.storage.read();
+    const bad = structuredClone(state);
+    bad.body.entries[slot].id = 'spindle-disk';
+    await f.storage.write(bad);
+    await assert.rejects(f.deployment().controller.status(), /deployment record does not match/);
+    await f.storage.write(state);
+  }
+  const start = f.writes.length;
+  const state = await f.record.read();
+  await assert.rejects(f.deployment().guard.cleanup({ ...state, mode: 'live' }), /only|test record/);
+  app.name = 'wrong-name';
+  await assert.rejects(f.deployment().guard.cleanup(state), /does not match/);
+  assert.equal(f.writes.length, start);
+  app.name = f.names.app;
+  const owner = f.disks.get(state.data);
+  const unrelated = await owner.services.install({ name: 'foreign-fixture' });
+  const beforeRefusal = f.writes.length;
+  await assert.rejects(f.deployment().guard.cleanup(state), /unrecorded service/);
+  assert.equal(f.writes.length, beforeRefusal);
+  // The test owner, independently of cleanup, takes its fixture back out.
+  await owner.services.delete(unrelated.id);
+  f.writes.splice(start);
+  const { retainedImageIds } = await f.deployment().guard.cleanup(state);
+  assert.equal(retainedImageIds.length, 2);
+  assert.deepEqual(f.writes.slice(start, start + 2), [['delete:service', keeper.id], ['delete:service', app.id]]);
+  assert.deepEqual([...f.disks.keys()], ['spindle-disk']);
+  assert.deepEqual([...f.databases.keys()], ['spindle-db']);
+  assert.ok(f.images.has('spindle-image'));
+  assert.equal(f.writes.every(([, id]) => id.startsWith('own-')), true);
+});
+
+test('the importing capability sends one build request and rejects an older image', async () => {
+  let calls = [];
+  const marker = 'f'.repeat(64);
+  const imageId = 'd'.repeat(64);
+  const image = (phase, nonce) => ({ success: true, data: { image_id: imageId, private: true,
+    status: phase, source: FIXTURE.source, start: { env: { ARCHIE_IMAGE_BUILD_NONCE: nonce } }, created_at: CREATED } });
+  const control = createImageControl({ apiKey: FIXTURE.apiKey, region: FIXTURE.region, wait: async () => {},
+    async fetchImage(path, options) {
+      calls.push([path, options.method]);
+      const builder = options.method === 'POST';
+      if (builder) assert.equal(JSON.parse(options.body).start.env.ARCHIE_IMAGE_BUILD_NONCE, marker);
+      assert.equal(options.redirect, 'error');
+      return new Response(JSON.stringify(image(builder ? 'building' : 'ready', marker)));
+    },
+  });
+  assert.equal((await control.build({ source: FIXTURE.source, registryAuth: FIXTURE.registryAuth, marker })).imageId, imageId);
+  assert.deepEqual(calls.map(([, method]) => method), ['POST', 'GET']);
+
+  calls = [];
+  const wrong = createImageControl({ apiKey: FIXTURE.apiKey, region: FIXTURE.region,
+    async fetchImage(path, options) { calls.push([path, options.method]); return new Response(JSON.stringify(image('ready', 'foreign'))); },
+  });
+  await assert.rejects(wrong.build({ source: FIXTURE.source, registryAuth: FIXTURE.registryAuth, marker }), /confirmed request/);
+  assert.deepEqual(calls.map(([, method]) => method), ['POST']);
+});

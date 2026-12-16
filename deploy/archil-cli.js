@@ -1,13 +1,11 @@
-import { constants, createWriteStream } from 'node:fs';
-import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createArchilDeployment } from './archil.js';
+import { confirmedArgument, runHostingOperation } from './archil-operator.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Archil } from 'disk';
-import { postgres } from '@archildata/postgres';
 import { connect, migrateUp } from '@archie/db';
-import { createArchilDeployment, deploymentRecord } from './archil.js';
 import { capturePair } from './backup-pair.js';
 import { restorePair } from './restore-pair.js';
 
@@ -59,31 +57,29 @@ async function checkHealth(origin, build) {
   return false;
 }
 
-async function main([action, configFile, recordFile, backup]) {
-  if (!['create', 'update', 'status', 'restore'].includes(action) || !configFile || !recordFile) {
-    throw new Error('usage: node deploy/archil-cli.js <create|update|status|restore> <settings.json> <record.json> [backup]');
-  }
-  const config = JSON.parse(await readFile(configFile, 'utf8'));
-  const { region, apiKey } = config;
-  if (!region || !apiKey) throw new Error('Settings require an Archil region and API key');
-  const archil = new Archil({ region, apiKey });
-  const record = deploymentRecord(recordFile);
-  const deployment = createArchilDeployment({ archil, postgres: postgres(archil), record, region, maintenance, checkHealth });
-  const lock = await open(`${recordFile}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
-  try {
-    await new Promise((resolve, reject) => {
-      const helper = spawn('flock', ['--exclusive', '--timeout', '10', '3'], { stdio: ['ignore', 'ignore', 'ignore', lock.fd] });
-      helper.once('error', reject);
-      helper.once('close', (code) => code === 0 ? resolve() : reject(new Error('Cannot lock the deployment record')));
-    });
-    const result = await deployment[action](action === 'restore' ? backup : {
-      ...config, env: { ...config.env, ARCHIL_API_KEY: apiKey, ARCHIL_REGION: region },
-    });
-    if (result) console.log(JSON.stringify(result, null, 2));
-  } finally { await lock.close(); }
+async function main([command, settingsFile, recordFile, ...rest]) {
+  const planOnly = command === 'plan';
+  const action = planOnly ? rest.shift() : command;
+  if (!['create', 'update', 'status', 'restore'].includes(action) || !settingsFile || !recordFile
+      || (planOnly && action === 'status')) throw new Error('Invalid deployment command');
+  const backup = action === 'restore' ? rest.shift() : undefined;
+  if ((planOnly || action === 'status') && rest.length) throw new Error('Unexpected arguments');
+  const confirmed = planOnly || action === 'status' ? undefined : confirmedArgument(rest);
+  const result = await runHostingOperation({
+    action, planOnly, settingsFile, recordFile, backup, confirmed,
+    operate: ({ guard, record, cfg }) => {
+      const deployment = createArchilDeployment({
+        resources: guard.deployment, record, maintenance, checkHealth, region: cfg.region,
+      });
+      return deployment[action](action === 'restore' ? backup : {
+        ...cfg, env: { ...cfg.env, ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIL_REGION: cfg.region },
+      });
+    },
+  });
+  if (result) console.log(JSON.stringify(result, null, 2));
 }
 
 main(process.argv.slice(2)).catch(() => {
-  console.error('Deployment command failed. Check the deployment record before retrying.');
+  console.error('Deployment refused or incomplete. Check the settings and confirmed plan before retrying.');
   process.exitCode = 1;
 });

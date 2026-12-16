@@ -1,0 +1,120 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+
+const LIVE_NAMES = Object.freeze({
+  data: 'archie-data', backups: 'archie-backups', keeperDisk: 'archie-keeper', database: 'archie-db',
+  app: 'archie', keeper: 'archie-keeper', restoreDisk: 'archie-restore-data', restoreDatabase: 'archie-restore-db',
+});
+const SERVICE_ENV = new Set([
+  'ARCHIE_VAULT_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
+  'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
+  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN',
+]);
+const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
+const text = (v) => typeof v === 'string' && v.length > 0 && !/[\r\n\0]/.test(v);
+const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const only = (entry, fields) => object(entry) && Object.keys(entry).every((field) => fields.has(field));
+
+export function parseHostingSettings(raw) {
+  try {
+    const cfg = JSON.parse(raw);
+    if (!only(cfg, FIELDS) || !text(cfg.apiKey) || !text(cfg.runtimeApiKey) || cfg.apiKey === cfg.runtimeApiKey
+        || cfg.region !== 'aws-us-west-2' || typeof cfg.keeper !== 'boolean'
+        || !text(cfg.source) || !/^ghcr\.io\/luca-archil\/archie-bot\/archie-host@sha256:[a-f0-9]{64}$/.test(cfg.source)
+        || !only(cfg.registryAuth, new Set(['username', 'password']))
+        || !text(cfg.registryAuth.username) || !text(cfg.registryAuth.password)
+        || !only(cfg.env, SERVICE_ENV) || !Object.values(cfg.env).every((v) => typeof v === 'string' && !/[\r\n\0]/.test(v))
+        || !['live', 'test'].includes(cfg.mode)
+        || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
+        || (cfg.migrationPolicy !== undefined && cfg.migrationPolicy !== 'backward-compatible')) {
+      throw new Error();
+    }
+    return cfg;
+  } catch {
+    // JSON errors can contain the bytes that failed to parse.
+    throw new Error('Invalid private hosting settings');
+  }
+}
+
+export async function readHostingSettings(file) {
+  try { return parseHostingSettings(await readFile(file, 'utf8')); }
+  catch { throw new Error('Invalid private hosting settings'); }
+}
+
+export function hostingNames({ mode, deployment }) {
+  if (mode === 'live' && deployment === 'live') return LIVE_NAMES;
+  if (mode !== 'test' || !/^[a-z0-9]{8,20}$/.test(deployment)) throw new Error('Invalid hosting namespace');
+  const prefix = `archie-test-${deployment}`;
+  return Object.freeze(Object.fromEntries(Object.entries(LIVE_NAMES).map(([slot, name]) => [
+    slot, name === 'archie' ? prefix : `${prefix}-${name.slice('archie-'.length)}`,
+  ])));
+}
+
+function ordered(value) {
+  if (Array.isArray(value)) return value.map(ordered);
+  if (!object(value)) return value;
+  return Object.fromEntries(Object.keys(value).sort().map((name) => [name, ordered(value[name])]));
+}
+
+const mac = (key, value) => createHmac('sha256', key).update(JSON.stringify(ordered(value))).digest('hex');
+const immutable = (state, cfg) => state.version === 2 && state.mode === cfg.mode
+  && state.region === cfg.region && state.deployment === cfg.deployment && object(state.entries) && Array.isArray(state.retainedImages);
+
+export function authenticatedRecord(storage, cfg) {
+  let entries;
+  let retainedImages;
+  function load() {
+    if (!entries) throw new Error('Read the guarded deployment record first');
+    return entries;
+  }
+
+  return {
+    get entries() { return load(); },
+    get retainedImages() { return retainedImages; },
+    retainImage(image) { retainedImages.push(image); },
+    async read() {
+      const signed = await storage.read();
+      if (Object.keys(signed).length === 0) {
+        entries = {};
+        retainedImages = [];
+        return {};
+      }
+      const { seal, body } = signed;
+      if (!object(body) || !immutable(body, cfg) || typeof seal !== 'string' || !/^[a-f0-9]{64}$/.test(seal)
+          || !timingSafeEqual(Buffer.from(seal, 'hex'), Buffer.from(mac(cfg.apiKey, body), 'hex'))) {
+        throw new Error('The deployment record does not match the confirmed account, region and mode');
+      }
+      entries = body.entries;
+      retainedImages = body.retainedImages;
+      return body;
+    },
+    async write(value) {
+      const body = { ...value, version: 2, mode: cfg.mode, region: cfg.region, deployment: cfg.deployment, entries: load(), retainedImages };
+      await storage.write({ body, seal: mac(cfg.apiKey, body) });
+    },
+  };
+}
+
+export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
+  if (!['create', 'update', 'restore', 'cleanup'].includes(action)) throw new Error('Unknown hosting action');
+  if (action === 'cleanup' && cfg.mode !== 'test') throw new Error('Cleanup only accepts a test rehearsal');
+  if (action === 'restore' && !/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(backup ?? '')) {
+    throw new Error('Use a completed timestamped backup name');
+  }
+  const names = hostingNames(cfg);
+  const recorded = Object.entries(state.entries ?? {}).map(([slot, item]) => [slot, item.kind, item.name, item.id, item.createdAt]);
+  const plan = {
+    action, mode: cfg.mode, deployment: cfg.deployment, region: cfg.region,
+    release: revision, record: resolve(recordFile), source: cfg.source, keeper: cfg.keeper,
+    names, recorded, ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
+  };
+  // Bind to all settings, including credentials and the exact journal. Only
+  // the commitment is printed, never credential values or their raw hashes.
+  const fingerprint = createHash('sha256').update(mac(cfg.apiKey, { plan, cfg, state })).digest('hex');
+  return { ...plan, fingerprint };
+}
+
+export function confirmHostingPlan(plan, confirmed) {
+  if (plan.fingerprint !== confirmed) throw new Error('The current hosting plan requires its confirmed fingerprint');
+}
