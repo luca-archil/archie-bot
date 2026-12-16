@@ -1,9 +1,10 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { NotFromSurface, ACTION_MAX } from '@archie/core';
+import { NotFromSurface, ACTION_MAX, split as cut } from '@archie/core';
 
 const SKEW_S = 5 * 60;
 const TEXT_IN = 20_000;
+const FAILED = 'Archie could not finish that. Try again in a moment.';
 /** One message. Slack takes more, but shows long ones badly. */
 export const TEXT_OUT = 3500;
 /** One block of a card. Slack takes no more. */
@@ -16,20 +17,7 @@ const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&
 /** A bot's words can't ping people or channels, or hide a link's address: Slack's markup needs < and >. */
 const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-/** Cut at line or word ends where possible, never inside a character. */
-export function split(text, max = TEXT_OUT) {
-  const out = [];
-  let rest = text;
-  while (rest.length > max) {
-    const part = rest.slice(0, max);
-    let at = Math.max(part.lastIndexOf('\n'), part.lastIndexOf(' '));
-    if (at < max / 2) at = /[\uD800-\uDBFF]$/.test(part) ? max - 1 : max;
-    out.push(rest.slice(0, at).trimEnd());
-    rest = rest.slice(at).trimStart();
-  }
-  if (rest || !out.length) out.push(rest);
-  return out;
-}
+export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /**
  * One app in one workspace.
@@ -38,6 +26,20 @@ export function split(text, max = TEXT_OUT) {
  */
 export function createSlack({ appId, teamId, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now }) {
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
+
+  const responseUrls = new WeakMap();
+  const answer = (text) => (text ? { response_type: 'ephemeral', text: escape(text) } : {});
+
+  function withResponse(incoming, value) {
+    if (incoming && typeof value === 'string') {
+      const url = URL.parse(value);
+      if (url?.origin === 'https://hooks.slack.com' && !url.username && !url.password &&
+          /^\/(commands|actions)\//.test(url.pathname)) {
+        responseUrls.set(incoming, url.href);
+      }
+    }
+    return incoming;
+  }
 
   function verify(headers, raw) {
     if (!signingSecret) throw new TypeError('no Slack signing secret');
@@ -82,10 +84,10 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
     if (p?.type !== 'block_actions' || p.api_app_id !== appId || p.team?.id !== teamId || !p.user?.id || !p.trigger_id || !channelId || !messageId) return null;
     if (p.user.team_id && p.user.team_id !== teamId) return null;
     if (typeof action !== 'string' || !action || action.length > ACTION_MAX) return null;
-    return {
+    return withResponse({
       kind: 'press', dedupeKey: `slack:press:${p.trigger_id}`, surface: 'slack', workspaceId: teamId, externalUserId: p.user.id, action,
       message: { channelId, messageId, ...(threadId ? { threadId } : {}), card: true },
-    };
+    }, p.response_url);
   }
 
   function blocksOf(text, buttons) {
@@ -120,7 +122,7 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
         const f = new URLSearchParams(text);
         if (f.has('payload')) return press(f.get('payload'));
         if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id') || !f.get('trigger_id')) return null;
-        return { kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) };
+        return withResponse({ kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) }, f.get('response_url'));
       }
       let body;
       try { body = JSON.parse(text); } catch { throw new NotFromSlack('not JSON'); }
@@ -140,7 +142,28 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
       };
     },
 
-    answer: (text) => (text ? { response_type: 'ephemeral', text: escape(text) } : {}),
+    answer,
+    defer: (incoming) => incoming.kind === 'press' || responseUrls.has(incoming) ? {} : null,
+    async finish(incoming, text, failed) {
+      const message = failed ? FAILED : text;
+      if (!message) return;
+      const url = responseUrls.get(incoming);
+      if (!url) return send(await open(incoming.externalUserId), null, message);
+      // The callback URL is its own credential. Keep it out of routing state
+      // and logs, and send it neither the bot token nor a redirect.
+      const body = answer(message);
+      if (incoming.kind === 'press') body.replace_original = false;
+      try {
+        const response = await fetch(url, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+          headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(body),
+        });
+        await response.body?.cancel();
+        if (!response.ok) throw new Error('Slack rejected the deferred response');
+      } catch {
+        throw new Error('Slack deferred response failed');
+      }
+    },
     parts: (text) => split(text),
 
     /** Post in a thread. Returns what edit() needs. */

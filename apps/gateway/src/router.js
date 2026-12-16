@@ -64,7 +64,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
       return { later: async () => {
         // The link signs in whoever is logged in to Slack as this person, so it only ever goes to their own messages.
         await surface.dm(m, `${why}\n${url}\nIt works once, for 15 minutes, and only for you.`);
-        if (!m.private) await surface.whisper(m, 'I sent you a direct message.');
+        if (!m.private && !surface.whispersByDm) await surface.whisper(m, 'I sent you a direct message.');
       } };
     }
     if (!ready.length) return say('Your bot isn\'t ready yet. Give it a minute, or finish making it with /archie new.');

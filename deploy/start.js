@@ -1,7 +1,7 @@
 // Runs the whole of archie-bot as one service behind one port: gateway, worker and web, each in its own process.
 // For hosts that give a service one address and one start command. Nothing in the apps depends on this file.
 //
-// - /slack/… goes to the gateway, everything else to web, its websocket too. Nothing is read or changed on the way:
+// - /slack/… and /discord/… go to the gateway, everything else to web, its websocket too. Nothing is read or changed on the way:
 //   Slack signs the exact body, and the terminal's bytes belong to the person typing them.
 // - /healthz asks each time: gateway and web have to answer, and the worker has to have said lately that it and the
 //   database are there. So a program that hangs is noticed too.
@@ -127,7 +127,7 @@ export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answer
   return { server, stop, done };
 }
 
-const target = (url) => (url.startsWith('/slack/') ? 'gateway' : 'web');
+const target = (url) => (/^\/(slack|discord)\//.test(url) ? 'gateway' : 'web');
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const service = start();
