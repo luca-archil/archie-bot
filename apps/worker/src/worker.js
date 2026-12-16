@@ -253,7 +253,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     await claim.check();
     const signedOut = !!result?.loginExpired;
     const now = new Date();
-    const quota = quotaReset(result?.limitHit, now);
+    const quota = result?.status === 'failed' ? quotaReset(result.limitHit, now) : null;
     const limited = result?.status !== 'succeeded' && !!result?.limitHit;
     const short = signedOut ? 'Your Claude login expired.' : limited ? 'Your Claude plan reached its usage limit.' : null;
     const undelivered = short ? (asked ? await tell(short) : null) : await tell(result?.reply || SAY.failed);

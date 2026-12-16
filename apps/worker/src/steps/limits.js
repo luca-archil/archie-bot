@@ -6,7 +6,7 @@ const RECOVERY_WINDOW_MS = 5 * 60_000;
 const RETRY_LOGIN_MS = 60_000;
 
 export function quotaReset(limitHit, now) {
-  if (!limitHit) return null;
+  if (!limitHit || typeof limitHit !== 'object') return null;
   const reset = Date.parse(limitHit.resetsAt);
   const known = Number.isFinite(reset) && reset > +now;
   return { known, until: new Date(known ? reset : +now + RETRY_UNKNOWN_MS) };
