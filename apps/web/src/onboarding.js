@@ -4,6 +4,8 @@
 // Hard gate (plan step 4): a real Claude login or key may be used only in a sandbox made from the image that passed the
 // gate. Otherwise signIn, check and setKey are refused. The provisioner checks the user's own sandbox again.
 
+import { VaultWriteUncertain } from './vault.js';
+
 export const MAX_BOTS = 3; // free plan
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/; // as in the bots table
 const JOB_MAX = 4000;
@@ -70,6 +72,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
     const status = (await keyRow(userId))?.status;
     if (status === 'revoked') await dropKey(userId);
     if (status === 'error') {
+      await vault?.confirm?.();
       await provisioner.applyClaudeKey(userId);
       await keyStands(userId);
     }
@@ -215,6 +218,15 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
         else await db.query("DELETE FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
         return ['busy', 'error'].includes(r.reason) ? { ...r, reason: 'key_unchecked' } : r;
       } catch (err) {
+        if (err instanceof VaultWriteUncertain && old) {
+          // Put back the previous key durably before lifting the key-use fence.
+          // If the disk still fails, leave the change pending.
+          try { await vault.set(ref, old); }
+          catch (e) {
+            log('key not settled', { user: userId, error: e.name });
+            throw err;
+          }
+        }
         await settleKey(userId).catch((e) => log('key not settled', { user: userId, error: e.name }));
         throw err;
       }
