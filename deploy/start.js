@@ -14,6 +14,7 @@ import net from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startBackups } from './backup.js';
+import { startPeerChecks } from './keeper.js';
 
 const app = (name) => fileURLToPath(new URL(`../apps/${name}/src/main.js`, import.meta.url));
 const APPS = { gateway: app('gateway'), worker: app('worker'), web: app('web') };
@@ -37,6 +38,7 @@ export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answer
   if (env.ARCHIE_SANDBOX_IMAGE_ID?.trim() && env.ARCHIE_SANDBOX_IMAGE_ID.trim() === env.ARCHIE_GATE_PASSED_IMAGE_ID?.trim() && !env.ARCHIL_API_KEY?.trim()) {
     throw new Error('Bot execution requires ARCHIL_API_KEY');
   }
+  const stopPeer = env.ARCHIE_KEEPER_URL && startPeerChecks({ url: env.ARCHIE_KEEPER_URL, log });
   const saveLog = diskLogs(env.ARCHIE_LOG_DIR, log);
   const ports = {}; // of the programs that are up; the worker has none
   let beatAt = -Infinity; // when the worker last spoke up
@@ -167,6 +169,7 @@ export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answer
     if (stopping) return;
     stopping = true;
     clearInterval(watchdog);
+    if (stopPeer) stopPeer();
     clearTimeout(firstHealth);
     clearInterval(logPrune);
     for (const request of waiting) request.cancel();
