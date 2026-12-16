@@ -86,7 +86,10 @@ export function createDuePicker({ db, allowed = () => false, fetchPage = createP
          AND b.id = t.bot_id AND ${READY} RETURNING t.last_hash`,
         [trigger.id, trigger.due_token, new Date(next), claim]);
       if (!taken) return;
-      const admitted = () => invited(trigger.user_id);
+      const admitted = async () => (await invitedOwners(
+        `SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id
+         WHERE t.id = $1 AND t.enabled AND t.watch_claim = $2 AND b.user_id = i.user_id AND ${READY}`,
+        [trigger.id, claim])).length > 0;
       if (!await admitted()) return releaseWatch(trigger, claim);
       let page = null;
       try { page = await fetchPage(trigger.spec.url, { admitted }); } catch (err) {
