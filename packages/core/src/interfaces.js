@@ -101,7 +101,7 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * stops nothing. `run` is { id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, to, attempts }; `to` is where
  * its answer goes: reply_to, or for a background run the bot's home_channel.
  * @typedef {(o: { db: object, surfaces: Record<string, Surface>, origin: string, log: (event: string, fields?: object) => void,
- *   allowed: (who: { surface: string, externalUserId: string }) => boolean }) => Step} CreateStep   allowed: the invite list. A
+ *   allowed: (who: { surface: string, externalUserId: string }) => boolean, watchAllowed: (who: { surface: string, externalUserId: string }) => boolean }) => Step} CreateStep   allowed: the invite list. A
  *   step asks it before doing anything for someone outside a run; for a user's id, isInvited() in @archie/web/access
  *
  * @typedef {object} Step

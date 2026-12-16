@@ -1,0 +1,72 @@
+name: Archil service image
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --pull --tag archie-host:check .
+      - name: Start with a disposable PostgreSQL
+        run: |
+          network=archie-image-check
+          db=archie-image-db
+          app=archie-image-app
+          trap 'docker rm -f "$app" "$db" >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true' EXIT
+          docker network create "$network"
+          docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=fixture public.ecr.aws/docker/library/postgres:17
+          for attempt in {1..30}; do
+            if docker exec "$db" pg_isready -h 127.0.0.1; then break; fi
+            sleep 1
+          done
+          docker exec "$db" pg_isready -h 127.0.0.1
+          export DATABASE_URL="postgresql://postgres:fixture@$db:5432/postgres"
+          docker run --rm --network "$network" -e DATABASE_URL archie-host:check npm run migrate
+          docker run --rm archie-host:check sh -ec 'flock --version; pg_dump --version'
+          docker run -d --name "$app" --network "$network" -e DATABASE_URL -p 127.0.0.1::8080 archie-host:check
+          address=$(docker port "$app" 8080/tcp)
+          for attempt in {1..30}; do
+            if curl --fail --silent --max-time 2 "http://$address/healthz"; then exit 0; fi
+            sleep 1
+          done
+          docker logs "$app"
+          exit 1
+      - name: Save the tested image for the publishing job
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save archie-host:check -o archie-host.tar
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: archie-host-image
+          path: archie-host.tar
+          retention-days: 1
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: archie-host-image
+      - name: Publish the tested commit image to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/archie-host:$GITHUB_SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker load --input archie-host.tar
+          docker tag archie-host:check "$image"
+          docker push "$image"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$image" >> "$GITHUB_STEP_SUMMARY"
