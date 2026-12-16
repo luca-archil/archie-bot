@@ -1,5 +1,6 @@
 // Stands in for one of the three programs. Says what it was asked, byte for byte, and does what TEST_<NAME> tells it to.
 import http from 'node:http';
+import { writeFile } from 'node:fs/promises';
 
 const name = process.argv[1].match(/(gateway|worker|web)\.mjs$/)[1];
 const how = process.env[`TEST_${name.toUpperCase()}`];
@@ -10,6 +11,9 @@ const server = http.createServer(async (req, res) => {
   if (req.url.endsWith('/exit')) process.exit(0);
   if (req.url.endsWith('/hang')) for (;;);
   if (req.url === '/healthz') { res.end(); return; }
+  if (req.url === '/slack/events' && process.env.TEST_RECEIPT_FILE) {
+    await writeFile(process.env.TEST_RECEIPT_FILE, Buffer.concat(parts));
+  }
   res.writeHead(207, { 'x-from': name, 'set-cookie': ['a=1', 'b=2'] });
   res.end(JSON.stringify({ name, method: req.method, url: req.url, headers: req.rawHeaders, body: Buffer.concat(parts).toString('base64'), env: { origin: process.env.ARCHIE_WEB_URL, host: process.env.ARCHIE_HOST } }));
 });
@@ -20,7 +24,9 @@ server.on('upgrade', (req, socket, head) => {
   socket.pipe(socket);
 });
 if (how === 'fail') process.exit(3);
-if (how !== 'slow') server.listen(0, '127.0.0.1', () => up(server.address().port));
-else setInterval(() => {}, 1000);
+const listen = () => server.listen(0, '127.0.0.1', () => up(server.address().port));
+if (how === 'slow') setInterval(() => {}, 1000);
+else if (how === 'delayed') setTimeout(listen, 500);
+else listen();
 process.on('disconnect', () => process.kill(process.pid, 'SIGTERM'));
 process.on('SIGTERM', () => { if (how === 'stubborn') return; console.log(`${name} told to stop`); process.exit(0); });
