@@ -19,14 +19,19 @@ const only = (entry, fields) => object(entry) && Object.keys(entry).every((field
 export function parseHostingSettings(raw) {
   try {
     const cfg = JSON.parse(raw);
-    if (!only(cfg, FIELDS) || !text(cfg.apiKey) || !text(cfg.runtimeApiKey) || cfg.apiKey === cfg.runtimeApiKey
+    if (!only(cfg, FIELDS) || !text(cfg.apiKey) || !text(cfg.runtimeApiKey)) throw new Error();
+    // The control plane accepts the bearer key with or without this prefix.
+    const operatorKey = cfg.apiKey.replace(/^key-/, '');
+    const runtimeKey = cfg.runtimeApiKey.replace(/^key-/, '');
+    const includesArchilKey = (value) => value.includes(operatorKey) || value.includes(runtimeKey);
+    if (!operatorKey || !runtimeKey || operatorKey === runtimeKey
         || cfg.region !== 'aws-us-west-2' || typeof cfg.keeper !== 'boolean'
         || !text(cfg.source) || !/^ghcr\.io\/luca-archil\/archie-bot\/archie-host@sha256:[a-f0-9]{64}$/.test(cfg.source)
         || !only(cfg.registryAuth, new Set(['username', 'password']))
         || !text(cfg.registryAuth.username) || !text(cfg.registryAuth.password)
         || !only(cfg.env, SERVICE_ENV) || !Object.values(cfg.env).every((v) => typeof v === 'string'
-          && !/[\r\n\0]/.test(v) && !v.includes(cfg.apiKey) && !v.includes(cfg.runtimeApiKey))
-        || [cfg.registryAuth.username, cfg.registryAuth.password].some((v) => v.includes(cfg.apiKey) || v.includes(cfg.runtimeApiKey))
+          && !/[\r\n\0]/.test(v) && !includesArchilKey(v))
+        || [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey)
         || !['live', 'test'].includes(cfg.mode)
         || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
         || (cfg.migrationPolicy !== undefined && cfg.migrationPolicy !== 'backward-compatible')) {
