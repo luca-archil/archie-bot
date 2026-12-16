@@ -51,6 +51,7 @@ for (const kind of ['command', 'press']) {
     const path = kind === 'press' ? 'actions' : 'commands';
     const callback = `https://hooks.slack.com/${path}/T1/1/stand-in`;
     const release = Promise.withResolvers();
+    const received = [];
     const followUp = Promise.withResolvers();
     const slack = createSlack({ ...fake, async fetch(url, init) {
       followUp.resolve({ url, init });
@@ -58,9 +59,8 @@ for (const kind of ['command', 'press']) {
     } });
     const config = loadConfig({});
     const server = createGateway(config, { surfaces: { slack }, async route(incoming) {
+      received.push(incoming);
       await release.promise;
-      assert.equal(incoming.kind, kind);
-      assert.ok(!Object.values(incoming).includes(callback));
       if (kind === 'press') throw new Error('stand-in handler failure');
       return { answer: 'A private <answer>' };
     } });
@@ -83,6 +83,9 @@ for (const kind of ['command', 'press']) {
     const { url, init } = await Promise.race([
       followUp.promise, new Promise((_, reject) => { setTimeout(() => reject(new Error('missing follow-up')), 2500).unref(); }),
     ]);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].kind, kind);
+    assert.ok(!Object.values(received[0]).includes(callback));
     assert.equal(url, callback);
     assert.equal(init.method, 'POST');
     assert.equal(init.redirect, 'error');
