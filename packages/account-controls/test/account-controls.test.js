@@ -528,3 +528,29 @@ test('a second worker sees the quota while the first worker is still sending its
     await Promise.all([a.stop(), b.stop()]);
   }
 });
+
+test('without provisioning, resource-free accounts can delete and unresolved changes stay pending', async (t) => {
+  const f = await fixture(t);
+  await f.rows(`INSERT INTO user_locks (user_id, busy_id, busy_until)
+    VALUES ($1, gen_random_uuid(), now() - interval '1 minute')`, [f.other]);
+  await f.rows(`INSERT INTO surface_events (dedupe_key, answer, created_at)
+    VALUES ('expired-legacy', 'old response', now() - interval '31 days'),
+           ('recent-legacy', 'recent response', now() - interval '29 days')`);
+  await f.route(confirmation);
+  await f.route(confirmation, f.other);
+  const deleted = [];
+  const worker = createWorker({ db: f.db, pollMs: 10, leaseMs: 1000, surfaces: {
+    slack: { dm: async (to, text) => { deleted.push([to.externalUserId, text]); } },
+  } });
+  try {
+    await worker.start();
+    await until(() => deleted.length, 'database-only deletion sent its confirmation');
+    await until(() => f.one("SELECT id FROM chores WHERE user_id = $1 AND status = 'queued' AND attempts = 1", [f.other]), 'the unresolved change is pending');
+    assert.deepEqual(deleted, [['U1', 'Your archie account is gone.']]);
+    assert.equal(await f.one('SELECT 1 FROM users WHERE id = $1', [f.user]), undefined);
+    assert.ok((await f.one('SELECT deleting_at FROM users WHERE id = $1', [f.other])).deleting_at);
+    assert.deepEqual(await f.rows('SELECT dedupe_key FROM surface_events ORDER BY dedupe_key'), [{ dedupe_key: 'recent-legacy' }]);
+  } finally {
+    await worker.stop();
+  }
+});

@@ -26,6 +26,15 @@ async function revokeWithin(revoke, userId, claim, timeoutMs) {
   }
 }
 
+// If cleanup is unconfigured, only owners with no recorded or unresolved
+// sandbox work can be removed without it. Also verify this at final deletion.
+const needsProvisioner = `(u.sandbox_id IS NOT NULL OR u.profile_disk_id IS NOT NULL OR u.home_disk_id IS NOT NULL
+  OR EXISTS (SELECT 1 FROM bots b WHERE b.user_id = u.id AND b.disk_id IS NOT NULL)
+  OR EXISTS (SELECT 1 FROM run_launches r WHERE r.user_id = u.id)
+  OR EXISTS (SELECT 1 FROM user_locks l WHERE l.user_id = u.id AND
+    (l.busy_id IS NOT NULL OR l.change_until > clock_timestamp()
+      OR EXISTS (SELECT 1 FROM jsonb_each(l.runs) r WHERE (r.value)::numeric > extract(epoch FROM clock_timestamp()) * 1000))))`;
+
 /** Run under the worker's existing job claim. Connectors supply best-effort revokers. */
 export function createDeleteAccount({ db, provisioner, vault, revokers = [], tell, ownershipError = OwnershipError, revokeTimeoutMs = REVOCATION_TIMEOUT_MS, log = () => {} }) {
   const query = (sql, params) => db.query(sql, params);
@@ -34,12 +43,15 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
     const live = "id = $1 AND claim_id = $2 AND user_id = $3 AND kind = 'delete_user' AND status = 'running' AND lease_until > clock_timestamp()";
     try {
       await claim.check();
-      if (!provisioner) throw new Error('Provisioner unavailable for account deletion');
-      const { rows: [credentials] } = await query(
-        `SELECT EXISTS (SELECT 1 FROM connections WHERE user_id = $1
-          AND (provider = 'anthropic' OR secret_ref IS NOT NULL)) AS saved`, [job.user_id]);
-      if (credentials.saved && !vault) throw new Error('Vault unavailable for account deletion');
-      await provisioner.settle(job.user_id, { claim: claim.check, deleting: true });
+      const { rows: [owner] } = await query(
+        `SELECT ${needsProvisioner} AS resources,
+          EXISTS (SELECT 1 FROM connections WHERE user_id = u.id
+            AND (provider = 'anthropic' OR secret_ref IS NOT NULL)) AS saved
+         FROM users u WHERE u.id = $1 AND u.deleting_at IS NOT NULL`, [job.user_id]);
+      if (!owner) return;
+      if (owner.saved && !vault) throw new Error('Vault unavailable for account deletion');
+      if (owner.resources && !provisioner) throw new Error('Provisioner unavailable for account deletion');
+      await provisioner?.settle(job.user_id, { claim: claim.check, deleting: true });
       const { rows: unsettled } = await query('SELECT 1 FROM run_launches WHERE user_id = $1 LIMIT 1', [job.user_id]);
       if (unsettled.length) throw new Error('The account still has an unconfirmed launch');
       await claim.check();
@@ -56,7 +68,7 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
       }
 
       await claim.check();
-      await provisioner.deleteUser(job.user_id, { claim: claim.check });
+      await provisioner?.deleteUser(job.user_id, { claim: claim.check });
       const { rows: keys } = await query(
         `SELECT DISTINCT c.secret_ref FROM connections c
          WHERE c.user_id = $1 AND c.secret_ref IS NOT NULL
@@ -78,7 +90,9 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
            WHERE i.user_id = o.user_id AND (l.surface, l.workspace_id, l.external_user_id)
              = (i.surface, i.workspace_id, i.external_user_id)
          )
-         DELETE FROM users u USING owner o WHERE u.id = o.user_id AND u.deleting_at IS NOT NULL RETURNING u.id`, ids);
+         DELETE FROM users u USING owner o WHERE u.id = o.user_id AND u.deleting_at IS NOT NULL
+           AND ($4 OR NOT ${needsProvisioner}) RETURNING u.id`, [...ids, !!provisioner]);
+      if (!gone.length && !provisioner) throw new Error('Provisioner unavailable for account deletion');
       if (!gone.length) return;
     } catch (err) {
       await claim.check();

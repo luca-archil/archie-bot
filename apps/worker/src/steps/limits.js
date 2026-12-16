@@ -50,7 +50,6 @@ It works once, for 15 minutes, and only for you.`;
 
 /** Worker decisions. A reply means finish the foreground run without starting Claude. */
 export function createLimitStep({ db, notify, log = () => {}, clock = Date.now }) {
-  let purgeAt = 0;
   let noticesAt = 0;
   let checking = null;
 
@@ -98,10 +97,6 @@ export function createLimitStep({ db, notify, log = () => {}, clock = Date.now }
 
     async tick() {
       const now = clock();
-      if (now >= purgeAt) {
-        await db.query("DELETE FROM surface_events WHERE user_id IS NULL AND created_at < $1::timestamptz - interval '30 days'", [new Date(now)]);
-        purgeAt = now + 3_600_000;
-      }
       if (!checking && now >= noticesAt) {
         noticesAt = now + 1000;
         checking = pendingNotices(now).catch((err) => log('Claude notice check failed', { error: err.name }))

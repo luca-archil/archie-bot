@@ -398,7 +398,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       .finally(() => { busy.delete(p); if (running) wake(0); });
     busy.add(p);
   }
+  let purgeAt = 0;
   async function poll() {
+    const now = Date.now();
+    if (now >= purgeAt) {
+      await rows("DELETE FROM surface_events WHERE user_id IS NULL AND created_at < now() - interval '30 days'");
+      purgeAt = now + 3_600_000;
+    }
     await rows(`UPDATE chores c SET status = CASE WHEN c.kind <> 'delete_user' AND u.deleting_at IS NOT NULL THEN 'failed' ELSE 'queued' END,
       claim_id = NULL, lease_until = NULL FROM users u WHERE u.id = c.user_id
         AND ((c.status = 'running' AND c.lease_until < now())
