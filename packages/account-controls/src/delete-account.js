@@ -1,0 +1,77 @@
+import { OwnershipError } from '@archie/provision';
+
+const MAX_DELAY_MS = 60 * 60_000;
+
+function retryDelay(attempts) {
+  return Math.min(MAX_DELAY_MS, 15_000 * 2 ** Math.max(0, Math.min(attempts - 1, 8)));
+}
+
+/** Run under the worker's existing job claim. Connectors supply best-effort revokers. */
+export function createDeleteAccount({ db, provisioner, vault, revokers = [], tell, ownershipError = OwnershipError, log = () => {} }) {
+  const query = (sql, params) => db.query(sql, params);
+  return async (job, claim) => {
+    const ids = [job.id, job.claim_id, job.user_id];
+    const live = "id = $1 AND claim_id = $2 AND user_id = $3 AND kind = 'delete_user' AND status = 'running' AND lease_until > now()";
+    try {
+      await claim.check();
+      await provisioner.settle(job.user_id);
+      const { rows: unsettled } = await query('SELECT 1 FROM run_launches WHERE user_id = $1 LIMIT 1', [job.user_id]);
+      if (unsettled.length) throw new Error('The account still has an unconfirmed launch');
+      await claim.check();
+      if (revokers.length) {
+        const { rows: attempt } = await query(
+          `UPDATE users SET tools_revocation_attempted_at = now() WHERE id = $3 AND deleting_at IS NOT NULL
+           AND tools_revocation_attempted_at IS NULL AND EXISTS (SELECT 1 FROM chores WHERE ${live}) RETURNING 1`, ids);
+        if (attempt.length) {
+          for (const revoke of revokers) {
+            await claim.check();
+            try { await revoke(job.user_id, { claim: claim.check }); } catch (err) { log('tool revocation failed during deletion', { error: err.name }); }
+          }
+        }
+      }
+
+      await claim.check();
+      await provisioner.deleteUser(job.user_id, { claim: claim.check });
+      const { rows: keys } = await query(
+        `SELECT DISTINCT c.secret_ref FROM connections c
+         WHERE c.user_id = $1 AND c.secret_ref IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM connections other WHERE other.user_id <> $1 AND other.secret_ref = c.secret_ref)`, [job.user_id]);
+      if (keys.length && !vault) throw new Error('Vault unavailable for account deletion');
+      if (vault) {
+        const refs = new Set([`anthropic/${job.user_id}`, ...keys.map(({ secret_ref }) => secret_ref)]);
+        for (const name of refs) {
+          await claim.check();
+          await vault.delete(name);
+        }
+      }
+      await claim.check();
+      const { rows: gone } = await query(
+        `WITH owner AS (
+           SELECT user_id FROM chores WHERE ${live}
+         ), links AS (
+           DELETE FROM connect_links l USING identities i, owner o
+           WHERE i.user_id = o.user_id AND (l.surface, l.workspace_id, l.external_user_id)
+             = (i.surface, i.workspace_id, i.external_user_id)
+         )
+         DELETE FROM users u USING owner o WHERE u.id = o.user_id AND u.deleting_at IS NOT NULL RETURNING u.id`, ids);
+      if (!gone.length) return;
+    } catch (err) {
+      await claim.check();
+      if (err instanceof ownershipError) {
+        const { rows } = await query(`UPDATE chores SET status = 'failed', claim_id = NULL, lease_until = NULL
+          WHERE ${live} RETURNING id`, ids);
+        if (rows.length) log('account deletion stopped for an ownership mismatch', { user: job.user_id });
+        return;
+      }
+      const { rows } = await query(`UPDATE chores SET status = 'queued', claim_id = NULL, lease_until = NULL,
+        not_before = now() + $4 * interval '1 millisecond' WHERE ${live} RETURNING id`, [...ids, retryDelay(job.attempts)]);
+      if (rows.length) {
+        log('account deletion will retry', { user: job.user_id, error: err.name });
+        if (job.attempts === 10) await tell(job.tell, 'Deleting your account is taking longer than expected. I’ll keep trying.')
+          .catch((err) => log('deletion update not delivered', { error: err.name }));
+      }
+      return;
+    }
+    await tell(job.tell, 'Your archie account is gone.').catch((err) => log('deletion confirmation not delivered', { error: err.name }));
+  };
+}
