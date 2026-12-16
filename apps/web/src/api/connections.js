@@ -1,0 +1,21 @@
+import { ToolError } from '@archie/connectors';
+import { Refused } from '../onboarding.js';
+
+/** The page knows the codes; anything else is a failure of ours. */
+const asked = (work) => async (user, body, { connections, origin }) => {
+  if (!connections) throw new Refused('not_configured');
+  try { return await work(connections, user.id, body, `${origin}/tools/callback`) ?? { ok: true }; } catch (err) {
+    throw err instanceof ToolError ? new Refused(err.code) : err;
+  }
+};
+
+/** The person's outside tools, and which bots may use them. No answer ever has a key in it. @type {Record<string, import('@archie/core').ApiHandler>} */
+export const connections = {
+  'POST /api/tools': asked(async (c, user) => ({ tools: await c.list(user) })),
+  'POST /api/tools/add': asked(async (c, user, { name, url, key }, redirectUri) => {
+    const r = await c.add(user, { name, url, key }, { redirectUri });
+    return r.signIn ? { signIn: r.signIn } : { tool: r };
+  }),
+  'POST /api/tools/allow': asked((c, user, { name, bot, on }) => c.allow(user, name, String(bot ?? ''), on === true)),
+  'POST /api/tools/remove': asked((c, user, { name }) => c.remove(user, name)),
+};

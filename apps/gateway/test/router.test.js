@@ -88,6 +88,16 @@ test('commands: a new one is a line in a list; it gets the person, their bots an
   assert.match(await command(2, ''), /\/archie remind <when>/);
 });
 
+test('/archie connect gives a private link to the page, where the key is typed', async (t) => {
+  const w = await start(t);
+  const who = id();
+  await person('discord', who);
+  const connect = async (n) => (await w.toDiscord({ kind: 'command', dedupeKey: `d:${who}:${n}`, externalUserId: who, text: 'connect' }))[1].data;
+  const first = await connect(1);
+  assert.match(first, /^Connect a tool .*\nhttps:\/\/archie\.example\.com\/#connect=/);
+  assert.equal(await count('surface_events', "dedupe_key = $1 AND answer LIKE '%#connect=%'", [`d:${who}:1`]), 0, 'the link is not kept');
+});
+
 test('a press reaches its handler once even when sent twice, and an unsigned one is refused', async (t) => {
   const got = [];
   const keep = { name: 'keep', handles: (a) => a.startsWith('keep:'), run: async (o) => { got.push(o); return 'Kept.'; } };
