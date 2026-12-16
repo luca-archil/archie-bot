@@ -2,6 +2,7 @@ import { loadConfig, allowList, stopWithLauncher } from '@archie/core';
 import { connectRuntime } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
+import { liveSession } from './live-session.js';
 import { createRouter } from './router.js';
 import { createGateway, listener } from './server.js';
 
@@ -22,7 +23,8 @@ const any = Object.keys(surfaces).length > 0;
 const db = any ? await connectRuntime(config.databaseUrl) : null;
 const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
 const server = createGateway(config, { surfaces, route, log });
-const stops = await Promise.all(Object.values(surfaces).filter((s) => s.listen).map((s) => s.listen(listener(route, log))));
+const stops = await Promise.all(Object.entries(surfaces).filter(([, s]) => s.listen)
+  .map(([name, s]) => s.listen(listener(route, log), liveSession(db, `${name}:${config[name].appId}`))));
 server.listen(config.gateway.port, config.host, () => {
   process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js
   console.log(`gateway listening on :${server.address().port}`);
@@ -34,6 +36,7 @@ server.listen(config.gateway.port, config.host, () => {
   if (any && !config.allowed.length) console.log('nobody can use archie: list people in ARCHIE_ALLOWED_PEOPLE, like slack:U0123ABC');
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
-  server.close(() => process.exit(0));
-  for (const stop of stops) stop().catch(() => {});
+  // Each stop also keeps where its connection was, for the process that comes next.
+  const closed = new Promise((r) => { server.close(r); });
+  Promise.allSettled([closed, ...stops.map((stop) => stop())]).then(() => process.exit(0));
 });
