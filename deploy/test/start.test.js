@@ -2,7 +2,7 @@ import test from 'node:test';
 import { fork, spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -32,7 +32,7 @@ async function run(t, env = {}, { real = false, ...more } = {}) {
 }
 
 test('/slack/ and /discord/ go to the gateway and the rest to web, with the body and headers as they were sent', async (t) => {
-  const s = await run(t, { RENDER_EXTERNAL_URL: 'https://archie.onrender.com' });
+  const s = await run(t, { ARCHIE_WEB_URL: 'https://archie.example.com' });
   await s.ready();
   const body = Buffer.from([0, 255, 13, 10, 123, 34, 226, 130, 172]);
   const sent = ['Host', 'archie.example', 'X-Slack-Signature', 'v0=AbC', 'x-Twice', '1', 'x-Twice', '2', 'Content-Length', String(body.length)];
@@ -52,12 +52,12 @@ test('/slack/ and /discord/ go to the gateway and the rest to web, with the body
     assert.deepEqual(Buffer.from(got.body, 'base64'), body);
     assert.equal(res.statusCode, 207);
     assert.deepEqual(res.headers['set-cookie'], ['a=1', 'b=2']);
-    assert.deepEqual(got.env, { origin: 'https://archie.onrender.com', host: '127.0.0.1' });
+    assert.deepEqual(got.env, { origin: 'https://archie.example.com', host: '127.0.0.1' });
   }
 });
 
-test('ARCHIE_WEB_URL wins over the address the host gives', async (t) => {
-  const s = await run(t, { RENDER_EXTERNAL_URL: 'https://archie.onrender.com', ARCHIE_WEB_URL: 'https://archie.example.com' });
+test('ARCHIE_WEB_URL sets the public address', async (t) => {
+  const s = await run(t, { ARCHIE_WEB_URL: 'https://archie.example.com' });
   await s.ready();
   assert.equal((await (await fetch(s.base)).json()).env.origin, 'https://archie.example.com');
 });
@@ -190,7 +190,7 @@ test('the real programs, Slack only: up, Slack is answered, the page opens, bots
   url.searchParams.set('options', `-c search_path=${db.schema}`);
   const slack = createFakeSlack();
   const s = await run(t, {
-    DATABASE_URL: url.href, RENDER_EXTERNAL_URL: 'https://archie.onrender.com',
+    DATABASE_URL: url.href, ARCHIE_WEB_URL: 'https://archie.example.com',
     SLACK_APP_ID: slack.appId, SLACK_TEAM_ID: slack.teamId, SLACK_SIGNING_SECRET: slack.signingSecret, SLACK_BOT_TOKEN: slack.botToken,
   }, { real: true });
   await s.ready();
@@ -202,8 +202,57 @@ test('the real programs, Slack only: up, Slack is answered, the page opens, bots
   assert.equal((await fetch(`${s.base}/slack/commands`, { ...forged, body: `${forged.body}x` })).status, 401);
   const page = await fetch(s.base);
   assert.equal(page.status, 200);
-  assert.match(page.headers.get('content-security-policy'), /wss:\/\/archie\.onrender\.com/);
+  assert.match(page.headers.get('content-security-policy'), /wss:\/\/archie\.example\.com/);
   s.stop();
   assert.equal(await s.done, 0);
   await db.close();
+});
+
+
+test('a complete Slack event passes through after startup even if Slack hangs up', async (t) => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'archie-start-receipt-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const file = path.join(folder, 'received');
+  const s = await run(t, { TEST_GATEWAY: 'delayed', TEST_RECEIPT_FILE: file });
+  const body = Buffer.from('{"type":"stand-in"}');
+  const req = http.request(`${s.base}/slack/events`, {
+    method: 'POST', headers: { 'content-length': body.length },
+  });
+  req.on('error', () => {});
+  req.end(body);
+  await once(req, 'finish');
+  req.destroy();
+  await s.ready();
+  for (let i = 0; i < 100; i++) {
+    try { assert.deepEqual(await readFile(file), body); return; } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  assert.fail('gateway did not receive the buffered Slack event');
+});
+
+test('a request waits for startup and receives 503 if the wait expires', async (t) => {
+  const ready = await run(t, { TEST_WEB: 'delayed' });
+  assert.equal((await fetch(ready.base)).status, 207);
+  const slow = await run(t, { TEST_WEB: 'slow' }, { startupMs: 80 });
+  assert.equal((await fetch(slow.base)).status, 503);
+});
+
+test('a service that goes unhealthy after startup exits for replacement', async (t) => {
+  const s = await run(t, { TEST_WORKER: 'once' }, { beatMs: 600, watchdogMs: 25, unhealthyMs: 75 });
+  await s.ready();
+  assert.equal(await s.done, 1);
+  assert.ok(s.lines.some((line) => line.includes('unhealthy for too long')));
+});
+
+test('launcher requires the Archil key for the configured bot image and retains seven days of logs', async (t) => {
+  assert.throws(() => start({ env: { ARCHIE_SANDBOX_IMAGE_ID: 'stand-in', ARCHIE_GATE_PASSED_IMAGE_ID: 'stand-in' } }), /requires ARCHIL_API_KEY/);
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'archie-start-logs-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  await writeFile(path.join(folder, '2000-01-01.log'), 'old');
+  await writeFile(path.join(folder, 'unrelated.txt'), 'keep');
+  const s = await run(t, { ARCHIE_LOG_DIR: folder });
+  await s.ready();
+  await assert.rejects(readFile(path.join(folder, '2000-01-01.log')), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(folder, 'unrelated.txt'), 'utf8'), 'keep');
+  assert.match(await readFile(path.join(folder, `${new Date().toISOString().slice(0, 10)}.log`), 'utf8'), /start: listening/);
 });
