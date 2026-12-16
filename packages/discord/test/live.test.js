@@ -72,18 +72,23 @@ test('live: a connection that went quiet, or a session Discord forgot, is replac
   assert.deepEqual(texts(), ['unheard', 'fresh']);
 });
 
-test('live: a message is kept while it can\'t be handled, in order, and stopping doesn\'t wait for it', async (t) => {
+test('live: a message is kept while it can\'t be handled, in order', async (t) => {
   let away = 3;
   const got = [];
-  const { fake, stop } = await start(t, { onIncoming: async (m) => { if (away-- > 0) throw new Error('database away'); got.push(m.text); } });
+  const { fake } = await start(t, { onIncoming: async (m) => { if (away-- > 0) throw new Error('database away'); got.push(m.text); } });
   await until(fake.connected, 'connected');
   fake.dmFrom('1', 'one');
   fake.dmFrom('1', 'two');
   await until(() => got.length === 2, 'both');
   assert.deepEqual(got, ['one', 'two']);
-  away = Infinity;
+});
+
+test('live: stopping doesn\'t wait for a message that can\'t be handled', async (t) => {
+  let tried = 0;
+  const { fake, stop } = await start(t, { live: { waitMs: 10_000 }, onIncoming: async () => { tried++; throw new Error('database away'); } });
+  await until(fake.connected, 'connected');
   fake.dmFrom('1', 'three');
-  await pause(100);
+  await until(() => tried, 'tried');
   const from = Date.now();
   await stop();
   assert.ok(Date.now() - from < 1000);

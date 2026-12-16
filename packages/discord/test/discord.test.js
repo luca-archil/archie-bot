@@ -49,6 +49,8 @@ test('discord: a mention is answered in a thread on it, a thread goes on, and wi
   await discord.reply({ channelId: '300', threadId: '55' }, 'two');
   assert.deepEqual(fake.texts('55'), ['one', 'two']);
   assert.equal(fake.calls.filter(([, p]) => p.endsWith('/threads')).length, 1);
+  await Promise.all(['a', 'b'].map((x) => discord.reply({ channelId: '300', threadId: '57' }, x)));
+  assert.deepEqual(fake.texts('57').sort(), ['a', 'b'], 'both found no thread, one started it');
   fake.channels.get('300').noThreads = true;
   await discord.reply({ channelId: '300', threadId: '56' }, 'three');
   assert.deepEqual(fake.messages.at(-1).answers, '56');

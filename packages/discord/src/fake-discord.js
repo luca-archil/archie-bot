@@ -16,7 +16,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
   const commands = new Map();
   const sessions = new Map(); // id -> { seq, sent: [event], ws }
   const seen = []; // what was said on the live connection: [op, d]
-  let n = 1000;
+  let n = Date.now() * 1000; // ids are never used twice, also not by another fake
   let busy = 0;
   let server;
   let silent = false;

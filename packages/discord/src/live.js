@@ -110,11 +110,12 @@ export function openLive({ address, token, intents, handle, log = () => {}, now 
     };
     ws.onclose = ({ code }) => {
       if (over) return;
-      if (HOPELESS.includes(code)) { stopped = true; log('discord refused the connection: check DISCORD_BOT_TOKEN and the app\'s settings', { code }); }
+      if (HOPELESS.includes(code)) { stopped = true; log('discord refused the connection: check DISCORD_BOT_TOKEN and the app\'s settings', { code }); return end(); }
       if (NO_SESSION.includes(code)) session = null;
+      log('discord connection lost, reconnecting', { code });
       end();
     };
-    ws.onerror = () => end();
+    ws.onerror = () => {}; // a close always follows
   }
 
   later(0);
