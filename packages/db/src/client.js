@@ -25,9 +25,10 @@ export async function connectRuntime(databaseUrl, { connectTimeoutMs = 60_000, q
   let nextAttemptAt = 0;
   let backoffMs = 250;
 
-  function retire(session) {
+  function retire(session, error = new Error('Database connection was lost')) {
     if (current !== session) return;
     current = undefined;
+    session.rejectStartup(error);
     nextAttemptAt = Date.now() + backoffMs;
     backoffMs = Math.min(backoffMs * 2, 5000);
     return session.client.end().catch(() => {});
@@ -38,15 +39,19 @@ export async function connectRuntime(databaseUrl, { connectTimeoutMs = 60_000, q
     if (!current && Date.now() < nextAttemptAt) throw new Error('Database reconnect is backed off');
     if (!current) {
       const client = new pg.Client({ connectionString: databaseUrl, connectionTimeoutMillis: connectTimeoutMs });
-      const session = { client, ready: null };
+      let rejectStartup;
+      const stopped = new Promise((_, reject) => { rejectStartup = reject; });
+      const session = { client, rejectStartup, ready: null };
       current = session;
-      client.on('error', () => retire(session));
+      client.on('error', (error) => retire(session, error));
       client.once('end', () => retire(session));
-      session.ready = client.connect().then(() => {
+      // Ending pg during startup can leave its connect promise unsettled.
+      // The session lifetime independently releases all waiting queries.
+      session.ready = Promise.race([client.connect(), stopped]).then(() => {
         if (current !== session) throw new Error('Database connection was lost during startup');
         backoffMs = 250;
       }).catch((error) => {
-        retire(session);
+        retire(session, error);
         throw error;
       });
     }
@@ -60,23 +65,33 @@ export async function connectRuntime(databaseUrl, { connectTimeoutMs = 60_000, q
 
   return {
     async query(sql, params) {
-      const session = await available();
+      const expiresAt = performance.now() + queryTimeoutMs;
+      const timeout = new Error('Database query timed out');
       let timer;
+      let started;
+      let timedOut = false;
       try {
         const deadline = new Promise((_, reject) => {
           timer = setTimeout(() => {
-            reject(new Error('Database query timed out'));
-            retire(session);
+            timedOut = true;
+            reject(timeout);
+            if (started) retire(started, timeout);
           }, queryTimeoutMs);
         });
-        return await Promise.race([session.client.query(sql, params), deadline]);
+        const work = available().then((session) => {
+          if (timedOut || performance.now() >= expiresAt) throw timeout;
+          if (current !== session) throw new Error('Database connection was lost');
+          started = session;
+          return session.client.query(sql, params);
+        });
+        return await Promise.race([work, deadline]);
       } finally {
         clearTimeout(timer);
       }
     },
     async close() {
       closed = true;
-      if (current) await retire(current);
+      if (current) await retire(current, new Error('Database connection is closed'));
     },
   };
 }
