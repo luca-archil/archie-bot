@@ -166,3 +166,18 @@ test('without an Archil key archie says it isn\'t open yet', async (t) => {
   const open = await start(t, { botsOn: loadConfig({ ...env, ARCHIL_API_KEY: 'fake' }).archil.ready });
   assert.equal((await open.toSlack(open.fake.command(who, 'list'), 'commands'))[1].text, 'notes: be notes');
 });
+
+test('watch commands respect the separate rollout allowlist before contacting the database', async () => {
+  const config = loadConfig({ ARCHIE_ALLOWED_PEOPLE: 'slack:U123' });
+  const route = createRouter({
+    db: { query() { assert.fail('a disabled watch must not write or look up an account'); } },
+    botsOn: true,
+    allowed: allowList(config.allowed),
+    watchAllowed: allowList(config.watchPeople ?? config.allowed),
+  });
+  assert.deepEqual(await route({
+    kind: 'command', surface: 'slack', externalUserId: 'U123', text: 'watch list',
+  }), { answer: "Watches aren't open yet." });
+  assert.deepEqual(loadConfig({ ARCHIE_WATCH_PEOPLE: 'slack:U123' }).watchPeople, ['slack:U123']);
+  assert.equal(loadConfig({ ARCHIE_WATCH_PEOPLE: 'all' }).watchPeople, null);
+});
