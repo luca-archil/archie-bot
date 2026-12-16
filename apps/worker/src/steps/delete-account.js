@@ -87,8 +87,11 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
         not_before = now() + $4 * interval '1 millisecond' WHERE ${live} RETURNING id`, [...ids, retryDelay(job.attempts)]);
       if (rows.length) {
         log('account deletion will retry', { user: job.user_id, error: err.name });
-        if (job.attempts === 10) await tell(job.tell, 'Deleting your account is taking longer than expected. I’ll keep trying.')
-          .catch((err) => log('deletion update not delivered', { error: err.name }));
+        if (job.attempts === 10) {
+          log('account deletion is taking longer than expected', { user: job.user_id, attempts: job.attempts });
+          await tell(job.tell, 'Deleting your account is taking longer than expected. I’ll keep trying.')
+            .catch((err) => log('deletion update not delivered', { error: err.name }));
+        }
       }
       return;
     }

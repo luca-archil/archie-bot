@@ -261,9 +261,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const tokens = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].reduce((n, k) => n + (Number(result?.usage?.[k]) || 0), 0);
     const ok = result?.status === 'succeeded';
     // All of it or nothing: once the run is someone else's, its thread and its owner's sign-in may have moved on.
-    const saved = await rows(`WITH mine AS (
+    // Deletion locks the owner before cancelling runs. Save in the same order.
+    const saved = await rows(`WITH owner AS (
+        SELECT id FROM users WHERE id = $5 AND deleting_at IS NULL FOR NO KEY UPDATE
+      ), mine AS (
         UPDATE runs SET status = $7, error = $8, finished_at = now(), lease_until = NULL
-        WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now() RETURNING id, user_id, bot_id, started_at),
+        WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now()
+          AND EXISTS (SELECT 1 FROM owner) RETURNING id, user_id, bot_id, started_at),
       t AS (UPDATE threads SET session_id = $6, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
       u AS (UPDATE users SET claude_signed_in = false, login_expired_at = now() FROM mine WHERE users.id = mine.user_id AND $11::boolean
         AND (users.claude_checked_at IS NULL OR users.claude_checked_at <= mine.started_at)),
