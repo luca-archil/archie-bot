@@ -426,7 +426,26 @@ test('hard gate: a machine made from another image is refused until it is replac
   assert.deepEqual((await w.terminal(me)).messages, [{ error: 'old_machine' }]);
   for (const [p, body] of [['/api/claude/check', {}], ['/api/claude/key', { key: API_KEY }]]) assert.deepEqual(await (await w.post(p, body, me)).json(), { error: 'old_machine' });
   assert.equal(w.archil.calls.filter(([m]) => ['openTerminal', 'run', 'updateNetwork'].includes(m)).length, 0);
-  assert.equal((await w.machine(me)).machine, 'ready');
+  // Someone looks while the new machine is being made, and it is finished before the answer is put together: the page
+  // must not hear that the machine is old with nothing going on, because it would stop looking.
+  const { query } = db;
+  let looked;
+  const looking = new Promise((r) => { looked = r; });
+  db.query = async (sql, ...a) => {
+    if (/^UPDATE users SET sandbox/.test(sql)) await looking; // the machine isn't recorded before the page's look has read the old one
+    const r = await query.call(db, sql, ...a);
+    if (!/^SELECT name, job/.test(sql)) return r;
+    looked();
+    const made = "SELECT 1 FROM users WHERE sandbox_id IS NOT NULL AND sandbox_image_id <> 'an-older-image'";
+    for (let i = 0; i < 200 && !(await query.call(db, made)).rows.length; i++) await new Promise((done) => { setTimeout(done, 10); });
+    await new Promise((done) => { setTimeout(done, 50); });
+    return r;
+  };
+  try {
+    assert.equal((await w.post('/api/provision', {}, me)).status, 200);
+    assert.equal((await w.state(me)).machine, 'starting');
+  } finally { looked(); db.query = query; }
+  assert.equal((await w.state(me)).machine, 'ready');
   const [now] = w.archil.sandboxes.values();
   assert.deepEqual([w.archil.sandboxes.size, now.id !== old, now.mounts.length], [1, true, 3]);
   assert.deepEqual((await w.terminal(me)).messages.at(-1), { ended: true, ok: true });
