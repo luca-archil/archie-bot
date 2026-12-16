@@ -35,6 +35,8 @@ export class NotFromSurface extends Error {}
  *   own checks. Throws NotFromSurface
  * @property {(text: string|null, incoming: Incoming|null) => object} answer   the JSON body that answers a
  *   request. text: what a command says, to that person only
+ * @property {(incoming: Incoming) => object|null} [defer]   acknowledgement to send before running the handler
+ * @property {(incoming: Incoming, text: string|null, failed?: boolean) => Promise<void>} [finish]   answer a deferred interaction
  * @property {(onIncoming: (m: Incoming) => Promise<string|null>) => () => Promise<void>} [listen]   for a service that
  *   sends events over a live connection: opens it, and returns what closes it
  * @property {(text: string) => string[]} parts   cut a long text into messages of a size it takes, at least one
