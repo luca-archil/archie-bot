@@ -8,7 +8,8 @@ Status: build step 3. `archie-cc-run` runs one bot event through Claude Code on 
 
 ## Run it
 
-Node 22.13 or later (`.nvmrc`).
+Node 22.13 or later (`.nvmrc`). Vault writes and the vault tests use the util-linux `flock` command. The vault and
+its adjacent lock file must be on the same filesystem shared by the web and worker processes.
 
 ```sh
 npm install
