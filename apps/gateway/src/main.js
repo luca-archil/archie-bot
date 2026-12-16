@@ -1,5 +1,5 @@
 import { loadConfig, allowList, stopWithLauncher } from '@archie/core';
-import { connect } from '@archie/db';
+import { connectRuntime } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { createRouter } from './router.js';
@@ -19,7 +19,7 @@ if (appId && teamId && env.SLACK_SIGNING_SECRET && env.SLACK_BOT_TOKEN) {
 }
 if (config.discord.appId && config.discord.publicKey && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ ...config.discord, botToken: env.DISCORD_BOT_TOKEN, log });
 const any = Object.keys(surfaces).length > 0;
-const db = any ? await connect(config.databaseUrl) : null;
+const db = any ? await connectRuntime(config.databaseUrl) : null;
 const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
 const server = createGateway(config, { surfaces, route, log });
 const stops = await Promise.all(Object.values(surfaces).filter((s) => s.listen).map((s) => s.listen(listener(route, log))));
