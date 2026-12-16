@@ -3,6 +3,7 @@ ALTER TABLE users
   ADD COLUMN limit_noticed_at timestamptz,
   ADD COLUMN background_resume_after timestamptz,
   ADD COLUMN login_expired_at timestamptz,
+  ADD COLUMN login_noticed_at timestamptz,
   ADD COLUMN deleting_at timestamptz,
   ADD COLUMN tools_revocation_attempted_at timestamptz;
 

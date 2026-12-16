@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createWeb } from '@archie/web';
+import { createConnectLink, openSession, redeemLink, startSignIn, takeState } from '@archie/web/access';
+import { createWorker } from '@archie/worker';
 import { connect, migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { accountRoutes } from '../../../apps/web/src/api/account.js';
@@ -64,7 +69,7 @@ test('an expired login asks for a sign-in once per login and ignores earlier res
   const notices = [];
   const step = createLimitStep({ db: f.db, clock: () => now, notify: async (_run, notice) => { notices.push(notice); } });
   const run = await f.makeRun(f.user, new Date(now - 1000));
-  await f.rows('UPDATE users SET claude_signed_in = false WHERE id = $1', [f.user]);
+  await f.rows('UPDATE users SET claude_signed_in = false, login_expired_at = $2 WHERE id = $1', [f.user, new Date(now)]);
   await step.afterRun(run, { loginExpired: true });
   await step.afterRun(run, { loginExpired: true });
   assert.deepEqual(notices.map(({ kind }) => kind), ['login_expired']);
@@ -277,4 +282,74 @@ test('an unresponsive tool is attempted once and cannot stall account deletion',
   });
   await remove(await f.take(), claim);
   assert.deepEqual(seen, ['revoked', 'timed out', 'deleted', 'Your archie account is gone.']);
+});
+
+test('the authenticated deletion route stops an active worker run and the identity can start over after cleanup', async (t) => {
+  const f = await fixture(t);
+  const origin = 'https://archie.example';
+  const identity = { surface: 'slack', workspaceId: 'T1', externalUserId: 'U1' };
+  const allowed = () => true;
+  const web = createWeb({ db: f.db, origin, allowed, oauth: {}, onboarding: {} });
+  web.listen(0, '127.0.0.1');
+  const started = Promise.withResolvers();
+  const interrupted = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  const removed = [];
+  const worker = createWorker({
+    db: f.db, origin, allowed, pollMs: 10, leaseMs: 1000, retryMs: 20, onboarding: {},
+    surfaces: { slack: {
+      parts: (text) => [text], reply: async () => ({}),
+      dm: async (to, text) => finished.resolve({ to, text }),
+    } },
+    provisioner: {
+      approved: true, abandoned: async () => [],
+      settle: async () => interrupted.promise,
+      async deleteUser(user, { claim }) { await claim(); removed.push(user); },
+      async runBot(_user, _bot, { signal }) {
+        started.resolve();
+        if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+        interrupted.resolve();
+        throw signal.reason;
+      },
+    },
+  });
+  try {
+    await once(web, 'listening');
+    const session = await openSession(f.db, f.user);
+    const oldUrl = await createConnectLink(f.db, { ...identity, origin });
+    const token = (url) => new URLSearchParams(new URL(url).hash.slice(1)).get('connect');
+    const state = await startSignIn(f.db, token(oldUrl));
+    const confirm = (body, site = origin) => fetch(`http://127.0.0.1:${web.address().port}/api/account/delete`, {
+      method: 'POST', headers: { origin: site, cookie: `__Host-archie_session=${session}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    assert.equal((await confirm(confirmation, 'https://other.example')).status, 403);
+    for (const body of [{}, { confirm: 'wrong' }, { ...confirmation, userId: f.other }]) {
+      assert.deepEqual(await (await confirm(body)).json(), { error: 'confirmation_required' });
+    }
+    assert.equal((await f.one('SELECT deleting_at FROM users WHERE id = $1', [f.user])).deleting_at, null);
+    const run = await f.makeRun(f.user, new Date(), { surface: 'slack', workspaceId: 'T1', channelId: 'D1', threadId: 'thread' });
+    await worker.start();
+    const bounded = (promise) => Promise.race([promise, delay(5000, null, { ref: false })]);
+    assert.equal(await bounded(started.promise.then(() => true)), true);
+    assert.deepEqual(await (await confirm(confirmation)).json(), { deleting: true });
+    assert.equal(await bounded(interrupted.promise.then(() => true)), true);
+    assert.equal((await confirm(confirmation)).status, 401);
+    assert.equal(await takeState(f.db, state.state), null);
+    assert.equal(await startSignIn(f.db, token(oldUrl)), null);
+    assert.deepEqual(await bounded(finished.promise), { to: identity, text: 'Your archie account is gone.' });
+    assert.deepEqual(removed, [f.user]);
+    assert.equal(await f.one('SELECT id FROM runs WHERE id = $1', [run.id]), undefined);
+    assert.equal((await f.one('SELECT id FROM users WHERE id = $1', [f.other])).id, f.other);
+
+    const newUrl = await createConnectLink(f.db, { ...identity, origin });
+    const renewed = await startSignIn(f.db, token(newUrl));
+    const account = await redeemLink(f.db, await takeState(f.db, renewed.state), 'Local stand-in');
+    assert.ok(account && account !== f.user);
+    assert.equal((await f.rows('SELECT id FROM bots WHERE user_id = $1', [account])).length, 0);
+  } finally {
+    await worker.stop({ graceMs: 500 });
+    web.closeAllConnections();
+    await new Promise((resolve) => web.close(resolve));
+  }
 });

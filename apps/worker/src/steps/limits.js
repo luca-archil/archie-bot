@@ -83,11 +83,11 @@ export function createLimitStep({ db, notify, clock = Date.now }) {
       const now = new Date(clock());
       if (result?.loginExpired) {
         const { rows } = await db.query(
-          `UPDATE users u SET login_expired_at = $2
+          `UPDATE users u SET login_noticed_at = $2
            FROM runs r WHERE r.id = $1 AND u.id = r.user_id AND u.deleting_at IS NULL
              AND r.claim_id IS NOT DISTINCT FROM $3::uuid
              AND (u.claude_checked_at IS NULL OR u.claude_checked_at <= r.started_at)
-             AND (u.login_expired_at IS NULL OR u.login_expired_at < u.claude_checked_at)
+             AND (u.login_noticed_at IS NULL OR u.login_noticed_at < u.claude_checked_at)
            RETURNING u.id`, [run.id, now, run.claim_id ?? null]);
         if (rows.length) await notify(run, { kind: 'login_expired', text: 'Your Claude login expired. Sign in again here:' });
         return;

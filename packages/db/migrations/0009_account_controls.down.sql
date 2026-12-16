@@ -16,6 +16,7 @@ ALTER TABLE users
   DROP COLUMN tools_revocation_attempted_at,
   DROP COLUMN deleting_at,
   DROP COLUMN login_expired_at,
+  DROP COLUMN login_noticed_at,
   DROP COLUMN background_resume_after,
   DROP COLUMN limit_noticed_at,
   DROP COLUMN limited_until;

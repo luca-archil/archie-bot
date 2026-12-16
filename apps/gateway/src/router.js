@@ -27,7 +27,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const link = (m) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId });
   const bots = (userId) => rows('SELECT id, name, job, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
-  const userOf = async (m) => (await rows(`SELECT u.id, u.claude_signed_in, u.sandbox_id, u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
+  const userOf = async (m) => (await rows(`SELECT u.id, u.claude_signed_in, u.login_expired_at, u.sandbox_id, u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
     WHERE i.surface = $1 AND i.workspace_id = $2 AND i.external_user_id = $3`, [m.surface, m.workspaceId, m.externalUserId]))[0] ?? null;
   // What was decided about an event is written once, in the same statement as the run or chore it leads to. Until then a
   // repeated event is a new one; afterwards it starts nothing, whatever has changed since.
@@ -55,7 +55,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (user?.deleting_at) return say(DELETING);
     const all = user ? await bots(user.id) : [];
     const ready = all.filter((b) => b.ready);
-    if (!user?.claude_signed_in || !all.length) {
+    if ((!user?.claude_signed_in && !user?.login_expired_at) || !all.length) {
       const url = await link(m); // before first(): if it fails, the event must still count as new when it is sent again
       if (!url) return say(DELETING);
       if (!await first(m, null, user?.id)) return {};

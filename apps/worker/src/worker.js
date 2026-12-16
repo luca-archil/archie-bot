@@ -265,7 +265,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         UPDATE runs SET status = $7, error = $8, finished_at = now(), lease_until = NULL
         WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now() RETURNING id, user_id, bot_id, started_at),
       t AS (UPDATE threads SET session_id = $6, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
-      u AS (UPDATE users SET claude_signed_in = false FROM mine WHERE users.id = mine.user_id AND $11::boolean
+      u AS (UPDATE users SET claude_signed_in = false, login_expired_at = now() FROM mine WHERE users.id = mine.user_id AND $11::boolean
         AND (users.claude_checked_at IS NULL OR users.claude_checked_at <= mine.started_at)),
       n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint FROM mine WHERE $12::bigint > 0)
       SELECT 1 FROM mine`, [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id, signedOut, tokens]);
