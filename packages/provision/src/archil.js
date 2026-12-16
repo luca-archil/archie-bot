@@ -25,7 +25,35 @@
 //   buildImage({ dockerfile, contextDir })     → { imageId, status, failureReason? }
 // SandboxInfo: { id, name, status, labels, mounts: [{ diskId, path, readOnly }] }
 
+import { saidNo, sending } from './locks.js';
 import { shellQuote } from './shell.js';
+
+/**
+ * Check that the user's lock is still ours right before every request that changes something, the SDK's own resends
+ * included. The SDK has no hook for this, so it is put around the one object all its requests go through. That is
+ * internal to it: the version is pinned, and one that works differently is refused here.
+ */
+function checkWrites(client) {
+  const http = client._client;
+  const wrap = (name, isWrite) => {
+    const send = http?.[name];
+    if (typeof send !== 'function') throw new Error("this version of Archil's SDK sends requests in a way that can't be checked");
+    http[name] = async (...args) => {
+      const change = sending.getStore();
+      if (!change || !isWrite(args)) return send(...args);
+      await change.check();
+      let clear = false;
+      try {
+        const r = await send(...args);
+        const { ok, status } = r.response ?? r;
+        clear = ok || saidNo(status, r.error?.code);
+        return r;
+      } finally { if (!clear) change.unclear = true; }
+    };
+  };
+  for (const name of ['POST', 'PUT', 'PATCH', 'DELETE']) wrap(name, () => true);
+  wrap('raw', ([method]) => !['GET', 'HEAD'].includes(method));
+}
 
 /**
  * @param {{ apiKey?: string, region?: string, baseUrl?: string, client?: object }} opts
@@ -38,6 +66,7 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
     if (!region) throw new Error('ARCHIL_REGION is not set');
     const { Archil } = await import('disk');
     client = new Archil({ apiKey, region, ...(baseUrl ? { baseUrl } : {}) });
+    checkWrites(client);
   }
   const info = (s) => ({
     id: s.id,

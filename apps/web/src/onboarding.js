@@ -212,7 +212,8 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
     }),
 
     /** Make a bot from a template or a described job. Calling it again with the name finishes one that broke off. */
-    createBot: (userId, { name, template, job }) => only(userId, 'bot', async () => {
+    createBot: (userId, { name, template, job }, { claim } = {}) => only(userId, 'bot', async () => {
+      await claim?.();
       await needMachine(userId);
       if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Refused('bad_name');
       const text = (typeof job === 'string' && job.trim()) || (Object.hasOwn(TEMPLATES, String(template)) ? TEMPLATES[template].job : '');
@@ -225,7 +226,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
           WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS]);
         if (!bot) throw new Refused('too_many_bots');
       }
-      await provisioner.addBot(userId, bot.id, { agents: `# ${name}\n\n${text}\n` });
+      await provisioner.addBot(userId, bot.id, { agents: `# ${name}\n\n${text}\n`, claim });
       await db.query('UPDATE bots SET ready_at = now() WHERE id = $1', [bot.id]);
     }),
   };
@@ -236,7 +237,7 @@ export const claudeKeyFrom = ({ db, vault }) => async (userId, { forPolicy = fal
   const { rows } = await db.query("SELECT secret_ref, status FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
   if (!rows[0]) return null;
   if (rows[0].status !== 'active') {
-    if (!forPolicy) throw new Error("the user's own API key is still being changed or removed in their sandbox");
+    if (!forPolicy) throw Object.assign(new Error("the user's own API key is still being changed or removed in their sandbox"), { code: 'key_pending' });
     if (rows[0].status === 'revoked') return null;
   }
   const key = await vault?.get(rows[0].secret_ref);

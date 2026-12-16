@@ -7,9 +7,10 @@
 //   getBot(botId)              → { id, userId, diskId, deleted } | null
 //   updateBot(botId, patch)    patch keys: diskId
 //   listBotDisks(userId)       → [{ id, diskId }] for the user's bots that have a disk, oldest first
-//   addLaunch({ handle, userId, botId, sandboxId, runId })   a run about to be sent to that sandbox; botId null: a Claude sign-in or check
+//   addLaunch({ handle, userId, botId, sandboxId, runId, leaseId })   a run about to be sent to that sandbox; botId null: a Claude sign-in or check
 //   removeLaunch(handle)       once the run is confirmed over (no error if it's already gone)
 //   listLaunches(userId)       → the user's launches not confirmed over, oldest first
+//   listAbandoned()            → ids of users with launches whose lease is over and that aren't a running run's
 
 const USER_COLS = { homeDiskId: 'home_disk_id', profileDiskId: 'profile_disk_id', sandboxId: 'sandbox_id', sandboxImageId: 'sandbox_image_id' };
 const BOT_COLS = { diskId: 'disk_id' };
@@ -50,17 +51,26 @@ export function createPgStore(db) {
         'SELECT id, disk_id FROM bots WHERE user_id = $1 AND disk_id IS NOT NULL ORDER BY created_at, id', [userId]);
       return rows.map((r) => ({ id: r.id, diskId: r.disk_id }));
     },
-    async addLaunch({ handle, userId, botId, sandboxId, runId }) {
-      await db.query('INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id) VALUES ($1, $2, $3, $4, $5)',
-        [handle, userId, botId, sandboxId, runId]);
+    async addLaunch({ handle, userId, botId, sandboxId, runId, leaseId = null }) {
+      await db.query('INSERT INTO run_launches (handle, user_id, bot_id, sandbox_id, run_id, lease_id) VALUES ($1, $2, $3, $4, $5, $6)',
+        [handle, userId, botId, sandboxId, runId, leaseId]);
     },
     async removeLaunch(handle) {
       await db.query('DELETE FROM run_launches WHERE handle = $1', [handle]);
     },
     async listLaunches(userId) {
       const { rows } = await db.query(
-        'SELECT handle, user_id, bot_id, sandbox_id, run_id FROM run_launches WHERE user_id = $1 ORDER BY created_at, handle', [userId]);
-      return rows.map((r) => ({ handle: r.handle, userId: r.user_id, botId: r.bot_id, sandboxId: r.sandbox_id, runId: r.run_id }));
+        'SELECT handle, user_id, bot_id, sandbox_id, run_id, lease_id FROM run_launches WHERE user_id = $1 ORDER BY created_at, handle', [userId]);
+      return rows.map((r) => ({ handle: r.handle, userId: r.user_id, botId: r.bot_id, sandboxId: r.sandbox_id, runId: r.run_id, leaseId: r.lease_id }));
+    },
+    async listAbandoned() {
+      // A running run's launch is dealt with together with the run, by whoever takes it over.
+      const { rows } = await db.query(
+        `SELECT DISTINCT l.user_id FROM run_launches l LEFT JOIN user_locks k ON k.user_id = l.user_id
+         WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.id::text = l.run_id AND r.status = 'running')
+           AND NOT coalesce(k.change_id = l.lease_id AND k.change_until > clock_timestamp(), false)
+           AND NOT coalesce((k.runs -> l.lease_id::text)::numeric > extract(epoch FROM clock_timestamp()) * 1000, false)`);
+      return rows.map((r) => r.user_id);
     },
   };
 }
@@ -95,11 +105,12 @@ export function createMemoryStore() {
       return [...bots.values()].filter((b) => b.userId === userId && b.diskId)
         .sort((a, b) => a.seq - b.seq).map((b) => ({ id: b.id, diskId: b.diskId }));
     },
-    async addLaunch({ handle, userId, botId, sandboxId, runId }) {
+    async addLaunch({ handle, userId, botId, sandboxId, runId, leaseId = null }) {
       if (launches.has(handle)) throw new Error(`launch ${handle} already recorded`);
-      launches.set(handle, { handle, userId, botId, sandboxId, runId });
+      launches.set(handle, { handle, userId, botId, sandboxId, runId, leaseId });
     },
     async removeLaunch(handle) { launches.delete(handle); },
+    async listAbandoned() { return [...new Set([...launches.values()].map((l) => l.userId))]; },
     async listLaunches(userId) { return [...launches.values()].filter((l) => l.userId === userId).map((l) => ({ ...l })); },
   };
 }

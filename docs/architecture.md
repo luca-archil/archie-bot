@@ -10,9 +10,10 @@ is assumed to be a separate service (undecided item 2 below), so nothing here im
 |---|---|---|
 | `packages/core` | Domain types (User, Identity, Bot, Connection, Trigger, Run), `Surface` and `Provider` interfaces, config loading | step 1 |
 | `packages/db` | Postgres schema as plain-SQL up/down migrations, migrator + CLI | step 1 |
-| `apps/gateway` | Stateless HTTP service for chat surfaces (health check only so far) | step 1 stub; Slack 4, Discord 5 |
+| `apps/gateway` | Stateless HTTP service for chat surfaces: checks what Slack sends, finds the person's bot and queues a run, or answers them | step 6; Discord 7 |
+| `packages/slack` | Slack behind the `Surface` interface, and a fake Slack for tests | step 6 |
 | `apps/web` | The page where a person connects their chat account, signs in to Claude on their own machine and makes a first bot ([apps/web/README.md](../apps/web/README.md)) | step 5 |
-| `apps/worker` | Queue consumer that wakes bot sandboxes and runs the runtime (stub) | step 1 stub; 3–4 |
+| `apps/worker` | Takes runs off the queue, runs the bot and posts the reply; makes and deletes bots asked for in chat | step 6 |
 | `runtime` | **Frozen** (decision 6): the step-2 headless agent loop with its own file tools and an Anthropic API provider. Kept for its disk scope, run-log format and `Provider` interface (non-Claude providers later); not on the MVP path ([runtime/README.md](../runtime/README.md)) | step 2 |
 | `packages/provision` | Archil provisioning: per-user home + profile disks, one disk per bot, the per-user sandbox and its image; runs `archie-cc-run` in it; ownership guards ([packages/provision/README.md](../packages/provision/README.md)) | step 4 |
 | `runtime-cc` | `archie-cc-run`: one bot run through the unmodified Claude Code CLI (`claude -p`) on the user's own Claude login, with per-bot settings, login protection and run logs in the `runtime` format ([runtime-cc/README.md](../runtime-cc/README.md)) | step 3 |
@@ -190,8 +191,15 @@ interval (e.g. 15 min free, 1 min paid).
 - Archil changes a sandbox's mounts only on a cold start, so adding or removing a bot stops and restarts the
   user's sandbox. Each run has its own cgroup, so it can be ended exactly; changes wait
   until that is confirmed, and are refused while a run is unresolved. Launches are
-  recorded in Postgres (`run_launches`) before they start, so this survives a restart (the lock itself is in-process; a cross-worker lock comes with the
-  queue in step 6).
+  recorded in Postgres (`run_launches`) before they start, so this survives a restart.
+- The per-user lock holds across processes: each holder has a 60-second lease in `user_locks` that it keeps renewing, and
+  every launch names its lease. Another process leaves a launch alone while that lease is live, and ends it once its
+  owner is gone. A holder that can't renew stops its own work before the lease runs out, and checks its lease right before
+  every start or change. That includes each request Archil's SDK sends again by itself: `checkWrites` in `archil.js` wraps the
+  SDK's internal client for this, so check it when the pinned `disk` version changes.
+- A change sent to Archil that gets no clear answer (a stop, a start, new mounts) keeps everyone else out for two minutes after
+  its sender was last heard of. The next holder then looks at the sandbox before touching it. A request that Archil carries
+  out even later than that isn't caught.
 - Egress defaults to deny, plus Claude Code's API and sign-in hosts. That needs an Archil Developer plan or
   above; Free sandboxes get Archil's managed allowlist instead.
 - The image (`packages/provision/sandbox/Dockerfile`) is built by Archil from the Dockerfile and a build context
@@ -215,6 +223,24 @@ interval (e.g. 15 min free, 1 min paid).
 - **Hard gate:** sign-in, check and API keys are refused unless the user's own sandbox was made from
   `ARCHIE_GATE_PASSED_IMAGE_ID`. We record each sandbox's image when we create it. An unset value or a new image closes
   them, and a sandbox from an older image has to be replaced first (its disks stay).
+
+### Slack (`apps/gateway`, `apps/worker`, `packages/slack`, step 6)
+
+- **In:** Slack sends mentions, direct messages and `/archie` over https. Each request's signature and time are checked.
+  Bots' messages, edits and people from other workspaces are ignored. The run is in Postgres before Slack gets its
+  answer, in one statement with the event's id, so an event sent again starts nothing and gets the same answer.
+- **Which bot:** the name at the start of the message, else the bot already in that thread, else the person's only bot,
+  else archie asks. People only ever reach their own bots, also in someone else's thread. In a channel, each message needs a mention.
+- **Queue:** the `runs` table. One run at a time per bot, oldest message first, one message per run (they aren't folded
+  together yet). At most 20 waiting per person. Workers claim each attempt. If a claim runs out, the bot is
+  first confirmed stopped, its next message waiting until then; then the run is closed and the person is told. It may have
+  done half its work, so it isn't repeated. A run blocked by unfinished earlier work waits and is tried again.
+- **Out:** one message in the thread that is edited while the bot works, then holds the reply. Bots' text is escaped, so it
+  can't ping anyone or disguise a link. A thread keeps its Claude Code session.
+- **`/archie new` and `delete`** are done by the worker (the `chores` table), which says so in a direct message. Delete asks first.
+- **Sign-in links** go only to the person's direct messages, or to the private answer of their own command.
+- **Bots run only** in a sandbox from the image that passed the gate. Without one, archie says it isn't open yet.
+- One Slack workspace per deployment so far: there is one bot token.
 
 ## MVP (concrete)
 

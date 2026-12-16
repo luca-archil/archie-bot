@@ -4,9 +4,13 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/server.js"
+    ".": "./src/server.js",
+    "./router": "./src/router.js"
   },
   "dependencies": {
-    "@archie/core": "0.0.0"
+    "@archie/core": "0.0.0",
+    "@archie/db": "0.0.0",
+    "@archie/slack": "0.0.0",
+    "@archie/web": "0.0.0"
   }
 }

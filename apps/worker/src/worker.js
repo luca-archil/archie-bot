@@ -1,22 +1,337 @@
-// Worker: takes run(bot, event) jobs off the queue, wakes the bot's sandbox, runs the runtime,
-// streams the reply back through the gateway, then lets the sandbox pause.
-// Skeleton only: no queue yet (step 4) and no sandbox provisioning yet (step 3).
+// Worker: takes runs off the queue (the runs table), runs the bot in its user's sandbox and puts the reply in the
+// thread it came from. Also makes and deletes bots asked for in chat (the chores table). Any number of workers can run.
+//
+// What a worker takes is claimed for one attempt. If the claim runs out, the worker stops what it was doing, or is dead.
+// Another one then makes sure the bot has really stopped, and only after that closes the run as interrupted and tells the
+// person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
+// Making or deleting a bot is safe to repeat, so that is.
+import { randomUUID } from 'node:crypto';
+import { ImageNotApprovedError, UnresolvedRunError } from '@archie/provision';
+import { Refused } from '@archie/web';
+import { createConnectLink } from '@archie/web/access';
+
+/** This attempt isn't ours any more: do nothing about it, and tell nobody. */
+class ClaimLost extends Error {}
+
+const MAX_TRIES = 10;
+const WORKING = 'On it…';
+const SAY = {
+  interrupted: 'I was interrupted and may have done only part of this. Send it again if you still need it.',
+  stuck: "I couldn't start: something from before may still be running on your machine. Try again in a few minutes.",
+  failed: 'Something went wrong on my side and I could not finish this. Try again in a few minutes.',
+  old_machine: 'Your machine needs an update before I can work. Open this and press the button:',
+  key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
+  signed_out: 'Sign in to Claude again here:',
+};
+const NEW_BOT = {
+  name_taken: (n) => `You already have a bot called ${n}.`, too_many_bots: () => 'You have the most bots you can have. Delete one first with /archie delete <name>.',
+  no_machine: () => 'You need a machine first. Write to me and I\'ll send you a link.', bad_name: () => 'That name can\'t be used.', bad_job: () => 'Say what the bot should do.',
+};
 
 /**
- * @param {{ missing: readonly string[] }} _config
- * @param {{ log?: (msg: string) => void }} [opts]
+ * @param {object} o
+ * @param {object} o.db
+ * @param {ReturnType<import('@archie/provision').createProvisioner>|null} o.provisioner   null or not approved: nothing is taken
+ * @param {ReturnType<import('@archie/web').createOnboarding>} o.onboarding
+ * @param {Record<string, import('@archie/core').Surface>} o.surfaces
+ * @param {string} o.origin
+ * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker(_config, { log = console.log } = {}) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000 }) {
+  const rows = async (sql, params) => (await db.query(sql, params)).rows;
+  const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;
+  const busy = new Set();
   let running = false;
+  let timer = null;
+
+  /**
+   * Keep a claimed row while fn(claim) works.
+   * claim: { id, signal, check() }. check() throws ClaimLost unless it is certainly still ours; signal aborts when it isn't.
+   */
+  async function claimed(table, { id, claim_id: claimId }, from, fn) {
+    const lost = new AbortController();
+    const gone = () => { if (!lost.signal.aborted) lost.abort(new ClaimLost()); return lost.signal.reason; };
+    // A little before the database does, measured from before the request.
+    const late = () => Date.now() > from + leaseMs * 0.8;
+    const renew = async () => {
+      const asked = Date.now();
+      const ok = (await rows(`UPDATE ${table} SET lease_until = ${LEASE} WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1`, [id, claimId])).length > 0;
+      if (ok) from = Math.max(from, asked);
+      return ok;
+    };
+    const check = async () => { if (lost.signal.aborted || !await renew().catch(() => false) || lost.signal.aborted || late()) throw gone(); };
+    const beat = setInterval(() => {
+      if (late()) gone();
+      else renew().then((ok) => { if (!ok) gone(); }, () => {});
+    }, leaseMs / 8);
+    try { return await fn({ id: claimId, signal: lost.signal, check }); } finally { clearInterval(beat); }
+  }
+  const signInLink = async (userId, { surface, workspaceId }) => {
+    const [who] = await rows('SELECT external_user_id AS id FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3 ORDER BY created_at LIMIT 1', [userId, surface, workspaceId]);
+    if (!who) return null;
+    return { to: { externalUserId: who.id }, url: await createConnectLink(db, { origin, surface, workspaceId, externalUserId: who.id }) };
+  };
+  async function sendLink(run, why, claim) {
+    const l = await signInLink(run.user_id, run.reply_to);
+    if (l) await surfaces[run.reply_to.surface].dm(l.to, `${why}\n${l.url}\nIt works once, for 15 minutes, and only for you.`, claim);
+  }
+
+  async function takeRun() {
+    // The oldest message of each bot first, also when that one has to wait. The database allows one running run per bot.
+    const taken = await rows(
+      `UPDATE runs SET status = 'running', started_at = now(), claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1
+       WHERE id = (SELECT r.id FROM runs r JOIN bots b ON b.id = r.bot_id AND b.deleted_at IS NULL
+         WHERE r.status = 'queued' AND r.reply_to IS NOT NULL AND (r.not_before IS NULL OR r.not_before <= now())
+           AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.bot_id = r.bot_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (r.created_at, r.id))))
+         ORDER BY r.created_at, r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
+       RETURNING id, user_id, bot_id, event, reply_to, attempts, claim_id`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
+    return taken[0] ?? null;
+  }
+
+  async function doRun(run, claim) {
+    const surface = surfaces[run.reply_to.surface];
+    const to = run.reply_to;
+    const key = [to.surface, to.workspaceId, to.channelId, to.threadId, run.user_id];
+    const THREAD = 'threads.surface = $1 AND threads.workspace_id = $2 AND threads.channel_id = $3 AND threads.thread_id = $4 AND threads.user_id = $5';
+    const [thread] = await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
+
+    // One message that shows what the bot is saying, at most one edit at a time, and the reply in the end.
+    let shown = null;
+    let wanted = null;
+    let editing = null;
+    let nextAt = 0;
+    let maybe = null; // the last edit Slack gave no clear answer to: { text, err }
+    const show = (text) => {
+      wanted = surface.parts(text)[0];
+      editing ??= (async () => {
+        while (wanted !== null && shown && !claim.signal.aborted) {
+          const pause = nextAt - Date.now();
+          if (pause > 0) await new Promise((r) => { setTimeout(r, pause); });
+          const now = wanted;
+          wanted = null;
+          nextAt = Date.now() + editMs;
+          if (now && !claim.signal.aborted) await surface.edit(shown, now, claim).catch((err) => { if (!err.refused) maybe = { text: now, err }; }); // only a preview
+        }
+      })().finally(() => { editing = null; });
+    };
+    /**
+     * The same edit twice does no harm, so it is tried again unless Slack says no. After a try without a clear answer
+     * the text may be there already, so a later no doesn't count: the answer would be posted twice.
+     */
+    const finalEdit = async (text) => {
+      let unclear = maybe?.text === text ? maybe.err : null;
+      for (let i = 0; ; i++) {
+        await claim.check();
+        try { return await surface.edit(shown, text, claim); } catch (err) {
+          if (err instanceof ClaimLost) throw err;
+          if (!err.refused) unclear = err;
+          if (!unclear || i >= 3) throw unclear ?? err;
+          await new Promise((r) => { setTimeout(r, editMs * 2 ** i); });
+        }
+      }
+    };
+    const answer = async (text) => {
+      wanted = null;
+      await editing;
+      const [head, ...more] = surface.parts(text);
+      let failure = null;
+      // The claim is looked at before everything that is sent: waiting for Slack can take longer than it lasts.
+      // Without a clear answer the part may be there already, so it isn't sent again, and the rest is still worth posting.
+      const post = async (part) => {
+        await claim.check();
+        await surface.reply(to, part, claim).catch((err) => {
+          if (err instanceof ClaimLost || err.refused) throw err;
+          failure ??= err;
+        });
+      };
+      if (!shown) await post(head);
+      else {
+        await finalEdit(head).catch((err) => {
+          if (err instanceof ClaimLost) throw err;
+          // Only if the edit was refused: after any other failure it may be there already.
+          if (err.refused) return post(head);
+          failure = err;
+        });
+      }
+      for (const part of more) await post(part);
+      if (failure) throw failure;
+    };
+    const end = (status, error = null) => rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, status, error]);
+    const tell = async (text) => { try { await answer(text); return null; } catch (err) { if (err instanceof ClaimLost) throw err; log('reply not delivered', { run: run.id, error: err.message }); return 'reply not delivered'; } };
+
+    /** Something on the way to the answer: it may fail, but isn't sent for a run that is someone else's by now. */
+    const aside = async (send) => {
+      await claim.check();
+      return send().catch((err) => { if (err instanceof ClaimLost) throw err; return null; });
+    };
+    shown = await aside(() => surface.reply(to, WORKING, claim));
+    let out;
+    try {
+      out = await provisioner.runBot(run.user_id, run.bot_id, { event: run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+    } catch (err) {
+      log('run failed', { run: run.id, error: err.name });
+      await claim.check();
+      // It ran and may still be running. The row stays with the bot until that is settled; see lostRun.
+      if (err instanceof UnresolvedRunError && err.started) { await release(run.id, claim.id, 0); return; }
+      if (err instanceof UnresolvedRunError && run.attempts < MAX_TRIES) {
+        if (shown) await aside(() => surface.edit(shown, 'Waiting for something from before to finish on your machine…', claim));
+        await rows("UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, retryMs]);
+        return;
+      }
+      const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : err instanceof UnresolvedRunError ? 'stuck' : 'failed';
+      const link = ['old_machine', 'key_pending'].includes(why);
+      await tell(link ? "I can't work right now. I've sent you a direct message about it." : SAY[why]);
+      if (link) await claim.check();
+      if (link) await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', { error: e.message }); });
+      await end('failed', why);
+      return;
+    }
+    const { result } = out;
+    await claim.check();
+    const undelivered = await tell(result?.reply || SAY.failed);
+    const signedOut = !!result?.loginExpired;
+    // A session that led to an unexplained error may be what's broken. The next message starts a new one.
+    const keep = result && result.reason !== 'error' ? result.sessionId ?? null : null;
+    const tokens = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].reduce((n, k) => n + (Number(result?.usage?.[k]) || 0), 0);
+    const ok = result?.status === 'succeeded';
+    // All of it or nothing: once the run is someone else's, its thread and its owner's sign-in may have moved on.
+    const saved = await rows(`WITH mine AS (
+        UPDATE runs SET status = $7, error = $8, finished_at = now(), lease_until = NULL
+        WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now() RETURNING id, user_id, bot_id),
+      t AS (UPDATE threads SET session_id = $6, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
+      u AS (UPDATE users SET claude_signed_in = false FROM mine WHERE users.id = mine.user_id AND $11::boolean),
+      n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint FROM mine WHERE $12::bigint > 0)
+      SELECT 1 FROM mine`, [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id, signedOut, tokens]);
+    if (!saved.length) throw new ClaimLost();
+    if (signedOut) await sendLink(run, SAY.signed_out).catch((e) => log('link not sent', { error: e.message }));
+  }
+
+  /** Give a run up to lostRun, in ms from now. */
+  const release = (id, claimId, ms) => rows("UPDATE runs SET claim_id = NULL, lease_until = now() + $3 * interval '1 millisecond' WHERE id = $1 AND claim_id = $2 AND status = 'running'", [id, claimId, ms]);
+
+  /** A run whose claim ran out. It stays "running", so nothing else of that bot starts. */
+  async function takeLostRun() {
+    return (await rows(`UPDATE runs SET claim_id = $1, lease_until = ${LEASE} WHERE id = (SELECT id FROM runs WHERE status = 'running' AND lease_until < now()
+      ORDER BY lease_until LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, user_id, reply_to, claim_id`, [randomUUID()]))[0] ?? null;
+  }
+  async function lostRun(run, claim) {
+    try { await provisioner.settle(run.user_id, { runId: run.id }); } catch (err) {
+      log('interrupted run not settled yet', { run: run.id, error: err.name });
+      await release(run.id, claim.id, retryMs);
+      return;
+    }
+    const closed = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [run.id, claim.id]);
+    if (closed.length) await surfaces[run.reply_to?.surface]?.reply(run.reply_to, SAY.interrupted).catch((err) => log('could not tell', { run: run.id, error: err.message }));
+  }
+
+  /** Other work nobody is doing any more: a sign-in whose process died, or a bot that answered but didn't stop. */
+  const settling = new Set();
+  let sweepAt = 0;
+  async function sweep() {
+    if (Date.now() < sweepAt) return;
+    sweepAt = Date.now() + retryMs;
+    for (const userId of await provisioner.abandoned()) {
+      if (settling.has(userId) || busy.size >= slots) continue;
+      settling.add(userId);
+      const p = provisioner.settle(userId).catch((err) => log('earlier work not settled yet', { error: err.name })).finally(() => { settling.delete(userId); busy.delete(p); });
+      busy.add(p);
+    }
+  }
+
+  async function takeChore() {
+    const taken = await rows(
+      `UPDATE chores SET status = 'running', claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1
+       WHERE id = (SELECT c.id FROM chores c WHERE c.status = 'queued' AND (c.not_before IS NULL OR c.not_before <= now())
+         AND NOT EXISTS (SELECT 1 FROM chores o WHERE o.user_id = c.user_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (c.created_at, c.id))))
+         ORDER BY c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
+       RETURNING id, user_id, kind, args, tell, attempts, claim_id`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
+    return taken[0] ?? null;
+  }
+
+  async function doChore(c, claim) {
+    const { name } = c.args;
+    let text;
+    let status = 'done';
+    try {
+      if (c.kind === 'new_bot') {
+        await onboarding.createBot(c.user_id, c.args, { claim: claim.check });
+        text = `${name} is ready. Write "${name}" and then what you need.`;
+      } else {
+        await claim.check();
+        // Nothing new starts for it, and what was waiting is dropped, before its disk goes.
+        await rows('UPDATE bots SET deleted_at = coalesce(deleted_at, now()) WHERE id = $1 AND user_id = $2', [c.args.botId, c.user_id]);
+        await rows("UPDATE runs SET status = 'cancelled', finished_at = now() WHERE bot_id = $1 AND status = 'queued'", [c.args.botId]);
+        await provisioner.removeBot(c.user_id, c.args.botId, { claim: claim.check });
+        text = `${name} is gone, with its memory and files.`;
+      }
+    } catch (err) {
+      await claim.check();
+      const code = err instanceof Refused ? err.code : null;
+      if (code === 'name_taken' && c.attempts > 1) text = `${name} is ready. Write "${name}" and then what you need.`; // made just before a crash
+      else if (Object.hasOwn(NEW_BOT, code ?? '')) { status = 'failed'; text = NEW_BOT[code](name); }
+      else {
+        log('chore failed', { chore: c.id, error: err.name });
+        if (c.attempts < MAX_TRIES) {
+          await rows("UPDATE chores SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [c.id, claim.id, retryMs]);
+          return;
+        }
+        status = 'failed';
+        text = c.kind === 'new_bot' ? `I couldn't make ${name}. Try again later with /archie new.` : `I couldn't finish deleting ${name}. It's switched off, but its files may still be there.`;
+      }
+    }
+    if (!(await rows("UPDATE chores SET status = $3, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [c.id, claim.id, status])).length) return;
+    await surfaces[c.tell.surface].dm(c.tell, text).catch((err) => log('could not tell', { chore: c.id, error: err.message }));
+  }
+
+  function start(table, job, from, work) {
+    const p = claimed(table, job, from, (claim) => work(job, claim))
+      .catch((err) => log(err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, error: err.name })) // its claim runs out, and it is dealt with then
+      .finally(() => { busy.delete(p); if (running) wake(0); });
+    busy.add(p);
+  }
+  async function poll() {
+    await rows("UPDATE chores SET status = 'queued', claim_id = NULL, lease_until = NULL WHERE status = 'running' AND lease_until < now()");
+    for (const [take, table, work] of [[takeLostRun, 'runs', lostRun], [takeChore, 'chores', doChore], [takeRun, 'runs', doRun]]) {
+      while (running && busy.size < slots) {
+        const from = Date.now();
+        const job = await take();
+        if (!job) break;
+        start(table, job, from, work);
+      }
+    }
+    if (running) await sweep();
+  }
+  let polling = null;
+  let again = false;
+  function wake(ms) {
+    if (polling) { again ||= ms === 0; return; }
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      polling = poll().catch((err) => log('queue unreachable', { error: err.name })).finally(() => {
+        polling = null;
+        if (running) wake(again ? 0 : pollMs);
+        again = false;
+      });
+    }, ms);
+  }
+
   return {
     get running() { return running; },
     async start() {
+      if (!provisioner?.approved) { log('bots are off: no sandbox image has passed the step 4 gate'); return; }
       running = true;
-      log('worker started (skeleton: no queue connected yet)');
+      wake(0);
+      log('worker started');
     },
-    async stop() {
+    /** Take nothing new and wait for what is going on, for at most graceMs. */
+    async stop({ graceMs = 25_000 } = {}) {
       running = false;
-      log('worker stopped');
+      clearTimeout(timer);
+      await polling;
+      let t;
+      await Promise.race([Promise.all(busy), new Promise((r) => { t = setTimeout(r, graceMs); })]);
+      clearTimeout(t);
+      log('worker stopped', busy.size ? { unfinished: String(busy.size) } : {});
     },
   };
 }

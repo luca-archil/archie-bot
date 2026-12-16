@@ -10,6 +10,7 @@
     "packages/core",
     "packages/db",
     "packages/provision",
+    "packages/slack",
     "runtime",
     "runtime-cc",
     "apps/gateway",

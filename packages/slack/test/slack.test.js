@@ -1,0 +1,88 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { assertImplements, SURFACE_METHODS } from '@archie/core';
+import { createSlack, NotFromSlack, split } from '../src/index.js';
+import { createFakeSlack } from '../src/fake-slack.js';
+
+const fake = createFakeSlack();
+const slack = createSlack({ ...fake, fetch: fake.fetch });
+const get = (r) => slack.receive({ headers: r.headers, raw: Buffer.from(r.body) });
+
+test('slack: only requests signed by our app, in the last five minutes, are read', async () => {
+  assertImplements('Surface', slack, SURFACE_METHODS);
+  const now = Math.floor(Date.now() / 1000);
+  const body = JSON.stringify({ type: 'url_verification', challenge: 'c-1' });
+  assert.deepEqual(await get(fake.sign(body, 'application/json')), { challenge: 'c-1' });
+  assert.deepEqual(await get(fake.sign(body, 'application/json', now - 290)), { challenge: 'c-1' });
+  const good = fake.sign(body, 'application/json');
+  for (const [why, r] of Object.entries({
+    old: fake.sign(body, 'application/json', now - 310),
+    future: fake.sign(body, 'application/json', now + 310),
+    'other body': { ...good, body: body.replace('c-1', 'c-2') },
+    'other time': { ...good, headers: { ...good.headers, 'x-slack-request-timestamp': String(now - 1) } },
+    'other secret': createFakeSlack().sign(body, 'application/json'),
+    'no signature': { ...good, headers: { 'x-slack-request-timestamp': String(now) } },
+    'no time': { ...good, headers: { 'x-slack-signature': good.headers['x-slack-signature'] } },
+    'not JSON': fake.sign('{', 'application/json'),
+  })) await assert.rejects(get(r), NotFromSlack, why);
+});
+
+test('slack: people\'s direct messages, mentions and commands are normalized; everything else is ignored', async () => {
+  const dm = await get(fake.dmFrom('U7', 'notes: 1 &lt; 2 &amp; 3'));
+  assert.deepEqual({ ...dm, dedupeKey: 0, threadId: 0 }, { kind: 'message', dedupeKey: 0, surface: 'slack', workspaceId: 'T1', externalUserId: 'U7', channelId: 'DU7', threadId: 0, private: true, text: 'notes: 1 < 2 & 3' });
+  const at = await get(fake.mention('U7', 'hello <@U8>', { thread_ts: '1.5' }));
+  assert.deepEqual([at.text, at.threadId, at.private, at.channelId], ['hello <@U8>', '1.5', false, 'C1']);
+  const c = await get(fake.command('U7', 'new notes “keep lists”'));
+  assert.deepEqual([c.kind, c.text, c.externalUserId], ['command', 'new notes “keep lists”', 'U7']);
+
+  for (const [why, r] of Object.entries({
+    'a bot': fake.dmFrom('U7', 'x', { bot_id: 'B1' }),
+    'an edit': fake.dmFrom('U7', 'x', { subtype: 'message_changed' }),
+    'no person': fake.dmFrom(undefined, 'x'),
+    'a channel message without a mention': fake.event({ type: 'message', channel_type: 'channel', channel: 'C1', user: 'U7', text: 'x' }),
+    'someone from another company': fake.mention('U7', 'x', { user_team: 'T2' }),
+    'another workspace': fake.event({ type: 'app_mention', channel: 'C1', user: 'U7', text: 'x' }, { team_id: 'T2' }),
+    'another app': fake.event({ type: 'app_mention', channel: 'C1', user: 'U7', text: 'x' }, { api_app_id: 'A2' }),
+  })) assert.equal(await get(r), null, why);
+});
+
+test('slack: told to wait, it asks whether it still should before it sends again', async () => {
+  const before = fake.messages.length;
+  fake.slowDown(1);
+  await assert.rejects(slack.reply({ channelId: 'C1', threadId: '1.6' }, 'late', { check: async () => { throw new Error('not yours any more'); } }), /not yours/);
+  assert.equal(fake.messages.length, before);
+  fake.slowDown(1);
+  await slack.reply({ channelId: 'C1', threadId: '1.6' }, 'in time', { check: async () => {} });
+  assert.deepEqual(fake.texts('C1', '1.6'), ['in time']);
+});
+
+test('slack: a bot\'s words can\'t ping anyone or disguise a link, and a busy Slack is asked again', async () => {
+  fake.slowDown(2);
+  const sent = await slack.reply({ channelId: 'C1', threadId: '1.5' }, '<!channel> <@U1> <https://bad.example|your bank> & co');
+  const { text } = fake.messages.at(-1);
+  assert.ok(!/[<>]/.test(text), text);
+  assert.deepEqual(fake.texts('C1', '1.5'), ['<!channel> <@U1> <https://bad.example|your bank> & co']);
+  await slack.edit(sent, 'done');
+  assert.deepEqual(fake.texts('C1', '1.5'), ['done']);
+  await slack.dm({ externalUserId: 'U9' }, 'hi');
+  assert.deepEqual(fake.texts('DU9'), ['hi']);
+  const denied = createSlack({ ...fake, botToken: 'wrong-token', fetch: fake.fetch });
+  await assert.rejects(denied.reply({ channelId: 'C1' }, 'x'), (err) => err.refused === true && /invalid_auth/.test(err.message) && !err.message.includes('wrong-token'));
+});
+
+test('slack: an error says whether Slack refused, or whether the message may be there', async () => {
+  for (const [body, status, refused] of [['{"ok":false,"error":"message_not_found"}', 200, true], ['{"ok":false,"error":"internal_error"}', 200, false], ['oops', 502, false]]) {
+    const s = createSlack({ ...fake, fetch: async () => new Response(body, { status }) });
+    await assert.rejects(s.edit({ channelId: 'C1', messageId: '1' }, 'x'), (err) => err.refused === refused, body);
+  }
+});
+
+test('split: long replies are cut at words or lines, nothing is lost, characters stay whole', () => {
+  assert.deepEqual(split(''), ['']);
+  const words = Array.from({ length: 3000 }, (_, i) => `w${i}`).join(' ');
+  const parts = split(words);
+  assert.ok(parts.length > 3 && parts.every((p) => p.length <= 3500));
+  assert.equal(parts.join(' '), words);
+  assert.equal(split('😀'.repeat(10), 5).join(''), '😀'.repeat(10));
+  assert.ok(split('😀'.repeat(10), 5).every((p) => p.isWellFormed()));
+});

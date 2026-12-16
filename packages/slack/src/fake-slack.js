@@ -1,0 +1,52 @@
+// A fake Slack for tests and local tries: signs what it "sends" like the real one, and keeps what is posted.
+// Its rules come from Slack's docs. It hasn't been compared with a real workspace.
+import { createHmac, randomBytes } from 'node:crypto';
+
+export function createFakeSlack({ appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
+  const messages = []; // { channel, ts, thread, text, user?, edits }
+  const calls = [];
+  let n = 0;
+  let busy = 0;
+  const ts = () => `1700000000.${String(++n).padStart(6, '0')}`;
+  const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const sign = (body, type, at = Math.floor(Date.now() / 1000)) => ({
+    method: 'POST', body, headers: { 'content-type': type, 'x-slack-request-timestamp': String(at),
+      'x-slack-signature': `v0=${createHmac('sha256', signingSecret).update(`v0:${at}:${body}`).digest('hex')}` } });
+  const slack = {
+    appId, teamId, signingSecret, botToken, messages, calls, sign, ts,
+    /** Texts posted in a channel (or a person's DM, "D<user>"), as they read now. */
+    texts: (channel, thread) => messages.filter((m) => m.channel === channel && (!thread || m.thread === thread)).map((m) => unescape(m.text)),
+    /** The next `times` calls are told to slow down. */
+    slowDown(times) { busy = times; },
+    event(event, more) {
+      return sign(JSON.stringify({ type: 'event_callback', api_app_id: appId, team_id: teamId, event_id: `Ev${randomBytes(6).toString('hex')}`,
+        authorizations: [{ team_id: teamId, user_id: botUserId, is_bot: true }], event: { ts: ts(), team: teamId, ...event }, ...more }), 'application/json');
+    },
+    dmFrom: (user, text, more) => slack.event({ type: 'message', channel_type: 'im', channel: `D${user}`, user, text, ...more }),
+    mention: (user, text, more) => slack.event({ type: 'app_mention', channel: 'C1', user, text: `<@${botUserId}> ${text}`, ...more }),
+    command: (user, text) => sign(new URLSearchParams({ api_app_id: appId, team_id: teamId, command: '/archie', user_id: user, text, trigger_id: randomBytes(6).toString('hex') }).toString(), 'application/x-www-form-urlencoded'),
+    async fetch(url, init) {
+      const method = url.replace('https://slack.com/api/', '');
+      const body = JSON.parse(init.body);
+      calls.push([method, body]);
+      const answer = (x, status = 200, headers = {}) => new Response(JSON.stringify(x), { status, headers });
+      if (init.headers.authorization !== `Bearer ${botToken}`) return answer({ ok: false, error: 'invalid_auth' });
+      if (busy > 0) { busy--; return answer({ ok: false, error: 'ratelimited' }, 429, { 'retry-after': '0' }); }
+      if (method === 'conversations.open') return answer({ ok: true, channel: { id: `D${body.users}` } });
+      if (method === 'chat.postMessage' || method === 'chat.postEphemeral') {
+        const m = { channel: body.channel, ts: ts(), thread: body.thread_ts ?? null, text: body.text, edits: [], ...(body.user ? { only: body.user } : {}) };
+        messages.push(m);
+        return answer({ ok: true, ts: m.ts });
+      }
+      if (method === 'chat.update') {
+        const m = messages.find((x) => x.channel === body.channel && x.ts === body.ts);
+        if (!m) return answer({ ok: false, error: 'message_not_found' });
+        m.edits.push(body.text);
+        m.text = body.text;
+        return answer({ ok: true, ts: m.ts });
+      }
+      return answer({ ok: false, error: 'unknown_method' });
+    },
+  };
+  return slack;
+}

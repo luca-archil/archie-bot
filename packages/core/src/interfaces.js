@@ -1,16 +1,34 @@
 // Interfaces that keep the core independent of chat surfaces and model providers.
-// Provider is implemented in runtime/ (feat/runtime); Surface arrives with feat/slack and feat/discord.
+// Provider is implemented in runtime/ (feat/runtime), Surface in packages/slack.
+
+/**
+ * What a surface makes of something a person did.
+ * @typedef {object} Incoming
+ * @property {'message'|'command'} kind   command: "/archie <text>"; its answer is shown to that person only
+ * @property {string} dedupeKey           the same for every delivery of the same event
+ * @property {string} surface
+ * @property {string} workspaceId
+ * @property {string} externalUserId
+ * @property {string} text
+ * @property {string} [channelId]         messages only, as are the next two
+ * @property {string} [threadId]          the thread it is in, or starts
+ * @property {boolean} [private]          nobody else can read that channel
+ */
 
 /**
  * A chat surface adapter (Slack, Discord, later iMessage or an app).
  * @typedef {object} Surface
  * @property {string} name
- * @property {(req: object) => Promise<object|null>} receive   verify + normalize an incoming event (null = ignore)
- * @property {(target: object, text: string) => Promise<object>} reply   post into a thread or channel
- * @property {(target: object, chunk: string) => Promise<void>} [stream]  optional incremental reply
- * @property {(userRef: object, text: string) => Promise<object>} dm
+ * @property {(req: object) => Promise<Incoming|null>} receive   verify + normalize an incoming event (null = ignore)
+ * @property {(text: string) => string[]} parts   cut a long text into messages of a size it takes, at least one
+ * @property {(target: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} reply   post into a
+ *   thread; returns what edit() takes. check: called before it is sent again by itself; stops that by throwing
+ * @property {(message: object, text: string, o?: { check?: () => Promise<void> }) => Promise<void>} edit     replace a posted message's text. An error has
+ *   `refused: true` if it surely wasn't done; otherwise it may have been
+ * @property {(target: object, text: string) => Promise<void>} whisper   post in a thread so only one person sees it
+ * @property {(userRef: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} dm   check: also before the message itself, if something is sent first
  */
-export const SURFACE_METHODS = Object.freeze(['receive', 'reply', 'dm']);
+export const SURFACE_METHODS = Object.freeze(['receive', 'parts', 'reply', 'edit', 'whisper', 'dm']);
 
 /**
  * A model provider: one model turn per call. The runtime owns the loop (tools, budgets, run logs),

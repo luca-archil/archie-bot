@@ -1,21 +1,15 @@
 import { loadConfig } from '@archie/core';
 import { connect } from '@archie/db';
-import { createArchilApi, createPgStore, createProvisioner } from '@archie/provision';
+import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
-import { claudeKeyFrom, createOnboarding } from './onboarding.js';
 import { createWeb } from './server.js';
-import { openVault } from './vault.js';
 
 const config = loadConfig();
 const { env } = process;
 const log = (event, fields = {}) => console.log(['web:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
 const origin = config.web.origin ?? `http://localhost:${config.web.port}`;
 const db = await connect(config.databaseUrl);
-// Secrets are read here and nowhere else in this app. Each one that is unset turns off only what needs it.
-const vault = env.ARCHIE_VAULT_KEY && env.ARCHIE_VAULT_FILE ? openVault({ file: env.ARCHIE_VAULT_FILE, key: env.ARCHIE_VAULT_KEY }) : null;
-const { region, imageId, gatePassedImageId } = config.archil;
-const provisioner = env.ARCHIL_API_KEY && region && imageId
-  ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), imageId, approvedImageId: gatePassedImageId, claudeKey: claudeKeyFrom({ db, vault }) }) : null;
+const { vault, provisioner, onboarding } = await createMachines({ config, env, db, log });
 
 const server = createWeb({
   db, origin, log,
@@ -24,7 +18,7 @@ const server = createWeb({
     slack: { clientId: config.slack.clientId, clientSecret: env.SLACK_CLIENT_SECRET },
     discord: { clientId: config.discord.appId, clientSecret: env.DISCORD_CLIENT_SECRET },
   }),
-  onboarding: createOnboarding({ db, provisioner, vault, log }),
+  onboarding,
 });
 server.listen(config.web.port, () => {
   console.log(`web listening on :${server.address().port} for ${origin}`);
