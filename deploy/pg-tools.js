@@ -4,6 +4,10 @@ import { pipeline } from 'node:stream/promises';
 export function psqlEnv(databaseUrl) {
   const url = new URL(databaseUrl);
   if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw new Error('Invalid database URL');
+  const sslMode = url.searchParams.get('sslmode') ?? 'prefer';
+  // Archil uses a publicly trusted certificate. libpq otherwise looks for a
+  // per-user root.crt even inside the host image with system roots installed.
+  const rootCert = url.searchParams.get('sslrootcert') ?? (sslMode === 'verify-full' ? 'system' : null);
   return {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
@@ -12,9 +16,9 @@ export function psqlEnv(databaseUrl) {
     PGUSER: decodeURIComponent(url.username),
     PGPASSWORD: decodeURIComponent(url.password),
     PGDATABASE: decodeURIComponent(url.pathname.slice(1)),
-    PGSSLMODE: url.searchParams.get('sslmode') ?? 'prefer',
+    PGSSLMODE: sslMode,
     ...(url.searchParams.has('sslnegotiation') ? { PGSSLNEGOTIATION: url.searchParams.get('sslnegotiation') } : {}),
-    ...(url.searchParams.has('sslrootcert') ? { PGSSLROOTCERT: url.searchParams.get('sslrootcert') } : {}),
+    ...(rootCert ? { PGSSLROOTCERT: rootCert } : {}),
   };
 }
 

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createArchilDeployment, deploymentRecord } from '../archil.js';
+import { psqlEnv } from '../pg-tools.js';
 
 const image = (digit) => `ghcr.io/example/archie@sha256:${digit.repeat(64)}`;
 
@@ -134,4 +135,13 @@ test('restore prepares and reuses dedicated empty resources with no services run
   assert.deepEqual(f.calls.slice(-3), ['disk:archie-restore-data', 'database', `restore:${backup}`]);
   assert.equal(f.services.size, 1);
   assert.equal((await f.record.read()).database, 'database-archie-db');
+});
+
+
+test('Archil database tools verify the peer using trusted system roots by default', () => {
+  const env = psqlEnv('postgresql://fixture@pg.example.test/archie?sslmode=verify-full');
+  assert.equal(env.PGSSLMODE, 'verify-full');
+  assert.equal(env.PGSSLROOTCERT, 'system');
+  const explicit = psqlEnv('postgresql://fixture@pg.example.test/archie?sslmode=verify-full&sslrootcert=%2Ffixture.pem');
+  assert.equal(explicit.PGSSLROOTCERT, '/fixture.pem');
 });
