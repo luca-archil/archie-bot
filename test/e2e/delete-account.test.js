@@ -185,11 +185,17 @@ scenario('deleting an account finishes after Archil failed 11 times, and loses n
   const oldLink = await linkFor(MAX);
   const from = w.slack.messages.length;
   const logFrom = w.log.length;
+  // Not waiting out the gaps between tries, nor the two minutes in which an unclear answer from Archil keeps everyone
+  // off the machine. Only while nobody is changing anything.
+  const soon = async () => {
+    await w.db.query("UPDATE chores SET not_before = NULL WHERE user_id = $1 AND status = 'queued'", [max.id]);
+    await w.db.query('UPDATE user_locks SET busy_until = LEAST(busy_until, now()) WHERE user_id = $1 AND change_id IS NULL', [max.id]);
+  };
   w.archil.failing.deletes = true;
   try {
     assert.deepEqual(await max.browser.post(DELETE, YES), { deleting: true });
     await until(async () => {
-      await w.db.query("UPDATE chores SET not_before = NULL WHERE user_id = $1 AND status = 'queued'", [max.id]); // not waiting out the gaps
+      await soon();
       return (await one("SELECT attempts FROM chores WHERE user_id = $1 AND kind = 'delete_user'", [max.id])).attempts > 11;
     }, 'the 12th try', 200_000);
   } finally { w.archil.failing.deletes = false; }
@@ -204,7 +210,7 @@ scenario('deleting an account finishes after Archil failed 11 times, and loses n
   let saving;
   try {
     await until(async () => {
-      await w.db.query("UPDATE chores SET not_before = NULL WHERE user_id = $1 AND status = 'queued'", [max.id]);
+      await soon();
       return await steps('worker rename') > byWorker;
     }, "the worker to be removing Max's keys", 60_000);
     assert.ok((await saved()).some((k) => max.keys.includes(k)), 'not removed yet');
