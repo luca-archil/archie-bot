@@ -1,7 +1,8 @@
 // Config from the environment. Inputs that are still undecided (Archil account/region,
 // Slack/Discord apps, billing) are optional and reported by `missing`, so services start
 // without them and fail only at the feature that needs them.
-// Secrets are not read here: in deployed environments they are injected at egress.
+// Secrets are not kept here: in deployed environments they are injected at egress. Only whether
+// ARCHIL_API_KEY is set is looked at, never its value.
 
 const DEFAULT_DATABASE_URL = 'postgres://archie:archie@localhost:5432/archie';
 
@@ -26,14 +27,17 @@ export function loadConfig(env = process.env) {
       imageId: str('ARCHIE_SANDBOX_IMAGE_ID'),
       // The image that passed step 4's hard gate. Claude sign-in stays off unless it is the one in use.
       gatePassedImageId: str('ARCHIE_GATE_PASSED_IMAGE_ID'),
+      hasKey: !!str('ARCHIL_API_KEY'),
     },
     slack: { appId: str('SLACK_APP_ID'), teamId: str('SLACK_TEAM_ID'), clientId: str('SLACK_CLIENT_ID') },
     discord: { appId: str('DISCORD_APP_ID') },
+    // Who may use this archie. Nobody listed: nobody gets in.
+    allowed: people(str('ARCHIE_ALLOWED_PEOPLE')),
     runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
   };
   const { archil } = config;
-  // Bots may run: there is an image, and it is the one that passed the gate.
-  archil.ready = !!(archil.region && archil.imageId && archil.imageId === archil.gatePassedImageId);
+  // Bots may run: there is a key and an image, and the image is the one that passed the gate.
+  archil.ready = !!(archil.hasKey && archil.region && archil.imageId && archil.imageId === archil.gatePassedImageId);
   return Object.freeze({ ...config, missing: missingInputs(config) });
 }
 
@@ -55,8 +59,27 @@ function effort(value) {
   return value;
 }
 
+const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
+function people(value) {
+  const list = (value ?? '').split(/[\s,]+/).filter(Boolean);
+  if (!list.every((p) => PERSON.test(p))) {
+    throw new Error('ARCHIE_ALLOWED_PEOPLE must list people as slack:U0123ABC or discord:123456789, separated by commas');
+  }
+  return Object.freeze(list);
+}
+
+/**
+ * The check for who may use this archie: `allowed({ surface, externalUserId })`. With no list, nobody may.
+ * @param {readonly string[]} [list] from `config.allowed`
+ */
+export function allowList(list = []) {
+  const set = new Set(list);
+  return ({ surface, externalUserId }) => set.has(`${surface}:${externalUserId}`);
+}
+
 function missingInputs(config) {
   const out = [];
+  if (!config.archil.hasKey) out.push('ARCHIL_API_KEY');
   if (!config.archil.region) out.push('ARCHIL_REGION');
   if (!config.archil.imageId) out.push('ARCHIE_SANDBOX_IMAGE_ID');
   if (!config.web.origin) out.push('ARCHIE_WEB_URL');
@@ -64,5 +87,6 @@ function missingInputs(config) {
   if (!config.slack.teamId) out.push('SLACK_TEAM_ID');
   if (!config.slack.clientId) out.push('SLACK_CLIENT_ID');
   if (!config.discord.appId) out.push('DISCORD_APP_ID');
+  if (!config.allowed.length) out.push('ARCHIE_ALLOWED_PEOPLE');
   return out;
 }

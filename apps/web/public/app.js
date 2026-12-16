@@ -10,6 +10,7 @@ const PROBLEMS = {
   cancelled: 'You cancelled the sign-in. Open the link from your direct message to try again.',
   provider_failed: "We couldn't confirm your account just now. Open the link from your direct message to try again.",
   wrong_account: "You're signed in to a different account than the one this link was sent to. Switch accounts, then open the link again.",
+  not_invited: 'archie is only for people who were invited, for now. Whoever runs it can add you. After that, ask archie for a new link in a direct message.',
   signed_out: 'Your session has ended. Ask archie for a new link in a direct message.',
   not_configured: "This part of archie isn't set up yet.",
   gate_closed: "Signing in to Claude isn't open yet. We're still finishing the safety checks on the machines.",

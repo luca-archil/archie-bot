@@ -8,7 +8,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { closeSession, openSession, findSession, redeemLink, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
+import { API } from './api/index.js';
+import { closeSession, openSession, findSession, isInvited, redeemLink, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
 import { Refused } from './onboarding.js';
 
 const SESSION = '__Host-archie_session';
@@ -46,9 +47,10 @@ function cookies(req) {
 }
 
 /**
- * @param {{ db: object, origin: string, oauth: object, onboarding: object, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
+ * @param {{ db: object, origin: string, oauth: object, onboarding: object, allowed?: (who: { surface: string, externalUserId: string }) => boolean, api?: Record<string, import('@archie/core').ApiHandler>, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
+ *   allowed: allowList() in packages/core; without it, nobody
  */
-export function createWeb({ db, origin, oauth, onboarding, log = () => {}, recheckMs = RECHECK_MS }) {
+export function createWeb({ db, origin, oauth, onboarding, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS }) {
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
     'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
@@ -64,7 +66,12 @@ export function createWeb({ db, origin, oauth, onboarding, log = () => {}, reche
     res.writeHead(status, { ...headers, 'content-type': 'application/json', ...more });
     res.end(JSON.stringify(body));
   };
-  const sessionOf = (req) => findSession(db, cookies(req)[SESSION]);
+  /** The session with this id, while it lasts and its owner is on the list. */
+  const live = async (id) => {
+    const session = await findSession(db, id);
+    return session && await isInvited(db, session.user, allowed) ? session : null;
+  };
+  const sessionOf = (req) => live(cookies(req)[SESSION]);
   const userOf = async (req) => (await sessionOf(req))?.user ?? null;
 
   async function json(req) {
@@ -81,17 +88,6 @@ export function createWeb({ db, origin, oauth, onboarding, log = () => {}, reche
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Refused('bad_request');
     return body;
   }
-
-  const api = {
-    'POST /api/provision': (user) => {
-      onboarding.startMachine(user).catch(() => {}); // logged there; the page sees it in the state
-      return { ok: true };
-    },
-    'POST /api/claude/check': (user) => onboarding.check(user),
-    'POST /api/claude/key': async (user, body) => onboarding.setKey(user, body.key),
-    'POST /api/claude/key/remove': async (user) => { await onboarding.removeKey(user); return { ok: true }; },
-    'POST /api/bots': async (user, body) => { await onboarding.createBot(user, body); return { ok: true }; },
-  };
 
   /** Back from Slack or Discord. Every way it can go wrong ends on the page with a fixed code. */
   async function callback(req, res, url) {
@@ -115,6 +111,7 @@ export function createWeb({ db, origin, oauth, onboarding, log = () => {}, reche
     }
     // The link is for one account. Anyone else who gets hold of it stops here, and it stays usable for its owner.
     if (who.externalUserId !== link.externalUserId || who.workspaceId !== link.workspaceId) return back('wrong_account');
+    if (!allowed(link)) return back('not_invited');
     const user = await redeemLink(db, link, who.name);
     if (!user) return back('link_expired');
     log('signed in', { user });
@@ -154,7 +151,7 @@ export function createWeb({ db, origin, oauth, onboarding, log = () => {}, reche
     }
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });
-    return send(res, 200, await run(user, await json(req)));
+    return send(res, 200, await run({ id: user }, await json(req), { db, onboarding }));
   }
 
   const server = http.createServer((req, res) => {
@@ -195,7 +192,7 @@ export function createWeb({ db, origin, oauth, onboarding, log = () => {}, reche
     const tell = (msg) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg)); };
     const stop = (error) => { if (error) tell({ error }); gone.abort(); ws.close(); };
     const text = new TextDecoder();
-    const valid = () => findSession(db, id).then(Boolean, () => false);
+    const valid = () => live(id).then(Boolean, () => false);
     const entry = { session: id, end: () => stop('signed_out') };
     terminals.add(entry);
     const expiry = setTimeout(entry.end, Math.max(0, expiresAt - Date.now()));
