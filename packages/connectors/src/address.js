@@ -24,6 +24,18 @@ export function publicUrl(text) {
   return u;
 }
 
+/**
+ * A tool's name and address aren't secret: the page shows them and its bots see them. So the key can't be in either,
+ * however it's written. A secret in an address without a key we can't recognise, except by its parameter's name (below).
+ */
+export function notInAddress(key, { name, url }) {
+  let text = url.href;
+  for (let i = 0; i < 4; i += 1) {
+    if (`${name} ${text}`.toLowerCase().includes(key.toLowerCase())) throw new ToolError('key_in_address', 'Put the key in the key field, not in the address.');
+    text = text.replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  }
+}
+
 /** @param {{ reserved?: string[] }} [o]  more names to refuse: archie's own address */
 export function toolUrl(text, { reserved = [] } = {}) {
   const u = publicUrl(text);
@@ -44,6 +56,6 @@ export function toolName(text) {
 
 export function toolKey(text) {
   const key = String(text ?? '').trim();
-  if (!/^[\x21-\x7e]{1,4000}$/.test(key)) throw new ToolError('bad_key', "That doesn't look like a key.");
+  if (!/^[\x21-\x7e]{8,4000}$/.test(key)) throw new ToolError('bad_key', "That doesn't look like a key.");
   return key;
 }

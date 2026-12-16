@@ -25,6 +25,8 @@ import path from 'node:path';
 
 // WebSearch runs at Anthropic, over the same address as the model: the sandbox needs no other.
 // Edit(path) rules cover Write too. Edits only inside the bot's own disk (the cwd).
+/** Where tools are mounted. Always closed, also for a bot without any: another bot's can appear while it runs. */
+export const TOOLS_ROOT = '/mcp';
 export const DEFAULT_ALLOW = Object.freeze(['Read', 'Glob', 'Grep', 'Edit(./**)', 'Bash', 'WebSearch']);
 
 // Settings that need these Claude Code versions: hook onFailure (2.1.295), sign-in token files hidden
@@ -84,7 +86,7 @@ export function buildSettings({ botDir, userDir = null, homeDir, toolsDir = null
       excludedCommands: [],
       filesystem: {
         disabled: false,
-        denyRead: [loginDir, accountFile, fence, ...(toolsDir ? [path.dirname(toolsDir)] : [])],
+        denyRead: [loginDir, accountFile, fence, toolsDir ? path.dirname(toolsDir) : TOOLS_ROOT],
         allowRead: [botDir, ...(userDir ? [userDir] : []), ...(toolsDir ? [toolsDir] : [])],
         denyWrite: [path.join(botDir, 'runs'), path.join(botDir, '.claude'), ...(userDir ? [userDir] : [])],
       },

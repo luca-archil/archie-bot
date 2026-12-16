@@ -27,7 +27,7 @@ RUN npm install -g @anthropic-ai/claude-code@2.1.346 \
 
 RUN groupadd --gid 1001 archie \
  && useradd --uid 1001 --gid 1001 --no-create-home --home-dir /mnt/archil/home --shell /bin/sh archie \
- && mkdir -p /mnt/archil/home /mnt/archil/user /mnt/archil/bots
+ && mkdir -p /mnt/archil/home /mnt/archil/user /mnt/archil/bots /mcp
 
 COPY . /opt/archie
 RUN cd /opt/archie \

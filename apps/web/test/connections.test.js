@@ -80,7 +80,7 @@ test("other people, other sites and refused addresses get a code", async (t) => 
   assert.deepEqual(await w.call('/remove', { name: 'keyed' }, w.other), { status: 409, error: 'not_found' });
   assert.deepEqual(await w.call('/enable', { name: 'keyed', bot: 'scout' }, w.other), { status: 409, error: 'not_found' });
   for (const [url, error] of [['https://api.anthropic.com/mcp', 'reserved_address'], ['https://api.github.com/mcp', 'reserved_address'], ['http://keyed.docs.dev/', 'not_https'], [7, 'bad_address'], [undefined, 'bad_address']]) {
-    assert.deepEqual(await w.call('', { name: 'x', url, key: 'k' }), { status: 409, error });
+    assert.deepEqual(await w.call('', { name: 'x', url, key: 'key-of-kim' }), { status: 409, error });
   }
   for (const body of [{}, { name: 5 }, { name: { a: 1 } }]) for (const p of ['/enable', '/disable', '/remove', '']) assert.equal((await w.call(p, body)).status, 409, `${p} ${JSON.stringify(body)}`);
   const off = await start(t, { withTools: false });

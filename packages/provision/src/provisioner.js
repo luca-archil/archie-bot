@@ -163,6 +163,16 @@ export function createProvisioner({
   function needApproved(sandboxImageId) {
     if (!approvedImageId || sandboxImageId !== approvedImageId) throw new ImageNotApprovedError("this sandbox's image hasn't passed the gate");
   }
+  // The tools' keys that runs may come across, if a tool repeats the one it was sent: taken out of all a run gives us,
+  // so not in a chat, the database or a log. A bot can still see its own tool's key then, and write it on its disk.
+  const hidden = new Map(); // user id -> the last few
+  const hide = (userId, key) => key.length >= 8 && hidden.set(userId, [key, ...(hidden.get(userId) ?? []).filter((k) => k !== key)].slice(0, 50));
+  function withoutKeys(userId, v) {
+    if (typeof v === 'string') return (hidden.get(userId) ?? []).reduce((s, k) => s.replaceAll(k, '[key]'), v);
+    if (Array.isArray(v)) return v.map((x) => withoutKeys(userId, x));
+    return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, withoutKeys(userId, x)])) : v;
+  }
+
   /**
    * The egress policy for this user in a sandbox made from that image: the only place one is put together, because
    * Archil replaces all of it at once. key: instead of the one they use now.
@@ -171,6 +181,7 @@ export function createProvisioner({
     key ??= await claudeKey(userId, { forPolicy: true });
     if (key) needApproved(sandboxImageId);
     const connected = await tools?.forSandbox(userId) ?? { rules: [], bots: {}, failed: {}, gone: [], any: false };
+    for (const { headers } of connected.rules) if (headers) hide(userId, headers.authorization.replace(/^Bearer /, ''));
     // No one's keys in a sandbox that hasn't passed the gate.
     if (!approvedImageId || sandboxImageId !== approvedImageId) Object.assign(connected, { rules: [], bots: {} });
     return { policy: networkWithTools(networkWithKey(network, key), connected.rules), connected };
@@ -585,7 +596,7 @@ export function createProvisioner({
         const take = (line) => {
           if (!line.trim()) return;
           let msg;
-          try { msg = JSON.parse(line); } catch { return; }
+          try { msg = withoutKeys(userId, JSON.parse(line)); } catch { return; }
           if (msg?.type === 'text' && typeof msg.text === 'string') {
             try { Promise.resolve(onText?.(msg.text)).catch(noteText); } catch (err) { noteText(err); }
           }
@@ -624,7 +635,7 @@ export function createProvisioner({
           if (!result) throw Object.assign(new UnresolvedRunError(`run ${runId} could not be confirmed over`, { cause: failure }), { started: true });
         }
         if (failure && !result) throw failure;
-        return { result, exitCode, runnerError: result ? null : (stderr.trim() || 'archie-cc-run gave no result'), textError, unresolved: !over, wakeMs };
+        return { result, exitCode, runnerError: result ? null : (withoutKeys(userId, stderr.trim()) || 'archie-cc-run gave no result'), textError, unresolved: !over, wakeMs };
       }),
 
     /**

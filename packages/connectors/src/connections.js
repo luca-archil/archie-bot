@@ -1,7 +1,7 @@
 // The outside tools (MCP servers) a person connected, and which of their bots may use each. Keys and sign-ins are
 // sealed in the vault; they leave it only for the network rules of the person's own sandbox (forSandbox).
 import { randomUUID } from 'node:crypto';
-import { toolKey, toolName, ToolError, toolUrl } from './address.js';
+import { notInAddress, toolKey, toolName, ToolError, toolUrl } from './address.js';
 import { safeFetch } from './safe-fetch.js';
 import { createSignIn } from './sign-in.js';
 
@@ -42,14 +42,16 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   async function save(userId, { name, url, auth, secret = null, expiresAt = null }) {
     const ref = secret ? `tools/${userId}/${randomUUID()}` : null;
     await check(userId, name, url);
-    const before = (await db.query("SELECT secret_ref FROM connections WHERE user_id = $1 AND provider = 'mcp:' || $2", [userId, name])).rows[0]?.secret_ref;
     // On record before it's in the vault, so deleting the account finds it. Not used until it's active.
     let row;
     try {
-      ({ rows: [row] } = await db.query(`INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status, expires_at)
+      ({ rows: [row] } = await db.query(`WITH c AS (INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status, expires_at)
         SELECT id, 'mcp:' || $2, $2, $3, $4, $5, $6, 'error', $7 FROM users WHERE id = $1 AND deleting_at IS NULL
+          AND (SELECT count(*) FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%' AND provider <> 'mcp:' || $2) < ${MAX_TOOLS}
         ON CONFLICT (user_id, provider) DO UPDATE SET auth = EXCLUDED.auth, secret_ref = EXCLUDED.secret_ref, status = 'error', expires_at = EXCLUDED.expires_at
-          WHERE connections.url = EXCLUDED.url AND connections.status <> 'revoked' RETURNING id`, [userId, name, url.href, url.hostname, auth, ref, expiresAt]));
+          WHERE connections.url = EXCLUDED.url AND connections.status <> 'revoked' RETURNING id, user_id, secret_ref),
+        s AS (INSERT INTO connection_secrets (ref, user_id) SELECT secret_ref, user_id FROM c WHERE secret_ref IS NOT NULL)
+        SELECT id FROM c`, [userId, name, url.href, url.hostname, auth, ref, expiresAt]));
     } catch (err) {
       if (err.code === '23505') throw new ToolError('address_taken', 'You already have a tool at that address.');
       throw err;
@@ -57,12 +59,26 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     if (!row) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
     if (ref) await vault.set(ref, JSON.stringify(secret));
     const saved = await db.query("UPDATE connections SET status = 'active' WHERE id = $1 AND secret_ref IS NOT DISTINCT FROM $2 AND status = 'error' RETURNING id", [row.id, ref]);
-    if (before && before !== ref) await vault.delete(before);
+    if (!saved.rows.length && ref) await vault.delete(ref); // the account may be gone, and what's on record with it
+    await sweep(userId);
     if (!saved.rows.length) {
-      if (ref) await vault.delete(ref);
       throw new ToolError('changed', 'Something changed in the meantime. Try again.');
     }
     return { name, auth };
+  }
+
+  /**
+   * Delete the vault entries nothing uses any more. They stay on record until that worked, and for a while after:
+   * someone who was just saving one may still write it.
+   */
+  async function sweep(userId) {
+    const { rows } = await db.query(`SELECT ref FROM connection_secrets s WHERE user_id = $1
+      AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.secret_ref = s.ref AND c.status <> 'revoked')`, [userId]);
+    if (!rows.length) return;
+    needVault();
+    const refs = rows.map((r) => r.ref);
+    for (const ref of refs) await vault.delete(ref);
+    await db.query(`DELETE FROM connection_secrets s WHERE user_id = $1 AND ref = ANY($2::text[]) AND touched_at < now() - interval '10 minutes'`, [userId, refs]);
   }
 
   /** A token that lasts the coming run, or null if the person has to sign in again. */
@@ -73,6 +89,8 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     if (row.auth !== 'sign_in' || !row.expires_at || new Date(row.expires_at).getTime() - now() > FRESH_MS) return secret.access;
     const left = new Date(row.expires_at).getTime() > now() ? secret.access : null;
     if (!secret.refresh) return left;
+    const { rows: [known] } = await db.query('UPDATE connection_secrets SET touched_at = now() WHERE ref = $1 RETURNING ref', [row.secret_ref]);
+    if (!known) return null;
     let fresh;
     try { fresh = await signIn.refresh(secret); } catch (err) {
       if (err.code !== 'sign_in_over') return left;
@@ -105,7 +123,11 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       const name = toolName(n);
       const url = toolUrl(u, { reserved });
       await check(userId, name, url);
-      if (key) return save(userId, { name, url, auth: 'key', secret: { access: toolKey(key) } });
+      if (key) {
+        const access = toolKey(key);
+        notInAddress(access, { name, url });
+        return save(userId, { name, url, auth: 'key', secret: { access } });
+      }
       const seen = await signIn.look(url.href);
       if (seen.open) return save(userId, { name, url, auth: 'none' });
       if (!seen.signIn) throw new ToolError('needs_key', 'That tool needs a key.');
@@ -133,16 +155,17 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [userId, bot.id, t.id]);
         return; // the bot's next run gets it
       }
-      const gone = await db.query('DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3 RETURNING bot_id', [userId, bot.id, t.id]);
-      if (gone.rows.length) await apply(userId);
+      await db.query('DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3', [userId, bot.id, t.id]);
+      await apply(userId); // also if it was off already: the last try may have stopped here
     },
 
     /** Its key is gone from the vault at once. The row goes when the sandbox is known to be without it (settled). */
     async remove(userId, name) {
-      const { rows } = await db.query("UPDATE connections SET status = 'revoked' WHERE user_id = $1 AND provider = 'mcp:' || $2 RETURNING secret_ref", [userId, toolName(name)]);
+      const { rows } = await db.query("UPDATE connections SET status = 'revoked' WHERE user_id = $1 AND provider = 'mcp:' || $2 RETURNING id", [userId, toolName(name)]);
       if (!rows[0]) throw new ToolError('not_found', "That tool isn't connected.");
-      if (rows[0].secret_ref) await vault?.delete(rows[0].secret_ref);
+      await sweep(userId).catch(() => {}); // the vault can fail; the sandbox comes first, and then it's tried again
       await apply(userId);
+      await sweep(userId);
     },
 
     /**
@@ -170,6 +193,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** The sandbox is known to be without these. */
     async settled(userId, gone) {
       if (gone.length) await db.query("DELETE FROM connections WHERE user_id = $1 AND id = ANY($2::uuid[]) AND status = 'revoked'", [userId, gone]);
+      await sweep(userId).catch(() => {}); // still on record, for the next time
     },
   };
 }

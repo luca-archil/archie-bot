@@ -32,8 +32,8 @@ export function createSignIn({ fetch, now = Date.now }) {
     const named = /resource_metadata="([^"]+)"/.exec(r.headers['www-authenticate'] ?? '')?.[1];
     const about = (named && await getJson(named)) || await getJson(`${u.origin}/.well-known/oauth-protected-resource${path}`)
       || await getJson(`${u.origin}/.well-known/oauth-protected-resource`);
-    // The tokens are for this tool only: a tool can't have us ask for another one's.
-    if (about?.resource && new URL(u.href).origin !== safeOrigin(about.resource)) return { open: false, signIn: null };
+    // The tokens are for this tool only: it can't have us ask for another one's, also not one at the same host.
+    if (about?.resource && !covers(about.resource, u)) return { open: false, signIn: null };
     const issuer = (() => { try { return publicUrl(about?.authorization_servers?.[0] ?? u.origin); } catch { return null; } })();
     if (!issuer) return { open: false, signIn: null };
     const at = issuer.pathname.replace(/\/$/, '');
@@ -93,4 +93,10 @@ export function createSignIn({ fetch, now = Date.now }) {
     refresh: (secret) => ask(secret, { grant_type: 'refresh_token', refresh_token: secret.refresh }),
   };
 }
-const safeOrigin = (text) => { try { return new URL(text).origin; } catch { return null; } };
+/** Is it this address, or one it is under? Services often name the whole host. */
+function covers(resource, u) {
+  let r;
+  try { r = new URL(resource); } catch { return false; }
+  if (r.origin !== u.origin || r.hash || (r.search && r.search !== u.search)) return false;
+  return `${u.pathname.replace(/\/$/, '')}/`.startsWith(`${r.pathname.replace(/\/$/, '')}/`);
+}

@@ -133,8 +133,10 @@ test('confirmation records one deletion, stops work, and removes only the reques
   assert.equal((await f.rows('SELECT 1 FROM connect_links')).length, 0);
   assert.equal((await f.rows("SELECT 1 FROM chores WHERE kind = 'delete_user'")).length, 1);
 
+  // One of a tool that was disconnected, whose vault entry couldn't be deleted then.
+  await f.rows("INSERT INTO connection_secrets (ref, user_id) VALUES ('owner-old', $1), ('other-old', $2)", [f.user, f.other]);
   const steps = [];
-  const keys = new Set(['owner-tool', 'other-tool', `anthropic/${f.user}`, `anthropic/${f.other}`]);
+  const keys = new Set(['owner-tool', 'other-tool', 'owner-old', 'other-old', `anthropic/${f.user}`, `anthropic/${f.other}`]);
   const resources = new Set([f.user, f.other]);
   const remove = createDeleteAccount({
     db: f.db,
@@ -147,9 +149,9 @@ test('confirmation records one deletion, stops work, and removes only the reques
     tell: async (target, text) => { steps.push(text); assert.equal(target.externalUserId, 'U1'); },
   });
   await remove(await f.take(), claim);
-  assert.deepEqual(steps, ['settle', 'revoke', 'disks', 'key', 'key', 'Your archie account is gone.']);
+  assert.deepEqual(steps, ['settle', 'revoke', 'disks', 'key', 'key', 'key', 'Your archie account is gone.']);
   assert.deepEqual([...resources], [f.other]);
-  assert.deepEqual([...keys], ['other-tool', `anthropic/${f.other}`]);
+  assert.deepEqual([...keys], ['other-tool', 'other-old', `anthropic/${f.other}`]);
   assert.deepEqual(await f.rows('SELECT id FROM users'), [{ id: f.other }]);
   assert.deepEqual(await f.rows('SELECT dedupe_key FROM surface_events'), [{ dedupe_key: 'other-event' }]);
 });

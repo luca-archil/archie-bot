@@ -87,11 +87,15 @@ test('a sign-in is for the person who started it, once, within ten minutes', asy
 });
 
 test('a sign-in that points somewhere else is refused', async (t) => {
-  for (const o of [{ as: '10.0.0.1' }, { about: { resource: 'https://mcp.other.dev/mcp' } }, { as: 'localhost' },
+  for (const o of [{ as: '10.0.0.1' }, { about: { resource: 'https://mcp.other.dev/mcp' } }, ...['/other', '/mcp2', '/mcp/x', '/mcp?tenant=2'].map((p) => ({ about: { resource: `https://mcp.notes.dev${p}` } })), { as: 'localhost' },
     { service: { issuer: 'https://login.other.dev' } }, { service: { token_endpoint: 'https://10.0.0.1/token' } }, { service: { authorization_endpoint: 'http://login.notes.dev/authorize' } }]) {
     const w = await setup(t, o);
     await assert.rejects(w.c.add(w.sam.id, NOTES, back), refused('needs_key'));
     assert.ok(!w.tool.calls.some((c) => /register|token/.test(c.url)));
+  }
+  for (const resource of ['https://mcp.notes.dev/mcp/', 'https://mcp.notes.dev']) {
+    const w = await setup(t, { about: { resource } });
+    await w.signIn(); // its own, or the whole host it is on
   }
   const w = await setup(t, { register: false });
   await assert.rejects(w.c.add(w.sam.id, NOTES, back), refused('no_sign_in'));
@@ -136,6 +140,70 @@ test('disconnecting during a renewal leaves nothing behind', async (t) => {
   assert.equal(w.sealed.size, 0);
 });
 
+test('no vault entry is ever off the record before it is deleted', async (t) => {
+  const w = await setup(t);
+  const onRecord = async () => (await w.db.query('SELECT ref FROM connection_secrets ORDER BY ref')).rows.map((r) => r.ref);
+  const old = () => w.db.query("UPDATE connection_secrets SET touched_at = now() - interval '11 minutes'");
+  const change = (key) => w.c.add(w.sam.id, { ...KEYED, key }, back);
+  // Two changes at once: one of them stays, and nothing of the other.
+  await change('key-number-0');
+  const set = w.vault.set;
+  let waiting = 2;
+  let go;
+  const both = new Promise((r) => { go = r; });
+  w.vault.set = async (...a) => { waiting -= 1; if (!waiting) go(); await both; return set(...a); };
+  const done = await Promise.allSettled([change('key-number-1'), change('key-number-2')]);
+  w.vault.set = set;
+  assert.ok(done.some((d) => d.status === 'fulfilled'));
+  assert.equal(w.sealed.size, 1);
+  assert.equal((await w.c.list(w.sam.id))[0].state, 'ready');
+  // A delete that fails is done again later, also when the tool is long gone.
+  const del = w.vault.delete;
+  w.vault.delete = async () => { throw new Error('vault down'); };
+  await assert.rejects(w.c.remove(w.sam.id, 'keyed'), /vault down/);
+  await w.c.settled(w.sam.id, (await w.c.forSandbox(w.sam.id)).gone);
+  assert.deepEqual([(await w.c.list(w.sam.id)).length, w.sealed.size], [0, 1]);
+  assert.ok((await onRecord()).includes([...w.sealed.keys()][0]));
+  w.vault.delete = del;
+  await w.c.settled(w.sam.id, []);
+  assert.equal(w.sealed.size, 0);
+  assert.ok((await onRecord()).length, 'for someone who may still be writing it');
+  await old();
+  await w.c.settled(w.sam.id, []);
+  assert.deepEqual(await onRecord(), []);
+  // One in use stays, however old.
+  await change('key-number-3');
+  await old();
+  await w.c.settled(w.sam.id, []);
+  assert.deepEqual([w.sealed.size, await onRecord()], [1, [...w.sealed.keys()]]);
+});
+
+test('a key that is also in the address is not saved', async (t) => {
+  const w = await setup(t);
+  await assert.rejects(w.c.add(w.sam.id, { ...KEYED, url: `https://keyed.docs.dev/${KEYED.key}/mcp` }, back), refused('key_in_address'));
+  assert.deepEqual([await w.c.list(w.sam.id), w.sealed.size], [[], 0]);
+});
+
+test('an account deleted while a key is being saved leaves no key', async (t) => {
+  const w = await setup(t);
+  const { set } = w.vault;
+  w.vault.set = async (...a) => { await w.db.query('DELETE FROM users WHERE id = $1', [w.sam.id]); return set(...a); };
+  await assert.rejects(w.c.add(w.sam.id, KEYED, back), refused('changed'));
+  assert.equal(w.sealed.size, 0);
+});
+
+test('taking a tool from a bot again tries the sandbox again', async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, KEYED, back);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', true);
+  let fail = true;
+  const c = createConnections({ db: w.db, vault: w.vault, apply: async (u) => { if (fail) throw new Error('no sandbox'); w.applied.push(u); } });
+  await assert.rejects(c.allow(w.sam.id, 'keyed', 'scout', false), /no sandbox/);
+  fail = false;
+  await c.allow(w.sam.id, 'keyed', 'scout', false);
+  assert.deepEqual(w.applied, [w.sam.id]);
+});
+
 test('disconnecting removes the key at once, and the tool once the sandbox is without it', async (t) => {
   const w = await setup(t);
   await w.c.add(w.sam.id, KEYED, back);
@@ -163,10 +231,10 @@ test('one key per address, one address per name, eight tools', async (t) => {
   await w.c.add(w.sam.id, KEYED, back);
   await assert.rejects(w.c.add(w.sam.id, { ...KEYED, name: 'other', url: 'https://keyed.docs.dev/elsewhere' }, back), refused('address_taken'));
   await assert.rejects(w.c.add(w.sam.id, { ...KEYED, url: 'https://keyed2.docs.dev/mcp' }, back), refused('name_taken'));
-  await w.c.add(w.sam.id, { ...KEYED, key: 'newer' }, back);
-  assert.deepEqual([...w.sealed.values()], [JSON.stringify({ access: 'newer' })], 'a new key replaces the old one');
-  for (let i = 1; i < 8; i++) await w.c.add(w.sam.id, { name: `t${i}`, url: `https://t${i}.docs.dev/`, key: 'k' }, back);
-  await assert.rejects(w.c.add(w.sam.id, { name: 't8', url: 'https://t8.docs.dev/', key: 'k' }, back), refused('too_many'));
+  await w.c.add(w.sam.id, { ...KEYED, key: 'newer-key' }, back);
+  assert.deepEqual([...w.sealed.values()], [JSON.stringify({ access: 'newer-key' })], 'a new key replaces the old one');
+  for (let i = 1; i < 8; i++) await w.c.add(w.sam.id, { name: `t${i}`, url: `https://t${i}.docs.dev/`, key: 'key-of-sam' }, back);
+  await assert.rejects(w.c.add(w.sam.id, { name: 't8', url: 'https://t8.docs.dev/', key: 'key-of-sam' }, back), refused('too_many'));
   await w.c.add(w.kim.id, KEYED, back);
   await w.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.kim.id]);
   await assert.rejects(w.c.add(w.kim.id, KEYED, back), refused('changed'));

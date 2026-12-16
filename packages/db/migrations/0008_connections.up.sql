@@ -11,3 +11,12 @@ ALTER TABLE connections
     AND (url IS NULL OR (name IS NOT NULL AND host IS NOT NULL AND auth IS NOT NULL AND provider = 'mcp:' || name)));
 -- A key is added to every request to its address, so one person can't have two for the same one.
 CREATE UNIQUE INDEX connections_host_idx ON connections (user_id, host) WHERE host IS NOT NULL;
+
+-- Every vault entry ever written for a tool, until it's known to be deleted there. The rows of connections only have
+-- the one in use. touched_at: when it was last about to be written.
+CREATE TABLE connection_secrets (
+  ref text PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  touched_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX connection_secrets_user_idx ON connection_secrets (user_id);

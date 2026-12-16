@@ -22,14 +22,18 @@ test("a bot is told of its own tools, can read them, and not another bot's", asy
     assert.ok(prompt.includes(`folders in ${dir}`));
     assert.match(prompt, /Not working now: linear\..*\/archie connect/);
     // The guard as this run was given it.
-    const { command } = settings.hooks.PreToolUse[0].hooks[0];
-    const refused = (f) => {
+    const refused = (f, given = settings) => {
+      const { command } = given.hooks.PreToolUse[0].hooks[0];
       const r = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', input: JSON.stringify({ tool_name: 'Read', tool_input: { file_path: f }, cwd: env.botDir }) });
       assert.equal(r.status, 0, r.stderr);
       return r.stdout.includes('"deny"');
     };
     assert.deepEqual([mine, theirs].map((d) => refused(path.join(d, 'notes', 'status'))), [false, true]);
-    const without = await runFixture(env, 'success', {});
-    assert.ok(!JSON.stringify(await without.fake.args()).includes('outside tools'));
+    // Without any, all of them are closed: the first one, of another bot, can be mounted while this one runs.
+    const without = await (await runFixture(env, 'success', {})).fake.args();
+    assert.ok(!JSON.stringify(without).includes('outside tools'));
+    const bare = JSON.parse(without.argv[without.argv.indexOf('--settings') + 1]);
+    assert.ok(bare.sandbox.filesystem.denyRead.includes('/mcp'));
+    assert.ok(refused('/mcp/bot-2/notes/status', bare));
   } finally { await env.cleanup(); }
 });

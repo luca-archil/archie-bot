@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
-import { toolKey, toolName, toolUrl } from '../src/address.js';
+import { notInAddress, toolKey, toolName, toolUrl } from '../src/address.js';
 import { isPublicIp, publicLookup, safeFetch } from '../src/safe-fetch.js';
 
 const code = (fn) => { try { fn(); return null; } catch (e) { return e.code; } };
@@ -26,8 +26,19 @@ test('a tool needs a public https address that is not one of ours', () => {
 test('names and keys', () => {
   assert.equal(toolName(' Linear '), 'linear');
   for (const n of ['', '1a', '../x', 'a/b', 'a b', 'a'.repeat(21)]) assert.equal(code(() => toolName(n)), 'bad_name', n);
-  assert.equal(toolKey(' abc '), 'abc');
-  for (const k of ['', 'a\nb: c', 'a b', 'é', 'x'.repeat(4001)]) assert.equal(code(() => toolKey(k)), 'bad_key');
+  assert.equal(toolKey(' abcd-123 '), 'abcd-123');
+  for (const k of ['', 'short', 'abcd\nefg: c', 'abcd efgh', 'éabcdefgh', 'x'.repeat(4001)]) assert.equal(code(() => toolKey(k)), 'bad_key');
+});
+
+test('a key is refused in the name or address, however it is written', () => {
+  const key = 'Sk-a/b+c=12';
+  const at = (url, name = 'x') => code(() => notInAddress(key, { name, url: new URL(url) }));
+  const twice = encodeURIComponent(encodeURIComponent(key));
+  for (const u of [`/u/${key}/mcp`, `/${encodeURIComponent(key)}`, `/?profile=${encodeURIComponent(key)}`, `/${twice}`, `/${key.toUpperCase()}`, '/%53k-a/b+c=12']) {
+    assert.equal(at(`https://tool.dev${u}`), 'key_in_address', u);
+  }
+  assert.equal(code(() => notInAddress('abcd-1234', { name: 'abcd-1234', url: new URL('https://tool.dev/') })), 'key_in_address');
+  assert.equal(at('https://tool.dev/mcp?profile=me%'), null);
 });
 
 test('our own requests only go to public machines', async () => {

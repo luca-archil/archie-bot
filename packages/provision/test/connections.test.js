@@ -29,6 +29,7 @@ async function setup(t) {
     }
     if (argv[1] !== 'start') return { exitCode: 0 };
     await w.during?.();
+    if (w.says) return { stdout: `${JSON.stringify({ type: 'text', text: w.says })}\n${JSON.stringify({ type: 'result', status: 'succeeded', text: w.says, more: [w.says] })}\n` };
     return { stdout: `${JSON.stringify({ type: 'result', status: 'succeeded' })}\n` };
   };
   w.api = createFakeArchil({ onRun });
@@ -83,6 +84,31 @@ test('each bot gets its own tools, with the key only in the network rules', asyn
   await w.tools.allow(w.user, 'keyed', 'scout', false);
   assert.deepEqual(w.mounts, [`/mcp/${w.bot.writer}/notes`], 'taken from the bot at once');
   assert.deepEqual(await w.run('scout'), { dir: `/mcp/${w.bot.scout}`, down: '' }, "still told its folder, so that the others' are closed");
+});
+
+test('a tool taken from one bot and left to another: gone from the first, also if that took two tries', async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  await w.tools.allow(w.user, 'keyed', 'writer', true);
+  await w.run('scout');
+  await w.run('writer');
+  w.broken = true;
+  await assert.rejects(w.tools.allow(w.user, 'keyed', 'scout', false), /couldn't be set up/);
+  assert.ok(w.mounts.includes(`/mcp/${w.bot.scout}/keyed`));
+  w.broken = false;
+  await w.tools.allow(w.user, 'keyed', 'scout', false);
+  assert.deepEqual(w.mounts, ['keyed', 'notes'].map((n) => `/mcp/${w.bot.writer}/${n}`));
+  assert.deepEqual(w.rules()[0], rule('keyed.docs.dev', 'key-of-sam'), 'still open for the other bot');
+});
+
+test('a tool that repeats the key it was sent: the key goes no further than the sandbox', async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  w.says = 'you sent Bearer key-of-sam and access-1';
+  const texts = [];
+  const { result } = await w.prov.runBot(w.user, w.bot.scout, { event, onText: (x) => { texts.push(x); } });
+  const clean = 'you sent Bearer [key] and [key]';
+  assert.deepEqual([texts, result.text, result.more], [[clean], clean, [clean]]);
 });
 
 test('changing the Claude key keeps the tools, and the other way round', async (t) => {

@@ -1,3 +1,4 @@
+DROP TABLE connection_secrets;
 DELETE FROM connections WHERE provider LIKE 'mcp:%';
 DROP INDEX connections_host_idx;
 ALTER TABLE connections DROP CONSTRAINT connections_tool_check,

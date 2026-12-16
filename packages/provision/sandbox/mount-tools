@@ -4,12 +4,12 @@
 // or is dead, then mounts this bot's. Prints {"failed":[names]}; a tool that can't be mounted doesn't stop the run.
 // No keys here: Archil adds them to the requests on their way out.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, chownSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = '/mcp';
-const STATE = '/run/archie-tools.json'; // root's: folder -> { url, pid }
+const STATE = '/run/archie-tools.json'; // root's: folder -> { url }
 const USER = { uid: 1001, gid: 1001 };  // archie (Dockerfile)
 const WAIT_MS = 15_000;
 const BOT = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -32,6 +32,11 @@ export function plan({ bot, bots }, { mounts, state, alive }) {
 }
 
 const mounted = () => [...new Set(readFileSync('/proc/mounts', 'utf8').split('\n').map((l) => l.split(' ')[1]).filter((d) => d?.startsWith(`${ROOT}/`)))];
+/** The mcpfs processes serving that folder. Asked of the system: what we wrote down may be missing or out of date. */
+const serving = (dir) => readdirSync('/proc').filter((pid) => {
+  if (!/^\d+$/.test(pid)) return false;
+  try { const argv = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0'); return path.basename(argv[0]) === 'mcpfs-fusefs' && argv.includes(dir); } catch { return false; }
+});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
@@ -43,13 +48,13 @@ async function main() {
   const { remove, add } = plan(input, { mounts: mounted(), state, alive });
   for (const d of remove) {
     spawnSync('umount', ['-l', d]);
-    const pid = state[d]?.pid;
-    // The number may be another program's by now.
-    try { if (pid && readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(d)) process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    // With its process its connections are gone too: new network rules alone leave open ones be.
+    for (const pid of serving(d)) try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
     delete state[d];
     try { rmdirSync(d); } catch { /* left empty */ }
   }
-  if (remove.some((d) => mounted().includes(d))) throw new Error('a tool could not be taken away');
+  for (let t = 0; t < 2000 && remove.some((d) => serving(d).length); t += 50) await sleep(50);
+  if (remove.some((d) => mounted().includes(d) || serving(d).length)) throw new Error('a tool could not be taken away');
   for (const d of Object.keys(state)) if (!mounted().includes(d)) delete state[d];
   mkdirSync(ROOT, { recursive: true });
   if (input.bot) mkdirSync(`${ROOT}/${input.bot}`, { recursive: true }); // there even without tools: the run closes the rest
@@ -64,7 +69,7 @@ async function main() {
     p.on('exit', () => { over = true; });
     p.unref();
     for (let t = 0; t < WAIT_MS && !over && !mounted().includes(dir); t += 100) await sleep(100);
-    if (!over && mounted().includes(dir)) { state[dir] = { url, pid: p.pid }; return; }
+    if (!over && mounted().includes(dir)) { state[dir] = { url }; return; }
     failed.push(name);
     spawnSync('umount', ['-l', dir], { stdio: 'ignore' });
     try { process.kill(p.pid, 'SIGKILL'); } catch { /* never started, or over */ }
