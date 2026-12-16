@@ -209,3 +209,13 @@ test('the worker step sends the cap notice to the owner’s DM and preserves for
   assert.equal(sent[0][0].externalUserId, 'U1');
   assert.match(sent[0][1], /20 scheduled, task, or watch runs/);
 });
+
+test('a background run waits when the quota database is unavailable, without holding foreground work', async () => {
+  const now = Date.parse('2027-03-12T17:00:00Z');
+  const logged = [];
+  const db = { async query() { throw new Error('database is unavailable'); } };
+  const step = createWakeStep({ db, surfaces: {}, clock: () => now, log: (event) => logged.push(event) });
+  assert.equal(await step.beforeRun({ reply_to: { surface: 'slack' } }), undefined);
+  assert.deepEqual(await step.beforeRun({ reply_to: null }), { notBefore: new Date(now + 30_000) });
+  assert.deepEqual(logged, ['background run budget unavailable']);
+});

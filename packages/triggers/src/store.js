@@ -103,19 +103,21 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
     async resume(userId, kind, id) {
       validate(kind, id);
       const { rows: [trigger] } = await db.query(
-        `SELECT ${fields}, t.created_at, u.time_zone AS timezone FROM triggers t
+        `SELECT ${fields}, t.created_at, t.next_run_at::text AS due_token, u.time_zone AS timezone FROM triggers t
          JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
          WHERE t.id = $1 AND b.user_id = $2 AND t.kind = $3 AND b.deleted_at IS NULL`, [id, userId, kind]);
-      if (!trigger || trigger.enabled) return trigger ?? null;
+      if (!trigger) return null;
+      const { created_at, due_token, timezone, ...visible } = trigger;
+      if (trigger.enabled) return visible;
       if (kind === 'task' && trigger.nextRunAt === null) throw new TriggerError('This task has already fired.');
       const now = clock();
-      const next = kind === 'schedule' ? nextRun(parseWhen(trigger.spec.when), trigger.timezone, now, +trigger.created_at)
+      const next = kind === 'schedule' ? nextRun(parseWhen(trigger.spec.when), timezone, now, +created_at)
         : Math.max(now, +trigger.nextRunAt);
       const { rows } = await db.query(
         `UPDATE triggers t SET enabled = true, next_run_at = $4 FROM bots b
          WHERE t.id = $1 AND b.id = t.bot_id AND b.user_id = $2 AND t.kind = $3
            AND b.deleted_at IS NULL AND NOT t.enabled AND t.next_run_at IS NOT DISTINCT FROM $5::timestamptz
-         RETURNING ${fields}`, [id, userId, kind, new Date(next), trigger.nextRunAt]);
+         RETURNING ${fields}`, [id, userId, kind, new Date(next), due_token]);
       return rows[0] ?? null;
     },
 

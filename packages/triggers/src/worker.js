@@ -1,7 +1,7 @@
 import { createDuePicker } from './due.js';
 
-export function createWakeStep({ db, surfaces, log = () => {}, ...options }) {
-  const picker = createDuePicker({ db, log, ...options });
+export function createWakeStep({ db, surfaces, log = () => {}, clock = Date.now, ...options }) {
+  const picker = createDuePicker({ db, log, clock, ...options });
   const available = Object.keys(surfaces).filter((name) => surfaces[name]);
   let checking = null;
   let notifying = null;
@@ -27,11 +27,16 @@ export function createWakeStep({ db, surfaces, log = () => {}, ...options }) {
         .finally(() => { notifying = null; });
     },
     async beforeRun(run) {
-      const reservation = await picker.reserveRun(run);
-      if (reservation.allowed) return;
-      // The worker checks its claim independently and ignores this result if
-      // another worker took over.
-      return { notBefore: reservation.retryAt ?? new Date() };
+      try {
+        const reservation = await picker.reserveRun(run);
+        if (reservation.allowed) return;
+        // The worker ignores this result if another worker took over.
+        return { notBefore: reservation.retryAt ?? new Date(clock()) };
+      } catch (err) {
+        // A background run needs a recorded slot before it can use Claude.
+        log('background run budget unavailable', { error: err.name });
+        return { notBefore: new Date(clock() + 30_000) };
+      }
     },
   };
 }

@@ -54,6 +54,7 @@ function commitSql(match) {
   ) SELECT EXISTS (SELECT 1 FROM advanced) AS advanced, EXISTS (SELECT 1 FROM queued) AS queued`;
 }
 
+// Keep the original PostgreSQL timestamp for fencing. Date drops sub-millisecond precision.
 const finishDue = commitSql("t.kind IN ('task', 'schedule') AND t.next_run_at = $2::timestamptz");
 const finishWatch = commitSql("t.kind = 'watch' AND t.watch_claim = $2::uuid");
 
@@ -67,7 +68,7 @@ export function createDuePicker({ db, fetchPage = createPageFetcher(), clock = D
         `UPDATE triggers t SET next_run_at = $3, watch_claim = $4
          FROM bots b WHERE t.id = $1 AND t.enabled AND t.kind = 'watch' AND t.next_run_at = $2
          AND b.id = t.bot_id AND ${READY} RETURNING t.last_hash`,
-        [trigger.id, trigger.next_run_at, new Date(next), claim]);
+        [trigger.id, trigger.due_token, new Date(next), claim]);
       if (!taken) return;
       let page = null;
       try { page = await fetchPage(trigger.spec.url); } catch (err) {
@@ -86,7 +87,7 @@ export function createDuePicker({ db, fetchPage = createPageFetcher(), clock = D
     const schedule = trigger.kind === 'schedule' ? parseWhen(trigger.spec.when) : null;
     const { date, reset } = localDay(trigger.timezone, now);
     await db.query(finishDue, [
-      trigger.id, trigger.next_run_at, date, JSON.stringify(eventFor(trigger)),
+      trigger.id, trigger.due_token, date, JSON.stringify(eventFor(trigger)),
       schedule ? new Date(nextRun(schedule, trigger.timezone, now, +trigger.created_at)) : null,
       new Date(schedule ? nextRun(schedule, trigger.timezone, reset - 1, +trigger.created_at) : reset),
       null, new Date(now), PER_DAY,
@@ -97,7 +98,7 @@ export function createDuePicker({ db, fetchPage = createPageFetcher(), clock = D
     async tick() {
       const { rows } = await db.query(
         `WITH due AS NOT MATERIALIZED (
-           SELECT t.id, t.kind, t.spec, t.created_at, t.next_run_at, u.time_zone AS timezone
+           SELECT t.id, t.kind, t.spec, t.created_at, t.next_run_at, t.next_run_at::text AS due_token, u.time_zone AS timezone
            FROM triggers t JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
            WHERE t.enabled AND t.next_run_at <= $1 AND ${READY}
          )
