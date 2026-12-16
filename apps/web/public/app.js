@@ -440,6 +440,7 @@ function login() {
     ws.onmessage = ({ data }) => {
       if (typeof data !== 'string') { term.write(new Uint8Array(data)); return; }
       const msg = JSON.parse(data);
+      if (msg.error === 'signed_out' && terminalOpen === me) { welcome(PROBLEMS.signed_out); return; }
       if (msg.opened && terminalOpen === me) { term.reset(); term.focus(); }
       if (msg.error) over = { code: msg.error };
       if (msg.ended) over = null;
