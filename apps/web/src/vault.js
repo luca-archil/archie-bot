@@ -1,8 +1,10 @@
 // Users' own API keys, sealed in one file outside the database (AES-256-GCM, bound to the entry's name). The
 // database holds only the entry's name (connections.secret_ref). A key leaves here in one direction: into the egress
 // policy of its owner's sandbox.
+import { spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, readFile, rename, unlink } from 'node:fs/promises';
 
 /** @param {{ file: string, key: string }} o  key: 32 random bytes as base64 (ARCHIE_VAULT_KEY) */
 export function openVault({ file, key }) {
@@ -16,19 +18,40 @@ export function openVault({ file, key }) {
       throw err;
     }
   };
-  let last = Promise.resolve();
-  /** One change at a time; the file is replaced in one step, so a crash leaves the old or the new one. */
-  const change = (fn) => {
-    const next = last.then(async () => {
+  /** The sidecar inode stays put while each new vault file is renamed into place. */
+  async function change(fn) {
+    const lock = await open(`${file}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+    try {
+      // flock and Node share the open file description. The lock outlives
+      // the helper and the kernel releases it when Node closes the handle.
+      await new Promise((resolve, reject) => {
+        const child = spawn('flock', ['--exclusive', '--timeout', '10', '3'], {
+          stdio: ['ignore', 'ignore', 'ignore', lock.fd],
+        });
+        child.once('error', (err) => reject(new Error('Unable to run flock for the vault', { cause: err })));
+        child.once('close', (code) => {
+          if (code === 0) resolve();
+          else reject(new Error('Unable to acquire the vault lock'));
+        });
+      });
       const all = await load();
       fn(all);
-      const tmp = `${file}.${randomBytes(6).toString('hex')}`;
-      await writeFile(tmp, JSON.stringify(all), { mode: 0o600, flag: 'wx' });
-      await rename(tmp, file);
-    });
-    last = next.catch(() => {});
-    return next;
-  };
+      // A process may die while writing. The next writer holds the same
+      // lock and removes the abandoned ciphertext before writing its own.
+      const tmp = `${file}.pending-write`;
+      await unlink(tmp).catch((err) => { if (err.code !== 'ENOENT') throw err; });
+      const handle = await open(tmp, 'wx', 0o600);
+      try {
+        try { await handle.writeFile(JSON.stringify(all)); } finally { await handle.close(); }
+        await rename(tmp, file);
+      } catch (err) {
+        await unlink(tmp).catch(() => {});
+        throw err;
+      }
+    } finally {
+      await lock.close();
+    }
+  }
   return {
     set: (name, value) => change((all) => {
       const iv = randomBytes(12);
