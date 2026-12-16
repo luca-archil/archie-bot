@@ -679,7 +679,7 @@ test('bots: at most three, names are checked, and one that broke off is finished
   const { putFile } = w.archil;
   w.archil.putFile = async () => { throw new Error('storage is down'); };
   assert.equal(await make({ name: 'a', job: 'first' }), 'failed');
-  assert.deepEqual((await w.state(me)).bots, [{ name: 'a', ready: false }]);
+  assert.deepEqual((await w.state(me)).bots, [{ name: 'a', job: 'first', ready: false }]);
   w.archil.putFile = putFile;
   assert.equal(await make({ name: 'a', job: 'second' }), 'ok');
   assert.equal(await make({ name: 'a', job: 'third' }), 'name_taken');
