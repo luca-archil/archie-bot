@@ -158,6 +158,27 @@ test('CHECK lists in the schema match the constants in @archie/core', async () =
   assert.match(sql, new RegExp(`kind IN \\(${USAGE_KINDS.map((s) => `'${s}'`).join(', ')}\\)`));
 });
 
+test('0005: bots there are get their owner as home, one set already stays, and it can be undone', async () => {
+  const db = await openTestDb();
+  try {
+    await migrateUp(db);
+    const later = (await listMigrations()).filter((m) => m.version >= '0005').length;
+    await migrateDown(db, { steps: later });
+    const { rows: [user] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+    await db.query(`INSERT INTO identities (user_id, surface, workspace_id, external_user_id, created_at)
+      VALUES ($1, 'discord', '', '123456', now()), ($1, 'slack', 'T1', 'U1', now() - interval '1 day')`, [user.id]);
+    await db.query(`INSERT INTO bots (user_id, name, job, home_channel) VALUES ($1, 'a', 'x', NULL), ($1, 'b', 'x', '{"channelId":"C1"}')`, [user.id]);
+    const homes = async () => (await db.query('SELECT home_channel AS h FROM bots ORDER BY name')).rows.map((r) => r.h);
+    await migrateUp(db);
+    assert.deepEqual(await homes(), [{ surface: 'slack', workspaceId: 'T1', externalUserId: 'U1' }, { channelId: 'C1' }]);
+    assert.equal((await db.query('SELECT time_zone FROM users')).rows[0].time_zone, null);
+    await migrateDown(db, { steps: later });
+    assert.deepEqual(await homes(), [null, { channelId: 'C1' }]);
+  } finally {
+    await db.close();
+  }
+});
+
 test('migrator: a failing migration rolls back and is not recorded', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'archie-mig-'));
   await writeFile(path.join(dir, '0001_ok.up.sql'), 'CREATE TABLE a (id int);');

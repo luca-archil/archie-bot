@@ -2,14 +2,13 @@
 // It knows nothing about a particular chat service. Everything that must not be lost is in the database before the
 // service gets its answer; posting comes after that, in `later`.
 import { createConnectLink } from '@archie/web/access';
+import { COMMANDS } from './commands/index.js';
+import { PRESSES } from './presses/index.js';
 
 export const MAX_QUEUED = 20; // per user
-const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/; // as in the bots table
-const JOB_MAX = 4000;
-const MAX_BOTS = 3;
 
-const HELP = 'You can write:\n/archie new <name> "<what it should do>"\n/archie list\n/archie delete <name>\nThen message me, starting with the bot\'s name.';
 const CLOSED = "archie isn't open yet: bots and signing in to Claude are still switched off. I'll be more use soon.";
+const invitedOnly = (m) => `archie is only for people who were invited, for now. Whoever runs it can add you, as ${m.surface}:${m.externalUserId}.`;
 
 /**
  * @param {object} o
@@ -17,8 +16,12 @@ const CLOSED = "archie isn't open yet: bots and signing in to Claude are still s
  * @param {Record<string, import('@archie/core').Surface>} o.surfaces
  * @param {string} o.origin    archie web, for sign-in links
  * @param {boolean} o.botsOn   false: say that archie isn't open yet, and start nothing
+ * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.allowed]   allowList() in packages/core; without it, nobody
+ * @param {import('@archie/core').Command[]} [o.commands]
+ * @param {import('@archie/core').Press[]} [o.presses]
  */
-export function createRouter({ db, surfaces, origin, botsOn }) {
+export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, commands = COMMANDS, presses = PRESSES }) {
+  const help = `You can write:\n${commands.map((c) => c.help).join('\n')}\nThen message me, starting with the bot's name.`;
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const link = (m) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId });
   const bots = (userId) => rows('SELECT id, name, job, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
@@ -42,6 +45,7 @@ export function createRouter({ db, surfaces, origin, botsOn }) {
       return { later: () => (m.private ? surface.reply(m, text) : surface.whisper(m, text)) };
     };
     if (!botsOn) return say(CLOSED);
+    if (!allowed(m)) return say(invitedOnly(m));
     const user = await userOf(m);
     const all = user ? await bots(user.id) : [];
     const ready = all.filter((b) => b.ready);
@@ -93,44 +97,40 @@ export function createRouter({ db, surfaces, origin, botsOn }) {
 
   const linkAnswer = async (m) => ({ answer: `First connect your account and sign in to Claude here:\n${await link(m)}\nIt works once, for 15 minutes, and only for you.` });
   async function command(m) {
-    const { answer, chore, secret } = await seen(m) ? {} : await decide(m);
+    const { answer, chore, userId, secret } = await seen(m) ? {} : await decide(m);
     if (answer) {
       // Links aren't stored: they let someone in. A repeated command gets a new one.
       const mine = chore ? (await rows(
         `WITH event AS (INSERT INTO surface_events (dedupe_key, answer) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1)
          INSERT INTO chores (user_id, kind, args, tell) SELECT $3, $4, $5::jsonb, $6::jsonb FROM event RETURNING 1`,
-        [m.dedupeKey, answer, chore.userId, chore.kind, JSON.stringify(chore.args), JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId })])).length > 0
+        [m.dedupeKey, answer, userId, chore.kind, JSON.stringify(chore.args), JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId })])).length > 0
         : await first(m, secret ? null : answer);
       if (mine) return { answer };
     }
     const before = await seen(m);
     return before?.answer ? { answer: before.answer } : linkAnswer(m);
   }
-  /** What a command leads to. Changes nothing. */
+  /** What a command leads to. */
   async function decide(m) {
     if (!botsOn) return { answer: CLOSED };
-    const [, verb = 'help', name = '', rest = ''] = /^(\S+)\s*(\S*)\s*([\s\S]*)$/.exec(m.text) ?? [];
-    if (!['new', 'list', 'delete'].includes(verb)) return { answer: HELP };
+    if (!allowed(m)) return { answer: invitedOnly(m) };
+    const [, verb = '', args = ''] = /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
+    const asked = commands.find((c) => c.name === verb || c.aliases?.includes(verb));
+    if (!asked) return { answer: help };
     const user = await userOf(m);
     if (!user?.sandbox_id) return { ...await linkAnswer(m), secret: true };
-    const all = await bots(user.id);
-    if (verb === 'list') {
-      return { answer: all.length ? all.map((b) => `${b.name}${b.ready ? '' : ' (not ready yet)'}: ${b.job.split('\n')[0].slice(0, 120)}`).join('\n') : 'You have no bots yet. Make one with /archie new <name> "<what it should do>".' };
-    }
-    const bot = all.find((b) => b.name === name.toLowerCase());
-    if (verb === 'new') {
-      const job = rest.trim().replace(/^["“”]([\s\S]*)["“”]$/, '$1').trim();
-      if (!NAME_RE.test(name)) return { answer: 'A name is up to 40 small letters, digits or dashes, like "notes".' };
-      if (!job || job.length > JOB_MAX) return { answer: `Say what it should do, like: /archie new ${name} "Keep my shopping list."` };
-      if (bot?.ready) return { answer: `You already have a bot called ${name}.` };
-      if (!bot && all.length >= MAX_BOTS) return { answer: `You can have ${MAX_BOTS} bots. Delete one first with /archie delete <name>.` };
-      return { answer: `Making ${name}. I'll message you when it's ready, in about a minute.`, chore: { userId: user.id, kind: 'new_bot', args: { name, job } } };
-    }
-    if (!bot) return { answer: `You have no bot called ${name || '(no name given)'}.` };
-    if (rest.trim().toLowerCase() !== 'yes') return { answer: `This deletes ${bot.name} with everything it remembers and all its files. That can't be undone. To go ahead: /archie delete ${bot.name} yes` };
-    return { answer: `Deleting ${bot.name}. I'll message you when it's gone.`, chore: { userId: user.id, kind: 'delete_bot', args: { botId: bot.id, name: bot.name } } };
+    return { ...await asked.run({ user, args, bots: await bots(user.id), db, requestId: m.dedupeKey }), userId: user.id };
+  }
+
+  /** Whoever may not press gets no answer. Done once, even when it fails: the person can press again. */
+  async function press(m) {
+    const asked = presses.find((p) => p.handles(m.action));
+    const user = asked && botsOn && allowed(m) ? await userOf(m) : null;
+    if (!user || !await first(m)) return {};
+    const text = await asked.run({ user, action: m.action, message: m.message, db });
+    return text ? { later: () => surfaces[m.surface].edit(m.message, text) } : {};
   }
 
   /** @returns {Promise<{ answer?: string, later?: () => Promise<unknown> }>}  answer: for a command, shown to that person only */
-  return (incoming) => (incoming.kind === 'command' ? command(incoming) : message(incoming));
+  return (incoming) => ({ command, press, message })[incoming.kind](incoming);
 }

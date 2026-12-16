@@ -212,7 +212,8 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
     }),
 
     /** Make a bot from a template or a described job. Calling it again with the name finishes one that broke off. */
-    createBot: (userId, { name, template, job }, { claim } = {}) => only(userId, 'bot', async () => {
+    /** home: where it posts when it runs unasked; without it, a private message to the account the person has had longest. */
+    createBot: (userId, { name, template, job }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
       await claim?.();
       await needMachine(userId);
       if (typeof name !== 'string' || !NAME_RE.test(name)) throw new Refused('bad_name');
@@ -222,8 +223,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
       if (bot?.ready_at) throw new Refused('name_taken');
       if (bot) await db.query('UPDATE bots SET job = $2 WHERE id = $1', [bot.id, text]);
       else {
-        bot = await one(`INSERT INTO bots (user_id, name, job) SELECT $1, $2, $3
-          WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS]);
+        bot = await one(`INSERT INTO bots (user_id, name, job, home_channel) SELECT $1, $2, $3, coalesce($5::jsonb, (
+            SELECT jsonb_build_object('surface', surface, 'workspaceId', workspace_id, 'externalUserId', external_user_id)
+            FROM identities WHERE user_id = $1 ORDER BY created_at, id LIMIT 1))
+          WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home)]);
         if (!bot) throw new Refused('too_many_bots');
       }
       await provisioner.addBot(userId, bot.id, { agents: `# ${name}\n\n${text}\n`, claim });

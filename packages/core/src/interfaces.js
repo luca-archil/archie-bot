@@ -4,31 +4,110 @@
 /**
  * What a surface makes of something a person did.
  * @typedef {object} Incoming
- * @property {'message'|'command'} kind   command: "/archie <text>"; its answer is shown to that person only
+ * @property {'message'|'command'|'press'} kind   command: "/archie <text>"; its answer is shown to that person only.
+ *   press: of a button on a card
  * @property {string} dedupeKey           the same for every delivery of the same event
  * @property {string} surface
  * @property {string} workspaceId
  * @property {string} externalUserId
- * @property {string} text
+ * @property {string} [text]              messages and commands
+ * @property {string} [action]            presses: the button's id, at most ACTION_MAX characters. Only something to look
+ *   up: it says neither what the button does nor who may press it, and a person can send any
+ * @property {object} [message]           presses: the card, as card() returned it
  * @property {string} [channelId]         messages only, as are the next two
  * @property {string} [threadId]          the thread it is in, or starts
  * @property {boolean} [private]          nobody else can read that channel
  */
 
+/** The longest id of a button. Discord takes no more. */
+export const ACTION_MAX = 100;
+
+/** What a surface's receive() throws when a request isn't from its service. */
+export class NotFromSurface extends Error {}
+
 /**
  * A chat surface adapter (Slack, Discord, later iMessage or an app).
  * @typedef {object} Surface
  * @property {string} name
- * @property {(req: object) => Promise<Incoming|null>} receive   verify + normalize an incoming event (null = ignore)
+ * @property {readonly string[]} paths   the web paths its service posts to
+ * @property {(req: { headers: object, raw: Buffer }) => Promise<Incoming|object|null>} receive   verify +
+ *   normalize an incoming event. null = ignore; an object without `kind`: the JSON body to answer with, for a service's
+ *   own checks. Throws NotFromSurface
+ * @property {(text: string|null, incoming: Incoming|null) => object} answer   the JSON body that answers a
+ *   request. text: what a command says, to that person only
+ * @property {(onIncoming: (m: Incoming) => Promise<string|null>) => () => Promise<void>} [listen]   for a service that
+ *   sends events over a live connection: opens it, and returns what closes it
  * @property {(text: string) => string[]} parts   cut a long text into messages of a size it takes, at least one
  * @property {(target: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} reply   post into a
  *   thread; returns what edit() takes. check: called before it is sent again by itself; stops that by throwing
  * @property {(message: object, text: string, o?: { check?: () => Promise<void> }) => Promise<void>} edit     replace a posted message's text. An error has
  *   `refused: true` if it surely wasn't done; otherwise it may have been
  * @property {(target: object, text: string) => Promise<void>} whisper   post in a thread so only one person sees it
+ * @property {(target: { channelId: string }, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} post   into
+ *   a channel, in no thread; returns what edit() takes
+ * @property {(target: object, text: string, buttons: Button[], o?: { check?: () => Promise<void> }) => Promise<object>} card   a
+ *   message with buttons, to a channel, a thread or (externalUserId) a person; returns what edit() takes, and edit()
+ *   takes the buttons away
  * @property {(userRef: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} dm   check: also before the message itself, if something is sent first
  */
-export const SURFACE_METHODS = Object.freeze(['receive', 'parts', 'reply', 'edit', 'whisper', 'dm']);
+export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'reply', 'post', 'card', 'edit', 'whisper', 'dm']);
+
+/**
+ * @typedef {object} Button
+ * @property {string} action   see Incoming.action
+ * @property {string} label
+ * @property {'primary'|'danger'} [style]
+ */
+
+/**
+ * One "/archie <name> …": a file in apps/gateway/src/commands, and a line in its index.js. The router keeps `answer`
+ * and queues `chore` in one statement, so those happen once. But a command that arrives twice can run twice: what it
+ * writes itself must come to the same when done again with the same `requestId`.
+ * @typedef {object} Command
+ * @property {string} name
+ * @property {string[]} [aliases]
+ * @property {string} help   its lines in the help text
+ * @property {(o: { user: object, args: string, bots: object[], db: object, requestId: string }) => Promise<CommandResult>} run
+ *   bots: the person's own. The answer goes to that person only
+ *
+ * @typedef {object} CommandResult
+ * @property {string} answer
+ * @property {{ kind: string, args: object }} [chore]   for the worker
+ */
+
+/**
+ * What buttons do: a file in apps/gateway/src/presses, and a line in its index.js. The same press is handed over once,
+ * but two quick clicks are two presses, and anyone can send any `action`: check in one statement that it is this
+ * `user`'s and hasn't been done. It has the 3 seconds in which a service wants its answer.
+ * @typedef {object} Press
+ * @property {string} name
+ * @property {(action: string) => boolean} handles
+ * @property {(o: { user: object, action: string, message: object, db: object }) => Promise<string|null>} run   what the card
+ *   says from now on, without its buttons. null: leave it
+ */
+
+/**
+ * Something the worker does besides runs: a file in apps/worker/src/steps that makes one, and a line in its index.js.
+ * Every part is optional. There is one database connection, so a claim is one statement. One that throws is logged, and
+ * stops nothing. `run` is { id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, to, attempts }; `to` is where
+ * its answer goes: reply_to, or for a background run the bot's home_channel.
+ * @typedef {(o: { db: object, surfaces: Record<string, Surface>, log: (event: string, fields?: object) => void }) => Step} CreateStep
+ *
+ * @typedef {object} Step
+ * @property {string} name
+ * @property {() => Promise<void>} [tick]   on every poll. Runs wait for it, so anything slow goes
+ *   on without being awaited
+ * @property {(run: object) => Promise<{ notBefore: Date }|void>} [beforeRun]   a date puts the run back until then. A
+ *   background run put back doesn't hold up the bot's newer messages
+ * @property {(run: object, result: { status: 'succeeded'|'failed', reason: string|null }) => Promise<void>} [afterRun]   when it is
+ *   over and saved. result: what the bot's run gave, or only these two if it gave nothing
+ */
+
+/**
+ * Web routes: a file in apps/web/src/api, and a line in its index.js: { 'POST /api/x': handler }. Only ever for the
+ * signed-in person: ids in `body` are checked against `user`.
+ * @typedef {(user: object, body: object, o: { db: object, onboarding: object }) => Promise<object>} ApiHandler
+ */
 
 /**
  * A model provider: one model turn per call. The runtime owns the loop (tools, budgets, run logs),
