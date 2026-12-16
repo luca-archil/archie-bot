@@ -39,8 +39,9 @@ export class NotFromSurface extends Error {}
  *   Return null for an interaction that uses the normal answer(). Then finish() is used for acknowledged interactions.
  * @property {(incoming: Incoming, text: string|null, failed?: boolean) => Promise<void>} [finish]   with defer: what
  *   answer() would have said. failed: it wasn't done, and the person has to be told, whatever they did
- * @property {(onIncoming: (m: Incoming) => Promise<string|null>) => () => Promise<void>} [listen]   for a service that
- *   sends events over a live connection: opens it, and returns what closes it
+ * @property {(onIncoming: (m: Incoming) => Promise<string|null>, store?: object) => () => Promise<void>} [listen]   for a
+ *   service that sends events over a live connection: opens it, and returns what closes it. store: { load, save }, keeps
+ *   where the connection was for the next process (apps/gateway/src/live-session.js)
  * @property {(text: string) => string[]} parts   cut a long text into messages of a size it takes, at least one
  * @property {(target: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} reply   post into a
  *   thread; returns what edit() takes. check: called before it is sent again by itself; stops that by throwing
@@ -101,7 +102,7 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * stops nothing. `run` is { id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, to, attempts }; `to` is where
  * its answer goes: reply_to, or for a background run the bot's home_channel.
  * @typedef {(o: { db: object, surfaces: Record<string, Surface>, origin: string, log: (event: string, fields?: object) => void,
- *   allowed: (who: { surface: string, externalUserId: string }) => boolean }) => Step} CreateStep   allowed: the invite list. A
+ *   allowed: (who: { surface: string, externalUserId: string }) => boolean, watchAllowed: (who: { surface: string, externalUserId: string }) => boolean }) => Step} CreateStep   allowed: the invite list. A
  *   step asks it before doing anything for someone outside a run; for a user's id, isInvited() in @archie/web/access
  *
  * @typedef {object} Step

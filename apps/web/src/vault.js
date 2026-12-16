@@ -4,7 +4,15 @@
 import { spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open, readFile, rename, unlink } from 'node:fs/promises';
+import fs, { readFile, rename, unlink } from 'node:fs/promises';
+import { dirname } from 'node:path';
+
+export class VaultWriteUncertain extends Error {
+  constructor(cause) {
+    super('The sealed vault change could not be confirmed on disk', { cause });
+    this.name = 'VaultWriteUncertain';
+  }
+}
 
 /** @param {{ file: string, key: string }} o  key: 32 random bytes as base64 (ARCHIE_VAULT_KEY) */
 export function openVault({ file, key }) {
@@ -19,8 +27,8 @@ export function openVault({ file, key }) {
     }
   };
   /** The sidecar inode stays put while each new vault file is renamed into place. */
-  async function change(fn) {
-    const lock = await open(`${file}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  async function withLock(work) {
+    const lock = await fs.open(`${file}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
     try {
       // flock and Node share the open file description. The lock outlives
       // the helper and the kernel releases it when Node closes the handle.
@@ -34,25 +42,55 @@ export function openVault({ file, key }) {
           else reject(new Error('Unable to acquire the vault lock'));
         });
       });
-      const all = await load();
-      fn(all);
-      // A process may die while writing. The next writer holds the same
-      // lock and removes the abandoned ciphertext before writing its own.
-      const tmp = `${file}.pending-write`;
-      await unlink(tmp).catch((err) => { if (err.code !== 'ENOENT') throw err; });
-      const handle = await open(tmp, 'wx', 0o600);
-      try {
-        try { await handle.writeFile(JSON.stringify(all)); } finally { await handle.close(); }
-        await rename(tmp, file);
-      } catch (err) {
-        await unlink(tmp).catch(() => {});
-        throw err;
-      }
+      return await work();
     } finally {
       await lock.close();
     }
   }
+
+  async function inDirectory(work) {
+    const directory = await fs.open(dirname(file), constants.O_RDONLY | constants.O_DIRECTORY);
+    try { return await work(directory); }
+    finally { await directory.close().catch(() => console.error('vault: could not close its directory')); }
+  }
+
+  const change = (fn) => withLock(async () => {
+    const all = await load();
+    const previous = JSON.stringify(all);
+    fn(all);
+    // A process may die while writing. The next writer holds the same
+    // lock and removes the abandoned ciphertext before writing its own.
+    const tmp = `${file}.pending-write`;
+    await unlink(tmp).catch((err) => { if (err.code !== 'ENOENT') throw err; });
+    async function replace(value) {
+      const handle = await fs.open(tmp, 'wx', 0o600);
+      try {
+        await handle.writeFile(value);
+        await handle.sync();
+      } finally { await handle.close(); }
+      await rename(tmp, file);
+    }
+    try {
+      await inDirectory(async (directory) => {
+        await replace(JSON.stringify(all));
+        try { await directory.sync(); }
+        catch (error) {
+          // Restore the previous ciphertext before telling callers the write failed.
+          try {
+            await replace(previous);
+            await directory.sync();
+          } catch (cause) {
+            throw new VaultWriteUncertain(cause);
+          }
+          throw error;
+        }
+      });
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
+  });
   return {
+    confirm: () => withLock(() => inDirectory((directory) => directory.sync())),
     set: (name, value) => change((all) => {
       const iv = randomBytes(12);
       const c = createCipheriv('aes-256-gcm', secret, iv).setAAD(Buffer.from(name));

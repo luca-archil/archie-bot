@@ -204,9 +204,13 @@ test('web routes enforce ownership and the wake migration rolls back cleanly', a
   assert.deepEqual(await call('list', f.user, {}), { triggers: [{ ...trigger, botName: 'helper' }] });
   assert.deepEqual(await call('delete', f.other, { id: trigger.id, kind: 'watch' }), { error: 'not_found' });
   assert.deepEqual(await call('delete', f.user, { id: trigger.id, kind: 'watch' }), { ok: true });
-  assert.deepEqual(await migrateDown(f.db, { steps: 3 }), ['0010', '0009', '0006']);
+  // Later ones go down first, whatever they are.
+  const { rows } = await f.db.query("SELECT version FROM schema_migrations WHERE version >= '0006' ORDER BY version");
+  const since = rows.map((r) => r.version);
+  assert.equal(since[0], '0006');
+  assert.deepEqual(await migrateDown(f.db, { steps: since.length }), since.toReversed());
   assert.equal((await f.db.query("SELECT to_regclass('background_run_days') AS name")).rows[0].name, null);
-  assert.deepEqual(await migrateUp(f.db), ['0006', '0009', '0010']);
+  assert.deepEqual(await migrateUp(f.db), since);
   assert.deepEqual(await call('list', f.user, {}), { triggers: [] });
 });
 
@@ -241,6 +245,25 @@ test('a background run waits when the quota database is unavailable, without hol
   assert.equal(await step.beforeRun({ reply_to: { surface: 'slack' } }), undefined);
   assert.deepEqual(await step.beforeRun({ reply_to: null }), { notBefore: new Date(now + 30_000) });
   assert.deepEqual(logged, ['background run budget unavailable']);
+});
+
+test('the watch allowlist blocks page checks while admitted timed triggers still run', async (t) => {
+  const f = await fixture(t);
+  const watch = await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+  const task = await f.store.create(f.user, f.bot, 'task', { due: '2027-03-12T18:00:00Z', prompt: 'do this' });
+  let checks = 0;
+  let permitted = false;
+  const picker = createDuePicker({
+    db: f.db, allowed: () => true, watchAllowed: () => permitted,
+    clock: () => Math.max(+watch.nextRunAt, +task.nextRunAt),
+    fetchPage: async () => { checks++; return { hash: 'first', text: 'first' }; },
+  });
+  await picker.tick();
+  assert.equal(checks, 0);
+  assert.equal((await f.db.query("SELECT count(*)::int AS n FROM runs WHERE trigger_kind = 'task'")).rows[0].n, 1);
+  permitted = true;
+  await picker.tick();
+  assert.equal(checks, 1);
 });
 
 test('disinvited owners are skipped before claiming watches or consuming notices', async (t) => {
