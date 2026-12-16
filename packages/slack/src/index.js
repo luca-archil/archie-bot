@@ -118,9 +118,10 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
     async whisper({ channelId, threadId, externalUserId }, text) {
       await call('chat.postEphemeral', { channel: channelId, user: externalUserId, text: escape(text), thread_ts: threadId });
     },
-    async dm({ externalUserId }, text) {
-      const { channel } = await call('conversations.open', { users: externalUserId });
-      const { ts } = await post(channel.id, null, text);
+    async dm({ externalUserId }, text, o) {
+      const { channel } = await call('conversations.open', { users: externalUserId }, o);
+      await o?.check?.();
+      const { ts } = await post(channel.id, null, text, o);
       return { channelId: channel.id, messageId: ts };
     },
   };

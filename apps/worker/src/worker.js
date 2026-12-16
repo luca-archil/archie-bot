@@ -71,9 +71,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
     if (!who) return null;
     return { to: { externalUserId: who.id }, url: await createConnectLink(db, { origin, surface, workspaceId, externalUserId: who.id }) };
   };
-  async function sendLink(run, why) {
+  async function sendLink(run, why, claim) {
     const l = await signInLink(run.user_id, run.reply_to);
-    if (l) await surfaces[run.reply_to.surface].dm(l.to, `${why}\n${l.url}\nIt works once, for 15 minutes, and only for you.`);
+    if (l) await surfaces[run.reply_to.surface].dm(l.to, `${why}\n${l.url}\nIt works once, for 15 minutes, and only for you.`, claim);
   }
 
   async function takeRun() {
@@ -134,14 +134,21 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
       wanted = null;
       await editing;
       const [head, ...more] = surface.parts(text);
-      // The claim is looked at before everything that is sent: waiting for Slack can take longer than it lasts.
-      const post = async (part) => { await claim.check(); await surface.reply(to, part, claim); };
       let failure = null;
+      // The claim is looked at before everything that is sent: waiting for Slack can take longer than it lasts.
+      // Without a clear answer the part may be there already, so it isn't sent again, and the rest is still worth posting.
+      const post = async (part) => {
+        await claim.check();
+        await surface.reply(to, part, claim).catch((err) => {
+          if (err instanceof ClaimLost || err.refused) throw err;
+          failure ??= err;
+        });
+      };
       if (!shown) await post(head);
       else {
         await finalEdit(head).catch((err) => {
           if (err instanceof ClaimLost) throw err;
-          // Only if the edit was refused: after any other failure it may be there already. The rest is still worth posting.
+          // Only if the edit was refused: after any other failure it may be there already.
           if (err.refused) return post(head);
           failure = err;
         });
@@ -152,7 +159,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
     const end = (status, error = null) => rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, status, error]);
     const tell = async (text) => { try { await answer(text); return null; } catch (err) { if (err instanceof ClaimLost) throw err; log('reply not delivered', { run: run.id, error: err.message }); return 'reply not delivered'; } };
 
-    shown = await surface.reply(to, WORKING).catch(() => null);
+    /** Something on the way to the answer: it may fail, but isn't sent for a run that is someone else's by now. */
+    const aside = async (send) => {
+      await claim.check();
+      return send().catch((err) => { if (err instanceof ClaimLost) throw err; return null; });
+    };
+    shown = await aside(() => surface.reply(to, WORKING, claim));
     let out;
     try {
       out = await provisioner.runBot(run.user_id, run.bot_id, { event: run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
@@ -162,7 +174,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
       // It ran and may still be running. The row stays with the bot until that is settled; see lostRun.
       if (err instanceof UnresolvedRunError && err.started) { await release(run.id, claim.id, 0); return; }
       if (err instanceof UnresolvedRunError && run.attempts < MAX_TRIES) {
-        if (shown) await surface.edit(shown, 'Waiting for something from before to finish on your machine…').catch(() => {});
+        if (shown) await aside(() => surface.edit(shown, 'Waiting for something from before to finish on your machine…', claim));
         await rows("UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, retryMs]);
         return;
       }
@@ -170,7 +182,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
       const link = ['old_machine', 'key_pending'].includes(why);
       await tell(link ? "I can't work right now. I've sent you a direct message about it." : SAY[why]);
       if (link) await claim.check();
-      if (link) await sendLink(run, SAY[why]).catch((e) => log('link not sent', { error: e.message }));
+      if (link) await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', { error: e.message }); });
       await end('failed', why);
       return;
     }

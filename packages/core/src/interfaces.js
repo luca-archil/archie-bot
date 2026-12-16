@@ -26,7 +26,7 @@
  * @property {(message: object, text: string, o?: { check?: () => Promise<void> }) => Promise<void>} edit     replace a posted message's text. An error has
  *   `refused: true` if it surely wasn't done; otherwise it may have been
  * @property {(target: object, text: string) => Promise<void>} whisper   post in a thread so only one person sees it
- * @property {(userRef: object, text: string) => Promise<object>} dm
+ * @property {(userRef: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} dm   check: also before the message itself, if something is sent first
  */
 export const SURFACE_METHODS = Object.freeze(['receive', 'parts', 'reply', 'edit', 'whisper', 'dm']);
 

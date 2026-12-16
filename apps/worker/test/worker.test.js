@@ -319,6 +319,73 @@ test('a worker that lost its run while a preview was on its way does not send th
   assert.ok(!w.fake.texts(`D${who}`, '18.1').includes('did: one'));
 });
 
+/** A Slack that answers "too many requests" to a message with this text, only after go(). */
+const slowDownOn = (w, text) => {
+  const s = { asked: 0, go: null };
+  s.slack = createSlack({ ...w.fake, fetch: async (url, init) => {
+    if (JSON.parse(init.body).text?.includes(text) && ++s.asked === 1) {
+      await new Promise((r) => { s.go = r; });
+      w.fake.slowDown(1);
+    }
+    return w.fake.fetch(url, init);
+  } });
+  return s;
+};
+
+for (const [text, ts] of [['On it', '20.1'], ['Waiting for something', '20.2'], ['needs an update', '20.3']]) {
+  test(`a worker that lost its run while Slack was slow does not send "${text}…" again`, async (t) => {
+    const w = await start(t);
+    const { who, id } = await w.person('notes');
+    const { run } = w.archil;
+    let stuck = ts === '20.2';
+    if (stuck) {
+      w.archil.run = async (sid, argv, o) => { if (stuck && argv[1] === 'end') throw new Error('no answer'); return run(sid, argv, o); };
+      const [{ id: botId }] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
+      await createPgStore(db).addLaunch({ handle: randomUUID(), userId: id, botId, sandboxId: (await createPgStore(db).getUser(id)).sandboxId, runId: 'x', leaseId: null });
+    }
+    if (ts === '20.3') await db.query("UPDATE users SET sandbox_image_id = 'older' WHERE id = $1", [id]);
+    const p = cutOff('UPDATE runs');
+    const s = slowDownOn(w, text);
+    const old = await w.work({ db: p, surfaces: { slack: s.slack }, leaseMs: 400 });
+    await w.send(w.fake.dmFrom(who, 'one', { ts }));
+    await until(() => s.go);
+    p.cut = true;
+    stuck = false;
+    await w.work({ leaseMs: 400 });
+    await until(() => told(w, who, ts));
+    const before = structuredClone(w.fake.messages);
+    s.go();
+    await old.stop({ graceMs: 2000 });
+    assert.equal(s.asked, 1);
+    assert.deepEqual(w.fake.messages, before);
+    assert.equal(w.runs.length, 0);
+  });
+}
+
+for (const [what, progress, refusedEdit] of [['and there was no message to edit', false, false], ['after the edit was refused', true, true]]) {
+  test(`when the first part of a long answer is posted without a clear answer, ${what}, the rest follows`, async (t) => {
+    const long = Array.from({ length: 900 }, (_, i) => `line ${i}`).join('\n');
+    const w = await start(t, { bot: () => ({ reply: long }) });
+    const { who, id } = await w.person('notes');
+    const { reply } = w.surfaces.slack;
+    const parts = w.surfaces.slack.parts(long);
+    const posted = [];
+    w.surfaces.slack.reply = async (to, text, o) => {
+      if (text === 'On it…') { if (progress) return reply(to, text, o); throw Object.assign(new Error('x'), { refused: true }); }
+      posted.push(text);
+      if (posted.length === 1) throw Object.assign(new Error('socket'), { refused: false });
+      return reply(to, text, o);
+    };
+    if (refusedEdit) w.surfaces.slack.edit = async () => { throw Object.assign(new Error('x'), { refused: true }); };
+    await w.work();
+    await w.send(w.fake.dmFrom(who, 'one', { ts: '21.1' }));
+    await idle();
+    assert.ok(parts.length > 2);
+    assert.deepEqual(posted, parts, 'each part once, in order');
+    assert.equal((await db.query('SELECT error FROM runs WHERE user_id = $1', [id])).rows[0].error, 'reply not delivered');
+  });
+}
+
 test('when the start of a long answer may not have arrived, the rest is posted, and the run says so', async (t) => {
   const long = Array.from({ length: 900 }, (_, i) => `line ${i}`).join('\n');
   const w = await start(t, { bot: () => ({ reply: long }) });

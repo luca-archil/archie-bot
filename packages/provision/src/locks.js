@@ -140,7 +140,14 @@ export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500, graceMs = 120_
       await mark();
       const send = async (call) => {
         let stopped; // by us, so not sent
-        const check = async () => { try { await claim?.(); await mark(); } catch (err) { stopped = err; throw err; } };
+        // The claim last, and nothing to wait for after it: it could run out meanwhile. The lease is kept up by then.
+        const check = async () => {
+          try {
+            await mark();
+            await claim?.();
+            if (lost.signal.aborted || Date.now() >= giveUpAt()) throw gone();
+          } catch (err) { stopped = err; throw err; }
+        };
         await check();
         const change = { check, unclear: false };
         try { return await sending.run(change, call); } catch (err) { if (err !== stopped && !saidNo(err?.status, err?.code)) open = true; throw err; } finally {

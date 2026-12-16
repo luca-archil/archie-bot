@@ -283,6 +283,29 @@ test('approvedOnly: a run is refused in a sandbox whose image has not passed the
   assert.equal(w.bots(), 0);
 });
 
+test('a claim that runs out while the lock is being marked: the sandbox is not woken', async () => {
+  const userId = await newUser();
+  const bot = (await db.query("INSERT INTO bots (user_id, name) VALUES ($1, 'a') RETURNING id", [userId])).rows[0].id;
+  const archil = createFakeArchil();
+  const { imageId } = await archil.buildImage({ dockerfile: 'FROM x' });
+  let marks = -1;
+  let mine = true;
+  const slow = { query: async (sql, ...x) => {
+    const r = await db.query(sql, ...x);
+    if (/SET busy_id = \$2/.test(sql) && marks >= 0 && ++marks === 2) mine = false; // the mark right before the request
+    return r;
+  } };
+  const p = createProvisioner({ api: archil, store: createPgStore(db), locks: createPgLocks(slow, FAST), imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
+  await p.provisionUser(userId);
+  await p.addBot(userId, bot);
+  await p.pauseUser(userId);
+  marks = 0;
+  const gone = new Error('claim lost');
+  await assert.rejects(p.runBot(userId, bot, { event: { text: 'x' }, claim: async () => { if (!mine) throw gone; } }), gone);
+  assert.equal(marks, 2);
+  assert.equal([...archil.sandboxes.values()][0].status, 'paused');
+});
+
 test('a claim that ran out: the sandbox is not woken, and the next change of several is not made', async () => {
   for (const locks of [createLocalLocks(), createPgLocks(db, FAST)]) {
     const userId = (await db.query('INSERT INTO users DEFAULT VALUES RETURNING id')).rows[0].id;

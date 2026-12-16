@@ -94,6 +94,17 @@ test('a stop answered 504 then 409 by the retry must keep others out: the first 
   assert.ok(r.busy_id);
 });
 
+test('the SDK does not send a stop again for a claim that runs out while the lock is being marked', async (t) => {
+  const stops = () => w.seen.filter((v) => v === 'stop').length;
+  const w = await setup(t, async ({ verb, reply }) => { if (verb !== 'stop') return false; reply(504, { success: false, error: 'timeout' }); return true; });
+  const { query } = w.conn;
+  let mine = true;
+  w.conn.query = async (sql, ...a) => { const r = await query(sql, ...a); if (/SET busy_id = \$2/.test(sql) && stops() === 1) mine = false; return r; };
+  await assert.rejects(w.old.addBot(w.userId, w.bots[1], { claim: async () => { if (!mine) throw new Error('claim lost'); } }));
+  assert.equal(mine, false, 'it was about to send it again');
+  assert.equal(stops(), 1);
+});
+
 test('a file write is checked too, and reads are not', async () => {
   const { sending } = await import('../src/locks.js');
   const asked = [];

@@ -335,7 +335,7 @@ export function createProvisioner({
     try { await claim?.(); await lease.hold(); signal.throwIfAborted(); } catch (err) { throw new NotStarted('not started', { cause: err }); }
     let lost;
     const ended = new Promise((_, reject) => { lost = () => reject(signal.reason); signal.addEventListener('abort', lost, { once: true }); });
-    const check = async () => { signal.throwIfAborted(); await lease.hold(); };
+    const check = async () => { signal.throwIfAborted(); await lease.hold(); signal.throwIfAborted(); };
     return Promise.race([sending.run({ check }, start), ended]).finally(() => signal.removeEventListener('abort', lost));
   }
 
