@@ -65,7 +65,7 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
   const { imageId } = await fake.buildImage({ dockerfile: 'FROM scratch' });
 
   const kill = (p) => { try { process.kill(-p.child.pid, 'SIGKILL'); } catch { /* over already */ } };
-  const failing = { deletes: false }; // true: Archil answers every removal with an error
+  const failing = { deletes: false, refused: 0 }; // deletes: true: Archil answers every removal with an error; refused: how many
   const killIn = (sandboxId) => { for (const p of processes.values()) if (p.sandboxId === sandboxId) kill(p); };
 
   async function script(file, ...argv) {
@@ -107,7 +107,7 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
     if ((m = /^\/api\/disks\/([^/]+)$/.exec(at))) {
       if (method === 'GET') { const d = await fake.getDisk(m[1]); return d ? ok(diskWire(d)) : missing; }
       if (method === 'DELETE') {
-        if (failing.deletes) return down;
+        if (failing.deletes) { failing.refused += 1; return down; }
         await fake.deleteDisk(m[1]);
         await rm(folder(m[1]), { recursive: true, force: true });
         await happened();
@@ -132,7 +132,7 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
       const [, id, op] = m;
       if (!op && method === 'GET') { const s = await fake.getSandbox(id); return s ? ok(boxWire(s)) : missing; }
       if (!op && method === 'DELETE') {
-        if (failing.deletes) return down;
+        if (failing.deletes) { failing.refused += 1; return down; }
         killIn(id);
         await fake.deleteSandbox(id);
         await rm(boxDir(id), { recursive: true, force: true });
