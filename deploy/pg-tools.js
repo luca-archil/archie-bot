@@ -18,9 +18,10 @@ export function psqlEnv(databaseUrl) {
   };
 }
 
-export async function postgresTool(command, args, databaseUrl, { input, output } = {}) {
+export async function postgresTool(command, args, databaseUrl, { input, output, signal } = {}) {
   const child = spawn(command, args, {
     env: psqlEnv(databaseUrl),
+    signal,
     stdio: [input ? 'pipe' : 'ignore', output ? 'pipe' : 'ignore', 'ignore'],
   });
   const done = new Promise((resolve, reject) => {

@@ -11,6 +11,7 @@ import { fork } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { startBackups } from './backup.js';
 
 const app = (name) => fileURLToPath(new URL(`../apps/${name}/src/main.js`, import.meta.url));
 const APPS = { gateway: app('gateway'), worker: app('worker'), web: app('web') };
@@ -91,12 +92,14 @@ export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answer
     socket.on('close', () => out.destroy());
   });
 
+  let stopBackups;
   function stop() {
     if (stopping) return;
     stopping = true;
     for (const child of running.values()) child.kill('SIGTERM');
     const late = setTimeout(() => { for (const child of running.values()) child.kill('SIGKILL'); }, stopMs);
-    Promise.all([...running.values()].map((c) => new Promise((r) => { c.once('gone', r); }))).then(() => {
+    const stopped = [...running.values()].map((c) => new Promise((r) => { c.once('gone', r); }));
+    Promise.all([...stopped, stopBackups?.()]).then(() => {
       clearTimeout(late);
       server.close(() => finish(code));
       server.closeAllConnections();
@@ -122,6 +125,9 @@ export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answer
     child.on('error', (err) => { if (child.pid === undefined) gone(`could not start (${err.code})`); });
     child.on('exit', (status, signal) => gone(`ended (${signal ?? status})`));
   }
+  if (env.ARCHIE_BACKUP_DIR) stopBackups = startBackups({
+    directory: env.ARCHIE_BACKUP_DIR, databaseUrl: env.DATABASE_URL, vaultPath: env.ARCHIE_VAULT_FILE, log: report,
+  });
   server.on('error', (err) => failed(`can't listen on port ${port} (${err.code})`));
   server.listen(port, '0.0.0.0', () => log(`start: listening on :${server.address().port} for ${origin}`));
   return { server, stop, done };
