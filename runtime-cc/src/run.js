@@ -68,6 +68,7 @@ export async function runClaudeCode({
   userDir = null,
   homeDir,
   toolsDir = null,
+  toolsDown = [],
   event,
   runId = randomUUID(),
   resumeSessionId = null,
@@ -188,7 +189,7 @@ export async function runClaudeCode({
       '--strict-mcp-config',
       '--disable-slash-commands',
       '--append-system-prompt',
-      await buildAppendedPrompt(scope, real),
+      await buildAppendedPrompt(scope, { ...real, toolsDir: tools, toolsDown }),
       // The profile is a working directory so native Read/Grep/Glob reach it; writes to it are denied by
       // Edit rules and the sandbox's denyWrite (and the profile disk should be mounted read-only).
       ...(real.userDir ? ['--add-dir', real.userDir] : []),

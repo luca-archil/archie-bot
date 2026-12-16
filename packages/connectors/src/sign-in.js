@@ -1,0 +1,96 @@
+// Signing in to a tool, as the MCP authorization spec has it: find its sign-in service, register there, send the
+// person with PKCE, and swap the code they come back with for tokens. Nothing here is logged; errors carry the
+// service's status and its short error code, never what it was sent.
+import { createHash, randomBytes } from 'node:crypto';
+import { publicUrl, ToolError } from './address.js';
+
+const b64 = (b) => Buffer.from(b).toString('base64url');
+const parse = (text) => { try { const j = JSON.parse(text); return j && typeof j === 'object' ? j : {}; } catch { return {}; } };
+const code = (j) => (/^[a-z_]{1,40}$/.test(j.error ?? '') ? `: ${j.error}` : '');
+const same = (a, b) => String(a).replace(/\/$/, '') === String(b).replace(/\/$/, '');
+
+/** @param {{ fetch: typeof import('./safe-fetch.js').safeFetch, now?: () => number }} o */
+export function createSignIn({ fetch, now = Date.now }) {
+  async function getJson(url) {
+    try {
+      const r = await fetch(url, { headers: { accept: 'application/json' } });
+      return r.status === 200 ? parse(r.text) : null;
+    } catch { return null; }
+  }
+
+  /** What a tool answers to someone without a key: { open: true }, { signIn } or { signIn: null } (wants a key). */
+  async function look(url) {
+    const u = new URL(url);
+    let r;
+    try {
+      r = await fetch(u.href, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'archie', version: '1' } } }) });
+    } catch { throw new ToolError('no_answer', "That address didn't answer."); }
+    if (r.status === 200) return { open: true, signIn: null };
+    if (r.status !== 401 && r.status !== 403) throw new ToolError('not_a_tool', `That address isn't a tool archie can use (it answered ${r.status}).`);
+    const path = u.pathname.replace(/\/$/, '');
+    const named = /resource_metadata="([^"]+)"/.exec(r.headers['www-authenticate'] ?? '')?.[1];
+    const about = (named && await getJson(named)) || await getJson(`${u.origin}/.well-known/oauth-protected-resource${path}`)
+      || await getJson(`${u.origin}/.well-known/oauth-protected-resource`);
+    // The tokens are for this tool only: a tool can't have us ask for another one's.
+    if (about?.resource && new URL(u.href).origin !== safeOrigin(about.resource)) return { open: false, signIn: null };
+    const issuer = (() => { try { return publicUrl(about?.authorization_servers?.[0] ?? u.origin); } catch { return null; } })();
+    if (!issuer) return { open: false, signIn: null };
+    const at = issuer.pathname.replace(/\/$/, '');
+    for (const where of new Set([`${issuer.origin}/.well-known/oauth-authorization-server${at}`, `${issuer.origin}/.well-known/openid-configuration${at}`,
+      `${issuer.origin}${at}/.well-known/openid-configuration`])) {
+      const as = await getJson(where);
+      if (!as?.authorization_endpoint || !as.token_endpoint || !same(as.issuer, issuer.href)) continue;
+      try { for (const k of ['authorization_endpoint', 'token_endpoint', 'registration_endpoint']) if (as[k]) publicUrl(as[k]); } catch { return { open: false, signIn: null }; }
+      return { open: false, signIn: { authorize: as.authorization_endpoint, token: as.token_endpoint, register: as.registration_endpoint ?? null,
+        scopes: Array.isArray(about?.scopes_supported) ? about.scopes_supported.filter((s) => typeof s === 'string') : [], resource: about?.resource ?? u.href } };
+    }
+    return { open: false, signIn: null };
+  }
+
+  /** @returns {Promise<{ url: string, state: string, pending: object }>}  keep pending (it has secrets) until they're back */
+  async function start(signIn, { redirectUri }) {
+    if (!signIn.register) throw new ToolError('no_sign_in', "That tool only lets apps it already knows sign in, so archie can't yet. A key may work.");
+    let r;
+    try {
+      r = await fetch(signIn.register, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ client_name: 'archie', redirect_uris: [redirectUri], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }) });
+    } catch { throw new ToolError('no_answer', "That tool's sign-in didn't answer."); }
+    const client = parse(r.text);
+    if (r.status >= 300 || typeof client.client_id !== 'string') throw new ToolError('no_sign_in', `That tool didn't accept archie (${r.status}${code(client)}).`);
+    const verifier = b64(randomBytes(32));
+    const state = b64(randomBytes(24));
+    const to = new URL(signIn.authorize);
+    const q = { response_type: 'code', client_id: client.client_id, redirect_uri: redirectUri, state, resource: signIn.resource,
+      code_challenge: b64(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', ...(signIn.scopes.length ? { scope: signIn.scopes.join(' ') } : {}) };
+    for (const [k, v] of Object.entries(q)) to.searchParams.set(k, v);
+    return { url: to.href, state, pending: { verifier, redirectUri, clientId: client.client_id, clientSecret: client.client_secret ?? null, token: signIn.token, resource: signIn.resource } };
+  }
+
+  async function ask(p, form) {
+    let r;
+    try {
+      r = await fetch(p.token, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+        body: new URLSearchParams({ ...form, client_id: p.clientId, resource: p.resource, ...(p.clientSecret ? { client_secret: p.clientSecret } : {}) }).toString() });
+    } catch { throw new ToolError('no_answer', "That tool's sign-in didn't answer."); }
+    const j = parse(r.text);
+    if (r.status !== 200 || typeof j.access_token !== 'string' || !/^[\x21-\x7e]+$/.test(j.access_token)) {
+      // Only a clear no ends the sign-in; a service that's down may be back for the next run.
+      const no = r.status === 401 || (r.status === 400 && ['invalid_grant', 'invalid_client', 'unauthorized_client'].includes(j.error));
+      throw new ToolError(no ? 'sign_in_over' : 'no_answer', `That tool's sign-in failed (${r.status}${code(j)}).`);
+    }
+    const seconds = Number(j.expires_in);
+    return {
+      secret: { access: j.access_token, refresh: typeof j.refresh_token === 'string' ? j.refresh_token : form.refresh_token ?? null,
+        clientId: p.clientId, clientSecret: p.clientSecret, token: p.token, resource: p.resource },
+      expiresAt: seconds > 0 ? new Date(now() + seconds * 1000) : null,
+    };
+  }
+  return {
+    look,
+    start,
+    finish: (pending, answer) => ask(pending, { grant_type: 'authorization_code', code: answer, redirect_uri: pending.redirectUri, code_verifier: pending.verifier }),
+    refresh: (secret) => ask(secret, { grant_type: 'refresh_token', refresh_token: secret.refresh }),
+  };
+}
+const safeOrigin = (text) => { try { return new URL(text).origin; } catch { return null; } };

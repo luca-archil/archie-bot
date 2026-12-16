@@ -23,8 +23,9 @@
 // 4. (Not here) the sandbox's egress allowlist, set up with the user's sandbox in a later step.
 import path from 'node:path';
 
+// WebSearch runs at Anthropic, over the same address as the model: the sandbox needs no other.
 // Edit(path) rules cover Write too. Edits only inside the bot's own disk (the cwd).
-export const DEFAULT_ALLOW = Object.freeze(['Read', 'Glob', 'Grep', 'Edit(./**)', 'Bash']);
+export const DEFAULT_ALLOW = Object.freeze(['Read', 'Glob', 'Grep', 'Edit(./**)', 'Bash', 'WebSearch']);
 
 // Settings that need these Claude Code versions: hook onFailure (2.1.295), sign-in token files hidden
 // from sandboxed commands (2.1.341), blockReadsOutsideWorkingDirectories (2.1.257).

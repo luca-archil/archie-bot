@@ -1,0 +1,167 @@
+// A person's outside tools in their sandbox, against the fake Archil, with the real @archie/connectors and a fake tool.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { migrateUp } from '@archie/db';
+import { openTestDb } from '../../db/test/helpers.js';
+import { createConnections } from '../../connectors/src/index.js';
+import { fakeTool } from '../../connectors/test/fake-tool.js';
+import { createMemoryStore, createProvisioner, DEFAULT_NETWORK, networkWithTools } from '../src/index.js';
+import { createFakeArchil } from '../src/fake-archil.js';
+import { plan } from '../sandbox/mount-tools';
+
+const back = { redirectUri: 'https://archie.test/tools/back' };
+const event = { kind: 'message', text: 'hi' };
+
+async function setup(t) {
+  const db = await openTestDb();
+  t.after(() => db.close());
+  await migrateUp(db);
+  const w = { time: Date.now(), sealed: new Map(), claude: null, tool: fakeTool(), mounts: [], state: {}, cannot: new Set(), during: null, broken: false };
+  // The sandbox: mount-tools' own plan on a made-up mount table, and a bot that answers.
+  const onRun = async ({ argv }) => {
+    if (argv[0].endsWith('/mount-tools')) {
+      if (w.broken) return { exitCode: 1, stderr: 'mount-tools: no' };
+      const { remove, add } = plan(JSON.parse(argv[1]), { mounts: w.mounts, state: w.state, alive: () => true });
+      w.mounts = w.mounts.filter((d) => !remove.includes(d));
+      const failed = [];
+      for (const { dir, url, name } of add) if (w.cannot.has(name)) failed.push(name); else { w.mounts.push(dir); w.state[dir] = { url }; }
+      return { stdout: JSON.stringify({ failed }) };
+    }
+    if (argv[1] !== 'start') return { exitCode: 0 };
+    await w.during?.();
+    return { stdout: `${JSON.stringify({ type: 'result', status: 'succeeded' })}\n` };
+  };
+  w.api = createFakeArchil({ onRun });
+  w.store = createMemoryStore();
+  const { imageId } = await w.api.buildImage({ dockerfile: 'FROM x' });
+  const vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v) => { w.sealed.set(k, v); }, delete: async (k) => { w.sealed.delete(k); } };
+  w.make = (o = {}) => createProvisioner({ api: w.api, store: w.store, imageId, approvedImageId: imageId, claudeKey: async () => w.claude, tools: w.tools,
+    settle: { waitMs: 40, retryMs: 5, callMs: 20 }, ...o });
+  w.tools = createConnections({ db, vault, fetch: w.tool.fetch, now: () => w.time, apply: (u) => w.prov.applyTools(u) });
+  w.prov = w.make();
+  w.user = (await db.query("INSERT INTO users (display_name) VALUES ('Sam') RETURNING id")).rows[0].id;
+  w.store.addUser(w.user);
+  w.bot = {};
+  for (const name of ['scout', 'writer']) {
+    const { id } = (await db.query('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [w.user, name])).rows[0];
+    w.store.addBot(id, w.user);
+    w.bot[name] = id;
+  }
+  await w.prov.provisionUser(w.user);
+  for (const id of Object.values(w.bot)) await w.prov.addBot(w.user, id);
+  w.sandbox = (await w.store.getUser(w.user)).sandboxId;
+  w.rules = () => w.api.specOf(w.sandbox).network.egress.allow.slice(DEFAULT_NETWORK.egress.allow.length);
+  w.run = async (name) => {
+    const from = w.api.calls.length;
+    await w.prov.runBot(w.user, w.bot[name], { event });
+    const argv = w.api.calls.slice(from).find(([m, , a]) => m === 'run' && a[1] === 'start')[2];
+    const at = argv.indexOf('--tools-dir');
+    return at < 0 ? null : { dir: argv[at + 1], down: argv[at + 3] };
+  };
+  w.connect = async () => {
+    await w.tools.add(w.user, { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' }, back);
+    await w.tools.finish(w.user, w.tool.signIn((await w.tools.add(w.user, { name: 'notes', url: 'https://mcp.notes.dev/mcp' }, back)).signIn));
+    await w.tools.allow(w.user, 'keyed', 'scout', true);
+    await w.tools.allow(w.user, 'notes', 'writer', true);
+  };
+  return w;
+}
+const rule = (target, token) => ({ target, transform: { headers: { authorization: `Bearer ${token}` } } });
+
+test('each bot gets its own tools, with the key only in the network rules', async (t) => {
+  const w = await setup(t);
+  assert.equal(await w.run('scout'), null);
+  assert.ok(!w.api.calls.some(([m]) => m === 'updateNetwork'), 'nothing extra for someone without tools');
+  await w.connect();
+  assert.deepEqual(await w.run('scout'), { dir: `/mcp/${w.bot.scout}`, down: '' });
+  assert.deepEqual(w.mounts, [`/mcp/${w.bot.scout}/keyed`]);
+  assert.deepEqual(w.rules(), [rule('keyed.docs.dev', 'key-of-sam'), rule('mcp.notes.dev', 'access-1')]);
+  assert.deepEqual(await w.run('writer'), { dir: `/mcp/${w.bot.writer}`, down: '' });
+  assert.deepEqual(w.mounts, [`/mcp/${w.bot.scout}/keyed`, `/mcp/${w.bot.writer}/notes`]);
+  // Not in a command line, a disk, or anything else that went to Archil.
+  assert.ok(!/key-of-sam|access-|refresh-/.test(JSON.stringify(w.api.calls)));
+  await w.tools.allow(w.user, 'keyed', 'scout', false);
+  assert.deepEqual(w.mounts, [`/mcp/${w.bot.writer}/notes`], 'taken from the bot at once');
+  assert.deepEqual(await w.run('scout'), { dir: `/mcp/${w.bot.scout}`, down: '' }, "still told its folder, so that the others' are closed");
+});
+
+test('changing the Claude key keeps the tools, and the other way round', async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  await w.run('scout');
+  const claude = () => w.api.specOf(w.sandbox).network.egress.allow[0];
+  const tools = w.rules();
+  await w.prov.tryClaudeKey(w.user, 'claude-key', async () => { w.claude = 'claude-key'; return true; });
+  assert.deepEqual([claude().transform?.headers, w.rules()], [{ 'x-api-key': 'claude-key' }, tools]);
+  await w.prov.tryClaudeKey(w.user, 'bad-key', async () => false);
+  assert.deepEqual([claude().transform?.headers, w.rules()], [{ 'x-api-key': 'claude-key' }, tools]);
+  await w.tools.remove(w.user, 'keyed');
+  assert.deepEqual([claude().transform?.headers, w.rules()], [{ 'x-api-key': 'claude-key' }, [rule('mcp.notes.dev', 'access-1')]]);
+  w.claude = null;
+  await w.prov.applyClaudeKey(w.user);
+  assert.deepEqual([claude(), w.rules()], ['api.anthropic.com', [rule('mcp.notes.dev', 'access-1')]]);
+});
+
+test('an expiring sign-in is renewed before the run; one that is over is reported to the bot', async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  await w.run('writer');
+  w.time += 50 * 60_000;
+  await w.run('writer');
+  assert.deepEqual(w.rules()[1], rule('mcp.notes.dev', 'access-2'));
+  w.time += 50 * 60_000;
+  w.tool.refuse = { status: 400, error: 'invalid_grant' };
+  assert.deepEqual(await w.run('writer'), { dir: `/mcp/${w.bot.writer}`, down: 'notes' });
+  assert.deepEqual([w.rules().length, w.mounts], [1, []]);
+  w.cannot.add('keyed');
+  assert.deepEqual(await w.run('scout'), { dir: `/mcp/${w.bot.scout}`, down: 'keyed' }, "one that can't be mounted doesn't stop the run");
+});
+
+test('disconnecting takes away key, rule and mount, also during a run, asleep, and after a failure', async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  w.during = async () => { w.during = null; await w.tools.remove(w.user, 'keyed'); };
+  await w.run('scout');
+  assert.deepEqual([w.rules(), w.mounts, (await w.tools.list(w.user)).map((x) => x.name)], [[rule('mcp.notes.dev', 'access-1')], [], ['notes']]);
+  await w.run('writer');
+  await w.prov.pauseUser(w.user);
+  w.broken = true;
+  await assert.rejects(w.tools.remove(w.user, 'notes'), /couldn't be set up/);
+  assert.deepEqual([w.sealed.size, w.rules(), (await w.tools.list(w.user))[0].state], [0, [], 'removing']);
+  await assert.rejects(w.run('writer'), /couldn't be set up/, 'no run while an old tool may still be there');
+  w.broken = false;
+  assert.deepEqual(await w.run('writer'), { dir: `/mcp/${w.bot.writer}`, down: '' });
+  assert.deepEqual([w.mounts, await w.tools.list(w.user)], [[], []]);
+  assert.equal(await w.run('writer'), null);
+});
+
+test("no tool's key goes into a sandbox that hasn't passed the gate", async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  w.prov = w.make({ approvedImageId: null });
+  await w.run('scout');
+  assert.deepEqual([w.rules(), w.mounts], [[], []]);
+});
+
+test("a tool can't have an address the sandbox already uses", () => {
+  for (const host of ['api.anthropic.com', 'claude.ai', 'x.claude.ai']) assert.throws(() => networkWithTools(DEFAULT_NETWORK, [{ host, headers: {} }]), /can't use/);
+  assert.throws(() => networkWithTools(DEFAULT_NETWORK, [{ host: 'a.dev', headers: {} }, { host: 'a.dev', headers: null }]), /can't use/);
+  assert.throws(() => networkWithTools(null, [{ host: 'a.dev', headers: {} }]), /egress policy/);
+  assert.deepEqual(networkWithTools(DEFAULT_NETWORK, [{ host: 'a.dev', headers: null }]).egress.allow.at(-1), 'a.dev');
+});
+
+test('mount-tools: what it takes away and mounts', () => {
+  const [a, b] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+  const bots = { [a]: [{ name: 'x', url: 'https://x.dev/' }, { name: 'y', url: 'https://y.dev/' }], [b]: [{ name: 'x', url: 'https://x.dev/' }] };
+  const go = (bot, mounts, state, alive = () => true) => { const p = plan({ bot, bots }, { mounts, state, alive }); return [p.remove, p.add.map((m) => m.dir)]; };
+  const [ax, ay, bx] = [`/mcp/${a}/x`, `/mcp/${a}/y`, `/mcp/${b}/x`];
+  assert.deepEqual(go(a, [], {}), [[], [ax, ay]]);
+  assert.deepEqual(go(a, [ax, bx], { [ax]: { url: 'https://x.dev/' }, [bx]: { url: 'https://x.dev/' } }), [[], [ay]]);
+  assert.deepEqual(go(a, [ax], { [ax]: { url: 'https://old.dev/' } }), [[ax], [ax, ay]], 'another address');
+  assert.deepEqual(go(a, [ax], {}), [[ax], [ax, ay]], "one it doesn't know");
+  assert.deepEqual(go(b, [ax], { [ax]: { url: 'https://x.dev/' } }, () => false), [[ax], [bx]], 'a dead one');
+  assert.deepEqual(go(null, [`/mcp/${a}/z`], {}), [[`/mcp/${a}/z`], []]);
+  for (const bad of [{ '../x': [] }, { [a]: [{ name: '../x', url: 'https://x.dev/' }] }, { [a]: [{ name: 'x', url: 'http://x.dev/' }] }]) {
+    assert.throws(() => plan({ bot: a, bots: bad }, { mounts: [], state: {}, alive: () => true }), /bad/);
+  }
+});

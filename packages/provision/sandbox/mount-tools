@@ -1,0 +1,79 @@
+#!/usr/bin/env node
+// Make /mcp match what the person connected: mount-tools '{"bot":"<id>","bots":{"<id>":[{"name","url"}]}}'
+// Run by the worker as root, one at a time. Takes away every mount that isn't wanted any more, is for another address
+// or is dead, then mounts this bot's. Prints {"failed":[names]}; a tool that can't be mounted doesn't stop the run.
+// No keys here: Archil adds them to the requests on their way out.
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, chownSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = '/mcp';
+const STATE = '/run/archie-tools.json'; // root's: folder -> { url, pid }
+const USER = { uid: 1001, gid: 1001 };  // archie (Dockerfile)
+const WAIT_MS = 15_000;
+const BOT = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** What to take away and what to mount. mounts: the folders mounted now; alive(dir): does it still answer? */
+export function plan({ bot, bots }, { mounts, state, alive }) {
+  const want = new Map();
+  for (const [id, list] of Object.entries(bots)) {
+    if (!BOT.test(id)) throw new Error('bad bot id');
+    for (const { name, url } of list) {
+      if (!/^[a-z][a-z0-9-]{0,19}$/.test(name) || !/^https:\/\//.test(url)) throw new Error('bad tool');
+      want.set(`${ROOT}/${id}/${name}`, { bot: id, name, url });
+    }
+  }
+  const keep = new Set(mounts.filter((d) => want.has(d) && state[d]?.url === want.get(d).url && alive(d)));
+  return {
+    remove: mounts.filter((d) => !keep.has(d)),
+    add: [...want].filter(([d, w]) => w.bot === bot && !keep.has(d)).map(([dir, w]) => ({ dir, ...w })),
+  };
+}
+
+const mounted = () => [...new Set(readFileSync('/proc/mounts', 'utf8').split('\n').map((l) => l.split(' ')[1]).filter((d) => d?.startsWith(`${ROOT}/`)))];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function main() {
+  const input = JSON.parse(process.argv[2]);
+  let state = {};
+  try { state = JSON.parse(readFileSync(STATE, 'utf8')); } catch { /* first time */ }
+  // Only the user who mounted it can look inside. A hung one counts as dead.
+  const alive = (d) => spawnSync('timeout', ['-s', 'KILL', '3', 'ls', d], { ...USER, stdio: 'ignore' }).status === 0;
+  const { remove, add } = plan(input, { mounts: mounted(), state, alive });
+  for (const d of remove) {
+    spawnSync('umount', ['-l', d]);
+    const pid = state[d]?.pid;
+    // The number may be another program's by now.
+    try { if (pid && readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(d)) process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    delete state[d];
+    try { rmdirSync(d); } catch { /* left empty */ }
+  }
+  if (remove.some((d) => mounted().includes(d))) throw new Error('a tool could not be taken away');
+  for (const d of Object.keys(state)) if (!mounted().includes(d)) delete state[d];
+  mkdirSync(ROOT, { recursive: true });
+  if (input.bot) mkdirSync(`${ROOT}/${input.bot}`, { recursive: true }); // there even without tools: the run closes the rest
+  if (add.length) chmodSync('/dev/fuse', 0o666); // root's only, in a fresh sandbox
+  const failed = [];
+  await Promise.all(add.map(async ({ dir, name, url }) => {
+    mkdirSync(dir, { recursive: true });
+    chownSync(dir, USER.uid, USER.gid);
+    const p = spawn('mcpfs-fusefs', ['mount', url, dir], { ...USER, cwd: '/', detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: '/tmp' } });
+    let over = false;
+    p.on('error', () => { over = true; });
+    p.on('exit', () => { over = true; });
+    p.unref();
+    for (let t = 0; t < WAIT_MS && !over && !mounted().includes(dir); t += 100) await sleep(100);
+    if (!over && mounted().includes(dir)) { state[dir] = { url, pid: p.pid }; return; }
+    failed.push(name);
+    spawnSync('umount', ['-l', dir], { stdio: 'ignore' });
+    try { process.kill(p.pid, 'SIGKILL'); } catch { /* never started, or over */ }
+  }));
+  writeFileSync(STATE, JSON.stringify(state), { mode: 0o600 });
+  process.stdout.write(JSON.stringify({ failed }));
+  process.exit(0);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => { process.stderr.write(`mount-tools: ${err.message}\n`); process.exit(1); });
+}

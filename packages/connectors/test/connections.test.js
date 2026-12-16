@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { migrateUp } from '@archie/db';
+import { openTestDb } from '../../db/test/helpers.js';
+import { createConnections } from '../src/index.js';
+import { fakeTool } from './fake-tool.js';
+
+const back = { redirectUri: 'https://archie.test/tools/back' };
+const NOTES = { name: 'notes', url: 'https://mcp.notes.dev/mcp' };
+const KEYED = { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' };
+
+async function setup(t, o = {}) {
+  const db = await openTestDb();
+  t.after(() => db.close());
+  await migrateUp(db);
+  const w = { db, sealed: new Map(), applied: [], time: Date.now(), tool: fakeTool(o) };
+  w.vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v) => { w.sealed.set(k, v); }, delete: async (k) => { w.sealed.delete(k); } };
+  w.c = createConnections({ db, vault: w.vault, fetch: w.tool.fetch, now: () => w.time, apply: async (u) => { w.applied.push(u); } });
+  const person = async (name) => {
+    const { rows: [u] } = await db.query('INSERT INTO users (display_name) VALUES ($1) RETURNING id', [name]);
+    const bots = {};
+    for (const b of ['scout', 'writer']) bots[b] = (await db.query('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [u.id, b])).rows[0].id;
+    return { id: u.id, bots };
+  };
+  w.sam = await person('Sam');
+  w.kim = await person('Kim');
+  w.signIn = async (who = w.sam, tool = NOTES) => w.c.finish(who.id, w.tool.signIn((await w.c.add(who.id, tool, back)).signIn));
+  return w;
+}
+const refused = (code) => (e) => e.code === code;
+
+test('a key tool and a sign-in tool work for the bot they are on for, and not for another', async (t) => {
+  const w = await setup(t);
+  assert.deepEqual(await w.c.add(w.sam.id, KEYED, back), { name: 'keyed', auth: 'key' });
+  await w.signIn();
+  assert.deepEqual((await w.c.forSandbox(w.sam.id)).rules, [], 'on for no bot: its key goes nowhere');
+  await w.c.allow(w.sam.id, 'keyed', 'scout', true);
+  await w.c.allow(w.sam.id, 'notes', 'writer', true);
+  const got = await w.c.forSandbox(w.sam.id);
+  assert.deepEqual(got, {
+    any: true,
+    rules: [{ host: 'keyed.docs.dev', headers: { authorization: 'Bearer key-of-sam' } }, { host: 'mcp.notes.dev', headers: { authorization: 'Bearer access-1' } }],
+    bots: { [w.sam.bots.scout]: [{ name: 'keyed', url: KEYED.url }], [w.sam.bots.writer]: [{ name: 'notes', url: NOTES.url }] },
+    failed: {}, gone: [],
+  });
+  assert.deepEqual(await w.c.list(w.sam.id), [
+    { name: 'keyed', url: KEYED.url, auth: 'key', bots: ['scout'], state: 'ready' }, { name: 'notes', url: NOTES.url, auth: 'sign_in', bots: ['writer'], state: 'ready' }]);
+  // Nothing of it in the database.
+  const all = JSON.stringify((await w.db.query('SELECT * FROM connections')).rows);
+  assert.ok(!/key-of-sam|access-|refresh-/.test(all));
+  // Nor for anyone else.
+  assert.deepEqual(await w.c.list(w.kim.id), []);
+  await assert.rejects(w.c.allow(w.kim.id, 'keyed', 'scout', true), refused('not_found'));
+  await assert.rejects(w.c.remove(w.kim.id, 'keyed'), refused('not_found'));
+  await w.db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.sam.bots.scout]);
+  assert.deepEqual((await w.c.forSandbox(w.sam.id)).rules.map((r) => r.host), ['mcp.notes.dev'], 'a deleted bot needs nothing');
+});
+
+test('a tool that needs no key', async (t) => {
+  const w = await setup(t);
+  assert.deepEqual(await w.c.add(w.sam.id, { name: 'docs', url: 'https://open.docs.dev/mcp' }, back), { name: 'docs', auth: 'none' });
+  await w.c.allow(w.sam.id, 'docs', 'scout', true);
+  assert.deepEqual((await w.c.forSandbox(w.sam.id)).rules, [{ host: 'open.docs.dev', headers: null }]);
+  assert.equal(w.sealed.size, 0);
+  await assert.rejects(w.c.add(w.sam.id, { ...KEYED, key: '' }, back), refused('needs_key'));
+});
+
+test('a sign-in is for the person who started it, once, within ten minutes', async (t) => {
+  const w = await setup(t);
+  const start = async () => w.tool.signIn((await w.c.add(w.sam.id, NOTES, back)).signIn);
+  let a = await start();
+  await assert.rejects(w.c.finish(w.kim.id, a), refused('sign_in_expired'));
+  await assert.rejects(w.c.finish(w.sam.id, { state: a.state }), refused('sign_in_expired'));
+  await w.c.finish(w.sam.id, a);
+  await assert.rejects(w.c.finish(w.sam.id, a), refused('sign_in_expired'));
+  a = await start();
+  w.time += 10 * 60_000 + 1;
+  await assert.rejects(w.c.finish(w.sam.id, a), refused('sign_in_expired'));
+});
+
+test('a sign-in that points somewhere else is refused', async (t) => {
+  for (const o of [{ as: '10.0.0.1' }, { about: { resource: 'https://mcp.other.dev/mcp' } }, { as: 'localhost' }]) {
+    const w = await setup(t, o);
+    await assert.rejects(w.c.add(w.sam.id, NOTES, back), refused('needs_key'));
+    assert.ok(!w.tool.calls.some((c) => /register|token/.test(c.url)));
+  }
+  const w = await setup(t, { register: false });
+  await assert.rejects(w.c.add(w.sam.id, NOTES, back), refused('no_sign_in'));
+});
+
+test('an expiring sign-in is renewed before a run, and the new one is kept', async (t) => {
+  const w = await setup(t);
+  await w.signIn();
+  await w.c.allow(w.sam.id, 'notes', 'scout', true);
+  const token = async () => (await w.c.forSandbox(w.sam.id)).rules[0]?.headers.authorization;
+  w.time += 44 * 60_000;
+  assert.equal(await token(), 'Bearer access-1');
+  w.time += 2 * 60_000; // less than a run's length left
+  assert.equal(await token(), 'Bearer access-2');
+  assert.equal(await token(), 'Bearer access-2');
+  w.time += 46 * 60_000;
+  w.tool.down = true;
+  assert.equal(await token(), 'Bearer access-2', 'still good for a while');
+  w.time += 60 * 60_000;
+  let got = await w.c.forSandbox(w.sam.id);
+  assert.deepEqual([got.rules, got.failed], [[], { [w.sam.bots.scout]: ['notes'] }]);
+  w.tool.down = false;
+  assert.equal(await token(), 'Bearer access-3', 'a service that was down is asked again');
+  w.time += 60 * 60_000;
+  w.tool.refuse = { status: 400, error: 'invalid_grant' };
+  got = await w.c.forSandbox(w.sam.id);
+  assert.deepEqual(got.failed, { [w.sam.bots.scout]: ['notes'] });
+  assert.equal((await w.c.list(w.sam.id))[0].state, 'sign_in_again');
+  w.tool.refuse = null;
+  await w.signIn();
+  assert.equal(await token(), 'Bearer access-4', 'signing in again brings it back, for the same bots');
+  assert.equal(w.sealed.size, 1);
+});
+
+test('disconnecting during a renewal leaves nothing behind', async (t) => {
+  const w = await setup(t);
+  await w.signIn();
+  await w.c.allow(w.sam.id, 'notes', 'scout', true);
+  w.time += 50 * 60_000;
+  w.tool.duringToken = () => w.c.remove(w.sam.id, 'notes');
+  assert.deepEqual((await w.c.forSandbox(w.sam.id)).rules, []);
+  assert.equal(w.sealed.size, 0);
+});
+
+test('disconnecting removes the key at once, and the tool once the sandbox is without it', async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, KEYED, back);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', true);
+  await w.c.remove(w.sam.id, 'keyed');
+  assert.equal(w.sealed.size, 0);
+  assert.deepEqual(w.applied, [w.sam.id]);
+  assert.equal((await w.c.list(w.sam.id))[0].state, 'removing');
+  await assert.rejects(w.c.add(w.sam.id, KEYED, back), refused('being_removed'));
+  const got = await w.c.forSandbox(w.sam.id);
+  assert.deepEqual([got.rules, got.bots, got.gone.length], [[], {}, 1]);
+  await w.c.settled(w.kim.id, got.gone);
+  assert.equal((await w.c.list(w.sam.id)).length, 1, "someone else's can't be cleared");
+  await w.c.settled(w.sam.id, got.gone);
+  assert.deepEqual(await w.c.list(w.sam.id), []);
+  await w.c.add(w.sam.id, KEYED, back);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', true);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', false);
+  assert.equal(w.applied.length, 2, 'taking it from a bot reaches the sandbox too');
+  assert.deepEqual((await w.c.forSandbox(w.sam.id)).rules, []);
+});
+
+test('one key per address, one address per name, eight tools', async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, KEYED, back);
+  await assert.rejects(w.c.add(w.sam.id, { ...KEYED, name: 'other', url: 'https://keyed.docs.dev/elsewhere' }, back), refused('address_taken'));
+  await assert.rejects(w.c.add(w.sam.id, { ...KEYED, url: 'https://keyed2.docs.dev/mcp' }, back), refused('name_taken'));
+  await w.c.add(w.sam.id, { ...KEYED, key: 'newer' }, back);
+  assert.deepEqual([...w.sealed.values()], [JSON.stringify({ access: 'newer' })], 'a new key replaces the old one');
+  for (let i = 1; i < 8; i++) await w.c.add(w.sam.id, { name: `t${i}`, url: `https://t${i}.docs.dev/`, key: 'k' }, back);
+  await assert.rejects(w.c.add(w.sam.id, { name: 't8', url: 'https://t8.docs.dev/', key: 'k' }, back), refused('too_many'));
+  await w.c.add(w.kim.id, KEYED, back);
+  await w.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.kim.id]);
+  await assert.rejects(w.c.add(w.kim.id, KEYED, back), refused('changed'));
+  const none = createConnections({ db: w.db, vault: null });
+  await assert.rejects(none.add(w.sam.id, KEYED, back), refused('not_configured'));
+});

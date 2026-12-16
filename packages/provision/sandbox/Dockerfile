@@ -5,12 +5,21 @@
 # - bubblewrap + socat: Claude Code's Bash sandbox. Whether it can start on Archil's kernel is the step-4
 #   hard gate (scripts/sandbox-gate.mjs).
 # - bin/run-group (root-owned) gives each run its own cgroup, so a run can be ended exactly. Needs cgroup v2.
+# - bin/mount-tools (root) mounts the tools a person connected under /mcp, with mcpfs and fuse3.
 # - Runs happen as the unprivileged `archie` user (uid/gid 1001, src/names.js RUN_USER), which owns the
 #   mounted disks' roots; Archil itself runs commands as root unless told otherwise.
+# mcpfs (outside tools as folders), from a pinned commit: it has no releases.
+FROM rust:1-bookworm AS mcpfs
+RUN apt-get update -q && apt-get install -y -q --no-install-recommends pkg-config libssl-dev git ca-certificates \
+ && git clone -q https://github.com/openai/mcpfs /src && cd /src && git checkout -q 48b359f \
+ && cargo build --workspace --locked --release \
+ && install -m 0755 target/release/mcpfs-fusefs /usr/local/bin/
+
 FROM node:22-bookworm
+COPY --from=mcpfs /usr/local/bin/mcpfs-fusefs /usr/local/bin/
 
 RUN apt-get update -q \
- && apt-get install -y -q --no-install-recommends bubblewrap socat ca-certificates \
+ && apt-get install -y -q --no-install-recommends bubblewrap socat fuse3 ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g @anthropic-ai/claude-code@2.1.346 \
@@ -23,5 +32,5 @@ RUN groupadd --gid 1001 archie \
 COPY . /opt/archie
 RUN cd /opt/archie \
  && npm install --omit=dev --no-audit --no-fund \
- && chmod 0755 runtime-cc/bin/archie-cc-run.js bin/fake-claude bin/run-group \
+ && chmod 0755 runtime-cc/bin/archie-cc-run.js bin/fake-claude bin/run-group bin/mount-tools \
  && ln -s /opt/archie/runtime-cc/bin/archie-cc-run.js /usr/local/bin/archie-cc-run

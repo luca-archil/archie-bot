@@ -1,0 +1,175 @@
+// The outside tools (MCP servers) a person connected, and which of their bots may use each. Keys and sign-ins are
+// sealed in the vault; they leave it only for the network rules of the person's own sandbox (forSandbox).
+import { randomUUID } from 'node:crypto';
+import { toolKey, toolName, ToolError, toolUrl } from './address.js';
+import { safeFetch } from './safe-fetch.js';
+import { createSignIn } from './sign-in.js';
+
+export const MAX_TOOLS = 8;
+const PENDING_MS = 10 * 60_000;
+// A run lasts up to 10 minutes; its token should outlive it.
+const FRESH_MS = 15 * 60_000;
+
+/**
+ * @param {object} o
+ * @param {{ query: Function }} o.db
+ * @param {{ get: Function, set: Function, delete: Function }|null} o.vault
+ * @param {string[]} [o.reserved]  names no tool may have, next to the built-in ones (archie's own)
+ * @param {(userId: string) => Promise<void>} [o.apply]  put what's connected now into the person's sandbox
+ */
+export function createConnections({ db, vault, reserved = [], fetch = safeFetch, now = Date.now, apply = async () => {} }) {
+  const signIn = createSignIn({ fetch, now });
+  const pending = new Map(); // state -> a sign-in under way. Lost on a restart: they start again.
+
+  function needVault() { if (!vault) throw new ToolError('not_configured', "Tools can't be connected here yet."); }
+  async function tool(userId, name) {
+    const { rows } = await db.query("SELECT id, name, secret_ref FROM connections WHERE user_id = $1 AND provider = 'mcp:' || $2 AND status <> 'revoked'", [userId, toolName(name)]);
+    if (!rows[0]) throw new ToolError('not_found', "That tool isn't connected.");
+    return rows[0];
+  }
+
+  /** Room for it, and not clashing. The database has the last word; this is for a clear answer before any sign-in. */
+  async function check(userId, name, url) {
+    const { rows } = await db.query("SELECT name, url, host, status FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%'", [userId]);
+    const mine = rows.find((r) => r.name === name);
+    if (mine?.status === 'revoked') throw new ToolError('being_removed', 'The tool with that name is still being removed. Try again in a minute.');
+    if (mine && mine.url !== url.href) throw new ToolError('name_taken', `You already have a tool called ${name}. Disconnect it first or pick another name.`);
+    if (!mine && rows.some((r) => r.host === url.hostname)) throw new ToolError('address_taken', 'You already have a tool at that address.');
+    if (!mine && rows.length >= MAX_TOOLS) throw new ToolError('too_many', `You can connect ${MAX_TOOLS} tools at most.`);
+  }
+
+  /** Save it under a new vault entry, so a refresh still going on for the old one can't undo it. */
+  async function save(userId, { name, url, auth, secret = null, expiresAt = null }) {
+    const ref = secret ? `tools/${userId}/${randomUUID()}` : null;
+    await check(userId, name, url);
+    const before = (await db.query("SELECT secret_ref FROM connections WHERE user_id = $1 AND provider = 'mcp:' || $2", [userId, name])).rows[0]?.secret_ref;
+    // On record before it's in the vault, so deleting the account finds it. Not used until it's active.
+    let row;
+    try {
+      ({ rows: [row] } = await db.query(`INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status, expires_at)
+        SELECT id, 'mcp:' || $2, $2, $3, $4, $5, $6, 'error', $7 FROM users WHERE id = $1 AND deleting_at IS NULL
+        ON CONFLICT (user_id, provider) DO UPDATE SET auth = EXCLUDED.auth, secret_ref = EXCLUDED.secret_ref, status = 'error', expires_at = EXCLUDED.expires_at
+          WHERE connections.url = EXCLUDED.url AND connections.status <> 'revoked' RETURNING id`, [userId, name, url.href, url.hostname, auth, ref, expiresAt]));
+    } catch (err) {
+      if (err.code === '23505') throw new ToolError('address_taken', 'You already have a tool at that address.');
+      throw err;
+    }
+    if (!row) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
+    if (ref) await vault.set(ref, JSON.stringify(secret));
+    const saved = await db.query("UPDATE connections SET status = 'active' WHERE id = $1 AND secret_ref IS NOT DISTINCT FROM $2 AND status = 'error' RETURNING id", [row.id, ref]);
+    if (before && before !== ref) await vault.delete(before);
+    if (!saved.rows.length) {
+      if (ref) await vault.delete(ref);
+      throw new ToolError('changed', 'Something changed in the meantime. Try again.');
+    }
+    return { name, auth };
+  }
+
+  /** A token that lasts the coming run, or null if the person has to sign in again. */
+  async function access(row) {
+    const sealed = await vault?.get(row.secret_ref);
+    if (!sealed) return null;
+    const secret = JSON.parse(sealed);
+    if (row.auth !== 'sign_in' || !row.expires_at || new Date(row.expires_at).getTime() - now() > FRESH_MS) return secret.access;
+    const left = new Date(row.expires_at).getTime() > now() ? secret.access : null;
+    if (!secret.refresh) return left;
+    let fresh;
+    try { fresh = await signIn.refresh(secret); } catch (err) {
+      if (err.code !== 'sign_in_over') return left;
+      await db.query("UPDATE connections SET status = 'error' WHERE id = $1 AND secret_ref = $2 AND status = 'active'", [row.id, row.secret_ref]);
+      return null;
+    }
+    await vault.set(row.secret_ref, JSON.stringify(fresh.secret));
+    const kept = await db.query("UPDATE connections SET expires_at = $3 WHERE id = $1 AND secret_ref = $2 AND status = 'active' RETURNING id", [row.id, row.secret_ref, fresh.expiresAt]);
+    if (kept.rows.length) return fresh.secret.access;
+    await vault.delete(row.secret_ref); // disconnected or signed in again meanwhile
+    return null;
+  }
+
+  return {
+    /** For the page and for /archie: no key, no vault entry. */
+    async list(userId) {
+      const { rows } = await db.query(`SELECT c.name, c.url, c.auth, c.status,
+          coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id), '[]') AS bots
+        FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
+      return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots,
+        state: { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status] }));
+    },
+
+    /**
+     * Connect a tool. With a key it's done at once; without one the tool is asked what it wants.
+     * @returns {Promise<{ name: string, auth: string } | { signIn: string, state: string }>}  signIn: where to send the person
+     */
+    async add(userId, { name: n, url: u, key }, { redirectUri }) {
+      needVault();
+      const name = toolName(n);
+      const url = toolUrl(u, { reserved });
+      await check(userId, name, url);
+      if (key) return save(userId, { name, url, auth: 'key', secret: { access: toolKey(key) } });
+      const seen = await signIn.look(url.href);
+      if (seen.open) return save(userId, { name, url, auth: 'none' });
+      if (!seen.signIn) throw new ToolError('needs_key', 'That tool needs a key.');
+      const s = await signIn.start(seen.signIn, { redirectUri });
+      for (const [k, p] of pending) if (p.until < now() || p.userId === userId) pending.delete(k);
+      pending.set(s.state, { userId, name, url, until: now() + PENDING_MS, ...s.pending });
+      return { signIn: s.url, state: s.state };
+    },
+
+    /** They're back from the tool's sign-in. Only the person who started it, once, within 10 minutes. */
+    async finish(userId, { state, code }) {
+      const p = pending.get(state);
+      if (!p || p.userId !== userId || p.until < now() || !code) throw new ToolError('sign_in_expired', 'That sign-in has expired. Start it again.');
+      pending.delete(state);
+      const { secret, expiresAt } = await signIn.finish(p, code);
+      return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt });
+    },
+
+    /** Let one of their bots use it, or stop that. */
+    async allow(userId, name, botName, on) {
+      const t = await tool(userId, name);
+      const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, botName]);
+      if (!bot) throw new ToolError('no_such_bot', "You don't have a bot with that name.");
+      if (on) {
+        await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [userId, bot.id, t.id]);
+        return; // the bot's next run gets it
+      }
+      const gone = await db.query('DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3 RETURNING bot_id', [userId, bot.id, t.id]);
+      if (gone.rows.length) await apply(userId);
+    },
+
+    /** Its key is gone from the vault at once. The row goes when the sandbox is known to be without it (settled). */
+    async remove(userId, name) {
+      const { rows } = await db.query("UPDATE connections SET status = 'revoked' WHERE user_id = $1 AND provider = 'mcp:' || $2 RETURNING secret_ref", [userId, toolName(name)]);
+      if (!rows[0]) throw new ToolError('not_found', "That tool isn't connected.");
+      if (rows[0].secret_ref) await vault?.delete(rows[0].secret_ref);
+      await apply(userId);
+    },
+
+    /**
+     * For the provisioner, while it holds the person's lock: the network rules and what to mount for each bot, with
+     * tokens that last a run. Only tools some bot may use.
+     * @returns {Promise<{ rules: { host: string, headers: Record<string, string>|null }[], bots: Record<string, { name: string, url: string }[]>,
+     *   failed: Record<string, string[]>, gone: string[], any: boolean }>}  any: they have tools, used or not. failed: tools of a bot that need the person; gone: for settled()
+     */
+    async forSandbox(userId) {
+      const { rows } = await db.query(`SELECT c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.status, c.expires_at,
+          array(SELECT b.id::text FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id) AS bots
+        FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
+      const out = { any: rows.length > 0, rules: [], bots: {}, failed: {}, gone: rows.filter((r) => r.status === 'revoked').map((r) => r.id) };
+      for (const r of rows) {
+        if (r.status === 'revoked' || !r.bots.length) continue;
+        toolUrl(r.url, { reserved }); // once more: the rules decide where a key can go
+        const token = r.status === 'active' && r.auth !== 'none' ? await access(r) : null;
+        const ok = r.status === 'active' && (r.auth === 'none' || token);
+        if (ok) out.rules.push({ host: r.host, headers: token ? { authorization: `Bearer ${token}` } : null });
+        for (const b of r.bots) ((ok ? out.bots : out.failed)[b] ??= []).push(ok ? { name: r.name, url: r.url } : r.name);
+      }
+      return out;
+    },
+
+    /** The sandbox is known to be without these. */
+    async settled(userId, gone) {
+      if (gone.length) await db.query("DELETE FROM connections WHERE user_id = $1 AND id = ANY($2::uuid[]) AND status = 'revoked'", [userId, gone]);
+    },
+  };
+}
