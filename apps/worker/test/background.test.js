@@ -17,15 +17,19 @@ after(() => db.close());
 const one = async (sql, params) => (await db.query(sql, params)).rows[0];
 const until = async (ok, what = 'that') => { for (let i = 0; i < 500; i++) { const v = await ok(); if (v) return v; await new Promise((r) => { setTimeout(r, 10); }); } throw new Error(`never happened: ${what}`); };
 const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
+/** For rows whose order matters: PGlite's clock only counts milliseconds, and the queue goes by it. Postgres has microseconds. */
+const inserted = async (sql, params) => { await pause(2); return (await one(sql, params)).id; };
 
-async function start(t, { steps = [], allowed = () => true, result = {}, run, home } = {}) {
+async function start(t, { steps = [], allowed = () => true, result = {}, run, home, sending } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')");
+  await db.query("UPDATE chores SET status = 'failed' WHERE status IN ('queued', 'running')");
   const posted = [];
-  const put = (how) => async (to, text) => { posted.push({ how, to: to.channelId ?? to.externalUserId, text }); return { channelId: to.channelId, messageId: String(posted.length) }; };
+  const put = (how) => async (to, text) => { await sending?.(text); posted.push({ how, to: to.channelId ?? to.externalUserId, text }); return { channelId: to.channelId, messageId: String(posted.length) }; };
   const discord = { name: 'discord', parts: (x) => x.match(/[\s\S]{1,20}/g) ?? [''], reply: put('reply'), post: put('post'), dm: put('dm'), edit: put('edit') };
   const ran = [];
+  const did = []; // making and deleting bots
   const provisioner = {
-    approved: true, abandoned: async () => [], settle: async () => {},
+    approved: true, abandoned: async () => [], settle: async () => {}, removeBot: async () => { did.push('remove'); },
     runBot: async (user, bot, o) => {
       ran.push(o.event.text);
       o.onText('working');
@@ -39,7 +43,7 @@ async function start(t, { steps = [], allowed = () => true, result = {}, run, ho
   const bot = (await one("INSERT INTO bots (user_id, name, job, ready_at, home_channel) VALUES ($1, 'notes', 'x', now(), $2) RETURNING id",
     [user, JSON.stringify(home === undefined ? { surface: 'discord', workspaceId: '', externalUserId: who } : home)])).id;
   const logged = [];
-  const worker = createWorker({ db, provisioner, onboarding: {}, surfaces: { discord }, origin: 'https://a.example', allowed, steps, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs: 2000, editMs: 1, retryMs: 20 });
+  const worker = createWorker({ db, provisioner, onboarding: { createBot: async () => { did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs: 2000, editMs: 1, retryMs: 20 });
   t.after(() => worker.stop({ graceMs: 500 }));
   // These tests assert queue order. Distinct timestamps keep it independent of UUID tie-breaking.
   let queuedAt = Date.now();
@@ -48,7 +52,7 @@ async function start(t, { steps = [], allowed = () => true, result = {}, run, ho
     [user, bot, asked ? 'message' : 'schedule', JSON.stringify({ kind: 'message', text }), asked ? JSON.stringify({ surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't' }) : null, notBefore, new Date(queuedAt++)])).id;
   const status = async (id) => one('SELECT status, error, attempts, not_before FROM runs WHERE id = $1', [id]);
   const over = (id) => until(async () => !['queued', 'running'].includes((await status(id)).status), 'the run is over');
-  return { posted, ran, who, user, bot, worker, queue, status, over, logged };
+  return { posted, ran, did, who, user, bot, worker, queue, status, over, logged };
 }
 
 test('a run with no message to reply to posts its answer to the bot\'s home: its owner by default', async (t) => {
@@ -98,7 +102,7 @@ test('steps: they tick, hold a run back without using up a try, and hear how it 
   let hold = new Date(Date.now() + 3_600_000);
   const steps = [
     () => ({ name: 'broken', tick: async () => { throw new Error('x'); }, beforeRun: async () => { throw new Error('x'); }, afterRun: async () => { throw new Error('x'); } }),
-    ({ db: d, surfaces, log }) => { assert.ok(d && surfaces.discord && log); return { name: 'mine', tick: async () => { ticks++; return true; },
+    ({ db: d, surfaces, log, allowed }) => { assert.ok(d && surfaces.discord && log && allowed({ surface: 'discord', externalUserId: '1' })); return { name: 'mine', tick: async () => { ticks++; return true; },
       beforeRun: async (run) => { if (run.trigger_kind === 'message') return; seen.push(['before', run.event.text, run.to.externalUserId]); if (hold) return { notBefore: hold }; },
       afterRun: async (run, result) => { seen.push(['after', run.event.text, result.status, result.limitHit]); } }; },
     () => ({ name: 'other', tick: async () => { ticks += 1000; } }),
@@ -135,13 +139,63 @@ test('a background run whose worker died is closed, its home is told, and steps 
 
 test('runs of someone who is no longer on the list are dropped, and with no list that is everyone', async (t) => {
   for (const allowed of [allowList(['discord:1']), allowList([])]) {
-    const w = await start(t, { allowed });
+    const ended = [];
+    const w = await start(t, { allowed, steps: [() => ({ name: 's', afterRun: async (run, r) => { ended.push([run.id, r]); } })] });
     const ids = [await w.queue('tea'), await w.queue('hello', { asked: true })];
     await w.worker.start();
     for (const id of ids) { await w.over(id); assert.deepEqual([(await w.status(id)).status, (await w.status(id)).error], ['cancelled', 'not invited']); }
+    await until(() => ended.length === 2, 'steps hear of it');
     assert.deepEqual([w.ran, w.posted], [[], []]);
     await w.worker.stop();
+    assert.deepEqual(ended, ids.map((id) => [id, { status: 'cancelled', reason: 'not invited' }]), 'steps hear of it');
   }
+});
+
+test('making or deleting a bot is dropped too when whoever asked is no longer on the list, or never was', async (t) => {
+  const chore = (w, kind, args, who = w.who) => inserted("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, $2, $3, $4) RETURNING id",
+    [w.user, kind, JSON.stringify(args), JSON.stringify({ surface: 'discord', workspaceId: '', externalUserId: who })]);
+  const settled = (id) => until(async () => { const { status } = await one('SELECT status FROM chores WHERE id = $1', [id]); return !['queued', 'running'].includes(status) && status; }, 'the chore is over');
+  const some = (w) => ({ surface, externalUserId }) => surface === 'discord' && externalUserId === w.who;
+  for (const [why, list, as] of [['empty list', () => allowList([])], ['others listed', () => allowList(['discord:123456789012345678'])], ['asked by another identity', some, '999']]) {
+    let allowed;
+    const w = await start(t, { allowed: (who) => allowed(who) });
+    allowed = list(w);
+    const waiting = await w.queue('tea', { notBefore: new Date(Date.now() + 3_600_000) });
+    const ids = [await chore(w, 'new_bot', { name: 'extra', job: 'x' }, as), await chore(w, 'delete_bot', { name: 'notes', botId: w.bot }, as)];
+    await w.worker.start();
+    for (const id of ids) assert.equal(await settled(id), 'failed', why);
+    await w.worker.stop();
+    assert.deepEqual([w.did, w.posted, (await one('SELECT deleted_at FROM bots WHERE id = $1', [w.bot])).deleted_at], [[], [], null], why);
+    assert.equal((await w.status(waiting)).status, 'queued', why);
+  }
+  const ended = [];
+  const w = await start(t, { steps: [() => ({ name: 's', afterRun: async (run, r) => { ended.push([run.id, r]); } })] });
+  const waiting = await w.queue('tea', { notBefore: new Date(Date.now() + 3_600_000) });
+  const ids = [await chore(w, 'new_bot', { name: 'extra', job: 'x' }), await chore(w, 'delete_bot', { name: 'notes', botId: w.bot })];
+  await w.worker.start();
+  for (const id of ids) assert.equal(await settled(id), 'done', 'control: listed');
+  assert.deepEqual(w.did, ['create', 'remove']);
+  assert.deepEqual(ended, [[waiting, { status: 'cancelled', reason: 'bot deleted' }]], 'steps hear of what was waiting for it');
+});
+
+test('steps hear once how a run ended, also when its first worker comes back after another one closed it', async (t) => {
+  const ended = [];
+  let reached;
+  let go;
+  const there = new Promise((r) => { reached = r; });
+  const held = new Promise((r) => { go = r; });
+  const w = await start(t, { steps: [() => ({ name: 's', afterRun: async (run, r) => { ended.push([run.id, r]); } })],
+    run: async () => { throw new Error('x'); },
+    sending: async (text) => { if (text.endsWith('tes.')) { reached(); await held; } } }); // the last part of "Something went wrong …"
+  const id = await w.queue('tea');
+  await w.worker.start();
+  await there;
+  await db.query("UPDATE runs SET lease_until = now() - interval '1 second' WHERE id = $1", [id]);
+  await until(() => ended.length, 'it is closed as interrupted');
+  go();
+  await until(() => w.logged.some((l) => /runs claim lost/.test(l)), 'the first one gives up');
+  assert.deepEqual(ended, [[id, { status: 'failed', reason: 'interrupted' }]]);
+  assert.equal((await w.status(id)).error, 'interrupted');
 });
 
 test('a task added by the default gateway command is picked up by the default worker steps', async (t) => {
