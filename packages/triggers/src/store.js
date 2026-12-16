@@ -1,0 +1,132 @@
+import { nextRun, parseWhen } from './time.js';
+import { watchUrl } from './page.js';
+
+export const KINDS = ['schedule', 'task', 'watch'];
+const MIN_WATCH_MINUTES = 15;
+export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+export class TriggerError extends Error {}
+
+function promptOf(value, optional = false) {
+  const prompt = typeof value === 'string' ? value.trim() : '';
+  if ((!prompt && !optional) || prompt.length > 4000 || prompt.includes('\0')) {
+    throw new TriggerError('Give the bot a prompt of up to 4,000 characters.');
+  }
+  return prompt;
+}
+
+function taskDue(value, now) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/i.test(value)) {
+    throw new TriggerError('Give the task a date and time with its time zone offset, like 2027-01-15T09:00-08:00.');
+  }
+  const due = new Date(value);
+  // Date.parse normalizes some nonexistent calendar dates. Validate the local
+  // calendar day independently of the supplied UTC offset.
+  const day = new Date(value.slice(0, 10) + 'T00:00:00Z');
+  if (!Number.isFinite(+due) || !Number.isFinite(+day) || day.toISOString().slice(0, 10) !== value.slice(0, 10) || +due <= now) {
+    throw new TriggerError('Give the task a valid date and time in the future.');
+  }
+  return due.toISOString();
+}
+
+function details(kind, input, timezone, now) {
+  if (kind === 'schedule') {
+    const when = String(input.when ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+    let rule;
+    try { rule = parseWhen(when); } catch (err) { throw new TriggerError(err.message); }
+    return { spec: { when, prompt: promptOf(input.prompt) }, next: nextRun(rule, timezone, now) };
+  }
+  if (kind === 'task') {
+    const due = taskDue(input.due, now);
+    return { spec: { due, prompt: promptOf(input.prompt) }, next: Date.parse(due) };
+  }
+  const intervalMinutes = input.intervalMinutes ?? MIN_WATCH_MINUTES;
+  if (!Number.isSafeInteger(intervalMinutes) || intervalMinutes < MIN_WATCH_MINUTES || !Number.isFinite(+new Date(now + intervalMinutes * 60_000))) {
+    throw new TriggerError('Choose a valid whole number of minutes, at least 15.');
+  }
+  let url;
+  try { url = watchUrl(input.url).href; } catch (err) { throw new TriggerError(err.message); }
+  return { spec: { url, intervalMinutes, prompt: promptOf(input.prompt, true) }, next: now };
+}
+
+const fields = 't.id, t.bot_id AS "botId", t.kind, t.spec, t.enabled, t.next_run_at AS "nextRunAt"';
+
+function validate(kind, id) {
+  if (!KINDS.includes(kind) || (id !== undefined && !UUID.test(id))) throw new TriggerError('Trigger not found.');
+}
+
+export function createTriggerStore(db, { clock = Date.now } = {}) {
+  async function replay(userId, requestId) {
+    if (!requestId) return undefined;
+    const { rows } = await db.query(
+      'SELECT result FROM wake_command_results WHERE user_id = $1 AND request_id = $2', [userId, requestId]);
+    return rows[0]?.result;
+  }
+
+  function visible(result) {
+    if (result?.error === 'task_fired') throw new TriggerError('This task has already fired.');
+    if (result?.nextRunAt) result.nextRunAt = new Date(result.nextRunAt);
+    return result ?? null;
+  }
+
+  async function change(userId, kind, target, action, requestId, { next = null, expected = null, spec = null, created = null } = {}) {
+    const { rows: [{ result }] } = await db.query(
+      'SELECT change_wake_trigger($1, $2, $3, $4, $5, $6, $7, $8, $9) AS result',
+      [userId, requestId ?? null, action, kind, target, next, expected, spec, created]);
+    return visible(result);
+  }
+
+  return {
+    async create(userId, botId, kind, input, { requestId } = {}) {
+      validate(kind, botId);
+      const saved = await replay(userId, requestId);
+      if (saved !== undefined) return visible(saved);
+      const { rows: [bot] } = await db.query(
+        `SELECT u.time_zone AS timezone FROM bots b JOIN users u ON b.user_id = u.id
+         WHERE b.id = $1 AND b.user_id = $2 AND b.deleted_at IS NULL`, [botId, userId]);
+      if (!bot) return null;
+      const now = clock();
+      const { spec, next } = details(kind, input, bot.timezone, now);
+      return change(userId, kind, botId, 'add', requestId, { next: new Date(next), spec, created: new Date(now) });
+    },
+
+    async list(userId, kind, botId) {
+      const kinds = kind === undefined ? KINDS : [kind];
+      for (const type of kinds) validate(type, botId);
+      const { rows } = await db.query(
+        `SELECT ${fields}, b.name AS "botName" FROM triggers t JOIN bots b ON b.id = t.bot_id
+         WHERE b.user_id = $1 AND t.kind = ANY($2::text[]) AND b.deleted_at IS NULL AND ($3::uuid IS NULL OR b.id = $3)
+         ORDER BY t.created_at, t.id`, [userId, kinds, botId ?? null]);
+      return rows;
+    },
+
+    pause(userId, kind, id, { requestId } = {}) {
+      validate(kind, id);
+      return change(userId, kind, id, 'pause', requestId);
+    },
+
+    async resume(userId, kind, id, { requestId } = {}) {
+      validate(kind, id);
+      const saved = await replay(userId, requestId);
+      if (saved !== undefined) return visible(saved);
+      const { rows: [trigger] } = await db.query(
+        `SELECT ${fields}, t.created_at, t.next_run_at::text AS due_token, u.time_zone AS timezone FROM triggers t
+         JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
+         WHERE t.id = $1 AND b.user_id = $2 AND t.kind = $3 AND b.deleted_at IS NULL`, [id, userId, kind]);
+      const now = clock();
+      let next = null;
+      if (trigger && !trigger.enabled && (kind !== 'task' || trigger.nextRunAt !== null)) {
+        next = kind === 'schedule' ? nextRun(parseWhen(trigger.spec.when), trigger.timezone, now, +trigger.created_at)
+          : Math.max(now, +trigger.nextRunAt);
+      }
+      return change(userId, kind, id, 'resume', requestId, {
+        next: next === null ? null : new Date(next), expected: trigger?.due_token ?? null,
+      });
+    },
+
+    async remove(userId, kind, id, { requestId } = {}) {
+      validate(kind, id);
+      return !!await change(userId, kind, id, 'delete', requestId);
+    },
+  };
+}

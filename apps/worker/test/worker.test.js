@@ -298,6 +298,7 @@ test("a worker that lost its run while Slack was slow leaves the next run's sess
   await old.stop({ graceMs: 2000 });
   assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows[0].session_id, next);
   assert.equal((await db.query('SELECT claude_signed_in FROM users WHERE id = $1', [id])).rows[0].claude_signed_in, true);
+  assert.equal(w.fake.texts(`D${who}`).filter((text) => text.includes('#connect=')).length, 0);
 });
 
 test('a worker that lost its run while a preview was on its way does not send the answer any more', async (t) => {
@@ -537,9 +538,16 @@ test('when something from before is in the way the run waits its turn, and a fai
   await w.send(w.fake.dmFrom(who, 'crash', { ts: '8.2' }));
   await until(() => w.fake.texts(`D${who}`, '8.2').some((x) => /went wrong/.test(x)));
   await w.send(w.fake.dmFrom(who, 'expired', { ts: '8.3' }));
-  await until(() => w.fake.texts(`D${who}`).some((x) => /Sign in to Claude again[\s\S]*#connect=/.test(x)));
+  await until(() => w.fake.texts(`D${who}`).some((x) => /Sign in again here:[\s\S]*#connect=/.test(x)));
   await idle();
   assert.equal((await db.query('SELECT claude_signed_in AS s FROM users WHERE id = $1', [id])).rows[0].s, false);
+  const prior = (await db.query('SELECT session_id FROM threads WHERE user_id = $1 AND thread_id = $2', [id, '8.1'])).rows[0].session_id;
+  await w.send(w.fake.dmFrom(who, 'after expiry', { ts: '8.4', thread_ts: '8.1' }));
+  await until(() => w.fake.texts(`D${who}`, '8.1').some((text) => text.includes('Use the sign-in link')));
+  await idle();
+  assert.equal(w.fake.texts(`D${who}`).filter((text) => text.includes('#connect=')).length, 1);
+  assert.ok(!w.runs.some(({ text }) => text === 'after expiry'));
+  assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1 AND thread_id = $2', [id, '8.1'])).rows[0].session_id, prior);
 });
 
 test('a machine from an older image does nothing until it is updated, and its owner is told how', async (t) => {
@@ -554,13 +562,14 @@ test('a machine from an older image does nothing until it is updated, and its ow
   assert.equal(w.runs.length, 0);
 });
 
-test('bots off: archie says it isn\'t open yet, starts nothing, and a worker takes nothing', async (t) => {
+test('bots off: archie says it isn\'t open yet and the worker only polls for account deletion', async (t) => {
   const w = await start(t, { botsOn: false, approved: false });
   const who = 'UOFF';
   await w.send(w.fake.dmFrom(who, 'hi'));
   await until(() => w.fake.texts(`D${who}`).some((x) => /isn't open yet/.test(x)));
   assert.match(await w.command(who, 'new a "b"'), /isn't open yet/);
-  assert.equal((await w.work()).running, false);
+  assert.equal((await w.work()).running, true);
+  assert.equal(w.runs.length, 0);
 });
 
 test('gateway: unsigned requests are refused, a full queue says so, and a database that is away makes Slack try again', async (t) => {

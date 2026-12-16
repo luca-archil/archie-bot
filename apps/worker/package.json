@@ -11,6 +11,7 @@
     "@archie/db": "0.0.0",
     "@archie/provision": "0.0.0",
     "@archie/slack": "0.0.0",
+    "@archie/triggers": "0.0.0",
     "@archie/web": "0.0.0"
   }
 }
