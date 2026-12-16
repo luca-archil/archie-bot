@@ -43,9 +43,13 @@ test('nightly backups include only the dump and sealed vault and expire after se
   assert.equal(await readFile(join(f.directory, folder, 'vault.json'), 'utf8'), 'sealed fixture bytes');
   assert.deepEqual(JSON.parse(await readFile(join(f.directory, folder, 'complete.json'), 'utf8')), { vault: true });
   await mkdir(join(f.directory, 'unrelated-folder'));
+  const interrupted = '2026-12-14T03-00-00-000Z';
+  await mkdir(join(f.directory, interrupted));
+  await writeFile(join(f.directory, interrupted, 'database.dump'), 'partial fixture');
   f.advance(167);
   await f.backup();
   assert.ok((await readdir(f.directory)).includes(folder));
+  assert.ok(!(await readdir(f.directory)).includes(interrupted));
   f.advance(1);
   await f.backup();
   assert.ok(!(await readdir(f.directory)).includes(folder));

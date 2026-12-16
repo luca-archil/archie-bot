@@ -38,7 +38,7 @@ async function expire(directory, now) {
     const [, day, hour, minute, second, ms] = name;
     const created = Date.parse(`${day}T${hour}:${minute}:${second}.${ms}Z`);
     if (created >= now - 7 * DAY || !Number.isFinite(created)) continue;
-    if (await completed(folder)) await rm(folder, { recursive: true, force: true });
+    await rm(folder, { recursive: true, force: true });
   }
 }
 
