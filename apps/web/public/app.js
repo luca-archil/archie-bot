@@ -75,12 +75,15 @@ let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
 let finishing = null; // the name of an unfinished bot being made again
 let shown = null;
+let offline = false; // the last look at the server failed
 const unfolded = new Set();
 
 /** Run one action: its buttons wait, problems are shown, and the page is brought up to date after it. */
 async function act(fn, doing = '') {
   if (working) return;
   working = true;
+  const from = document.activeElement;
+  const was = shown;
   notice();
   $('doing').textContent = doing;
   render();
@@ -88,6 +91,11 @@ async function act(fn, doing = '') {
   working = false;
   $('doing').textContent = '';
   await refresh();
+  // A button that waited lost the keyboard focus. Give it back, or go on from the heading.
+  const lost = () => document.activeElement === document.body || !document.activeElement.getClientRects().length;
+  if (shown !== was || !lost()) return;
+  from.focus();
+  if (lost()) $(shown).querySelector('h1').focus({ preventScroll: true });
 }
 
 async function refresh() {
@@ -95,9 +103,12 @@ async function refresh() {
   try {
     state = await call('/api/state');
     wakes = state.bots.length ? await call('/api/triggers/list', {}).then((r) => r.triggers ?? null, () => null) : null;
+    if (offline) notice();
+    offline = false;
   } catch (err) {
     if (err.code === 'signed_out') { welcome(state ? PROBLEMS.signed_out : OPEN_LINK); return; }
-    if (!state) { welcome(PROBLEMS.failed, 'That didn’t work.'); return; }
+    if (!state) { welcome(PROBLEMS.failed, 'That didn’t work.'); show('retry', true); return; }
+    offline = true;
     problem(err.code);
   }
   render();
@@ -112,7 +123,7 @@ function welcome(text, title) {
   $('welcome-text').textContent = text;
   $('crew').classList.toggle('one', !!title);
   draw('crew', title ? figures.oops : figures.bots.map((b) => b.figure).join(''));
-  for (const id of ['logout', 'nav', 'progress', 'connect', 'connect-note']) show(id, false);
+  for (const id of ['logout', 'nav', 'progress', 'connect', 'connect-note', 'retry']) show(id, false);
   go('welcome', 'coral');
 }
 const stopped = (code) => welcome(PROBLEMS[code] ?? PROBLEMS.failed, WELCOME_TITLES[code] ?? 'That didn’t work.');
@@ -365,6 +376,7 @@ function login() {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon(openLink));
+    term.attachCustomKeyEventHandler((e) => e.key !== 'Tab'); // Tab leaves the terminal, so the keyboard can't get stuck in it
     term.open($('terminal'));
     fit.fit();
     term.write('Waking up your machine...\r\n');
@@ -399,6 +411,7 @@ const provision = () => act(() => call('/api/provision', {}));
 const dropKey = () => act(async () => { await call('/api/claude/key/remove', {}); failure = null; });
 const home = () => { want = null; failure = null; finishing = null; notice(); render(); };
 $('machine-start').onclick = provision;
+$('retry').onclick = refresh;
 $('login').onclick = () => act(async () => {
   let done;
   try { done = await login(); } catch (err) { failure = { title: 'That didn’t work', text: PROBLEMS[err.code] ?? PROBLEMS.failed }; return; }
@@ -455,6 +468,8 @@ if (token) {
     try { location.assign((await call('/api/connect', { token })).url); } catch (err) { stopped(err.code); }
   };
 } else {
+  const slow = setTimeout(() => { welcome('', 'One moment…'); draw('crew', figures.asleep); }, 400);
   await refresh();
+  clearTimeout(slow);
   if (came) { if (state) problem(came); else stopped(came); }
 }

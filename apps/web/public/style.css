@@ -1,5 +1,8 @@
 @font-face { font-family: Bricolage; src: url(/font.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
-:root { color-scheme: light; --ink: #1d1430; --on-ink: #fff; --paper: #fff; --field: #ffffffc4; --coral: #ff7a59; --sun: #ffc83a; --lilac: #b7a2ff; --mint: #5fd0a5; }
+:root { color-scheme: light dark; --ink: #1d1430; --on-ink: #fff; --bar: #1d1430; --mark: #ffc83a; --paper: #fff; --field: #ffffffc4; --coral: #ff7a59; --sun: #ffc83a; --lilac: #b7a2ff; --mint: #5fd0a5; }
+@media (prefers-color-scheme: dark) {
+  :root { --ink: #fff6e6; --on-ink: #1d1430; --bar: #0f0a1a; --paper: #1b142b; --field: #0000003d; --coral: #6f2614; --sun: #6b4400; --lilac: #3d2d80; --mint: #0f5240; }
+}
 * { box-sizing: border-box; margin: 0; min-width: 0; }
 [hidden] { display: none !important; }
 body { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; font: 18px/1.45 Bricolage, system-ui, sans-serif; color: var(--ink); background: var(--back); }
@@ -28,9 +31,9 @@ header strong { font-size: 26px; font-weight: 800; letter-spacing: -.05em; margi
 #progress .now { background: var(--ink); color: var(--on-ink); border-radius: 99px; padding: 7px 16px; }
 #nav { display: flex; gap: 28px; }
 #nav button, #nav a { min-height: 44px; padding: 8px 2px; border: 0; border-radius: 0; background: none; color: inherit; font-size: 17px; font-weight: 600; }
-#nav [aria-current] { box-shadow: 0 3px var(--sun); }
-.inside header { background: var(--ink); color: var(--on-ink); padding: 12px 40px; }
-.inside header :focus-visible { outline-color: var(--sun); }
+#nav [aria-current] { box-shadow: 0 3px var(--mark); }
+.inside header { background: var(--bar); color: #fff; padding: 12px 40px; }
+.inside header :focus-visible { outline-color: var(--mark); }
 
 main { flex: 1; display: flex; flex-direction: column; }
 main > section { flex: 1; }
