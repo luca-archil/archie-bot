@@ -61,6 +61,7 @@ export async function startWorld({ people }) {
     SLACK_SIGNING_SECRET: secrets.slackSigning, SLACK_BOT_TOKEN: secrets.slackBot,
     DISCORD_APP_ID: discord.appId, DISCORD_CLIENT_SECRET: secrets.discordClient, DISCORD_PUBLIC_KEY: discord.publicKey, DISCORD_BOT_TOKEN: secrets.discordBot,
     ARCHIE_ALLOWED_PEOPLE: people.join(','),
+    ARCHIE_WATCH_PEOPLE: 'all', // stand-in page requests run under the normal invite list
     ARCHIE_VAULT_KEY: secrets.vault, ARCHIE_VAULT_FILE: path.join(base, 'vault.json'),
     NODE_OPTIONS: `--import=${PRELOAD}`, E2E_PROVIDERS_URL: providers.url, E2E_ARCHIL_URL: archil.url,
   };
