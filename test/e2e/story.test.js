@@ -360,7 +360,7 @@ scenario('a schedule wakes a bot once at its time, also when the app was down th
 });
 
 scenario('a one-time task fires once', { needs: ['G', 'W'] }, async () => {
-  await w.command(SAM, wording.task('scout', 'tomorrow 10:00', 'Look up the train'));
+  await w.command(SAM, wording.task('scout', new Date(Date.now() + 86_400_000), 'Look up the train'));
   const from = w.slack.messages.length;
   await makeDue('task');
   await woken('Look up the train', from);

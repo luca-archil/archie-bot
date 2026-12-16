@@ -9,7 +9,7 @@ import { createFakeSlack } from '@archie/slack/fake';
 export async function startProviders(happened = () => {}) {
   const slack = createFakeSlack();
   const discord = createFakeDiscord();
-  const page = { url: 'https://news.e2e.test/today', text: 'Nothing new today.', reads: 0 };
+  const page = { url: 'https://news.example.com/today', text: 'Nothing new today.', reads: 0 };
   const problems = []; // requests nothing here knows
 
   /** A sign-in: the code is "code.<workspace>.<person>", as if that person had pressed Allow. */

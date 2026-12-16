@@ -1,9 +1,12 @@
 // Loaded into every process of the app before its own code (NODE_OPTIONS=--import). It changes where requests go
 // and can slow down saving a key, nothing else, so the app runs unmodified:
-//   - Slack, Discord and *.e2e.test (pages to watch) → E2E_PROVIDERS_URL/<host><path>
+//   - Slack, Discord and news.example.com (the page to watch) → E2E_PROVIDERS_URL/<host><path>
 //   - Archil's SDK → E2E_ARCHIL_URL
 //   - any other connection that leaves this machine is refused and reported, so a test can't reach a real service
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 
@@ -11,12 +14,25 @@ const { E2E_PROVIDERS_URL: providers, E2E_ARCHIL_URL: archil } = process.env;
 if (!providers || !archil) throw new Error('the e2e preload needs E2E_PROVIDERS_URL and E2E_ARCHIL_URL');
 
 const realFetch = globalThis.fetch;
-const redirected = (host) => ['slack.com', 'discord.com'].includes(host) || host.endsWith('.e2e.test');
+const redirected = (host) => ['slack.com', 'discord.com'].includes(host);
 globalThis.fetch = (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
   if (!redirected(url.hostname)) return realFetch(input, init);
   const to = `${providers}/${url.hostname}${url.pathname}${url.search}`;
   return realFetch(input instanceof Request ? new Request(to, input) : to, init);
+};
+
+// Pages to watch are read with node:https, after looking the name up: only public addresses are allowed.
+const PAGE = { host: 'news.example.com', address: '93.184.216.34', family: 4 };
+const { lookup } = dns;
+dns.lookup = async (name, options) => {
+  if (name.replace(/\.$/, '') !== PAGE.host) return lookup(name, options);
+  return options?.all ? [{ address: PAGE.address, family: PAGE.family }] : { address: PAGE.address, family: PAGE.family };
+};
+const { request } = https;
+https.request = (url, options, done) => {
+  if (!(url instanceof URL) || url.hostname !== PAGE.host) return request(url, options, done);
+  return http.request(`${providers}/${url.hostname}${url.pathname}${url.search}`, { headers: options.headers, signal: options.signal }, done);
 };
 
 // The SDK has its addresses built in. If a later version keeps them elsewhere, the guard below stops it.

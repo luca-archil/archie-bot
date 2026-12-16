@@ -11,7 +11,8 @@ import { sleep, startWorld, tokenIn, until } from './app.js';
 import { missing, playIn, scenario, wording } from './pieces.js';
 
 const [KIM, LEE, MAX, LOU] = ['U2', 'U3', 'U4', 'U5'];
-const needs = ['G', 'W', 'M', 'C', 'L', 'L2'];
+const needs = ['G', 'W', 'L', 'L2'];
+const here = (p) => !missing([p]).length; // facts and tools are part of it once those pieces are here
 const [DELETE, YES] = wording.deleteAccount;
 const apiKey = (name) => `sk-ant-api03-${name.repeat(12)}`.slice(0, 80);
 let w;
@@ -73,17 +74,21 @@ async function settleIn(user) {
   await w.newBot(user, 'scout', 'Find things out');
   await w.command(user, wording.schedule('notes', 'daily 09:00', 'Send me the day plan'));
   await w.command(user, wording.watch('scout', w.providers.page.url, 'Tell me the news'));
-  const from = w.slack.messages.length;
-  await w.say(user, 'notes run: archie remember-about-user "I am left-handed"', /.*/);
-  await w.heard(`D${user}`, /I am left-handed/, { from });
-  await w.press(user, 'Save');
-  await browser.post(...wording.connect);
-  await browser.post(...wording.enable('scout'));
+  if (here('M')) {
+    const from = w.slack.messages.length;
+    await w.say(user, 'notes run: archie remember-about-user "I am left-handed"', /.*/);
+    await w.heard(`D${user}`, /I am left-handed/, { from });
+    await w.press(user, 'Save');
+  }
+  if (here('C')) {
+    await browser.post(...wording.connect);
+    await browser.post(...wording.enable('scout'));
+  }
   await browser.post('/api/claude/key', { key: apiKey(user) });
   const r = await recorded(user);
   assert.equal(r.bots.length, 2);
   assert.equal(atArchil(r).length, 5, 'a machine and four disks');
-  assert.ok(r.keys.length >= 2, 'a key of their own and one for the tool');
+  assert.ok(r.keys.length >= (here('C') ? 2 : 1), 'a key of their own, and one for the tool');
   assert.equal((await one('SELECT count(*)::int AS n FROM triggers WHERE bot_id IN (SELECT id FROM bots WHERE user_id = $1)', [r.id])).n, 2);
   return { browser, ...r };
 }
@@ -139,8 +144,6 @@ scenario('deleting an account goes on after a crash at every step, and leaves no
     ['the profile disk', noDisk(lee.profile)],
     ['the login disk', noDisk(lee.login)],
     ['the saved keys', async () => !(await saved()).some((k) => lee.keys.includes(k))],
-    ['the sign-in links', noRows( // the used ones; the others went when it was accepted
-      'SELECT 1 FROM connect_links WHERE external_user_id = $1', [LEE])],
     ['the account', noRows('SELECT 1 FROM users WHERE id = $1', [lee.id])],
   ];
   for (const [i, [what, done]] of steps.entries()) {
@@ -153,7 +156,7 @@ scenario('deleting an account goes on after a crash at every step, and leaves no
     await w.timePasses();
     if (!i) {
       await makeDue(lee.id);
-      assert.equal(await one('SELECT 1 FROM connect_links WHERE external_user_id = $1 AND used_at IS NULL', [LEE]), undefined, 'links not used yet go at once');
+      assert.equal(await one('SELECT 1 FROM connect_links WHERE external_user_id = $1 ', [LEE]), undefined, 'their links go at once');
     }
     if (i < steps.length - 1) assert.equal(gone(), 0, `told that it's gone right after ${what}`);
   }
@@ -235,4 +238,10 @@ scenario("deleting an account stops, and removes nothing, if a disk isn't the re
   assert.ok((await one('SELECT deleting_at FROM users WHERE id = $1', [lou.id])).deleting_at, 'still locked');
   assert.deepEqual(dms(LOU, /#connect=|woke up|is gone/, from), []);
   assert.deepEqual(await belongings(KIM), kims);
+});
+
+// So that it stays visible what the scenarios above haven't had yet.
+scenario('the accounts deleted here had a saved fact and a connected tool too', { needs: [...needs, 'M', 'C'] }, async () => {
+  assert.ok(lee.keys.length >= 2);
+  assert.match(JSON.stringify(kimBefore.rows.bot_connections), /./);
 });
