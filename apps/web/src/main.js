@@ -1,9 +1,10 @@
-import { loadConfig } from '@archie/core';
+import { loadConfig, stopWithLauncher } from '@archie/core';
 import { connect } from '@archie/db';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
 import { createWeb } from './server.js';
 
+stopWithLauncher();
 const config = loadConfig();
 const { env } = process;
 const log = (event, fields = {}) => console.log(['web:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
@@ -28,4 +29,3 @@ server.listen(config.web.port, config.host, () => {
   if (!vault) console.log('own API keys are off: set ARCHIE_VAULT_KEY and ARCHIE_VAULT_FILE');
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(() => process.exit(0)); server.closeAllConnections(); });
-if (process.send) process.on('disconnect', () => process.kill(process.pid, 'SIGTERM')); // deploy/start.js is gone

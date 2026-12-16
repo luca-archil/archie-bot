@@ -1,9 +1,10 @@
-import { loadConfig } from '@archie/core';
+import { loadConfig, stopWithLauncher } from '@archie/core';
 import { connect } from '@archie/db';
 import { createSlack } from '@archie/slack';
 import { createMachines } from '@archie/web';
 import { createWorker } from './worker.js';
 
+stopWithLauncher();
 const config = loadConfig();
 const { env } = process;
 const log = (event, fields = {}) => console.log(['worker:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
@@ -30,4 +31,3 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     process.exit(0);
   });
 }
-if (process.send) process.on('disconnect', () => process.kill(process.pid, 'SIGTERM')); // deploy/start.js is gone

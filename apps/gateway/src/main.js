@@ -1,9 +1,10 @@
-import { loadConfig } from '@archie/core';
+import { loadConfig, stopWithLauncher } from '@archie/core';
 import { connect } from '@archie/db';
 import { createSlack } from '@archie/slack';
 import { createRouter } from './router.js';
 import { createGateway } from './server.js';
 
+stopWithLauncher();
 const config = loadConfig();
 const { env } = process;
 const log = (event, fields = {}) => console.log(['gateway:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
@@ -23,4 +24,3 @@ server.listen(config.gateway.port, config.host, () => {
   else if (!config.archil.ready) console.log("bots are off: there is no sandbox image that has passed the step 4 gate");
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));
-if (process.send) process.on('disconnect', () => process.kill(process.pid, 'SIGTERM')); // deploy/start.js is gone

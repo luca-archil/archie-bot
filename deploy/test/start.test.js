@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { spawn } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { copyFile, mkdtemp, rm } from 'node:fs/promises';
@@ -137,6 +137,34 @@ test('the real programs stop when the launcher is killed', { skip: !process.env.
   await new Promise((r) => { setTimeout(r, 300); });
   launcher.kill('SIGKILL');
   assert.notEqual(await Promise.race([closed, new Promise((r) => { setTimeout(r, 5000, 'still running'); })]), 'still running');
+});
+
+test('the real programs stop when the launcher is killed while they still wait for the database', async (t) => {
+  const sockets = [];
+  const database = net.createServer((c) => { c.on('error', () => {}); sockets.push(c); }); // takes connections and never answers
+  database.listen(0, '127.0.0.1');
+  await once(database, 'listening');
+  t.after(() => { for (const c of sockets) c.destroy(); database.close(); });
+  const launcher = spawn(process.execPath, ['deploy/start.js'], { cwd: new URL('../..', import.meta.url), stdio: ['ignore', 'pipe', 'inherit'],
+    env: { PATH: process.env.PATH, PORT: '0', DATABASE_URL: `postgres://x:x@127.0.0.1:${database.address().port}/x`, SLACK_APP_ID: 'A1', SLACK_TEAM_ID: 'T1', SLACK_SIGNING_SECRET: 'fake', SLACK_BOT_TOKEN: 'fake' } });
+  t.after(() => launcher.kill('SIGKILL'));
+  launcher.stdout.resume();
+  const closed = once(launcher.stdout, 'close');
+  for (let i = 0; i < 200 && sockets.length < 3; i++) await new Promise((r) => { setTimeout(r, 50); });
+  assert.equal(sockets.length, 3, 'all three are waiting');
+  launcher.kill('SIGKILL');
+  assert.notEqual(await Promise.race([closed, new Promise((r) => { setTimeout(r, 5000, 'still running'); })]), 'still running');
+});
+
+test('a program that does not stop after its launcher is gone is ended', async (t) => {
+  const child = fork(new URL('stuck.mjs', import.meta.url), { stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
+  t.after(() => child.kill('SIGKILL'));
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  await once(child, 'message');
+  child.disconnect();
+  assert.deepEqual(await Promise.race([once(child, 'exit'), new Promise((r) => { setTimeout(r, 5000, 'still running'); })]), [1, null]);
+  assert.match(out, /told to stop/);
 });
 
 test('one program that ends, also without an error, stops the others, and the whole exits with an error', async (t) => {
