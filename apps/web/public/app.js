@@ -28,6 +28,7 @@ const PROBLEMS = {
   too_many_bots: "You've reached the limit of 3 bots.",
   too_much_input: 'The sign-in was stopped because too much was pasted in. Try again.',
   too_much_output: 'The sign-in was stopped because of an error. Try again.',
+  confirmation_required: 'To delete your account, type the words exactly: delete my account.',
   failed: 'Something went wrong on our side. Try again in a minute.',
 };
 const CHECKS = {
@@ -81,7 +82,7 @@ let wakes = null; // what is set to wake the bots; null: not known
 let timer = 0;
 let working = false;
 let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
-let want = null; // a screen the person asked for: 'claude', 'bot' or 'ready'
+let want = null; // a screen the person asked for: 'claude', 'bot', 'ready' or 'delete'
 let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
 let finishing = null; // the name of an unfinished bot being made again
@@ -102,7 +103,7 @@ async function act(fn, doing = '') {
   let code = null;
   try { await fn(); } catch (err) { code = err.code ?? 'failed'; }
   if (mine !== session) return;
-  if (code) problem(code);
+  if (code) { problem(code); $('notice').scrollIntoView({ block: 'nearest' }); }
   working = false;
   $('doing').textContent = '';
   await refresh();
@@ -152,9 +153,9 @@ function forget() {
   state = wakes = want = failure = made = finishing = null;
   working = offline = false;
   unfolded.clear();
-  for (const id of ['key', 'bot-name', 'bot-job']) $(id).value = '';
+  for (const id of ['key', 'bot-name', 'bot-job', 'delete-words']) $(id).value = '';
   for (const id of ['bot-templates', 'bots', 'terminal']) $(id).replaceChildren();
-  for (const id of ['doing', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say']) $(id).textContent = '';
+  for (const id of ['doing', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-text', 'delete-bots', 'delete-posts', 'delete-claude']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   delete $('bots').dataset.drawn;
 }
@@ -169,7 +170,7 @@ function greet(text, title) {
   $('welcome-text').textContent = text;
   $('crew').classList.toggle('one', !!title);
   draw('crew', title ? figures.oops : figures.bots.map((b) => b.figure).join(''));
-  for (const id of ['logout', 'nav', 'progress', 'connect', 'connect-note', 'retry']) show(id, false);
+  for (const id of ['welcome-more', 'logout', 'to-delete', 'nav', 'progress', 'connect', 'connect-note', 'retry']) show(id, false);
   go('welcome', 'coral');
 }
 const stopped = (code) => welcome(PROBLEMS[code] ?? PROBLEMS.failed, WELCOME_TITLES[code] ?? 'That didn’t work.');
@@ -195,6 +196,7 @@ function go(id, colour, inside = false) {
 function screen() {
   const { machine, claude, bots, signInOpen } = state;
   if (terminalOpen) return 'step-claude';
+  if (want === 'delete') return 'delete';
   if (machine === 'none' || (machine !== 'ready' && !bots.length)) return 'step-machine';
   if (want === 'ready' && made) return 'step-ready';
   if (want === 'claude') return 'step-claude';
@@ -210,19 +212,21 @@ function render() {
   const inside = bots.length > 0 && now !== 'step-ready';
   show('logout', true);
   show('nav', inside);
-  show('progress', !bots.length);
+  show('to-delete', !terminalOpen);
+  show('progress', !bots.length && now !== 'delete');
   const step = ['step-machine', 'step-claude', 'step-bot'].indexOf(now);
   [...$('progress').children].forEach((li, i) => {
     li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
     if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
   });
-  for (const [id, on] of [['to-home', now === 'home'], ['to-claude', now === 'step-claude']]) {
+  for (const [id, on] of [['to-home', now === 'home'], ['to-claude', now === 'step-claude'], ['to-delete', now === 'delete']]) {
     if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
-  const colour = { 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, home: renderHome }[now]();
+  const colour = { 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, delete: renderDelete, home: renderHome }[now]();
   for (const b of document.querySelectorAll('main button, #nav button')) b.disabled = working || state.machine === 'starting';
   $('login-cancel').disabled = false;
+  for (const b of document.querySelectorAll('#delete button')) b.disabled = working; // doesn't wait for the machine
   go(now, colour, inside);
 }
 
@@ -318,7 +322,7 @@ function makeBot(bot = null) {
 }
 
 function renderReady() {
-  const { claude, chat, bots, signInOpen } = state;
+  const { claude, chats: [chat], bots, signInOpen } = state;
   const { title, url } = CHATS[chat?.surface] ?? { title: 'your chat app' };
   const can = claude.signedIn && signInOpen;
   $('ready-title').textContent = `${made.name} is ready`;
@@ -333,6 +337,23 @@ function renderReady() {
   draw('ready-figure', figure);
   return colour;
 }
+
+const all = (words) => new Intl.ListFormat('en').format(words);
+function renderDelete() {
+  const { bots, chats, claude, name } = state;
+  const where = all(chats.map((c) => CHATS[c.surface]?.title ?? c.surface));
+  $('delete-text').textContent = chats.length > 1 ? `This is the archie account you use from ${where}. It goes for all of them at once.`
+    : `This is the archie account of ${name || 'the person signed in'} on ${where}. If you also use archie from another chat account, that one is separate and stays.`;
+  $('delete-bots').textContent = bots.length ? `${all(bots.map((b) => b.name))}: ${bots.length > 1 ? 'their jobs' : 'its job'}, the chats archie keeps, and anything set to wake ${bots.length > 1 ? 'them' : 'it'}. Work going on now stops.`
+    : 'Everything archie keeps about you. You have no bots.';
+  $('delete-posts').textContent = `Messages already posted in ${where}.`;
+  $('delete-claude').textContent = `Your own Claude account. ${signOutOfClaude(claude)}`;
+  draw('delete-figure', figures.asleep);
+  return 'coral';
+}
+/** Deleting the saved login may not end the sign-in on Claude's side, so the person does that there. */
+const signOutOfClaude = ({ auth }) => (auth === 'api_key' ? 'If you made the API key just for archie, delete it in the Claude Console too. ' : '')
+  + 'If you signed in with your Claude plan, sign archie out in Claude’s settings too: deleting your account here may not end that sign-in.';
 
 function renderHome() {
   const { machine, claude, bots, signInOpen } = state;
@@ -502,6 +523,28 @@ $('ready-more').onclick = () => makeBot();
 $('ready-home').onclick = home;
 $('to-home').onclick = home;
 $('to-claude').onclick = toClaude;
+const toDelete = () => { want = 'delete'; failure = null; finishing = null; $('delete-words').value = ''; notice(); render(); };
+$('to-delete').onclick = toDelete;
+$('delete-cancel').onclick = home;
+$('delete-words').oninput = () => $('delete-words').setCustomValidity('');
+$('delete-form').onsubmit = (e) => {
+  e.preventDefault();
+  const confirm = $('delete-words').value.trim().toLowerCase(); // phones add capitals and spaces
+  if (confirm !== 'delete my account') {
+    $('delete-words').setCustomValidity('Type these words: delete my account');
+    $('delete-words').reportValidity();
+    return;
+  }
+  act(async () => {
+    const r = await call('/api/account/delete', { confirm });
+    if (!r.deleting) throw Object.assign(new Error(), { code: r.error });
+    const more = signOutOfClaude(state.claude);
+    welcome('This can take a while. archie sends you a direct message when it’s done. You can close this page.', 'Your account is being deleted.');
+    $('welcome-more').textContent = more;
+    show('welcome-more', true);
+    draw('crew', figures.asleep);
+  }, 'Deleting your account…');
+};
 $('logout').onclick = async () => { // also while a sign-in or anything else is going on, which it ends
   welcome('', 'Signing out…');
   draw('crew', figures.asleep);
@@ -512,6 +555,7 @@ window.addEventListener('resize', typed);
 
 const token = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
 const came = new URLSearchParams(location.search).get('problem');
+const account = location.hash === '#account'; // from /archie delete-account
 history.replaceState(null, '', '/'); // the link's secret doesn't stay in the address bar or the history
 if (token) {
   welcome('They live in your chat. Give each one a name and a job, then just message it.');
@@ -523,6 +567,7 @@ if (token) {
   };
 } else {
   const slow = setTimeout(() => { if (!state) { greet('', 'One moment…'); draw('crew', figures.asleep); } }, 400);
+  if (account) want = 'delete';
   await refresh();
   clearTimeout(slow);
   if (came) { if (state) problem(came); else stopped(came); }
