@@ -1,9 +1,10 @@
-import { loadConfig } from '@archie/core';
+import { loadConfig, stopWithLauncher } from '@archie/core';
 import { connect } from '@archie/db';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
 import { createWeb } from './server.js';
 
+stopWithLauncher();
 const config = loadConfig();
 const { env } = process;
 const log = (event, fields = {}) => console.log(['web:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
@@ -20,7 +21,8 @@ const server = createWeb({
   }),
   onboarding,
 });
-server.listen(config.web.port, () => {
+server.listen(config.web.port, config.host, () => {
+  process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js
   console.log(`web listening on :${server.address().port} for ${origin}`);
   if (!provisioner) console.log('machines are off: set ARCHIL_API_KEY, ARCHIL_REGION and ARCHIE_SANDBOX_IMAGE_ID');
   if (provisioner && !provisioner.approved) console.log("Claude sign-in is off: the sandbox image in use hasn't passed the step 4 gate");

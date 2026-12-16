@@ -29,6 +29,10 @@ npm run dev:worker
 npm run dev:web         # http://localhost:8081 (apps/web/README.md)
 ```
 
+`npm start` (`deploy/start.js`) runs gateway, worker and web together behind one port, for hosts that give a service one
+address and one start command. [render.yaml](render.yaml) is a draft setup for Render that uses it. Another host needs only
+`npm ci`, `npm run migrate`, that command, a Postgres and the settings in `.env.example`. `npm start` doesn't read `.env`.
+
 The `npm run` scripts load `.env` if it exists (Node's `--env-file-if-exists`); variables already exported in
 your shell win over it. Running a file with plain `node` doesn't read `.env`: export the variables instead.
 

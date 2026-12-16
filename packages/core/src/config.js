@@ -17,6 +17,8 @@ export function loadConfig(env = process.env) {
   };
   const config = {
     databaseUrl: str('DATABASE_URL') ?? DEFAULT_DATABASE_URL,
+    // The address gateway and web listen on. Unset: all of them.
+    host: str('ARCHIE_HOST') ?? undefined,
     gateway: { port: portOf('PORT', 8080) },
     web: { port: portOf('ARCHIE_WEB_PORT', 8081), origin: origin(str('ARCHIE_WEB_URL')) },
     archil: {
