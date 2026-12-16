@@ -68,8 +68,10 @@ s.on('timeout', () => { console.log('probe: no answer'); process.exit(); });\n`)
   const { E2E_OUTSIDE: outside } = process.env; // run.js listens there, and counts
   assert.ok(outside, 'started by run.js');
   for (const to of [outside, '192.0.2.1:443']) {
-    assert.equal(await from(run(to)), 'ENETUNREACH', to);
-    assert.equal(await from(`setsid sh -c '${run(to)}'`), 'ENETUNREACH', `${to}, from a process of its own`);
+    // A machine with no address of its own listens on loopback. The one in here is another, where nobody is at that port.
+    const refused = to.startsWith('127.') ? 'ECONNREFUSED' : 'ENETUNREACH';
+    assert.equal(await from(run(to)), refused, to);
+    assert.equal(await from(`setsid sh -c '${run(to)}'`), refused, `${to}, from a process of its own`);
   }
 });
 

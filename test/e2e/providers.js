@@ -9,7 +9,7 @@ import { createFakeSlack } from '@archie/slack/fake';
 export async function startProviders(happened = () => {}) {
   const slack = createFakeSlack();
   const discord = createFakeDiscord();
-  const page = { url: 'https://news.e2e.test/today', text: 'Nothing new today.', reads: 0 };
+  const page = { url: 'https://news.example.com/today', text: 'Nothing new today.', reads: 0 };
   const problems = []; // requests nothing here knows
 
   /** A sign-in: the code is "code.<workspace>.<person>", as if that person had pressed Allow. */
@@ -77,6 +77,8 @@ function createFakeDiscord() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const messages = []; // { channel, id, text, edits }
   const live = new Set();
+  const asked = new Set(); // the commands' tokens
+  const answers = new Map(); // token → text
   let n = 1000;
   let sequence = 0;
   let sockets;
@@ -92,13 +94,21 @@ function createFakeDiscord() {
     },
     /** A slash command, ready to POST, with Discord's signature. */
     command(user, text) {
-      const body = JSON.stringify({ id: String(++n), application_id: discord.appId, type: 2, token: randomBytes(8).toString('hex'), channel_id: `9${user}`,
+      const token = randomBytes(8).toString('hex');
+      asked.add(token);
+      const body = JSON.stringify({ id: String(++n), application_id: discord.appId, type: 2, token, channel_id: `9${user}`,
         user: { id: user, username: `person${user}` }, data: { id: '1', name: 'archie', type: 1, options: [{ name: 'text', type: 3, value: text }] } });
       const at = String(Math.floor(Date.now() / 1000));
       return { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-signature-timestamp': at, 'x-signature-ed25519': sign(null, Buffer.from(at + body), privateKey).toString('hex') } };
     },
+    /** What the person sees after a command: `request` as command() made it. */
+    answerTo: (request) => answers.get(JSON.parse(request.body).token),
     rest(req, path, body) {
+      // The answer to a command: no bot token, as the command's own token is in the address.
+      const hook = /^webhooks\/(\d+)\/(\w+)\/messages\/@original$/.exec(path);
+      if (hook && req.method === 'PATCH' && hook[1] === discord.appId && asked.has(hook[2])) { answers.set(hook[2], JSON.parse(body).content); return { id: String(++n) }; }
       if (req.headers.authorization !== `Bot ${discord.botToken}`) return null;
+      if (path === `applications/${discord.appId}/commands` && req.method === 'POST') return { id: '1', ...JSON.parse(body) };
       if (path === 'gateway/bot' || path === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
       if (path === 'users/@me/channels') return { id: `9${JSON.parse(body).recipient_id}`, type: 1 };
       const m = /^channels\/(\d+)\/messages(?:\/(\d+))?$/.exec(path);
@@ -114,7 +124,7 @@ function createFakeDiscord() {
     },
     serve(server, url) {
       address = url;
-      sockets = new WebSocketServer({ server, path: '/discord-live' });
+      sockets = new WebSocketServer({ server }); // any path: clients add /?v=10&encoding=json to the address
       sockets.on('connection', (ws) => {
         ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 10_000 } }));
         ws.on('close', () => live.delete(ws));

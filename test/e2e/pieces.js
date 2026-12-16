@@ -14,6 +14,7 @@ const uses = (folder, what) => has(folder) && readdirSync(at(folder), { recursiv
 export const PIECES = {
   G: { name: 'groundwork (allowed people, buttons, home channel)', landed: () => migration('0005') && uses('apps/gateway/src', /\ballowed\b|allowList/) && uses('apps/web/src', /\ballowed\b|allowList/) },
   D: { name: 'Discord', landed: () => uses('apps/gateway/src', /@archie\/discord/) && uses('packages/discord/src', /^export (?!\{\s*\})/m) },
+  A: { name: 'one archie for a Slack and a Discord account', landed: () => uses('apps/web/src', /\/api\/adding/) },
   W: { name: 'schedules, tasks and watches', landed: () => migration('0006') && has('apps/worker/src/steps/due.js') },
   M: { name: 'memory about the person', landed: () => migration('0007') && has('apps/worker/src/steps/outbox.js') },
   C: { name: 'connected tools', landed: () => migration('0008') && has('apps/web/src/api/connections.js') },
@@ -21,11 +22,11 @@ export const PIECES = {
   L2: { name: 'deleting an account', landed: () => has('apps/web/src/api/account.js', 'apps/worker/src/steps/delete-account.js') },
 };
 
-/** What a person types, or the page sends, for pieces that don't exist yet. */
+/** What a person types, or the page sends, for pieces that don't exist yet or came after the scenarios. */
 export const wording = {
-  schedule: (bot, when, job) => `schedule ${bot} "${when}" "${job}"`,
-  task: (bot, when, job) => `task ${bot} "${when}" "${job}"`,
-  watch: (bot, url, job) => `watch ${bot} ${url} "${job}"`,
+  schedule: (bot, when, job) => `schedule add ${bot} ${when} | ${job}`,
+  task: (bot, when, job) => `task add ${bot} ${when.toISOString()} | ${job}`,
+  watch: (bot, url, job) => `watch add ${bot} ${url} | ${job}`,
   forget: (fact) => `forget ${fact}`,
   connect: ['/api/connections', { name: 'notebook', url: 'https://tools.e2e.test/mcp', key: 'e2e-tool-key-123456' }],
   enable: (bot) => ['/api/connections/enable', { name: 'notebook', bot }],

@@ -60,7 +60,6 @@ export async function startWorld({ people }) {
     SLACK_APP_ID: slack.appId, SLACK_TEAM_ID: slack.teamId, SLACK_CLIENT_ID: 'slack-client', SLACK_CLIENT_SECRET: secrets.slackClient,
     SLACK_SIGNING_SECRET: secrets.slackSigning, SLACK_BOT_TOKEN: secrets.slackBot,
     DISCORD_APP_ID: discord.appId, DISCORD_CLIENT_SECRET: secrets.discordClient, DISCORD_PUBLIC_KEY: discord.publicKey, DISCORD_BOT_TOKEN: secrets.discordBot,
-    ARCHIE_ALLOWED_PEOPLE: people.join(','),
     ARCHIE_VAULT_KEY: secrets.vault, ARCHIE_VAULT_FILE: path.join(base, 'vault.json'),
     NODE_OPTIONS: `--import=${PRELOAD}`, E2E_PROVIDERS_URL: providers.url, E2E_ARCHIL_URL: archil.url,
   };
@@ -75,7 +74,9 @@ export async function startWorld({ people }) {
   const world = {
     base, db, archil, slack, discord, providers, origin, secrets,
     get log() { return log; },
-    async start() {
+    /** @param {string[]} [invited]  who may use archie from now on, if not the same people */
+    async start(invited = people) {
+      env.ARCHIE_ALLOWED_PEOPLE = invited.join(',');
       child = spawn(process.execPath, [path.join(REPO, 'deploy/start.js')], { cwd: REPO, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
       for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { log += d; });
       ended = new Promise((r) => { child.on('close', (code, sig) => r(code ?? sig)); });
@@ -93,9 +94,11 @@ export async function startWorld({ people }) {
     /**
      * Crashes the app as soon as `look` says yes. It looks after every change in the database, at Archil and in Slack,
      * before the app hears that it is done, so the next step hasn't begun; and on a timer, for what isn't seen there.
+     * `look` has to say no before the app starts, or the crash proves nothing: delete-account.test.js checks that first.
      * @returns {Promise<void>} settles once the app is gone
      */
-    crashWhen(look, what, ms = 60_000) {
+    async crashWhen(look, what, ms = 60_000) {
+      assert.ok(!process.env.TEST_DATABASE_URL, 'crashing at an exact step needs the stand-in database: leave TEST_DATABASE_URL out');
       return new Promise((resolve, reject) => {
         let done = false;
         let looking = null;
@@ -111,7 +114,7 @@ export async function startWorld({ people }) {
         const timer = setInterval(check, 50);
         const late = setTimeout(() => { if (!done) finish(reject, new Error(`waited ${ms / 1000} s to crash the app after ${what}`)); }, ms);
         // One that began before this change may have looked too early, so look again after it.
-        watching = async () => { if (looking) await looking; if (!done) await check(); };
+        watching = async () => { if (looking) await looking; if (!done) await check(); return done; };
       });
     },
     /** After a crash: the claims the dead app held run out now instead of in a minute. */
@@ -166,11 +169,11 @@ export async function startWorld({ people }) {
 
     browser: () => createBrowser(origin),
     /** Opens the link archie sent and signs in as the person it was for. */
-    async openLink(browser, text, { workspace = slack.teamId, user }) {
+    async openLink(browser, text, { workspace = slack.teamId, user, to = '/' }) {
       const { url } = await browser.post('/api/connect', { token: tokenIn(text) });
       const state = new URL(url).searchParams.get('state');
       const back = await browser.get(`/auth/callback?code=code.${workspace}.${user}&state=${encodeURIComponent(state)}`);
-      assert.equal(back.headers.get('location'), '/', 'signed in');
+      assert.equal(back.headers.get('location'), to, 'signed in');
       return url;
     },
     /** From a first Slack message to a machine that is signed in to Claude. @returns {Promise<Browser>} */
@@ -251,16 +254,14 @@ function createBrowser(origin) {
     /**
      * Signs in to Claude as the page does: the terminal, then a check, also after a wrong code. Refused as too soon
      * after another check, it waits and presses "Check", as the page asks.
-     * @returns {Promise<{ ok: boolean, check: object, tooSoon: boolean }>}  ok: what the terminal said; check: Claude's answer
+     * @returns {Promise<{ ok: boolean, check: object }>}  ok: what the terminal said; check: Claude's answer
      */
     async signInToClaude(code) {
       const last = (await browser.terminal(code)).at(-1);
       assert.equal(last.ended, true, `the sign-in broke off: ${JSON.stringify(last)}`);
-      let r = await browser.try('/api/claude/check', {});
-      const tooSoon = r.body.error === 'too_soon';
-      if (tooSoon) { await sleep(10_500); r = await browser.try('/api/claude/check', {}); }
+      const r = await browser.try('/api/claude/check', {}); // at once, as the page does
       assert.equal(r.status, 200, JSON.stringify(r.body));
-      return { ok: last.ok, check: r.body, tooSoon };
+      return { ok: last.ok, check: r.body };
     },
   };
   return browser;
