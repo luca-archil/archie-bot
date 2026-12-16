@@ -5,7 +5,8 @@ import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { createFakeSlack } from '@archie/slack/fake';
 
-export async function startProviders() {
+/** @param {() => any} happened  called when Slack has done something, before the app is told */
+export async function startProviders(happened = () => {}) {
   const slack = createFakeSlack();
   const discord = createFakeDiscord();
   const page = { url: 'https://news.e2e.test/today', text: 'Nothing new today.', reads: 0 };
@@ -30,6 +31,7 @@ export async function startProviders() {
       }
       const r = await slack.fetch(`https://slack.com/${path}`, { body, headers: { authorization: req.headers.authorization } });
       const json = await r.json();
+      await happened();
       if (json.error && json.error !== 'ratelimited') problems.push(`Slack ${path}: ${json.error}`);
       return { status: r.status, headers: Object.fromEntries(r.headers), json };
     }

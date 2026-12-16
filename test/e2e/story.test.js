@@ -1,4 +1,5 @@
 // One person's time with archie, start to finish, on the whole app. Run it with: npm run test:e2e
+// Deleting the account is in delete-account.test.js, as it needs people of its own.
 // Not covered: the page itself (apps/web/public; its requests are), and what only real Slack, Claude and Archil can
 // show: a sandbox's walls, its network rules, the real `claude`.
 import assert from 'node:assert/strict';
@@ -7,7 +8,7 @@ import { rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { CODE, filesWith, sleep, startWorld, tokenIn, until } from './app.js';
-import { scenario, wording } from './pieces.js';
+import { playIn, scenario, wording } from './pieces.js';
 
 const SAM = 'U1';
 const KIM = 'U2';
@@ -19,10 +20,17 @@ let w;
 let sam; // Sam's browser
 let kim;
 
-before(async () => { w = await startWorld({ people: [SAM, KIM, SAM_DISCORD] }); }, { timeout: 60_000 });
+before(async () => { w = await startWorld({ people: [`slack:${SAM}`, `slack:${KIM}`, `discord:${SAM_DISCORD}`] }); }, { timeout: 60_000 });
 after(() => w?.close(), { timeout: 60_000 });
 
+playIn(() => w);
+
 const runs = async (where = 'true') => (await w.db.query(`SELECT * FROM runs WHERE ${where}`)).rows;
+/** Waits until the work for a message is recorded as over. @returns the runs it led to */
+const finished = (text, ms) => until(async () => {
+  const { rows } = await w.db.query("SELECT * FROM runs WHERE position($1 in event->>'text') > 0", [text]);
+  return rows.length && rows.every((r) => r.finished_at) && rows;
+}, `the work for "${text}" to be over`, ms);
 
 // --- Starting
 
@@ -117,7 +125,7 @@ scenario('Slack sending a message twice gets one answer', {}, async () => {
   const sent = w.slack.dmFrom(SAM, 'notes only once please');
   await Promise.all([w.deliver(sent), w.deliver(sent)]);
   await w.heard(DM, /only once please/);
-  await sleep(2500);
+  assert.equal((await finished('only once please')).length, 1, 'one piece of work');
   assert.equal(w.slack.texts(DM).filter((t) => t.includes('only once please')).length, 1);
 });
 
@@ -150,7 +158,7 @@ scenario("a bot can't open the other bot's files or the Claude sign-in", {}, asy
   await w.say(SAM, 'notes open memory/index.md', /blue-42/); // its own it can
 });
 
-scenario('the machine sleeps when idle, and wakes for the next message', {}, async () => {
+scenario('a machine that was stopped wakes for the next message', {}, async () => {
   const [box] = await w.boxes(SAM);
   w.archil.sleep(box.id);
   await w.say(SAM, 'notes good morning', /You said: good morning/);
@@ -227,12 +235,17 @@ scenario('a new version starts while a bot is working: the answer still comes', 
 scenario('everything dies while a bot is working: the person is told, and the bot works again', { base: true }, async () => {
   const from = w.slack.messages.length;
   await w.deliver(w.slack.dmFrom(SAM, 'notes take 200 seconds over the crash'));
-  await until(async () => (await runs("status = 'running'")).length && w.archil.processes.size, 'the bot to be at work');
+  const work = await until(async () => (await runs("status = 'running'")).length && [...w.archil.processes.values()].find((p) => p.handle), 'the bot to be at work');
   await w.crash();
+  assert.equal(work.child.exitCode ?? work.child.signalCode, null, 'the machine goes on without the app');
   await w.start();
   await w.heard(DM, /I was interrupted/, { from, ms: 120_000 });
   await w.say(SAM, 'notes are you back', /You said: are you back/, { ms: 60_000 });
-  assert.equal(w.archil.processes.size, 0, 'the old work is not still running');
+  const [old] = await finished('over the crash');
+  assert.notEqual(old.status, 'succeeded');
+  assert.equal((await finished('are you back'))[0].status, 'succeeded');
+  assert.notEqual(work.child.exitCode ?? work.child.signalCode, null, 'the old work was ended');
+  assert.ok(![...w.archil.processes.values()].some((p) => p.handle === work.handle), 'and not started again');
 });
 
 // --- Pieces that aren't here yet (see pieces.js)
@@ -368,16 +381,6 @@ scenario('delete the bots: their disks and memory are gone, the other person kee
   assert.deepEqual((await sam.state()).bots, []);
   assert.deepEqual(await filesWith(path.join(w.base, 'disks'), ['blue-42']).then((files) => files.filter((f) => !f.includes('/.claude/'))), []);
   await w.say(KIM, 'notes still here', /You said: still here/);
-});
-
-scenario('delete everything: the machine, its disks and the account', { needs: ['X'] }, async () => {
-  const [box] = await w.boxes(SAM);
-  const mine = box.mounts.map((m) => m.diskId);
-  await sam.post(...wording.deleteAccount);
-  await until(() => !w.archil.fake.sandboxes.has(box.id) && !mine.some((d) => w.archil.fake.disks.has(d)), 'the machine and disks to go');
-  assert.equal((await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [SAM])).rows.length, 0);
-  assert.deepEqual(await sam.state(), { error: 'signed_out' });
-  await w.say(KIM, 'notes still here too', /You said: still here too/);
 });
 
 scenario('all along: no secret in the logs, the database or on a disk, and no request the stand-ins did not know', {}, async () => {

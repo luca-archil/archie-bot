@@ -13,6 +13,7 @@ import { connect, migrateUp } from '@archie/db';
 import { startArchil } from './archil-server.js';
 import { startDatabase } from './pg-server.js';
 import { startProviders } from './providers.js';
+import { requireSealed } from './sealed.js';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 const PRELOAD = new URL('./preload.mjs', import.meta.url).href;
@@ -34,14 +35,17 @@ const freePort = () => new Promise((resolve) => {
   const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
 });
 
-/** @param {{ people: string[] }} o  the Slack and Discord ids that may use archie, once piece G has the list */
+/** @param {{ people: string[] }} o  who may use archie, as slack:<id> or discord:<id> */
 export async function startWorld({ people }) {
+  requireSealed();
+  let watching = null; // see crashWhen
+  const happened = () => watching?.();
   const base = await mkdtemp(path.join(tmpdir(), 'archie-e2e-'));
-  const database = await startDatabase();
+  const database = await startDatabase(happened);
   const db = await connect(database.url);
   await migrateUp(db);
-  const archil = await startArchil({ base });
-  const providers = await startProviders();
+  const archil = await startArchil({ base, happened });
+  const providers = await startProviders(happened);
   const { slack, discord } = providers;
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
@@ -56,7 +60,7 @@ export async function startWorld({ people }) {
     SLACK_APP_ID: slack.appId, SLACK_TEAM_ID: slack.teamId, SLACK_CLIENT_ID: 'slack-client', SLACK_CLIENT_SECRET: secrets.slackClient,
     SLACK_SIGNING_SECRET: secrets.slackSigning, SLACK_BOT_TOKEN: secrets.slackBot,
     DISCORD_APP_ID: discord.appId, DISCORD_CLIENT_SECRET: secrets.discordClient, DISCORD_PUBLIC_KEY: discord.publicKey, DISCORD_BOT_TOKEN: secrets.discordBot,
-    ARCHIE_ALLOWED_PEOPLE: people.join(','), // the name is a guess until G lands
+    ARCHIE_ALLOWED_PEOPLE: people.join(','),
     ARCHIE_VAULT_KEY: secrets.vault, ARCHIE_VAULT_FILE: path.join(base, 'vault.json'),
     NODE_OPTIONS: `--import=${PRELOAD}`, E2E_PROVIDERS_URL: providers.url, E2E_ARCHIL_URL: archil.url,
   };
@@ -86,6 +90,38 @@ export async function startWorld({ people }) {
     async stop() { child.kill('SIGTERM'); return ended; },
     /** The machine under the app goes away: nothing gets to finish. */
     async crash() { signal('SIGKILL'); await ended; },
+    /**
+     * Crashes the app as soon as `look` says yes. It looks after every change in the database, at Archil and in Slack,
+     * before the app hears that it is done, so the next step hasn't begun; and on a timer, for what isn't seen there.
+     * @returns {Promise<void>} settles once the app is gone
+     */
+    crashWhen(look, what, ms = 60_000) {
+      return new Promise((resolve, reject) => {
+        let done = false;
+        let looking = null;
+        const finish = (settle, value) => { done = true; watching = null; clearInterval(timer); clearTimeout(late); settle(value); };
+        const check = () => (looking ??= (async () => {
+          try {
+            if (done || !(await look()) || done) return;
+            done = true;
+            await world.crash();
+            finish(resolve);
+          } catch (err) { finish(reject, err); } finally { looking = null; }
+        })());
+        const timer = setInterval(check, 50);
+        const late = setTimeout(() => { if (!done) finish(reject, new Error(`waited ${ms / 1000} s to crash the app after ${what}`)); }, ms);
+        // One that began before this change may have looked too early, so look again after it.
+        watching = async () => { if (looking) await looking; if (!done) await check(); };
+      });
+    },
+    /** After a crash: the claims the dead app held run out now instead of in a minute. */
+    async timePasses() {
+      await db.query("UPDATE runs SET lease_until = now() - interval '1 second' WHERE lease_until IS NOT NULL");
+      await db.query("UPDATE chores SET lease_until = now() - interval '1 second' WHERE lease_until IS NOT NULL");
+      await db.query('UPDATE chores SET not_before = NULL WHERE not_before IS NOT NULL');
+      await db.query(`UPDATE user_locks SET change_until = LEAST(change_until, now()), busy_until = LEAST(busy_until, now()),
+        runs = (SELECT coalesce(jsonb_object_agg(key, 1), '{}'::jsonb) FROM jsonb_each(user_locks.runs))`);
+    },
     async close() {
       signal('SIGTERM');
       const late = setTimeout(cleanUp, 30_000);
@@ -178,8 +214,8 @@ export async function startWorld({ people }) {
 function createBrowser(origin) {
   const cookies = new Map();
   const cookie = () => [...cookies].map(([k, v]) => `${k}=${v}`).join('; ');
-  async function send(method, at, body) {
-    const r = await fetch(origin + at, { method, redirect: 'manual', headers: { cookie: cookie(), ...(body ? { origin, 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) });
+  async function send(method, at, body, from = origin) {
+    const r = await fetch(origin + at, { method, redirect: 'manual', headers: { cookie: cookie(), ...(body ? { origin: from, 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) });
     for (const line of r.headers.getSetCookie()) {
       const [, name, value] = /^([^=]+)=([^;]*)/.exec(line);
       if (value && !/max-age=0/i.test(line)) cookies.set(name, value); else cookies.delete(name);
@@ -189,7 +225,7 @@ function createBrowser(origin) {
   const browser = {
     get: (at) => send('GET', at),
     /** A POST whose answer may be a refusal. */
-    try: async (at, body) => { const r = await send('POST', at, body); return { status: r.status, body: await r.json() }; },
+    try: async (at, body, from) => { const r = await send('POST', at, body, from); return { status: r.status, body: await r.json().catch(() => null) }; },
     async post(at, body) {
       const r = await browser.try(at, body);
       assert.equal(r.status, 200, `${at}: HTTP ${r.status} ${JSON.stringify(r.body)}`);

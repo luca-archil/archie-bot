@@ -1,8 +1,11 @@
 // Archil for the end-to-end tests: an HTTP and websocket server the real SDK talks to. Its rules are those of
 // @archie/provision/fake. A disk is a folder, and a command sent to a sandbox really runs here, with the mounted
 // disks' folders in place of their paths, so a bot's run is the real runner on that bot's files.
-// Not like Archil: no isolation between commands and no network rules are enforced (the rules are kept, and the fake
-// Claude takes a person's own API key from them, as it would be added on the way out), and read-only mounts are writable.
+// Each command has its own process namespace, so whatever it started ends with it, and it has no network but loopback,
+// like everything in these tests (run.js).
+// Not like Archil: commands can see each other's files, and no network rules are enforced (the rules are kept, and the
+// fake Claude takes a person's own API key from them, as it would be added on the way out), read-only mounts are
+// writable, and nothing a command left in the background outlives it.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -14,6 +17,7 @@ import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { ClientFrameSchema, Exit_Status, ServerFrameSchema } from '@archildata/api-types/process';
 import { WebSocketServer } from 'ws';
 import { createFakeArchil } from '@archie/provision/fake';
+import { requireSealed } from './sealed.js';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 const RUNNER = path.join(REPO, 'runtime-cc/bin/archie-cc-run.js');
@@ -21,7 +25,7 @@ const CLAUDE = fileURLToPath(new URL('./fake-claude.mjs', import.meta.url));
 const ARCHIE = path.join(REPO, 'packages/provision/sandbox/bin/archie'); // the bots' own command, once piece M is there
 const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-/** The words of a command made by shellQuote: each in single quotes. */
+/** The words of a command made by shellQuote: each in single quotes. Throws on one that isn't finished. */
 export function words(command) {
   const out = [];
   let word = null;
@@ -29,15 +33,27 @@ export function words(command) {
     const c = command[i];
     if (c === ' ') { if (word !== null) out.push(word); word = null; continue; }
     word ??= '';
-    if (c === "'") { const end = command.indexOf("'", i + 1); word += command.slice(i + 1, end); i = end; } else if (c === '\\') word += command[++i];
-    else word += c;
+    if (c === "'") {
+      const end = command.indexOf("'", i + 1);
+      if (end === -1) throw new Error('a quote in the command is never closed');
+      word += command.slice(i + 1, end);
+      i = end;
+    } else if (c === '\\') {
+      if (++i === command.length) throw new Error('the command ends in a backslash');
+      word += command[i];
+    } else word += c;
   }
   if (word !== null) out.push(word);
   return out;
 }
 
-/** @param {{ base: string }} o  base: an empty folder for the disks */
-export async function startArchil({ base }) {
+/**
+ * @param {{ base: string, commandMs?: number, happened?: () => any }} o
+ *   base: an empty folder for the disks. commandMs: how long one command may run; less than a scenario may take, so a
+ *   stuck one is reported as that. happened: called when something is gone, before the app is told.
+ */
+export async function startArchil({ base, commandMs = 120_000, happened = () => {} }) {
+  requireSealed();
   const fake = createFakeArchil();
   const problems = []; // requests and commands this doesn't know: a test that ends with any has not tested the app
   const tokens = new Map(); // → sandbox id
@@ -49,6 +65,7 @@ export async function startArchil({ base }) {
   const { imageId } = await fake.buildImage({ dockerfile: 'FROM scratch' });
 
   const kill = (p) => { try { process.kill(-p.child.pid, 'SIGKILL'); } catch { /* over already */ } };
+  const failing = { deletes: false }; // true: Archil answers every removal with an error
   const killIn = (sandboxId) => { for (const p of processes.values()) if (p.sandboxId === sandboxId) kill(p); };
 
   async function script(file, ...argv) {
@@ -72,6 +89,7 @@ export async function startArchil({ base }) {
   const mountsIn = (ms) => ms?.map((m) => ({ diskId: m.disk_id, path: m.path, readOnly: !!m.read_only }));
   const ok = (data, status = 200) => ({ status, json: { success: true, data } });
   const missing = { status: 404, json: { success: false, error: 'not found' } };
+  const down = { status: 503, json: { success: false, error: 'unavailable' } };
   const named = (items, q) => (q.get('name') ? items.filter((x) => x.name === q.get('name')) : items);
 
   async function route(method, url, raw) {
@@ -88,7 +106,13 @@ export async function startArchil({ base }) {
     }
     if ((m = /^\/api\/disks\/([^/]+)$/.exec(at))) {
       if (method === 'GET') { const d = await fake.getDisk(m[1]); return d ? ok(diskWire(d)) : missing; }
-      if (method === 'DELETE') { await fake.deleteDisk(m[1]); await rm(folder(m[1]), { recursive: true, force: true }); return ok({}); }
+      if (method === 'DELETE') {
+        if (failing.deletes) return down;
+        await fake.deleteDisk(m[1]);
+        await rm(folder(m[1]), { recursive: true, force: true });
+        await happened();
+        return ok({});
+      }
     }
     if ((m = /^\/(dsk-[^/]+)\/(.+)$/.exec(at)) && method === 'PUT') {
       const file = path.join(folder(m[1]), decodeURIComponent(m[2]));
@@ -107,7 +131,14 @@ export async function startArchil({ base }) {
     if ((m = /^\/api\/sandboxes\/([^/]+)(?:\/(\w+))?$/.exec(at))) {
       const [, id, op] = m;
       if (!op && method === 'GET') { const s = await fake.getSandbox(id); return s ? ok(boxWire(s)) : missing; }
-      if (!op && method === 'DELETE') { await fake.deleteSandbox(id); await rm(boxDir(id), { recursive: true, force: true }); return { status: 204 }; }
+      if (!op && method === 'DELETE') {
+        if (failing.deletes) return down;
+        killIn(id);
+        await fake.deleteSandbox(id);
+        await rm(boxDir(id), { recursive: true, force: true });
+        await happened();
+        return { status: 204 };
+      }
       if (op === 'network' && method === 'GET') return ok(fake.specOf(id).network ?? null);
       if (op === 'network' && method === 'PUT') { await fake.updateNetwork(id, body()); await saveNetwork(id, body()); return ok(body()); }
       if (op === 'start') return ok(boxWire(await fake.startSandbox(id, { mounts: raw.length ? mountsIn(body().mounts) : undefined })));
@@ -139,7 +170,7 @@ export async function startArchil({ base }) {
     res.end(r.json ? JSON.stringify(r.json) : undefined);
   });
 
-  /** Starts what the app asked for, or returns a whole answer: { exitCode, stderr? }. */
+  /** Starts what the app asked for, or returns a whole answer: { exitCode }. Throws if the command makes no sense. */
   function launch(sandboxId, command, env) {
     const argv = words(command);
     const [group, action, handle, user, ...cmd] = argv;
@@ -158,7 +189,7 @@ export async function startArchil({ base }) {
       return (m[1] ?? '') + folder(mount.diskId) + m[2].slice(mount.path.length);
     };
     const [file, ...args] = cmd.map(local);
-    const child = spawn(file, args, { cwd: boxDir(sandboxId), detached: true, stdio: 'pipe', env: { ...env, PATH: `${path.join(boxDir(sandboxId), 'bin')}:${process.env.PATH}` } });
+    const child = spawn('unshare', ['--pid', '--fork', '--kill-child', '--mount-proc', file, ...args], { cwd: boxDir(sandboxId), detached: true, stdio: 'pipe', env: { ...env, PATH: `${path.join(boxDir(sandboxId), 'bin')}:${process.env.PATH}` } });
     return { child, handle };
   }
 
@@ -179,26 +210,30 @@ export async function startArchil({ base }) {
         switch (body.case) {
           case 'start': {
             const id = randomUUID();
-            const { child, handle, exitCode } = launch(sandboxId, body.value.command, body.value.env);
             send(channelId, 'started', { processId: id });
             let offset = 0n;
+            const output = (name, chunk) => {
+              for (let i = 0; i < chunk.length; i += 16_384) {
+                const part = chunk.subarray(i, i + 16_384);
+                send(channelId, name, { offset, data: part });
+                offset += BigInt(part.length);
+              }
+            };
             const exit = (code) => send(channelId, 'exit', { status: code ? Exit_Status.FAILED : Exit_Status.COMPLETED, exitCode: code, cursor: offset });
+            const wrong = (what) => { problems.push(`${what}: ${body.value.command.slice(0, 120)}`); output('stderr', Buffer.from(`e2e: ${what}\n`)); };
+            let started;
+            try { started = launch(sandboxId, body.value.command, body.value.env); } catch (err) { wrong(err.message); exit(127); return; }
+            const { child, handle, exitCode } = started;
             if (!child) { exit(exitCode); return; }
             const p = { sandboxId, handle, child };
+            let tooLong = false;
+            const limit = setTimeout(() => { tooLong = true; wrong(`a command ran longer than ${commandMs / 1000} s and was stopped`); kill(p); }, commandMs);
             processes.set(id, p);
             channels.set(channelId, p);
-            for (const name of ['stdout', 'stderr']) {
-              child[name].on('data', (chunk) => {
-                for (let i = 0; i < chunk.length; i += 16_384) {
-                  const part = chunk.subarray(i, i + 16_384);
-                  send(channelId, name, { offset, data: part });
-                  offset += BigInt(part.length);
-                }
-              });
-            }
+            for (const name of ['stdout', 'stderr']) child[name].on('data', (chunk) => output(name, chunk));
             child.stdin.on('error', () => {});
             child.on('error', (err) => { problems.push(`could not start ${body.value.command.slice(0, 80)}: ${err.message}`); exit(127); });
-            child.on('close', (code) => { processes.delete(id); channels.delete(channelId); exit(code ?? 137); });
+            child.on('close', (code) => { clearTimeout(limit); processes.delete(id); channels.delete(channelId); exit(tooLong ? 124 : code ?? 137); });
             return;
           }
           case 'stdin': proc?.child.stdin.write(body.value); return;
@@ -216,7 +251,9 @@ export async function startArchil({ base }) {
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
   const address = `http://127.0.0.1:${server.address().port}`;
   return {
-    url: address, imageId, fake, problems, folder, control, processes,
+    url: address, imageId, fake, problems, folder, control, processes, failing,
+    /** Ends every command, after a scenario failed: the next one shouldn't find its leftovers. */
+    stopAll() { for (const p of processes.values()) kill(p); },
     /** The machine goes to sleep, as Archil does with one that has been idle. */
     sleep(id) { killIn(id); fake.forceStatus(id, 'stopped'); },
     async close() {

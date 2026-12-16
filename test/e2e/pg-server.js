@@ -1,6 +1,6 @@
 // Postgres for the whole app without installing it: PGlite behind a small Postgres server. The app's three programs
 // connect with the normal driver. PGlite has one session, so clients take turns: one batch, or one transaction, each.
-// That hides races between real connections; set TEST_DATABASE_URL to run on a real Postgres instead.
+// That hides races between real connections; set TEST_DATABASE_URL (a socket folder, see run.js) for a real one.
 import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
@@ -32,7 +32,7 @@ function statusOf(answer) {
   return status;
 }
 
-async function servePglite() {
+async function servePglite(happened) {
   const db = await PGlite.create();
   const sockets = new Set();
   const waiting = [];
@@ -52,14 +52,21 @@ async function servePglite() {
     let started = false;
     let batch = [];
     let inTransaction = false;
+    let sent = ''; // in this batch or transaction
     let work = Promise.resolve();
     const run = (data) => {
       work = work.then(async () => {
         await take(me);
         const answer = Buffer.from(await db.execProtocolRaw(data));
         inTransaction = (statusOf(answer) ?? 'I') !== 'I';
+        sent += data.toString('latin1');
+        if (!inTransaction) {
+          release();
+          const changed = /\b(INSERT|UPDATE|DELETE)\b/i.test(sent) && !/\bROLLBACK\b/i.test(sent);
+          sent = '';
+          if (changed) await happened();
+        }
         if (!socket.destroyed) socket.write(answer);
-        if (!inTransaction) release();
       }).catch((err) => { console.error('e2e database:', err); if (holder === me) release(); socket.destroy(); });
     };
     sockets.add(socket);
@@ -102,10 +109,13 @@ async function servePglite() {
   };
 }
 
-/** An empty database for one test: its own schema in TEST_DATABASE_URL, or PGlite. */
-export async function startDatabase() {
+/**
+ * An empty database for one test: its own schema in TEST_DATABASE_URL, or PGlite.
+ * @param {() => any} happened  PGlite only: called when a change is saved, before the app is told
+ */
+export async function startDatabase(happened = () => {}) {
   const real = process.env.TEST_DATABASE_URL;
-  if (!real) return servePglite();
+  if (!real) return servePglite(happened);
   const schema = `e2e_${randomBytes(6).toString('hex')}`;
   const admin = await connect(real);
   await admin.exec(`CREATE SCHEMA ${schema}`);
