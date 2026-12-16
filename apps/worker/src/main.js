@@ -13,8 +13,8 @@ const { appId, teamId } = config.slack;
 const surfaces = {};
 if (appId && teamId && env.SLACK_BOT_TOKEN) surfaces.slack = createSlack({ appId, teamId, botToken: env.SLACK_BOT_TOKEN });
 const db = await connect(config.databaseUrl);
-const { provisioner, onboarding } = await createMachines({ config, env, db, log });
-const worker = createWorker({ db, log, onboarding, provisioner: Object.keys(surfaces).length ? provisioner : null, surfaces, allowed: allowList(config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}` });
+const { provisioner, onboarding, vault } = await createMachines({ config, env, db, log });
+const worker = createWorker({ db, log, onboarding, vault, provisioner: Object.keys(surfaces).length ? provisioner : null, surfaces, allowed: allowList(config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}` });
 if (!surfaces.slack) log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID and SLACK_BOT_TOKEN');
 await worker.start();
 // When started by deploy/start.js: say now and then that this still runs and the database still answers.

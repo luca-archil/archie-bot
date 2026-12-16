@@ -6,6 +6,7 @@ BEGIN
   END IF;
 END $$;
 
+DROP FUNCTION begin_account_deletion(uuid);
 ALTER TABLE surface_events DROP COLUMN user_id;
 DELETE FROM chores WHERE kind = 'delete_user';
 ALTER TABLE chores DROP CONSTRAINT chores_kind_check;

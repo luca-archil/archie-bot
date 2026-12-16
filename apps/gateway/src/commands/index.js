@@ -2,8 +2,9 @@
 import create from './new.js';
 import list from './list.js';
 import remove from './delete.js';
+import deleteAccount from './delete-account.js';
 import schedule from './schedule.js';
 import task from './task.js';
 import watch from './watch.js';
 
-export const COMMANDS = [create, list, remove, schedule, task, watch];
+export const COMMANDS = [create, list, remove, deleteAccount, schedule, task, watch];

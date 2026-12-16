@@ -34,7 +34,7 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
     const live = "id = $1 AND claim_id = $2 AND user_id = $3 AND kind = 'delete_user' AND status = 'running' AND lease_until > clock_timestamp()";
     try {
       await claim.check();
-      await provisioner.settle(job.user_id);
+      await provisioner.settle(job.user_id, { claim: claim.check, deleting: true });
       const { rows: unsettled } = await query('SELECT 1 FROM run_launches WHERE user_id = $1 LIMIT 1', [job.user_id]);
       if (unsettled.length) throw new Error('The account still has an unconfirmed launch');
       await claim.check();

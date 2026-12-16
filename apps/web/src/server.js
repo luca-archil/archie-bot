@@ -114,8 +114,10 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
     if (!allowed(link)) return back('not_invited');
     const user = await redeemLink(db, link, who.name);
     if (!user) return back('link_expired');
+    const session = await openSession(db, user);
+    if (!session) return back('link_expired');
     log('signed in', { user });
-    return back(null, [cookie(SESSION, await openSession(db, user), SESSION_TTL_MS)]);
+    return back(null, [cookie(SESSION, session, SESSION_TTL_MS)]);
   }
 
   async function handle(req, res) {

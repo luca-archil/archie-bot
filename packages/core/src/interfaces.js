@@ -65,9 +65,10 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * writes itself must come to the same when done again with the same `requestId`.
  * @typedef {object} Command
  * @property {string} name
+ * @property {boolean} [needsMachine]   false for commands available before provisioning
  * @property {string[]} [aliases]
  * @property {string} help   its lines in the help text
- * @property {(o: { user: object, args: string, bots: object[], db: object, requestId: string }) => Promise<CommandResult>} run
+ * @property {(o: { user: object, args: string, bots: object[], db: object, requestId: string, origin: string }) => Promise<CommandResult>} run
  *   bots: the person's own. The answer goes to that person only
  *
  * @typedef {object} CommandResult
@@ -91,7 +92,7 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * Every part is optional. There is one database connection, so a claim is one statement. One that throws is logged, and
  * stops nothing. `run` is { id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, to, attempts }; `to` is where
  * its answer goes: reply_to, or for a background run the bot's home_channel.
- * @typedef {(o: { db: object, surfaces: Record<string, Surface>, log: (event: string, fields?: object) => void,
+ * @typedef {(o: { db: object, surfaces: Record<string, Surface>, origin: string, log: (event: string, fields?: object) => void,
  *   allowed: (who: { surface: string, externalUserId: string }) => boolean }) => Step} CreateStep   allowed: the invite list. A
  *   step asks it before doing anything for someone outside a run; for a user's id, isInvited() in @archie/web/access
  *
@@ -99,8 +100,8 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * @property {string} name
  * @property {() => Promise<void>} [tick]   on every poll. Runs wait for it, so anything slow goes
  *   on without being awaited
- * @property {(run: object) => Promise<{ notBefore: Date }|void>} [beforeRun]   a date puts the run back until then. A
- *   background run put back doesn't hold up the bot's newer messages
+ * @property {(run: object) => Promise<{ notBefore: Date }|{ reply: string }|void>} [beforeRun]   a date puts the run back until then. A
+ *   background run put back doesn't hold up the bot's newer messages. A reply finishes the run without starting Claude.
  * @property {(run: object, result: { status: 'succeeded'|'failed'|'cancelled', reason: string|null }) => Promise<void>} [afterRun]   when it
  *   is over and saved, once at most. result: what the bot's run gave, or only these two if it gave nothing. cancelled: the
  *   bot never started, because its person isn't invited ('not invited'), the chat service is gone ('no such surface') or

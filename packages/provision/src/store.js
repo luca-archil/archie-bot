@@ -27,9 +27,9 @@ export function createPgStore(db) {
   return {
     async getUser(userId) {
       const { rows } = await db.query(
-        'SELECT id, home_disk_id, profile_disk_id, sandbox_id, sandbox_image_id FROM users WHERE id = $1', [userId]);
+        'SELECT id, home_disk_id, profile_disk_id, sandbox_id, sandbox_image_id, deleting_at FROM users WHERE id = $1', [userId]);
       const r = rows[0];
-      return r ? { id: r.id, homeDiskId: r.home_disk_id, profileDiskId: r.profile_disk_id, sandboxId: r.sandbox_id, sandboxImageId: r.sandbox_image_id } : null;
+      return r ? { id: r.id, homeDiskId: r.home_disk_id, profileDiskId: r.profile_disk_id, sandboxId: r.sandbox_id, sandboxImageId: r.sandbox_image_id, deletingAt: r.deleting_at } : null;
     },
     async updateUser(userId, patch) {
       const { sql, values } = setClause(patch, USER_COLS);

@@ -1,19 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { connect, migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
-import { accountRoutes } from '../src/account.js';
-import { createDeleteAccount } from '../src/delete-account.js';
-import { createLimitNotifier, createLimitStep } from '../src/limits.js';
-
-const migration = (direction) => readFile(new URL(`../migrations/0009_account_controls.${direction}.sql`, import.meta.url), 'utf8');
+import { accountRoutes } from '../../../apps/web/src/api/account.js';
+import { createDeleteAccount } from '../../../apps/worker/src/steps/delete-account.js';
+import { createLimitNotifier, createLimitStep } from '../../../apps/worker/src/steps/limits.js';
 
 async function fixture(t) {
   const db = await openTestDb();
   t.after(() => db.close());
   await migrateUp(db);
-  await db.exec(await migration('up'));
   const rows = async (query, params) => (await db.query(query, params)).rows;
   const one = async (query, params) => (await rows(query, params))[0];
   const makeUser = async (name) => {
@@ -68,6 +64,7 @@ test('an expired login asks for a sign-in once per login and ignores earlier res
   const notices = [];
   const step = createLimitStep({ db: f.db, clock: () => now, notify: async (_run, notice) => { notices.push(notice); } });
   const run = await f.makeRun(f.user, new Date(now - 1000));
+  await f.rows('UPDATE users SET claude_signed_in = false WHERE id = $1', [f.user]);
   await step.afterRun(run, { loginExpired: true });
   await step.afterRun(run, { loginExpired: true });
   assert.deepEqual(notices.map(({ kind }) => kind), ['login_expired']);
@@ -172,7 +169,7 @@ test('the expiry notification gives the owner a local app sign-in link through a
   const run = await f.makeRun(f.user, new Date(), { surface: 'slack', workspaceId: 'T1', channelId: 'shared' });
   const messages = [];
   const notify = createLimitNotifier({
-    db: f.db, origin: 'https://archie.example',
+    db: f.db, origin: 'https://archie.example', allowed: () => true,
     surfaces: { slack: { async dm(target, text) { messages.push({ target, text }); } } },
   });
   await createLimitStep({ db: f.db, notify }).afterRun(run, { loginExpired: true });

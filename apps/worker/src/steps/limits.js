@@ -12,18 +12,24 @@ function quotaReply(until, known) {
 }
 
 /** Notices go to the owner even when the triggering run was in a channel. */
-export function createLimitNotifier({ db, surfaces, origin }) {
+export function createLimitNotifier({ db, surfaces, origin, allowed = () => false }) {
   return async (run, notice) => {
-    const { rows: [target] } = await db.query(
+    const { rows } = await db.query(
       `SELECT i.surface, i.workspace_id AS "workspaceId", i.external_user_id AS "externalUserId"
        FROM runs r JOIN users u ON u.id = r.user_id JOIN identities i ON i.user_id = u.id
        WHERE r.id = $1 AND u.deleting_at IS NULL
        ORDER BY (i.surface = r.reply_to->>'surface' AND i.workspace_id = r.reply_to->>'workspaceId') DESC NULLS LAST,
-         i.created_at, i.id LIMIT 1`, [run.id]);
+         i.created_at, i.id`, [run.id]);
+    const target = rows.find(allowed);
     if (!target || !surfaces[target.surface]) return;
-    const text = notice.kind === 'login_expired'
-      ? `${notice.text}\n${await createConnectLink(db, { ...target, origin })}\nIt works once, for 15 minutes, and only for you.`
-      : notice.text;
+    let text = notice.text;
+    if (notice.kind === 'login_expired') {
+      const link = await createConnectLink(db, { ...target, origin });
+      if (!link) return;
+      text += `
+${link}
+It works once, for 15 minutes, and only for you.`;
+    }
     await surfaces[target.surface].dm(target, text);
   };
 }
@@ -77,7 +83,7 @@ export function createLimitStep({ db, notify, clock = Date.now }) {
       const now = new Date(clock());
       if (result?.loginExpired) {
         const { rows } = await db.query(
-          `UPDATE users u SET claude_signed_in = false, login_expired_at = $2
+          `UPDATE users u SET login_expired_at = $2
            FROM runs r WHERE r.id = $1 AND u.id = r.user_id AND u.deleting_at IS NULL
              AND r.claim_id IS NOT DISTINCT FROM $3::uuid
              AND (u.claude_checked_at IS NULL OR u.claude_checked_at <= r.started_at)
@@ -121,4 +127,8 @@ export function createLimitStep({ db, notify, clock = Date.now }) {
       if (state?.announce) await notify(run, { kind: 'usage_limit', text: quotaReply(until, known) });
     },
   };
+}
+
+export default function limits(options) {
+  return createLimitStep({ ...options, notify: createLimitNotifier(options) });
 }
