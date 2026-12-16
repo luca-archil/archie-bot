@@ -3,13 +3,13 @@ import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Archil } from 'disk';
 import { postgres } from '@archildata/postgres';
 import { connect, migrateUp } from '@archie/db';
 import { createArchilDeployment, deploymentRecord } from './archil.js';
-import { postgresTool, psqlEnv } from './pg-tools.js';
+import { capturePair } from './backup-pair.js';
+import { restorePair } from './restore-pair.js';
 
 async function optionalObject(disk, key) {
   try { return await disk.getObject(key); }
@@ -23,8 +23,10 @@ const maintenance = {
     try {
       const name = archiveName();
       const dump = join(folder, 'database.dump');
-      await postgresTool('pg_dump', ['--format=custom', '--no-password'], databaseUrl, { output: createWriteStream(dump, { mode: 0o600 }) });
-      const vault = await optionalObject(data, 'keys.json');
+      const vault = await capturePair({
+        databaseUrl, readVault: () => optionalObject(data, 'keys.json'),
+        output: () => createWriteStream(dump, { mode: 0o600, flags: 'wx' }),
+      });
       await backups.putObject(`${name}/database.dump`, await readFile(dump));
       if (vault) await backups.putObject(`${name}/vault.json`, vault);
       await backups.putObject(`${name}/complete.json`, Buffer.from(JSON.stringify({ vault: !!vault })));
@@ -37,22 +39,12 @@ const maintenance = {
   async restore({ data, backups, databaseUrl, backup }) {
     const marker = JSON.parse(Buffer.from(await backups.getObject(`${backup}/complete.json`)));
     if (typeof marker.vault !== 'boolean') throw new Error('Invalid backup manifest');
-    const db = await connect(databaseUrl);
-    try {
-      const { rows: [state] } = await db.query("SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public') AS occupied");
-      if (state.occupied) throw new Error('Restore requires an empty database');
-    } finally { await db.close(); }
-    // Fetch both members before the first write. A missing member cannot produce a partial restore.
     const dump = await backups.getObject(`${backup}/database.dump`);
     const vault = marker.vault ? await backups.getObject(`${backup}/vault.json`) : null;
-    const existing = await optionalObject(data, 'keys.json');
-    if (existing && (!vault || !Buffer.from(existing).equals(Buffer.from(vault)))) {
-      throw new Error('Restore requires an empty vault destination');
-    }
-    // A failed SQL restore rolls back in PostgreSQL. The same ciphertext
-    // can remain in place for the next attempt.
-    if (vault && !existing) await data.putObject('keys.json', vault);
-    await postgresTool('pg_restore', ['--single-transaction', '--exit-on-error', '--no-password', '--dbname', psqlEnv(databaseUrl).PGDATABASE], databaseUrl, { input: Readable.from([dump]) });
+    await restorePair({
+      databaseUrl, backup, dump, vault, readVault: () => optionalObject(data, 'keys.json'),
+      writeVault: (value) => data.putObject('keys.json', value),
+    });
   },
 };
 
