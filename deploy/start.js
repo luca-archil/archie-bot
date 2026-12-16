@@ -126,7 +126,7 @@ export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answer
     child.on('exit', (status, signal) => gone(`ended (${signal ?? status})`));
   }
   if (env.ARCHIE_BACKUP_DIR) stopBackups = startBackups({
-    directory: env.ARCHIE_BACKUP_DIR, databaseUrl: env.DATABASE_URL, vaultPath: env.ARCHIE_VAULT_FILE, log: report,
+    directory: env.ARCHIE_BACKUP_DIR, databaseUrl: env.DATABASE_URL, vaultPath: env.ARCHIE_VAULT_FILE, log,
   });
   server.on('error', (err) => failed(`can't listen on port ${port} (${err.code})`));
   server.listen(port, '0.0.0.0', () => log(`start: listening on :${server.address().port} for ${origin}`));

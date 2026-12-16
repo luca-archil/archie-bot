@@ -22,12 +22,22 @@ async function completed(folder) {
 
 async function expire(directory, now) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const folder = join(directory, entry.name);
+    if (/^\.pending-[a-zA-Z0-9]{6}$/.test(entry.name)) {
+      // A crash can leave a staged copy. An active dump has a shorter deadline.
+      const entryStat = await stat(folder).catch((error) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (entryStat && entryStat.mtimeMs < now - 7 * DAY) await rm(folder, { recursive: true, force: true });
+      continue;
+    }
     const name = ARCHIVE.exec(entry.name);
-    if (!entry.isDirectory() || !name) continue;
+    if (!name) continue;
     const [, day, hour, minute, second, ms] = name;
     const created = Date.parse(`${day}T${hour}:${minute}:${second}.${ms}Z`);
     if (created >= now - 7 * DAY || !Number.isFinite(created)) continue;
-    const folder = join(directory, entry.name);
     if (await completed(folder)) await rm(folder, { recursive: true, force: true });
   }
 }
@@ -80,7 +90,8 @@ export function startBackups({ log, ...options }) {
   let timer;
   let active;
   function run() {
-    active = nightlyBackup({ ...options, signal: controller.signal }).catch(() => {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60 * 1000)]);
+    active = nightlyBackup({ ...options, signal }).catch(() => {
       if (!controller.signal.aborted) log('backup: nightly backup failed');
     }).finally(() => {
       if (controller.signal.aborted) return;
