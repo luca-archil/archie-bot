@@ -22,7 +22,7 @@ jobs:
           app=archie-image-app
           trap 'docker rm -f "$app" "$db" >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true' EXIT
           docker network create "$network"
-          docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=fixture postgres:17
+          docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=fixture public.ecr.aws/docker/library/postgres:17
           for attempt in {1..30}; do
             if docker exec "$db" pg_isready -h 127.0.0.1; then break; fi
             sleep 1

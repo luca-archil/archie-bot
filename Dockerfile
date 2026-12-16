@@ -1,4 +1,4 @@
-FROM node:22-trixie-slim
+FROM public.ecr.aws/docker/library/node:22-trixie-slim
 
 # pg_dump can back up a server of the same or an older major version.
 RUN apt-get update \
