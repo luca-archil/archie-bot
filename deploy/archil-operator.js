@@ -19,11 +19,22 @@ function flock(fd) {
   });
 }
 
-export async function runHostingOperation({ action, planOnly, settingsFile, recordFile, backup, confirmed, operate }) {
-  const codeRoot = await realpath(fileURLToPath(new URL('..', import.meta.url)));
-  const git = (args) => execFileSync('git', args, { cwd: codeRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+export async function verifyHostingCheckout(directory = fileURLToPath(new URL('..', import.meta.url))) {
+  const codeRoot = await realpath(directory);
+  // An unrelated GIT_DIR/GIT_WORK_TREE can otherwise pass the root check
+  // while supplying the approved commit from a different repository.
+  const gitEnv = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const git = (args) => execFileSync('git', args, {
+    cwd: codeRoot, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
   const root = await realpath(git(['rev-parse', '--show-toplevel']));
   if (root !== codeRoot) throw new Error('Hosting commands must run from their own reviewed checkout');
+  git(['diff', '--quiet', 'HEAD', '--']);
+  return { root, revision: git(['rev-parse', 'HEAD']) };
+}
+
+export async function runHostingOperation({ action, planOnly, settingsFile, recordFile, backup, confirmed, operate }) {
+  const { root, revision } = await verifyHostingCheckout();
   const settings = await realpath(settingsFile);
   const journalFolder = await realpath(dirname(recordFile));
   const outside = (path) => {
@@ -37,8 +48,6 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
   const cfg = await readHostingSettings(settings);
   const storage = deploymentRecord(recordFile);
   const record = authenticatedRecord(storage, cfg);
-  git(['diff', '--quiet', 'HEAD', '--']);
-  const revision = git(['rev-parse', 'HEAD']);
   const lock = await open(`${recordFile}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   try {
     await flock(lock.fd);

@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { createArchilDeployment } from '../archil.js';
 import { createDiskControl } from '../archil-disk-control.js';
 import { createHostingGuard } from '../archil-guard.js';
+import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
 import { authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings } from '../archil-plan.js';
 
@@ -264,4 +269,34 @@ test('a confirmed image ID survives a lost poll and resuming setup never reimpor
   await f.create();
   assert.equal(f.writes.filter(([action]) => action === 'create:image').length, 1);
   assert.ok(f.writes.some(([action]) => action === 'create:service'));
+});
+
+
+test('release verification ignores inherited Git directory and worktree overrides', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'archie-release-check-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const primary = join(folder, 'primary');
+  const other = join(folder, 'other');
+  for (const repo of [primary, other]) {
+    await mkdir(repo);
+    const git = (args) => execFileSync('git', args, { cwd: repo, env: { PATH: process.env.PATH }, stdio: 'ignore' });
+    git(['init', '--quiet']);
+    await writeFile(join(repo, 'fixture.txt'), 'same tracked contents');
+    git(['add', 'fixture.txt']);
+    git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', repo]);
+  }
+  const ownHead = (await verifyHostingCheckout(primary)).revision;
+  const foreignHead = (await verifyHostingCheckout(other)).revision;
+  assert.notEqual(ownHead, foreignHead);
+  const previous = Object.fromEntries(['GIT_DIR', 'GIT_WORK_TREE'].map((name) => [name, process.env[name]]));
+  try {
+    process.env.GIT_DIR = join(other, '.git');
+    process.env.GIT_WORK_TREE = primary;
+    assert.deepEqual(await verifyHostingCheckout(primary), { root: primary, revision: ownHead });
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });
