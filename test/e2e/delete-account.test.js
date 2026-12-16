@@ -3,7 +3,7 @@
 // Not covered: a crash right after a tool was asked to take back its sign-in (the stand-in for that comes with C).
 import assert from 'node:assert/strict';
 import { after, before } from 'node:test';
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createConnectLink } from '@archie/web/access';
 import { openVault } from '@archie/web';
@@ -30,7 +30,7 @@ after(() => w?.close(), { timeout: 60_000 });
 
 const one = async (sql, args) => (await w.db.query(sql, args)).rows[0];
 const userId = async (user) => (await one('SELECT user_id AS id FROM identities WHERE external_user_id = $1', [user]))?.id;
-const saved = async () => Object.keys(JSON.parse(await readFile(path.join(w.base, 'vault.json'), 'utf8').catch(() => '{}')));
+const saved = async () => Object.keys(JSON.parse(await readFile(path.join(w.base, 'vault.json'), 'utf8').catch((err) => { if (err.code === 'ENOENT') return '{}'; throw err; })));
 const dms = (user, expected, from = 0) => w.slack.messages.slice(from).filter((m) => m.channel === `D${user}` && expected.test(m.text));
 
 /** Everything recorded for a person, by exact id. */
@@ -79,6 +79,7 @@ async function settleIn(user) {
     await w.say(user, 'notes run: archie remember-about-user "I am left-handed"', /.*/);
     await w.heard(`D${user}`, /I am left-handed/, { from });
     await w.press(user, 'Save');
+    await w.say(user, 'scout what do you know about me', /left-handed/); // really saved
   }
   if (here('C')) {
     await browser.post(...wording.connect);
@@ -93,7 +94,9 @@ async function settleIn(user) {
   // The first look at the page is over, and nothing wakes by itself until a scenario says so.
   await until(() => one("SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id WHERE b.user_id = $1 AND t.kind = 'watch' AND t.last_hash IS NOT NULL AND t.watch_claim IS NULL", [r.id]), 'the first look at the page');
   await w.db.query("UPDATE triggers SET next_run_at = now() + interval '1 day' WHERE bot_id IN (SELECT id FROM bots WHERE user_id = $1)", [r.id]);
-  return { browser, ...r };
+  const tools = await one('SELECT count(*)::int AS n FROM bot_connections WHERE bot_id IN (SELECT id FROM bots WHERE user_id = $1)', [r.id]);
+  assert.equal(tools.n, here('C') ? 1 : 0, 'the tool is on for one bot');
+  return { browser, had: { fact: here('M'), tool: tools.n === 1 }, ...r };
 }
 
 /** Nothing is left of them, and they can't get back in with what they had. */
@@ -187,9 +190,11 @@ scenario('deleting an account finishes after Archil failed 11 times, and loses n
   const logFrom = w.log.length;
   // Not waiting out the gaps between tries, nor the two minutes in which an unclear answer from Archil keeps everyone
   // off the machine. Only while nobody is changing anything.
+  const fences = new Set(); // one for each try that got no clear answer
   const soon = async () => {
     await w.db.query("UPDATE chores SET not_before = NULL WHERE user_id = $1 AND status = 'queued'", [max.id]);
-    await w.db.query('UPDATE user_locks SET busy_until = LEAST(busy_until, now()) WHERE user_id = $1 AND change_id IS NULL', [max.id]);
+    const { rows } = await w.db.query('UPDATE user_locks SET busy_until = now() WHERE user_id = $1 AND change_id IS NULL AND busy_until > now() RETURNING busy_id', [max.id]);
+    for (const r of rows) fences.add(r.busy_id);
   };
   w.archil.failing.deletes = true;
   try {
@@ -199,13 +204,15 @@ scenario('deleting an account finishes after Archil failed 11 times, and loses n
       return (await one("SELECT attempts FROM chores WHERE user_id = $1 AND kind = 'delete_user'", [max.id])).attempts > 11;
     }, 'the 12th try', 200_000);
   } finally { w.archil.failing.deletes = false; }
+  assert.ok(w.archil.failing.refused >= 11, `Archil was asked, and failed, ${w.archil.failing.refused} times`);
+  assert.ok(fences.size >= 11, `the machine was left alone after ${fences.size} of those tries`);
   assert.equal(dms(MAX, wording.gone, from).length, 0);
 
   // The worker is stopped halfway through removing Max's key from the file, and then Kim saves one (see preload.mjs).
   const file = path.join(w.base, 'vault.json');
   const steps = async (who) => (await readFile(`${file}.trace`, 'utf8')).split('\n').filter((x) => x.startsWith(who)).length;
   const last = apiKey('kimlast');
-  const [byWorker, byOthers] = [await steps('worker rename'), await steps('other')];
+  const [byWorker, byOthers] = [await steps('worker rename'), await steps('other rename')];
   await writeFile(`${file}.hold`, '');
   let saving;
   try {
@@ -216,8 +223,18 @@ scenario('deleting an account finishes after Archil failed 11 times, and loses n
     assert.ok((await saved()).some((k) => max.keys.includes(k)), 'not removed yet');
     saving = kim.post('/api/claude/key', { key: last });
     saving.catch(() => {}); // awaited below
-    await until(async () => await steps('other') > byOthers, "Kim's key to be on its way into the file", 7000);
-    await sleep(300); // without a lock, it's in the file by now, and the worker is about to write over it
+    // Either it waits for the worker's lock, or there is none and it's being written now: both overlap with the worker.
+    // (Its helper, blocked: /proc/locks doesn't list a lock here once the helper that took it is gone.)
+    const lock = await realpath(`${file}.lock`);
+    const waits = async () => {
+      for (const pid of (await readdir('/proc')).filter((d) => /^\d+$/.test(d))) {
+        const [held, at] = await Promise.all([readlink(`/proc/${pid}/fd/3`), readFile(`/proc/${pid}/wchan`, 'utf8')]).catch(() => []); // over already
+        if (held === lock && /lock/.test(at)) return true;
+      }
+      return false;
+    };
+    await until(async () => await waits() || await steps('other rename') > byOthers, "Kim's key to meet the worker's change", 7000);
+    assert.ok((await saved()).some((k) => max.keys.includes(k)), 'the worker is still at it');
   } finally { await rm(`${file}.hold`, { force: true }); }
   await saving;
   await w.heard(`D${MAX}`, wording.gone, { from });
@@ -250,6 +267,5 @@ scenario("deleting an account stops, and removes nothing, if a disk isn't the re
 
 // So that it stays visible what the scenarios above haven't had yet.
 scenario('the accounts deleted here had a saved fact and a connected tool too', { needs: [...needs, 'M', 'C'] }, async () => {
-  assert.ok(lee.keys.length >= 2);
-  assert.match(JSON.stringify(kimBefore.rows.bot_connections), /./);
+  assert.deepEqual(lee.had, { fact: true, tool: true }); // checked for each of them in settleIn
 });

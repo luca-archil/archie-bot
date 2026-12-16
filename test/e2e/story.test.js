@@ -285,11 +285,16 @@ scenario('someone who is not on the list gets no link, no bot and no run', { nee
 
 scenario('someone taken off the list is shut out at once, waiting work included, and finds everything again when invited back', { needs: ['G'], base: true }, async () => {
   const from = w.slack.messages.length;
+  const { sandbox_id: machine } = (await w.db.query('SELECT u.sandbox_id FROM users u JOIN identities i ON i.user_id = u.id WHERE i.external_user_id = $1', [KIM])).rows[0];
+  const working = () => [...w.archil.processes.values()].filter((p) => p.sandboxId === machine && p.handle);
+  const ended = (p) => p.child.exitCode !== null || p.child.signalCode !== null;
+  await until(() => !working().length, "Kim's machine to be quiet");
   await w.deliver(w.slack.dmFrom(KIM, 'notes take 200 seconds over the old work'));
-  await until(async () => (await runs("status = 'running'")).length, "Kim's bot to be at work");
+  const old = await until(() => working()[0], "Kim's bot to be at work");
   await w.deliver(w.slack.dmFrom(KIM, 'notes the waiting work'));
-  await until(async () => (await runs("status = 'queued'")).length, 'the second message to wait');
+  await until(async () => (await runs("status = 'queued' AND position('the waiting work' in event->>'text') > 0")).length, 'the second message to wait');
   await w.crash();
+  assert.ok(!ended(old), 'the machine works on without the app');
   await w.timePasses();
   await w.start(PEOPLE.filter((p) => p !== `slack:${KIM}`));
 
@@ -302,8 +307,8 @@ scenario('someone taken off the list is shut out at once, waiting work included,
   await w.say(SAM, 'notes still here', /You said: still here/);
   assert.ok(!w.slack.messages.slice(from).some((m) => m.channel === `D${KIM}` && /You said/.test(m.text)), "Kim's bot said nothing");
   assert.notEqual((await finished('the old work', 90_000))[0].status, 'succeeded');
-  const { sandbox_id: machine } = (await w.db.query('SELECT u.sandbox_id FROM users u JOIN identities i ON i.user_id = u.id WHERE i.external_user_id = $1', [KIM])).rows[0];
-  await until(() => ![...w.archil.processes.values()].some((p) => p.sandboxId === machine && p.handle && p.child.exitCode === null && !p.child.signalCode), 'the old work to be ended, long before its 200 seconds are over', 10_000);
+  await until(() => ended(old), 'the old work to be ended, long before its 200 seconds are over', 10_000);
+  assert.equal(working().length, 0, 'and nothing else of theirs is at work');
 
   await w.stop();
   await w.start();
@@ -367,7 +372,9 @@ scenario('a Discord account added to the Slack one: the same bots answer there, 
   await w.openLink(sam, link, { workspace: '', user: SAM_TOO, to: '/#add' }); // in the browser where Sam is signed in already
   const added = async () => (await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [SAM_TOO])).rows.length;
   assert.equal(await added(), 0, 'not before they say yes');
-  await sam.post('/api/adding', { add: true });
+  const offer = await (await sam.get('/api/adding')).json(); // what the page shows, and what the yes is for
+  assert.equal(offer.surface, 'discord');
+  await sam.post('/api/adding', { add: true, id: offer.id });
   await say('notes what do you remember', /blue-42/);
   await say('scout what is your job', /Find things out for me/);
   await run('list', /notes: Keep my meeting notes/);
@@ -404,7 +411,15 @@ scenario('a one-time task fires once', { needs: ['G', 'W'] }, async () => {
 
 scenario('a watched page wakes the bot when it changes, and only then', { needs: ['G', 'W'] }, async () => {
   const { page } = w.providers;
-  const check = async () => { const { reads } = page; await makeDue('watch'); await until(() => page.reads > reads, 'the page to be read'); };
+  // Over once the app has written down what it saw, not when the page was read: until then a new time would be lost.
+  const idle = () => until(async () => !(await w.db.query("SELECT 1 FROM triggers WHERE kind = 'watch' AND enabled AND (watch_claim IS NOT NULL OR next_run_at <= now())")).rows.length, 'the look at the page to be over');
+  const check = async () => {
+    await idle();
+    const { reads } = page;
+    await makeDue('watch');
+    await until(() => page.reads > reads, 'the page to be read');
+    await idle();
+  };
   await w.command(SAM, wording.watch('scout', page.url, 'Tell me the news'));
   await check();
   const from = w.slack.messages.length;
