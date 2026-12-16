@@ -35,8 +35,8 @@ export class NotFromSurface extends Error {}
  *   own checks. Throws NotFromSurface
  * @property {(text: string|null, incoming: Incoming|null) => object} answer   the JSON body that answers a
  *   request. text: what a command says, to that person only
- * @property {(incoming: Incoming) => object} [defer]   for a service that gives up on a request within seconds: the JSON
- *   body that says we have it, sent before anything is done. Then finish() is called instead of answer()
+ * @property {(incoming: Incoming) => object|null} [defer]   the acknowledgement to send before running the handler.
+ *   Return null for an interaction that uses the normal answer(). Then finish() is used for acknowledged interactions.
  * @property {(incoming: Incoming, text: string|null, failed?: boolean) => Promise<void>} [finish]   with defer: what
  *   answer() would have said. failed: it wasn't done, and the person has to be told, whatever they did
  * @property {(onIncoming: (m: Incoming) => Promise<string|null>) => () => Promise<void>} [listen]   for a service that

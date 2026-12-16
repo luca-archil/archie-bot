@@ -45,9 +45,10 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
     }
     if (!incoming) return send(res, 200, surface.answer(null, null));
     if (!incoming.kind) return send(res, 200, incoming);
-    if (surface.defer) {
+    const deferred = surface.defer?.(incoming);
+    if (deferred) {
       // Not taken any more: the person has been told it failed, so doing it now would surprise them.
-      if (!await sent(res, surface.defer(incoming))) return log('gone before it was answered', { surface: surface.name });
+      if (!await sent(res, deferred)) return log('gone before it was answered', { surface: surface.name });
       const done = await route(incoming).catch((err) => { log('request failed', { surface: surface.name, error: err.name }); return null; });
       await surface.finish(incoming, done?.answer ?? null, !done).catch((err) => log('could not answer', { error: err.message }));
       return done?.later?.().catch((err) => log('could not answer', { error: err.message }));
