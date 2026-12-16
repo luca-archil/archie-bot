@@ -161,17 +161,17 @@ test('live: a message that fails while we are stopping is not tried again', asyn
 
 /** Like the gateway's, for several processes one after the other. */
 function shared() {
-  const kept = { session: null, owner: null, fail: false, slow: 0, until: 0 };
+  const kept = { session: null, owner: null, fail: false, slow: 0, resuming: 0 };
   kept.open = () => {
     const me = {};
     return {
-      async load() { kept.owner = me; return { session: kept.session, wait: Math.max(0, kept.until - Date.now()) }; },
+      async load() { kept.owner = me; return { session: kept.session, wait: kept.resuming }; },
       async save(s, ms) {
         if (kept.fail) throw new Error('database away');
         await pause(kept.slow);
         if (kept.owner !== me) return false;
         kept.session = structuredClone(s);
-        kept.until = Date.now() + ms;
+        kept.resuming = ms;
         return true;
       },
     };
@@ -196,7 +196,7 @@ test('live: after a restart the next process goes on with the same session and h
   await until(() => two.heard.length, 'what came in between');
   fake.dmFrom('1', 'after');
   await until(() => two.heard.length === 2, 'the next');
-  await until(() => kept.until <= Date.now(), 'once it is back nobody has to wait for it');
+  await until(() => kept.resuming === 0, 'once it is back nobody has to wait for it');
   assert.deepEqual([one.texts(), two.texts()], [['before', 'just before'], ['while away', 'after']]);
   assert.equal(sessionsMade(fake), 1);
 });
@@ -333,13 +333,16 @@ test('live: one that was given up is there for the next process, whatever was ha
 });
 
 test('live: a new process lets an old one that is just coming back finish first, and then has the session', async (t) => {
-  for (const late of [false, true]) {
+  for (const how of ['in time', 'late', 'late, and its clock was set back', 'late, after a pause its steady clock did not see']) {
+    const late = how !== 'in time';
+    let back = 0;
+    const clocks = { now: () => Date.now() - back, ...(how.includes('pause') && { steady: () => 0 }) };
     const kept = shared();
     const mine = kept.open();
     let go;
     const gate = new Promise((r) => { go = r; });
     let looked = false;
-    const old = await start(t, { store: { ...mine, save: async (s, ms) => {
+    const old = await start(t, { live: clocks, store: { ...mine, save: async (s, ms) => {
       const ok = await mine.save(s, ms);
       if (ms && !looked) { looked = true; await gate; } // it may go on, but is slow to
       return ok;
@@ -352,9 +355,10 @@ test('live: a new process lets an old one that is just coming back finish first,
     const next = await start(t, { on: fake, store: kept.open() });
     await pause(late ? 250 : 50);
     assert.equal(resumes(), 0, 'the new one waits');
+    if (how.includes('back')) back = 3_600_000;
     go();
     await until(() => old.logged.includes('a newer process has the discord session'), 'told');
-    assert.equal(resumes(), late ? 0 : 1, 'too late is not at all');
+    assert.equal(resumes(), late ? 0 : 1, how);
     await until(() => next.logged.includes('discord connected again'), 'taken over');
     fake.dmFrom('1', 'hello');
     await until(() => next.heard.length, 'the new one hears it');
@@ -365,8 +369,8 @@ test('live: a new process lets an old one that is just coming back finish first,
 test('live: one that is stopped while it waits leaves everything as it was', async (t) => {
   const kept = shared();
   kept.session = { id: 'x', url: 'ws://127.0.0.1:1', self: '1', seq: 3 };
-  kept.until = Date.now() + 60_000;
-  const before = structuredClone([kept.session, kept.until]);
+  kept.resuming = 60_000;
+  const before = structuredClone([kept.session, kept.resuming]);
   let claimed = false;
   const store = kept.open();
   const { stop, fake } = await start(t, { store: { ...store, load: async () => { const r = await store.load(); claimed = true; return r; } } });
@@ -374,6 +378,6 @@ test('live: one that is stopped while it waits leaves everything as it was', asy
   await pause(20);
   await stop();
   await pause(20);
-  assert.deepEqual([kept.session, kept.until], before);
+  assert.deepEqual([kept.session, kept.resuming], before);
   assert.equal(fake.seen.length, 0);
 });

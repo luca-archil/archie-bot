@@ -15,10 +15,10 @@ test('the newest process has the live session; an older one can\'t write over it
   assert.deepEqual(await two.load(), { session, wait: 0 });
   assert.equal(await one.save({ ...session, seq: 99 }), false);
   assert.equal(await two.save({ ...session, seq: 5 }), true);
-  assert.equal(await two.save({ ...session, seq: 6 }, 60_000), true);
+  assert.equal(await two.save({ ...session, seq: 6 }, 59_999.5), true);
   for (const p of [liveSession(db, 'discord:1'), liveSession(db, 'discord:1')]) {
     const { session: { seq }, wait } = await p.load();
-    assert.ok(seq === 6 && wait > 50_000 && wait <= 60_000, 'the next ones wait for the one that is coming back');
+    assert.ok(seq === 6 && wait === 60_000, 'the next ones wait for the one that is coming back');
   }
   assert.equal((await other.load()).session, null, 'another app has its own');
 });

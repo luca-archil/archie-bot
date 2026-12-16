@@ -4,6 +4,7 @@ CREATE TABLE live_sessions (
   id          text PRIMARY KEY, -- the service and our app there, like discord:123
   claim       uuid NOT NULL,
   session     jsonb,
-  resuming_until timestamptz, -- until then its process may be going back to it; a newer one waits for that
+  -- Its process may be going back to it for this long; a newer one waits all of it. Not a time: clocks get changed.
+  resuming_ms int NOT NULL DEFAULT 0,
   updated_at  timestamptz NOT NULL DEFAULT now()
 );
