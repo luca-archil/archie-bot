@@ -20,12 +20,14 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
   let busy = 0;
   let server;
   let silent = false;
+  let held = 0;
+  const answers = new Map(); // a command's token -> what its person sees
   const next = () => String(++n);
   const dmOf = (user) => { const id = `77${user}`; channels.set(id, { id, type: 1 }); return id; };
 
   const sign = (body, at = Math.floor(Date.now() / 1000), key = privateKey) => ({ method: 'POST', body, headers: {
     'content-type': 'application/json', 'x-signature-timestamp': String(at), 'x-signature-ed25519': signWith(null, Buffer.from(`${at}${body}`), key).toString('hex') } });
-  const interaction = (user, more) => sign(JSON.stringify({ application_id: appId, id: next(), token: 'secret', version: 1, guild_id: '400', channel_id: '300', member: { user: { id: user } }, ...more }));
+  const interaction = (user, more) => sign(JSON.stringify({ application_id: appId, id: next(), token: randomBytes(8).toString('hex'), version: 1, guild_id: '400', channel_id: '300', member: { user: { id: user } }, ...more }));
 
   function dispatch(t, d, only) {
     for (const s of sessions.values()) {
@@ -44,6 +46,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
   const fake = {
     appId, self, botToken, publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
     messages, calls, channels, commands, sessions, seen, sign, dmOf,
+    /** What the person sees after a command: `request` as command() made it. */
+    answerTo: (request) => answers.get(JSON.parse(request.body).token)?.content ?? null,
     texts: (channel) => messages.filter((m) => m.channel === channel).map((m) => m.text),
     slowDown(times) { busy = times; },
 
@@ -69,6 +73,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
           seen.push([op, d]);
           if (op === 1) return tell({ op: 11 });
           if (d.token !== botToken) return ws.close(4004);
+          if (held > 0) { held--; return; }
           if (op === 2) {
             const s = { seq: 1, sent: [], ws, intents: d.intents };
             const id = randomBytes(8).toString('hex');
@@ -92,6 +97,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
     tell(x) { for (const ws of server.clients) ws.send(JSON.stringify(x)); },
     /** The connection looks open but nothing comes through any more. */
     silence(on = true) { silent = on; },
+    /** The next `times` greetings get no answer, though heartbeats do. */
+    hold(times) { held = times; },
     connected: () => [...sessions.values()].some((s) => s.ws?.readyState === 1),
     forget() { sessions.clear(); },
     async stop() { fake.cut(); server.close(); await once(server, 'close'); },
@@ -107,6 +114,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       if (path === '/gateway/bot') return answer({ url: fake.url, shards: 1 });
       if (path === '/users/@me/channels') return answer({ id: dmOf(body.recipient_id), type: 1 });
       if (path === `/applications/${appId}/commands`) { commands.set(body.name, body); return answer({ id: '1', ...body }); }
+      const hook = /^\/webhooks\/(\d+)\/(\w+)\/messages\/@original$/.exec(path);
+      if (hook) { if (body.content.length > 2000) return no(50035); answers.set(hook[2], body); return answer({ id: '1' }); }
       const [, channel, what, message, threads] = /^\/channels\/(\d+)(?:\/(messages)(?:\/(\d+)(\/threads)?)?)?$/.exec(path) ?? [];
       const c = channels.get(channel);
       if (!c) return no(10003, 404);

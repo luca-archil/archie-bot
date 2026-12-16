@@ -17,6 +17,8 @@ const INTENTS = (1 << 0) | (1 << 9) | (1 << 12); // servers, messages there, dir
 const NO_EMBEDS = 1 << 2; // also: Discord doesn't open the links in it, which may work only once
 const ONLY_THEM = 1 << 6;
 const NO_PINGS = { parse: [] };
+const REFUSALS = [400, 401, 403, 404, 405, 429]; // the answers of Discord itself that mean nothing was done
+const LONGEST_WAIT_S = 30;
 const IN_THREAD = [10, 11, 12]; // kinds of channel that are a thread
 const COMMAND = {
   name: 'archie', type: 1, description: 'Your bots: make, list or delete them', contexts: [0, 1], integration_types: [0],
@@ -25,6 +27,8 @@ const COMMAND = {
 
 /** The request didn't come from Discord, or isn't for our app. Answer 401 and nothing else: Discord tests that. */
 export class NotFromDiscord extends NotFromSurface {}
+
+const FAILED = 'That didn\'t work. Try again.';
 
 /** A link can't hide where it goes: [text](address) is shown as it is written. */
 const plain = (s) => s.replaceAll('](', ']\\(');
@@ -61,16 +65,16 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
       });
       const answer = await res.json().catch(() => null);
       // Only "too many requests" is tried again: after any other failure the message may be there already.
-      if (res.status === 429 && tries < 3) {
-        const s = Number(answer?.retry_after ?? res.headers.get('retry-after') ?? 1);
-        await new Promise((r) => { setTimeout(r, Math.min(Number.isFinite(s) && s >= 0 ? s : 1, 30) * 1000); });
+      const s = Number(answer?.retry_after ?? res.headers.get('retry-after') ?? 1);
+      if (res.status === 429 && tries < 3 && !(s > LONGEST_WAIT_S)) { // longer than that isn't worth it to whoever waits
+        await new Promise((r) => { setTimeout(r, (s >= 0 ? s : 1) * 1000); });
         await check?.();
         continue;
       }
       if (res.ok) return answer;
-      // refused: Discord said no, so nothing was done. Without that, it may have been.
+      // refused: Discord itself said no, so nothing was done. Anything unclear may have been done.
       const code = Number.isInteger(answer?.code) ? answer.code : null;
-      throw Object.assign(new Error(`Discord ${method}: ${code ?? `HTTP ${res.status}`}`), { code, refused: res.status >= 400 && res.status < 500 && answer !== null });
+      throw Object.assign(new Error(`Discord ${method}: ${code ?? `HTTP ${res.status}`}`), { code, refused: REFUSALS.includes(res.status) && (code !== null || (res.status === 429 && typeof answer?.retry_after === 'number')) });
     }
   }
   const id = (x) => { if (!/^\d{1,20}$/.test(String(x))) throw Object.assign(new TypeError('not a Discord id'), { refused: true }); return x; };
@@ -80,10 +84,10 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
   }
   /** Into the thread, which is started when there is none yet, or as an answer to the message where we may not start one. */
   async function sendInThread({ channelId, threadId }, message, o) {
-    try { return await send(threadId, message, o); } catch (err) { if (err.code !== 10003 || threadId === channelId) throw err; }
+    try { return await send(threadId, message, o); } catch (err) { if (!err.refused || err.code !== 10003 || threadId === channelId) throw err; }
     await o?.check?.();
     try { await call('POST', `/channels/${id(channelId)}/messages/${id(threadId)}/threads`, { name: 'archie', auto_archive_duration: 1440 }, o); } catch (err) {
-      if (err.code !== 160004) { // there is one already
+      if (!err.refused || err.code !== 160004) { // there is one already
         if (!err.refused) throw Object.assign(err, { refused: true }); // the message itself surely wasn't sent
         await o?.check?.();
         return send(channelId, { ...message, message_reference: { message_id: threadId, fail_if_not_exists: false } }, o);
@@ -102,7 +106,7 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
   const channels = new Map(); // id -> the channel it is a thread of, or null
   async function parentOf(channelId) {
     if (!channels.has(channelId)) {
-      const c = await call('GET', `/channels/${id(channelId)}`).catch((err) => { if (err.refused) return null; throw err; });
+      const c = await call('GET', `/channels/${id(channelId)}`).catch((err) => { if (err.refused && err.code) return null; throw err; }); // not for us to see
       if (channels.size >= 1000) channels.clear();
       channels.set(channelId, IN_THREAD.includes(c?.type) ? c.parent_id : null);
     }
@@ -121,6 +125,9 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
     };
   }
 
+  const tokens = new WeakMap(); // incoming -> what lets us answer it. Kept apart, so it can't end up in a log or the database
+  const remember = (incoming, token) => { tokens.set(incoming, token); return incoming; };
+
   return {
     name: 'discord',
     paths: ['/discord/interactions'],
@@ -136,14 +143,27 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
       const from = { surface: 'discord', workspaceId: '', externalUserId: who };
       if (i.type === 2 && i.data?.type === 1 && i.data.name === COMMAND.name) {
         const said = i.data.options?.find((x) => x.name === 'text')?.value;
-        return { kind: 'command', dedupeKey: `discord:command:${i.id}`, ...from, text: String(said ?? '').trim().slice(0, TEXT_IN) };
+        return remember({ kind: 'command', dedupeKey: `discord:command:${i.id}`, ...from, text: String(said ?? '').trim().slice(0, TEXT_IN) }, i.token);
       }
       const action = i.data?.custom_id;
       if (i.type !== 3 || i.data.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
       return { kind: 'press', dedupeKey: `discord:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } };
     },
-    answer: (text, incoming) => (incoming?.kind === 'press' ? { type: 6 }
-      : { type: 4, data: body(fit(text || 'That didn\'t work. Try again.'), { flags: NO_EMBEDS | ONLY_THEM }) }),
+    /** Only for what we ignore. The rest has three seconds to be answered, so that is done first. */
+    answer: (text) => ({ type: 4, data: body(fit(text || FAILED), { flags: NO_EMBEDS | ONLY_THEM }) }),
+    defer: (incoming) => (incoming.kind === 'press' ? { type: 6 } : { type: 5, data: { flags: ONLY_THEM } }),
+    async finish(incoming, text) {
+      if (incoming.kind === 'press') return;
+      const token = tokens.get(incoming);
+      if (!/^[\w-]+$/.test(token ?? '')) throw new TypeError('no token to answer with');
+      // Doing this twice is the same as once. Discord may not know of the command's first answer yet.
+      for (let tries = 0; ; tries++) {
+        try { return void await call('PATCH', `/webhooks/${id(appId)}/${token}/messages/@original`, body(fit(text || FAILED))); } catch (err) {
+          if (tries >= 3) throw err;
+          await new Promise((r) => { setTimeout(r, 250 * 4 ** tries); });
+        }
+      }
+    },
 
     listen(onIncoming) {
       // Adds /archie, or brings it up to date. Doing it again changes nothing.

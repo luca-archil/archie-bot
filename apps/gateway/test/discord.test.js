@@ -1,0 +1,65 @@
+// What Discord's three seconds mean for the gateway: it says "we have it" first, and then does it.
+import { once } from 'node:events';
+import http from 'node:http';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createDiscord } from '@archie/discord';
+import { createFakeDiscord } from '@archie/discord/fake';
+import { createGateway } from '../src/server.js';
+
+const until = async (ok) => { for (let i = 0; i < 500; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail('never happened'); };
+
+async function start(t, route, more) {
+  const fake = createFakeDiscord();
+  const logged = [];
+  const gateway = createGateway({ missing: [] }, { surfaces: { discord: { ...createDiscord(fake), ...more } }, route, log: (e) => logged.push(e) });
+  gateway.listen(0, '127.0.0.1');
+  await once(gateway, 'listening');
+  t.after(() => { gateway.close(); gateway.closeAllConnections(); });
+  const url = `http://127.0.0.1:${gateway.address().port}/discord/interactions`;
+  return { fake, logged, url, send: async (r) => (await fetch(url, { ...r, signal: AbortSignal.timeout(2000) })).json() };
+}
+
+test('a command and a press are answered before anything is done, and what came of it follows', async (t) => {
+  const order = [];
+  let go;
+  const w = await start(t, async (m) => { order.push(`start ${m.kind}`); await new Promise((r) => { go = r; }); order.push('done'); return { answer: 'Making two', later: async () => order.push('later') }; });
+  const r = w.fake.command('1', 'new two "x"');
+  assert.deepEqual(await w.send(r), { type: 5, data: { flags: 64 } });
+  await until(() => go);
+  assert.deepEqual([order, w.fake.answerTo(r)], [['start command'], null]);
+  go();
+  await until(() => order.includes('later'));
+  assert.equal(w.fake.answerTo(r), 'Making two');
+  go = null;
+  assert.deepEqual(await w.send(w.fake.press('1', 'a', { id: '1', channel: '300' })), { type: 6 });
+  await until(() => go);
+  go();
+  await until(() => order.filter((x) => x === 'later').length === 2);
+});
+
+test('when it fails after that, the person is told', async (t) => {
+  const w = await start(t, async () => { throw new Error('database away'); });
+  const r = w.fake.command('1', 'list');
+  assert.equal((await w.send(r)).type, 5);
+  await until(() => w.fake.answerTo(r));
+  assert.match(w.fake.answerTo(r), /didn't work/);
+  assert.deepEqual(w.logged, ['request failed']);
+});
+
+test('nothing is done for a request Discord has given up on', async (t) => {
+  let routed = 0;
+  let held;
+  let go;
+  const incoming = { kind: 'command' };
+  const w = await start(t, async () => { routed++; return {}; }, { receive: () => new Promise((r) => { held = true; go = () => r(incoming); }) });
+  const req = http.request(w.url, { method: 'POST' });
+  req.on('error', () => {});
+  req.end('{}');
+  await until(() => held);
+  req.destroy();
+  await new Promise((r) => { setTimeout(r, 100); });
+  go();
+  await until(() => w.logged.length);
+  assert.deepEqual([routed, w.logged], [0, ['gone before it was answered']]);
+});

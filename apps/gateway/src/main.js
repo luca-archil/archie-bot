@@ -3,7 +3,7 @@ import { connect } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { createRouter } from './router.js';
-import { createGateway } from './server.js';
+import { createGateway, listener } from './server.js';
 
 stopWithLauncher();
 const config = loadConfig();
@@ -22,11 +22,7 @@ const any = Object.keys(surfaces).length > 0;
 const db = any ? await connect(config.databaseUrl) : null;
 const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
 const server = createGateway(config, { surfaces, route, log });
-const stops = await Promise.all(Object.values(surfaces).filter((s) => s.listen).map((s) => s.listen(async (incoming) => {
-  const { answer, later } = await route(incoming);
-  later?.().catch((err) => log('could not answer', { error: err.message }));
-  return answer ?? null;
-})));
+const stops = await Promise.all(Object.values(surfaces).filter((s) => s.listen).map((s) => s.listen(listener(route, log))));
 server.listen(config.gateway.port, config.host, () => {
   process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js
   console.log(`gateway listening on :${server.address().port}`);

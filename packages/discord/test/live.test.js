@@ -128,3 +128,33 @@ test('live: a program that was frozen reconnects at once and hears what it misse
   assert.equal(lines.filter((l) => l.startsWith('heard')).length, 1);
   assert.equal(sessionsMade(fake), 1);
 });
+
+test('live: a connection that answers heartbeats but never lets us in is replaced, and the session is kept for a while', async (t) => {
+  const { fake, texts, logged } = await start(t, { fakeOptions: { beatMs: 50 } });
+  const tries = (op) => fake.seen.filter(([x]) => x === op).length;
+  fake.hold(1);
+  await until(() => tries(2) === 2 && fake.connected(), 'a second try');
+  fake.hold(2);
+  fake.cut();
+  fake.dmFrom('1', 'meanwhile');
+  await until(() => texts().length === 1, 'heard');
+  assert.deepEqual([tries(6), tries(2)], [3, 2], 'the same session');
+  fake.hold(3);
+  fake.cut();
+  await until(() => tries(2) === 3 && fake.connected(), 'a new session after three');
+  assert.ok(logged.includes('discord did not let us in, reconnecting'));
+});
+
+test('live: a message that fails while we are stopping is not tried again', async (t) => {
+  let fail;
+  let tried = 0;
+  const { fake, stop } = await start(t, { live: { waitMs: 10_000 }, onIncoming: () => { tried++; return new Promise((_, no) => { fail = no; }); } });
+  await until(fake.connected, 'connected');
+  fake.dmFrom('1', 'one');
+  await until(() => fail, 'tried');
+  const from = Date.now();
+  const stopping = stop();
+  fail(new Error('database away'));
+  await stopping;
+  assert.ok(Date.now() - from < 1000 && tried === 1);
+});

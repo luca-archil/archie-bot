@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { loadConfig } from '@archie/core';
 import { migrateUp } from '@archie/db';
-import { createGateway } from '@archie/gateway';
+import { createGateway, listener } from '@archie/gateway';
 import { createRouter } from '@archie/gateway/router';
 import { createPgLocks, createPgStore, createProvisioner } from '@archie/provision';
 import { createDiscord } from '@archie/discord';
@@ -58,7 +58,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
   const gateway = createGateway(loadConfig({}), { surfaces, route, log });
   gateway.listen(0, '127.0.0.1');
   await once(gateway, 'listening');
-  const unlisten = surfaces.discord?.listen(async (m) => { await (await route(m)).later?.(); });
+  const unlisten = surfaces.discord?.listen(listener(route, log));
   const workers = [];
   const work = async (o) => {
     const w = createWorker({ db, ...process(), surfaces, origin, allowed: () => true, log, pollMs: 10, leaseMs: 2000, editMs: 5, retryMs: 20, ...more, ...o });
@@ -69,7 +69,11 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
   t.after(async () => { await Promise.all(workers.map((w) => w.stop({ graceMs: 500 }))); gateway.close(); gateway.closeAllConnections(); await unlisten?.(); await fake.stop?.(); });
 
   const send = (r, p = r.headers['content-type'].includes('json') ? 'events' : 'commands') => fetch(`http://127.0.0.1:${gateway.address().port}${on === 'slack' ? `/slack/${p}` : '/discord/interactions'}`, r);
-  const command = async (who, text) => { const a = await (await send(fake.command(who, text))).json(); return a.text ?? a.data.content; };
+  const command = async (who, text) => {
+    const r = fake.command(who, text);
+    const a = await (await send(r)).json();
+    return on === 'slack' ? a.text : until(() => fake.answerTo(r));
+  };
   const newId = () => (on === 'slack' ? `U${randomBytes(4).toString('hex').toUpperCase()}` : String(randomBytes(4).readUInt32BE() + 1000));
   /** Someone who has been through onboarding, with these bots. */
   const person = async (...names) => {

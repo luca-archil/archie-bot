@@ -23,6 +23,7 @@ export function openLive({ address, token, intents, handle, log = () => {}, now 
   let close = null; // ends the connection there is now
   let stopped = false;
   let fails = 0;
+  let stuck = 0; // connections in a row that greeted us but never let us in
   let timer = null;
   let queue = Promise.resolve(); // outlives a connection, so what was received is never asked for again
   let wake = () => {};
@@ -33,6 +34,7 @@ export function openLive({ address, token, intents, handle, log = () => {}, now 
       try { return await handle(type, data, self); } catch (err) {
         // Nobody sends it again, unlike Slack, so it is kept here while the database or Discord is away.
         if (i >= TRIES) return log('discord event given up', { type, error: err.name });
+        if (stopped) return;
         log('discord event failed, trying again', { type, error: err.name });
         await pause(Math.min(waitMs * 2 ** i, 30 * waitMs));
       }
@@ -57,6 +59,7 @@ export function openLive({ address, token, intents, handle, log = () => {}, now 
     const opened = now();
     let greeted = false;
     let readyAt = null;
+    let moved = opened; // when it last got further
     let acked = true;
     let beat = null;
     let over = false;
@@ -85,7 +88,11 @@ export function openLive({ address, token, intents, handle, log = () => {}, now 
     const clock = setInterval(() => {
       const jumped = now() - last > 10 * tickMs;
       last = now();
-      if (jumped) { log('paused for a while, reconnecting to discord'); end(); } else if (!greeted && last - opened > 15 * tickMs) end();
+      if (jumped) { log('paused for a while, reconnecting to discord'); end(); } else if (readyAt === null && last - moved > 15 * tickMs) {
+        log('discord did not let us in, reconnecting');
+        if (greeted && ++stuck > 2) session = null; // then a new one
+        end();
+      }
     }, tickMs);
     close = end;
 
@@ -93,9 +100,10 @@ export function openLive({ address, token, intents, handle, log = () => {}, now 
       if (over) return;
       const m = JSON.parse(data);
       if (m.op === 0) {
+        moved = now(); // after a drop, what was missed comes before RESUMED
         if (m.t === 'READY') session = { id: m.d.session_id, url: m.d.resume_gateway_url, self: m.d.user.id, seq: m.s };
         else if (session) session.seq = m.s;
-        if (m.t === 'READY' || m.t === 'RESUMED') { readyAt = now(); log(m.t === 'READY' ? 'discord connected' : 'discord connected again'); } else if (session) {
+        if (m.t === 'READY' || m.t === 'RESUMED') { readyAt = now(); stuck = 0; log(m.t === 'READY' ? 'discord connected' : 'discord connected again'); } else if (session) {
           const { self } = session;
           queue = queue.then(() => one(m.t, m.d, self));
         }
