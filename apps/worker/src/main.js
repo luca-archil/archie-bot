@@ -16,7 +16,7 @@ if (appId && teamId && env.SLACK_BOT_TOKEN) surfaces.slack = createSlack({ appId
 if (config.discord.appId && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ appId: config.discord.appId, botToken: env.DISCORD_BOT_TOKEN });
 const db = await connectRuntime(config.databaseUrl);
 const { provisioner, onboarding, vault } = await createMachines({ config, env, db, log });
-const worker = createWorker({ db, log, onboarding, vault, provisioner, surfaces, allowed: allowList(config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}` });
+const worker = createWorker({ db, log, onboarding, vault, provisioner, surfaces, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}` });
 if (!surfaces.slack) log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID and SLACK_BOT_TOKEN');
 if (!surfaces.discord) log('Discord is off: set DISCORD_APP_ID and DISCORD_BOT_TOKEN');
 await worker.start();
