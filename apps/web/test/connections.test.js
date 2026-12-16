@@ -71,7 +71,7 @@ test("a sign-in only counts for the person who started it, once", async (t) => {
   assert.deepEqual([(await w.call('/list', {})).tools, (await w.call('/list', {}, w.other)).tools, w.sealed.size], [[], [], 0]);
   assert.equal(await w.back({ ...answer, iss: 'https://login.other.dev' }), '/?problem=sign_in_expired');
   const again = w.tool.signIn((await w.call('', { name: 'notes', url: 'https://mcp.notes.dev/mcp' })).signIn);
-  assert.equal(await w.back({ ...again, iss: 'https://login.notes.dev' }), '/#tools');
+  assert.equal(await w.back(again), '/#tools');
   assert.equal(await w.back(again), '/?problem=sign_in_expired');
 });
 

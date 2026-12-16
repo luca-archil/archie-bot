@@ -88,9 +88,9 @@ test('a sign-in is for the person who started it, once, within ten minutes', asy
 
 test('a code from another sign-in service is never sent on', async (t) => {
   const issuer = 'https://login.notes.dev';
-  for (const [says, answer, ok] of [[false, {}, true], [false, { iss: issuer }, true], [true, { iss: issuer }, true], [true, {}, false],
-    [false, { iss: 'https://login.other.dev' }, false], [false, { redirectUri: `${back.redirectUri}/${'a'.repeat(22)}` }, false], [false, { redirectUri: undefined }, false]]) {
-    const w = await setup(t, { service: { authorization_response_iss_parameter_supported: says } });
+  for (const [answer, ok] of [[{ iss: issuer }, true], [{ iss: undefined }, false], [{ iss: null }, false], [{ iss: '' }, false], [{ iss: `${issuer}/` }, false],
+    [{ iss: 'https://login.other.dev' }, false], [{ redirectUri: `${back.redirectUri}/${'a'.repeat(22)}` }, false], [{ redirectUri: undefined }, false]]) {
+    const w = await setup(t);
     const a = { ...w.tool.signIn((await w.c.add(w.sam.id, NOTES, back)).signIn), ...answer };
     if (ok) { await w.c.finish(w.sam.id, a); continue; }
     await assert.rejects(w.c.finish(w.sam.id, a), refused('sign_in_expired'));
@@ -98,6 +98,33 @@ test('a code from another sign-in service is never sent on', async (t) => {
   }
   const way = async (as) => { const w = await setup(t, { as }); return w.tool.signIn((await w.c.add(w.sam.id, NOTES, back)).signIn).redirectUri; };
   assert.notEqual(await way('login.notes.dev'), await way('login.other.dev'));
+});
+
+test('a sign-in service that never says who it is is refused before anyone is sent there', async (t) => {
+  for (const says of [undefined, false, 'true']) {
+    const w = await setup(t, { service: { authorization_response_iss_parameter_supported: says } });
+    await assert.rejects(w.c.add(w.sam.id, NOTES, back), refused('no_issuer'));
+    assert.ok(!w.tool.calls.some((c) => /register|token/.test(c.url)));
+  }
+});
+
+test('a key or token of 8 characters is the shortest one taken', async (t) => {
+  const w = await setup(t);
+  await assert.rejects(w.c.add(w.sam.id, { ...KEYED, key: 'abcdefg' }, back), refused('bad_key'));
+  await w.c.add(w.sam.id, { ...KEYED, key: 'abcdefgh' }, back);
+  w.tool.access = 'tokens7';
+  await assert.rejects(w.signIn(), refused('no_answer'));
+  w.tool.access = 'tokens-8';
+  await w.signIn();
+  await w.c.allow(w.sam.id, 'notes', 'scout', true);
+  const token = async () => (await w.c.forSandbox(w.sam.id)).rules.find((r) => r.host === 'mcp.notes.dev')?.headers.authorization;
+  w.time += 46 * 60_000;
+  w.tool.access = 'renewed';
+  const kept = w.tool.refreshToken;
+  assert.equal(await token(), 'Bearer tokens-8', 'a renewed one that is too short is not kept');
+  w.tool.access = 'renewed8';
+  w.tool.refreshToken = kept; // the service gave out a new one with the refused answer
+  assert.equal(await token(), 'Bearer renewed8');
 });
 
 test('a sign-in that points somewhere else is refused', async (t) => {

@@ -52,6 +52,7 @@ export function createSignIn({ fetch, now = Date.now }) {
   async function start(signIn, { redirectUri: base }) {
     // Its own way back for each sign-in service, so a code from one is never taken to another.
     const redirectUri = `${base}/${b64(createHash('sha256').update(signIn.issuer).digest()).slice(0, 22)}`;
+    if (!signIn.says) throw new ToolError('no_issuer', "That tool's sign-in doesn't say where you're coming back from, so archie can't use it safely yet. A key may work.");
     if (!signIn.register) throw new ToolError('no_sign_in', "That tool only lets apps it already knows sign in, so archie can't yet. A key may work.");
     let r;
     try {
@@ -66,7 +67,7 @@ export function createSignIn({ fetch, now = Date.now }) {
     const q = { response_type: 'code', client_id: client.client_id, redirect_uri: redirectUri, state, resource: signIn.resource,
       code_challenge: b64(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', ...(signIn.scopes.length ? { scope: signIn.scopes.join(' ') } : {}) };
     for (const [k, v] of Object.entries(q)) to.searchParams.set(k, v);
-    return { url: to.href, state, pending: { issuer: signIn.issuer, says: signIn.says, verifier, redirectUri, clientId: client.client_id, clientSecret: client.client_secret ?? null, token: signIn.token, resource: signIn.resource } };
+    return { url: to.href, state, pending: { issuer: signIn.issuer, verifier, redirectUri, clientId: client.client_id, clientSecret: client.client_secret ?? null, token: signIn.token, resource: signIn.resource } };
   }
 
   async function ask(p, form) {
@@ -88,8 +89,11 @@ export function createSignIn({ fetch, now = Date.now }) {
       expiresAt: seconds > 0 ? new Date(now() + seconds * 1000) : null,
     };
   }
-  /** Did they come back from the service we sent them to? By the way back, and by its name if it says it. */
-  const from = (pending, { redirectUri, iss }) => redirectUri === pending.redirectUri && (iss == null ? !pending.says : iss === pending.issuer);
+  /**
+   * Did they come back from the service we sent them to? It has to say so itself (RFC 9207). The way back alone proves
+   * nothing: another service can register the same one and pass someone else's code along.
+   */
+  const from = (pending, { redirectUri, iss }) => redirectUri === pending.redirectUri && typeof iss === 'string' && iss === pending.issuer;
 
   return {
     look,
