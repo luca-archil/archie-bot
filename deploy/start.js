@@ -22,15 +22,16 @@ const ANSWER_MS = 2000; // a health check's patience with gateway and web; hosts
 const BEAT_MS = 20_000; // the worker speaks up every 5 s
 const STARTUP_MS = 20_000;
 const UNHEALTHY_MS = 60_000;
+const FIRST_HEALTH_MS = 90_000;
 const STARTUP_REQUESTS = 64;
 const SLACK_BODY_MAX = 256 * 1024;
 const STOP_MS = 27_000; // the worker takes up to 25 s to finish what it is doing; hosts usually allow 30 s
 
 /**
- * @param {{ env?: Record<string, string|undefined>, apps?: Record<'gateway'|'worker'|'web', string>, stopMs?: number, answerMs?: number, beatMs?: number, startupMs?: number, unhealthyMs?: number, watchdogMs?: number, log?: (line: string) => void }} [o]
+ * @param {{ env?: Record<string, string|undefined>, apps?: Record<'gateway'|'worker'|'web', string>, stopMs?: number, answerMs?: number, beatMs?: number, startupMs?: number, unhealthyMs?: number, firstHealthMs?: number, watchdogMs?: number, log?: (line: string) => void }} [o]
  * @returns {{ server: http.Server, stop(): void, done: Promise<number> }}   done: the exit code
  */
-export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, unhealthyMs = UNHEALTHY_MS, watchdogMs = 5000, log = console.log } = {}) {
+export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
   const port = Number(env.PORT || 8080);
   const origin = env.ARCHIE_WEB_URL || `http://localhost:${port}`;
   if (env.ARCHIE_SANDBOX_IMAGE_ID?.trim() && env.ARCHIE_SANDBOX_IMAGE_ID.trim() === env.ARCHIE_GATE_PASSED_IMAGE_ID?.trim() && !env.ARCHIL_API_KEY?.trim()) {
@@ -167,6 +168,8 @@ export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answer
     stopping = true;
     clearInterval(watchdog);
     if (stopPeer) stopPeer();
+    clearTimeout(firstHealth);
+    clearInterval(logPrune);
     for (const request of waiting) request.cancel();
     for (const child of running.values()) child.kill('SIGTERM');
     const late = setTimeout(() => { for (const child of running.values()) child.kill('SIGKILL'); }, stopMs);
@@ -180,6 +183,12 @@ export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answer
   const report = (line) => { log(line); saveLog?.(`${line}\n`); };
   const failed = (why) => { if (!stopping) { report(`start: ${why}, stopping everything`); code = 1; stop(); } };
   let everHealthy = false;
+  const firstHealth = setTimeout(() => {
+    if (!everHealthy) failed('startup did not become healthy');
+  }, firstHealthMs);
+  firstHealth.unref();
+  const logPrune = saveLog && setInterval(() => saveLog(), 60_000);
+  logPrune?.unref();
   let unhealthySince;
   let checking = false;
   const watchdog = setInterval(async () => {
@@ -253,7 +262,7 @@ function diskLogs(folder, log) {
         }
         day = today;
       }
-      appendFileSync(join(folder, `${day}.log`), chunk, { mode: 0o600 });
+      if (chunk !== undefined) appendFileSync(join(folder, `${day}.log`), chunk, { mode: 0o600 });
       reported = false;
     } catch {
       if (!reported) log('start: could not save service logs');
