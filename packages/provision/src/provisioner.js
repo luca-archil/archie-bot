@@ -206,7 +206,7 @@ export function createProvisioner({
     return s;
   }
 
-  async function wake(user, lease) {
+  async function wake(user, lease, claim) {
     const look = async () => {
       const s = await ownedSandbox(user);
       if (!s) throw new Error(`user ${user.id} has no sandbox`);
@@ -216,7 +216,7 @@ export function createProvisioner({
     const { s, mounts } = await look();
     if (s.status === 'running') return assertUp(s, mounts);
     // Looked at again inside: a run in another process may have woken it while this one waited its turn.
-    return lease.act(async (send) => wakeFrom(user, await look(), send));
+    return lease.act(async (send) => wakeFrom(user, await look(), send), { claim });
   }
   async function wakeFrom(user, { s, bots, mounts }, send) {
     if (s.status === 'running') return assertUp(s, mounts);
@@ -232,12 +232,30 @@ export function createProvisioner({
     }
     throw new Error(`sandbox ${s.id} is ${s.status}; try again shortly`);
   }
-  /** Concurrent runs of one user share a single wake-up. */
-  function wakeOnce(user, lease) {
-    if (!waking.has(user.id)) {
-      waking.set(user.id, wake(user, lease).finally(() => waking.delete(user.id)));
+  /**
+   * Concurrent runs of one user share a single wake-up. It goes on for as long as one of them still has its claim (one
+   * without a claim always does), which is looked at before each change.
+   */
+  async function wakeOnce(user, lease, claim = async () => {}) {
+    for (;;) {
+      let w = waking.get(user.id);
+      if (!w) {
+        w = { claims: new Set(), gaveUp: null };
+        const { claims } = w;
+        w.done = wake(user, lease, async () => {
+          for (const c of claims) {
+            try { await c(); return; } catch (err) { claims.delete(c); w.gaveUp = err; }
+          }
+          throw w.gaveUp;
+        }).finally(() => waking.delete(user.id));
+        waking.set(user.id, w);
+      }
+      w.claims.add(claim);
+      try { return await w.done; } catch (err) {
+        if (err !== w.gaveUp) throw err;
+        await claim(); // the others had lost theirs; if ours is good, we wake it ourselves
+      }
     }
-    return waking.get(user.id);
   }
 
   /** One attempt to end a run in a running sandbox. True only when the sandbox confirms nothing of it is left. */
@@ -273,7 +291,7 @@ export function createProvisioner({
    * the sandbox the run was launched in. A paused one is resumed for it, since pausing keeps processes.
    * runId: only the launches of that run, and then one that is still someone's work isn't over either.
    */
-  async function settleEarlier(user, lease, { botId = null, runId = null } = {}) {
+  async function settleEarlier(user, lease, { botId = null, runId = null, claim } = {}) {
     if (lease.leftover) {
       // An earlier holder sent a change and never heard back. Its time is up; what matters is where it left the sandbox.
       const s = await ownedSandbox(user);
@@ -293,7 +311,7 @@ export function createProvisioner({
       let cause;
       try {
         let s = assertOwned(await api.getSandbox(run.sandboxId), user);
-        if (s?.status === 'paused' && s.id === user.sandboxId) s = await wakeOnce(user, lease);
+        if (s?.status === 'paused' && s.id === user.sandboxId) s = await wakeOnce(user, lease, claim);
         over = !s || DOWN.has(s.status) || await endRun(s.id, run.handle);
         if (over) await store.removeLaunch(run.handle);
       } catch (err) {
@@ -481,7 +499,7 @@ export function createProvisioner({
      * can't be confirmed within settle.waitMs, the run is unresolved: `unresolved: true` next to its result, or an
      * UnresolvedRunError if there is none.
      * approvedOnly: refuse a sandbox whose image hasn't passed the gate. Set it wherever a real login or key is used.
-     * claim: called before the sandbox is woken and right before the bot is started; if it throws, that doesn't happen. signal: ends the run.
+     * claim: called before each change that wakes the sandbox and right before the bot is started; if it throws, that doesn't happen. signal: ends the run.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
@@ -494,11 +512,11 @@ export function createProvisioner({
         const user = await loadUser(userId);
         if (approvedOnly) needApproved(user.sandboxImageId);
         await claim?.();
-        await settleEarlier(user, lease, { botId });
+        await settleEarlier(user, lease, { botId, claim });
         const ownKey = !!await claudeKey(userId);
         const t0 = Date.now();
         await claim?.();
-        const s = await wakeOnce(user, lease);
+        const s = await wakeOnce(user, lease, claim);
         const wakeMs = Date.now() - t0;
         const botDir = names.botPath(botId);
         const handle = randomUUID();

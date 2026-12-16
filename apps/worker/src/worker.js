@@ -110,7 +110,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
           const now = wanted;
           wanted = null;
           nextAt = Date.now() + editMs;
-          if (now) await surface.edit(shown, now).catch((err) => { if (!err.refused) maybe = { text: now, err }; }); // only a preview
+          if (now && !claim.signal.aborted) await surface.edit(shown, now, claim).catch((err) => { if (!err.refused) maybe = { text: now, err }; }); // only a preview
         }
       })().finally(() => { editing = null; });
     };
@@ -121,9 +121,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
     const finalEdit = async (text) => {
       let unclear = maybe?.text === text ? maybe.err : null;
       for (let i = 0; ; i++) {
-        try { return await surface.edit(shown, text); } catch (err) {
+        await claim.check();
+        try { return await surface.edit(shown, text, claim); } catch (err) {
+          if (err instanceof ClaimLost) throw err;
           if (!err.refused) unclear = err;
-          if (!unclear || i >= 3 || claim.signal.aborted) throw unclear ?? err;
+          if (!unclear || i >= 3) throw unclear ?? err;
           await new Promise((r) => { setTimeout(r, editMs * 2 ** i); });
         }
       }
@@ -132,9 +134,20 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
       wanted = null;
       await editing;
       const [head, ...more] = surface.parts(text);
-      // Only if the edit was refused: after any other failure the reply may be there already.
-      await (shown ? finalEdit(head).catch((err) => { if (!err.refused) throw err; return claim.check().then(() => surface.reply(to, head)); }) : surface.reply(to, head));
-      for (const part of more) { await claim.check(); await surface.reply(to, part); }
+      // The claim is looked at before everything that is sent: waiting for Slack can take longer than it lasts.
+      const post = async (part) => { await claim.check(); await surface.reply(to, part, claim); };
+      let failure = null;
+      if (!shown) await post(head);
+      else {
+        await finalEdit(head).catch((err) => {
+          if (err instanceof ClaimLost) throw err;
+          // Only if the edit was refused: after any other failure it may be there already. The rest is still worth posting.
+          if (err.refused) return post(head);
+          failure = err;
+        });
+      }
+      for (const part of more) await post(part);
+      if (failure) throw failure;
     };
     const end = (status, error = null) => rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, status, error]);
     const tell = async (text) => { try { await answer(text); return null; } catch (err) { if (err instanceof ClaimLost) throw err; log('reply not delivered', { run: run.id, error: err.message }); return 'reply not delivered'; } };

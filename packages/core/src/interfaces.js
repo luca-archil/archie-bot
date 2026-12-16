@@ -21,8 +21,9 @@
  * @property {string} name
  * @property {(req: object) => Promise<Incoming|null>} receive   verify + normalize an incoming event (null = ignore)
  * @property {(text: string) => string[]} parts   cut a long text into messages of a size it takes, at least one
- * @property {(target: object, text: string) => Promise<object>} reply   post into a thread; returns what edit() takes
- * @property {(message: object, text: string) => Promise<void>} edit     replace a posted message's text. An error has
+ * @property {(target: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} reply   post into a
+ *   thread; returns what edit() takes. check: called before it is sent again by itself; stops that by throwing
+ * @property {(message: object, text: string, o?: { check?: () => Promise<void> }) => Promise<void>} edit     replace a posted message's text. An error has
  *   `refused: true` if it surely wasn't done; otherwise it may have been
  * @property {(target: object, text: string) => Promise<void>} whisper   post in a thread so only one person sees it
  * @property {(userRef: object, text: string) => Promise<object>} dm

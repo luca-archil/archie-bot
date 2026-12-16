@@ -244,6 +244,38 @@ test('two processes that both find the sandbox paused wake it once', async () =>
   assert.equal(changes(w).filter((m) => m === 'resumeSandbox').length, 1);
 });
 
+test('a claim that runs out while the paused sandbox is looked up does not wake it; another run with a good one still does', async () => {
+  const gone = new Error('not yours any more');
+  for (const others of ['none', 'joins', 'was first']) {
+    const w = await pair();
+    const other = others === 'none' ? null : (await db.query("INSERT INTO bots (user_id, name) VALUES ($1, 'other') RETURNING id", [w.userId])).rows[0].id;
+    if (other) await w.web.addBot(w.userId, other);
+    await w.web.pauseUser(w.userId);
+    const resumes = () => changes(w).filter((m) => m === 'resumeSandbox').length;
+    const was = resumes();
+    let lost = false;
+    let looked;
+    const { getSandbox } = w.api;
+    let n = 0;
+    // The lookup right before the change is the second one of a wake.
+    w.api.getSandbox = async (...a) => { if (++n === 2) await new Promise((r) => { looked = r; }); return getSandbox(...a); };
+    const mine = { ...up, claim: async () => { if (lost) throw gone; } };
+    const good = () => w.web.runBot(w.userId, other, { ...up, claim: async () => {} });
+    const first = others === 'was first' ? good() : w.web.runBot(w.userId, w.botId, mine);
+    first.catch(() => {});
+    await until(() => looked);
+    const second = others === 'joins' ? good() : others === 'was first' ? w.web.runBot(w.userId, w.botId, mine) : null;
+    second?.catch(() => {});
+    await sleep(50);
+    lost = true;
+    looked();
+    const [bad, ok] = others === 'was first' ? [second, first] : [first, second];
+    await assert.rejects(bad, gone);
+    if (ok) assert.equal((await ok).result.status, 'succeeded');
+    assert.equal(resumes() - was, ok ? 1 : 0, others);
+  }
+});
+
 test('approvedOnly: a run is refused in a sandbox whose image has not passed the gate', async () => {
   const w = await pair();
   await db.query("UPDATE users SET sandbox_image_id = 'older' WHERE id = $1", [w.userId]);

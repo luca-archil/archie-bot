@@ -300,6 +300,41 @@ test("a worker that lost its run while Slack was slow leaves the next run's sess
   assert.equal((await db.query('SELECT claude_signed_in FROM users WHERE id = $1', [id])).rows[0].claude_signed_in, true);
 });
 
+test('a worker that lost its run while a preview was on its way does not send the answer any more', async (t) => {
+  const w = await start(t, { bot: ({ say }) => say('thinking') });
+  const { who } = await w.person('notes');
+  const p = cutOff('UPDATE runs');
+  let release;
+  const edits = [];
+  const slow = { ...w.surfaces.slack, edit: async (m, text, o) => { edits.push(text); if (text === 'thinking') await new Promise((r) => { release = r; }); return w.surfaces.slack.edit(m, text, o); } };
+  const old = await w.work({ db: p, surfaces: { slack: slow }, leaseMs: 400 });
+  await w.send(w.fake.dmFrom(who, 'one', { ts: '18.1' }));
+  await until(() => release);
+  p.cut = true;
+  await w.work({ leaseMs: 400 });
+  await until(() => told(w, who, '18.1'));
+  release();
+  await old.stop({ graceMs: 2000 });
+  assert.deepEqual(edits, ['thinking']);
+  assert.ok(!w.fake.texts(`D${who}`, '18.1').includes('did: one'));
+});
+
+test('when the start of a long answer may not have arrived, the rest is posted, and the run says so', async (t) => {
+  const long = Array.from({ length: 900 }, (_, i) => `line ${i}`).join('\n');
+  const w = await start(t, { bot: () => ({ reply: long }) });
+  const { who, id } = await w.person('notes');
+  let n = 0;
+  w.surfaces.slack.edit = async () => { throw Object.assign(new Error('x'), { refused: n++ > 0 }); };
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'one', { ts: '19.1' }));
+  const parts = w.surfaces.slack.parts(long);
+  assert.ok(parts.length > 2);
+  await until(() => w.fake.texts(`D${who}`, '19.1').length === parts.length);
+  await idle();
+  assert.deepEqual(w.fake.texts(`D${who}`, '19.1').slice(1), parts.slice(1));
+  assert.equal((await db.query('SELECT error FROM runs WHERE user_id = $1', [id])).rows[0].error, 'reply not delivered');
+});
+
 test('what a dead worker or a dead sign-in left running is ended also when nobody writes again', async (t) => {
   const w = await start(t);
   const { who, id } = await w.person('notes');

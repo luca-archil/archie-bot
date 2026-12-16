@@ -45,7 +45,8 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
     if (got.length !== want.length || !timingSafeEqual(got, want)) throw new NotFromSlack('bad signature');
   }
 
-  async function call(method, body) {
+  /** check: called before it is sent again; stops that by throwing. */
+  async function call(method, body, { check } = {}) {
     if (!botToken) throw new Error('no Slack bot token');
     for (let tries = 0; ; tries++) {
       const res = await fetch(`https://slack.com/api/${method}`, {
@@ -56,6 +57,7 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
       if (res.status === 429 && tries < 3) {
         const s = Number(res.headers.get('retry-after'));
         await new Promise((r) => { setTimeout(r, Math.min(Number.isFinite(s) && s >= 0 ? s : 1, 30) * 1000); });
+        await check?.();
         continue;
       }
       const answer = await res.json().catch(() => null);
@@ -65,8 +67,8 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
       return answer;
     }
   }
-  const post = (channel, thread, text) => call('chat.postMessage', {
-    channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}) });
+  const post = (channel, thread, text, o) => call('chat.postMessage', {
+    channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}) }, o);
 
   return {
     name: 'slack',
@@ -105,12 +107,12 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
     parts: (text) => split(text),
 
     /** Post in a thread. Returns what edit() needs. */
-    async reply({ channelId, threadId }, text) {
-      const { ts } = await post(channelId, threadId, text);
+    async reply({ channelId, threadId }, text, o) {
+      const { ts } = await post(channelId, threadId, text, o);
       return { channelId, messageId: ts };
     },
-    async edit({ channelId, messageId }, text) {
-      await call('chat.update', { channel: channelId, ts: messageId, text: escape(text) });
+    async edit({ channelId, messageId }, text, o) {
+      await call('chat.update', { channel: channelId, ts: messageId, text: escape(text) }, o);
     },
     /** Only this person sees it, in the thread they wrote in. */
     async whisper({ channelId, threadId, externalUserId }, text) {
