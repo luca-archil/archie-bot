@@ -1,7 +1,7 @@
-import { constants, createWriteStream } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { postgresTool } from './pg-tools.js';
+import { capturePair } from './backup-pair.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
@@ -42,13 +42,13 @@ async function expire(directory, now) {
   }
 }
 
-function saveDatabase(databaseUrl, destination, signal) {
-  return postgresTool('pg_dump', ['--format=custom', '--no-password'], databaseUrl, {
-    output: createWriteStream(destination, { flags: 'wx', mode: 0o600 }), signal,
-  });
+async function readVault(path) {
+  if (!path) return null;
+  try { return await readFile(path); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
-export async function nightlyBackup({ directory, databaseUrl, vaultPath, clock = Date.now, saveDump = saveDatabase, signal }) {
+export async function nightlyBackup({ directory, databaseUrl, vaultPath, clock = Date.now, capture = capturePair, signal }) {
   const now = clock();
   // If the service started before 03:00, catch up the previous night's backup.
   const scheduled = midnight(now) + NIGHT;
@@ -59,21 +59,18 @@ export async function nightlyBackup({ directory, databaseUrl, vaultPath, clock =
   const staged = await mkdtemp(join(directory, '.pending-'));
   try {
     const dump = join(staged, 'database.dump');
-    await saveDump(databaseUrl, dump, signal);
+    const vault = await capture({
+      databaseUrl, readVault: () => readVault(vaultPath),
+      output: () => createWriteStream(dump, { flags: 'wx', mode: 0o600 }), signal,
+    });
     await syncPath(dump);
-    let vault = false;
-    if (vaultPath) {
+    if (vault) {
       const snapshot = join(staged, 'vault.json');
-      try {
-        await copyFile(vaultPath, snapshot, constants.COPYFILE_EXCL);
-        await syncPath(snapshot);
-        vault = true;
-      } catch (err) {
-        if (err.code !== 'ENOENT') throw err;
-      }
+      await writeFile(snapshot, vault, { flag: 'wx', mode: 0o600 });
+      await syncPath(snapshot);
     }
     const marker = join(staged, 'complete.json');
-    await writeFile(marker, JSON.stringify({ vault }), { flag: 'wx', mode: 0o600 });
+    await writeFile(marker, JSON.stringify({ vault: !!vault }), { flag: 'wx', mode: 0o600 });
     await syncPath(marker);
     await syncPath(staged);
     signal?.throwIfAborted();

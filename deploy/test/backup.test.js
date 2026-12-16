@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { finished } from 'node:stream/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -20,7 +21,13 @@ async function fixture(t) {
     dumps: () => dumps,
     backup: (options = {}) => nightlyBackup({
       directory, vaultPath, clock: () => now,
-      saveDump: async (_, dump) => { dumps++; await writeFile(dump, 'stand-in PostgreSQL archive', { mode: 0o600 }); },
+      async capture({ readVault, output }) {
+        dumps++;
+        const stream = output();
+        stream.end('stand-in PostgreSQL archive');
+        await finished(stream);
+        return readVault();
+      },
       ...options,
     }),
   };
@@ -48,8 +55,10 @@ test('nightly backups include only the dump and sealed vault and expire after se
 test('a failed dump never looks complete and the nightly retry can succeed', async (t) => {
   const f = await fixture(t);
   await assert.rejects(f.backup({
-    saveDump: async (_, target) => {
-      await writeFile(target, 'partial');
+    async capture({ output }) {
+      const stream = output();
+      stream.end('partial');
+      await finished(stream);
       throw new Error('stand-in failure');
     },
   }), /stand-in failure/);
