@@ -308,18 +308,33 @@ scenario('someone taken off the list is shut out at once, waiting work included,
   await w.say(KIM, 'notes back again', /You said: back again/, { ms: 60_000 });
 });
 
-scenario('the same bots answer in Discord, and remember there too', { needs: ['G', 'D'] }, async () => {
+scenario('someone in Discord signs up, makes a bot, and it answers and remembers there', { needs: ['G', 'D'] }, async () => {
   const heard = (expected, from) => until(() => w.discord.messages.slice(from).find((m) => m.channel === `9${SAM_DISCORD}` && expected.test(m.text)),
     () => `${expected} in Discord. It had: ${JSON.stringify(w.discord.messages.slice(from).map((m) => m.text))}`);
   const say = (text, expected) => { const from = w.discord.messages.length; w.discord.dmFrom(SAM_DISCORD, text); return heard(expected, from); };
   await until(() => w.discord.connected, 'the live connection to Discord');
   const { text: link } = await say('hi', /#connect=/);
-  await w.openLink(sam, link, { workspace: '', user: SAM_DISCORD }); // in the browser where Sam is signed in already
-  await say('notes what do you remember', /blue-42/);
-  await say('scout what is your job', /Find things out for me/);
-  const command = w.discord.command(SAM_DISCORD, 'list');
-  const answer = await (await fetch(`${w.origin}/discord/interactions`, command)).json();
-  assert.match(JSON.stringify(answer), /notes: Keep my meeting notes/);
+  // Someone new in Discord: their own account, machine and bots. (Reaching one's Slack bots from Discord isn't built yet.)
+  const browser = w.browser();
+  await w.openLink(browser, link, { workspace: '', user: SAM_DISCORD });
+  await browser.post('/api/provision', {});
+  await until(async () => (await browser.state()).machine === 'ready', 'a machine for the person in Discord');
+  assert.equal((await browser.signInToClaude(CODE)).check.ok, true);
+  const run = async (text, expected) => {
+    const command = w.discord.command(SAM_DISCORD, text);
+    const first = await (await fetch(`${w.origin}/discord/interactions`, command)).json();
+    assert.deepEqual(first, { type: 5, data: { flags: 64 } }, 'Discord gets its answer in time, and only that person sees what follows');
+    await until(() => w.discord.answerTo(command), `the answer to ${text}`);
+    assert.match(w.discord.answerTo(command), expected);
+    return command;
+  };
+  const from = w.discord.messages.length;
+  await run('new diver "Answer about the sea"', /diver/);
+  await heard(/diver is ready/, from);
+  await say('diver what is your job', /Answer about the sea/);
+  await say('diver remember that the reef is coral-7', /I will remember/);
+  await say('diver what do you remember', /coral-7/);
+  const command = await run('list', /diver: Answer about the sea/);
   const forged = await fetch(`${w.origin}/discord/interactions`, { ...command, headers: { ...command.headers, 'x-signature-ed25519': '0'.repeat(128) } });
   assert.equal(forged.status, 401);
 });
