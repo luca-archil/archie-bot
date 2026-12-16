@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadConfig, assertImplements, SURFACE_METHODS, PROVIDER_METHODS } from '@archie/core';
+import { loadConfig, allowList, assertImplements, SURFACE_METHODS, PROVIDER_METHODS } from '@archie/core';
 
 test('loadConfig: defaults and undecided inputs reported as missing', () => {
   const c = loadConfig({});
   assert.equal(c.gateway.port, 8080);
   assert.match(c.databaseUrl, /^postgres:\/\//);
-  assert.deepEqual(c.missing, ['ARCHIL_REGION', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_WEB_URL', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'DISCORD_APP_ID']);
+  assert.deepEqual(c.missing, ['ARCHIL_API_KEY', 'ARCHIL_REGION', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_WEB_URL', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'DISCORD_APP_ID', 'ARCHIE_ALLOWED_PEOPLE']);
   assert.ok(Object.isFrozen(c));
   assert.deepEqual(c.runtime, { model: 'claude-opus-5-5', effort: 'medium' });
 });
@@ -27,10 +27,36 @@ test('loadConfig: reads env and rejects a bad port', () => {
   }
 });
 
+test('loadConfig: bots are ready only with a key and the image that passed, and the key itself is not kept', () => {
+  const env = { ARCHIL_API_KEY: 'not-a-real-key', ARCHIL_REGION: 'r', ARCHIE_SANDBOX_IMAGE_ID: 'i', ARCHIE_GATE_PASSED_IMAGE_ID: 'i' };
+  const c = loadConfig(env);
+  assert.equal(c.archil.ready, true);
+  assert.ok(!JSON.stringify(c).includes('not-a-real-key'));
+  for (const k of Object.keys(env)) assert.equal(loadConfig({ ...env, [k]: ' ' }).archil.ready, false, k);
+  assert.equal(loadConfig({ ...env, ARCHIE_GATE_PASSED_IMAGE_ID: 'other' }).archil.ready, false);
+});
+
+test('allowed people: only those listed, and nobody when there is no list', () => {
+  const { allowed } = loadConfig({ ARCHIE_ALLOWED_PEOPLE: 'slack:U0123ABC, discord:123456789\nslack:W9' });
+  assert.deepEqual(allowed, ['slack:U0123ABC', 'discord:123456789', 'slack:W9']);
+  const may = allowList(allowed);
+  assert.equal(may({ surface: 'slack', externalUserId: 'U0123ABC' }), true);
+  assert.equal(may({ surface: 'discord', externalUserId: '123456789' }), true);
+  assert.equal(may({ surface: 'discord', externalUserId: 'U0123ABC' }), false);
+  assert.equal(may({ surface: 'slack', externalUserId: 'U0123' }), false);
+  for (const nobody of [allowList(), allowList(loadConfig({}).allowed), allowList(loadConfig({ ARCHIE_ALLOWED_PEOPLE: ' , ' }).allowed)]) {
+    assert.equal(nobody({ surface: 'slack', externalUserId: 'U0123ABC' }), false);
+    assert.equal(nobody({}), false);
+  }
+  for (const bad of ['U0123ABC', 'slack:*', '*', 'slack:', 'slack:someone', 'discord:U0123ABC', 'teams:U1', 'slack:U1;slack:U2']) {
+    assert.throws(() => loadConfig({ ARCHIE_ALLOWED_PEOPLE: bad }), /ARCHIE_ALLOWED_PEOPLE/, bad);
+  }
+});
+
 test('assertImplements: accepts complete adapters, names what is missing', () => {
-  const surface = { name: 'fake', receive: async () => null, parts: (x) => [x], reply: async () => ({}), edit: async () => {}, whisper: async () => {}, dm: async () => ({}) };
+  const surface = { name: 'fake', receive: async () => null, answer: (text) => ({ text }), post: async () => ({}), card: async () => ({}), parts: (x) => [x], reply: async () => ({}), edit: async () => {}, whisper: async () => {}, dm: async () => ({}) };
   assert.equal(assertImplements('Surface', surface, SURFACE_METHODS), surface);
-  assert.throws(() => assertImplements('Surface', { name: 'half', receive() {} }, SURFACE_METHODS), /missing parts, reply, edit, whisper, dm/);
+  assert.throws(() => assertImplements('Surface', { name: 'half', receive() {} }, SURFACE_METHODS), /missing answer, parts, reply, post, card, edit, whisper, dm/);
   assert.throws(() => assertImplements('Provider', { step() {} }, PROVIDER_METHODS), /missing name/);
   assert.throws(() => assertImplements('Provider', { name: 'p', run() {} }, PROVIDER_METHODS), /missing step/);
 });

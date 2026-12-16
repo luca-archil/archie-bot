@@ -19,6 +19,7 @@ export const USAGE_KINDS = Object.freeze(['model_tokens', 'sandbox_seconds', 'ex
  * @property {string} id
  * @property {string|null} displayName
  * @property {string} plan                 'free' until billing is decided
+ * @property {string|null} timeZone        an IANA name; null: not known yet, taken as UTC
  * @property {string|null} profileDiskId   Archil disk with the shared user profile (archie-u-<id>)
  * @property {string|null} homeDiskId      Archil disk holding ~/.claude (archie-h-<id>); mounted only by the user's sandbox
  * @property {string|null} sandboxId       the user's Archil sandbox (archie-s-<id>), which runs all their bots
@@ -43,7 +44,8 @@ export const USAGE_KINDS = Object.freeze(['model_tokens', 'sandbox_seconds', 'ex
  * @property {string} job        what this bot is for (seeds memory/job.md)
  * @property {string|null} diskId      Archil disk (archie-b-<id>)
  * @property {string|null} sandboxId   unused since decision 6 (one sandbox per user: User.sandboxId)
- * @property {object|null} homeChannel  where background runs post: { surface, workspaceId, channelId }
+ * @property {object|null} homeChannel  where background runs post: { surface, workspaceId, channelId }, or
+ *   { surface, workspaceId, externalUserId } for a private message to the owner, which it starts as
  * @property {Date} createdAt
  * @property {Date|null} deletedAt
  */
