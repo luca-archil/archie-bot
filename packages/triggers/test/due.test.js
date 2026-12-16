@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFile } from 'node:fs/promises';
-import { connect, migrateUp } from '@archie/db';
+import { connect, migrateDown, migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createDuePicker, createTriggerStore, createWakeStep, triggerCommand, triggerRoutes } from '../src/index.js';
-
-const wakes = (direction) => readFile(new URL(`../migrations/0006_wakes.${direction}.sql`, import.meta.url), 'utf8');
 
 async function fixture(t, time = '2027-03-12T17:00:00Z') {
   const db = await openTestDb();
   t.after(() => db.close());
   await migrateUp(db);
-  // Stand in for Groundwork's timezone column until migration 0005 lands.
-  await db.exec("ALTER TABLE users ADD COLUMN time_zone text");
-  await db.exec(await wakes('up'));
   const { rows: [user] } = await db.query("INSERT INTO users (time_zone) VALUES ('America/Los_Angeles') RETURNING id");
   const { rows: [other] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
   const { rows: [bot] } = await db.query(
@@ -187,9 +181,9 @@ test('web routes enforce ownership and the wake migration rolls back cleanly', a
   assert.deepEqual(await call('list', f.user, {}), { triggers: [{ ...trigger, botName: 'helper' }] });
   assert.deepEqual(await call('delete', f.other, { id: trigger.id, kind: 'watch' }), { error: 'not_found' });
   assert.deepEqual(await call('delete', f.user, { id: trigger.id, kind: 'watch' }), { ok: true });
-  await f.db.exec(await wakes('down'));
+  assert.deepEqual(await migrateDown(f.db), ['0006']);
   assert.equal((await f.db.query("SELECT to_regclass('background_run_days') AS name")).rows[0].name, null);
-  await f.db.exec(await wakes('up'));
+  assert.deepEqual(await migrateUp(f.db), ['0006']);
   assert.deepEqual(await call('list', f.user, {}), { triggers: [] });
 });
 

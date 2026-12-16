@@ -4,8 +4,10 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { allowList } from '@archie/core';
+import { createRouter } from '@archie/gateway/router';
 import { migrateUp } from '@archie/db';
 import { createWorker } from '@archie/worker';
+import { STEPS } from '../src/steps/index.js';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -38,9 +40,11 @@ async function start(t, { steps = [], allowed = () => true, result = {}, run, ho
   const logged = [];
   const worker = createWorker({ db, provisioner, onboarding: {}, surfaces: { discord }, origin: 'https://a.example', allowed, steps, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs: 2000, editMs: 1, retryMs: 20 });
   t.after(() => worker.stop({ graceMs: 500 }));
+  // These tests assert queue order. Distinct timestamps keep it independent of UUID tie-breaking.
+  let queuedAt = Date.now();
   const queue = async (text, { asked = false, notBefore = null } = {}) => (await one(
-    'INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, not_before) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
-    [user, bot, asked ? 'message' : 'schedule', JSON.stringify({ kind: 'message', text }), asked ? JSON.stringify({ surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't' }) : null, notBefore])).id;
+    'INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, not_before, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id',
+    [user, bot, asked ? 'message' : 'schedule', JSON.stringify({ kind: 'message', text }), asked ? JSON.stringify({ surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't' }) : null, notBefore, new Date(queuedAt++)])).id;
   const status = async (id) => one('SELECT status, error, attempts, not_before FROM runs WHERE id = $1', [id]);
   const over = (id) => until(async () => !['queued', 'running'].includes((await status(id)).status), 'the run is over');
   return { posted, ran, who, user, bot, worker, queue, status, over, logged };
@@ -137,4 +141,26 @@ test('runs of someone who is no longer on the list are dropped, and with no list
     assert.deepEqual([w.ran, w.posted], [[], []]);
     await w.worker.stop();
   }
+});
+
+test('a task added by the default gateway command is picked up by the default worker steps', async (t) => {
+  const w = await start(t, { steps: STEPS });
+  await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
+  const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+  const due = new Date(Date.now() + 60_000).toISOString();
+  const command = {
+    kind: 'command', dedupeKey: 'stand-in:task', surface: 'discord', workspaceId: '', externalUserId: w.who,
+    text: `task add notes ${due} | send reminder`,
+  };
+  const { answer } = await route(command);
+  assert.match(answer, /^Task added/);
+  assert.equal((await route(command)).answer, answer);
+  const trigger = await one('UPDATE triggers SET next_run_at = now() WHERE bot_id = $1 RETURNING id', [w.bot]);
+  await w.worker.start();
+  const run = await until(() => one("SELECT id, reply_to, background_budget_day FROM runs WHERE trigger_id = $1 AND status = 'succeeded'", [trigger.id]));
+  assert.equal(run.reply_to, null);
+  assert.ok(run.background_budget_day);
+  assert.deepEqual(w.ran, ['send reminder']);
+  assert.equal(w.posted.map((message) => message.text).join(''), 'did send reminder');
+  assert.ok(w.posted.every((message) => message.to === w.who && message.how === 'dm'));
 });
