@@ -147,6 +147,8 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
       attach(term);
       const { exitCode, unresolved } = await term.done;
       if (unresolved) throw new Error('the sign-in could not be confirmed over');
+      // The last look was at the sign-in before this one, so it's no reason to wait with the next.
+      if (exitCode === 0) checkedAt.delete(userId);
       return { exitCode };
     }),
 
