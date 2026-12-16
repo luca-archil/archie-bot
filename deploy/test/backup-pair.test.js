@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { connect } from '@archie/db';
 import { openVault } from '../../apps/web/src/vault.js';
 import { capturePair } from '../backup-pair.js';
-import { restorePair } from '../restore-pair.js';
+import { adaptRestorePrologue, restorePair } from '../restore-pair.js';
 import { postgresTool } from '../pg-tools.js';
 
 const testUrl = process.env.TEST_DATABASE_URL;
@@ -89,4 +89,20 @@ test('matching vault and SQL capture restores atomically and rejects vault chang
     assert.equal((await second.query('SELECT count(*)::int AS count FROM connections')).rows[0].count, 3);
     assert.equal((await second.query('SELECT count(*)::int AS count FROM archie_restore.receipt')).rows[0].count, 1);
   } finally { await second.close(); }
+});
+
+
+test('only the unsupported restore startup setting is omitted on PostgreSQL 16', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'archie-restore-prologue-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'fixture.sql');
+  const sql = [
+    'SET statement_timeout = 0;', 'SET idle_in_transaction_session_timeout = 0;', 'SET transaction_timeout = 0;',
+    "SET client_encoding = 'UTF8';", '', 'COPY public.data (description) FROM stdin;', 'SET transaction_timeout = 0;',
+  ].join('\n');
+  await writeFile(file, sql);
+  await adaptRestorePrologue(file, 180000);
+  assert.equal(await readFile(file, 'utf8'), sql);
+  await adaptRestorePrologue(file, 160000);
+  assert.equal(await readFile(file, 'utf8'), sql.replace('SET transaction_timeout = 0;', ' '.repeat('SET transaction_timeout = 0;'.length)));
 });

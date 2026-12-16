@@ -1,5 +1,5 @@
 import { loadConfig, allowList, stopWithLauncher } from '@archie/core';
-import { connect } from '@archie/db';
+import { connectRuntime } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { createMachines } from '@archie/web';
@@ -14,7 +14,7 @@ const { appId, teamId } = config.slack;
 const surfaces = {};
 if (appId && teamId && env.SLACK_BOT_TOKEN) surfaces.slack = createSlack({ appId, teamId, botToken: env.SLACK_BOT_TOKEN });
 if (config.discord.appId && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ appId: config.discord.appId, botToken: env.DISCORD_BOT_TOKEN });
-const db = await connect(config.databaseUrl);
+const db = await connectRuntime(config.databaseUrl);
 const { provisioner, onboarding, vault } = await createMachines({ config, env, db, log });
 const worker = createWorker({ db, log, onboarding, vault, provisioner, surfaces, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}` });
 if (!surfaces.slack) log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID and SLACK_BOT_TOKEN');
