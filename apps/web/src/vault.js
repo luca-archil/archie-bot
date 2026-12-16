@@ -4,7 +4,8 @@
 import { spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open, readFile, rename, unlink } from 'node:fs/promises';
+import fs, { readFile, rename, unlink } from 'node:fs/promises';
+import { dirname } from 'node:path';
 
 /** @param {{ file: string, key: string }} o  key: 32 random bytes as base64 (ARCHIE_VAULT_KEY) */
 export function openVault({ file, key }) {
@@ -20,7 +21,7 @@ export function openVault({ file, key }) {
   };
   /** The sidecar inode stays put while each new vault file is renamed into place. */
   async function change(fn) {
-    const lock = await open(`${file}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+    const lock = await fs.open(`${file}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
     try {
       // flock and Node share the open file description. The lock outlives
       // the helper and the kernel releases it when Node closes the handle.
@@ -40,10 +41,17 @@ export function openVault({ file, key }) {
       // lock and removes the abandoned ciphertext before writing its own.
       const tmp = `${file}.pending-write`;
       await unlink(tmp).catch((err) => { if (err.code !== 'ENOENT') throw err; });
-      const handle = await open(tmp, 'wx', 0o600);
+      const handle = await fs.open(tmp, 'wx', 0o600);
       try {
-        try { await handle.writeFile(JSON.stringify(all)); } finally { await handle.close(); }
-        await rename(tmp, file);
+        try {
+          await handle.writeFile(JSON.stringify(all));
+          await handle.sync();
+        } finally { await handle.close(); }
+        const directory = await fs.open(dirname(file), constants.O_RDONLY | constants.O_DIRECTORY);
+        try {
+          await rename(tmp, file);
+          await directory.sync();
+        } finally { await directory.close(); }
       } catch (err) {
         await unlink(tmp).catch(() => {});
         throw err;

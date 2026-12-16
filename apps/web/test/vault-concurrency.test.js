@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import fs, { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -58,4 +58,38 @@ test('web saves and worker deletions survive two processes rewriting the vault',
     assert.equal(await vault.get(`worker/${i}`), `fixture-${i}`);
     assert.equal(await vault.get(`removed/${i}`), null);
   }
+});
+
+test('the vault syncs ciphertext before replacing the file and syncs its directory after', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'archie-vault-sync-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const file = join(folder, 'keys.json');
+  const vault = openVault({ file, key: fixtureKey });
+  await vault.set('owner', 'previous-fixture');
+  const syncs = [];
+  let failWrite = true;
+  const realOpen = fs.open;
+  t.mock.method(fs, 'open', async (...args) => {
+    const handle = await realOpen(...args);
+    const path = args[0];
+    if (path === `${file}.pending-write` || path === folder) {
+      const realSync = handle.sync.bind(handle);
+      t.mock.method(handle, 'sync', async () => {
+        syncs.push([path, await vault.get('owner')]);
+        if (failWrite) throw new Error('stand-in sync failure');
+        await realSync();
+      });
+    }
+    return handle;
+  });
+
+  await assert.rejects(vault.set('owner', 'next-fixture'), /stand-in sync failure/);
+  assert.equal(await vault.get('owner'), 'previous-fixture');
+  failWrite = false;
+  await vault.set('owner', 'next-fixture');
+  assert.deepEqual(syncs, [
+    [`${file}.pending-write`, 'previous-fixture'],
+    [`${file}.pending-write`, 'previous-fixture'],
+    [folder, 'next-fixture'],
+  ]);
 });
