@@ -1,9 +1,9 @@
-// "Delete everything, account included": the checks at the end of L2 in the plan. Waits for that piece and the ones
-// whose things it removes. Written against the plan, so expect to correct names (see `wording`) when they land.
+// "Delete everything, account included": the checks at the end of L2 in the plan. Saved facts and connected tools join
+// in once those pieces are here.
 // Not covered: a crash right after a tool was asked to take back its sign-in (the stand-in for that comes with C).
 import assert from 'node:assert/strict';
 import { after, before } from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createConnectLink } from '@archie/web/access';
 import { openVault } from '@archie/web';
@@ -11,7 +11,8 @@ import { sleep, startWorld, tokenIn, until } from './app.js';
 import { missing, playIn, scenario, wording } from './pieces.js';
 
 const [KIM, LEE, MAX, LOU] = ['U2', 'U3', 'U4', 'U5'];
-const needs = ['G', 'W', 'M', 'C', 'L', 'L2'];
+const needs = ['G', 'W', 'L', 'L2'];
+const here = (p) => !missing([p]).length; // facts and tools are part of it once those pieces are here
 const [DELETE, YES] = wording.deleteAccount;
 const apiKey = (name) => `sk-ant-api03-${name.repeat(12)}`.slice(0, 80);
 let w;
@@ -29,7 +30,7 @@ after(() => w?.close(), { timeout: 60_000 });
 
 const one = async (sql, args) => (await w.db.query(sql, args)).rows[0];
 const userId = async (user) => (await one('SELECT user_id AS id FROM identities WHERE external_user_id = $1', [user]))?.id;
-const saved = async () => Object.keys(JSON.parse(await readFile(path.join(w.base, 'vault.json'), 'utf8').catch(() => '{}')));
+const saved = async () => Object.keys(JSON.parse(await readFile(path.join(w.base, 'vault.json'), 'utf8').catch((err) => { if (err.code === 'ENOENT') return '{}'; throw err; })));
 const dms = (user, expected, from = 0) => w.slack.messages.slice(from).filter((m) => m.channel === `D${user}` && expected.test(m.text));
 
 /** Everything recorded for a person, by exact id. */
@@ -73,19 +74,29 @@ async function settleIn(user) {
   await w.newBot(user, 'scout', 'Find things out');
   await w.command(user, wording.schedule('notes', 'daily 09:00', 'Send me the day plan'));
   await w.command(user, wording.watch('scout', w.providers.page.url, 'Tell me the news'));
-  const from = w.slack.messages.length;
-  await w.say(user, 'notes run: archie remember-about-user "I am left-handed"', /.*/);
-  await w.heard(`D${user}`, /I am left-handed/, { from });
-  await w.press(user, 'Save');
-  await browser.post(...wording.connect);
-  await browser.post(...wording.enable('scout'));
+  if (here('M')) {
+    const from = w.slack.messages.length;
+    await w.say(user, 'notes run: archie remember-about-user "I am left-handed"', /.*/);
+    await w.heard(`D${user}`, /I am left-handed/, { from });
+    await w.press(user, 'Save');
+    await w.say(user, 'scout what do you know about me', /left-handed/); // really saved
+  }
+  if (here('C')) {
+    await browser.post(...wording.connect);
+    await browser.post(...wording.enable('scout'));
+  }
   await browser.post('/api/claude/key', { key: apiKey(user) });
   const r = await recorded(user);
   assert.equal(r.bots.length, 2);
   assert.equal(atArchil(r).length, 5, 'a machine and four disks');
-  assert.ok(r.keys.length >= 2, 'a key of their own and one for the tool');
+  assert.ok(r.keys.length >= (here('C') ? 2 : 1), 'a key of their own, and one for the tool');
   assert.equal((await one('SELECT count(*)::int AS n FROM triggers WHERE bot_id IN (SELECT id FROM bots WHERE user_id = $1)', [r.id])).n, 2);
-  return { browser, ...r };
+  // The first look at the page is over, and nothing wakes by itself until a scenario says so.
+  await until(() => one("SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id WHERE b.user_id = $1 AND t.kind = 'watch' AND t.last_hash IS NOT NULL AND t.watch_claim IS NULL", [r.id]), 'the first look at the page');
+  await w.db.query("UPDATE triggers SET next_run_at = now() + interval '1 day' WHERE bot_id IN (SELECT id FROM bots WHERE user_id = $1)", [r.id]);
+  const tools = await one('SELECT count(*)::int AS n FROM bot_connections WHERE bot_id IN (SELECT id FROM bots WHERE user_id = $1)', [r.id]);
+  assert.equal(tools.n, here('C') ? 1 : 0, 'the tool is on for one bot');
+  return { browser, had: { fact: here('M'), tool: tools.n === 1 }, ...r };
 }
 
 /** Nothing is left of them, and they can't get back in with what they had. */
@@ -101,7 +112,6 @@ const makeDue = (id) => w.db.query("UPDATE triggers SET next_run_at = now() - in
 
 scenario('deleting an account: first, someone else who must not notice', { needs, base: true }, async () => {
   ({ browser: kim } = await settleIn(KIM));
-  await w.db.query("UPDATE triggers SET next_run_at = now() + interval '1 day' WHERE bot_id IN (SELECT id FROM bots WHERE user_id = $1)", [await userId(KIM)]); // so they stay as they are
   kimBefore = await belongings(KIM);
 });
 
@@ -111,13 +121,13 @@ scenario('deleting an account needs the exact words, from the page itself, and o
   const mine = await belongings(LEE);
   const refused = async (body, from) => {
     const r = await lee.browser.try(DELETE, body, from);
-    assert.ok(r.status >= 400 && r.status < 500, `${JSON.stringify(body)} from ${from ?? 'the page'}: HTTP ${r.status}`);
+    assert.ok(r.status < 500 && r.body?.error, `${JSON.stringify(body)} from ${from ?? 'the page'}: HTTP ${r.status} ${JSON.stringify(r.body)}`);
   };
   for (const body of [{}, { confirm: '' }, { confirm: true }, { confirm: 'yes' }, { confirm: `${YES.confirm}s` }]) await refused(body);
   await refused(YES, 'https://elsewhere.e2e.test');
   const other = await userId(KIM);
   for (const name of ['id', 'userId', 'user_id']) await refused({ ...YES, [name]: other });
-  assert.notEqual((await w.browser().try(DELETE, YES)).status, 200, 'not signed in');
+  assert.deepEqual((await w.browser().try(DELETE, YES)).body, { error: 'signed_out' });
   await sleep(2000);
   assert.deepEqual(await belongings(LEE), mine);
   assert.deepEqual(await belongings(KIM), kimBefore);
@@ -139,17 +149,20 @@ scenario('deleting an account goes on after a crash at every step, and leaves no
     ['the profile disk', noDisk(lee.profile)],
     ['the login disk', noDisk(lee.login)],
     ['the saved keys', async () => !(await saved()).some((k) => lee.keys.includes(k))],
-    ['the sign-in links', noRows('SELECT 1 FROM connect_links WHERE external_user_id = $1', [LEE])],
     ['the account', noRows('SELECT 1 FROM users WHERE id = $1', [lee.id])],
   ];
   for (const [i, [what, done]] of steps.entries()) {
+    assert.ok(!(await done()), `${what}: already so before this start, so crashing on it would prove nothing`);
     const crashed = w.crashWhen(done, what);
     crashed.catch(() => {}); // awaited below
     if (i) await w.start().catch((err) => { if (!/ended while starting/.test(err.message)) throw err; }); // it may be that quick
     else await lee.browser.try(DELETE, YES).catch(() => {}); // the app dies before it can answer
     await crashed;
     await w.timePasses();
-    if (!i) await makeDue(lee.id);
+    if (!i) {
+      await makeDue(lee.id);
+      assert.equal(await one('SELECT 1 FROM connect_links WHERE external_user_id = $1', [LEE]), undefined, 'their links go at once');
+    }
     if (i < steps.length - 1) assert.equal(gone(), 0, `told that it's gone right after ${what}`);
   }
   await w.start();
@@ -175,24 +188,55 @@ scenario('deleting an account finishes after Archil failed 11 times, and loses n
   const oldLink = await linkFor(MAX);
   const from = w.slack.messages.length;
   const logFrom = w.log.length;
+  // Not waiting out the gaps between tries, nor the two minutes in which an unclear answer from Archil keeps everyone
+  // off the machine. Only while nobody is changing anything.
+  const fences = new Set(); // one for each try that got no clear answer
+  const soon = async () => {
+    await w.db.query("UPDATE chores SET not_before = NULL WHERE user_id = $1 AND status = 'queued'", [max.id]);
+    const { rows } = await w.db.query('UPDATE user_locks SET busy_until = now() WHERE user_id = $1 AND change_id IS NULL AND busy_until > now() RETURNING busy_id', [max.id]);
+    for (const r of rows) fences.add(r.busy_id);
+  };
   w.archil.failing.deletes = true;
   try {
     assert.deepEqual(await max.browser.post(DELETE, YES), { deleting: true });
     await until(async () => {
-      await w.db.query("UPDATE chores SET not_before = NULL WHERE user_id = $1 AND status = 'queued'", [max.id]); // not waiting out the gaps
+      await soon();
       return (await one("SELECT attempts FROM chores WHERE user_id = $1 AND kind = 'delete_user'", [max.id])).attempts > 11;
     }, 'the 12th try', 200_000);
   } finally { w.archil.failing.deletes = false; }
+  assert.ok(w.archil.failing.refused >= 11, `Archil was asked, and failed, ${w.archil.failing.refused} times`);
+  assert.ok(fences.size >= 11, `the machine was left alone after ${fences.size} of those tries`);
   assert.equal(dms(MAX, wording.gone, from).length, 0);
 
-  let last;
-  let n = 0;
-  await until(async () => {
-    last = apiKey(`kim${n += 1}x`);
-    await kim.post('/api/claude/key', { key: last });
-    await w.db.query("UPDATE chores SET not_before = NULL WHERE user_id = $1 AND status = 'queued'", [max.id]);
-    return !(await saved()).some((k) => max.keys.includes(k));
-  }, "Max's keys to go", 60_000);
+  // The worker is stopped halfway through removing Max's key from the file, and then Kim saves one (see preload.mjs).
+  const file = path.join(w.base, 'vault.json');
+  const steps = async (who) => (await readFile(`${file}.trace`, 'utf8')).split('\n').filter((x) => x.startsWith(who)).length;
+  const last = apiKey('kimlast');
+  const [byWorker, byOthers] = [await steps('worker rename'), await steps('other rename')];
+  await writeFile(`${file}.hold`, '');
+  let saving;
+  try {
+    await until(async () => {
+      await soon();
+      return await steps('worker rename') > byWorker;
+    }, "the worker to be removing Max's keys", 60_000);
+    assert.ok((await saved()).some((k) => max.keys.includes(k)), 'not removed yet');
+    saving = kim.post('/api/claude/key', { key: last });
+    saving.catch(() => {}); // awaited below
+    // Either it waits for the worker's lock, or there is none and it's being written now: both overlap with the worker.
+    // (Its helper, blocked: /proc/locks doesn't list a lock here once the helper that took it is gone.)
+    const lock = await realpath(`${file}.lock`);
+    const waits = async () => {
+      for (const pid of (await readdir('/proc')).filter((d) => /^\d+$/.test(d))) {
+        const [held, at] = await Promise.all([readlink(`/proc/${pid}/fd/3`), readFile(`/proc/${pid}/wchan`, 'utf8')]).catch(() => []); // over already
+        if (held === lock && /lock/.test(at)) return true;
+      }
+      return false;
+    };
+    await until(async () => await waits() || await steps('other rename') > byOthers, "Kim's key to meet the worker's change", 7000);
+    assert.ok((await saved()).some((k) => max.keys.includes(k)), 'the worker is still at it');
+  } finally { await rm(`${file}.hold`, { force: true }); }
+  await saving;
   await w.heard(`D${MAX}`, wording.gone, { from });
   const keys = await Promise.all((await recorded(KIM)).keys.map((k) => vault.get(k)));
   assert.ok(keys.includes(last), 'the key Kim saved last is there');
@@ -219,4 +263,9 @@ scenario("deleting an account stops, and removes nothing, if a disk isn't the re
   assert.ok((await one('SELECT deleting_at FROM users WHERE id = $1', [lou.id])).deleting_at, 'still locked');
   assert.deepEqual(dms(LOU, /#connect=|woke up|is gone/, from), []);
   assert.deepEqual(await belongings(KIM), kims);
+});
+
+// So that it stays visible what the scenarios above haven't had yet.
+scenario('the accounts deleted here had a saved fact and a connected tool too', { needs: [...needs, 'M', 'C'] }, async () => {
+  assert.deepEqual(lee.had, { fact: true, tool: true }); // checked for each of them in settleIn
 });

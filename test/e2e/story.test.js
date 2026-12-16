@@ -7,20 +7,24 @@ import { after, before } from 'node:test';
 import { rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { createConnectLink } from '@archie/web/access';
 import { CODE, filesWith, sleep, startWorld, tokenIn, until } from './app.js';
 import { playIn, scenario, wording } from './pieces.js';
 
 const SAM = 'U1';
 const KIM = 'U2';
 const STRANGER = 'U9'; // not on the list of allowed people
-const SAM_DISCORD = '5001';
+const SAM_DISCORD = '300000000000005001';
+const SAM_TOO = '300000000000005002'; // the Discord account Sam adds to the Slack one
+const DISCORD_STRANGER = '300000000000005009';
 const DM = `D${SAM}`;
 const OWN_KEY = `sk-ant-api03-${'e2eOwnKey'.repeat(5)}`;
+const PEOPLE = [`slack:${SAM}`, `slack:${KIM}`, `discord:${SAM_DISCORD}`, `discord:${SAM_TOO}`];
 let w;
 let sam; // Sam's browser
 let kim;
 
-before(async () => { w = await startWorld({ people: [`slack:${SAM}`, `slack:${KIM}`, `discord:${SAM_DISCORD}`] }); }, { timeout: 60_000 });
+before(async () => { w = await startWorld({ people: PEOPLE }); }, { timeout: 60_000 });
 after(() => w?.close(), { timeout: 60_000 });
 
 playIn(() => w);
@@ -182,13 +186,18 @@ scenario('a second person has their own machine, bots and memory', {}, async () 
 // --- Claude's plan and sign-in
 
 scenario('the Claude plan limit: the person hears when it ends, and then it works again', {}, async () => {
-  const resetsAt = Math.ceil(Date.now() / 1000) + 3600;
+  const resetsAt = Math.ceil(Date.now() / 1000) + 12;
+  const from = w.slack.messages.length;
   const file = path.join(w.archil.control, 'limit.json');
   await writeFile(file, JSON.stringify({ resetsAt }));
   try {
-    const { text } = await w.say(SAM, 'notes hello at the limit', /usage limit is reached/);
-    assert.match(text, new RegExp(`resets at ${new Date(resetsAt * 1000).toISOString().slice(11, 16)} UTC`));
+    await w.deliver(w.slack.dmFrom(SAM, 'notes hello at the limit'));
+    const at = new RegExp(`usage limit.*resets at (\\d{4}-\\d\\d-\\d\\d )?${new Date(resetsAt * 1000).toISOString().slice(11, 16)} UTC`);
+    await w.heard(DM, at, { from });
+    await finished('hello at the limit');
+    assert.equal(w.slack.messages.slice(from).filter((m) => m.channel === DM && at.test(m.text)).length, 1);
   } finally { await rm(file); }
+  await sleep(Math.max(0, resetsAt * 1000 - Date.now()) + 500);
   await w.say(SAM, 'notes hello after the limit', /You said: hello after the limit/);
 });
 
@@ -196,10 +205,10 @@ scenario('the Claude sign-in runs out: one message with a link, and signing in a
   const { home } = await w.disks(SAM);
   await rm(path.join(home, '.claude', '.credentials.json'));
   const from = w.slack.messages.length;
-  await w.say(SAM, 'notes are you signed in', /sign-in has expired/);
+  await w.say(SAM, 'notes are you signed in', /(sign-in has|login) expired/);
   const link = await w.heard(DM, /#connect=/, { from });
-  await w.say(SAM, 'notes and now', /need to sign in to Claude/);
-  assert.equal(w.slack.messages.slice(from).filter((m) => m.channel === DM && /Sign in to Claude again here/.test(m.text)).length, 1);
+  await w.say(SAM, 'notes and now', /need to sign in to Claude|login expired\. Use the sign-in link/);
+  assert.equal(w.slack.messages.slice(from).filter((m) => m.channel === DM && /Sign in (to Claude )?again here/.test(m.text)).length, 1);
   const { text: newest } = w.slack.messages.findLast((m) => m.channel === DM && /#connect=/.test(m.text)) ?? link;
   await w.openLink(sam, newest, { user: SAM });
   assert.equal((await sam.signInToClaude(CODE)).check.ok, true);
@@ -248,33 +257,127 @@ scenario('everything dies while a bot is working: the person is told, and the bo
   assert.ok(![...w.archil.processes.values()].some((p) => p.handle === work.handle), 'and not started again');
 });
 
-// --- Pieces that aren't here yet (see pieces.js)
+// --- Pieces that came later, or aren't here yet (see pieces.js)
+
+const NOT_INVITED = /only for people who were invited/;
 
 scenario('someone who is not on the list gets no link, no bot and no run', { needs: ['G'] }, async () => {
   const before = (await runs()).length;
   const from = w.slack.messages.length;
-  await w.deliver(w.slack.dmFrom(STRANGER, 'hi'));
-  await w.command(STRANGER, 'new sneaky "Get in"');
-  await sleep(3000);
-  assert.ok(!w.slack.messages.slice(from).some((m) => /#connect=/.test(m.text)));
+  await w.say(STRANGER, 'hi', NOT_INVITED);
+  await w.deliver(w.slack.mention(STRANGER, 'hello there'));
+  const hint = await w.heard('C1', NOT_INVITED, { from });
+  assert.equal(hint.only, STRANGER, 'the channel does not see it');
+  for (const text of ['new sneaky "Get in"', 'list']) assert.match(await w.command(STRANGER, text), NOT_INVITED);
+  assert.ok(!w.slack.messages.slice(from).some((m) => /#connect=/.test(m.text)), 'no link');
+
+  // Even with a link of their own, as from before they were taken off the list.
+  const link = await createConnectLink(w.db, { origin: w.origin, surface: 'slack', workspaceId: w.slack.teamId, externalUserId: STRANGER });
+  const browser = w.browser();
+  const { url } = await browser.post('/api/connect', { token: tokenIn(link) });
+  const back = await browser.get(`/auth/callback?code=code.${w.slack.teamId}.${STRANGER}&state=${encodeURIComponent(new URL(url).searchParams.get('state'))}`);
+  assert.equal(back.headers.get('location'), '/?problem=not_invited');
+  assert.deepEqual(await browser.state(), { error: 'signed_out' });
+
   assert.equal((await runs()).length, before);
   assert.equal((await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [STRANGER])).rows.length, 0);
 });
 
-scenario('the same bots answer in Discord, and remember there too', { needs: ['G', 'D'] }, async () => {
-  const heard = (expected, from) => until(() => w.discord.messages.slice(from).find((m) => m.channel === `9${SAM_DISCORD}` && expected.test(m.text)),
+scenario('someone taken off the list is shut out at once, waiting work included, and finds everything again when invited back', { needs: ['G'], base: true }, async () => {
+  const from = w.slack.messages.length;
+  const { sandbox_id: machine } = (await w.db.query('SELECT u.sandbox_id FROM users u JOIN identities i ON i.user_id = u.id WHERE i.external_user_id = $1', [KIM])).rows[0];
+  const working = () => [...w.archil.processes.values()].filter((p) => p.sandboxId === machine && p.handle);
+  const ended = (p) => p.child.exitCode !== null || p.child.signalCode !== null;
+  await until(() => !working().length, "Kim's machine to be quiet");
+  await w.deliver(w.slack.dmFrom(KIM, 'notes take 200 seconds over the old work'));
+  const old = await until(() => working()[0], "Kim's bot to be at work");
+  await w.deliver(w.slack.dmFrom(KIM, 'notes the waiting work'));
+  await until(async () => (await runs("status = 'queued' AND position('the waiting work' in event->>'text') > 0")).length, 'the second message to wait');
+  await w.crash();
+  assert.ok(!ended(old), 'the machine works on without the app');
+  await w.timePasses();
+  await w.start(PEOPLE.filter((p) => p !== `slack:${KIM}`));
+
+  await w.say(KIM, 'notes are you there', NOT_INVITED);
+  assert.match(await w.command(KIM, 'delete notes'), NOT_INVITED);
+  assert.deepEqual(await kim.state(), { error: 'signed_out' });
+  assert.equal((await kim.try('/api/bots', { name: 'another', job: 'Get in' })).status, 401);
+  const [waiting] = await finished('the waiting work', 90_000);
+  assert.deepEqual([waiting.status, waiting.error], ['cancelled', 'not invited']);
+  await w.say(SAM, 'notes still here', /You said: still here/);
+  assert.ok(!w.slack.messages.slice(from).some((m) => m.channel === `D${KIM}` && /You said/.test(m.text)), "Kim's bot said nothing");
+  assert.notEqual((await finished('the old work', 90_000))[0].status, 'succeeded');
+  await until(() => ended(old), 'the old work to be ended, long before its 200 seconds are over', 10_000);
+  assert.equal(working().length, 0, 'and nothing else of theirs is at work');
+
+  await w.stop();
+  await w.start();
+  assert.deepEqual((await kim.state()).bots.map((b) => b.name), ['notes'], 'still signed in on the page, with the bot');
+  await w.say(KIM, 'notes back again', /You said: back again/, { ms: 60_000 });
+});
+
+const inDiscord = (user) => {
+  const heard = (expected, from) => until(() => w.discord.messages.slice(from).find((m) => m.channel === `9${user}` && expected.test(m.text)),
     () => `${expected} in Discord. It had: ${JSON.stringify(w.discord.messages.slice(from).map((m) => m.text))}`);
-  const say = (text, expected) => { const from = w.discord.messages.length; w.discord.dmFrom(SAM_DISCORD, text); return heard(expected, from); };
+  return {
+    heard,
+    say: (text, expected) => { const from = w.discord.messages.length; w.discord.dmFrom(user, text); return heard(expected, from); },
+    async run(text, expected) {
+      const command = w.discord.command(user, text);
+      const first = await (await fetch(`${w.origin}/discord/interactions`, command)).json();
+      assert.deepEqual(first, { type: 5, data: { flags: 64 } }, 'Discord gets its answer in time, and only that person sees what follows');
+      await until(() => w.discord.answerTo(command), `the answer to ${text}`);
+      assert.match(w.discord.answerTo(command), expected);
+      return command;
+    },
+  };
+};
+
+scenario('someone who is not on the list gets nothing in Discord either', { needs: ['G', 'D'] }, async () => {
+  await until(() => w.discord.connected, 'the live connection to Discord');
+  const before = (await runs()).length;
+  const from = w.discord.messages.length;
+  const { say, run } = inDiscord(DISCORD_STRANGER);
+  await say('hi', NOT_INVITED);
+  for (const text of ['new sneaky "Get in"', 'list']) await run(text, NOT_INVITED);
+  assert.ok(!w.discord.messages.slice(from).some((m) => /#connect=/.test(m.text)), 'no link');
+  assert.equal((await runs()).length, before);
+  assert.equal((await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [DISCORD_STRANGER])).rows.length, 0);
+});
+
+scenario('someone in Discord signs up, makes a bot, and it answers and remembers there', { needs: ['G', 'D'] }, async () => {
+  const { heard, say, run } = inDiscord(SAM_DISCORD);
   await until(() => w.discord.connected, 'the live connection to Discord');
   const { text: link } = await say('hi', /#connect=/);
-  await w.openLink(sam, link, { workspace: '', user: SAM_DISCORD }); // in the browser where Sam is signed in already
-  await say('notes what do you remember', /blue-42/);
-  await say('scout what is your job', /Find things out for me/);
-  const command = w.discord.command(SAM_DISCORD, 'list');
-  const answer = await (await fetch(`${w.origin}/discord/interactions`, command)).json();
-  assert.match(JSON.stringify(answer), /notes: Keep my meeting notes/);
+  // Someone new in Discord: their own account, machine and bots.
+  const browser = w.browser();
+  await w.openLink(browser, link, { workspace: '', user: SAM_DISCORD });
+  await browser.post('/api/provision', {});
+  await until(async () => (await browser.state()).machine === 'ready', 'a machine for the person in Discord');
+  assert.equal((await browser.signInToClaude(CODE)).check.ok, true);
+  const from = w.discord.messages.length;
+  await run('new diver "Answer about the sea"', /diver/);
+  await heard(/diver is ready/, from);
+  await say('diver what is your job', /Answer about the sea/);
+  await say('diver remember that the reef is coral-7', /I will remember/);
+  await say('diver what do you remember', /coral-7/);
+  const command = await run('list', /diver: Answer about the sea/);
   const forged = await fetch(`${w.origin}/discord/interactions`, { ...command, headers: { ...command.headers, 'x-signature-ed25519': '0'.repeat(128) } });
   assert.equal(forged.status, 401);
+});
+
+scenario('a Discord account added to the Slack one: the same bots answer there, and remember', { needs: ['G', 'D', 'A'] }, async () => {
+  const { say, run } = inDiscord(SAM_TOO);
+  const { text: link } = await say('hi', /#connect=/);
+  await w.openLink(sam, link, { workspace: '', user: SAM_TOO, to: '/#add' }); // in the browser where Sam is signed in already
+  const added = async () => (await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [SAM_TOO])).rows.length;
+  assert.equal(await added(), 0, 'not before they say yes');
+  const offer = await (await sam.get('/api/adding')).json(); // what the page shows, and what the yes is for
+  assert.equal(offer.surface, 'discord');
+  await sam.post('/api/adding', { add: true, id: offer.id });
+  await say('notes what do you remember', /blue-42/);
+  await say('scout what is your job', /Find things out for me/);
+  await run('list', /notes: Keep my meeting notes/);
 });
 
 const makeDue = (kind) => w.db.query("UPDATE triggers SET next_run_at = now() - interval '1 minute' WHERE kind = $1 AND enabled", [kind]);
@@ -298,7 +401,7 @@ scenario('a schedule wakes a bot once at its time, also when the app was down th
 });
 
 scenario('a one-time task fires once', { needs: ['G', 'W'] }, async () => {
-  await w.command(SAM, wording.task('scout', 'tomorrow 10:00', 'Look up the train'));
+  await w.command(SAM, wording.task('scout', new Date(Date.now() + 86_400_000), 'Look up the train'));
   const from = w.slack.messages.length;
   await makeDue('task');
   await woken('Look up the train', from);
@@ -308,7 +411,15 @@ scenario('a one-time task fires once', { needs: ['G', 'W'] }, async () => {
 
 scenario('a watched page wakes the bot when it changes, and only then', { needs: ['G', 'W'] }, async () => {
   const { page } = w.providers;
-  const check = async () => { const { reads } = page; await makeDue('watch'); await until(() => page.reads > reads, 'the page to be read'); };
+  // Over once the app has written down what it saw, not when the page was read: until then a new time would be lost.
+  const idle = () => until(async () => !(await w.db.query("SELECT 1 FROM triggers WHERE kind = 'watch' AND enabled AND (watch_claim IS NOT NULL OR next_run_at <= now())")).rows.length, 'the look at the page to be over');
+  const check = async () => {
+    await idle();
+    const { reads } = page;
+    await makeDue('watch');
+    await until(() => page.reads > reads, 'the page to be read');
+    await idle();
+  };
   await w.command(SAM, wording.watch('scout', page.url, 'Tell me the news'));
   await check();
   const from = w.slack.messages.length;

@@ -35,7 +35,8 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   const seen = async (m) => (await rows('SELECT answer FROM surface_events WHERE dedupe_key = $1', [m.dedupeKey]))[0] ?? null;
   /** True if this delivery decided: the event leads to an answer only. */
   async function first(m, answer = null, userId = null) {
-    await db.query("DELETE FROM surface_events WHERE user_id IS NOT NULL AND created_at < now() - interval '1 day'");
+    await db.query(`DELETE FROM surface_events WHERE user_id IS NOT NULL
+      AND created_at < now() - CASE WHEN dedupe_key LIKE 'slack:event:%' THEN interval '3 days' ELSE interval '1 day' END`);
     return (await rows('INSERT INTO surface_events (dedupe_key, answer, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING 1', [m.dedupeKey, answer, userId])).length > 0;
   }
 
