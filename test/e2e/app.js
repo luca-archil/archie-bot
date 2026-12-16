@@ -94,7 +94,7 @@ export async function startWorld({ people }) {
     /**
      * Crashes the app as soon as `look` says yes. It looks after every change in the database, at Archil and in Slack,
      * before the app hears that it is done, so the next step hasn't begun; and on a timer, for what isn't seen there.
-     * `look` has to say no before the app starts, or the crash proves nothing: see notYet in delete-account.test.js.
+     * `look` has to say no before the app starts, or the crash proves nothing: delete-account.test.js checks that first.
      * @returns {Promise<void>} settles once the app is gone
      */
     async crashWhen(look, what, ms = 60_000) {

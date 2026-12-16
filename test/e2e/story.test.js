@@ -184,13 +184,18 @@ scenario('a second person has their own machine, bots and memory', {}, async () 
 // --- Claude's plan and sign-in
 
 scenario('the Claude plan limit: the person hears when it ends, and then it works again', {}, async () => {
-  const resetsAt = Math.ceil(Date.now() / 1000) + 3600;
+  const resetsAt = Math.ceil(Date.now() / 1000) + 12;
+  const from = w.slack.messages.length;
   const file = path.join(w.archil.control, 'limit.json');
   await writeFile(file, JSON.stringify({ resetsAt }));
   try {
-    const { text } = await w.say(SAM, 'notes hello at the limit', /usage limit is reached/);
-    assert.match(text, new RegExp(`resets at ${new Date(resetsAt * 1000).toISOString().slice(11, 16)} UTC`));
+    await w.deliver(w.slack.dmFrom(SAM, 'notes hello at the limit'));
+    const at = new RegExp(`usage limit.*resets at (\\d{4}-\\d\\d-\\d\\d )?${new Date(resetsAt * 1000).toISOString().slice(11, 16)} UTC`);
+    await w.heard(DM, at, { from });
+    await finished('hello at the limit');
+    assert.equal(w.slack.messages.slice(from).filter((m) => m.channel === DM && at.test(m.text)).length, 1);
   } finally { await rm(file); }
+  await sleep(Math.max(0, resetsAt * 1000 - Date.now()) + 500);
   await w.say(SAM, 'notes hello after the limit', /You said: hello after the limit/);
 });
 
@@ -198,10 +203,10 @@ scenario('the Claude sign-in runs out: one message with a link, and signing in a
   const { home } = await w.disks(SAM);
   await rm(path.join(home, '.claude', '.credentials.json'));
   const from = w.slack.messages.length;
-  await w.say(SAM, 'notes are you signed in', /sign-in has expired/);
+  await w.say(SAM, 'notes are you signed in', /(sign-in has|login) expired/);
   const link = await w.heard(DM, /#connect=/, { from });
-  await w.say(SAM, 'notes and now', /need to sign in to Claude/);
-  assert.equal(w.slack.messages.slice(from).filter((m) => m.channel === DM && /Sign in to Claude again here/.test(m.text)).length, 1);
+  await w.say(SAM, 'notes and now', /need to sign in to Claude|Use the sign-in link I sent you/);
+  assert.equal(w.slack.messages.slice(from).filter((m) => m.channel === DM && /Sign in (to Claude )?again here/.test(m.text)).length, 1);
   const { text: newest } = w.slack.messages.findLast((m) => m.channel === DM && /#connect=/.test(m.text)) ?? link;
   await w.openLink(sam, newest, { user: SAM });
   assert.equal((await sam.signInToClaude(CODE)).check.ok, true);

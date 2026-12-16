@@ -8,7 +8,7 @@ import { requireSealed } from './sealed.js';
 
 requireSealed();
 const strict = process.argv.includes('--strict');
-const files = ['guards.test.js', 'story.test.js', 'delete-account.test.js'].map((f) => fileURLToPath(new URL(f, import.meta.url)));
+const files = ['guards.test.js', 'story.test.js', 'sign-in-link.test.js', 'delete-account.test.js'].map((f) => fileURLToPath(new URL(f, import.meta.url)));
 const count = { passed: 0, failed: 0 };
 const waiting = [];
 // forceExit: what a scenario that ran out of time left going must not keep its file, and so the whole run, from ending.
