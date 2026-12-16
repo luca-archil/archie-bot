@@ -64,6 +64,7 @@ const immutable = (state, cfg) => state.version === 2 && state.mode === cfg.mode
 export function authenticatedRecord(storage, cfg) {
   let entries;
   let retainedImages;
+  let latest;
   function load() {
     if (!entries) throw new Error('Read the guarded deployment record first');
     return entries;
@@ -73,6 +74,10 @@ export function authenticatedRecord(storage, cfg) {
     get entries() { return load(); },
     get retainedImages() { return retainedImages; },
     retainImage(image) { retainedImages.push(image); },
+    async checkpoint(fields = {}) {
+      if (!latest?.pending) throw new Error('No pending creation to record');
+      await this.write({ ...latest, ...fields });
+    },
     async read() {
       const signed = await storage.read();
       if (Object.keys(signed).length === 0) {
@@ -87,11 +92,13 @@ export function authenticatedRecord(storage, cfg) {
       }
       entries = body.entries;
       retainedImages = body.retainedImages;
+      latest = body;
       return body;
     },
     async write(value) {
       const body = { ...value, version: 2, mode: cfg.mode, region: cfg.region, deployment: cfg.deployment, entries: load(), retainedImages };
       await storage.write({ body, seal: mac(cfg.apiKey, body) });
+      latest = body;
     },
   };
 }

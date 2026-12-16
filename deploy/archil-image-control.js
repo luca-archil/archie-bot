@@ -37,7 +37,7 @@ export function createImageControl({ apiKey, region, fetchImage = fetch, wait = 
 
   return {
     get,
-    async build({ source, registryAuth, marker }) {
+    async build({ source, registryAuth, marker, onAccepted }) {
       if (!/^[a-f0-9]{64}$/.test(marker)) throw new Error('Invalid image import marker');
       let result = await request('', 'POST', {
         source, registry_auth: registryAuth,
@@ -45,12 +45,13 @@ export function createImageControl({ apiKey, region, fetchImage = fetch, wait = 
       });
       const id = result.imageId;
       const check = () => {
-        if (result.marker !== marker || result.source !== source || result.status === 'failed') {
+        if (result.marker !== marker || result.source !== source) {
           throw new Error('The imported image does not match the confirmed request');
         }
       };
       check();
-      for (let attempt = 0; result.status !== 'ready' && attempt < 360; attempt++) {
+      await onAccepted(result);
+      for (let attempt = 0; result.status === 'building' && attempt < 360; attempt++) {
         await wait(5000);
         result = await get(id);
         check();

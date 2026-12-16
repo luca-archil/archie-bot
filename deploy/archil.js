@@ -44,7 +44,15 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   async function state() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
-    if (value.pending) throw new Error(`Resolve the recorded incomplete ${value.pending} operation before continuing`);
+    if (value.pending) {
+      const slot = value.pending;
+      if (!['image', 'replacementImage'].includes(slot) || !value.entries?.[slot]) {
+        throw new Error(`Resolve the recorded incomplete ${slot} operation before continuing`);
+      }
+      value[slot] = await resources.resumeImage(slot);
+      delete value.pending;
+      await record.write(value);
+    }
     return { ...value, region };
   }
 
@@ -56,6 +64,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const id = await create();
     if (typeof id !== 'string' || !id) throw new Error(`No ID returned for ${key}`);
     value[key] = id;
+    delete value.pendingIdentity;
     await record.write(value);
     return id;
   }

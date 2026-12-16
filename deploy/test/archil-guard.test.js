@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createArchilDeployment } from '../archil.js';
+import { createDiskControl } from '../archil-disk-control.js';
 import { createHostingGuard } from '../archil-guard.js';
 import { createImageControl } from '../archil-image-control.js';
 import { authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings } from '../archil-plan.js';
@@ -26,6 +27,8 @@ function fixture(overrides = {}) {
   let number = 0;
   let signed = {};
   let failAt = 0;
+  let loseImagePoll = false;
+  let refuseDiskCreate = false;
   const storage = {
     async read() { return structuredClone(signed); },
     async write(value) { signed = structuredClone(value); },
@@ -69,8 +72,13 @@ function fixture(overrides = {}) {
   const archil = { disks: {
     async list() { return [...disks.values()]; },
     async get(id) { return read(disks, id); },
-    async create({ name }) { return { disk: attach(create('disk', disks, { name })) }; },
   } };
+  const diskControl = {
+    async create({ name }) {
+      if (refuseDiskCreate) throw new Error('Archil did not confirm a newly created disk');
+      return attach(create('disk', disks, { name })).id;
+    },
+  };
   const postgres = {
     async list() { return [...databases.values()]; },
     async get(id) { return read(databases, id); },
@@ -78,15 +86,17 @@ function fixture(overrides = {}) {
     async delete(id) { remove('database', databases, id); },
   };
   const imageControl = {
-    async build({ source, marker }) {
+    async build({ source, marker, onAccepted }) {
       const img = create('image', images, { source, marker, status: 'ready' });
       img.imageId = img.id;
+      await onAccepted(img);
+      if (loseImagePoll) throw new Error('lost image poll');
       return img;
     },
     async get(id) { return read(images, id); },
   };
   const deployment = () => {
-    const guard = createHostingGuard({ archil, postgres, imageControl, record, cfg });
+    const guard = createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg });
     const controller = createArchilDeployment({
       resources: guard.deployment, record, region: cfg.region, checkHealth: async () => true,
       maintenance: { async migrate() {}, async backup() {}, async restore() {} },
@@ -97,6 +107,8 @@ function fixture(overrides = {}) {
   return {
     cfg, names, disks, databases, images, services, writes, record, storage, imageControl, deployment,
     failOn: (write) => { failAt = write; },
+    loseImagePoll() { loseImagePoll = true; },
+    refuseDiskCreate() { refuseDiskCreate = true; },
     create: () => deployment().controller.create({ ...cfg, env: { ARCHIL_API_KEY: cfg.runtimeApiKey } }),
   };
 }
@@ -178,11 +190,16 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
   // The test owner, independently of cleanup, takes its fixture back out.
   await owner.services.delete(unrelated.id);
   f.writes.splice(start);
-  const { retainedImageIds } = await f.deployment().guard.cleanup(state);
+  const { retainedImageIds, retainedDisks, retainedDatabases } = await f.deployment().guard.cleanup(state);
   assert.equal(retainedImageIds.length, 2);
   assert.deepEqual(f.writes.slice(start, start + 2), [['delete:service', keeper.id], ['delete:service', app.id]]);
-  assert.deepEqual([...f.disks.keys()], ['spindle-disk']);
-  assert.deepEqual([...f.databases.keys()], ['spindle-db']);
+  assert.equal(retainedDisks.length, 4);
+  assert.equal(retainedDatabases.length, 2);
+  assert.equal(f.disks.size, 5);
+  assert.equal(f.databases.size, 3);
+  assert.ok(f.disks.has('spindle-disk'));
+  assert.ok(f.databases.has('spindle-db'));
+  assert.ok(!f.writes.some(([action]) => ['delete:disk', 'delete:database'].includes(action)));
   assert.ok(f.images.has('spindle-image'));
   assert.equal(f.writes.every(([, id]) => id.startsWith('own-')), true);
 });
@@ -202,13 +219,49 @@ test('the importing capability sends one build request and rejects an older imag
       return new Response(JSON.stringify(image(builder ? 'building' : 'ready', marker)));
     },
   });
-  assert.equal((await control.build({ source: FIXTURE.source, registryAuth: FIXTURE.registryAuth, marker })).imageId, imageId);
+  assert.equal((await control.build({ source: FIXTURE.source, registryAuth: FIXTURE.registryAuth, marker, onAccepted() {} })).imageId, imageId);
   assert.deepEqual(calls.map(([, method]) => method), ['POST', 'GET']);
 
   calls = [];
   const wrong = createImageControl({ apiKey: FIXTURE.apiKey, region: FIXTURE.region,
     async fetchImage(path, options) { calls.push([path, options.method]); return new Response(JSON.stringify(image('ready', 'foreign'))); },
   });
-  await assert.rejects(wrong.build({ source: FIXTURE.source, registryAuth: FIXTURE.registryAuth, marker }), /confirmed request/);
+  await assert.rejects(wrong.build({ source: FIXTURE.source, registryAuth: FIXTURE.registryAuth, marker, onAccepted() {} }), /confirmed request/);
   assert.deepEqual(calls.map(([, method]) => method), ['POST']);
+});
+
+
+test('a disk reuse response after preflight leaves no owned disk and no cleanup delete', async () => {
+  const diskId = 'dsk-0123456789abcdef';
+  const requests = [];
+  const control = createDiskControl({ apiKey: FIXTURE.apiKey, region: FIXTURE.region,
+    async fetchDisk(url, options) {
+      requests.push([url, options.method]);
+      return new Response(JSON.stringify({ success: true, data: { diskId } }), { status: 200 });
+    },
+  });
+  await assert.rejects(control.create({ name: 'archie-test-rehearsal24-data' }), /newly created disk/);
+  assert.equal(requests.length, 1);
+
+  const f = fixture();
+  f.refuseDiskCreate();
+  await assert.rejects(f.create(), /newly created disk/);
+  const state = await f.record.read();
+  assert.equal(state.pending, 'data');
+  assert.deepEqual(state.entries, {});
+  await assert.rejects(f.deployment().guard.cleanup(state), /unambiguous test record/);
+  assert.deepEqual(f.writes, []);
+});
+
+test('a confirmed image ID survives a lost poll and resuming setup never reimports it', async () => {
+  const f = fixture();
+  f.loseImagePoll();
+  await assert.rejects(f.create(), /lost image poll/);
+  const state = await f.record.read();
+  assert.equal(state.pending, 'image');
+  assert.equal(state.entries.image.id, f.writes.find(([action]) => action === 'create:image')[1]);
+  assert.ok(!f.writes.some(([action]) => action === 'create:service'));
+  await f.create();
+  assert.equal(f.writes.filter(([action]) => action === 'create:image').length, 1);
+  assert.ok(f.writes.some(([action]) => action === 'create:service'));
 });

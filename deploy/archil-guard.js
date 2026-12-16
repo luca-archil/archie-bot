@@ -18,7 +18,7 @@ const timestamp = (value) => {
 const missing = (error) => error?.status === 404;
 const required = (condition) => { if (!condition) throw new Error('Archil resource does not match its creation record'); };
 
-export function createHostingGuard({ archil, postgres, imageControl, record, cfg }) {
+export function createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg }) {
   const names = hostingNames(cfg);
   const expected = (slot, kind) => {
     const item = record.entries[slot];
@@ -106,9 +106,13 @@ export function createHostingGuard({ archil, postgres, imageControl, record, cfg
   async function buildImage(slot, { source, registryAuth }) {
     required(IMAGES.includes(slot) && !record.entries[slot] && source === cfg.source);
     const marker = randomBytes(32).toString('hex');
-    const result = await imageControl.build({ source, registryAuth, marker });
-    required(result.status === 'ready' && result.source === source && result.marker === marker);
-    remember(slot, 'image', result, { source, marker });
+    const result = await imageControl.build({ source, registryAuth, marker, onAccepted: async (accepted) => {
+      required(accepted.source === source && accepted.marker === marker);
+      remember(slot, 'image', accepted, { source, marker });
+      await record.checkpoint();
+    } });
+    required(result.status === 'ready' && result.source === source && result.marker === marker
+      && expected(slot, 'image').id === result.imageId);
     return { imageId: result.imageId };
   }
 
@@ -161,6 +165,11 @@ export function createHostingGuard({ archil, postgres, imageControl, record, cfg
   const deployment = Object.freeze({
     preflight,
     buildImage,
+    async resumeImage(slot) {
+      const item = expected(slot, 'image');
+      required(item.source === cfg.source);
+      return (await image(slot)).imageId;
+    },
     installService,
     updateApp,
     finishImage(promote) {
@@ -172,7 +181,11 @@ export function createHostingGuard({ archil, postgres, imageControl, record, cfg
     },
     async createDisk(slot, rootAttrs) {
       required(DISKS.includes(slot) && !record.entries[slot]);
-      const { disk: result } = await archil.disks.create({ name: names[slot], rootAttrs });
+      const id = await diskControl.create({ name: names[slot], rootAttrs });
+      required(identifier(id));
+      await record.checkpoint({ pendingIdentity: { kind: 'disk', name: names[slot], id } });
+      const result = await archil.disks.get(id);
+      required(result.id === id);
       return { id: remember(slot, 'disk', result).id };
     },
     async createDatabase(slot) {
@@ -234,12 +247,14 @@ export function createHostingGuard({ archil, postgres, imageControl, record, cfg
     for (const slot of ['keeper', 'app']) {
       await remove(slot, service, async (item) => (await disk(SERVICES[slot])).services.delete(item.id));
     }
-    for (const slot of DATABASES) await remove(slot, database, (item) => postgres.delete(item.id));
-    for (const slot of ownDisks) await remove(slot, disk, async (item) => {
-      if ((await item.services.list()).length) throw new Error('Recorded disk still has services');
-      await item.delete();
-    });
-    return { retainedImageIds: [...record.retainedImages, ...IMAGES.map((slot) => record.entries[slot]).filter(Boolean)].map((item) => item.id) };
+    // The API does not provide a conditional delete for a backing disk or
+    // database. Leave them recorded rather than risk cascading to a resource
+    // installed by another operator between a check and a delete.
+    return {
+      retainedDisks: ownDisks.map((slot) => record.entries[slot]),
+      retainedDatabases: DATABASES.map((slot) => record.entries[slot]).filter(Boolean),
+      retainedImageIds: [...record.retainedImages, ...IMAGES.map((slot) => record.entries[slot]).filter(Boolean)].map((item) => item.id),
+    };
   }
 
   return { deployment, cleanup };

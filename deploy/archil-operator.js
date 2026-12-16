@@ -1,10 +1,12 @@
 import { constants } from 'node:fs';
 import { open, realpath, stat } from 'node:fs/promises';
 import { dirname, relative, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn } from 'node:child_process';
 import { Archil } from 'disk';
 import { postgres } from '@archildata/postgres';
 import { readHostingSettings, authenticatedRecord, hostingPlan, confirmHostingPlan } from './archil-plan.js';
+import { createDiskControl } from './archil-disk-control.js';
 import { createImageControl } from './archil-image-control.js';
 import { createHostingGuard } from './archil-guard.js';
 import { deploymentRecord } from './archil.js';
@@ -18,8 +20,10 @@ function flock(fd) {
 }
 
 export async function runHostingOperation({ action, planOnly, settingsFile, recordFile, backup, confirmed, operate }) {
-  const git = (args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const codeRoot = await realpath(fileURLToPath(new URL('..', import.meta.url)));
+  const git = (args) => execFileSync('git', args, { cwd: codeRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   const root = await realpath(git(['rev-parse', '--show-toplevel']));
+  if (root !== codeRoot) throw new Error('Hosting commands must run from their own reviewed checkout');
   const settings = await realpath(settingsFile);
   const journalFolder = await realpath(dirname(recordFile));
   const outside = (path) => {
@@ -44,7 +48,10 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       console.log(JSON.stringify(plan, null, 2));
       if (planOnly) return;
       confirmHostingPlan(plan, confirmed);
-      if (state.pending) throw new Error('An earlier create needs reconciliation');
+      const pendingImage = action === 'create' ? 'image' : action === 'update' ? 'replacementImage' : null;
+      if (state.pending && (state.pending !== pendingImage || !state.entries?.[state.pending])) {
+        throw new Error('An earlier create needs reconciliation');
+      }
     }
     const archil = new Archil({
       region: cfg.region, apiKey: cfg.apiKey, timeout: 30,
@@ -52,7 +59,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       s3BaseUrl: 'https://s3.green.us-west-2.aws.prod.archil.com',
     });
     const guard = createHostingGuard({
-      archil, postgres: postgres(archil), imageControl: createImageControl(cfg), record, cfg,
+      archil, postgres: postgres(archil), diskControl: createDiskControl(cfg), imageControl: createImageControl(cfg), record, cfg,
     });
     return await operate({ guard, record, cfg, state });
   } finally { await lock.close(); }
