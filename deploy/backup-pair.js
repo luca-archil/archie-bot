@@ -7,14 +7,14 @@ export async function capturePair({ databaseUrl, readVault, output, signal }) {
     const vault = await readVault();
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const { rows: [{ snapshot }] } = await db.query('SELECT pg_export_snapshot() AS snapshot');
-    const { rows } = await db.query("SELECT status, secret_ref FROM connections WHERE provider = 'anthropic'");
-    const refs = Object.keys(vault ? JSON.parse(vault) : {}).filter((key) => key.startsWith('anthropic/'));
-    const active = new Set(rows.map(({ secret_ref }) => secret_ref));
-    if (rows.some(({ status, secret_ref }) => status !== 'active' || !secret_ref)
-        || refs.some((ref) => !active.has(ref)) || [...active].some((ref) => !refs.includes(ref))) {
+    // Pending credentials remain fenced by their status in the SQL snapshot.
+    // Only an active credential promises a usable key in the sealed file.
+    const { rows } = await db.query("SELECT secret_ref FROM connections WHERE provider = 'anthropic' AND status = 'active'");
+    const entries = vault ? JSON.parse(Buffer.from(vault).toString('utf8')) : {};
+    if (rows.some(({ secret_ref }) => !secret_ref || !Object.hasOwn(entries, secret_ref))) {
       throw new Error('Claude credential state changed during backup');
     }
-    await postgresTool('pg_dump', ['--format=custom', '--no-password', '--snapshot', snapshot], databaseUrl, { output: output(), signal });
+    await postgresTool('pg_dump', ['--format=custom', '--no-password', '--exclude-schema', 'archie_restore', '--snapshot', snapshot], databaseUrl, { output: output(), signal });
     const after = await readVault();
     if (!!vault !== !!after || (vault && !Buffer.from(vault).equals(Buffer.from(after)))) {
       throw new Error('Sealed vault changed during backup');

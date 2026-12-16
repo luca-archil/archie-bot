@@ -9,6 +9,7 @@ import { connect } from '@archie/db';
 import { openVault } from '../../apps/web/src/vault.js';
 import { capturePair } from '../backup-pair.js';
 import { restorePair } from '../restore-pair.js';
+import { postgresTool } from '../pg-tools.js';
 
 const testUrl = process.env.TEST_DATABASE_URL;
 test('matching vault and SQL capture restores atomically and rejects vault changes', { skip: !testUrl }, async (t) => {
@@ -34,13 +35,15 @@ test('matching vault and SQL capture restores atomically and rejects vault chang
   const db = await connect(source);
   try {
     await db.exec(`CREATE TABLE connections (provider text, status text, secret_ref text);
-      INSERT INTO connections VALUES ('anthropic', 'active', 'anthropic/fixture');`);
+      INSERT INTO connections VALUES ('anthropic', 'active', 'anthropic/fixture'),
+        ('anthropic', 'revoked', 'anthropic/pending-removal'),
+        ('anthropic', 'error', 'anthropic/pending-replacement');`);
   } finally { await db.close(); }
 
   const key = Buffer.alloc(32, 43).toString('base64');
   const sourceVault = join(workspace, 'source-vault.json');
   await openVault({ file: sourceVault, key }).set('anthropic/fixture', 'stand-in-value');
-  const ciphertext = await readFile(sourceVault);
+  const ciphertext = new Uint8Array(await readFile(sourceVault));
   const archivePath = join(workspace, 'database.dump');
   const capture = (readVault, path) => capturePair({
     databaseUrl: source, readVault, output: () => createWriteStream(path, { flags: 'wx', mode: 0o600 }),
@@ -52,7 +55,7 @@ test('matching vault and SQL capture restores atomically and rejects vault chang
     /vault changed during backup/);
   await assert.rejects(capture(async () => Buffer.from('{}'), join(workspace, 'invalid.dump')), /credential state changed/);
 
-  const dump = await readFile(archivePath);
+  const dump = new Uint8Array(await readFile(archivePath));
   const restoredVault = join(workspace, 'restored-vault.json');
   const readRestoredVault = () => readFile(restoredVault).catch((error) => {
     if (error.code === 'ENOENT') return null;
@@ -68,6 +71,22 @@ test('matching vault and SQL capture restores atomically and rejects vault chang
   assert.equal(await openVault({ file: restoredVault, key }).get('anthropic/fixture'), 'stand-in-value');
   const restored = await connect(destination);
   try {
-    assert.deepEqual((await restored.query('SELECT secret_ref FROM connections')).rows, [{ secret_ref: 'anthropic/fixture' }]);
+    assert.deepEqual((await restored.query('SELECT status FROM connections ORDER BY status')).rows,
+      [{ status: 'active' }, { status: 'error' }, { status: 'revoked' }]);
   } finally { await restored.close(); }
+
+  const secondDestination = await emptyDatabase();
+  const secondArchive = join(workspace, 'previous-format.dump');
+  // A legacy archive may still contain the receipt schema from an earlier restore.
+  await postgresTool('pg_dump', ['--format=custom', '--no-password'], destination, {
+    output: createWriteStream(secondArchive, { flags: 'wx', mode: 0o600 }),
+  });
+  await restorePair({
+    ...options, databaseUrl: secondDestination, backup: 'second-archive', dump: await readFile(secondArchive),
+  });
+  const second = await connect(secondDestination);
+  try {
+    assert.equal((await second.query('SELECT count(*)::int AS count FROM connections')).rows[0].count, 3);
+    assert.equal((await second.query('SELECT count(*)::int AS count FROM archie_restore.receipt')).rows[0].count, 1);
+  } finally { await second.close(); }
 });
