@@ -7,6 +7,7 @@ import { allowList } from '@archie/core';
 import { createRouter } from '@archie/gateway/router';
 import { migrateUp } from '@archie/db';
 import { createWorker } from '@archie/worker';
+import { createWakeStep } from '@archie/triggers';
 import { STEPS } from '../src/steps/index.js';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 
@@ -163,4 +164,72 @@ test('a task added by the default gateway command is picked up by the default wo
   assert.deepEqual(w.ran, ['send reminder']);
   assert.equal(w.posted.map((message) => message.text).join(''), 'did send reminder');
   assert.ok(w.posted.every((message) => message.to === w.who && message.how === 'dm'));
+});
+
+test('pausing or deleting a queued wake keeps the worker from launching it', async (t) => {
+  const w = await start(t, { steps: STEPS });
+  await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
+  const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+  const call = (key, text) => route({
+    kind: 'command', dedupeKey: `stand-in:${key}`, surface: 'discord', workspaceId: '', externalUserId: w.who, text,
+  });
+  const make = async (name) => {
+    const { answer } = await call(name, 'schedule add notes every 1h | queued wake');
+    const id = /([\da-f-]{36})\.$/.exec(answer)[1];
+    const row = await one(
+      `INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event)
+       VALUES ($1, $2, $3, 'schedule', '{"kind":"schedule","text":"queued wake"}') RETURNING id`, [w.user, w.bot, id]);
+    return { trigger: id, run: row.id };
+  };
+  const paused = await make('pause-queued');
+  const deleted = await make('delete-queued');
+  assert.equal((await call('pause', `schedule pause ${paused.trigger}`)).answer, 'Schedule paused.');
+  assert.equal((await call('delete', `schedule delete ${deleted.trigger}`)).answer, 'Schedule deleted.');
+  const message = await w.queue('still listening', { asked: true });
+  await w.worker.start();
+  await w.over(message);
+  for (const { run } of [paused, deleted]) assert.equal((await w.status(run)).status, 'cancelled');
+  assert.deepEqual(w.ran, ['still listening']);
+});
+
+test('a Slack retry after losing the router dedupe insert cannot undo a newer resume', async (t) => {
+  const w = await start(t);
+  await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', $2)", [w.user, w.who]);
+  let failPause = true;
+  const lossyDb = { query(sql, params) {
+    if (failPause && /^INSERT INTO surface_events/i.test(sql) && params[0] === 'stand-in:lost-pause') {
+      failPause = false;
+      throw new Error('dedupe write lost');
+    }
+    return db.query(sql, params);
+  } };
+  const route = createRouter({ db: lossyDb, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+  const call = (key, text) => route({
+    kind: 'command', dedupeKey: `stand-in:${key}`, surface: 'slack', workspaceId: 'T1', externalUserId: w.who, text,
+  });
+  const { answer } = await call('add-before-pause', 'schedule add notes every 1h | work');
+  const id = /([\da-f-]{36})\.$/.exec(answer)[1];
+  await assert.rejects(call('lost-pause', `schedule pause ${id}`), /dedupe write lost/);
+  assert.equal((await one('SELECT enabled FROM triggers WHERE id = $1', [id])).enabled, false);
+  assert.equal((await call('later-resume', `schedule resume ${id}`)).answer, 'Schedule resumed.');
+  assert.equal((await call('lost-pause', `schedule pause ${id}`)).answer, 'Schedule paused.');
+  assert.equal((await one('SELECT enabled FROM triggers WHERE id = $1', [id])).enabled, true);
+});
+
+test('the actual worker does not fetch an existing watch under an empty invite list', async (t) => {
+  const checked = [];
+  let fetched = false;
+  const steps = [(options) => createWakeStep({ ...options, fetchPage: async () => {
+    fetched = true;
+    return { hash: 'fake', text: 'stand-in' };
+  } })];
+  const w = await start(t, { steps, allowed: (who) => { checked.push(who.externalUserId); return false; } });
+  const watch = await one(`INSERT INTO triggers (bot_id, kind, spec, next_run_at)
+    VALUES ($1, 'watch', '{"url":"https://pages.foo.com/","intervalMinutes":15}', now()) RETURNING id`, [w.bot]);
+  await w.worker.start();
+  await until(() => checked.includes(w.who), 'the due picker checked the invitation');
+  assert.equal(fetched, false);
+  assert.deepEqual(await one('SELECT watch_claim, last_hash FROM triggers WHERE id = $1', [watch.id]), { watch_claim: null, last_hash: null });
+  assert.deepEqual(w.posted, []);
 });

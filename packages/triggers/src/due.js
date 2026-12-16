@@ -58,8 +58,24 @@ function commitSql(match) {
 const finishDue = commitSql("t.kind IN ('task', 'schedule') AND t.next_run_at = $2::timestamptz");
 const finishWatch = commitSql("t.kind = 'watch' AND t.watch_claim = $2::uuid");
 
-export function createDuePicker({ db, fetchPage = createPageFetcher(), clock = Date.now, log = () => {} }) {
+export function createDuePicker({ db, allowed = () => false, fetchPage = createPageFetcher(), clock = Date.now, log = () => {} }) {
+  async function invitedOwners(scope, params) {
+    const { rows } = await db.query(
+      `SELECT DISTINCT i.user_id, i.surface, i.external_user_id AS "externalUserId"
+       FROM identities i WHERE EXISTS (${scope})`, params);
+    return [...new Set(rows.filter((identity) => allowed(identity)).map(({ user_id }) => user_id))];
+  }
+
+  async function invited(userId) {
+    return (await invitedOwners('SELECT 1 WHERE i.user_id = $1', [userId])).length > 0;
+  }
+
+  async function releaseWatch(trigger, claim, next = trigger.due_token) {
+    await db.query('UPDATE triggers SET watch_claim = NULL, next_run_at = $3 WHERE id = $1 AND watch_claim = $2',
+      [trigger.id, claim, next]);
+  }
   async function processDue(trigger) {
+    if (!await invited(trigger.user_id)) return;
     const now = clock();
     if (trigger.kind === 'watch') {
       const claim = randomUUID();
@@ -70,10 +86,13 @@ export function createDuePicker({ db, fetchPage = createPageFetcher(), clock = D
          AND b.id = t.bot_id AND ${READY} RETURNING t.last_hash`,
         [trigger.id, trigger.due_token, new Date(next), claim]);
       if (!taken) return;
+      const admitted = () => invited(trigger.user_id);
+      if (!await admitted()) return releaseWatch(trigger, claim);
       let page = null;
-      try { page = await fetchPage(trigger.spec.url); } catch (err) {
+      try { page = await fetchPage(trigger.spec.url, { admitted }); } catch (err) {
         log('watch check failed', { trigger: trigger.id, error: err.name });
       }
+      if (!await admitted()) return releaseWatch(trigger, claim, new Date(next));
       const checked = clock();
       const { date, reset } = localDay(trigger.timezone, checked);
       const changed = page && taken.last_hash !== null && page.hash !== taken.last_hash;
@@ -95,17 +114,23 @@ export function createDuePicker({ db, fetchPage = createPageFetcher(), clock = D
   }
 
   return {
+    invited,
     async tick() {
+      const now = new Date(clock());
+      const owners = await invitedOwners(
+        `SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id
+         WHERE b.user_id = i.user_id AND t.enabled AND t.next_run_at <= $1 AND ${READY}`, [now]);
+      if (!owners.length) return;
       const { rows } = await db.query(
         `WITH due AS NOT MATERIALIZED (
-           SELECT t.id, t.kind, t.spec, t.created_at, t.next_run_at, t.next_run_at::text AS due_token, u.time_zone AS timezone
+           SELECT t.id, t.kind, t.spec, t.created_at, t.next_run_at, t.next_run_at::text AS due_token, u.time_zone AS timezone, b.user_id
            FROM triggers t JOIN bots b ON b.id = t.bot_id JOIN users u ON u.id = b.user_id
-           WHERE t.enabled AND t.next_run_at <= $1 AND ${READY}
+           WHERE t.enabled AND t.next_run_at <= $1 AND b.user_id = ANY($4::uuid[]) AND ${READY}
          )
          (SELECT * FROM due WHERE kind IN ('schedule', 'task') ORDER BY next_run_at, id LIMIT $2)
          UNION ALL
          (SELECT * FROM due WHERE kind = 'watch' ORDER BY next_run_at, id LIMIT $3)`,
-        [new Date(clock()), DUE_BATCH, 8]);
+        [now, DUE_BATCH, 8, owners]);
       // Separate batches prevent slow or numerous watches from delaying timed triggers.
       const timed = rows.filter((trigger) => trigger.kind !== 'watch');
       const watches = rows.filter((trigger) => trigger.kind === 'watch');
@@ -148,18 +173,22 @@ export function createDuePicker({ db, fetchPage = createPageFetcher(), clock = D
     },
 
     async takeLimitNotice(surfaces = null) {
+      const params = [PER_DAY, new Date(clock()), surfaces];
+      const from = `FROM background_run_days d JOIN bots b ON b.id = d.bot_id JOIN users u ON u.id = b.user_id
+        WHERE d.started = $1 AND d.notified_at IS NULL AND ${READY}
+          AND d.day = timezone(coalesce(u.time_zone, 'UTC'), $2::timestamptz)::date
+          AND ($3::text[] IS NULL OR b.home_channel->>'surface' = ANY($3))`;
+      const owners = await invitedOwners(`SELECT 1 ${from} AND i.user_id = b.user_id`, params);
+      if (!owners.length) return null;
       const { rows } = await db.query(
         `WITH due AS (
-          SELECT d.bot_id, d.day, b.name, b.home_channel FROM background_run_days d
-          JOIN bots b ON b.id = d.bot_id JOIN users u ON u.id = b.user_id
-          WHERE d.started = $1 AND d.notified_at IS NULL AND ${READY}
-            AND d.day = timezone(coalesce(u.time_zone, 'UTC'), $2::timestamptz)::date
-            AND ($3::text[] IS NULL OR b.home_channel->>'surface' = ANY($3))
+          SELECT d.bot_id, d.day, b.name, b.home_channel, b.user_id ${from}
+            AND b.user_id = ANY($4::uuid[])
           ORDER BY d.day, d.bot_id LIMIT 1 FOR UPDATE OF d SKIP LOCKED
         )
         UPDATE background_run_days d SET notified_at = $2 FROM due
-        WHERE (d.bot_id, d.day) = (due.bot_id, due.day) RETURNING due.name, due.home_channel`,
-        [PER_DAY, new Date(clock()), surfaces]);
+        WHERE (d.bot_id, d.day) = (due.bot_id, due.day) RETURNING due.name, due.home_channel, due.user_id`,
+        [...params, owners]);
       return rows[0] ?? null;
     },
   };

@@ -58,9 +58,9 @@ export function triggerCommand(kind) {
           return reply(made ? `${label} added. Its ID is ${made.id}.` : 'You have no bot by that name.');
         }
         if (nameOrId && !rest) {
-          if (action === 'pause') return reply(await store.pause(userId, kind, nameOrId) ? `${label} paused.` : `${label} not found.`);
-          if (action === 'resume') return reply(await store.resume(userId, kind, nameOrId) ? `${label} resumed.` : `${label} not found.`);
-          if (action === 'delete') return reply(await store.remove(userId, kind, nameOrId) ? `${label} deleted.` : `${label} not found.`);
+          if (action === 'pause') return reply(await store.pause(userId, kind, nameOrId, { requestId }) ? `${label} paused.` : `${label} not found.`);
+          if (action === 'resume') return reply(await store.resume(userId, kind, nameOrId, { requestId }) ? `${label} resumed.` : `${label} not found.`);
+          if (action === 'delete') return reply(await store.remove(userId, kind, nameOrId, { requestId }) ? `${label} deleted.` : `${label} not found.`);
         }
         return reply(help);
       } catch (err) {

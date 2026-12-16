@@ -8,7 +8,7 @@ export function createWakeStep({ db, surfaces, log = () => {}, clock = Date.now,
 
   async function tell() {
     const notice = await picker.takeLimitNotice(available);
-    if (!notice) return;
+    if (!notice || !await picker.invited(notice.user_id)) return;
     const target = notice.home_channel;
     const surface = surfaces[target.surface];
     const text = `${notice.name} reached its limit of 20 scheduled, task, or watch runs for today. It can wake on its own again tomorrow.`;

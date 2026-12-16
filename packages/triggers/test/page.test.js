@@ -125,3 +125,19 @@ test('the HTTPS transport keeps the checked address and TLS identity through a b
   await Promise.all([assert.rejects(fetch('https://pages.foo.com/'), /timed out/), setTimeout(60)]);
   assert.equal(fake.mock.callCount(), 1);
 });
+
+test('a revoked watch makes no further requests after a redirect', async () => {
+  let allowed = true;
+  let lookups = 0;
+  let requests = 0;
+  const fetch = createPageFetcher({
+    lookupAll: async () => { lookups++; return [PUBLIC]; },
+    getResponse: async () => {
+      requests++;
+      allowed = false;
+      return response([], { location: 'https://cdn.foo.com/' }, 302);
+    },
+  });
+  await assert.rejects(fetch('https://pages.foo.com/', { admitted: () => allowed }), /no longer allowed/);
+  assert.deepEqual([lookups, requests], [1, 1]);
+});
