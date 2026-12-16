@@ -56,6 +56,19 @@ export function watchUrl(value, base) {
   return url;
 }
 
+async function beforeDeadline(work, signal) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const abort = () => reject(signal.reason);
+  signal.throwIfAborted();
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    Promise.resolve().then(work).then(resolve, reject);
+    return await promise;
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 // Absolute DNS names avoid resolver search paths. Test every answer and use only
 // the checked address for this socket, retaining the URL hostname for Host and TLS.
 async function resolve(url, lookupAll, signal) {
@@ -63,20 +76,11 @@ async function resolve(url, lookupAll, signal) {
   const family = isIP(hostname);
   if (family) return { address: hostname, family };
 
-  const { promise, resolve, reject } = Promise.withResolvers();
-  const abort = () => reject(signal.reason);
-  signal.throwIfAborted();
-  signal.addEventListener('abort', abort, { once: true });
-  try {
-    lookupAll(hostname + '.', { all: true }).then(resolve, reject);
-    const addresses = await promise;
-    if (!addresses.length || addresses.some(({ address, family }) => !publicAddress(address, family))) {
-      throw new PageError('The page address must resolve to public IP addresses.');
-    }
-    return addresses.find((answer) => answer.family === 4) ?? addresses[0];
-  } finally {
-    signal.removeEventListener('abort', abort);
+  const addresses = await beforeDeadline(() => lookupAll(hostname + '.', { all: true }), signal);
+  if (!addresses.length || addresses.some(({ address, family }) => !publicAddress(address, family))) {
+    throw new PageError('The page address must resolve to public IP addresses.');
   }
+  return addresses.find((answer) => answer.family === 4) ?? addresses[0];
 }
 
 function get(url, { address, family }, signal) {
@@ -123,10 +127,10 @@ export function createPageFetcher({ lookupAll = lookup, getResponse = get, timeo
       let url = watchUrl(source);
       for (let count = 0; count <= MAX_REDIRECTS; count++) {
         signal.throwIfAborted();
-        if (!await admitted()) throw new PageError('The watch is no longer allowed.');
+        if (!await beforeDeadline(admitted, signal)) throw new PageError('The watch is no longer allowed.');
         const address = await resolve(url, lookupAll, signal);
         signal.throwIfAborted();
-        if (!await admitted()) throw new PageError('The watch is no longer allowed.');
+        if (!await beforeDeadline(admitted, signal)) throw new PageError('The watch is no longer allowed.');
         signal.throwIfAborted();
         const response = await getResponse(url, address, signal);
         try {

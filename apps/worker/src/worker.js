@@ -204,6 +204,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
       return send().catch((err) => { if (err instanceof ClaimLost) throw err; return null; });
     };
     if (asked) shown = await aside(() => surface.reply(to, WORKING, claim));
+    if (run.trigger_id) {
+      await claim.check();
+      const dispatched = await rows(`UPDATE runs SET wake_state = 'dispatched'
+        WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() AND wake_state IS NULL
+        RETURNING id`, [run.id, claim.id]);
+      if (!dispatched.length) throw new ClaimLost();
+    }
     let out;
     try {
       out = await provisioner.runBot(run.user_id, run.bot_id, { event: run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
@@ -214,7 +221,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
       if (err instanceof UnresolvedRunError && err.started) { await release(run.id, claim.id, 0); return; }
       if (err instanceof UnresolvedRunError && run.attempts < MAX_TRIES) {
         if (shown) await aside(() => surface.edit(shown, 'Waiting for something from before to finish on your machine…', claim));
-        await rows("UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, retryMs]);
+        const [changed] = await rows(`UPDATE runs SET status = CASE WHEN wake_state = 'cancelled' THEN 'cancelled' ELSE 'queued' END,
+          not_before = now() + $3 * interval '1 millisecond',
+          finished_at = CASE WHEN wake_state = 'cancelled' THEN now() END,
+          wake_state = NULL, claim_id = NULL, lease_until = NULL
+          WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING status`,
+        [run.id, claim.id, retryMs]);
+        if (changed?.status === 'cancelled') await each('afterRun', run, { status: 'cancelled', reason: 'wake cancelled' });
         return;
       }
       const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : err instanceof UnresolvedRunError ? 'stuck' : 'failed';

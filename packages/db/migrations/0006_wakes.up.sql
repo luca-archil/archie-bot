@@ -2,6 +2,7 @@
 -- a late response after a pause, delete, restart or later check.
 ALTER TABLE triggers ADD COLUMN watch_claim uuid;
 ALTER TABLE runs ADD COLUMN background_budget_day date;
+ALTER TABLE runs ADD COLUMN wake_state text CHECK (wake_state IN ('dispatched', 'cancelled'));
 
 -- A durable per-bot count keeps concurrent workers and queued work from
 -- previous days under the daily cap, regardless of run retention.
@@ -27,8 +28,8 @@ CREATE TABLE wake_command_results (
 
 -- Called in one database statement on the shared connection. Acquire the
 -- trigger's lock before looking for queued runs, so an enqueue that won that
--- lock is visible to the cancellation. A worker that already claimed a run
--- owns the in-flight work.
+-- lock is visible to the cancellation. Dispatched runs can finish their
+-- current attempt, but cannot retry after cancellation.
 CREATE FUNCTION change_wake_trigger(
   owner_id uuid, request_key text, action text, wake_kind text, target_id uuid,
   next_due timestamptz, expected_due timestamptz, wake_spec jsonb, created timestamptz
@@ -57,9 +58,16 @@ BEGIN
       FOR UPDATE OF t;
     IF FOUND THEN
       IF action IN ('pause', 'delete') THEN
-        UPDATE runs SET status = 'cancelled', finished_at = now(), claim_id = NULL, lease_until = NULL
-          WHERE trigger_id = selected.id AND status = 'queued';
-        GET DIAGNOSTICS cancelled = ROW_COUNT;
+        WITH affected AS (
+          UPDATE runs SET wake_state = 'cancelled',
+            status = CASE WHEN wake_state = 'dispatched' THEN status ELSE 'cancelled' END,
+            finished_at = CASE WHEN wake_state = 'dispatched' THEN finished_at ELSE now() END,
+            claim_id = CASE WHEN wake_state = 'dispatched' THEN claim_id END,
+            lease_until = CASE WHEN wake_state = 'dispatched' THEN lease_until END
+            WHERE trigger_id = selected.id AND status IN ('queued', 'running') AND wake_state IS DISTINCT FROM 'cancelled'
+            RETURNING status
+        )
+        SELECT count(*) INTO cancelled FROM affected WHERE status = 'cancelled';
         IF action = 'delete' THEN
           DELETE FROM triggers WHERE id = selected.id;
         ELSE

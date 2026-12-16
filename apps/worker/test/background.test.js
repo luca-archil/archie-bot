@@ -287,3 +287,43 @@ test('the actual worker does not fetch an existing watch under an empty invite l
   assert.deepEqual(await one('SELECT watch_claim, last_hash FROM triggers WHERE id = $1', [watch.id]), { watch_claim: null, last_hash: null });
   assert.deepEqual(w.posted, []);
 });
+
+test('pause and delete cancel a claimed wake before dispatch, including a held wake', async (t) => {
+  const entered = new Map();
+  const released = new Map();
+  for (const action of ['pause', 'delete']) {
+    entered.set(action, Promise.withResolvers());
+    released.set(action, Promise.withResolvers());
+  }
+  const w = await start(t, { steps: [() => ({
+    async beforeRun(run) {
+      const pending = entered.get(run.event.text);
+      if (!pending) return;
+      pending.resolve();
+      await released.get(run.event.text).promise;
+      if (run.event.text === 'pause') return { notBefore: new Date() };
+    },
+  })] });
+  t.after(() => { for (const gate of released.values()) gate.resolve(); });
+  await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
+  const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+  for (const action of ['pause', 'delete']) {
+    const trigger = await one(`INSERT INTO triggers (bot_id, kind, spec)
+      VALUES ($1, 'schedule', '{"everyMinutes":60,"text":"wake"}') RETURNING id`, [w.bot]);
+    const run = await one(`INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event)
+      VALUES ($1, $2, $3, 'schedule', $4) RETURNING id`, [w.user, w.bot, trigger.id, { kind: 'schedule', text: action }]);
+    if (action === 'pause') await w.worker.start();
+    await entered.get(action).promise;
+    assert.equal((await w.status(run.id)).status, 'running');
+    const { answer } = await route({
+      kind: 'command', dedupeKey: `stand-in:claimed-${action}`, surface: 'discord', workspaceId: '',
+      externalUserId: w.who, text: `schedule ${action} ${trigger.id}`,
+    });
+    assert.equal(answer, action === 'pause' ? 'Schedule paused.' : 'Schedule deleted.');
+    released.get(action).resolve();
+    const foreground = await w.queue('still listening', { asked: true });
+    await w.over(foreground);
+    assert.equal((await w.status(run.id)).status, 'cancelled');
+  }
+  assert.deepEqual(w.ran, ['still listening', 'still listening']);
+});
