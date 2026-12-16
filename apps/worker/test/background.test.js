@@ -329,8 +329,10 @@ test('pause and delete cancel a claimed wake before dispatch, including a held w
   assert.deepEqual(w.ran, ['still listening', 'still listening']);
 });
 
-for (const finalAttempt of [false, true]) {
-  test(`a paused one-shot can resume after an unstarted attempt with ${finalAttempt ? 'no retries left' : 'retries left'}`, { timeout: 15_000 }, async (t) => {
+for (const scenario of ['before retry', 'during the final notice', 'during claim recovery']) {
+  test(`a paused one-shot can resume ${scenario} when the attempt never started`, { timeout: 15_000 }, async (t) => {
+    const finalAttempt = scenario !== 'before retry';
+    const recover = scenario === 'during claim recovery';
     const dispatched = Promise.withResolvers();
     const resumeWorker = Promise.withResolvers();
     const notifying = Promise.withResolvers();
@@ -372,6 +374,14 @@ for (const finalAttempt of [false, true]) {
     }
     assert.equal((await call('pause', `task pause ${task}`)).answer, 'Task paused.');
     resumeWorker.resolve();
+    if (recover) {
+      const previousClaim = await one('SELECT claim_id, wake_unstarted FROM runs WHERE id = $1', [first.id]);
+      assert.equal(previousClaim.wake_unstarted, true);
+      await db.query("UPDATE runs SET lease_until = now() - interval '1 second' WHERE id = $1", [first.id]);
+      await w.over(first.id);
+      assert.equal((await w.status(first.id)).status, 'cancelled');
+      assert.ok(w.logged.some((entry) => entry.startsWith('run failed')));
+    }
     resumeNotification.resolve();
     await w.over(first.id);
     assert.equal((await w.status(first.id)).status, 'cancelled');
