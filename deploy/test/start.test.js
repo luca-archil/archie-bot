@@ -256,3 +256,10 @@ test('launcher requires the Archil key for the configured bot image and retains 
   assert.equal(await readFile(path.join(folder, 'unrelated.txt'), 'utf8'), 'keep');
   assert.match(await readFile(path.join(folder, `${new Date().toISOString().slice(0, 10)}.log`), 'utf8'), /start: listening/);
 });
+
+test('a program stuck before readiness makes the launcher exit after its cold-start grace period', async (t) => {
+  const s = await run(t, { TEST_WEB: 'slow' }, { firstHealthMs: 450, startupMs: 25, watchdogMs: 25, stopMs: 250 });
+  assert.equal(await s.health(), 503);
+  assert.equal(await s.done, 1);
+  assert.ok(s.lines.some((line) => line.includes('startup did not become healthy')));
+});
