@@ -9,7 +9,15 @@
 //                 the lease first. Until the answer is in, nobody else gets the lock, even if this holder is gone.
 //                 send.record(save) saves what an answer said, unless someone else has taken over by then
 //   leftover      an earlier holder's change was never answered. Look at the sandbox, then call reconciled()
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+
+/**
+ * The change being made, for the code that talks to Archil: { check, unclear }. One call there can be several requests
+ * (a lookup first, and the SDK sends some again by itself), so it calls check() right before each one that changes
+ * something, and sets unclear if one of them got no clear answer. See archil.js.
+ */
+export const sending = new AsyncLocalStorage();
 
 const plainSend = Object.assign((call) => call(), { record: (save) => save() });
 
@@ -126,7 +134,11 @@ export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500, graceMs = 120_
       await mark();
       const send = async (call) => {
         await mark();
-        try { return await call(); } catch (err) { if (!refused(err)) open = true; throw err; }
+        const change = { check: mark, unclear: false };
+        try { return await sending.run(change, call); } catch (err) { if (!refused(err)) open = true; throw err; } finally {
+          // A later answer says nothing about an earlier request: that one may still be carried out.
+          if (change.unclear) open = true;
+        }
       };
       // Also after the lease is lost: until the grace is over nobody else has got in, and the answer is worth keeping.
       send.record = async (save) => {

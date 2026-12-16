@@ -113,12 +113,21 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
         }
       })().finally(() => { editing = null; });
     };
+    /** The same edit twice does no harm, so it is tried again unless Slack says no. */
+    const finalEdit = async (text) => {
+      for (let i = 0; ; i++) {
+        try { return await surface.edit(shown, text); } catch (err) {
+          if (err.refused || i >= 3 || claim.signal.aborted) throw err;
+          await new Promise((r) => { setTimeout(r, editMs * 2 ** i); });
+        }
+      }
+    };
     const answer = async (text) => {
       wanted = null;
       await editing;
       const [head, ...more] = surface.parts(text);
       // Only if the edit was refused: after any other failure the reply may be there already.
-      await (shown ? surface.edit(shown, head).catch((err) => { if (!err.refused) throw err; return surface.reply(to, head); }) : surface.reply(to, head));
+      await (shown ? finalEdit(head).catch((err) => { if (!err.refused) throw err; return surface.reply(to, head); }) : surface.reply(to, head));
       for (const part of more) await surface.reply(to, part);
     };
     const end = (status, error = null) => rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, status, error]);

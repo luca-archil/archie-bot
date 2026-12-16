@@ -325,6 +325,19 @@ test('an answer Slack may have shown already is not posted again; one it refused
   }
 });
 
+test('one passing Slack failure on the last edit does not lose the answer', async (t) => {
+  const w = await start(t);
+  const { who } = await w.person('notes');
+  const { edit } = w.surfaces.slack;
+  let fails = 2;
+  w.surfaces.slack.edit = async (...a) => { if (fails-- > 0) throw Object.assign(new Error('503'), { refused: false }); return edit(...a); };
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'hi', { ts: '14.1' }));
+  await until(() => w.fake.texts(`D${who}`, '14.1').includes('did: hi'));
+  await idle();
+  assert.deepEqual(w.fake.texts(`D${who}`, '14.1'), ['did: hi']);
+});
+
 test('an event sent again gets what was decided the first time, and another chance if nothing was', async (t) => {
   const w = await start(t);
   const { who, id } = await w.person('notes');

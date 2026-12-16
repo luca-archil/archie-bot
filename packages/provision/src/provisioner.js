@@ -13,7 +13,7 @@
 //     mountsFor() is the one place that puts it in a mount list, and this package has no other way to mount
 //     a disk. Deleting a user deletes the home disk by id without reading it.
 import { randomUUID } from 'node:crypto';
-import { createLocalLocks } from './locks.js';
+import { createLocalLocks, sending } from './locks.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
@@ -317,7 +317,8 @@ export function createProvisioner({
     try { await claim?.(); await lease.hold(); signal.throwIfAborted(); } catch (err) { throw new NotStarted('not started', { cause: err }); }
     let lost;
     const ended = new Promise((_, reject) => { lost = () => reject(signal.reason); signal.addEventListener('abort', lost, { once: true }); });
-    return Promise.race([start(), ended]).finally(() => signal.removeEventListener('abort', lost));
+    const check = async () => { signal.throwIfAborted(); await lease.hold(); };
+    return Promise.race([sending.run({ check }, start), ended]).finally(() => signal.removeEventListener('abort', lost));
   }
 
   /**

@@ -195,7 +195,8 @@ interval (e.g. 15 min free, 1 min paid).
 - The per-user lock holds across processes: each holder has a 60-second lease in `user_locks` that it keeps renewing, and
   every launch names its lease. Another process leaves a launch alone while that lease is live, and ends it once its
   owner is gone. A holder that can't renew stops its own work before the lease runs out, and checks its lease right before
-  every start or change.
+  every start or change. That includes each request Archil's SDK sends again by itself: `checkWrites` in `archil.js` wraps the
+  SDK's internal client for this, so check it when the pinned `disk` version changes.
 - A change sent to Archil that gets no clear answer (a stop, a start, new mounts) keeps everyone else out for two minutes after
   its sender was last heard of. The next holder then looks at the sandbox before touching it. A request that Archil carries
   out even later than that isn't caught.
