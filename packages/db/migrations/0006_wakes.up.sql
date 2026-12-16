@@ -104,18 +104,18 @@ $$;
 -- Retry a run that the provisioner confirmed did not start. Take the trigger
 -- lock first, as in change_wake_trigger, so a concurrent pause either sees
 -- the requeued run or leaves a cancellation for this operation to finish.
-CREATE FUNCTION retry_unstarted_run(run_key uuid, owner_claim uuid, wake_id uuid, retry_delay integer)
+CREATE FUNCTION finish_unstarted_run(run_key uuid, owner_claim uuid, wake_id uuid, retry_delay integer, exhausted boolean)
 RETURNS text LANGUAGE plpgsql AS $$
 DECLARE changed text;
 BEGIN
   PERFORM 1 FROM triggers WHERE id = wake_id FOR UPDATE;
-  UPDATE runs SET status = CASE WHEN wake_state = 'cancelled' THEN 'cancelled' ELSE 'queued' END,
+  UPDATE runs SET status = CASE WHEN wake_state = 'cancelled' THEN 'cancelled' WHEN exhausted THEN 'failed' ELSE 'queued' END,
     not_before = now() + retry_delay * interval '1 millisecond',
-    finished_at = CASE WHEN wake_state = 'cancelled' THEN now() END,
-    error = CASE WHEN wake_state = 'cancelled' THEN 'wake cancelled' END,
+    finished_at = CASE WHEN wake_state = 'cancelled' OR exhausted THEN now() END,
+    error = CASE WHEN wake_state = 'cancelled' THEN 'wake cancelled' WHEN exhausted THEN 'stuck' END,
     wake_state = NULL, claim_id = NULL, lease_until = NULL
     WHERE id = run_key AND claim_id = owner_claim AND status = 'running' AND lease_until > now()
-      AND (retry_delay IS NOT NULL OR wake_state = 'cancelled')
+      AND (retry_delay IS NOT NULL OR exhausted OR wake_state = 'cancelled')
     RETURNING status INTO changed;
 
   IF changed = 'cancelled' THEN

@@ -222,12 +222,21 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
       if (err instanceof UnresolvedRunError) {
         const retry = run.attempts < MAX_TRIES;
         if (shown && retry) await aside(() => surface.edit(shown, 'Waiting for something from before to finish on your machine…', claim));
-        const [{ status }] = await rows('SELECT retry_unstarted_run($1, $2, $3, $4) AS status',
-          [run.id, claim.id, run.trigger_id, retry ? retryMs : null]);
-        if (status === 'cancelled') await each('afterRun', run, { status, reason: 'wake cancelled' });
-        if (retry || status === 'cancelled') return;
+        const finish = async (exhausted) => (await rows('SELECT finish_unstarted_run($1, $2, $3, $4, $5) AS status',
+          [run.id, claim.id, run.trigger_id, retry ? retryMs : null, exhausted]))[0].status;
+        let status = await finish(false);
+        if (!retry && !status) {
+          await tell(SAY.stuck);
+          // A pause can arrive while the failure notice is in flight.
+          status = await finish(true);
+          if (!status) throw new ClaimLost();
+        }
+        if (status === 'cancelled' || status === 'failed') {
+          await each('afterRun', run, { status, reason: status === 'cancelled' ? 'wake cancelled' : 'stuck' });
+        }
+        return;
       }
-      const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : err instanceof UnresolvedRunError ? 'stuck' : 'failed';
+      const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : 'failed';
       const link = ['old_machine', 'key_pending'].includes(why);
       await tell(link ? "I can't work right now. I've sent you a direct message about it." : SAY[why]);
       if (link) await claim.check();

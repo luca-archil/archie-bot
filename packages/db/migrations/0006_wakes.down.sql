@@ -1,4 +1,4 @@
-DROP FUNCTION retry_unstarted_run(uuid, uuid, uuid, integer);
+DROP FUNCTION finish_unstarted_run(uuid, uuid, uuid, integer, boolean);
 DROP FUNCTION change_wake_trigger(uuid, text, text, text, uuid, timestamptz, timestamptz, jsonb, timestamptz);
 DROP TABLE wake_command_results;
 DROP TABLE background_run_days;
