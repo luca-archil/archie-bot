@@ -1,4 +1,4 @@
-import { loadConfig, stopWithLauncher } from '@archie/core';
+import { allowList, loadConfig, stopWithLauncher } from '@archie/core';
 import { connect } from '@archie/db';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
@@ -20,6 +20,7 @@ const server = createWeb({
     discord: { clientId: config.discord.appId, clientSecret: env.DISCORD_CLIENT_SECRET },
   }),
   onboarding,
+  allowed: allowList(config.allowed),
 });
 server.listen(config.web.port, config.host, () => {
   process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js

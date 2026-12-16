@@ -1,13 +1,16 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { NotFromSurface, ACTION_MAX } from '@archie/core';
 
 const SKEW_S = 5 * 60;
 const TEXT_IN = 20_000;
 /** One message. Slack takes more, but shows long ones badly. */
 export const TEXT_OUT = 3500;
+/** One block of a card. Slack takes no more. */
+const BLOCK = 3000;
 
 /** The request didn't come from our Slack app, or can't be read. Answer 401 and nothing else. */
-export class NotFromSlack extends Error {}
+export class NotFromSlack extends NotFromSurface {}
 
 const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 /** A bot's words can't ping people or channels, or hide a link's address: Slack's markup needs < and >. */
@@ -67,14 +70,46 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
       return answer;
     }
   }
-  const post = (channel, thread, text, o) => call('chat.postMessage', {
-    channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}) }, o);
+  const send = (channel, thread, text, o, blocks) => call('chat.postMessage', {
+    channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) }, o);
+
+  /** A press of a button on one of our cards. */
+  function press(payload) {
+    let p;
+    try { p = JSON.parse(payload); } catch { throw new NotFromSlack('not JSON'); }
+    const { channel_id: channelId, message_ts: messageId, thread_ts: threadId } = p?.container ?? {};
+    const action = p?.actions?.length === 1 ? p.actions[0]?.action_id : null;
+    if (p?.type !== 'block_actions' || p.api_app_id !== appId || p.team?.id !== teamId || !p.user?.id || !p.trigger_id || !channelId || !messageId) return null;
+    if (p.user.team_id && p.user.team_id !== teamId) return null;
+    if (typeof action !== 'string' || !action || action.length > ACTION_MAX) return null;
+    return {
+      kind: 'press', dedupeKey: `slack:press:${p.trigger_id}`, surface: 'slack', workspaceId: teamId, externalUserId: p.user.id, action,
+      message: { channelId, messageId, ...(threadId ? { threadId } : {}), card: true },
+    };
+  }
+
+  function blocksOf(text, buttons) {
+    if (!buttons.length || buttons.some((b) => !b.action || b.action.length > ACTION_MAX)) throw new TypeError(`a card needs buttons, with ids of at most ${ACTION_MAX} characters`);
+    // Escaping can make a text five times as long.
+    const parts = [BLOCK, BLOCK / 5].map((n) => split(text, n).map(escape)).find((x) => x.every((part) => part.length <= BLOCK));
+    return [
+      ...parts.map((part) => ({ type: 'section', text: { type: 'mrkdwn', text: part } })),
+      { type: 'actions', elements: buttons.map((b) => ({ type: 'button', action_id: b.action, text: { type: 'plain_text', text: b.label }, ...(b.style ? { style: b.style } : {}) })) },
+    ];
+  }
+
+  async function open(externalUserId, o) {
+    const { channel } = await call('conversations.open', { users: externalUserId }, o);
+    await o?.check?.();
+    return channel.id;
+  }
 
   return {
     name: 'slack',
+    paths: ['/slack/events', '/slack/commands', '/slack/interactions'],
 
     /**
-     * Events and slash commands. Throws NotFromSlack unless the request is signed by our app's secret, recently.
+     * Events, slash commands and presses of buttons. Throws NotFromSlack unless the request is signed by our app's secret, recently.
      * @param {{ headers: Record<string, string|string[]|undefined>, raw: Buffer }} req
      * @returns {Promise<null | { challenge: string } | import('@archie/core').Incoming>}  null: nothing to do
      */
@@ -83,6 +118,7 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
       const text = raw.toString('utf8');
       if (String(headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded')) {
         const f = new URLSearchParams(text);
+        if (f.has('payload')) return press(f.get('payload'));
         if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id') || !f.get('trigger_id')) return null;
         return { kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) };
       }
@@ -104,25 +140,36 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
       };
     },
 
+    answer: (text) => (text ? { response_type: 'ephemeral', text: escape(text) } : {}),
     parts: (text) => split(text),
 
     /** Post in a thread. Returns what edit() needs. */
     async reply({ channelId, threadId }, text, o) {
-      const { ts } = await post(channelId, threadId, text, o);
+      const { ts } = await send(channelId, threadId, text, o);
       return { channelId, messageId: ts };
     },
-    async edit({ channelId, messageId }, text, o) {
-      await call('chat.update', { channel: channelId, ts: messageId, text: escape(text) }, o);
+    async post({ channelId }, text, o) {
+      const { ts } = await send(channelId, null, text, o);
+      return { channelId, messageId: ts };
+    },
+    async card({ channelId, threadId, externalUserId }, text, buttons, o) {
+      const blocks = blocksOf(text, buttons);
+      const to = channelId ?? await open(externalUserId, o);
+      const { ts } = await send(to, channelId ? threadId : null, text, o, blocks);
+      return { channelId: to, messageId: ts, card: true };
+    },
+    async edit({ channelId, messageId, card }, text, o) {
+      // Without saying so, Slack keeps a card's old text and buttons.
+      await call('chat.update', { channel: channelId, ts: messageId, text: escape(text), ...(card ? { blocks: [] } : {}) }, o);
     },
     /** Only this person sees it, in the thread they wrote in. */
     async whisper({ channelId, threadId, externalUserId }, text) {
       await call('chat.postEphemeral', { channel: channelId, user: externalUserId, text: escape(text), thread_ts: threadId });
     },
     async dm({ externalUserId }, text, o) {
-      const { channel } = await call('conversations.open', { users: externalUserId }, o);
-      await o?.check?.();
-      const { ts } = await post(channel.id, null, text, o);
-      return { channelId: channel.id, messageId: ts };
+      const channelId = await open(externalUserId, o);
+      const { ts } = await send(channelId, null, text, o);
+      return { channelId, messageId: ts };
     },
   };
 }
