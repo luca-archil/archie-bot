@@ -1,5 +1,6 @@
 ALTER TABLE users
   ADD COLUMN limited_until timestamptz,
+  ADD COLUMN limit_noticed_at timestamptz,
   ADD COLUMN background_resume_after timestamptz,
   ADD COLUMN login_expired_at timestamptz,
   ADD COLUMN deleting_at timestamptz,

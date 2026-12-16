@@ -1,17 +1,37 @@
 import { OwnershipError } from '@archie/provision';
 
 const MAX_DELAY_MS = 60 * 60_000;
+const REVOCATION_TIMEOUT_MS = 5_000;
 
 function retryDelay(attempts) {
   return Math.min(MAX_DELAY_MS, 15_000 * 2 ** Math.max(0, Math.min(attempts - 1, 8)));
 }
 
+async function revokeWithin(revoke, userId, claim, timeoutMs) {
+  const controller = new AbortController();
+  const signal = claim.signal ? AbortSignal.any([claim.signal, controller.signal]) : controller.signal;
+  let timer;
+  let abort;
+  try {
+    signal.throwIfAborted();
+    const stopped = new Promise((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      timer = setTimeout(() => controller.abort(new Error('Tool revocation timed out')), timeoutMs);
+    });
+    await Promise.race([Promise.resolve().then(() => revoke(userId, { claim: claim.check, signal })), stopped]);
+  } finally {
+    clearTimeout(timer);
+    if (abort) signal.removeEventListener('abort', abort);
+  }
+}
+
 /** Run under the worker's existing job claim. Connectors supply best-effort revokers. */
-export function createDeleteAccount({ db, provisioner, vault, revokers = [], tell, ownershipError = OwnershipError, log = () => {} }) {
+export function createDeleteAccount({ db, provisioner, vault, revokers = [], tell, ownershipError = OwnershipError, revokeTimeoutMs = REVOCATION_TIMEOUT_MS, log = () => {} }) {
   const query = (sql, params) => db.query(sql, params);
   return async (job, claim) => {
     const ids = [job.id, job.claim_id, job.user_id];
-    const live = "id = $1 AND claim_id = $2 AND user_id = $3 AND kind = 'delete_user' AND status = 'running' AND lease_until > now()";
+    const live = "id = $1 AND claim_id = $2 AND user_id = $3 AND kind = 'delete_user' AND status = 'running' AND lease_until > clock_timestamp()";
     try {
       await claim.check();
       await provisioner.settle(job.user_id);
@@ -25,7 +45,7 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
         if (attempt.length) {
           for (const revoke of revokers) {
             await claim.check();
-            try { await revoke(job.user_id, { claim: claim.check }); } catch (err) { log('tool revocation failed during deletion', { error: err.name }); }
+            try { await revokeWithin(revoke, job.user_id, claim, revokeTimeoutMs); } catch (err) { log('tool revocation failed during deletion', { error: err.name }); }
           }
         }
       }
@@ -47,7 +67,7 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
       await claim.check();
       const { rows: gone } = await query(
         `WITH owner AS (
-           SELECT user_id FROM chores WHERE ${live}
+           SELECT user_id FROM chores WHERE ${live} FOR UPDATE
          ), links AS (
            DELETE FROM connect_links l USING identities i, owner o
            WHERE i.user_id = o.user_id AND (l.surface, l.workspace_id, l.external_user_id)

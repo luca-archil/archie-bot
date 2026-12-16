@@ -55,7 +55,10 @@ test('a plan limit is reported once, foreground gets a short reply, and backlog 
   now = +reset;
   assert.equal(await step.beforeRun(first), undefined);
   assert.deepEqual(await step.beforeRun(second), { notBefore: new Date(now + 30_000) });
-  now += 30_000;
+  const dueAtReset = await f.makeRun(f.user, new Date(now + 1000));
+  now += 1000;
+  assert.deepEqual(await step.beforeRun(dueAtReset), { notBefore: new Date(+reset + 30_000) });
+  now = +reset + 30_000;
   assert.equal(await step.beforeRun(second), undefined);
 });
 
@@ -209,4 +212,72 @@ test('deletion waits for a launch and safely retries after a worker loses its cl
   assert.deepEqual([...resources], [f.other]);
   assert.deepEqual([...keys], [`anthropic/${f.other}`]);
   assert.deepEqual(notices, ['Your archie account is gone.']);
+});
+
+test('a quota with no reset time sends one notice until a probe succeeds', async (t) => {
+  const f = await fixture(t);
+  let now = Date.parse('2027-02-01T12:00:00Z');
+  const notices = [];
+  const step = createLimitStep({ db: f.db, clock: () => now, notify: async (_run, notice) => notices.push(notice) });
+  const hit = { limitHit: { resetsAt: null } };
+  const check = () => f.makeRun(f.user, new Date(now));
+  let run = await check();
+  await step.afterRun(run, hit);
+  assert.match(notices[0].text, /did not give a reset time/);
+  now += 15 * 60_000;
+  run = await check();
+  await step.afterRun(run, hit);
+  assert.equal(notices.length, 1);
+  now += 15 * 60_000;
+  await step.afterRun(await check(), { status: 'succeeded' });
+  await step.afterRun(await check(), hit);
+  assert.equal(notices.length, 2);
+});
+
+test('a result from an earlier run claim cannot mark the current login expired', async (t) => {
+  const f = await fixture(t);
+  const run = await f.makeRun(f.user, new Date());
+  const { claim_id } = await f.one('UPDATE runs SET claim_id = gen_random_uuid() WHERE id = $1 RETURNING claim_id', [run.id]);
+  const notices = [];
+  const step = createLimitStep({ db: f.db, notify: async (_run, notice) => notices.push(notice) });
+  await step.afterRun(run, { loginExpired: true });
+  assert.equal((await f.one('SELECT claude_signed_in FROM users WHERE id = $1', [f.user])).claude_signed_in, true);
+  assert.equal(notices.length, 0);
+  await step.afterRun({ ...run, claim_id }, { loginExpired: true });
+  assert.equal(notices.length, 1);
+});
+
+test('deletion checks its job claim in the same statement that removes the account', async (t) => {
+  const f = await fixture(t);
+  await f.route(confirmation);
+  const job = await f.take();
+  const notices = [];
+  const remove = createDeleteAccount({
+    db: f.db,
+    provisioner: { async settle() {}, async deleteUser() {} },
+    vault: { async delete() { await f.rows('UPDATE chores SET claim_id = gen_random_uuid() WHERE id = $1', [job.id]); } },
+    tell: async (_where, text) => notices.push(text),
+  });
+  // A claim check can pass and a newer worker can take over before the DELETE.
+  await remove(job, claim);
+  assert.ok(await f.one('SELECT id FROM users WHERE id = $1', [f.user]));
+  assert.deepEqual(notices, []);
+});
+
+test('an unresponsive tool is attempted once and cannot stall account deletion', async (t) => {
+  const f = await fixture(t);
+  await f.route(confirmation);
+  const seen = [];
+  const remove = createDeleteAccount({
+    db: f.db, revokeTimeoutMs: 10,
+    provisioner: { async settle() {}, async deleteUser() { seen.push('deleted'); } },
+    revokers: [async (_user, { signal }) => {
+      seen.push('revoked');
+      signal.addEventListener('abort', () => seen.push('timed out'), { once: true });
+      return new Promise(() => {});
+    }],
+    tell: async (_where, text) => seen.push(text),
+  });
+  await remove(await f.take(), claim);
+  assert.deepEqual(seen, ['revoked', 'timed out', 'deleted', 'Your archie account is gone.']);
 });
