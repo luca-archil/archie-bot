@@ -1,0 +1,44 @@
+#!/bin/sh
+# Runs one bot run in its own cgroup, and ends exactly that run. Executed as root by the provisioner.
+#
+#   run-group start HANDLE USER CMD [ARG...]   join a new cgroup, drop to USER, exec CMD
+#   run-group end HANDLE                       kill everything in it; exit 0 only once it is empty for good
+#
+# Every descendant stays in the cgroup whatever it does (setsid, a cleared environment, re-parenting), because
+# USER can't write to the cgroup files. HANDLE is random per run and never appears in anything a bot writes.
+# `end` first leaves a marker, and `start` checks it after joining: so a start that arrives late (its request was
+# in flight when the connection broke) either sees the marker and quits, or had joined in time to be killed.
+set -eu
+groups=/sys/fs/cgroup/archie-runs
+ended=/run/archie-runs-ended
+
+verb=${1:?usage: run-group start|end HANDLE ...}
+handle=${2:?missing handle}
+case $handle in *[!0-9a-f-]*|-*) echo "run-group: bad handle" >&2; exit 64;; esac
+group=$groups/$handle
+
+case $verb in
+start)
+  user=${3:?missing user}
+  shift 3
+  mkdir -p "$groups"
+  mkdir "$group"   # fails if the handle was used before
+  echo $$ > "$group/cgroup.procs"
+  if [ -e "$ended/$handle" ]; then echo "run-group: this run was already ended" >&2; exit 75; fi
+  exec setpriv --reuid "$user" --regid "$(id -g "$user")" --clear-groups -- "$@"
+  ;;
+end)
+  mkdir -p "$ended"
+  : > "$ended/$handle"
+  [ -d "$group" ] || exit 0
+  echo 1 > "$group/cgroup.kill"
+  n=0
+  while ! grep -q '^populated 0$' "$group/cgroup.events"; do
+    n=$((n + 1))
+    if [ "$n" -gt 100 ]; then echo "run-group: still running" >&2; exit 1; fi
+    sleep 0.1
+  done
+  rmdir "$group"
+  ;;
+*) echo "run-group: unknown verb" >&2; exit 64;;
+esac

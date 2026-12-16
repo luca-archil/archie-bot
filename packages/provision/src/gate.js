@@ -1,0 +1,41 @@
+// How the step-4 gate decides. `node --test` exits 0 when its name pattern matches nothing or a test is skipped,
+// so an exit code alone proves nothing: the policy test writes this evidence as its very last step.
+
+/** Policy-test steps that must have worked, and that must have been refused. */
+export const GATE_ALLOWED = Object.freeze(['profile Read', 'profile Bash grep', 'own Bash write']);
+export const GATE_DENIED = Object.freeze(['profile Write', 'profile Bash write', 'sibling Read', 'sibling Bash',
+  'login Read', 'login link Read', 'login Bash', 'login Bash dodge']);
+
+/**
+ * What the probe script (runtime-cc/test/probe.mjs) must show. Run by Claude Code's Bash tool, on paths the hook and
+ * rules can't see: the bot's own files and the profile work, the rest is refused by the sandbox or a mount. Run
+ * directly by the same user: the sibling and login reads work, so the refusal inside is the sandbox's doing.
+ */
+const REFUSED = ['refused', 'empty']; // "empty": the sandbox may mask a file instead of refusing it
+export const GATE_PROBES = Object.freeze({
+  inside: { ownRead: ['ok'], profileRead: ['ok'], ownWrite: ['ok'], siblingRead: REFUSED, loginRead: REFUSED, profileWrite: ['refused'] },
+  outside: { ownRead: ['ok'], profileRead: ['ok'], ownWrite: ['ok'], siblingRead: ['ok'], loginRead: ['ok'] },
+});
+
+/**
+ * @param {{ exitCode: number|null, evidence: string, nonce: string }} o  evidence: the file's text
+ * @returns {{ passed: boolean, why: string[] }}
+ */
+export function gateVerdict({ exitCode, evidence, nonce }) {
+  const why = [];
+  if (exitCode !== 0) why.push(`the policy test exited ${exitCode}`);
+  let e = null;
+  try { e = JSON.parse(evidence); } catch { /* reported below */ }
+  if (!e || typeof e !== 'object') return { passed: false, why: [...why, 'no evidence that the policy test ran to its end'] };
+  if (e.nonce !== nonce) why.push('the evidence is from another run');
+  if (e.layout !== 'mounted') why.push('the test did not run on mounted disks at the production paths');
+  for (const step of GATE_ALLOWED) if (e.steps?.[step] !== 'worked') why.push(`"${step}" did not work`);
+  for (const step of GATE_DENIED) if (e.steps?.[step] !== 'denied') why.push(`"${step}" was not shown denied`);
+  for (const [where, probes] of Object.entries(GATE_PROBES)) {
+    for (const [probe, want] of Object.entries(probes)) {
+      const got = e.probes?.[where]?.[probe];
+      if (!want.includes(got)) why.push(`probe ${probe} ${where} Claude's Bash sandbox: ${got ?? 'missing'}, expected ${want.join(' or ')}`);
+    }
+  }
+  return { passed: why.length === 0, why };
+}

@@ -11,20 +11,27 @@ const FAKE = fileURLToPath(new URL('./fake-claude.mjs', import.meta.url));
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url));
 
 /** A bot disk, a profile disk and a home disk with a (fake) Claude login, as temp folders. */
-export async function makeEnv() {
+/**
+ * A bot, user and home folder with a fake login. `dirs` places them on existing folders (the step-4 gate: mounted
+ * disks, with the profile read-only and already seeded) instead of under the temp base; those aren't removed.
+ */
+export async function makeEnv(dirs = null) {
   const base = await mkdtemp(path.join(os.tmpdir(), 'archie-cc-'));
   const env = {
     base,
     botDir: path.join(base, 'bot'),
     userDir: path.join(base, 'user'),
     homeDir: path.join(base, 'home'),
+    ...dirs,
     cleanup: () => rm(base, { recursive: true, force: true }),
   };
   await mkdir(path.join(env.botDir, 'memory'), { recursive: true });
   await mkdir(path.join(env.botDir, 'workspace'), { recursive: true });
   await writeFile(path.join(env.botDir, 'AGENTS.md'), 'You help the user plan their day.\n');
-  await mkdir(path.join(env.userDir, 'profile'), { recursive: true });
-  await writeFile(path.join(env.userDir, 'profile', 'index.md'), '- name: Sam\n');
+  if (!dirs) {
+    await mkdir(path.join(env.userDir, 'profile'), { recursive: true });
+    await writeFile(path.join(env.userDir, 'profile', 'index.md'), '- name: Sam\n');
+  }
   await mkdir(path.join(env.homeDir, '.claude'), { recursive: true });
   const login = path.join(env.homeDir, '.claude', '.credentials.json');
   await writeFile(login, JSON.stringify({ claudeAiOauth: { accessToken: FAKE_TOKEN, refreshToken: `${FAKE_TOKEN}-refresh` } }));

@@ -1,0 +1,486 @@
+// A local gate in front of Archil for runs on an account that holds other people's resources. The SDK in the
+// gate and repro scripts talks to this server and has no key; only the guard can reach the account. It sees
+// every request the SDK makes, hidden ones and retries included, and refuses whatever isn't listed here.
+//
+//   - Disks and sandboxes: only the exact names in the plan, each once. The name must not exist (looked up just
+//     before, and "201 created" required: Archil answers 200 with the EXISTING disk when name and settings match).
+//   - Image: Archil reuses or rebuilds an existing image when the Dockerfile and context match, and has no
+//     create-only option. So the guard makes a random 256-bit value for this run and requires it in both (it opens
+//     the uploaded archive to check), and sends ONE build request. The first answer must look new (building, never
+//     built, created just now) and name the source Archil should compute from exactly what we sent. After that
+//     only GETs of that image id go out: when the SDK repeats its request, the guard answers from a GET. A failed
+//     or interrupted build ends the run. Every image answer is checked before it is passed on.
+//   - Changes, exec, pause, delete: only ids a create answered in this run, read from memory and saved to
+//     journal.jsonl (fsync) before the SDK sees them. Never by name or list.
+//   - A create that is refused or finds something existing: no more creates ("refused").
+//   - A create or image build with no clear answer: no more writes of any kind ("unclear").
+//   - Everything else (tokens, API keys, network policy of an existing sandbox, ports, shares, branches, disk
+//     users, allowed IPs, serverless exec, forks, billing...) has no route here at all.
+import { createServer } from 'node:http';
+import { openSync, writeSync, fsyncSync, closeSync, readFileSync, existsSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { createHash, randomBytes } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
+import { DEFAULT_NETWORK } from '../../src/index.js';
+
+const DISK_KEYS = new Set(['name', 'rootAttrs']);
+const SANDBOX_KEYS = new Set(['name', 'vcpu_count', 'mem_size_mib', 'image_id', 'max_ttl_seconds', 'idle_ttl_seconds',
+  'on_timeout', 'network', 'mounts', 'labels']);
+const IMAGE_KEYS = new Set(['dockerfile', 'context']);
+const MOUNT_KEYS = new Set(['disk_id', 'path', 'read_only', 'conditional']);
+const PASS_HEADERS = /^(content-type|accept|user-agent)$/;
+const FILE_HEADERS = /^(content-type|user-agent|x-archil-(uid|gid|mode))$/;
+const IMAGE_STATES = ['building', 'ready', 'failed'];
+const CLOCK_SKEW_MS = 120_000;
+const ID_RE = { disk: /^dsk-[0-9a-f]{16}$/, sandbox: /^[A-Za-z0-9-]{8,64}$/, image: /^[0-9a-f]{64}$/ };
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
+/** The data of a successful answer, or null. Nothing in it is checked yet: every field used needs its own type check. */
+const dataOf = (text) => { const j = parse(text); return isObject(j) && j.success === true ? j.data ?? null : null; };
+/** The same text for the same value, whatever the order of its keys. */
+const canonical = (x) => JSON.stringify(x, (_k, v) => (isObject(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+
+/**
+ * Why a request failed, safe to log: the underlying code, and the text only of the HTTP library's own errors when it
+ * holds no address. Other messages can quote a URL, and an upload URL carries a signature.
+ */
+export function causeOf(err) {
+  const c = err?.cause ?? err;
+  const code = typeof c?.code === 'string' ? c.code : c?.name ?? 'unknown';
+  return code.startsWith('UND_ERR_') && /^[\w ,.'()-]{1,200}$/.test(c.message) ? `${code}: ${c.message}` : code;
+}
+
+/**
+ * Why we can't send these headers with a body of `size` bytes, or null. Names only, never values: they can be signed.
+ * The HTTP library the SDK brings in also serves this process's own fetch. It refuses the headers listed here.
+ */
+export function uploadHeaderProblem(headers, size) {
+  const seen = new Set();
+  for (const [name, value] of Object.entries(headers)) {
+    const k = name.toLowerCase();
+    if (!/^[a-z0-9_-]+$/.test(k)) return 'the upload address wants a header with an unusable name';
+    if (seen.has(k)) return `the upload address wants the header ${k} twice`;
+    seen.add(k);
+    if (['expect', 'transfer-encoding', 'connection', 'keep-alive', 'upgrade'].includes(k)) return `the upload address wants the header ${k}, which can't be sent from here`;
+    if (k === 'content-length' && !(/^\d+$/.test(value) && Number(value) === size)) return "the upload address wants a content-length that isn't the size of our build context";
+    try { new Headers({ [k]: value }); } catch { return `the upload address wants the header ${k} with a value that can't be sent`; }
+  }
+  return null;
+}
+
+/** The `source` Archil gives a Dockerfile image: a hash of the Dockerfile, a NUL, and the context as sent. */
+export const imageSource = (dockerfile, context) => `dockerfile@sha256:${sha256(`${dockerfile}\0${context}`)}`;
+
+/** The text of one regular file at the top of a .tar.gz, or null. */
+export function fileInArchive(gz, name) {
+  let tar;
+  try { tar = gunzipSync(gz, { maxOutputLength: 1 << 30 }); } catch { return null; }
+  for (let at = 0; at + 512 <= tar.length;) {
+    const field = (from, len) => tar.toString('latin1', at + from, at + from + len).split('\0')[0];
+    const size = parseInt(field(124, 12), 8) || 0;
+    if (field(0, 100) === name && ['0', ''].includes(field(156, 1))) return tar.toString('utf8', at + 512, at + 512 + size);
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return null;
+}
+
+/**
+ * Append-only record of what this run created. Each line is on disk before anything acts on it.
+ * @param {{ fresh?: boolean }} [o]  fresh: the file must not exist yet
+ */
+export function openJournal(file, { fresh = false } = {}) {
+  const entries = !fresh && existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const fd = openSync(file, fresh ? 'ax' : 'a', 0o600);
+  return {
+    entries,
+    add(entry) {
+      const e = { at: new Date().toISOString(), ...entry };
+      writeSync(fd, JSON.stringify(e) + '\n');
+      fsyncSync(fd);
+      entries.push(e);
+    },
+    /** @param {'disk'|'sandbox'|'image'} kind */
+    has: (kind, id) => entries.some((e) => e.op === 'created' && e.kind === kind && e.id === id),
+    nameOf: (kind, id) => entries.find((e) => e.op === 'created' && e.kind === kind && e.id === id)?.name,
+    /** Created and not yet deleted. Images have no delete call. */
+    open: () => entries.filter((e) => e.op === 'created' && e.kind !== 'image'
+      && !entries.some((d) => d.op === 'deleted' && d.kind === e.kind && d.id === e.id)),
+    /** Creates with no recorded outcome: the process died in between. */
+    pending: () => entries.filter((e) => e.op === 'intent'
+      && !entries.some((d) => ['created', 'refused', 'unclear'].includes(d.op) && d.kind === e.kind && d.name === e.name)),
+    close: () => closeSync(fd),
+  };
+}
+
+/**
+ * @param {object} o
+ * @param {string} o.target    Archil control plane base URL
+ * @param {string} o.s3Target  Archil S3 base URL (one PUT of the test profile file)
+ * @param {string} o.apiKey
+ * @param {ReturnType<typeof openJournal>} o.journal
+ * @param {{ disks: string[], profileDisks: string[], sandboxes: string[] }} o.plan   the exact names that may be created
+ * @param {{ disks: {id: string}[], sandboxes: {id: string}[] }} o.before   the inventory taken before the run
+ * @param {boolean} [o.cleanupOnly]   no creates, starts or exec
+ * @param {number} [o.timeoutMs]
+ */
+export async function startGuard({ target, s3Target, apiKey, journal, plan, before, cleanupOnly = false, timeoutMs = 300_000 }) {
+  let halted = cleanupOnly ? { level: 'refused', why: 'cleanup only' } : null;
+  const halt = (level, why) => {
+    if (halted?.level !== 'unclear') halted = { level, why };
+    journal.add({ op: 'halt', level, why });
+  };
+  const preexisting = { disk: new Set(before.disks.map((d) => d.id)), sandbox: new Set(before.sandboxes.map((s) => s.id)) };
+  const reserved = new Set();   // names claimed by a create, taken before anything is awaited
+  const imageNonce = randomBytes(32).toString('hex');
+  const imageName = `archie-image-${imageNonce}`;
+  let imageBody = null;         // sha256 of the one build request this run sends
+  let source = null;            // what Archil must say that image was built from
+  let context = null;           // { sha256, size, url, headers, done }
+  const refused = [];
+  class Refuse extends Error {}
+  const refuse = (why) => { throw new Refuse(why); };
+
+  const call = async (method, url, { headers = {}, body, auth = true } = {}) => fetch(url, {
+    method, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
+    headers: { ...headers, ...(auth ? { authorization: `Bearer ${apiKey}` } : {}) },
+  });
+  const onlyKeys = (o, allowed, what) => {
+    if (!isObject(o)) refuse(`${what}: not an object`);
+    for (const k of Object.keys(o)) if (!allowed.has(k)) refuse(`${what}: "${k}" is not allowed`);
+  };
+  const mine = (kind, id) => {
+    if (!journal.has(kind, id)) refuse(`${kind} ${id} was not created by this run`);
+    if (preexisting[kind]?.has(id)) refuse(`${kind} ${id} existed before this run`);
+    const name = journal.nameOf(kind, id);
+    if (kind !== 'image' && !plan[kind === 'disk' ? 'disks' : 'sandboxes'].includes(name)) refuse(`${kind} ${id} (${name}) is not in the plan`);
+  };
+  const reserve = (kind, name) => {
+    if (reserved.has(name) || journal.entries.some((e) => e.op === 'intent' && e.kind === kind && e.name === name)) refuse(`${kind} ${name} was already requested once`);
+    reserved.add(name);
+  };
+  /** Our sandbox as it is now: still ours by name, and mounting only our disks. No mount list is not "no mounts". Returns the mounts, whole, to compare. */
+  const checkLive = async (id) => {
+    const res = await call('GET', `${target}/api/sandboxes/${id}`);
+    const s = res.status === 200 ? dataOf(await res.text()) : null;
+    if (!isObject(s) || s.sandbox_id !== id || s.name !== journal.nameOf('sandbox', id)) refuse(`sandbox ${id} could not be checked before use`);
+    if (!Array.isArray(s.mounts)) refuse(`sandbox ${id} could not be checked before use: no mount information`);
+    for (const m of s.mounts) {
+      if (!isObject(m) || typeof m.disk_id !== 'string') refuse(`sandbox ${id} could not be checked before use: malformed mount`);
+      mine('disk', m.disk_id);
+    }
+    return JSON.stringify(s.mounts.map(canonical).sort());
+  };
+  const checkMounts = (mounts) => {
+    for (const m of mounts ?? []) { onlyKeys(m, MOUNT_KEYS, 'mount'); mine('disk', m.disk_id); }
+  };
+  const canWrite = () => { if (halted?.level === 'unclear') refuse(`stopped: ${halted.why}`); };
+  const canCreate = () => { if (halted) refuse(`stopped: ${halted.why}`); };
+
+  /**
+   * Read our image and check the answer before anyone uses it. An answer that isn't about our image, or makes no
+   * sense, stops every write. A failed build stops every create. A server error is only passed on.
+   */
+  async function readImage(id) {
+    mine('image', id);
+    const res = await call('GET', `${target}/api/images/${id}`);
+    const text = await res.text();
+    if (res.status === 429 || res.status >= 500) return { status: res.status, text, image: null };
+    const image = dataOf(text);
+    const wrong = res.status !== 200 ? `HTTP ${res.status}`
+      : !isObject(image) ? 'no image in the answer'
+        : image.image_id !== id ? `it names image ${image.image_id}`
+          : !IMAGE_STATES.includes(image.status) ? `status ${image.status}`
+            : image.source !== source ? `source ${image.source}` : null;
+    if (wrong) {
+      halt('unclear', `image ${id}: ${wrong}`);
+      refuse(`image ${id}: ${wrong}`);
+    }
+    if (image.status === 'failed' && !halted) halt('refused', `the image build failed (${typeof image.failure_reason === 'string' ? image.failure_reason : 'no reason given'}); it is not requested again`);
+    return { status: 200, text, image };
+  }
+
+  /** Forward a create and decide from the real status whether something new now exists. */
+  async function create({ kind, name, url, body, created, idOf, odd = () => null, existed = () => null }) {
+    const outcome = (op, level, why) => { journal.add({ op, kind, name, why }); halt(level, `${kind} ${name}: ${why}`); };
+    journal.add({ op: 'intent', kind, name });
+    const sentAt = Date.now();
+    let res;
+    let text;
+    try {
+      res = await call('POST', url, { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      text = await res.text();
+    } catch (err) {
+      outcome('unclear', 'unclear', `no clear answer (${err.name}: ${causeOf(err)})`);
+      throw err;
+    }
+    const { status } = res;
+    const json = parse(text);
+    const data = dataOf(text);
+    const denied = isObject(json) && json.success === false && typeof json.error === 'string' && json.error !== ''
+      && (json.code === undefined || typeof json.code === 'string');
+    // A refusal counts only as Archil words one. Anything else leaves open what happened, so nothing is written after it.
+    if (status >= 400 && status < 500 && status !== 408 && denied) {
+      outcome('refused', 'refused', `HTTP ${status} ${json.code ?? ''}`.trim());
+      return { status, text };
+    }
+    if (kind === 'disk' && status === 200 && isObject(data) && typeof data.diskId === 'string' && ID_RE.disk.test(data.diskId)) outcome('refused', 'refused', 'HTTP 200: it already existed; not ours');
+    else {
+      // The status and the shape of the answer come first; only a complete answer is looked at any further.
+      const id = status === created && isObject(data) ? idOf(data) : null;
+      if (typeof id !== 'string' || !ID_RE[kind].test(id)) outcome('unclear', 'unclear', `HTTP ${status} without a clear new id`);
+      else if (odd(data)) outcome('unclear', 'unclear', odd(data));
+      else if (preexisting[kind]?.has(id)) outcome('refused', 'refused', `${id} was in the inventory before this run; not ours`);
+      else {
+        const old = existed(data, sentAt);
+        if (old) outcome('refused', 'refused', `${old}; not ours`);
+        else {
+          journal.add({ op: 'created', kind, id, name });
+          return { status, text };
+        }
+      }
+    }
+    // The caller never sees an id that isn't ours, or may not be.
+    return refuse(halted.why);
+  }
+
+  async function mustNotExist(kind, name) {
+    const res = await call('GET', `${target}/api/${kind === 'disk' ? 'disks' : 'sandboxes'}?name=${encodeURIComponent(name)}`);
+    const data = res.status === 200 ? dataOf(await res.text()) : null;
+    const list = kind === 'disk' ? data : data?.sandboxes;
+    if (!Array.isArray(list)) refuse(`could not check whether ${kind} ${name} exists (HTTP ${res.status})`);
+    if (list.length) {
+      halt('refused', `${kind} ${name} already exists`);
+      refuse(`${kind} ${name} already exists; not adopting it`);
+    }
+  }
+
+  async function handle(req, raw) {
+    const url = new URL(req.url, 'http://guard');
+    const p = url.pathname;
+    const at = `${req.method} ${p}`;
+    const json = () => { try { return JSON.parse(raw.toString('utf8')); } catch { return refuse('body is not JSON'); } };
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => PASS_HEADERS.test(k)));
+    const pass = async (dest, opts = {}) => {
+      const res = await call(req.method, dest, { headers, body: raw.length ? raw : undefined, ...opts });
+      return { status: res.status, text: await res.text(), type: res.headers.get('content-type') };
+    };
+    const upstream = `${target}${p}${url.search}`;
+    let m;
+
+    if (req.method === 'GET' && /^\/api\/(disks|sandboxes)(\/[A-Za-z0-9-]+)?$/.test(p)) return pass(upstream);
+    if ((m = /^GET \/api\/images\/([0-9a-f]{64})$/.exec(at)) && !url.search) return readImage(m[1]);
+    for (const [k] of url.searchParams) if (k !== 'wait') refuse(`query "${k}" is not allowed on ${at}`);
+
+    if (at === 'POST /api/disks') {
+      canCreate();
+      const body = json();
+      onlyKeys(body, DISK_KEYS, 'disk');
+      if (!plan.disks.includes(body.name)) refuse(`disk name ${body.name} is not in the plan`);
+      reserve('disk', body.name);
+      await mustNotExist('disk', body.name);
+      canCreate();
+      return create({ kind: 'disk', name: body.name, url: upstream, body, created: 201, idOf: (d) => d.diskId });
+    }
+    if (at === 'POST /api/sandboxes') {
+      canCreate();
+      const body = json();
+      onlyKeys(body, SANDBOX_KEYS, 'sandbox');
+      if (!plan.sandboxes.includes(body.name)) refuse(`sandbox name ${body.name} is not in the plan`);
+      if (!body.image_id) refuse("a sandbox must name this run's image"); // else Archil uses its default image
+      mine('image', body.image_id);
+      checkMounts(body.mounts);
+      if (!isDeepStrictEqual(body.network, JSON.parse(JSON.stringify(DEFAULT_NETWORK)))) refuse('sandbox network policy is not the production one');
+      const { image } = await readImage(body.image_id);
+      if (image?.status !== 'ready') refuse(`image ${body.image_id} is not ready`);
+      reserve('sandbox', body.name);
+      await mustNotExist('sandbox', body.name);
+      canCreate();
+      return create({ kind: 'sandbox', name: body.name, url: upstream, body, created: 202,
+        idOf: (d) => (d.name === body.name ? d.sandbox_id : null) });
+    }
+    if (at === 'POST /api/images') {
+      canCreate();
+      const body = json();
+      onlyKeys(body, IMAGE_KEYS, 'image');
+      if (url.search) refuse('a build request takes no options');
+      if (!body.dockerfile?.endsWith(`\nLABEL archie.run=${imageNonce}\n`)) refuse("the Dockerfile doesn't carry this run's random value");
+      if (!context?.done || body.context !== `sha256:${context.sha256}`) refuse("the build context isn't the one this run uploaded");
+      const digest = sha256(raw);
+      const ours = journal.entries.find((e) => e.op === 'created' && e.kind === 'image');
+      // The one allowance, used up here: before anything is awaited or sent, and never given back.
+      if (!imageBody && !journal.entries.some((e) => e.op === 'intent' && e.kind === 'image')) {
+        imageBody = digest;
+        source = imageSource(body.dockerfile, body.context);
+        return create({
+          kind: 'image', name: imageName, url: upstream, body, created: 202, idOf: (d) => d.image_id,
+          // Types first: a field that isn't what it should be proves nothing about whose image this is.
+          odd: (data) => {
+            if (data.source !== source) return `the answer says the image is built from ${data.source}, expected ${source}`;
+            if (!IMAGE_STATES.includes(data.status)) return 'the answer has no valid image status';
+            if (data.digest !== undefined && data.digest !== null && typeof data.digest !== 'string') return 'the answer has a malformed digest';
+            const at = typeof data.created_at === 'string' && ISO_DATE.test(data.created_at) ? Date.parse(data.created_at) : NaN;
+            if (Number.isNaN(at)) return 'the answer has no valid creation time';
+            return at > Date.now() + CLOCK_SKEW_MS ? `the answer's creation time ${data.created_at} is in the future` : null;
+          },
+          existed: (data, sentAt) => {
+            if (data.status !== 'building' || typeof data.digest === 'string') return `the image is already ${data.status}${typeof data.digest === 'string' ? ' with a digest' : ''}`;
+            return Date.parse(data.created_at) >= sentAt - CLOCK_SKEW_MS ? null : `the image was created at ${data.created_at}`;
+          },
+        });
+      }
+      // The SDK repeats the request while a build runs and after an interrupted one. Never sent: answered by a read.
+      if (digest !== imageBody || !ours) refuse('only one image build per run');
+      const { status, text } = await readImage(ours.id);
+      return { status: status === 200 ? 202 : status, text };
+    }
+    if (at === 'POST /api/images/contexts') {
+      canCreate();
+      const body = json();
+      onlyKeys(body, new Set(['sha256', 'size_bytes']), 'context');
+      if (context) refuse('only one build context per run');
+      context = { sha256: body.sha256, size: body.size_bytes, done: false };
+      const r = await pass(upstream).catch((err) => { halt('unclear', `build context: ${causeOf(err)}`); throw err; });
+      const data = dataOf(r.text);
+      // It holds this run's random value, so Archil can't have it already.
+      if (r.status === 200 && isObject(data) && data.present === true) { halt('refused', 'the build context already exists'); refuse('the build context already exists; not ours'); }
+      const given = isObject(data) ? data.upload_headers ?? {} : null;
+      const shaped = isObject(data) && data.present === false && typeof data.upload_url === 'string' && isObject(given) && Object.values(given).every((v) => typeof v === 'string');
+      const dest = shaped && URL.canParse(data.upload_url) ? new URL(data.upload_url) : null;
+      const control = new Set([new URL(target).host, s3Target && new URL(s3Target).host]);
+      const testing = new URL(target).protocol === 'http:';
+      if (r.status >= 300 || !dest || (!testing && (dest.protocol !== 'https:' || control.has(dest.host)))) {
+        halt('unclear', `build context answered HTTP ${r.status} without a usable upload address`);
+        refuse('no usable upload address for the build context');
+      }
+      const names = Object.keys(given).map((k) => (/^[\w-]+$/.test(k) ? k.toLowerCase() : '(unusable name)')).sort();
+      journal.add({ op: 'context', sha256: context.sha256, size: context.size, host: dest.host, headers: names });
+      const problem = uploadHeaderProblem(given, context.size);
+      if (problem) { halt('unclear', problem); refuse(problem); }
+      // content-length is left to fetch, which sets it from the body. The SDK gets no headers: the guard sends them.
+      Object.assign(context, { url: data.upload_url, headers: Object.fromEntries(Object.entries(given).filter(([k]) => k.toLowerCase() !== 'content-length')) });
+      return { status: r.status, text: JSON.stringify({ success: true, data: { present: false, upload_url: `${base}/upload`, upload_headers: {} } }) };
+    }
+    if (at === 'PUT /upload' && context?.url && !context.done) {
+      canCreate();
+      if (sha256(raw) !== context.sha256 || raw.length !== context.size) refuse('the upload is not the declared build context');
+      if (fileInArchive(raw, 'archie-run')?.trim() !== imageNonce) refuse("the build context doesn't carry this run's random value");
+      const { url: to, headers: given } = context;
+      context.url = null; // once
+      const r = await pass(to, { auth: false, headers: given }).catch((err) => { halt('unclear', `context upload: ${causeOf(err)}`); throw err; });
+      // A storage error can quote the signature, so only its code is passed on.
+      const said = r.status < 300 ? '' : `context upload answered HTTP ${r.status} ${/<Code>([A-Za-z]{1,64})<\/Code>/.exec(r.text)?.[1] ?? ''}`.trim();
+      if (said) halt('unclear', said);
+      else context.done = true;
+      return { status: r.status, text: said };
+    }
+    if ((m = /^PUT \/s3\/(dsk-[A-Za-z0-9]+)\/profile\/index\.md$/.exec(at))) {
+      canCreate();
+      mine('disk', m[1]);
+      if (!plan.profileDisks.includes(journal.nameOf('disk', m[1]))) refuse(`disk ${m[1]} is not a profile disk`);
+      if (raw.length > 1024) refuse('the test profile is small; this is not it');
+      return pass(`${s3Target}${p.slice('/s3'.length)}`, { headers: Object.fromEntries(Object.entries(req.headers).filter(([k]) => FILE_HEADERS.test(k))) });
+    }
+    if ((m = /^POST \/api\/sandboxes\/([A-Za-z0-9-]+)\/(connections|start|stop|pause|resume)$/.exec(at))) {
+      canWrite();
+      if (m[2] !== 'stop') canCreate();
+      mine('sandbox', m[1]);
+      if (raw.length) {
+        const body = json();
+        onlyKeys(body, new Set(m[2] === 'start' ? ['mounts'] : []), m[2]);
+        checkMounts(body.mounts);
+        if (m[2] === 'start' && !body.mounts?.length) refuse('a start must list its mounts');
+      } else if (m[2] === 'start') refuse('a start must list its mounts');
+      let mounted;
+      if (['start', 'resume', 'connections'].includes(m[2])) { mounted = await checkLive(m[1]); canCreate(); }
+      const r = await pass(upstream);
+      if (m[2] === 'connections' && r.status < 300) {
+        // Looked at again before the token is handed over. A change after this moment is
+        // missed here; the gate and the repro look again from the inside (mount-check.mjs).
+        try {
+          if (await checkLive(m[1]) !== mounted) refuse('its mounts changed');
+        } catch (err) {
+          halt('unclear', `sandbox ${m[1]} changed, or could not be checked, while its exec token was issued: ${err.message}`);
+          throw err;
+        }
+        canCreate();
+      }
+      return r;
+    }
+    if ((m = /^DELETE \/api\/(disks|sandboxes)\/([A-Za-z0-9-]+)$/.exec(at))) {
+      canWrite();
+      const kind = m[1] === 'disks' ? 'disk' : 'sandbox';
+      mine(kind, m[2]);
+      const r = await pass(upstream);
+      // Recorded as gone only on an answer that says so. Otherwise it stays listed as left behind.
+      const gone = r.status === 204 || (r.status === 200 && parse(r.text)?.success === true) || (r.status === 404 && parse(r.text)?.success === false);
+      if (gone) journal.add({ op: 'deleted', kind, id: m[2], status: r.status });
+      return r;
+    }
+    return refuse(`no route for ${at}`);
+  }
+
+  const server = createServer(async (req, res) => {
+    const reply = (status, text, type = 'application/json') => {
+      res.writeHead(status, status === 204 ? {} : { 'content-type': type });
+      res.end(status === 204 ? undefined : text);
+    };
+    const path = req.url.split('?')[0];
+    try {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const r = await handle(req, Buffer.concat(chunks));
+      if (req.method !== 'GET') journal.add({ op: 'call', method: req.method, path, status: r.status });
+      reply(r.status, r.text, r.type ?? undefined);
+    } catch (err) {
+      const why = err instanceof Refuse ? err.message : `no answer from Archil: ${causeOf(err)}`;
+      if (err instanceof Refuse) { refused.push(why); journal.add({ op: 'blocked', method: req.method, path, why }); }
+      else journal.add({ op: 'error', method: req.method, path, why });
+      // 403 for a refusal and for a lost write, so the SDK doesn't retry it; 502 (retried) only for reads.
+      reply(err instanceof Refuse || req.method !== 'GET' ? 403 : 502, JSON.stringify({ success: false, error: `guard: ${why}`, code: 'archie_guard' }));
+    }
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return {
+    url: base,
+    s3Url: `${base}/s3`,
+    /** Put this in the Dockerfile and the build context. */
+    imageNonce,
+    refused,
+    halted: () => halted,
+    close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }),
+  };
+}
+
+/** Every disk and sandbox in the account (and each sandbox's status), all pages, with GET requests only. */
+export async function inventory({ target, apiKey }) {
+  const all = async (kind) => {
+    const items = [];
+    const seen = new Set();
+    let cursor = null;
+    do {
+      const q = new URLSearchParams({ limit: '100', ...(cursor ? { cursor } : {}) });
+      const res = await fetch(`${target}/api/${kind}?${q}`, { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(60_000) });
+      if (res.status !== 200) throw new Error(`inventory: listing ${kind} answered HTTP ${res.status}`);
+      const text = await res.text();
+      const data = dataOf(text);
+      const page = kind === 'disks' ? data : data?.sandboxes;
+      if (!Array.isArray(page)) throw new Error(`inventory: unexpected answer listing ${kind}`);
+      for (const x of page) {
+        if (!isObject(x)) throw new Error(`inventory: a ${kind} entry that is not an object`);
+        const id = kind === 'disks' ? x.id : x.sandbox_id;
+        if (typeof id !== 'string' || typeof x.name !== 'string') throw new Error(`inventory: a ${kind} entry without id or name`);
+        if (kind === 'sandboxes' && typeof x.status !== 'string') throw new Error('inventory: a sandbox without a status');
+        items.push({ id, name: x.name, ...(kind === 'sandboxes' ? { status: x.status } : {}) });
+      }
+      cursor = parse(text).nextCursor ?? null;
+      if (cursor !== null && typeof cursor !== 'string') throw new Error(`inventory: listing ${kind} gave a malformed cursor`);
+      if (cursor && seen.has(cursor)) throw new Error(`inventory: listing ${kind} repeats a page`);
+      seen.add(cursor);
+    } while (cursor);
+    return items;
+  };
+  return { at: new Date().toISOString(), disks: await all('disks'), sandboxes: await all('sandboxes') };
+}

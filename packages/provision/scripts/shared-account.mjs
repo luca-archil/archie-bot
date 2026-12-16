@@ -1,0 +1,251 @@
+#!/usr/bin/env node
+// Runs step 4's gate, then the repro, on an Archil account that holds other people's resources. Everything goes
+// through lib/archil-guard.mjs, which can only create the plan's names and only touch what this run created.
+//
+//   shared-account.mjs inventory --plan FILE                                             read-only
+//   shared-account.mjs run       --plan FILE --plan-sha256 HEX --commit SHA
+//   shared-account.mjs cleanup   --plan FILE --plan-sha256 HEX --commit SHA --journal-sha256 HEX
+//
+// A plan is used once: its run folder is run-<runId> next to the plan file, and `run` refuses if it exists. It gets
+// inventory-before/after.json, journal.jsonl (every id, saved as it is created), gate.txt, repro.json and
+// summary.json. The journal's first line ties it to this plan, commit, region, folder and inventory; `cleanup`
+// deletes what that journal lists, and only if all of that and the reviewed journal's hash still match.
+// Plan: { runId, region, gate: [user, bot, bot], repro: [user, bot, bot] }.
+import { parseArgs } from 'node:util';
+import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createArchilApi, buildSandboxImage, namesFor } from '../src/index.js';
+import { causeOf, inventory, openJournal, startGuard } from './lib/archil-guard.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+const TARGETS = { 'aws-us-west-2': 'https://control.green.us-west-2.aws.prod.archil.com' };
+
+/** The exact names a plan may create. */
+export function planNames(plan) {
+  const of = (prefix, [user, ...bots]) => {
+    const n = namesFor(prefix);
+    return { profile: n.profileDisk(user), disks: [n.homeDisk(user), n.profileDisk(user), ...bots.map((b) => n.botDisk(b))], sandboxes: [n.sandbox(user)] };
+  };
+  if (!/^[0-9a-f]{16}$/.test(plan.runId)) throw new Error('plan: bad runId');
+  if (plan.gate.length !== 3 || plan.repro.length !== 3) throw new Error('plan: gate and repro need [user, bot, bot]');
+  const [g, r] = [of('archie-gate', plan.gate), of('archie-test', plan.repro)];
+  const names = { runId: plan.runId, disks: [...g.disks, ...r.disks], profileDisks: [g.profile, r.profile], sandboxes: [...g.sandboxes, ...r.sandboxes] };
+  if (new Set([...names.disks, ...names.sandboxes]).size !== 10) throw new Error('plan: names are not distinct');
+  return names;
+}
+
+/** Take the plan's run folder. Atomic: of two runs at once, or a second run of a plan, only one gets it. */
+export function claimRun(planFile, plan) {
+  const dir = path.join(path.dirname(realpathSync(planFile)), `run-${plan.runId}`);
+  try { mkdirSync(dir, { mode: 0o700 }); } catch (err) {
+    throw new Error(err.code === 'EEXIST' ? `${dir} exists: this plan was already used; make a new plan` : err.message, { cause: err });
+  }
+  return dir;
+}
+
+/** @param {{ planSha256: string, commit: string, region: string, runId: string }} binding */
+export function startJournal(dir, binding, before) {
+  const text = JSON.stringify(before, null, 2) + '\n';
+  writeFileSync(path.join(dir, 'inventory-before.json'), text, { mode: 0o600, flag: 'wx' });
+  const journal = openJournal(path.join(dir, 'journal.jsonl'), { fresh: true });
+  journal.add({ op: 'run', ...binding, dir: realpathSync(dir), inventorySha256: sha256(text) });
+  return journal;
+}
+
+/** Reopen a run's journal and inventory for cleanup. Throws unless both belong to exactly this run. */
+export function loadRun(dir, binding, names, journalSha256) {
+  const no = (why) => { throw new Error(`not this run's records: ${why}; nothing changed`); };
+  const journalText = readFileSync(path.join(dir, 'journal.jsonl'));
+  if (sha256(journalText) !== journalSha256) no('the journal is not the reviewed one');
+  const beforeText = readFileSync(path.join(dir, 'inventory-before.json'));
+  const entries = journalText.toString('utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const [head, ...rest] = entries;
+  if (head?.op !== 'run' || rest.some((e) => e.op === 'run')) no('the journal has no single run header');
+  for (const k of ['planSha256', 'commit', 'region', 'runId']) if (!binding[k] || head[k] !== binding[k]) no(`${k} is ${head[k]}, expected ${binding[k]}`);
+  if (head.dir !== realpathSync(dir)) no(`it was written in ${head.dir}`);
+  if (head.inventorySha256 !== sha256(beforeText)) no('the inventory is not the one taken before this run');
+  const before = JSON.parse(beforeText);
+  const old = new Set([...before.disks, ...before.sandboxes].map((x) => x.id));
+  const seen = new Set();
+  for (const [i, e] of rest.entries()) {
+    if (e.op !== 'created' || e.kind === 'image') continue;
+    const planned = { disk: names.disks, sandbox: names.sandboxes }[e.kind];
+    if (!planned?.includes(e.name)) no(`${e.kind} ${e.id} (${e.name}) is not in the plan`);
+    if (!rest.slice(0, i).some((x) => x.op === 'intent' && x.kind === e.kind && x.name === e.name)) no(`${e.kind} ${e.id} has no create request`);
+    if (old.has(e.id)) no(`${e.kind} ${e.id} existed before the run`);
+    if (seen.has(e.id) || seen.has(e.name)) no(`${e.kind} ${e.id} (${e.name}) is listed twice`);
+    seen.add(e.id).add(e.name);
+  }
+  return { before, journal: openJournal(path.join(dir, 'journal.jsonl')) };
+}
+
+/** Archil can't name the account behind a key. Ids are unique, so most of the earlier disks must still be there. */
+export function sameAccount(before, now) {
+  const ids = new Set(now.disks.map((d) => d.id));
+  const kept = before.disks.filter((d) => ids.has(d.id)).length;
+  return before.disks.length > 0 && kept * 2 > before.disks.length;
+}
+
+/** Stop and delete what this run's journal lists as created and not deleted, by exact id, checking each name first. */
+export async function cleanupRun({ dir, binding, names, journalSha256, target, apiKey, say }) {
+  const { before, journal } = loadRun(dir, binding, names, journalSha256);
+  if (!sameAccount(before, await inventory({ target, apiKey }))) throw new Error('this key opens a different account than the run used; nothing changed');
+  const guard = await startGuard({ target, s3Target: '', apiKey, journal, plan: names, before, cleanupOnly: true });
+  try {
+    const api = await createArchilApi({ apiKey: 'guarded', region: binding.region, baseUrl: guard.url });
+    const open = journal.open();
+    for (const e of open) { // check everything before the first change
+      const x = await (e.kind === 'sandbox' ? api.getSandbox(e.id) : api.getDisk(e.id));
+      if (x && x.name !== e.name) throw new Error(`${e.kind} ${e.id} is named ${x.name}, expected ${e.name}; nothing changed`);
+    }
+    for (const e of open.filter((x) => x.kind === 'sandbox')) {
+      const s = await api.getSandbox(e.id);
+      if (s && !['stopped', 'failed', 'exited'].includes(s.status)) await api.stopSandbox(e.id);
+      say(`sandbox ${e.id}: ${(await api.deleteSandbox(e.id)) ? 'deleted' : 'already gone'}`);
+    }
+    for (const e of open.filter((x) => x.kind === 'disk')) say(`disk ${e.id}: ${(await api.deleteDisk(e.id)) ? 'deleted' : 'already gone'}`);
+  } finally { await guard.close(); }
+  return { before, journal };
+}
+
+/** What changed between two inventories, split into ours (in the journal) and others'. */
+export function compare(before, after, journal) {
+  const out = { oursLeft: [], othersGone: [], othersNew: [], othersStatusChanged: [] };
+  for (const [kind, key] of [['disk', 'disks'], ['sandbox', 'sandboxes']]) {
+    const [b, a] = [new Map(before[key].map((x) => [x.id, x])), new Map(after[key].map((x) => [x.id, x]))];
+    for (const x of after[key]) {
+      if (journal.has(kind, x.id)) out.oursLeft.push({ kind, ...x });
+      else if (!b.has(x.id)) out.othersNew.push({ kind, ...x });
+      else if (b.get(x.id).status !== x.status) out.othersStatusChanged.push({ id: x.id, name: x.name, from: b.get(x.id).status, to: x.status });
+    }
+    for (const x of before[key]) if (!a.has(x.id)) out.othersGone.push({ kind, ...x });
+  }
+  return out;
+}
+
+/** The reviewed commit's files in a new folder, so nothing untracked or ignored can get into the image. */
+function committedTree(git, commit) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'archie-tree-'));
+  const tar = git(['archive', '--format=tar', commit], null);
+  const r = spawnSync('tar', ['-x', '-C', dir], { input: tar });
+  if (r.status !== 0) throw new Error('could not unpack the reviewed commit');
+  return dir;
+}
+
+const count = (i) => `${i.disks.length} disks, ${i.sandboxes.length} sandboxes (${i.sandboxes.filter((s) => s.status === 'running').length} running)`;
+const clashes = (inv, names) => [...inv.disks, ...inv.sandboxes].filter((x) => names.disks.includes(x.name) || names.sandboxes.includes(x.name));
+
+/**
+ * The run itself: inventory, image, gate, repro, inventory. Everything it does to Archil goes through the guard.
+ * @returns {Promise<number>} 0 only if the gate and the repro passed and nothing of ours is left
+ */
+export async function runPlan({ plan, names, binding, dir, tree, target, s3Target, apiKey, say, stdio = 'inherit' }) {
+  const file = (n) => path.join(dir, n);
+  const save = (n, data) => writeFileSync(file(n), JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+  const before = await inventory({ target, apiKey });
+  say(`before: ${count(before)}`);
+  const journal = startJournal(dir, binding, before);
+  if (clashes(before, names).length) throw new Error(`plan names already exist: ${JSON.stringify(clashes(before, names))}`);
+  const guard = await startGuard({ target, s3Target, apiKey, journal, plan: names, before });
+  const summary = { commit: binding.commit, runId: plan.runId, gate: null, repro: null };
+  const child = (script, ids, imageId, out, minutes) => new Promise((resolve) => {
+    // The child gets no key: only the guard can reach Archil.
+    const p = spawn(process.execPath, [path.join(HERE, script), '--out', file(out)], {
+      stdio,
+      env: {
+        PATH: process.env.PATH, HOME: process.env.HOME, ARCHIL_API_KEY: 'guarded', ARCHIL_REGION: plan.region,
+        ARCHIE_GUARD_URL: guard.url, ARCHIL_S3_BASE_URL: guard.s3Url, ARCHIE_SANDBOX_IMAGE_ID: imageId, ARCHIE_IDS: ids.join(','),
+        ...(process.env.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS } : {}),
+        NODE_OPTIONS: '--use-system-ca',
+      },
+    });
+    const timer = setTimeout(() => { say(`${script} took over ${minutes} minutes; killed, so it did not clean up`); p.kill(); }, minutes * 60_000);
+    p.on('close', (code) => { clearTimeout(timer); resolve(code); });
+  });
+  try {
+    say('building the image…');
+    const api = await createArchilApi({ apiKey: 'guarded', region: plan.region, baseUrl: guard.url });
+    const imageId = await buildSandboxImage(api, { repoRoot: tree, runId: guard.imageNonce });
+    summary.gate = await child('sandbox-gate.mjs', plan.gate, imageId, 'gate.txt', 30);
+    if (summary.gate === 0 && !guard.halted() && !journal.open().length) {
+      summary.repro = await child('provision-repro.mjs', plan.repro, imageId, 'repro.json', 30);
+    } else say('repro skipped: the gate did not pass cleanly');
+  } catch (err) {
+    summary.error = err.message;
+    summary.errorCause = causeOf(err);
+  } finally {
+    await guard.close();
+  }
+  summary.halted = guard.halted();
+  summary.blocked = guard.refused;
+  summary.leftOpen = journal.open().map(({ kind, id, name }) => ({ kind, id, name }));
+  summary.images = journal.entries.filter((e) => e.op === 'created' && e.kind === 'image').map((e) => e.id);
+  try {
+    const after = await inventory({ target, apiKey });
+    save('inventory-after.json', after);
+    say(`after: ${count(after)}`);
+    Object.assign(summary, compare(before, after, journal));
+  } catch (err) { summary.inventoryError = err.message; }
+  save('summary.json', summary);
+  say(JSON.stringify(summary, null, 2));
+  for (const s of summary.othersStatusChanged ?? []) say(`FLAG: sandbox ${s.name} (${s.id}), not ours, went from ${s.from} to ${s.to} during the run. Not touched.`);
+  for (const x of summary.othersGone ?? []) say(`FLAG: ${x.kind} ${x.name} (${x.id}), not ours, disappeared during the run. Not touched by us.`);
+  if (summary.leftOpen.length) say(`LEFT BEHIND, ours: ${JSON.stringify(summary.leftOpen)}. Cleanup needs its own review of ${file('journal.jsonl')}.`);
+  return summary.gate === 0 && summary.repro === 0 && !summary.leftOpen.length && !summary.oursLeft?.length && !summary.inventoryError ? 0 : 1;
+}
+
+async function main() {
+  const { values: v, positionals: [mode] } = parseArgs({
+    allowPositionals: true,
+    options: { plan: { type: 'string' }, 'plan-sha256': { type: 'string' }, commit: { type: 'string' }, 'journal-sha256': { type: 'string' } },
+  });
+  const stop = (why) => { console.error(`shared-account: ${why}`); process.exit(2); };
+  if (!['inventory', 'run', 'cleanup'].includes(mode) || !v.plan) stop('usage: inventory|run|cleanup --plan FILE ...');
+  const planText = readFileSync(v.plan, 'utf8');
+  const plan = JSON.parse(planText);
+  const names = planNames(plan);
+  const target = TARGETS[plan.region] ?? stop(`region ${plan.region} is not allowed`);
+  const apiKey = process.env.ARCHIL_API_KEY || stop('ARCHIL_API_KEY is not set');
+  const say = (s) => console.log(s);
+
+  if (mode === 'inventory') {
+    const inv = await inventory({ target, apiKey });
+    say(`${count(inv)}; plan names already there: ${clashes(inv, names).length}`);
+    return;
+  }
+  if (sha256(planText) !== v['plan-sha256']) stop('the plan file is not the reviewed one');
+  const git = (args, encoding = 'utf8') => {
+    const r = spawnSync('git', ['-C', path.resolve(HERE, '../../..'), ...args], { encoding, maxBuffer: 1 << 29 });
+    if (r.status !== 0) stop(`git ${args[0]} failed`);
+    return r.stdout;
+  };
+  if (!/^[0-9a-f]{40}$/.test(v.commit ?? '') || git(['rev-parse', 'HEAD']).trim() !== v.commit || git(['status', '--porcelain']).trim()) {
+    stop('HEAD is not the reviewed commit, or the tree has changes');
+  }
+  const binding = { planSha256: v['plan-sha256'], commit: v.commit, region: plan.region, runId: plan.runId };
+
+  if (mode === 'cleanup') {
+    const dir = path.join(path.dirname(realpathSync(v.plan)), `run-${plan.runId}`);
+    const { before, journal } = await cleanupRun({ dir, binding, names, journalSha256: v['journal-sha256'], target, apiKey, say });
+    const diff = compare(before, await inventory({ target, apiKey }), journal);
+    say(`ours left: ${JSON.stringify(diff.oursLeft)}`);
+    for (const e of journal.entries.filter((x) => x.op === 'unclear')) say(`UNCLEAR create, not touched: ${e.kind} ${e.name}`);
+    for (const e of journal.pending()) say(`create with no recorded outcome, not touched: ${e.kind} ${e.name}`);
+    process.exitCode = diff.oursLeft.length ? 1 : 0;
+    return;
+  }
+
+  const dir = claimRun(v.plan, plan);
+  say(`run folder: ${dir}`);
+  const tree = committedTree(git, v.commit);
+  try {
+    process.exitCode = await runPlan({ plan, names, binding, dir, tree, target, s3Target: target.replace('//control.', '//s3.'), apiKey, say });
+  } finally { rmSync(tree, { recursive: true, force: true }); }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

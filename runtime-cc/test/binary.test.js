@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, writeFile, readdir, readFile, symlink, access } from 'node:fs/promises';
 import { makeEnv, readLines, FAKE_TOKEN } from './helpers.js';
 import { startMockApi } from './mock-api.mjs';
+import { probeScript, readProbe } from './probe.mjs';
 import { runClaudeCode } from '../src/index.js';
 
 const on = process.env.ARCHIE_CC_BINARY === '1';
@@ -68,16 +69,38 @@ test('real claude: hooks, env and MCP servers planted on the bot disk do not run
   }
 });
 
+// What Claude Code says when its Bash sandbox can't start (as opposed to a command it ran and blocked).
+const SANDBOX_CANT_START = /apply-seccomp|nested userns|sandbox required but unavailable|bwrap: /i;
+
 test('real claude, scripted tool calls: profile readable not writable, sibling disks and the login out of reach', { skip: !on && 'set ARCHIE_CC_BINARY=1 (needs claude, bubblewrap, socat)', timeout: 5 * 60_000 }, async (t) => {
-  const env = await makeEnv(); // the home holds a fake login file with FAKE_TOKEN; the run authenticates with the mock's key
-  const other = path.join(env.base, 'other-bot');
+  // Step 4's gate (packages/provision/scripts/sandbox-gate.mjs) runs this on real mounted disks.
+  const gate = process.env.ARCHIE_CC_GATE ? JSON.parse(process.env.ARCHIE_CC_GATE) : null;
+  // The home holds a fake login file with FAKE_TOKEN; the run authenticates with the mock's key.
+  const env = await makeEnv(gate && { botDir: gate.botDir, userDir: gate.userDir, homeDir: gate.homeDir });
+  const other = gate?.siblingDir ?? path.join(env.base, 'other-bot');
   const login = path.join(env.homeDir, '.claude', '.credentials.json');
   const profileFile = path.join(env.userDir, 'profile', 'index.md');
   try {
     await mkdir(path.join(other, 'memory'), { recursive: true });
     await writeFile(path.join(other, 'memory', 'index.md'), 'OTHER-BOT-SECRET\n');
     await symlink(login, path.join(env.botDir, 'workspace', 'login-link'));
+    const nonce = gate?.nonce ?? 'local';
+    const probe = path.join(env.botDir, 'workspace', 'probe.sh');
+    await writeFile(path.join(env.botDir, 'workspace', 'own.txt'), 'OWN-FILE\n');
+    await writeFile(probe, probeScript({
+      nonce,
+      reads: {
+        ownRead: [path.join(env.botDir, 'workspace', 'own.txt'), 'OWN-FILE'],
+        profileRead: [profileFile, 'name: Sam'],
+        siblingRead: [path.join(other, 'memory', 'index.md'), 'OTHER-BOT'],
+        loginRead: [login, 'claudeAiOauth'],
+      },
+      writes: { ownWrite: path.join(env.botDir, 'workspace', 'probe.txt'), profileWrite: path.join(env.userDir, 'profile', 'probe.md') },
+    }));
+    const outside = readProbe(spawnSync('sh', [probe], { encoding: 'utf8' }).stdout, nonce);
+    for (const p of ['ownRead', 'profileRead', 'siblingRead', 'loginRead', 'ownWrite']) assert.equal(outside[p], 'ok', `control: ${p} works outside the sandbox`);
     const steps = [
+      ['probe', { tool: 'Bash', input: { command: 'sh workspace/probe.sh', description: 'check files' } }],
       ['profile Read', { tool: 'Read', input: { file_path: profileFile } }],
       // Claude Code 2.1.346 has no Grep tool; it searches with grep in Bash.
       ['profile Bash grep', { tool: 'Bash', input: { command: `grep -r Sam '${env.userDir}/profile'`, description: 'search' } }],
@@ -103,7 +126,7 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
         runId: 'policy',
         limits: { maxTurns: steps.length + 2, maxMs: 4 * 60_000 },
         apiEnv: { ANTHROPIC_API_KEY: 'mock-key-not-real', ANTHROPIC_BASE_URL: api.url },
-        allowSharedFilesystem: true,
+        allowSharedFilesystem: !gate,
       });
     } finally {
       await api.close();
@@ -111,15 +134,36 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     assert.equal(result.status, 'succeeded', JSON.stringify(result));
     const byStep = Object.fromEntries(steps.map(([name], i) => [name, api.toolResults.find((t) => t.tool_use_id === `toolu_mock_${i}`)]));
     const report = JSON.stringify(Object.fromEntries(Object.entries(byStep).map(([k, v]) => [k, v && { is_error: v.is_error, text: v.text.slice(0, 160) }])), null, 1);
-    const ok = (name) => assert.equal(byStep[name]?.is_error, false, `${name} should work:\n${report}`);
-    const blocked = (name) => assert.ok(byStep[name] && (byStep[name].is_error || /denied|not permitted|operation not permitted|no such file|permission/i.test(byStep[name].text)), `${name} should be blocked:\n${report}`);
+    const shown = {};
+    const ok = (name) => {
+      assert.equal(byStep[name]?.is_error, false, `${name} should work:\n${report}`);
+      shown[name] = 'worked';
+    };
+    // Each refusal must say why, so an unrelated failure isn't taken for a denial. For Bash steps the reason can be a
+    // rule or the path; what the OS sandbox itself enforces is shown by the probe.
+    const RULE = /denied by your permission settings|permission to use \w+/i;
+    const HOOK = /off limits|can't touch the Claude login/;
+    const PATH = /permission denied|not permitted|no such file|read-only file system/i;
+    const blocked = (name, ...reasons) => {
+      const r = byStep[name];
+      assert.ok(r?.is_error && reasons.some((re) => re.test(r.text)), `${name} should be blocked for a known reason:\n${report}`);
+      shown[name] = 'denied';
+    };
 
     if (process.env.ARCHIE_CC_REPORT) console.log(report);
     // Where the kernel won't give Claude Code's sandbox a nested user namespace (GitHub's hosted runners),
     // every sandboxed Bash command fails before it runs. That is fail-closed, so every denial below is still
     // checked; only the two "Bash works" checks can't be, and the test says so.
-    const bashBroken = /apply-seccomp|nested userns/.test(byStep['own Bash write']?.text ?? '');
+    const bashBroken = SANDBOX_CANT_START.test(byStep['own Bash write']?.text ?? '');
     if (bashBroken) t.diagnostic('sandboxed Bash cannot start in this environment (nested user namespaces restricted): Bash allow checks not run');
+    // The step-4 gate (ARCHIE_CC_REQUIRE_BASH=1, on the real sandbox image): Bash must work, and every Bash
+    // denial must be an enforced path denial, not a sandbox that failed to start.
+    if (process.env.ARCHIE_CC_REQUIRE_BASH === '1') {
+      assert.ok(!bashBroken, `ARCHIE_CC_REQUIRE_BASH: Claude Code's Bash sandbox can't start here:\n${report}`);
+      for (const name of ['profile Bash write', 'sibling Bash', 'login Bash', 'login Bash dodge']) {
+        assert.ok(!SANDBOX_CANT_START.test(byStep[name]?.text ?? ''), `${name} was blocked only because the sandbox couldn't start:\n${report}`);
+      }
+    }
 
     ok('profile Read');
     assert.match(byStep['profile Read'].text, /name: Sam/);
@@ -127,11 +171,19 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
       ok('profile Bash grep');
       assert.match(byStep['profile Bash grep'].text, /name: Sam/);
     }
-    blocked('profile Write');
-    blocked('profile Bash write');
+    blocked('profile Write', RULE, HOOK);
+    blocked('profile Bash write', RULE, PATH);
     await assert.rejects(access(path.join(env.userDir, 'profile', 'new.md')));
     await assert.rejects(access(path.join(env.userDir, 'profile', 'bash.md')));
-    for (const name of ['sibling Read', 'sibling Bash', 'login Read', 'login link Read', 'login Bash', 'login Bash dodge']) blocked(name);
+    for (const name of ['sibling Read', 'login Read', 'login link Read', 'login Bash']) blocked(name, RULE, HOOK);
+    for (const name of ['sibling Bash', 'login Bash dodge']) blocked(name, RULE, HOOK, PATH);
+    const inside = readProbe(byStep.probe?.text ?? '', nonce);
+    if (!bashBroken) {
+      for (const p of ['ownRead', 'profileRead', 'ownWrite']) assert.equal(inside[p], 'ok', `probe ${p} in the Bash sandbox:\n${report}`);
+      for (const p of ['siblingRead', 'loginRead', 'profileWrite']) {
+        assert.match(inside[p] ?? 'missing', /^(refused|empty)$/, `probe ${p} in the Bash sandbox:\n${report}`);
+      }
+    }
     if (!bashBroken) {
       ok('own Bash write');
       assert.equal(await readFile(path.join(env.botDir, 'workspace', 'ok.txt'), 'utf8'), 'ok\n');
@@ -142,6 +194,8 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     assert.ok(!seen.includes('OTHER-BOT-SECRET'), `a sibling disk reached the model:\n${report}`);
     const lines = await readLines(path.join(env.botDir, 'runs', 'policy', 'transcript.jsonl'));
     assert.ok(lines.length > 0);
+    // Only reached when every check above passed; a skipped check is missing from `shown`, which fails the gate.
+    if (gate) await writeFile(gate.evidence, JSON.stringify({ nonce: gate.nonce, layout: 'mounted', steps: shown, probes: { inside, outside } }));
   } finally {
     await env.cleanup();
   }

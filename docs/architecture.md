@@ -13,6 +13,7 @@ is assumed to be a separate service (undecided item 2 below), so nothing here im
 | `apps/gateway` | Stateless HTTP service for chat surfaces (health check only so far) | step 1 stub; Slack 4, Discord 5 |
 | `apps/worker` | Queue consumer that wakes bot sandboxes and runs the runtime (stub) | step 1 stub; 3–4 |
 | `runtime` | **Frozen** (decision 6): the step-2 headless agent loop with its own file tools and an Anthropic API provider. Kept for its disk scope, run-log format and `Provider` interface (non-Claude providers later); not on the MVP path ([runtime/README.md](../runtime/README.md)) | step 2 |
+| `packages/provision` | Archil provisioning: per-user home + profile disks, one disk per bot, the per-user sandbox and its image; runs `archie-cc-run` in it; ownership guards ([packages/provision/README.md](../packages/provision/README.md)) | step 4 |
 | `runtime-cc` | `archie-cc-run`: one bot run through the unmodified Claude Code CLI (`claude -p`) on the user's own Claude login, with per-bot settings, login protection and run logs in the `runtime` format ([runtime-cc/README.md](../runtime-cc/README.md)) | step 3 |
 
 Each folder is its own npm workspace and depends on others only by package name (`@archie/core`, ...), so the
@@ -171,6 +172,29 @@ interval (e.g. 15 min free, 1 min paid).
 - Content from chats, email and MCP is untrusted input (prompt injection). Actions that send, post or spend need a
   per-bot permission and, by default, a confirmation in chat.
 - Per-user caps on bots, runs/day, watches, VM minutes and tokens.
+
+### Provisioning (`packages/provision`, step 4)
+
+- Resources per user: `archie-h-<user>` (home), `archie-u-<user>` (profile), `archie-b-<bot>` (one per bot) and
+  the sandbox `archie-s-<user>` (labels `app=archie-bot, env, user`). Disk roots are owned by the unprivileged run
+  user (`archie`, uid 1001) with mode 0700; a root wrapper (`run-group`) puts each run in a cgroup and drops to it.
+- **Ownership guards:** every id is recorded in Postgres (`users.home_disk_id/profile_disk_id/sandbox_id`,
+  `bots.disk_id`) as soon as Archil returns it. Only recorded resources are stopped, remounted or deleted, and
+  every one an operation involves, including disks about to be mounted, is checked against the name (and, for
+  sandboxes, the labels) we gave it before the first change. Nothing is picked by listing.
+- The home disk goes into exactly one mount list, the user's sandbox at `/mnt/archil/home`. The Archil adapter
+  has no serverless exec and no disk listing.
+- The profile disk is mounted read-only. Trusted code outside the sandbox writes it (`seedProfile`), so step 10's
+  `remember-about-user` has to go through the control plane instead of writing the mount.
+- Archil changes a sandbox's mounts only on a cold start, so adding or removing a bot stops and restarts the
+  user's sandbox. Each run has its own cgroup, so it can be ended exactly; changes wait
+  until that is confirmed, and are refused while a run is unresolved. Launches are
+  recorded in Postgres (`run_launches`) before they start, so this survives a restart (the lock itself is in-process; a cross-worker lock comes with the
+  queue in step 6).
+- Egress defaults to deny, plus Claude Code's API and sign-in hosts. That needs an Archil Developer plan or
+  above; Free sandboxes get Archil's managed allowlist instead.
+- The image (`packages/provision/sandbox/Dockerfile`) is built by Archil from the Dockerfile and a build context
+  holding the runner, so no registry is needed. It pins the same Claude Code as CI.
 
 ## MVP (concrete)
 
