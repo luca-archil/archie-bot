@@ -30,6 +30,6 @@ export function fakeTool({ host = 'mcp.notes.dev', as = 'login.notes.dev', expir
     return json(404, {});
   };
   /** The person signs in on the tool's page: what it sends them back with. */
-  f.signIn = (to) => { const q = new URL(to).searchParams; f.challenge = q.get('code_challenge'); return { state: q.get('state'), code: 'good' }; };
+  f.signIn = (to) => { const q = new URL(to).searchParams; f.challenge = q.get('code_challenge'); return { state: q.get('state'), code: 'good', redirectUri: q.get('redirect_uri') }; };
   return f;
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { migrateUp } from '@archie/db';
+import { connect, migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createConnections } from '../src/index.js';
 import { fakeTool } from './fake-tool.js';
@@ -14,7 +14,7 @@ async function setup(t, o = {}) {
   t.after(() => db.close());
   await migrateUp(db);
   const w = { db, sealed: new Map(), applied: [], time: Date.now(), tool: fakeTool(o) };
-  w.vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v) => { w.sealed.set(k, v); }, delete: async (k) => { w.sealed.delete(k); } };
+  w.vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v, { allowed }) => { if (!await allowed()) return false; w.sealed.set(k, v); return true; }, delete: async (k) => { w.sealed.delete(k); } };
   w.c = createConnections({ db, vault: w.vault, open: async () => !w.closed, fetch: w.tool.fetch, now: () => w.time, apply: async (u) => { w.applied.push(u); } });
   const person = async (name) => {
     const { rows: [u] } = await db.query('INSERT INTO users (display_name) VALUES ($1) RETURNING id', [name]);
@@ -86,6 +86,20 @@ test('a sign-in is for the person who started it, once, within ten minutes', asy
   await assert.rejects(w.c.finish(w.sam.id, a), refused('sign_in_expired'));
 });
 
+test('a code from another sign-in service is never sent on', async (t) => {
+  const issuer = 'https://login.notes.dev';
+  for (const [says, answer, ok] of [[false, {}, true], [false, { iss: issuer }, true], [true, { iss: issuer }, true], [true, {}, false],
+    [false, { iss: 'https://login.other.dev' }, false], [false, { redirectUri: `${back.redirectUri}/${'a'.repeat(22)}` }, false], [false, { redirectUri: undefined }, false]]) {
+    const w = await setup(t, { service: { authorization_response_iss_parameter_supported: says } });
+    const a = { ...w.tool.signIn((await w.c.add(w.sam.id, NOTES, back)).signIn), ...answer };
+    if (ok) { await w.c.finish(w.sam.id, a); continue; }
+    await assert.rejects(w.c.finish(w.sam.id, a), refused('sign_in_expired'));
+    assert.ok(!w.tool.calls.some((c) => /token/.test(c.url)));
+  }
+  const way = async (as) => { const w = await setup(t, { as }); return w.tool.signIn((await w.c.add(w.sam.id, NOTES, back)).signIn).redirectUri; };
+  assert.notEqual(await way('login.notes.dev'), await way('login.other.dev'));
+});
+
 test('a sign-in that points somewhere else is refused', async (t) => {
   for (const o of [{ as: '10.0.0.1' }, { about: { resource: 'https://mcp.other.dev/mcp' } }, ...['/other', '/mcp2', '/mcp/x', '/mcp?tenant=2'].map((p) => ({ about: { resource: `https://mcp.notes.dev${p}` } })), { as: 'localhost' },
     { service: { issuer: 'https://login.other.dev' } }, { service: { token_endpoint: 'https://10.0.0.1/token' } }, { service: { authorization_endpoint: 'http://login.notes.dev/authorize' } }]) {
@@ -143,7 +157,6 @@ test('disconnecting during a renewal leaves nothing behind', async (t) => {
 test('no vault entry is ever off the record before it is deleted', async (t) => {
   const w = await setup(t);
   const onRecord = async () => (await w.db.query('SELECT ref FROM connection_secrets ORDER BY ref')).rows.map((r) => r.ref);
-  const old = () => w.db.query("UPDATE connection_secrets SET writing_until = now() - interval '1 second' WHERE writing_until IS NOT NULL");
   const change = (key) => w.c.add(w.sam.id, { ...KEYED, key }, back);
   // Two changes at once: one of them stays, and nothing of the other.
   await change('key-number-0');
@@ -168,20 +181,28 @@ test('no vault entry is ever off the record before it is deleted', async (t) => 
   await w.c.remove(w.sam.id, 'keyed');
   await w.c.settled(w.sam.id, (await w.c.forSandbox(w.sam.id)).gone);
   assert.deepEqual([w.sealed.size, await w.c.list(w.sam.id), await onRecord()], [0, [], []]);
-  // A write that may still arrive keeps its record, and the tool.
+  // A write that comes after its tool was disconnected doesn't happen.
+  let late;
+  let free;
+  w.vault.set = async (...a) => { const held = new Promise((r) => { free = r; }); late(); await held; return set(...a); };
+  const there = new Promise((r) => { late = r; });
+  const slow = change('key-number-5');
+  await there;
+  await w.c.remove(w.sam.id, 'keyed');
+  await w.c.settled(w.sam.id, (await w.c.forSandbox(w.sam.id)).gone);
+  free();
+  await assert.rejects(slow, refused('changed'));
+  assert.deepEqual([w.sealed.size, await w.c.list(w.sam.id), await onRecord()], [0, [], []]);
+  // One that failed without a clear answer stays on record until it's deleted.
   w.vault.set = async () => { throw new Error('no answer'); };
   await assert.rejects(change('key-number-4'), /no answer/);
   w.vault.set = set;
+  assert.equal((await onRecord()).length, 1);
   await w.c.remove(w.sam.id, 'keyed');
-  const { gone } = await w.c.forSandbox(w.sam.id);
-  await w.c.settled(w.sam.id, gone);
-  assert.deepEqual([(await w.c.list(w.sam.id)).length, (await onRecord()).length], [1, 1]);
-  await old();
-  await w.c.settled(w.sam.id, gone);
+  await w.c.settled(w.sam.id, (await w.c.forSandbox(w.sam.id)).gone);
   assert.deepEqual([await w.c.list(w.sam.id), await onRecord()], [[], []]);
-  // One in use stays, however old.
+  // One in use stays.
   await change('key-number-3');
-  await old();
   await w.c.settled(w.sam.id, []);
   assert.deepEqual([w.sealed.size, await onRecord()], [1, [...w.sealed.keys()]]);
 });
@@ -216,6 +237,25 @@ test('an account deleted while a key is being saved leaves no key', async (t) =>
   w.vault.set = async (...a) => { await w.db.query('DELETE FROM users WHERE id = $1', [w.sam.id]); return set(...a); };
   await assert.rejects(w.c.add(w.sam.id, KEYED, back), refused('changed'));
   assert.equal(w.sealed.size, 0);
+});
+
+test('an account is not marked for deletion while a key is being put on record', { skip: !process.env.TEST_DATABASE_URL && 'needs two connections' }, async (t) => {
+  const w = await setup(t);
+  const other = await connect(process.env.TEST_DATABASE_URL);
+  t.after(() => other.close());
+  await other.exec(`SET search_path TO ${w.db.schema}; BEGIN`);
+  let marked = false;
+  let marking;
+  w.vault.set = async () => {
+    marking = w.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.sam.id]).then(() => { marked = true; });
+    await new Promise((r) => { setTimeout(r, 300); });
+    assert.equal(marked, false, 'it waits until the record can be seen');
+    await other.exec('COMMIT');
+    return false;
+  };
+  await assert.rejects(createConnections({ db: other, vault: w.vault, open: async () => true }).add(w.sam.id, KEYED, back));
+  await marking;
+  assert.equal(marked, true);
 });
 
 test('taking a tool from a bot again tries the sandbox again', async (t) => {

@@ -126,10 +126,10 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, a
     const back = (code) => { res.writeHead(303, { ...headers, location: code ? `/?problem=${code}` : '/#tools' }); res.end(); };
     const user = await userOf(req);
     if (!user) return back('signed_out');
-    const [state, code] = ['state', 'code'].map((k) => url.searchParams.get(k));
+    const [state, code, iss] = ['state', 'code', 'iss'].map((k) => url.searchParams.get(k));
     if (!code) return back('cancelled');
     try {
-      await connections.finish(user, { state, code });
+      await connections.finish(user, { state, code, iss, redirectUri: `${origin}${url.pathname}` });
     } catch (err) {
       if (!(err instanceof ToolError)) log('tool sign-in failed', { error: err.name });
       return back(err instanceof ToolError ? err.code : 'failed');
@@ -149,7 +149,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, a
       return res.end(file.body);
     }
     if (at === 'GET /auth/callback') return callback(req, res, url);
-    if (at === 'GET /tools/callback') return toolCallback(req, res, url);
+    if (/^GET \/tools\/callback\/[\w-]{22}$/.test(at)) return toolCallback(req, res, url);
     if (at === 'GET /api/state') {
       const user = await userOf(req);
       return user ? send(res, 200, await onboarding.state(user)) : send(res, 401, { error: 'signed_out' });

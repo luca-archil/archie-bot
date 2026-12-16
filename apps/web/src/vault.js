@@ -54,7 +54,8 @@ export function openVault({ file, key }) {
     finally { await directory.close().catch(() => console.error('vault: could not close its directory')); }
   }
 
-  const change = (fn) => withLock(async () => {
+  const change = (fn, allowed) => withLock(async () => {
+    if (allowed && !await allowed()) return false;
     const all = await load();
     const previous = JSON.stringify(all);
     fn(all);
@@ -88,14 +89,19 @@ export function openVault({ file, key }) {
     } finally {
       await unlink(tmp).catch(() => {});
     }
+    return true;
   });
   return {
     confirm: () => withLock(() => inDirectory((directory) => directory.sync())),
-    set: (name, value) => change((all) => {
+    /**
+     * allowed: looked at while no one else can write or delete; if it says no, nothing is written.
+     * @returns {Promise<boolean>}  written
+     */
+    set: (name, value, { allowed } = {}) => change((all) => {
       const iv = randomBytes(12);
       const c = createCipheriv('aes-256-gcm', secret, iv).setAAD(Buffer.from(name));
       all[name] = Buffer.concat([iv, c.update(value, 'utf8'), c.final(), c.getAuthTag()]).toString('base64');
-    }),
+    }, allowed),
     delete: (name) => change((all) => { delete all[name]; }),
     async get(name) {
       const all = await load();

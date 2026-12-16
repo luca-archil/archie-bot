@@ -21,7 +21,7 @@ async function start(t, { withTools = true } = {}) {
     return `__Host-archie_session=${await openSession(db, id)}`;
   };
   const w = { tool: fakeTool(), sealed: new Map(), logged: [], said: '', applied: 0, me: await person('U1'), other: await person('U2') };
-  const vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v) => { w.sealed.set(k, v); }, delete: async (k) => { w.sealed.delete(k); } };
+  const vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v, { allowed }) => { if (!await allowed()) return false; w.sealed.set(k, v); return true; }, delete: async (k) => { w.sealed.delete(k); } };
   const connections = withTools ? createConnections({ db, vault, open: async () => true, fetch: w.tool.fetch, apply: async () => { w.applied += 1; } }) : undefined;
   const server = createWeb({ db, origin, oauth: {}, onboarding: {}, connections, allowed: () => true, log: (...a) => w.logged.push(a) });
   server.listen(0, '127.0.0.1');
@@ -34,8 +34,8 @@ async function start(t, { withTools = true } = {}) {
     w.said += text;
     return { status: res.status, ...JSON.parse(text) };
   };
-  w.back = async (q, cookie = w.me) => {
-    const res = await fetch(`${at}/tools/callback?${new URLSearchParams(q)}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+  w.back = async ({ redirectUri = `${origin}/tools/callback/${'a'.repeat(22)}`, ...q }, cookie = w.me) => {
+    const res = await fetch(`${at}${new URL(redirectUri).pathname}?${new URLSearchParams(q)}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
     assert.equal(res.status, 303);
     return res.headers.get('location');
   };
@@ -46,7 +46,8 @@ test('a person connects a tool with a key and one with a sign-in, and no answer 
   const w = await start(t);
   assert.equal((await w.call('', { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' })).tool.name, 'keyed');
   const { signIn } = await w.call('', { name: 'notes', url: 'https://mcp.notes.dev/mcp' });
-  assert.equal(new URL(signIn).searchParams.get('redirect_uri'), `${origin}/tools/callback`);
+  assert.match(new URL(signIn).searchParams.get('redirect_uri'), /^https?:\/\/[^/]+\/tools\/callback\/[\w-]{22}$/);
+  assert.ok(new URL(signIn).searchParams.get('redirect_uri').startsWith(origin));
   assert.equal(await w.back(w.tool.signIn(signIn)), '/#tools');
   assert.equal((await w.call('/enable', { name: 'keyed', bot: 'scout' })).ok, true);
   const { tools } = await w.call('/list', {});
@@ -68,8 +69,10 @@ test("a sign-in only counts for the person who started it, once", async (t) => {
   assert.equal(await w.back({ state: answer.state, error: 'access_denied' }), '/?problem=cancelled');
   assert.equal(await w.back({ code: 'good' }), '/?problem=sign_in_expired');
   assert.deepEqual([(await w.call('/list', {})).tools, (await w.call('/list', {}, w.other)).tools, w.sealed.size], [[], [], 0]);
-  assert.equal(await w.back(answer), '/#tools');
-  assert.equal(await w.back(answer), '/?problem=sign_in_expired');
+  assert.equal(await w.back({ ...answer, iss: 'https://login.other.dev' }), '/?problem=sign_in_expired');
+  const again = w.tool.signIn((await w.call('', { name: 'notes', url: 'https://mcp.notes.dev/mcp' })).signIn);
+  assert.equal(await w.back({ ...again, iss: 'https://login.notes.dev' }), '/#tools');
+  assert.equal(await w.back(again), '/?problem=sign_in_expired');
 });
 
 test("other people, other sites and refused addresses get a code", async (t) => {

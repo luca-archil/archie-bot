@@ -42,14 +42,16 @@ export function createSignIn({ fetch, now = Date.now }) {
       const as = await getJson(where);
       if (!as?.authorization_endpoint || !as.token_endpoint || !same(as.issuer, issuer.href)) continue;
       try { for (const k of ['authorization_endpoint', 'token_endpoint', 'registration_endpoint']) if (as[k]) publicUrl(as[k]); } catch { return { open: false, signIn: null }; }
-      return { open: false, signIn: { authorize: as.authorization_endpoint, token: as.token_endpoint, register: as.registration_endpoint ?? null,
+      return { open: false, signIn: { issuer: as.issuer, says: as.authorization_response_iss_parameter_supported === true, authorize: as.authorization_endpoint, token: as.token_endpoint, register: as.registration_endpoint ?? null,
         scopes: Array.isArray(about?.scopes_supported) ? about.scopes_supported.filter((s) => typeof s === 'string') : [], resource: about?.resource ?? u.href } };
     }
     return { open: false, signIn: null };
   }
 
   /** @returns {Promise<{ url: string, state: string, pending: object }>}  keep pending (it has secrets) until they're back */
-  async function start(signIn, { redirectUri }) {
+  async function start(signIn, { redirectUri: base }) {
+    // Its own way back for each sign-in service, so a code from one is never taken to another.
+    const redirectUri = `${base}/${b64(createHash('sha256').update(signIn.issuer).digest()).slice(0, 22)}`;
     if (!signIn.register) throw new ToolError('no_sign_in', "That tool only lets apps it already knows sign in, so archie can't yet. A key may work.");
     let r;
     try {
@@ -64,7 +66,7 @@ export function createSignIn({ fetch, now = Date.now }) {
     const q = { response_type: 'code', client_id: client.client_id, redirect_uri: redirectUri, state, resource: signIn.resource,
       code_challenge: b64(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', ...(signIn.scopes.length ? { scope: signIn.scopes.join(' ') } : {}) };
     for (const [k, v] of Object.entries(q)) to.searchParams.set(k, v);
-    return { url: to.href, state, pending: { verifier, redirectUri, clientId: client.client_id, clientSecret: client.client_secret ?? null, token: signIn.token, resource: signIn.resource } };
+    return { url: to.href, state, pending: { issuer: signIn.issuer, says: signIn.says, verifier, redirectUri, clientId: client.client_id, clientSecret: client.client_secret ?? null, token: signIn.token, resource: signIn.resource } };
   }
 
   async function ask(p, form) {
@@ -74,7 +76,7 @@ export function createSignIn({ fetch, now = Date.now }) {
         body: new URLSearchParams({ ...form, client_id: p.clientId, resource: p.resource, ...(p.clientSecret ? { client_secret: p.clientSecret } : {}) }).toString() });
     } catch { throw new ToolError('no_answer', "That tool's sign-in didn't answer."); }
     const j = parse(r.text);
-    if (r.status !== 200 || typeof j.access_token !== 'string' || !/^[\x21-\x7e]+$/.test(j.access_token)) {
+    if (r.status !== 200 || typeof j.access_token !== 'string' || !/^[\x21-\x7e]{8,}$/.test(j.access_token)) {
       // Only a clear no ends the sign-in; a service that's down may be back for the next run.
       const no = r.status === 401 || (r.status === 400 && ['invalid_grant', 'invalid_client', 'unauthorized_client'].includes(j.error));
       throw new ToolError(no ? 'sign_in_over' : 'no_answer', `That tool's sign-in failed (${r.status}${code(j)}).`);
@@ -86,9 +88,13 @@ export function createSignIn({ fetch, now = Date.now }) {
       expiresAt: seconds > 0 ? new Date(now() + seconds * 1000) : null,
     };
   }
+  /** Did they come back from the service we sent them to? By the way back, and by its name if it says it. */
+  const from = (pending, { redirectUri, iss }) => redirectUri === pending.redirectUri && (iss == null ? !pending.says : iss === pending.issuer);
+
   return {
     look,
     start,
+    from,
     finish: (pending, answer) => ask(pending, { grant_type: 'authorization_code', code: answer, redirect_uri: pending.redirectUri, code_verifier: pending.verifier }),
     refresh: (secret) => ask(secret, { grant_type: 'refresh_token', refresh_token: secret.refresh }),
   };

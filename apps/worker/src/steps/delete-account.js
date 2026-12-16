@@ -70,9 +70,8 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
 
       await claim.check();
       await provisioner?.deleteUser(job.user_id, { claim: claim.check });
-      // No new one can start by now. One that did has to be over, or its key could arrive after we deleted it.
-      const { rows: writing } = await query(`SELECT 1 FROM connection_secrets WHERE user_id = $1 AND writing_until > clock_timestamp() LIMIT 1`, [job.user_id]);
-      if (writing.length) throw new Error("A tool's key is still being saved");
+      // No new one can be added by now. One still being saved is either in the vault before we delete it there, or refused.
+      await query('UPDATE connection_secrets SET closed = true WHERE user_id = $1', [job.user_id]);
       const { rows: keys } = await query(
         `SELECT DISTINCT c.secret_ref FROM connections c
          WHERE c.user_id = $1 AND c.secret_ref IS NOT NULL

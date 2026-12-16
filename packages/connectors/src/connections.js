@@ -43,12 +43,14 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   async function save(userId, { name, url, auth, secret = null, expiresAt = null }) {
     const ref = secret ? `tools/${userId}/${randomUUID()}` : null;
     await check(userId, name, url);
-    // On record before it's in the vault, so deleting the account finds it. Not used until it's active.
+    // On record before it's in the vault, so deleting the account finds it: FOR SHARE, so either this is there before the
+    // account is marked for deletion, or it's refused. Not used until it's active.
     let row;
     try {
       ({ rows: [row] } = await db.query(`WITH c AS (INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status, expires_at)
         SELECT id, 'mcp:' || $2, $2, $3, $4, $5, $6, 'error', $7 FROM users WHERE id = $1 AND deleting_at IS NULL
           AND (SELECT count(*) FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%' AND provider <> 'mcp:' || $2) < ${MAX_TOOLS}
+        FOR SHARE OF users
         ON CONFLICT (user_id, provider) DO UPDATE SET auth = EXCLUDED.auth, secret_ref = EXCLUDED.secret_ref, status = 'error', expires_at = EXCLUDED.expires_at
           WHERE connections.url = EXCLUDED.url AND connections.status <> 'revoked' RETURNING id, user_id, secret_ref),
         s AS (INSERT INTO connection_secrets (ref, user_id) SELECT secret_ref, user_id FROM c WHERE secret_ref IS NOT NULL)
@@ -58,38 +60,30 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       throw err;
     }
     if (!row) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
-    if (ref) await write(ref, secret);
-    const saved = await db.query("UPDATE connections SET status = 'active' WHERE id = $1 AND secret_ref IS NOT DISTINCT FROM $2 AND status = 'error' RETURNING id", [row.id, ref]);
-    if (!saved.rows.length && ref) await vault.delete(ref); // the account may be gone, and what's on record with it
+    const written = !ref || await write(ref, secret);
+    const saved = written && await db.query("UPDATE connections SET status = 'active' WHERE id = $1 AND secret_ref IS NOT DISTINCT FROM $2 AND status = 'error' RETURNING id", [row.id, ref]);
     await sweep(userId);
-    if (!saved.rows.length) {
-      throw new ToolError('changed', 'Something changed in the meantime. Try again.');
-    }
+    if (!saved || !saved.rows.length) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
     return { name, auth };
   }
 
   /**
-   * Delete the vault entries nothing uses any more. They stay on record until that worked, and while someone may still
-   * be writing one.
-   * @returns {Promise<boolean>}  none left
+   * Delete the vault entries nothing uses any more. Closed first, so that none is written after it was deleted. They stay
+   * on record until the delete worked.
    */
   async function sweep(userId) {
-    const { rows } = await db.query(`SELECT ref, coalesce(writing_until > now(), false) AS writing FROM connection_secrets s WHERE user_id = $1
-      AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.secret_ref = s.ref AND c.status <> 'revoked')`, [userId]);
-    if (!rows.length) return true;
+    const { rows } = await db.query(`UPDATE connection_secrets s SET closed = true WHERE user_id = $1
+      AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.secret_ref = s.ref AND c.status <> 'revoked') RETURNING ref`, [userId]);
+    if (!rows.length) return;
     needVault();
     for (const { ref } of rows) await vault.delete(ref);
-    // As it was before the delete: one that was being written then may have come after it.
-    const done = rows.filter((r) => !r.writing).map((r) => r.ref);
-    await db.query('DELETE FROM connection_secrets WHERE user_id = $1 AND ref = ANY($2::text[])', [userId, done]);
-    return done.length === rows.length;
+    await db.query('DELETE FROM connection_secrets WHERE user_id = $1 AND ref = ANY($2::text[])', [userId, rows.map((r) => r.ref)]);
   }
 
-  /** Only for one that's on record as being written. If this fails it stays so for a while: it may have arrived. */
-  async function write(ref, secret) {
-    await vault.set(ref, JSON.stringify(secret));
-    await db.query('UPDATE connection_secrets SET writing_until = NULL WHERE ref = $1', [ref]);
-  }
+  /** Only while it's on record and not closed. @returns {Promise<boolean>} written */
+  const write = (ref, secret) => vault.set(ref, JSON.stringify(secret), {
+    allowed: async () => (await db.query('SELECT 1 FROM connection_secrets WHERE ref = $1 AND NOT closed', [ref])).rows.length > 0,
+  });
 
   /** A token that lasts the coming run, or null if the person has to sign in again. */
   async function access(row) {
@@ -99,20 +93,15 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     if (row.auth !== 'sign_in' || !row.expires_at || new Date(row.expires_at).getTime() - now() > FRESH_MS) return secret.access;
     const left = new Date(row.expires_at).getTime() > now() ? secret.access : null;
     if (!secret.refresh) return left;
-    const { rows: [known] } = await db.query(`UPDATE connection_secrets s SET writing_until = now() + interval '10 minutes' WHERE ref = $1
-      AND EXISTS (SELECT 1 FROM connections c JOIN users u ON u.id = c.user_id WHERE c.secret_ref = s.ref AND c.status = 'active' AND u.deleting_at IS NULL) RETURNING ref`, [row.secret_ref]);
-    if (!known) return null;
     let fresh;
     try { fresh = await signIn.refresh(secret); } catch (err) {
       if (err.code !== 'sign_in_over') return left;
       await db.query("UPDATE connections SET status = 'error' WHERE id = $1 AND secret_ref = $2 AND status = 'active'", [row.id, row.secret_ref]);
       return null;
     }
-    await write(row.secret_ref, fresh.secret);
+    if (!await write(row.secret_ref, fresh.secret)) return null; // disconnected or signed in again meanwhile
     const kept = await db.query("UPDATE connections SET expires_at = $3 WHERE id = $1 AND secret_ref = $2 AND status = 'active' RETURNING id", [row.id, row.secret_ref, fresh.expiresAt]);
-    if (kept.rows.length) return fresh.secret.access;
-    await vault.delete(row.secret_ref); // disconnected or signed in again meanwhile
-    return null;
+    return kept.rows.length ? fresh.secret.access : null;
   }
 
   const onlyIfOpen = async (userId) => { if (!await open(userId)) throw new ToolError('not_open', "Connecting your own tools isn't open yet."); };
@@ -155,11 +144,12 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     },
 
     /** They're back from the tool's sign-in. Only the person who started it, once, within 10 minutes. */
-    async finish(userId, { state, code }) {
+    async finish(userId, { state, code, iss, redirectUri }) {
       await onlyIfOpen(userId);
       const p = pending.get(state);
       if (!p || p.userId !== userId || p.until < now() || !code) throw new ToolError('sign_in_expired', 'That sign-in has expired. Start it again.');
       pending.delete(state);
+      if (!signIn.from(p, { redirectUri, iss })) throw new ToolError('sign_in_expired', 'That sign-in came back from somewhere else. Start it again.');
       const { secret, expiresAt } = await signIn.finish(p, code);
       return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt });
     },
@@ -212,7 +202,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
 
     /** The sandbox is known to be without these. They go once their keys are gone too: until then it can be tried again. */
     async settled(userId, gone) {
-      const clear = await sweep(userId).catch(() => false);
+      const clear = await sweep(userId).then(() => true, () => false);
       if (gone.length && clear) await db.query("DELETE FROM connections WHERE user_id = $1 AND id = ANY($2::uuid[]) AND status = 'revoked'", [userId, gone]);
     },
   };

@@ -13,11 +13,11 @@ ALTER TABLE connections
 CREATE UNIQUE INDEX connections_host_idx ON connections (user_id, host) WHERE host IS NOT NULL;
 
 -- Every vault entry ever written for a tool, until it's known to be deleted there. The rows of connections only have
--- the one in use. writing_until: someone
--- may still be writing it there. Null once that's done; the time is for a writer that died.
+-- the one in use. closed: nothing may be written there any more. Set before the entry is deleted; the vault looks at it
+-- while it holds its lock, so a late write is either over before the delete or doesn't happen.
 CREATE TABLE connection_secrets (
   ref text PRIMARY KEY,
   user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  writing_until timestamptz DEFAULT now() + interval '10 minutes'
+  closed boolean NOT NULL DEFAULT false
 );
 CREATE INDEX connection_secrets_user_idx ON connection_secrets (user_id);

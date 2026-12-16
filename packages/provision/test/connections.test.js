@@ -35,7 +35,7 @@ async function setup(t) {
   w.api = createFakeArchil({ onRun });
   w.store = createMemoryStore();
   const { imageId } = await w.api.buildImage({ dockerfile: 'FROM x' });
-  const vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v) => { w.sealed.set(k, v); }, delete: async (k) => { w.sealed.delete(k); } };
+  const vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v, { allowed }) => { if (!await allowed()) return false; w.sealed.set(k, v); return true; }, delete: async (k) => { w.sealed.delete(k); } };
   w.make = (o = {}) => createProvisioner({ api: w.api, store: w.store, imageId, approvedImageId: imageId, claudeKey: async () => w.claude, tools: w.tools,
     settle: { waitMs: 40, retryMs: 5, callMs: 20 }, ...o });
   w.tools = createConnections({ db, vault, open: async () => !w.closed, fetch: w.tool.fetch, now: () => w.time, apply: (u) => w.prov.applyTools(u) });
