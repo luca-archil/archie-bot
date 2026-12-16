@@ -29,7 +29,7 @@ async function start(t, { withTools = true } = {}) {
   t.after(() => new Promise((r) => { server.close(r); server.closeAllConnections(); }));
   const at = `http://127.0.0.1:${server.address().port}`;
   w.call = async (action, body, cookie = w.me, from = origin) => {
-    const res = await fetch(`${at}/api/tools${action}`, { method: 'POST', body: JSON.stringify(body), headers: { origin: from, 'content-type': 'application/json', ...(cookie ? { cookie } : {}) } });
+    const res = await fetch(`${at}/api/connections${action}`, { method: 'POST', body: JSON.stringify(body), headers: { origin: from, 'content-type': 'application/json', ...(cookie ? { cookie } : {}) } });
     const text = await res.text();
     w.said += text;
     return { status: res.status, ...JSON.parse(text) };
@@ -44,26 +44,29 @@ async function start(t, { withTools = true } = {}) {
 
 test('a person connects a tool with a key and one with a sign-in, and no answer or log has a key in it', async (t) => {
   const w = await start(t);
-  assert.equal((await w.call('/add', { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' })).tool.name, 'keyed');
-  const { signIn } = await w.call('/add', { name: 'notes', url: 'https://mcp.notes.dev/mcp' });
+  assert.equal((await w.call('', { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' })).tool.name, 'keyed');
+  const { signIn } = await w.call('', { name: 'notes', url: 'https://mcp.notes.dev/mcp' });
   assert.equal(new URL(signIn).searchParams.get('redirect_uri'), `${origin}/tools/callback`);
   assert.equal(await w.back(w.tool.signIn(signIn)), '/#tools');
-  assert.equal((await w.call('/allow', { name: 'keyed', bot: 'scout', on: true })).ok, true);
-  const { tools } = await w.call('', {});
+  assert.equal((await w.call('/enable', { name: 'keyed', bot: 'scout' })).ok, true);
+  const { tools } = await w.call('/list', {});
   assert.deepEqual(tools.map((x) => x.name).sort(), ['keyed', 'notes']);
+  assert.deepEqual(tools.map((x) => x.bots), [['scout'], []]);
+  assert.equal((await w.call('/disable', { name: 'keyed', bot: 'scout' })).ok, true);
+  assert.deepEqual([(await w.call('/list', {})).tools[0].bots, w.applied], [[], 1]);
   assert.equal((await w.call('/remove', { name: 'keyed' })).ok, true);
-  assert.equal(w.applied > 0, true);
+  assert.equal(w.applied, 2);
   assert.ok(!/key-of-sam|access-\d|refresh-\d/.test(w.said + JSON.stringify(w.logged)));
 });
 
 test("a sign-in only counts for the person who started it, once", async (t) => {
   const w = await start(t);
-  const answer = w.tool.signIn((await w.call('/add', { name: 'notes', url: 'https://mcp.notes.dev/mcp' })).signIn);
+  const answer = w.tool.signIn((await w.call('', { name: 'notes', url: 'https://mcp.notes.dev/mcp' })).signIn);
   assert.equal(await w.back(answer, null), '/?problem=signed_out');
   assert.equal(await w.back(answer, w.other), '/?problem=sign_in_expired');
   assert.equal(await w.back({ state: answer.state, error: 'access_denied' }), '/?problem=cancelled');
   assert.equal(await w.back({ code: 'good' }), '/?problem=sign_in_expired');
-  assert.deepEqual([(await w.call('', {})).tools, (await w.call('', {}, w.other)).tools, w.sealed.size], [[], [], 0]);
+  assert.deepEqual([(await w.call('/list', {})).tools, (await w.call('/list', {}, w.other)).tools, w.sealed.size], [[], [], 0]);
   assert.equal(await w.back(answer), '/#tools');
   assert.equal(await w.back(answer), '/?problem=sign_in_expired');
 });
@@ -71,16 +74,16 @@ test("a sign-in only counts for the person who started it, once", async (t) => {
 test("other people, other sites and refused addresses get a code", async (t) => {
   const w = await start(t);
   const keyed = { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' };
-  assert.equal((await w.call('/add', keyed, null)).status, 401);
-  assert.equal((await w.call('/add', keyed, w.me, 'https://other.example')).status, 403);
-  await w.call('/add', keyed);
+  assert.equal((await w.call('', keyed, null)).status, 401);
+  assert.equal((await w.call('', keyed, w.me, 'https://other.example')).status, 403);
+  await w.call('', keyed);
   assert.deepEqual(await w.call('/remove', { name: 'keyed' }, w.other), { status: 409, error: 'not_found' });
-  assert.deepEqual(await w.call('/allow', { name: 'keyed', bot: 'scout', on: true }, w.other), { status: 409, error: 'not_found' });
+  assert.deepEqual(await w.call('/enable', { name: 'keyed', bot: 'scout' }, w.other), { status: 409, error: 'not_found' });
   for (const [url, error] of [['https://api.anthropic.com/mcp', 'reserved_address'], ['https://api.github.com/mcp', 'reserved_address'], ['http://keyed.docs.dev/', 'not_https'], [7, 'bad_address'], [undefined, 'bad_address']]) {
-    assert.deepEqual(await w.call('/add', { name: 'x', url, key: 'k' }), { status: 409, error });
+    assert.deepEqual(await w.call('', { name: 'x', url, key: 'k' }), { status: 409, error });
   }
-  for (const body of [{}, { name: 5 }, { name: { a: 1 } }]) for (const p of ['/allow', '/remove', '/add']) assert.equal((await w.call(p, body)).status, 409, `${p} ${JSON.stringify(body)}`);
+  for (const body of [{}, { name: 5 }, { name: { a: 1 } }]) for (const p of ['/enable', '/disable', '/remove', '']) assert.equal((await w.call(p, body)).status, 409, `${p} ${JSON.stringify(body)}`);
   const off = await start(t, { withTools: false });
-  assert.deepEqual(await off.call('', {}), { status: 409, error: 'not_configured' });
+  assert.deepEqual(await off.call('/list', {}), { status: 409, error: 'not_configured' });
   assert.equal(await off.back({ state: 'a', code: 'b' }), '/?problem=failed');
 });
