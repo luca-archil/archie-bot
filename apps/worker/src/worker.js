@@ -98,7 +98,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home. */
-  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, claim_id,
+  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, claim_id, wake_unstarted,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to"`;
   const post = (to, text, claim) => surfaces[to.surface][to.threadId ? 'reply' : to.channelId ? 'post' : 'dm'](to, text, claim);
 
@@ -124,6 +124,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const closed = await rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id, status, reason]);
     if (!closed.length) throw new ClaimLost();
     await each('afterRun', run, { status, reason });
+  }
+
+  async function finishUnstarted(run, claim, delay, exhausted) {
+    const [{ status }] = await rows('SELECT finish_unstarted_run($1, $2, $3, $4, $5) AS status',
+      [run.id, claim.id, run.trigger_id, delay, exhausted]);
+    if (status === 'cancelled' || status === 'failed') {
+      await each('afterRun', run, { status, reason: status === 'cancelled' ? 'wake cancelled' : 'stuck' });
+    }
+    return status;
   }
 
   async function doRun(run, claim) {
@@ -240,12 +249,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (err instanceof UnresolvedRunError) {
         const retry = run.attempts < MAX_TRIES;
         if (shown && retry) await aside(() => surface.edit(shown, 'Waiting for something from before to finish on your machine…', claim));
-        const [{ status }] = await rows('SELECT retry_unstarted_run($1, $2, $3, $4) AS status',
-          [run.id, claim.id, run.trigger_id, retry ? retryMs : null]);
-        if (status === 'cancelled') await each('afterRun', run, { status, reason: 'wake cancelled' });
-        if (retry || status === 'cancelled') return;
+        const status = await finishUnstarted(run, claim, retry ? retryMs : null, false);
+        if (!retry && !status) {
+          await tell(SAY.stuck);
+          // A pause can arrive while the failure notice is in flight.
+          if (!await finishUnstarted(run, claim, null, true)) throw new ClaimLost();
+        }
+        return;
       }
-      const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : err instanceof UnresolvedRunError ? 'stuck' : 'failed';
+      const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : 'failed';
       const link = ['old_machine', 'key_pending'].includes(why);
       await tell(link ? "I can't work right now. I've sent you a direct message about it." : SAY[why]);
       if (link) await claim.check();
@@ -291,6 +303,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       ORDER BY lease_until LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING ${RUN}`, [randomUUID()]))[0] ?? null;
   }
   async function lostRun(run, claim) {
+    if (run.wake_unstarted) {
+      await finishUnstarted(run, claim, null, true);
+      return;
+    }
     try { await provisioner.settle(run.user_id, { runId: run.id }); } catch (err) {
       log('interrupted run not settled yet', { run: run.id, error: err.name });
       await release(run.id, claim.id, retryMs);

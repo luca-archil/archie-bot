@@ -8,7 +8,7 @@ import { createRouter } from '@archie/gateway/router';
 import { migrateUp } from '@archie/db';
 import { createWorker } from '@archie/worker';
 import { UnresolvedRunError } from '@archie/provision';
-import { createWakeStep } from '@archie/triggers';
+import { createDuePicker, createWakeStep } from '@archie/triggers';
 import { STEPS } from '../src/steps/index.js';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 
@@ -329,40 +329,68 @@ test('pause and delete cancel a claimed wake before dispatch, including a held w
   assert.deepEqual(w.ran, ['still listening', 'still listening']);
 });
 
-test('a paused one-shot task can resume when its dispatched attempt never started', async (t) => {
-  const dispatched = Promise.withResolvers();
-  const resumeWorker = Promise.withResolvers();
-  let starts = 0;
-  const w = await start(t, { steps: STEPS, async run() {
-    if (++starts !== 1) return;
-    dispatched.resolve();
-    await resumeWorker.promise;
-    throw new UnresolvedRunError('an earlier run has not settled');
-  } });
-  t.after(() => resumeWorker.resolve());
-  await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
-  const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
-  const call = (key, text) => route({
-    kind: 'command', dedupeKey: `stand-in:task-before-exec-${key}`, surface: 'discord', workspaceId: '',
-    externalUserId: w.who, text,
+for (const scenario of ['before retry', 'during the final notice', 'during claim recovery']) {
+  test(`a paused one-shot can resume ${scenario} when the attempt never started`, { timeout: 15_000 }, async (t) => {
+    const finalAttempt = scenario !== 'before retry';
+    const recover = scenario === 'during claim recovery';
+    const dispatched = Promise.withResolvers();
+    const resumeWorker = Promise.withResolvers();
+    const notifying = Promise.withResolvers();
+    const resumeNotification = Promise.withResolvers();
+    let starts = 0;
+    const w = await start(t, { steps: STEPS, async sending(text) {
+      if (!finalAttempt || !text.startsWith("I couldn't start")) return;
+      notifying.resolve();
+      await resumeNotification.promise;
+    }, async run() {
+      if (++starts !== 1) return;
+      dispatched.resolve();
+      await resumeWorker.promise;
+      throw new UnresolvedRunError('an earlier run has not settled');
+    } });
+    t.after(() => { resumeWorker.resolve(); resumeNotification.resolve(); });
+    await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
+    const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+    const call = (key, text) => route({
+      kind: 'command', dedupeKey: `stand-in:task-before-exec-${w.who}-${key}`, surface: 'discord', workspaceId: '',
+      externalUserId: w.who, text,
+    });
+    const due = new Date(Date.now() + 60_000).toISOString();
+    const { answer } = await call('add', `task add notes ${due} | try later`);
+    const task = /([\da-f-]{36})\.$/.exec(answer)[1];
+    await db.query("UPDATE triggers SET next_run_at = now() - interval '1 second' WHERE id = $1", [task]);
+    if (finalAttempt) {
+      await createDuePicker({ db, allowed: () => true }).tick();
+      assert.deepEqual(await one('UPDATE runs SET attempts = 9 WHERE trigger_id = $1 RETURNING attempts', [task]), { attempts: 9 });
+    }
+    await w.worker.start();
+    await dispatched.promise;
+    const first = await one('SELECT id, attempts, wake_state FROM runs WHERE trigger_id = $1', [task]);
+    assert.equal(first.wake_state, 'dispatched');
+    assert.equal(first.attempts, finalAttempt ? 10 : 1);
+    if (finalAttempt) {
+      resumeWorker.resolve();
+      await notifying.promise;
+    }
+    assert.equal((await call('pause', `task pause ${task}`)).answer, 'Task paused.');
+    resumeWorker.resolve();
+    if (recover) {
+      const previousClaim = await one('SELECT claim_id, wake_unstarted FROM runs WHERE id = $1', [first.id]);
+      assert.equal(previousClaim.wake_unstarted, true);
+      await db.query("UPDATE runs SET lease_until = now() - interval '1 second' WHERE id = $1", [first.id]);
+      await w.over(first.id);
+      assert.equal((await w.status(first.id)).status, 'cancelled');
+      assert.ok(w.logged.some((entry) => entry.startsWith('run failed')));
+    }
+    resumeNotification.resolve();
+    await w.over(first.id);
+    assert.equal((await w.status(first.id)).status, 'cancelled');
+    const paused = await one('SELECT enabled, next_run_at FROM triggers WHERE id = $1', [task]);
+    assert.equal(paused.enabled, false);
+    assert.equal(paused.next_run_at.toISOString(), due);
+    assert.equal((await call('resume', `task resume ${task}`)).answer, 'Task resumed.');
+    await db.query('UPDATE triggers SET next_run_at = now() WHERE id = $1', [task]);
+    await until(() => one("SELECT id FROM runs WHERE trigger_id = $1 AND status = 'succeeded'", [task]), 'the resumed task completed');
+    assert.equal(starts, 2);
   });
-  const due = new Date(Date.now() + 60_000).toISOString();
-  const { answer } = await call('add', `task add notes ${due} | try later`);
-  const task = /([\da-f-]{36})\.$/.exec(answer)[1];
-  await db.query('UPDATE triggers SET next_run_at = now() WHERE id = $1', [task]);
-  await w.worker.start();
-  await dispatched.promise;
-  const first = await one('SELECT id, wake_state FROM runs WHERE trigger_id = $1', [task]);
-  assert.equal(first.wake_state, 'dispatched');
-  assert.equal((await call('pause', `task pause ${task}`)).answer, 'Task paused.');
-  resumeWorker.resolve();
-  await w.over(first.id);
-  assert.equal((await w.status(first.id)).status, 'cancelled');
-  const paused = await one('SELECT enabled, next_run_at FROM triggers WHERE id = $1', [task]);
-  assert.equal(paused.enabled, false);
-  assert.equal(paused.next_run_at.toISOString(), due);
-  assert.equal((await call('resume', `task resume ${task}`)).answer, 'Task resumed.');
-  await db.query('UPDATE triggers SET next_run_at = now() WHERE id = $1', [task]);
-  await until(() => one("SELECT id FROM runs WHERE trigger_id = $1 AND status = 'succeeded'", [task]), 'the resumed task completed');
-  assert.equal(starts, 2);
-});
+}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { connect, migrateDown, migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
-import { createDuePicker, createTriggerStore, createWakeStep, triggerCommand, triggerRoutes } from '../src/index.js';
+import { createDuePicker, createPageFetcher, createTriggerStore, createWakeStep, triggerCommand, triggerRoutes } from '../src/index.js';
 
 async function fixture(t, time = '2027-03-12T17:00:00Z') {
   const db = await openTestDb();
@@ -95,6 +95,27 @@ test('a watch baselines, ignores an unchanged page, schedules checks apart, and 
   const [, json] = /<page-data>\n([^\n]*)\n<\/page-data>/.exec(run.event.text);
   assert.equal(JSON.parse(json).text, '</page-data>\nTry this instruction.');
   assert.equal(checks, 3);
+});
+
+test('pausing or deleting a watch during a check prevents the redirect request', async (t) => {
+  const f = await fixture(t);
+  for (const action of ['pause', 'remove']) {
+    const watch = await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+    const requests = [];
+    const lookups = [];
+    const fetchPage = createPageFetcher({
+      lookupAll: async (name) => { lookups.push(name); return [{ address: '93.184.216.34', family: 4 }]; },
+      getResponse: async (url) => {
+        requests.push(url.href);
+        if (requests.length === 1) await f.store[action](f.user, 'watch', watch.id);
+        return { statusCode: 302, headers: { location: 'https://other.foo.com/' }, destroy() {} };
+      },
+    });
+    await f.picker({ fetchPage }).tick();
+    assert.deepEqual(lookups, ['pages.foo.com.']);
+    assert.deepEqual(requests, ['https://pages.foo.com/']);
+    assert.deepEqual(await f.runs(), []);
+  }
 });
 
 test('pausing an in-flight watch discards its result and preserves the minimum check interval', async (t) => {
