@@ -21,6 +21,8 @@ async function fixture(t) {
   let failCreate = false;
   let healthyImage;
   let staleRelease;
+  let failRestoreRecord = false;
+  const restored = new Set();
   const checks = [];
   const archil = {
     disks: {
@@ -60,11 +62,21 @@ async function fixture(t) {
     async restore({ data, databaseUrl, backup }) {
       assert.equal(data.name, 'archie-restore-data');
       assert.equal(databaseUrl, 'postgresql://stand-in/fixture');
-      calls.push(`restore:${backup}`);
+      if (!restored.has(backup)) calls.push(`restore:${backup}`);
+      restored.add(backup);
     },
   };
   const make = () => createArchilDeployment({
-    archil, postgres, record, maintenance, region: 'aws-us-west-2',
+    archil, postgres, record: {
+      read: record.read,
+      async write(value) {
+        if (value.restoreComplete && failRestoreRecord) {
+          failRestoreRecord = false;
+          throw new Error('stand-in record write failure');
+        }
+        await record.write(value);
+      },
+    }, maintenance, region: 'aws-us-west-2',
     checkHealth: async (origin, expectedRelease) => {
       const service = [...services.values()].find(({ hostname }) => `https://${hostname}` === origin);
       const serving = staleRelease && origin === 'https://archie.example.com' ? staleRelease : service.command.at(-1);
@@ -73,7 +85,7 @@ async function fixture(t) {
     },
   });
   return { make, calls, updates, services, disks, record, path, checks, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
-    healthy: (id) => { healthyImage = id; } };
+    healthy: (id) => { healthyImage = id; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
 test('creation resumes from recorded IDs and keeps keeper settings and the record free of secrets', async (t) => {
@@ -130,6 +142,8 @@ test('restore prepares and reuses dedicated empty resources with no services run
   await f.make().create({ source: image('a') });
   const backup = '2026-12-16T12-00-00-000Z';
   const destination = { diskId: 'disk-archie-restore-data', databaseId: 'database-archie-restore-db' };
+  f.failRestoreRecord();
+  await assert.rejects(f.make().restore(backup), /record write failure/);
   assert.deepEqual(await f.make().restore(backup), destination);
   assert.deepEqual(await f.make().restore(backup), destination);
   assert.deepEqual(f.calls.slice(-3), ['disk:archie-restore-data', 'database', `restore:${backup}`]);
