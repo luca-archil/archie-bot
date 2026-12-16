@@ -15,7 +15,7 @@ async function setup(t, o = {}) {
   await migrateUp(db);
   const w = { db, sealed: new Map(), applied: [], time: Date.now(), tool: fakeTool(o) };
   w.vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v) => { w.sealed.set(k, v); }, delete: async (k) => { w.sealed.delete(k); } };
-  w.c = createConnections({ db, vault: w.vault, fetch: w.tool.fetch, now: () => w.time, apply: async (u) => { w.applied.push(u); } });
+  w.c = createConnections({ db, vault: w.vault, open: async () => !w.closed, fetch: w.tool.fetch, now: () => w.time, apply: async (u) => { w.applied.push(u); } });
   const person = async (name) => {
     const { rows: [u] } = await db.query('INSERT INTO users (display_name) VALUES ($1) RETURNING id', [name]);
     const bots = {};
@@ -60,7 +60,7 @@ test("an address that became one of ours since it was connected doesn't get the 
   const w = await setup(t);
   await w.c.add(w.sam.id, KEYED, back);
   await w.c.allow(w.sam.id, 'keyed', 'scout', true);
-  const later = createConnections({ db: w.db, vault: w.vault, reserved: ['docs.dev'] });
+  const later = createConnections({ db: w.db, vault: w.vault, open: async () => true, reserved: ['docs.dev'] });
   await assert.rejects(later.forSandbox(w.sam.id), refused('reserved_address'));
 });
 
@@ -186,6 +186,24 @@ test('no vault entry is ever off the record before it is deleted', async (t) => 
   assert.deepEqual([w.sealed.size, await onRecord()], [1, [...w.sealed.keys()]]);
 });
 
+test('someone it is not open for gets no tools, and can still disconnect the ones they had', async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, KEYED, back);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', true);
+  assert.equal((await w.c.forSandbox(w.sam.id)).rules.length, 1);
+  const started = await w.c.add(w.sam.id, { name: 'notes', url: 'https://mcp.notes.dev/mcp' }, back);
+  w.closed = true;
+  await assert.rejects(w.c.finish(w.sam.id, w.tool.signIn(started.signIn)), refused('not_open'));
+  await assert.rejects(w.c.add(w.sam.id, { ...KEYED, key: 'another-key' }, back), refused('not_open'));
+  await assert.rejects(w.c.allow(w.sam.id, 'keyed', 'scout', true), refused('not_open'));
+  assert.deepEqual(await w.c.forSandbox(w.sam.id), { any: true, rules: [], bots: {}, failed: {}, gone: [] });
+  await w.c.allow(w.sam.id, 'keyed', 'scout', false);
+  await w.c.remove(w.sam.id, 'keyed');
+  assert.equal(w.sealed.size, 0);
+  // Without being told who it's for, it's for nobody.
+  await assert.rejects(createConnections({ db: w.db, vault: w.vault }).add(w.sam.id, KEYED, back), refused('not_open'));
+});
+
 test('a key that is also in the address is not saved', async (t) => {
   const w = await setup(t);
   await assert.rejects(w.c.add(w.sam.id, { ...KEYED, url: `https://keyed.docs.dev/${KEYED.key}/mcp` }, back), refused('key_in_address'));
@@ -246,6 +264,6 @@ test('one key per address, one address per name, eight tools', async (t) => {
   await w.c.add(w.kim.id, KEYED, back);
   await w.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.kim.id]);
   await assert.rejects(w.c.add(w.kim.id, KEYED, back), refused('changed'));
-  const none = createConnections({ db: w.db, vault: null });
+  const none = createConnections({ db: w.db, vault: null, open: async () => true });
   await assert.rejects(none.add(w.sam.id, KEYED, back), refused('not_configured'));
 });

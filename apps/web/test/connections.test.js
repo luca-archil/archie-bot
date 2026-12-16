@@ -22,7 +22,7 @@ async function start(t, { withTools = true } = {}) {
   };
   const w = { tool: fakeTool(), sealed: new Map(), logged: [], said: '', applied: 0, me: await person('U1'), other: await person('U2') };
   const vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v) => { w.sealed.set(k, v); }, delete: async (k) => { w.sealed.delete(k); } };
-  const connections = withTools ? createConnections({ db, vault, fetch: w.tool.fetch, apply: async () => { w.applied += 1; } }) : undefined;
+  const connections = withTools ? createConnections({ db, vault, open: async () => true, fetch: w.tool.fetch, apply: async () => { w.applied += 1; } }) : undefined;
   const server = createWeb({ db, origin, oauth: {}, onboarding: {}, connections, allowed: () => true, log: (...a) => w.logged.push(a) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -53,6 +53,7 @@ test('a person connects a tool with a key and one with a sign-in, and no answer 
   assert.deepEqual(tools.map((x) => x.name).sort(), ['keyed', 'notes']);
   assert.deepEqual(tools.map((x) => x.bots), [['scout'], []]);
   assert.equal((await w.call('/disable', { name: 'keyed', bot: 'scout' })).ok, true);
+  assert.equal((await w.call('/list', {})).open, true);
   assert.deepEqual([(await w.call('/list', {})).tools[0].bots, w.applied], [[], 1]);
   assert.equal((await w.call('/remove', { name: 'keyed' })).ok, true);
   assert.equal(w.applied, 2);

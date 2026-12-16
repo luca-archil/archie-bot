@@ -1,6 +1,8 @@
 // The parts that work on people's machines, put together from the settings. archie web and the worker share them.
+import { allowList } from '@archie/core';
 import { createConnections } from '@archie/connectors';
 import { createArchilApi, createPgLocks, createPgStore, createProvisioner } from '@archie/provision';
+import { isInvited } from './access.js';
 import { claudeKeyFrom, createOnboarding } from './onboarding.js';
 import { openVault } from './vault.js';
 
@@ -8,7 +10,8 @@ import { openVault } from './vault.js';
 export async function createMachines({ config, env, db, log }) {
   const vault = env.ARCHIE_VAULT_KEY && env.ARCHIE_VAULT_FILE ? openVault({ file: env.ARCHIE_VAULT_FILE, key: env.ARCHIE_VAULT_KEY }) : null;
   const { region, imageId, gatePassedImageId } = config.archil;
-  const connections = createConnections({ db, vault, reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
+  const toolsAllowed = allowList(config.toolsPeople);
+  const connections = createConnections({ db, vault, open: (user) => isInvited(db, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
     if (!provisioner) throw new Error('machines are off');
     return provisioner.applyTools(user);
   } });

@@ -38,7 +38,7 @@ async function setup(t) {
   const vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v) => { w.sealed.set(k, v); }, delete: async (k) => { w.sealed.delete(k); } };
   w.make = (o = {}) => createProvisioner({ api: w.api, store: w.store, imageId, approvedImageId: imageId, claudeKey: async () => w.claude, tools: w.tools,
     settle: { waitMs: 40, retryMs: 5, callMs: 20 }, ...o });
-  w.tools = createConnections({ db, vault, fetch: w.tool.fetch, now: () => w.time, apply: (u) => w.prov.applyTools(u) });
+  w.tools = createConnections({ db, vault, open: async () => !w.closed, fetch: w.tool.fetch, now: () => w.time, apply: (u) => w.prov.applyTools(u) });
   w.prov = w.make();
   w.user = (await db.query("INSERT INTO users (display_name) VALUES ('Sam') RETURNING id")).rows[0].id;
   w.store.addUser(w.user);
@@ -99,6 +99,15 @@ test('a tool taken from one bot and left to another: gone from the first, also i
   await w.tools.allow(w.user, 'keyed', 'scout', false);
   assert.deepEqual(w.mounts, ['keyed', 'notes'].map((n) => `/mcp/${w.bot.writer}/${n}`));
   assert.deepEqual(w.rules()[0], rule('keyed.docs.dev', 'key-of-sam'), 'still open for the other bot');
+});
+
+test('taken off the list: the next run has no tools, rules or keys', async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  await w.run('scout');
+  w.closed = true;
+  await w.run('scout');
+  assert.deepEqual([w.rules(), w.mounts], [[], []]);
 });
 
 test('a tool that repeats the key it was sent: the key goes no further than the sandbox', async (t) => {

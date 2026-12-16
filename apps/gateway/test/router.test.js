@@ -37,7 +37,7 @@ async function start(t, o = {}) {
   const discord = fakeDiscord();
   const surfaces = { slack: createSlack({ ...fake, fetch: fake.fetch }), discord };
   const logged = [];
-  const route = createRouter({ db, surfaces, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, ...o });
+  const route = createRouter({ db, surfaces, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true, ...o });
   const server = createGateway(loadConfig({}), { surfaces, route, log: (...x) => logged.push(JSON.stringify(x)) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -190,6 +190,17 @@ test('watch commands respect the separate rollout allowlist before contacting th
   }), { answer: "Watches aren't open yet." });
   assert.deepEqual(loadConfig({ ARCHIE_WATCH_PEOPLE: 'slack:U123' }).watchPeople, ['slack:U123']);
   assert.equal(loadConfig({ ARCHIE_WATCH_PEOPLE: 'all' }).watchPeople, null);
+});
+
+test('connecting tools is open only to those listed for it, and cannot be opened to all', async () => {
+  const config = loadConfig({ ARCHIE_ALLOWED_PEOPLE: 'slack:U123' });
+  const ask = (toolsAllowed) => createRouter({
+    db: { query() { assert.fail('refused before any lookup'); } }, botsOn: true, allowed: allowList(config.allowed), toolsAllowed,
+  })({ kind: 'command', surface: 'slack', externalUserId: 'U123', text: 'connect' });
+  const no = { answer: "Connecting your own tools isn't open yet." };
+  assert.deepEqual([await ask(allowList(config.toolsPeople)), await ask(undefined)], [no, no]);
+  assert.deepEqual(loadConfig({ ARCHIE_TOOLS_PEOPLE: 'slack:U123' }).toolsPeople, ['slack:U123']);
+  assert.throws(() => loadConfig({ ARCHIE_TOOLS_PEOPLE: 'all' }), /ARCHIE_TOOLS_PEOPLE/);
 });
 
 test('a two-day-old Slack event is still deduplicated after pruning', async (t) => {

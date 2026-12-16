@@ -15,9 +15,10 @@ const FRESH_MS = 15 * 60_000;
  * @param {{ query: Function }} o.db
  * @param {{ get: Function, set: Function, delete: Function }|null} o.vault
  * @param {string[]} [o.reserved]  names no tool may have, next to the built-in ones (archie's own)
+ * @param {(userId: string) => Promise<boolean>} [o.open]  who may have tools; without it, nobody
  * @param {(userId: string) => Promise<void>} [o.apply]  put what's connected now into the person's sandbox
  */
-export function createConnections({ db, vault, reserved = [], fetch = safeFetch, now = Date.now, apply = async () => {} }) {
+export function createConnections({ db, vault, reserved = [], fetch = safeFetch, now = Date.now, apply = async () => {}, open = async () => false }) {
   const signIn = createSignIn({ fetch, now });
   const pending = new Map(); // state -> a sign-in under way. Lost on a restart: they start again.
 
@@ -114,7 +115,12 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     return null;
   }
 
+  const onlyIfOpen = async (userId) => { if (!await open(userId)) throw new ToolError('not_open', "Connecting your own tools isn't open yet."); };
+
   return {
+    /** May they connect tools? Someone who may not any more can still turn off and disconnect what they have. */
+    open,
+
     /** For the page and for /archie: no key, no vault entry. */
     async list(userId) {
       const { rows } = await db.query(`SELECT c.name, c.url, c.auth, c.status,
@@ -129,6 +135,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
      * @returns {Promise<{ name: string, auth: string } | { signIn: string, state: string }>}  signIn: where to send the person
      */
     async add(userId, { name: n, url: u, key }, { redirectUri }) {
+      await onlyIfOpen(userId);
       needVault();
       const name = toolName(n);
       const url = toolUrl(u, { reserved });
@@ -149,6 +156,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
 
     /** They're back from the tool's sign-in. Only the person who started it, once, within 10 minutes. */
     async finish(userId, { state, code }) {
+      await onlyIfOpen(userId);
       const p = pending.get(state);
       if (!p || p.userId !== userId || p.until < now() || !code) throw new ToolError('sign_in_expired', 'That sign-in has expired. Start it again.');
       pending.delete(state);
@@ -162,6 +170,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, botName]);
       if (!bot) throw new ToolError('no_such_bot', "You don't have a bot with that name.");
       if (on) {
+        await onlyIfOpen(userId);
         await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [userId, bot.id, t.id]);
         return; // the bot's next run gets it
       }
@@ -189,6 +198,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
           array(SELECT b.id::text FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id) AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
       const out = { any: rows.length > 0, rules: [], bots: {}, failed: {}, gone: rows.filter((r) => r.status === 'revoked').map((r) => r.id) };
+      if (rows.length && !await open(userId)) return out; // no keys, no tools; what's there is taken away
       for (const r of rows) {
         if (r.status === 'revoked' || !r.bots.length) continue;
         toolUrl(r.url, { reserved }); // once more: the rules decide where a key can go
