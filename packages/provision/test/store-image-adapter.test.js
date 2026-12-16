@@ -4,7 +4,7 @@ import { readFile, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { migrateUp, migrateDown } from '@archie/db';
+import { migrateUp, appliedVersions, migrateDown } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createPgStore, createArchilApi, writeBuildContext, RUNNER_WORKSPACES } from '../src/index.js';
 import { buildSandboxImage, SANDBOX_DIR } from '../src/image.js';
@@ -21,10 +21,10 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await db.query("INSERT INTO bots (id, user_id, name, created_at) VALUES ($1, $2, 'one', now() - interval '1 minute'), ($3, $2, 'two', now())", [b1, u, b2]);
     const store = createPgStore(db);
 
-    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: null, profileDiskId: null, sandboxId: null });
+    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: null, profileDiskId: null, sandboxId: null, sandboxImageId: null });
     await store.updateUser(u, { homeDiskId: 'dsk-h', profileDiskId: 'dsk-u' });
-    await store.updateUser(u, { sandboxId: 'sbx-1' });
-    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: 'dsk-h', profileDiskId: 'dsk-u', sandboxId: 'sbx-1' });
+    await store.updateUser(u, { sandboxId: 'sbx-1', sandboxImageId: 'img-1' });
+    assert.deepEqual(await store.getUser(u), { id: u, homeDiskId: 'dsk-h', profileDiskId: 'dsk-u', sandboxId: 'sbx-1', sandboxImageId: 'img-1' });
     await store.updateBot(b2, { diskId: 'dsk-b2' });
     await store.updateBot(b1, { diskId: 'dsk-b1' });
     assert.deepEqual(await store.listBotDisks(u), [{ id: b1, diskId: 'dsk-b1' }, { id: b2, diskId: 'dsk-b2' }]);
@@ -37,8 +37,13 @@ test('pg store: records disk and sandbox ids on users and bots, lists bot disks 
     await assert.rejects(store.addLaunch({ ...launch, handle: randomUUID(), botId: randomUUID() }), /foreign key/i);
     await store.removeLaunch(launch.handle);
     await store.removeLaunch(launch.handle);
+    const signIn = { handle: randomUUID(), userId: u, botId: null, sandboxId: 'sbx-1', runId: 'sign-in' };
+    await store.addLaunch(signIn);
+    assert.deepEqual(await store.listLaunches(u), [signIn]);
+    await assert.rejects(migrateDown(db), /null/, 'it must be settled before this migration is undone');
+    await store.removeLaunch(signIn.handle);
     assert.deepEqual(await store.listLaunches(u), []);
-    await store.updateUser(u, { sandboxId: null });
+    await store.updateUser(u, { sandboxId: null, sandboxImageId: null });
     assert.equal((await store.getUser(u)).sandboxId, null);
 
     assert.equal(await store.getUser(randomUUID()), null);
@@ -123,6 +128,7 @@ test('migration 0002 down refuses while users have recorded Archil resources', a
   const db = await openTestDb();
   try {
     await migrateUp(db);
+    await migrateDown(db, { steps: (await appliedVersions(db)).filter((v) => Number(v) > 2).length }); // later ones first
     const u = randomUUID();
     await db.query("INSERT INTO users (id, home_disk_id) VALUES ($1, 'dsk-h')", [u]);
     await assert.rejects(migrateDown(db), /recorded Archil resources/);

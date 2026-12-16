@@ -167,7 +167,7 @@ test('deleteUser removes the sandbox and every disk, clears the records, and is 
   assert.equal(out.home, 'deleted');
   assert.equal(api.disks.size, 0);
   assert.equal(api.sandboxes.size, 0);
-  assert.deepEqual(await store.getUser(userId), { id: userId, homeDiskId: null, profileDiskId: null, sandboxId: null });
+  assert.deepEqual(await store.getUser(userId), { id: userId, homeDiskId: null, profileDiskId: null, sandboxId: null, sandboxImageId: null });
   for (const b of botIds) assert.equal((await store.getBot(b)).diskId, null);
   assert.deepEqual(await prov.deleteUser(userId), { sandbox: 'none', bots: {}, profile: 'none', home: 'none' });
 });
@@ -299,7 +299,7 @@ test('a disk recorded for the wrong owner or role stops every operation before a
     await assert.rejects(prov.runBot(userId, botIds[0], up), OwnershipError, role); // a cold start would mount it
     if (role === 'profile') await assert.rejects(prov.seedProfile(userId, 'index.md', 'x'), OwnershipError);
     // Also when the sandbox doesn't exist yet and would be created with the wrong disk.
-    await store.updateUser(userId, { sandboxId: null });
+    await store.updateUser(userId, { sandboxId: null, sandboxImageId: null });
     await assert.rejects(prov.provisionUser(userId), OwnershipError, role);
     assert.deepEqual(changesSince(api, n), [], role);
   }

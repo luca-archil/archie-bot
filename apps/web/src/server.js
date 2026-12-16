@@ -1,0 +1,257 @@
+// archie web: the page where a person connects their chat account, signs in to Claude on their own machine and makes
+// a first bot.
+//
+// The terminal: bytes go between the person's browser and their sandbox and are not read, kept or logged here. Log
+// lines are fixed words, a user id and an error's class, never a message, a body, a URL or a header.
+import http from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { closeSession, openSession, findSession, redeemLink, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
+import { Refused } from './onboarding.js';
+
+const SESSION = '__Host-archie_session';
+const STATE = '__Host-archie_state';
+const BODY_MAX = 16 * 1024;
+const FRAME_MAX = 16 * 1024;
+const TYPED_MAX = 256 * 1024; // far more than a sign-in needs
+const PRINTED_MAX = 4 * 1024 * 1024;
+const RECHECK_MS = 20_000; // how soon a terminal notices that its session was ended by another server
+const BEHIND_MAX = 1024 * 1024; // a browser that stops reading
+
+const own = (f) => new URL(`../public/${f}`, import.meta.url);
+const dep = (f) => import.meta.resolve(f);
+const JS = 'text/javascript; charset=utf-8';
+const CSS = 'text/css; charset=utf-8';
+const FILES = new Map(Object.entries({
+  '/': [own('index.html'), 'text/html; charset=utf-8'],
+  '/app.js': [own('app.js'), JS],
+  '/style.css': [own('style.css'), CSS],
+  '/xterm.js': [dep('@xterm/xterm/lib/xterm.mjs'), JS],
+  '/xterm-fit.js': [dep('@xterm/addon-fit/lib/addon-fit.mjs'), JS],
+  '/xterm-links.js': [dep('@xterm/addon-web-links/lib/addon-web-links.mjs'), JS],
+  '/xterm.css': [dep('@xterm/xterm/css/xterm.css'), CSS],
+}).map(([p, [url, type]]) => [p, { type, body: readFileSync(fileURLToPath(url)) }]));
+
+const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const cookie = (name, value, ms) => `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}`;
+function cookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  }
+  return out;
+}
+
+/**
+ * @param {{ db: object, origin: string, oauth: object, onboarding: object, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
+ */
+export function createWeb({ db, origin, oauth, onboarding, log = () => {}, recheckMs = RECHECK_MS }) {
+  const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
+  const headers = {
+    'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
+      + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'", // xterm adds its own <style>
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'cross-origin-opener-policy': 'same-origin',
+    'cache-control': 'no-store',
+    ...(origin.startsWith('https:') ? { 'strict-transport-security': 'max-age=31536000' } : {}),
+  };
+  const send = (res, status, body, more = {}) => {
+    res.writeHead(status, { ...headers, 'content-type': 'application/json', ...more });
+    res.end(JSON.stringify(body));
+  };
+  const sessionOf = (req) => findSession(db, cookies(req)[SESSION]);
+  const userOf = async (req) => (await sessionOf(req))?.user ?? null;
+
+  async function json(req) {
+    if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new Refused('bad_request');
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > BODY_MAX) throw new Refused('bad_request');
+      chunks.push(c);
+    }
+    let body = null;
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* refused below; the error would quote it */ }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Refused('bad_request');
+    return body;
+  }
+
+  const api = {
+    'POST /api/provision': (user) => {
+      onboarding.startMachine(user).catch(() => {}); // logged there; the page sees it in the state
+      return { ok: true };
+    },
+    'POST /api/claude/check': (user) => onboarding.check(user),
+    'POST /api/claude/key': async (user, body) => onboarding.setKey(user, body.key),
+    'POST /api/claude/key/remove': async (user) => { await onboarding.removeKey(user); return { ok: true }; },
+    'POST /api/bots': async (user, body) => { await onboarding.createBot(user, body); return { ok: true }; },
+  };
+
+  /** Back from Slack or Discord. Every way it can go wrong ends on the page with a fixed code. */
+  async function callback(req, res, url) {
+    const back = (code, set = []) => {
+      res.writeHead(303, { ...headers, location: code ? `/?problem=${code}` : '/', 'set-cookie': [cookie(STATE, '', 0), ...set] });
+      res.end();
+    };
+    const state = url.searchParams.get('state');
+    // The browser that comes back must be the one that started.
+    if (!state || !same(cookies(req)[STATE], state)) return back('start_again');
+    const link = await takeState(db, state);
+    if (!link) return back('link_expired');
+    const code = url.searchParams.get('code');
+    if (!code) return back('cancelled');
+    let who;
+    try {
+      who = await oauth.identify(link.surface, code);
+    } catch (err) {
+      log('identify failed', { surface: link.surface, error: err.name });
+      return back('provider_failed');
+    }
+    // The link is for one account. Anyone else who gets hold of it stops here, and it stays usable for its owner.
+    if (who.externalUserId !== link.externalUserId || who.workspaceId !== link.workspaceId) return back('wrong_account');
+    const user = await redeemLink(db, link, who.name);
+    if (!user) return back('link_expired');
+    log('signed in', { user });
+    return back(null, [cookie(SESSION, await openSession(db, user), SESSION_TTL_MS)]);
+  }
+
+  async function handle(req, res) {
+    const url = URL.canParse(req.url ?? '', origin) ? new URL(req.url, origin) : null;
+    if (!url) return send(res, 400, { error: 'bad_request' });
+    const at = `${req.method} ${url.pathname}`;
+    if (at === 'GET /healthz') return send(res, 200, { ok: true, service: 'web' });
+    const file = req.method === 'GET' && FILES.get(url.pathname);
+    if (file) {
+      res.writeHead(200, { ...headers, 'content-type': file.type });
+      return res.end(file.body);
+    }
+    if (at === 'GET /auth/callback') return callback(req, res, url);
+    if (at === 'GET /api/state') {
+      const user = await userOf(req);
+      return user ? send(res, 200, await onboarding.state(user)) : send(res, 401, { error: 'signed_out' });
+    }
+    if (req.method !== 'POST') return send(res, 404, { error: 'not_found' });
+    if (req.headers.origin !== origin) return send(res, 403, { error: 'bad_request' });
+    if (at === 'POST /api/connect') {
+      const started = await startSignIn(db, (await json(req)).token);
+      if (!started) throw new Refused('link_expired');
+      if (!oauth.configured(started.surface)) throw new Refused('not_configured');
+      return send(res, 200, { url: oauth.authorizeUrl(started.surface, started) }, { 'set-cookie': cookie(STATE, started.state, STATE_TTL_MS) });
+    }
+    const user = await userOf(req);
+    if (!user) return send(res, 401, { error: 'signed_out' });
+    if (at === 'POST /api/logout') {
+      const id = cookies(req)[SESSION];
+      await closeSession(db, id);
+      for (const t of terminals) if (t.session === id) t.end();
+      return send(res, 200, { ok: true }, { 'set-cookie': cookie(SESSION, '', 0) });
+    }
+    const run = Object.hasOwn(api, at) && api[at];
+    if (!run) return send(res, 404, { error: 'not_found' });
+    return send(res, 200, await run(user, await json(req)));
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      if (res.headersSent) { res.destroy(); return; }
+      if (err instanceof Refused) send(res, err.code === 'bad_request' ? 400 : 409, { error: err.code }, { connection: 'close' });
+      else {
+        log('request failed', { error: err.name });
+        send(res, 500, { error: 'failed' }, { connection: 'close' });
+      }
+    });
+  });
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: FRAME_MAX, perMessageDeflate: false });
+  server.on('upgrade', (req, socket, head) => {
+    socket.on('error', () => {});
+    const refuse = (status) => socket.end(`HTTP/1.1 ${status}\r\nconnection: close\r\n\r\n`);
+    // A browser sends cookies with a websocket from any site, so the origin decides.
+    if (req.url !== '/api/terminal' || req.headers.origin !== origin) { refuse('403 Forbidden'); return; }
+    sessionOf(req).then((session) => {
+      if (!session) refuse('401 Unauthorized');
+      else wss.handleUpgrade(req, socket, head, (ws) => terminal(ws, session));
+    }).catch(() => refuse('500 Internal Server Error'));
+  });
+
+  /**
+   * Binary frames are what is typed and printed. Text frames are ours: { cols, rows } from the page (the first one
+   * starts it), and { opened }, { ended } or { error } to it.
+   * It lives only as long as the web session it came with, also before it has started.
+   */
+  function terminal(ws, { id, user, expiresAt }) {
+    const gone = new AbortController();
+    let term = null;
+    let started = false;
+    let typed = 0;
+    let printed = 0;
+    let alive = true;
+    const tell = (msg) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg)); };
+    const stop = (error) => { if (error) tell({ error }); gone.abort(); ws.close(); };
+    const text = new TextDecoder();
+    const valid = () => findSession(db, id).then(Boolean, () => false);
+    const entry = { session: id, end: () => stop('signed_out') };
+    terminals.add(entry);
+    const expiry = setTimeout(entry.end, Math.max(0, expiresAt - Date.now()));
+    const beat = setInterval(async () => {
+      if (!alive) { ws.terminate(); return; }
+      alive = false;
+      ws.ping();
+      if (!await valid()) entry.end();
+    }, recheckMs);
+    ws.on('pong', () => { alive = true; });
+    ws.on('error', () => {});
+    ws.on('close', () => { clearInterval(beat); clearTimeout(expiry); terminals.delete(entry); gone.abort(); });
+
+    const begin = async (size) => {
+      try {
+        if (!await valid()) { entry.end(); return; }
+        const { exitCode } = await onboarding.signIn(user, {
+          ...size,
+          signal: gone.signal,
+          onOutput: (data) => {
+            printed += data.length;
+            if (printed > PRINTED_MAX || ws.bufferedAmount > BEHIND_MAX) stop('too_much_output');
+            else if (ws.readyState === ws.OPEN) ws.send(data, { binary: true });
+          },
+        }, (t) => {
+          term = t;
+          log('terminal opened', { user });
+          tell({ opened: true });
+        });
+        tell({ ended: true, ok: exitCode === 0 });
+      } catch (err) {
+        tell({ error: err instanceof Refused ? err.code : 'failed' });
+      } finally {
+        if (term) log('terminal closed', { user });
+        ws.close();
+      }
+    };
+
+    ws.on('message', (data, binary) => {
+      if (gone.signal.aborted) return;
+      if (binary) {
+        typed += data.length;
+        if (typed > TYPED_MAX) { stop('too_much_input'); return; }
+        term?.write(text.decode(data, { stream: true })).catch(() => stop('failed'));
+        return;
+      }
+      let size = null;
+      try {
+        const { cols, rows } = JSON.parse(data.toString('utf8'));
+        if ([cols, rows].every((n) => Number.isInteger(n) && n >= 2 && n <= 500)) size = { cols, rows };
+      } catch { /* not ours */ }
+      if (!size) { stop('bad_request'); return; }
+      if (!started) { started = true; begin(size); } else term?.resize(size).catch(() => {});
+    });
+  }
+
+  server.on('close', () => { for (const ws of wss.clients) ws.terminate(); });
+  return server;
+}

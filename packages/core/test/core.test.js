@@ -6,7 +6,7 @@ test('loadConfig: defaults and undecided inputs reported as missing', () => {
   const c = loadConfig({});
   assert.equal(c.gateway.port, 8080);
   assert.match(c.databaseUrl, /^postgres:\/\//);
-  assert.deepEqual(c.missing, ['ARCHIL_REGION', 'SLACK_APP_ID', 'DISCORD_APP_ID']);
+  assert.deepEqual(c.missing, ['ARCHIL_REGION', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_WEB_URL', 'SLACK_APP_ID', 'SLACK_CLIENT_ID', 'DISCORD_APP_ID']);
   assert.ok(Object.isFrozen(c));
   assert.deepEqual(c.runtime, { model: 'claude-opus-5-5', effort: 'medium' });
 });
@@ -20,6 +20,11 @@ test('loadConfig: reads env and rejects a bad port', () => {
   assert.throws(() => loadConfig({ PORT: 'abc' }), /PORT/);
   assert.equal(loadConfig({ ARCHIE_EFFORT: 'high' }).runtime.effort, 'high');
   assert.throws(() => loadConfig({ ARCHIE_EFFORT: 'extreme' }), /ARCHIE_EFFORT/);
+  assert.equal(loadConfig({ ARCHIE_WEB_URL: 'https://archie.example.com/' }).web.origin, 'https://archie.example.com');
+  assert.equal(loadConfig({ ARCHIE_WEB_URL: 'http://localhost:8081' }).web.origin, 'http://localhost:8081');
+  for (const bad of ['http://archie.example.com', 'https://a.example/path', 'https://u:p@a.example', 'archie']) {
+    assert.throws(() => loadConfig({ ARCHIE_WEB_URL: bad }), /ARCHIE_WEB_URL/, bad);
+  }
 });
 
 test('assertImplements: accepts complete adapters, names what is missing', () => {

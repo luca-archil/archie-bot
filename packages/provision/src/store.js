@@ -2,16 +2,16 @@
 // only ever stop, unmount or delete a resource whose id we recorded here, never one found by listing.
 //
 // Store:
-//   getUser(userId)            → { id, homeDiskId, profileDiskId, sandboxId } | null
-//   updateUser(userId, patch)  patch keys: homeDiskId, profileDiskId, sandboxId (null clears)
+//   getUser(userId)            → { id, homeDiskId, profileDiskId, sandboxId, sandboxImageId } | null
+//   updateUser(userId, patch)  patch keys: homeDiskId, profileDiskId, sandboxId, sandboxImageId (null clears)
 //   getBot(botId)              → { id, userId, diskId, deleted } | null
 //   updateBot(botId, patch)    patch keys: diskId
 //   listBotDisks(userId)       → [{ id, diskId }] for the user's bots that have a disk, oldest first
-//   addLaunch({ handle, userId, botId, sandboxId, runId })   a run about to be sent to that sandbox
+//   addLaunch({ handle, userId, botId, sandboxId, runId })   a run about to be sent to that sandbox; botId null: a Claude sign-in or check
 //   removeLaunch(handle)       once the run is confirmed over (no error if it's already gone)
 //   listLaunches(userId)       → the user's launches not confirmed over, oldest first
 
-const USER_COLS = { homeDiskId: 'home_disk_id', profileDiskId: 'profile_disk_id', sandboxId: 'sandbox_id' };
+const USER_COLS = { homeDiskId: 'home_disk_id', profileDiskId: 'profile_disk_id', sandboxId: 'sandbox_id', sandboxImageId: 'sandbox_image_id' };
 const BOT_COLS = { diskId: 'disk_id' };
 
 function setClause(patch, cols) {
@@ -26,9 +26,9 @@ export function createPgStore(db) {
   return {
     async getUser(userId) {
       const { rows } = await db.query(
-        'SELECT id, home_disk_id, profile_disk_id, sandbox_id FROM users WHERE id = $1', [userId]);
+        'SELECT id, home_disk_id, profile_disk_id, sandbox_id, sandbox_image_id FROM users WHERE id = $1', [userId]);
       const r = rows[0];
-      return r ? { id: r.id, homeDiskId: r.home_disk_id, profileDiskId: r.profile_disk_id, sandboxId: r.sandbox_id } : null;
+      return r ? { id: r.id, homeDiskId: r.home_disk_id, profileDiskId: r.profile_disk_id, sandboxId: r.sandbox_id, sandboxImageId: r.sandbox_image_id } : null;
     },
     async updateUser(userId, patch) {
       const { sql, values } = setClause(patch, USER_COLS);
@@ -74,7 +74,7 @@ export function createMemoryStore() {
   return {
     users,
     bots,
-    addUser(id) { users.set(id, { id, homeDiskId: null, profileDiskId: null, sandboxId: null }); },
+    addUser(id) { users.set(id, { id, homeDiskId: null, profileDiskId: null, sandboxId: null, sandboxImageId: null }); },
     addBot(id, userId) { bots.set(id, { id, userId, diskId: null, deleted: false, seq: seq++ }); },
     async getUser(id) { const u = users.get(id); return u ? { ...u } : null; },
     async updateUser(id, patch) {

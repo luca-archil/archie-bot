@@ -14,6 +14,7 @@
 //     a disk. Deleting a user deletes the home disk by id without reading it.
 import { randomUUID } from 'node:crypto';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
+import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
 export class OwnershipError extends Error {}
 
@@ -45,6 +46,9 @@ const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/; // as in runtime-cc
  */
 export class UnresolvedRunError extends Error {}
 
+/** A Claude login or key may only be used in a sandbox made from the image that passed the gate. This one wasn't. */
+export class ImageNotApprovedError extends Error {}
+
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** Resolves or rejects like `promise`, or rejects after `ms`. */
 function within(ms, promise) {
@@ -67,10 +71,16 @@ const STDERR_KEEP = 4096;
  * @param {string} [o.groupBin]   sandbox/run-group in the image
  * @param {{ waitMs?: number, retryMs?: number, callMs?: number }} [o.settle]  how long runBot tries to confirm that a
  *   run is over before reporting it unresolved: attempts of at most callMs, retryMs apart, for waitMs
+ * @param {(userId: string) => Promise<string|null>} [o.claudeKey]  the user's own Anthropic API key, if they use one
+ *   instead of a Claude plan. It goes only into the sandbox's egress policy; inside there is a placeholder.
+ *   Called with { forPolicy: true } for that policy, and without it before Claude is used: while the removal of a key
+ *   isn't confirmed, the first gives null and the second throws.
+ * @param {string|null} [o.approvedImageId]  the image that passed the gate. openLogin, checkClaude and adding a key
+ *   refuse any sandbox not made from it. null: all of them.
  */
 export function createProvisioner({
   api, store, imageId, names = namesFor(), sandbox = {}, network = DEFAULT_NETWORK, runnerBin = 'archie-cc-run',
-  groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {},
+  groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {}, claudeKey = async () => null, approvedImageId = null,
 }) {
   if (!api || !store) throw new TypeError('api and store are required');
   if (!imageId) throw new TypeError('imageId is required (build it with buildSandboxImage)');
@@ -141,6 +151,16 @@ export function createProvisioner({
   function assertUp(s, mounts) {
     if (s?.status !== 'running') throw new Error(`sandbox ${s?.id} is ${s?.status}, expected running`);
     return assertMounts(s, mounts);
+  }
+
+  function needApproved(sandboxImageId) {
+    if (!approvedImageId || sandboxImageId !== approvedImageId) throw new ImageNotApprovedError("this sandbox's image hasn't passed the gate");
+  }
+  /** The egress policy for this user in a sandbox made from that image. */
+  async function networkOf(userId, sandboxImageId) {
+    const key = await claudeKey(userId, { forPolicy: true });
+    if (key) needApproved(sandboxImageId);
+    return networkWithKey(network, key);
   }
 
   async function stop(s) {
@@ -245,7 +265,8 @@ export function createProvisioner({
    */
   async function settleEarlier(user, botId = null) {
     for (const run of await store.listLaunches(user.id)) {
-      if ((botId && run.botId !== botId) || active.has(run.handle)) continue;
+      // A sign-in or check (no bot) holds up every bot.
+      if ((botId && run.botId && run.botId !== botId) || active.has(run.handle)) continue;
       let over;
       let cause;
       try {
@@ -257,7 +278,7 @@ export function createProvisioner({
         over = false;
         cause = err;
       }
-      if (!over) throw new UnresolvedRunError(`an earlier run (${run.runId}) of bot ${run.botId} may still be running in sandbox ${run.sandboxId}; nothing changed`, { cause });
+      if (!over) throw new UnresolvedRunError(`an earlier run (${run.runId}) ${run.botId ? `of bot ${run.botId} ` : ''}may still be running in sandbox ${run.sandboxId}; nothing changed`, { cause });
     }
   }
   /** An operation that must not overlap a run: waits for runs, and refuses while one is unresolved. */
@@ -266,11 +287,50 @@ export function createProvisioner({
     return fn();
   });
 
+  /**
+   * Run something that isn't a bot's run (a sign-in or check) under the user's exclusive lock. On record before it starts;
+   * afterwards it is confirmed over, or the sandbox is stopped. If neither works it stays on record, and no bot runs
+   * and nothing changes for this user until a later call settles it.
+   */
+  async function alone(userId, s, runId, fn) {
+    const handle = randomUUID();
+    await store.addLaunch({ handle, userId, botId: null, sandboxId: s.id, runId });
+    let out;
+    let failure = null;
+    try { out = await fn(handle); } catch (err) { failure = err; }
+    const over = await confirmEnded(s.id, handle)
+      || await within(callMs, api.getSandbox(s.id)).then((now) => now && stop(now)).then(() => true, () => false);
+    if (!over) throw new UnresolvedRunError(`the ${runId} in sandbox ${s.id} could not be confirmed over`, { cause: failure });
+    await store.removeLaunch(handle);
+    if (failure) throw failure;
+    return out;
+  }
+
+  /** One request to Claude with no tools, in a sandbox that is up. */
+  async function ask(userId, s, ownKey) {
+    let stdout = '';
+    let exitCode;
+    await alone(userId, s, 'check', async (handle) => {
+      const proc = await api.run(s.id, [groupBin, 'start', handle, RUN_USER.name, 'env', ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : []), ...CHECK_ARGV],
+        { user: 'root', cwd: '/', timeoutSeconds: 120 });
+      const dec = new TextDecoder();
+      for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
+      ({ exitCode } = await proc.wait());
+    });
+    return readCheck({ stdout, exitCode, ownKey });
+  }
+
   return {
     names,
     mountsFor,
+    imageId,
+    /** New sandboxes may hold a Claude login or key. */
+    approved: !!approvedImageId && approvedImageId === imageId,
 
-    /** Create (or finish creating) the user's home and profile disks and sandbox. Safe to call again. */
+    /**
+     * Create (or finish creating) the user's home and profile disks and sandbox. Safe to call again. A sandbox made
+     * from another image is replaced; everything worth keeping is on the disks.
+     */
     provisionUser: (userId) => exclusive(userId, async () => {
       let user = await loadUser(userId);
       const bots = await store.listBotDisks(userId);
@@ -284,6 +344,13 @@ export function createProvisioner({
       }
       user = await loadUser(userId);
       const mounts = mountsFor(user, bots);
+      const policy = await networkOf(userId, s && user.sandboxImageId === imageId ? user.sandboxImageId : imageId);
+      if (s && user.sandboxImageId !== imageId) {
+        await stop(s);
+        await api.deleteSandbox(s.id);
+        await store.updateUser(userId, { sandboxId: null, sandboxImageId: null });
+        s = null;
+      }
       if (!s) {
         s = await api.createSandbox({
           name: names.sandbox(userId),
@@ -295,10 +362,10 @@ export function createProvisioner({
           onTimeout: 'pause',
           mounts,
           labels: { ...labels, ...names.sandboxLabels(userId) },
-          ...(network ? { network } : {}),
+          ...(policy ? { network: policy } : {}),
         });
         // Recorded before its state is checked, so a failed one can be retried or deleted.
-        await store.updateUser(userId, { sandboxId: s.id });
+        await store.updateUser(userId, { sandboxId: s.id, sandboxImageId: imageId });
         assertUp(s, mounts);
       } else if (DOWN.has(s.status)) {
         await restart(s, mounts);
@@ -323,8 +390,11 @@ export function createProvisioner({
       await api.putFile(d.id, `profile/${file}`, text, { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 });
     }),
 
-    /** Create the bot's disk and mount it into the user's sandbox (a stop + cold start). */
-    addBot: (userId, botId) => exclusive(userId, async () => {
+    /**
+     * Create the bot's disk and mount it into the user's sandbox (a stop + cold start). `agents` is the text of its
+     * AGENTS.md (its job), written before the disk is mounted.
+     */
+    addBot: (userId, botId, { agents } = {}) => exclusive(userId, async () => {
       const bot = await loadBot(userId, botId);
       if (bot.deleted) throw new Error(`bot ${botId} is deleted`);
       const user = await loadUser(userId);
@@ -333,6 +403,7 @@ export function createProvisioner({
       await checkDisks(user, await store.listBotDisks(userId));
       const diskId = bot.diskId
         ?? await createDisk(names.botDisk(botId), (id) => store.updateBot(botId, { diskId: id }));
+      if (agents !== undefined) await api.putFile(diskId, 'AGENTS.md', agents, { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 });
       await restart(s, mountsFor(user, await store.listBotDisks(userId)));
       return { diskId, path: names.botPath(botId) };
     }),
@@ -370,6 +441,7 @@ export function createProvisioner({
         if (!RUN_ID_RE.test(runId)) throw new TypeError(`bad run id: ${JSON.stringify(runId)}`);
         const user = await loadUser(userId);
         await settleEarlier(user, botId);
+        const ownKey = !!await claudeKey(userId);
         const t0 = Date.now();
         const s = await wakeOnce(user);
         const wakeMs = Date.now() - t0;
@@ -380,6 +452,7 @@ export function createProvisioner({
         if (resumeSessionId) argv.push('--resume', resumeSessionId);
         if (maxTurns) argv.push('--max-turns', String(maxTurns));
         if (claudeBin) argv.push('--claude', claudeBin);
+        if (ownKey) argv.push('--own-api-key', KEY_PLACEHOLDER);
 
         let result = null;
         let exitCode = null;
@@ -432,6 +505,89 @@ export function createProvisioner({
         return { result, exitCode, runnerError: result ? null : (stderr.trim() || 'archie-cc-run gave no result'), textError, unresolved: !over, wakeMs };
       }),
 
+    /**
+     * Open Anthropic's own sign-in (`claude auth login`, nothing else) on a terminal in the user's sandbox. It holds
+     * the user's lock: no bot runs while the person types, and it waits for, or is refused by, a run that isn't over.
+     * What is typed and printed passes through here and is never stored or logged.
+     * @param {{ cols: number, rows: number, onOutput: (data: Uint8Array) => void, signal?: AbortSignal, maxMs?: number }} o
+     * @returns {Promise<{ write: (text: string) => Promise<void>, resize: (size: {cols: number, rows: number}) => Promise<void>,
+     *   close: () => void, done: Promise<{ exitCode: number|null, unresolved: boolean }> }>}  done: after every process of it
+     *   is gone, or unresolved if that couldn't be confirmed
+     */
+    openLogin: (userId, { cols, rows, onOutput, signal, maxMs = 10 * 60_000 }) => new Promise((opened, failed) => {
+      let finish;
+      const done = new Promise((r) => { finish = r; });
+      exclusive(userId, async () => {
+        signal?.throwIfAborted();
+        const user = await loadUser(userId);
+        needApproved(user.sandboxImageId);
+        await claudeKey(userId); // throws while a key is still being removed
+        const s = await wake(user);
+        signal?.throwIfAborted();
+        let exitCode = null;
+        let close;
+        const closed = new Promise((r) => { close = r; });
+        const timer = setTimeout(close, maxMs);
+        signal?.addEventListener('abort', close, { once: true });
+        await alone(userId, s, 'sign-in', async (handle) => {
+          signal?.throwIfAborted();
+          const term = await api.openTerminal(s.id, [groupBin, 'start', handle, RUN_USER.name, ...LOGIN_ARGV], {
+            user: 'root', cwd: '/', cols, rows, timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S,
+          });
+          opened({ write: (text) => term.write(text), resize: (size) => term.resize(size), close, done });
+          const pump = (async () => {
+            for await (const { data } of term.output) onOutput(data);
+            ({ exitCode } = await term.wait());
+          })();
+          pump.catch(() => {}); // a broken connection: ended below like a close
+          await Promise.race([pump.catch(() => {}), closed]);
+        }).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', close); });
+        return exitCode;
+      }).then((exitCode) => finish({ exitCode, unresolved: false }),
+        (err) => { failed(err); finish({ exitCode: null, unresolved: err instanceof UnresolvedRunError }); });
+    }),
+
+    /**
+     * Ask Claude Code for a one-word reply, with no tools, to see whether the user's sign-in or key works.
+     * @returns {Promise<{ ok: boolean, reason: string|null, detail: string|null }>}  see readCheck()
+     */
+    checkClaude: (userId) => exclusive(userId, async () => {
+      const user = await loadUser(userId);
+      needApproved(user.sandboxImageId);
+      const ownKey = !!await claudeKey(userId);
+      return ask(userId, await wake(user), ownKey);
+    }),
+
+    /**
+     * Try a key that isn't the user's yet: put it into the egress policy, check it, and let `keep` decide from the
+     * answer and save it. Unless that returns true, the policy from before is put back, without needing the store.
+     * If this rejects, the policy may still hold the new key: call applyClaudeKey before Claude is used again.
+     * @param {(check: { ok: boolean, reason: string|null, detail: string|null }) => Promise<boolean>} keep
+     */
+    tryClaudeKey: (userId, key, keep) => exclusive(userId, async () => {
+      const user = await loadUser(userId);
+      needApproved(user.sandboxImageId);
+      const before = await networkOf(userId, user.sandboxImageId);
+      const s = await wake(user);
+      let kept = false;
+      try {
+        await api.updateNetwork(s.id, networkWithKey(network, key));
+        const check = await ask(userId, s, true);
+        kept = await keep(check);
+        return check;
+      } finally {
+        if (!kept) await api.updateNetwork(s.id, before ?? {});
+      }
+    }),
+
+    /** Put the user's current choice (own API key or not) into the sandbox's egress policy. No run is going on then. */
+    applyClaudeKey: (userId) => exclusive(userId, async () => {
+      const user = await loadUser(userId);
+      const policy = await networkOf(userId, user.sandboxImageId);
+      const s = await wake(user);
+      await api.updateNetwork(s.id, policy ?? {});
+    }),
+
     /** Pause the user's sandbox (memory kept). No-op unless it is running. */
     pauseUser: (userId) => exclusive(userId, async () => {
       const s = await ownedSandbox(await loadUser(userId));
@@ -458,7 +614,7 @@ export function createProvisioner({
         await stop(s);
         out.sandbox = (await api.deleteSandbox(s.id)) ? 'deleted' : 'missing';
       } else if (user.sandboxId) out.sandbox = 'missing';
-      if (user.sandboxId) await store.updateUser(userId, { sandboxId: null });
+      if (user.sandboxId) await store.updateUser(userId, { sandboxId: null, sandboxImageId: null });
       for (const b of bots) {
         out.bots[b.id] = await deleteOwnedDisk(b.diskId, names.botDisk(b.id));
         await store.updateBot(b.id, { diskId: null });
