@@ -36,6 +36,9 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     return (await rows('INSERT INTO surface_events (dedupe_key, answer) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1', [m.dedupeKey, answer])).length > 0;
   }
 
+  /** What somebody who can't use archie now is told, whatever they wrote; null for everyone else. */
+  const refusal = (m) => (!botsOn ? CLOSED : !allowed(m) ? invitedOnly(m) : null);
+
   async function message(m) {
     if (await seen(m)) return {};
     const surface = surfaces[m.surface];
@@ -44,8 +47,8 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
       if (!await first(m)) return {};
       return { later: () => (m.private ? surface.reply(m, text) : surface.whisper(m, text)) };
     };
-    if (!botsOn) return say(CLOSED);
-    if (!allowed(m)) return say(invitedOnly(m));
+    const no = refusal(m);
+    if (no) return say(no);
     const user = await userOf(m);
     const all = user ? await bots(user.id) : [];
     const ready = all.filter((b) => b.ready);
@@ -97,6 +100,9 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
 
   const linkAnswer = async (m) => ({ answer: `First connect your account and sign in to Claude here:\n${await link(m)}\nIt works once, for 15 minutes, and only for you.` });
   async function command(m) {
+    // Also for one sent again: what it was answered then may not be for them any more.
+    const no = refusal(m);
+    if (no) { await first(m, no); return { answer: no }; }
     const { answer, chore, userId, secret } = await seen(m) ? {} : await decide(m);
     if (answer) {
       // Links aren't stored: they let someone in. A repeated command gets a new one.
@@ -112,8 +118,6 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   }
   /** What a command leads to. */
   async function decide(m) {
-    if (!botsOn) return { answer: CLOSED };
-    if (!allowed(m)) return { answer: invitedOnly(m) };
     const [, verb = '', args = ''] = /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
     const asked = commands.find((c) => c.name === verb || c.aliases?.includes(verb));
     if (!asked) return { answer: help };
@@ -125,7 +129,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   /** Whoever may not press gets no answer. Done once, even when it fails: the person can press again. */
   async function press(m) {
     const asked = presses.find((p) => p.handles(m.action));
-    const user = asked && botsOn && allowed(m) ? await userOf(m) : null;
+    const user = asked && !refusal(m) ? await userOf(m) : null;
     if (!user || !await first(m)) return {};
     const text = await asked.run({ user, action: m.action, message: m.message, db });
     return text ? { later: () => surfaces[m.surface].edit(m.message, text) } : {};

@@ -43,7 +43,7 @@ const NEW_BOT = {
 export function createWorker({ db, provisioner, onboarding, surfaces, origin, allowed = () => false, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;
-  const steps = makers.map((make) => make({ db, surfaces, log }));
+  const steps = makers.map((make) => make({ db, surfaces, log, allowed }));
   /** Each step's part, in turn. A hold ends it: the run isn't for the steps after that yet. */
   async function each(part, ...args) {
     for (const step of steps) {
@@ -109,12 +109,19 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
     return taken[0] ?? null;
   }
 
+  /** Close a run without a result, and only then tell the steps: if it is someone else's by now, they do both. */
+  async function end(run, claim, { status, reason }) {
+    const closed = await rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id, status, reason]);
+    if (!closed.length) throw new ClaimLost();
+    await each('afterRun', run, { status, reason });
+  }
+
   async function doRun(run, claim) {
     const { to } = run;
     const asked = !!run.reply_to;
     const surface = surfaces[to.surface];
     if (!surface || !await isInvited(db, run.user_id, allowed)) {
-      await rows("UPDATE runs SET status = 'cancelled', error = $3, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, surface ? 'not invited' : 'no such surface']);
+      await end(run, claim, { status: 'cancelled', reason: surface ? 'not invited' : 'no such surface' });
       return;
     }
     const hold = await each('beforeRun', run);
@@ -189,7 +196,6 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
       for (const part of more) await put(part);
       if (failure) throw failure;
     };
-    const end = (status, error = null) => rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, status, error]);
     const tell = async (text) => { try { await answer(text); return null; } catch (err) { if (err instanceof ClaimLost) throw err; log('reply not delivered', { run: run.id, error: err.message }); return 'reply not delivered'; } };
 
     /** Something on the way to the answer: it may fail, but isn't sent for a run that is someone else's by now. */
@@ -216,8 +222,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
       await tell(link ? "I can't work right now. I've sent you a direct message about it." : SAY[why]);
       if (link) await claim.check();
       if (link) await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', { error: e.message }); });
-      await end('failed', why);
-      await each('afterRun', run, { status: 'failed', reason: why });
+      await end(run, claim, { status: 'failed', reason: why });
       return;
     }
     const { result } = out;
@@ -255,7 +260,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
       await release(run.id, claim.id, retryMs);
       return;
     }
-    const closed = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [run.id, claim.id]);
+    const closed = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id]);
     if (!closed.length) return;
     if (surfaces[run.to?.surface]) await post(run.to, SAY.interrupted).catch((err) => log('could not tell', { run: run.id, error: err.message }));
     await each('afterRun', run, { status: 'failed', reason: 'interrupted' });
@@ -287,6 +292,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
 
   async function doChore(c, claim) {
     const { name } = c.args;
+    // As for runs: whoever asked may have been taken off the list since, or the list may be new.
+    if (!allowed(c.tell) || !await isInvited(db, c.user_id, allowed)) {
+      log('chore dropped: not invited', { chore: c.id });
+      await rows("UPDATE chores SET status = 'failed', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [c.id, claim.id]);
+      return;
+    }
     let text;
     let status = 'done';
     try {
@@ -297,7 +308,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, al
         await claim.check();
         // Nothing new starts for it, and what was waiting is dropped, before its disk goes.
         await rows('UPDATE bots SET deleted_at = coalesce(deleted_at, now()) WHERE id = $1 AND user_id = $2', [c.args.botId, c.user_id]);
-        await rows("UPDATE runs SET status = 'cancelled', finished_at = now() WHERE bot_id = $1 AND status = 'queued'", [c.args.botId]);
+        const dropped = await rows(`UPDATE runs SET status = 'cancelled', error = 'bot deleted', finished_at = now() WHERE bot_id = $1 AND status = 'queued' RETURNING ${RUN}`, [c.args.botId]);
+        for (const run of dropped) await each('afterRun', run, { status: 'cancelled', reason: 'bot deleted' });
         await provisioner.removeBot(c.user_id, c.args.botId, { claim: claim.check });
         text = `${name} is gone, with its memory and files.`;
       }
