@@ -79,8 +79,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
           if (op === 2) {
             const s = { seq: 1, sent: [], ws, intents: d.intents };
             const id = randomBytes(8).toString('hex');
-            sessions.clear();
-            sessions.set(id, s);
+            sessions.set(id, s); // beside any other: each hears everything
             return tell({ op: 0, t: 'READY', s: 1, d: { session_id: id, resume_gateway_url: fake.url, user: { id: self } } });
           }
           const s = sessions.get(d.session_id);

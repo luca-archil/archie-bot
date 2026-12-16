@@ -21,7 +21,9 @@ const TRIES = 12;
  * @returns {() => Promise<void>} closes it
  */
 export function openLive({ address, token, intents, handle, store = null, log = () => {}, now = Date.now, tickMs = 1000, waitMs = 1000 }) {
-  let session = null; // { id, url, self, seq, done }: seq is the last one received, done the last one handled
+  // { id, url, self, seq, done, hole }: seq is the last one received; up to done all are handled; hole: one after it wasn't
+  let session = null;
+  const bye = store ? KEEP : 1000; // also once it is someone else's: they may not have come back to it yet
   let loaded = !store;
   let saving = null;
   let unsaved = false;
@@ -34,6 +36,16 @@ export function openLive({ address, token, intents, handle, store = null, log = 
   let wake = () => {};
   const pause = (ms) => new Promise((r) => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r(); }; });
 
+  /** Keeps the session. If a newer process has it, this one leaves it alone from now on and gets its own: both hear
+   *  everything then, and handling twice is harmless. Throws when it can't tell. */
+  async function keep() {
+    const { id, url, self, done } = session;
+    if (await store.save({ id, url, self, seq: done })) return;
+    log('a newer process has the discord session');
+    store = null;
+    session = null;
+    close?.();
+  }
   /** Writes one at a time; what is handled meanwhile goes with the next. */
   function save() {
     if (!store || !session) return saving;
@@ -41,26 +53,19 @@ export function openLive({ address, token, intents, handle, store = null, log = 
     saving ??= (async () => {
       while (unsaved && store && session) {
         unsaved = false;
-        const { id, url, self, done } = session;
-        try {
-          if (!await store.save({ id, url, self, seq: done })) {
-            log('a newer process has the discord session');
-            store = null; // the next connection here gets its own
-            session = null;
-          }
-        } catch (err) { log('could not save the discord session', { error: err.name }); }
+        try { await keep(); } catch (err) { log('could not save the discord session', { error: err.name }); }
       }
       saving = null;
     })();
     return saving;
   }
 
-  /** @returns {Promise<boolean>} whether it is done with; if not, the next process should get it */
+  /** @returns {Promise<boolean>} whether it was handled; if not, the next process should get it */
   async function one(type, data, self) {
     for (let i = 0; !stopped; i++) {
       try { await handle(type, data, self); return true; } catch (err) {
         // Nobody sends it again, unlike Slack, so it is kept here while the database or Discord is away.
-        if (i >= TRIES) { log('discord event given up', { type, error: err.name }); return true; }
+        if (i >= TRIES) { log('discord event given up', { type, error: err.name }); return false; }
         if (stopped) return false;
         log('discord event failed, trying again', { type, error: err.name });
         await pause(Math.min(waitMs * 2 ** i, 30 * waitMs));
@@ -85,7 +90,10 @@ export function openLive({ address, token, intents, handle, store = null, log = 
       const s = await store.load();
       loaded = true;
       if (s) session = { ...s, done: s.seq };
-    } else await save(); // so we know if a newer process has gone on with this session: then we leave it alone
+    } else {
+      await saving;
+      if (store && session) await keep(); // never back to a session that may be a newer process's: not knowing is an error too
+    }
     const url = session?.url ?? await address();
     if (stopped) return;
     const ws = new WebSocket(url + VERSION);
@@ -136,11 +144,12 @@ export function openLive({ address, token, intents, handle, store = null, log = 
         moved = now(); // after a drop, what was missed comes before RESUMED
         if (m.t === 'READY') session = { id: m.d.session_id, url: m.d.resume_gateway_url, self: m.d.user.id, seq: m.s, done: m.s };
         else if (session) session.seq = m.s;
-        if (m.t === 'READY') save();
+        if (m.t === 'READY' || m.t === 'RESUMED') save(); // a newer process may have come while we connected
         if (m.t === 'READY' || m.t === 'RESUMED') { readyAt = now(); stuck = 0; log(m.t === 'READY' ? 'discord connected' : 'discord connected again'); } else if (session) {
           const from = session;
           queue = queue.then(async () => {
-            if (!await one(m.t, m.d, from.self)) return;
+            if (!await one(m.t, m.d, from.self)) from.hole = true;
+            if (from.hole) return; // later ones are handled, but the next process starts before this one
             from.done = m.s;
             if (from === session) save();
           });
@@ -169,7 +178,7 @@ export function openLive({ address, token, intents, handle, store = null, log = 
     stopped = true;
     wake();
     clearTimeout(timer);
-    close?.(0, store ? KEEP : 1000);
+    close?.(0, bye);
     await queue;
     await save();
   };

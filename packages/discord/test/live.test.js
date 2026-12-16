@@ -256,3 +256,76 @@ test('live: a session that is too old makes a new one, and a store that fails is
   await pause(30);
   assert.deepEqual([a.texts(), b.texts()], [['hello', 'again'], []]);
 });
+
+test('live: an old process that ends before the new one is back leaves it the session', async (t) => {
+  const kept = shared();
+  const old = await start(t, { store: kept.open() });
+  const { fake } = old;
+  await until(() => kept.session, 'kept');
+  const store = kept.open();
+  let go;
+  let claimed = false;
+  const held = new Promise((r) => { go = r; });
+  const next = await start(t, { on: fake, store: { ...store, load: async () => { const s = await store.load(); claimed = true; await held; return s; } } });
+  await until(() => claimed, 'claimed');
+  fake.dmFrom('1', 'to the old one');
+  await until(() => old.logged.includes('a newer process has the discord session'), 'told');
+  await old.stop();
+  fake.dmFrom('1', 'to nobody');
+  go();
+  await until(() => next.heard.length === 2, 'both');
+  assert.deepEqual(next.texts(), ['to the old one', 'to nobody']);
+});
+
+test('live: an old process that can\'t tell whether the session is still its own doesn\'t go back to it', async (t) => {
+  const kept = shared();
+  const mine = kept.open();
+  let away = false;
+  const old = await start(t, { store: { ...mine, save: async (s) => { if (away) throw new Error('database away'); return mine.save(s); } } });
+  const { fake } = old;
+  await until(() => kept.session, 'kept');
+  const line = [...fake.sessions.values()][0].ws;
+  const next = await start(t, { on: fake, store: kept.open() });
+  await until(() => next.logged.includes('discord connected again'), 'taken over');
+  away = true;
+  line.terminate();
+  await until(() => old.logged.filter((x) => x === 'discord not reachable').length > 1, 'held back');
+  fake.dmFrom('1', 'for the new one');
+  await until(() => next.heard.length, 'heard');
+  assert.equal(fake.seen.filter(([op]) => op === 6).length, 1, 'only the new one came back to it');
+  away = false;
+  await until(() => old.logged.includes('a newer process has the discord session'), 'told');
+});
+
+test('live: an old process that came back just as the new one started hands the session over', async (t) => {
+  const kept = shared();
+  const mine = kept.open();
+  let next = false;
+  const old = await start(t, { store: { ...mine, save: async (s) => {
+    const ok = await mine.save(s);
+    if (next) kept.owner = {}; // claimed right after the old one looked
+    return ok;
+  } } });
+  const { fake } = old;
+  await until(() => kept.session, 'kept');
+  next = true;
+  fake.cut();
+  await until(() => old.logged.includes('a newer process has the discord session'), 'told');
+  await until(() => sessionsMade(fake) === 2, 'its own');
+  assert.equal(fake.seen.filter(([op]) => op === 6).length, 1);
+});
+
+test('live: one that was given up is there for the next process, whatever was handled after it', async (t) => {
+  const kept = shared();
+  const one = await start(t, { store: kept.open(), live: { waitMs: 1 },
+    onIncoming: async ({ text }) => { if (text === 'bad') throw new Error('no'); one.heard.push({ text }); } });
+  const { fake } = one;
+  await until(fake.connected, 'connected');
+  for (const x of ['first', 'bad', 'later']) fake.dmFrom('1', x);
+  await until(() => one.heard.length === 2, 'the others');
+  assert.ok(one.logged.includes('discord event given up'));
+  await one.stop();
+  const two = await start(t, { on: fake, store: kept.open() });
+  await until(() => two.heard.length === 2, 'again');
+  assert.deepEqual(two.texts(), ['bad', 'later']);
+});
