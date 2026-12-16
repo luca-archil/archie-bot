@@ -276,6 +276,30 @@ test('a bot whose run lost its claim is stopped before it is called interrupted 
   assert.ok(end > starts[0] && end < starts[1]);
 });
 
+test("a worker that lost its run while Slack was slow leaves the next run's session and the sign-in alone", async (t) => {
+  let n = 0;
+  const next = randomUUID();
+  const w = await start(t, { bot: () => (++n === 1 ? { sessionId: randomUUID(), loginExpired: true } : { sessionId: next }) });
+  const { who, id } = await w.person('notes');
+  const p = cutOff('UPDATE runs');
+  let release;
+  const slow = { ...w.surfaces.slack, edit: async (...a) => { if (!release) await new Promise((r) => { release = r; }); return w.surfaces.slack.edit(...a); } };
+  const old = await w.work({ db: p, surfaces: { slack: slow }, leaseMs: 400 });
+  await w.send(w.fake.dmFrom(who, 'one', { ts: '17.1' }));
+  await until(() => release);
+  p.cut = true;
+  await w.work({ leaseMs: 400 });
+  await until(() => told(w, who, '17.1'));
+  await w.send(w.fake.dmFrom(who, 'two', { ts: '17.1b', thread_ts: '17.1' }));
+  await until(() => w.fake.texts(`D${who}`, '17.1').includes('did: two'));
+  await idle();
+  p.cut = false; // it reaches the database again, but the run isn't its own any more
+  release();
+  await old.stop({ graceMs: 2000 });
+  assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows[0].session_id, next);
+  assert.equal((await db.query('SELECT claude_signed_in FROM users WHERE id = $1', [id])).rows[0].claude_signed_in, true);
+});
+
 test('what a dead worker or a dead sign-in left running is ended also when nobody writes again', async (t) => {
   const w = await start(t);
   const { who, id } = await w.person('notes');

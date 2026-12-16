@@ -431,8 +431,8 @@ export function createProvisioner({
 
     /**
      * Create the bot's disk and mount it into the user's sandbox (a stop + cold start). `agents` is the text of its
-     * AGENTS.md (its job), written before the disk is mounted. claim: called once it is this call's turn; throws if the
-     * work isn't the caller's any more.
+     * AGENTS.md (its job), written before the disk is mounted. claim: called before each change; throws if the work isn't
+     * the caller's any more. Whoever has it then calls this again, which picks up from wherever this one stopped.
      */
     addBot: (userId, botId, { agents, claim } = {}) => exclusive(userId, (lease) => lease.act(async (send) => {
       await claim?.();
@@ -447,7 +447,7 @@ export function createProvisioner({
       if (agents !== undefined) await send(() => api.putFile(diskId, 'AGENTS.md', agents, { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 }));
       await restart(s, mountsFor(user, await store.listBotDisks(userId)), send);
       return { diskId, path: names.botPath(botId) };
-    })),
+    }, { claim })),
 
     /** Unmount the bot's disk (stop + cold start) and delete it. claim: as for addBot. */
     removeBot: (userId, botId, { claim } = {}) => exclusive(userId, (lease) => lease.act(async (send) => {
@@ -463,7 +463,7 @@ export function createProvisioner({
       const disk = await deleteOwnedDisk(bot.diskId, names.botDisk(botId), send);
       await send.record(() => store.updateBot(botId, { diskId: null }));
       return { disk };
-    })),
+    }, { claim })),
 
     /**
      * End what is left of work nobody is doing any more: one run's, or without runId all of the user's. Resolves once
@@ -481,7 +481,7 @@ export function createProvisioner({
      * can't be confirmed within settle.waitMs, the run is unresolved: `unresolved: true` next to its result, or an
      * UnresolvedRunError if there is none.
      * approvedOnly: refuse a sandbox whose image hasn't passed the gate. Set it wherever a real login or key is used.
-     * claim: called right before the bot is started; if it throws, it isn't. signal: ends the run.
+     * claim: called before the sandbox is woken and right before the bot is started; if it throws, that doesn't happen. signal: ends the run.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
@@ -493,9 +493,11 @@ export function createProvisioner({
         if (!RUN_ID_RE.test(runId)) throw new TypeError(`bad run id: ${JSON.stringify(runId)}`);
         const user = await loadUser(userId);
         if (approvedOnly) needApproved(user.sandboxImageId);
+        await claim?.();
         await settleEarlier(user, lease, { botId });
         const ownKey = !!await claudeKey(userId);
         const t0 = Date.now();
+        await claim?.();
         const s = await wakeOnce(user, lease);
         const wakeMs = Date.now() - t0;
         const botDir = names.botPath(botId);

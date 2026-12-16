@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createFakeArchil } from '../src/fake-archil.js';
-import { createPgLocks, createPgStore, createProvisioner, UnresolvedRunError } from '../src/index.js';
+import { createLocalLocks, createPgLocks, createPgStore, createProvisioner, UnresolvedRunError } from '../src/index.js';
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const until = async (ok) => { for (let i = 0; i < 400; i++) { if (await ok()) return; await sleep(10); } throw new Error('never happened'); };
@@ -249,4 +249,33 @@ test('approvedOnly: a run is refused in a sandbox whose image has not passed the
   await db.query("UPDATE users SET sandbox_image_id = 'older' WHERE id = $1", [w.userId]);
   await assert.rejects(w.worker.runBot(w.userId, w.botId, { ...up, approvedOnly: true }), /hasn't passed the gate/);
   assert.equal(w.bots(), 0);
+});
+
+test('a claim that ran out: the sandbox is not woken, and the next change of several is not made', async () => {
+  for (const locks of [createLocalLocks(), createPgLocks(db, FAST)]) {
+    const userId = (await db.query('INSERT INTO users DEFAULT VALUES RETURNING id')).rows[0].id;
+    const [a, b] = await Promise.all(['a', 'b'].map(async (n) => (await db.query('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [userId, n])).rows[0].id));
+    const archil = createFakeArchil({ onRun: async () => ({ stdout: `${JSON.stringify({ type: 'result', status: 'succeeded' })}\n` }) });
+    const { imageId } = await archil.buildImage({ dockerfile: 'FROM x' });
+    const p = createProvisioner({ api: archil, store: createPgStore(db), locks, imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
+    await p.provisionUser(userId);
+    await p.addBot(userId, a);
+    await p.pauseUser(userId);
+    const box = () => [...archil.sandboxes.values()][0].status;
+    const gone = new Error('claim lost');
+    await assert.rejects(p.runBot(userId, a, { event: { text: 'x' }, claim: async () => { throw gone; } }), gone);
+    assert.equal(box(), 'paused');
+
+    const { stopSandbox } = archil;
+    let mine = true;
+    archil.stopSandbox = async (...x) => { const r = await stopSandbox(...x); mine = false; return r; };
+    await assert.rejects(p.addBot(userId, b, { claim: async () => { if (!mine) throw gone; } }), gone);
+    archil.stopSandbox = stopSandbox;
+    assert.equal(box(), 'stopped', 'not started by the old attempt');
+    const at = Date.now();
+    await p.addBot(userId, b, { claim: async () => {} });
+    assert.equal(box(), 'running');
+    assert.ok(Date.now() - at < 1000, 'and the next attempt needn\'t wait');
+    assert.equal((await p.runBot(userId, b, { event: { text: 'x' } })).result.status, 'succeeded');
+  }
 });

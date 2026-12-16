@@ -7,7 +7,8 @@
 //   hold()        throws unless the lease is certainly still ours. Call it right before starting anything in the sandbox
 //   act(fn)       for changes to the sandbox or disks. fn(send) makes each one with send(() => api.change()), which checks
 //                 the lease first. Until the answer is in, nobody else gets the lock, even if this holder is gone.
-//                 send.record(save) saves what an answer said, unless someone else has taken over by then
+//                 send.record(save) saves what an answer said, unless someone else has taken over by then.
+//                 act(fn, { claim }): claim() is also called before each change, and stops it by throwing
 //   leftover      an earlier holder's change was never answered. Look at the sandbox, then call reconciled()
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
@@ -19,7 +20,7 @@ import { randomUUID } from 'node:crypto';
  */
 export const sending = new AsyncLocalStorage();
 
-const plainSend = Object.assign((call) => call(), { record: (save) => save() });
+const plainAct = (work, { claim } = {}) => work(Object.assign(async (call) => { await claim?.(); return call(); }, { record: (save) => save() }));
 
 /** For one process. */
 export function createLocalLocks() {
@@ -31,7 +32,7 @@ export function createLocalLocks() {
       const id = randomUUID();
       live.add(id);
       try {
-        return await fn({ id, signal: new AbortController().signal, hold: async () => {}, act: (work) => work(plainSend), leftover: false, reconciled: async () => {} });
+        return await fn({ id, signal: new AbortController().signal, hold: async () => {}, act: plainAct, leftover: false, reconciled: async () => {} });
       } finally { live.delete(id); }
     });
   };
@@ -131,16 +132,18 @@ export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500, graceMs = 120_
       }
     };
     let open = false; // a change of ours that was never clearly answered: only time closes it
-    const act = async (work) => {
+    const act = async (work, { claim } = {}) => {
       acting++;
-      try { return await changing(work); } finally { acting--; }
+      try { return await changing(work, claim); } finally { acting--; }
     };
-    const changing = async (work) => {
+    const changing = async (work, claim) => {
       await mark();
       const send = async (call) => {
-        await mark();
-        const change = { check: mark, unclear: false };
-        try { return await sending.run(change, call); } catch (err) { if (!saidNo(err?.status, err?.code)) open = true; throw err; } finally {
+        let stopped; // by us, so not sent
+        const check = async () => { try { await claim?.(); await mark(); } catch (err) { stopped = err; throw err; } };
+        await check();
+        const change = { check, unclear: false };
+        try { return await sending.run(change, call); } catch (err) { if (err !== stopped && !saidNo(err?.status, err?.code)) open = true; throw err; } finally {
           // A later answer says nothing about an earlier request: that one may still be carried out.
           if (change.unclear) open = true;
         }
