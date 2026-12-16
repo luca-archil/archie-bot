@@ -71,9 +71,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
     if (!who) return null;
     return { to: { externalUserId: who.id }, url: await createConnectLink(db, { origin, surface, workspaceId, externalUserId: who.id }) };
   };
-  async function sendLink(run, why) {
+  async function sendLink(run, why, claim) {
     const l = await signInLink(run.user_id, run.reply_to);
-    if (l) await surfaces[run.reply_to.surface].dm(l.to, `${why}\n${l.url}\nIt works once, for 15 minutes, and only for you.`);
+    if (l) await surfaces[run.reply_to.surface].dm(l.to, `${why}\n${l.url}\nIt works once, for 15 minutes, and only for you.`, claim);
   }
 
   async function takeRun() {
@@ -92,7 +92,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
     const surface = surfaces[run.reply_to.surface];
     const to = run.reply_to;
     const key = [to.surface, to.workspaceId, to.channelId, to.threadId, run.user_id];
-    const THREAD = 'surface = $1 AND workspace_id = $2 AND channel_id = $3 AND thread_id = $4 AND user_id = $5';
+    const THREAD = 'threads.surface = $1 AND threads.workspace_id = $2 AND threads.channel_id = $3 AND threads.thread_id = $4 AND threads.user_id = $5';
     const [thread] = await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
 
     // One message that shows what the bot is saying, at most one edit at a time, and the reply in the end.
@@ -100,6 +100,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
     let wanted = null;
     let editing = null;
     let nextAt = 0;
+    let maybe = null; // the last edit Slack gave no clear answer to: { text, err }
     const show = (text) => {
       wanted = surface.parts(text)[0];
       editing ??= (async () => {
@@ -109,15 +110,22 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
           const now = wanted;
           wanted = null;
           nextAt = Date.now() + editMs;
-          if (now) await surface.edit(shown, now).catch(() => {}); // only a preview
+          if (now && !claim.signal.aborted) await surface.edit(shown, now, claim).catch((err) => { if (!err.refused) maybe = { text: now, err }; }); // only a preview
         }
       })().finally(() => { editing = null; });
     };
-    /** The same edit twice does no harm, so it is tried again unless Slack says no. */
+    /**
+     * The same edit twice does no harm, so it is tried again unless Slack says no. After a try without a clear answer
+     * the text may be there already, so a later no doesn't count: the answer would be posted twice.
+     */
     const finalEdit = async (text) => {
+      let unclear = maybe?.text === text ? maybe.err : null;
       for (let i = 0; ; i++) {
-        try { return await surface.edit(shown, text); } catch (err) {
-          if (err.refused || i >= 3 || claim.signal.aborted) throw err;
+        await claim.check();
+        try { return await surface.edit(shown, text, claim); } catch (err) {
+          if (err instanceof ClaimLost) throw err;
+          if (!err.refused) unclear = err;
+          if (!unclear || i >= 3) throw unclear ?? err;
           await new Promise((r) => { setTimeout(r, editMs * 2 ** i); });
         }
       }
@@ -126,14 +134,37 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
       wanted = null;
       await editing;
       const [head, ...more] = surface.parts(text);
-      // Only if the edit was refused: after any other failure the reply may be there already.
-      await (shown ? finalEdit(head).catch((err) => { if (!err.refused) throw err; return surface.reply(to, head); }) : surface.reply(to, head));
-      for (const part of more) await surface.reply(to, part);
+      let failure = null;
+      // The claim is looked at before everything that is sent: waiting for Slack can take longer than it lasts.
+      // Without a clear answer the part may be there already, so it isn't sent again, and the rest is still worth posting.
+      const post = async (part) => {
+        await claim.check();
+        await surface.reply(to, part, claim).catch((err) => {
+          if (err instanceof ClaimLost || err.refused) throw err;
+          failure ??= err;
+        });
+      };
+      if (!shown) await post(head);
+      else {
+        await finalEdit(head).catch((err) => {
+          if (err instanceof ClaimLost) throw err;
+          // Only if the edit was refused: after any other failure it may be there already.
+          if (err.refused) return post(head);
+          failure = err;
+        });
+      }
+      for (const part of more) await post(part);
+      if (failure) throw failure;
     };
     const end = (status, error = null) => rows("UPDATE runs SET status = $3, error = $4, finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, status, error]);
-    const tell = async (text) => { try { await answer(text); return null; } catch (err) { log('reply not delivered', { run: run.id, error: err.message }); return 'reply not delivered'; } };
+    const tell = async (text) => { try { await answer(text); return null; } catch (err) { if (err instanceof ClaimLost) throw err; log('reply not delivered', { run: run.id, error: err.message }); return 'reply not delivered'; } };
 
-    shown = await surface.reply(to, WORKING).catch(() => null);
+    /** Something on the way to the answer: it may fail, but isn't sent for a run that is someone else's by now. */
+    const aside = async (send) => {
+      await claim.check();
+      return send().catch((err) => { if (err instanceof ClaimLost) throw err; return null; });
+    };
+    shown = await aside(() => surface.reply(to, WORKING, claim));
     let out;
     try {
       out = await provisioner.runBot(run.user_id, run.bot_id, { event: run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
@@ -143,31 +174,36 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, lo
       // It ran and may still be running. The row stays with the bot until that is settled; see lostRun.
       if (err instanceof UnresolvedRunError && err.started) { await release(run.id, claim.id, 0); return; }
       if (err instanceof UnresolvedRunError && run.attempts < MAX_TRIES) {
-        if (shown) await surface.edit(shown, 'Waiting for something from before to finish on your machine…').catch(() => {});
+        if (shown) await aside(() => surface.edit(shown, 'Waiting for something from before to finish on your machine…', claim));
         await rows("UPDATE runs SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [run.id, claim.id, retryMs]);
         return;
       }
       const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : err instanceof UnresolvedRunError ? 'stuck' : 'failed';
       const link = ['old_machine', 'key_pending'].includes(why);
       await tell(link ? "I can't work right now. I've sent you a direct message about it." : SAY[why]);
-      if (link) await sendLink(run, SAY[why]).catch((e) => log('link not sent', { error: e.message }));
+      if (link) await claim.check();
+      if (link) await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', { error: e.message }); });
       await end('failed', why);
       return;
     }
     const { result } = out;
     await claim.check();
     const undelivered = await tell(result?.reply || SAY.failed);
-    if (result?.loginExpired) {
-      await db.query('UPDATE users SET claude_signed_in = false WHERE id = $1', [run.user_id]);
-      await sendLink(run, SAY.signed_out).catch((e) => log('link not sent', { error: e.message }));
-    }
+    const signedOut = !!result?.loginExpired;
     // A session that led to an unexplained error may be what's broken. The next message starts a new one.
     const keep = result && result.reason !== 'error' ? result.sessionId ?? null : null;
-    await db.query(`UPDATE threads SET session_id = $7, updated_at = now() WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id, keep]);
     const tokens = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].reduce((n, k) => n + (Number(result?.usage?.[k]) || 0), 0);
-    if (tokens) await db.query("INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity) VALUES ($1, $2, $3, 'model_tokens', $4)", [run.user_id, run.bot_id, run.id, tokens]);
-    if (result?.status === 'succeeded') await end('succeeded', undelivered);
-    else await end('failed', result?.reason ?? 'no result');
+    const ok = result?.status === 'succeeded';
+    // All of it or nothing: once the run is someone else's, its thread and its owner's sign-in may have moved on.
+    const saved = await rows(`WITH mine AS (
+        UPDATE runs SET status = $7, error = $8, finished_at = now(), lease_until = NULL
+        WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now() RETURNING id, user_id, bot_id),
+      t AS (UPDATE threads SET session_id = $6, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
+      u AS (UPDATE users SET claude_signed_in = false FROM mine WHERE users.id = mine.user_id AND $11::boolean),
+      n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint FROM mine WHERE $12::bigint > 0)
+      SELECT 1 FROM mine`, [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id, signedOut, tokens]);
+    if (!saved.length) throw new ClaimLost();
+    if (signedOut) await sendLink(run, SAY.signed_out).catch((e) => log('link not sent', { error: e.message }));
   }
 
   /** Give a run up to lostRun, in ms from now. */

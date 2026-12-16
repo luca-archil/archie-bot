@@ -46,6 +46,16 @@ test('slack: people\'s direct messages, mentions and commands are normalized; ev
   })) assert.equal(await get(r), null, why);
 });
 
+test('slack: told to wait, it asks whether it still should before it sends again', async () => {
+  const before = fake.messages.length;
+  fake.slowDown(1);
+  await assert.rejects(slack.reply({ channelId: 'C1', threadId: '1.6' }, 'late', { check: async () => { throw new Error('not yours any more'); } }), /not yours/);
+  assert.equal(fake.messages.length, before);
+  fake.slowDown(1);
+  await slack.reply({ channelId: 'C1', threadId: '1.6' }, 'in time', { check: async () => {} });
+  assert.deepEqual(fake.texts('C1', '1.6'), ['in time']);
+});
+
 test('slack: a bot\'s words can\'t ping anyone or disguise a link, and a busy Slack is asked again', async () => {
   fake.slowDown(2);
   const sent = await slack.reply({ channelId: 'C1', threadId: '1.5' }, '<!channel> <@U1> <https://bad.example|your bank> & co');
