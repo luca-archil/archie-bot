@@ -2,5 +2,8 @@
 import create from './new.js';
 import list from './list.js';
 import remove from './delete.js';
+import schedule from './schedule.js';
+import task from './task.js';
+import watch from './watch.js';
 
-export const COMMANDS = [create, list, remove];
+export const COMMANDS = [create, list, remove, schedule, task, watch];

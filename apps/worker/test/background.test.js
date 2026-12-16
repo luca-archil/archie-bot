@@ -4,8 +4,12 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { allowList } from '@archie/core';
+import { createRouter } from '@archie/gateway/router';
 import { migrateUp } from '@archie/db';
 import { createWorker } from '@archie/worker';
+import { UnresolvedRunError } from '@archie/provision';
+import { createDuePicker, createWakeStep } from '@archie/triggers';
+import { STEPS } from '../src/steps/index.js';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -42,9 +46,11 @@ async function start(t, { steps = [], allowed = () => true, result = {}, run, ho
   const logged = [];
   const worker = createWorker({ db, provisioner, onboarding: { createBot: async () => { did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs: 2000, editMs: 1, retryMs: 20 });
   t.after(() => worker.stop({ graceMs: 500 }));
-  const queue = (text, { asked = false, notBefore = null } = {}) => inserted(
-    'INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, not_before) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
-    [user, bot, asked ? 'message' : 'schedule', JSON.stringify({ kind: 'message', text }), asked ? JSON.stringify({ surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't' }) : null, notBefore]);
+  // These tests assert queue order. Distinct timestamps keep it independent of UUID tie-breaking.
+  let queuedAt = Date.now();
+  const queue = async (text, { asked = false, notBefore = null } = {}) => (await one(
+    'INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, not_before, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id',
+    [user, bot, asked ? 'message' : 'schedule', JSON.stringify({ kind: 'message', text }), asked ? JSON.stringify({ surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't' }) : null, notBefore, new Date(queuedAt++)])).id;
   const status = async (id) => one('SELECT status, error, attempts, not_before FROM runs WHERE id = $1', [id]);
   const over = (id) => until(async () => !['queued', 'running'].includes((await status(id)).status), 'the run is over');
   return { posted, ran, did, who, user, bot, worker, queue, status, over, logged };
@@ -192,3 +198,199 @@ test('steps hear once how a run ended, also when its first worker comes back aft
   assert.deepEqual(ended, [[id, { status: 'failed', reason: 'interrupted' }]]);
   assert.equal((await w.status(id)).error, 'interrupted');
 });
+
+test('a task added by the default gateway command is picked up by the default worker steps', async (t) => {
+  const w = await start(t, { steps: STEPS });
+  await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
+  const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+  const due = new Date(Date.now() + 60_000).toISOString();
+  const command = {
+    kind: 'command', dedupeKey: 'stand-in:task', surface: 'discord', workspaceId: '', externalUserId: w.who,
+    text: `task add notes ${due} | send reminder`,
+  };
+  const { answer } = await route(command);
+  assert.match(answer, /^Task added/);
+  assert.equal((await route(command)).answer, answer);
+  const trigger = await one('UPDATE triggers SET next_run_at = now() WHERE bot_id = $1 RETURNING id', [w.bot]);
+  await w.worker.start();
+  const run = await until(() => one("SELECT id, reply_to, background_budget_day FROM runs WHERE trigger_id = $1 AND status = 'succeeded'", [trigger.id]));
+  assert.equal(run.reply_to, null);
+  assert.ok(run.background_budget_day);
+  assert.deepEqual(w.ran, ['send reminder']);
+  assert.equal(w.posted.map((message) => message.text).join(''), 'did send reminder');
+  assert.ok(w.posted.every((message) => message.to === w.who && message.how === 'dm'));
+});
+
+test('pausing or deleting a queued wake keeps the worker from launching it', async (t) => {
+  const w = await start(t, { steps: STEPS });
+  await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
+  const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+  const call = (key, text) => route({
+    kind: 'command', dedupeKey: `stand-in:${key}`, surface: 'discord', workspaceId: '', externalUserId: w.who, text,
+  });
+  const make = async (name) => {
+    const { answer } = await call(name, 'schedule add notes every 1h | queued wake');
+    const id = /([\da-f-]{36})\.$/.exec(answer)[1];
+    const row = await one(
+      `INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event)
+       VALUES ($1, $2, $3, 'schedule', '{"kind":"schedule","text":"queued wake"}') RETURNING id`, [w.user, w.bot, id]);
+    return { trigger: id, run: row.id };
+  };
+  const paused = await make('pause-queued');
+  const deleted = await make('delete-queued');
+  assert.equal((await call('pause', `schedule pause ${paused.trigger}`)).answer, 'Schedule paused.');
+  assert.equal((await call('delete', `schedule delete ${deleted.trigger}`)).answer, 'Schedule deleted.');
+  const message = await w.queue('still listening', { asked: true });
+  await w.worker.start();
+  await w.over(message);
+  for (const { run } of [paused, deleted]) assert.equal((await w.status(run)).status, 'cancelled');
+  assert.deepEqual(w.ran, ['still listening']);
+});
+
+test('a Slack retry after losing the router dedupe insert cannot undo a newer resume', async (t) => {
+  const w = await start(t);
+  await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', $2)", [w.user, w.who]);
+  let failPause = true;
+  const lossyDb = { query(sql, params) {
+    if (failPause && /^INSERT INTO surface_events/i.test(sql) && params[0] === 'stand-in:lost-pause') {
+      failPause = false;
+      throw new Error('dedupe write lost');
+    }
+    return db.query(sql, params);
+  } };
+  const route = createRouter({ db: lossyDb, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+  const call = (key, text) => route({
+    kind: 'command', dedupeKey: `stand-in:${key}`, surface: 'slack', workspaceId: 'T1', externalUserId: w.who, text,
+  });
+  const { answer } = await call('add-before-pause', 'schedule add notes every 1h | work');
+  const id = /([\da-f-]{36})\.$/.exec(answer)[1];
+  await assert.rejects(call('lost-pause', `schedule pause ${id}`), /dedupe write lost/);
+  assert.equal((await one('SELECT enabled FROM triggers WHERE id = $1', [id])).enabled, false);
+  assert.equal((await call('later-resume', `schedule resume ${id}`)).answer, 'Schedule resumed.');
+  assert.equal((await call('lost-pause', `schedule pause ${id}`)).answer, 'Schedule paused.');
+  assert.equal((await one('SELECT enabled FROM triggers WHERE id = $1', [id])).enabled, true);
+});
+
+test('the actual worker does not fetch an existing watch under an empty invite list', async (t) => {
+  const checked = [];
+  let fetched = false;
+  const steps = [(options) => createWakeStep({ ...options, fetchPage: async () => {
+    fetched = true;
+    return { hash: 'fake', text: 'stand-in' };
+  } })];
+  const w = await start(t, { steps, allowed: (who) => { checked.push(who.externalUserId); return false; } });
+  const watch = await one(`INSERT INTO triggers (bot_id, kind, spec, next_run_at)
+    VALUES ($1, 'watch', '{"url":"https://pages.foo.com/","intervalMinutes":15}', now()) RETURNING id`, [w.bot]);
+  await w.worker.start();
+  await until(() => checked.includes(w.who), 'the due picker checked the invitation');
+  assert.equal(fetched, false);
+  assert.deepEqual(await one('SELECT watch_claim, last_hash FROM triggers WHERE id = $1', [watch.id]), { watch_claim: null, last_hash: null });
+  assert.deepEqual(w.posted, []);
+});
+
+test('pause and delete cancel a claimed wake before dispatch, including a held wake', async (t) => {
+  const entered = new Map();
+  const released = new Map();
+  for (const action of ['pause', 'delete']) {
+    entered.set(action, Promise.withResolvers());
+    released.set(action, Promise.withResolvers());
+  }
+  const w = await start(t, { steps: [() => ({
+    async beforeRun(run) {
+      const pending = entered.get(run.event.text);
+      if (!pending) return;
+      pending.resolve();
+      await released.get(run.event.text).promise;
+      if (run.event.text === 'pause') return { notBefore: new Date() };
+    },
+  })] });
+  t.after(() => { for (const gate of released.values()) gate.resolve(); });
+  await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
+  const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+  for (const action of ['pause', 'delete']) {
+    const trigger = await one(`INSERT INTO triggers (bot_id, kind, spec)
+      VALUES ($1, 'schedule', '{"everyMinutes":60,"text":"wake"}') RETURNING id`, [w.bot]);
+    const run = await one(`INSERT INTO runs (user_id, bot_id, trigger_id, trigger_kind, event)
+      VALUES ($1, $2, $3, 'schedule', $4) RETURNING id`, [w.user, w.bot, trigger.id, { kind: 'schedule', text: action }]);
+    if (action === 'pause') await w.worker.start();
+    await entered.get(action).promise;
+    assert.equal((await w.status(run.id)).status, 'running');
+    const { answer } = await route({
+      kind: 'command', dedupeKey: `stand-in:claimed-${action}`, surface: 'discord', workspaceId: '',
+      externalUserId: w.who, text: `schedule ${action} ${trigger.id}`,
+    });
+    assert.equal(answer, action === 'pause' ? 'Schedule paused.' : 'Schedule deleted.');
+    released.get(action).resolve();
+    const foreground = await w.queue('still listening', { asked: true });
+    await w.over(foreground);
+    assert.equal((await w.status(run.id)).status, 'cancelled');
+  }
+  assert.deepEqual(w.ran, ['still listening', 'still listening']);
+});
+
+for (const scenario of ['before retry', 'during the final notice', 'during claim recovery']) {
+  test(`a paused one-shot can resume ${scenario} when the attempt never started`, { timeout: 15_000 }, async (t) => {
+    const finalAttempt = scenario !== 'before retry';
+    const recover = scenario === 'during claim recovery';
+    const dispatched = Promise.withResolvers();
+    const resumeWorker = Promise.withResolvers();
+    const notifying = Promise.withResolvers();
+    const resumeNotification = Promise.withResolvers();
+    let starts = 0;
+    const w = await start(t, { steps: STEPS, async sending(text) {
+      if (!finalAttempt || !text.startsWith("I couldn't start")) return;
+      notifying.resolve();
+      await resumeNotification.promise;
+    }, async run() {
+      if (++starts !== 1) return;
+      dispatched.resolve();
+      await resumeWorker.promise;
+      throw new UnresolvedRunError('an earlier run has not settled');
+    } });
+    t.after(() => { resumeWorker.resolve(); resumeNotification.resolve(); });
+    await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
+    const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+    const call = (key, text) => route({
+      kind: 'command', dedupeKey: `stand-in:task-before-exec-${w.who}-${key}`, surface: 'discord', workspaceId: '',
+      externalUserId: w.who, text,
+    });
+    const due = new Date(Date.now() + 60_000).toISOString();
+    const { answer } = await call('add', `task add notes ${due} | try later`);
+    const task = /([\da-f-]{36})\.$/.exec(answer)[1];
+    await db.query("UPDATE triggers SET next_run_at = now() - interval '1 second' WHERE id = $1", [task]);
+    if (finalAttempt) {
+      await createDuePicker({ db, allowed: () => true }).tick();
+      assert.deepEqual(await one('UPDATE runs SET attempts = 9 WHERE trigger_id = $1 RETURNING attempts', [task]), { attempts: 9 });
+    }
+    await w.worker.start();
+    await dispatched.promise;
+    const first = await one('SELECT id, attempts, wake_state FROM runs WHERE trigger_id = $1', [task]);
+    assert.equal(first.wake_state, 'dispatched');
+    assert.equal(first.attempts, finalAttempt ? 10 : 1);
+    if (finalAttempt) {
+      resumeWorker.resolve();
+      await notifying.promise;
+    }
+    assert.equal((await call('pause', `task pause ${task}`)).answer, 'Task paused.');
+    resumeWorker.resolve();
+    if (recover) {
+      const previousClaim = await one('SELECT claim_id, wake_unstarted FROM runs WHERE id = $1', [first.id]);
+      assert.equal(previousClaim.wake_unstarted, true);
+      await db.query("UPDATE runs SET lease_until = now() - interval '1 second' WHERE id = $1", [first.id]);
+      await w.over(first.id);
+      assert.equal((await w.status(first.id)).status, 'cancelled');
+      assert.ok(w.logged.some((entry) => entry.startsWith('run failed')));
+    }
+    resumeNotification.resolve();
+    await w.over(first.id);
+    assert.equal((await w.status(first.id)).status, 'cancelled');
+    const paused = await one('SELECT enabled, next_run_at FROM triggers WHERE id = $1', [task]);
+    assert.equal(paused.enabled, false);
+    assert.equal(paused.next_run_at.toISOString(), due);
+    assert.equal((await call('resume', `task resume ${task}`)).answer, 'Task resumed.');
+    await db.query('UPDATE triggers SET next_run_at = now() WHERE id = $1', [task]);
+    await until(() => one("SELECT id FROM runs WHERE trigger_id = $1 AND status = 'succeeded'", [task]), 'the resumed task completed');
+    assert.equal(starts, 2);
+  });
+}
