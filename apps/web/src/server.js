@@ -152,8 +152,8 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
       const session = await sessionOf(req);
       if (!session) return send(res, 401, { error: 'signed_out' });
       const offer = offerIn(req);
-      const surface = await offeredAccount(db, session.id, offer);
-      return surface ? send(res, 200, { surface, name: offer.name }) : send(res, 409, { error: 'link_expired' });
+      const account = await offeredAccount(db, session.id, offer);
+      return account ? send(res, 200, { id: account.id, surface: account.surface, name: offer.name }) : send(res, 409, { error: 'offer_over' });
     }
     if (req.method !== 'POST') return send(res, 404, { error: 'not_found' });
     if (req.headers.origin !== origin) return send(res, 403, { error: 'bad_request' });
@@ -173,10 +173,13 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
     }
     if (at === 'POST /api/adding') {
       const id = cookies(req)[SESSION];
-      const { add } = await json(req);
-      if (typeof add !== 'boolean') throw new Refused('bad_request');
-      if (add && !await addAccount(db, id, offerIn(req))) throw new Refused('link_expired');
-      await dropOffer(db, id, offerIn(req));
+      const { add, id: shown } = await json(req);
+      if (typeof add !== 'boolean' || typeof shown !== 'string') throw new Refused('bad_request');
+      const account = await offeredAccount(db, id, offerIn(req));
+      // Another tab may have put another account here since the page asked.
+      if (!account || shown !== account.id) throw new Refused('offer_over');
+      if (add && !allowed(account)) throw new Refused('not_invited');
+      if (!await (add ? addAccount(db, id, account.id) : dropOffer(db, account.id))) throw new Refused('offer_over');
       if (add) log('account added', { user });
       return send(res, 200, { ok: true }, { 'set-cookie': cookie(ADDING, '', 0) });
     }

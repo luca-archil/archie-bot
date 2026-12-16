@@ -96,8 +96,8 @@ export async function accountPlace(db, link, userId) {
 
 // The proof that this browser signed in to the account, until the person says whether to add it. It is kept beside the
 // sign-in states, but made so that a state can't pass for one, and it holds only with the same web session and name.
+// The page gets this hash too and sends it back, so that an answer counts only for the account it was shown.
 const proof = (sessionId, { secret, name }) => hash(`add:${sessionId}:${secret}:${name}`);
-const PENDING = 'p.expires_at > now() AND l.used_at IS NULL AND l.expires_at > now()';
 
 /** The account has just been confirmed. Returns what the browser keeps until the person has decided. */
 export async function offerAccount(db, link, sessionId, name) {
@@ -106,33 +106,45 @@ export async function offerAccount(db, link, sessionId, name) {
   return offer;
 }
 
-/** The service of the account that waits to be added, or null. */
+/** The account that waits to be added, or null. @returns {Promise<{ id: string, surface: string, externalUserId: string } | null>} */
 export async function offeredAccount(db, sessionId, offer) {
-  const { rows } = await db.query(
-    `SELECT l.surface FROM oauth_states p JOIN connect_links l ON l.token_hash = p.link_hash WHERE p.state_hash = $1 AND ${PENDING}`, [proof(sessionId, offer)]);
-  return rows[0]?.surface ?? null;
+  const id = proof(sessionId, offer);
+  const { rows: [r] } = await db.query(
+    `SELECT l.surface, l.external_user_id FROM oauth_states p JOIN connect_links l ON l.token_hash = p.link_hash
+     WHERE p.state_hash = $1 AND p.expires_at > now() AND l.used_at IS NULL AND l.expires_at > now()`, [id]);
+  return r ? { id, surface: r.surface, externalUserId: r.external_user_id } : null;
 }
 
-/** Add the account to the signed-in person's archie. One statement: the proof and the link count once. */
-export async function addAccount(db, sessionId, offer) {
-  const { rows } = await db.query(
-    `WITH owner AS (
-           SELECT u.id FROM web_sessions s JOIN users u ON u.id = s.user_id
-           WHERE s.id_hash = $2 AND s.expires_at > now() AND u.deleting_at IS NULL FOR SHARE OF u
-         ), link AS (
-           UPDATE connect_links l SET used_at = now() FROM oauth_states p, owner
-           WHERE p.state_hash = $1 AND l.token_hash = p.link_hash AND ${PENDING}
-             AND NOT EXISTS (SELECT 1 FROM identities i WHERE (i.surface, i.workspace_id, i.external_user_id) = (l.surface, l.workspace_id, l.external_user_id))
-             AND NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = owner.id AND i.surface = l.surface)
-           RETURNING owner.id, l.surface, l.workspace_id, l.external_user_id
-         )
-     INSERT INTO identities (user_id, surface, workspace_id, external_user_id) SELECT * FROM link
-     ON CONFLICT DO NOTHING RETURNING user_id`, [proof(sessionId, offer), hash(sessionId)]);
-  return rows.length > 0;
+/**
+ * Add the account to the signed-in person's archie. One statement, because this connection is shared. It takes the
+ * session and the proof before anything else, so once a logout or a no is done this can't add anything, and the other
+ * way around. One account per service is up to the index: a second one at the same moment undoes the whole statement.
+ */
+export async function addAccount(db, sessionId, id) {
+  try {
+    const { rows } = await db.query(
+      `WITH owner AS (
+             SELECT u.id FROM users u WHERE u.id = (SELECT user_id FROM web_sessions WHERE id_hash = $2) AND u.deleting_at IS NULL FOR SHARE
+           ), session AS (
+             SELECT s.user_id FROM web_sessions s JOIN owner ON owner.id = s.user_id WHERE s.id_hash = $2 AND s.expires_at > now() FOR SHARE OF s
+           ), proof AS (
+             DELETE FROM oauth_states p USING session WHERE p.state_hash = $1 AND p.expires_at > now() RETURNING p.link_hash, session.user_id
+           ), link AS (
+             UPDATE connect_links l SET used_at = now() FROM proof
+             WHERE l.token_hash = proof.link_hash AND l.used_at IS NULL AND l.expires_at > now()
+             RETURNING proof.user_id, l.surface, l.workspace_id, l.external_user_id
+           )
+       INSERT INTO identities (user_id, surface, workspace_id, external_user_id) SELECT * FROM link RETURNING user_id`, [id, hash(sessionId)]);
+    return rows.length > 0;
+  } catch (err) {
+    if (err.code === '23505') return false; // the account, or the place for one, was taken meanwhile
+    throw err;
+  }
 }
 
-export async function dropOffer(db, sessionId, offer) {
-  await db.query('DELETE FROM oauth_states WHERE state_hash = $1', [proof(sessionId, offer)]);
+/** @returns {Promise<boolean>} false when there was nothing to drop: it was added already, or it is too late */
+export async function dropOffer(db, id) {
+  return (await db.query('DELETE FROM oauth_states WHERE state_hash = $1 RETURNING 1', [id])).rows.length > 0;
 }
 
 export async function openSession(db, userId) {

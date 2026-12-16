@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { WebSocket } from 'ws';
-import { migrateUp } from '@archie/db';
+import { connect, migrateUp } from '@archie/db';
 import { createPgStore, createProvisioner } from '@archie/provision';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createWeb, openVault } from '../src/index.js';
+import { accountPlace, addAccount, closeSession, dropOffer, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
 
@@ -256,7 +257,8 @@ test('a second chat account joins the same archie only after a yes, in the brows
     return { to: res.headers.get('location'), state: begun.cookie, offer: set.find((c) => c.startsWith('__Host-archie_adding=')), session: set.find((c) => c.startsWith('__Host-archie_session=')) };
   };
   const ask = async (cookie) => { const r = await fetch(`${w.origin}/api/adding`, { headers: { cookie } }); return [r.status, await r.json()]; };
-  const say = async (cookie, add, o) => (await w.post('/api/adding', { add }, { cookie, ...o })).status;
+  const say = async (cookie, add, { id: shown, ...o } = {}) => (await w.post('/api/adding', { add, id: shown ?? (await ask(cookie))[1].id ?? seen }, { cookie, ...o })).status;
+  let seen = '';
 
   const sam = slack();
   const me = await w.signIn(sam);
@@ -266,7 +268,10 @@ test('a second chat account joins the same archie only after a yes, in the brows
   assert.deepEqual([r.to, r.session], ['/#add', undefined]);
   assert.equal(await owner(discord), undefined, 'nothing is added before the yes');
   const both = `${me.cookie}; ${r.offer}`;
-  assert.deepEqual(await ask(both), [200, { surface: 'discord', name: 'sam' }]);
+  const [status, { id: first, ...shown }] = await ask(both);
+  assert.deepEqual([status, shown], [200, { surface: 'discord', name: 'sam' }]);
+  seen = first;
+  assert.equal(await say(both, true, { id: 5 }), 400);
 
   // Not from another site, another person's browser, with another name on it, or with the state of a sign-in that isn't finished.
   const kim = await w.signIn(slack());
@@ -319,6 +324,107 @@ test('a second chat account joins the same archie only after a yes, in the brows
   const switched = await come(me, other);
   assert.ok(switched.session);
   assert.notEqual(await owner(other), await owner(sam));
+});
+
+test('an answer counts only for the account that the page showed, and only while that account is invited', async (t) => {
+  const out = new Set();
+  const w = await start(t, { allowed: ({ externalUserId }) => !out.has(externalUserId) });
+  const me = await w.signIn();
+  const offer = async (id) => {
+    const b = await w.begin(await w.link({ surface: 'discord', externalUserId: id }));
+    const res = await fetch(`${w.origin}/auth/callback?code=code..${id}&state=${b.state}`, { redirect: 'manual', headers: { cookie: `${b.cookie}; ${me.cookie}` } });
+    const cookie = `${me.cookie}; ${res.headers.getSetCookie().find((c) => c.startsWith('__Host-archie_adding=')).split(';')[0]}`;
+    return { cookie, ...await (await fetch(`${w.origin}/api/adding`, { headers: { cookie } })).json() };
+  };
+  const there = async (...ids) => (await db.query('SELECT external_user_id AS id FROM identities WHERE external_user_id = ANY($1)', [ids])).rows.map((r) => r.id);
+  const one = await offer('880001');
+  const two = await offer('880002'); // in another tab, so the browser keeps this one now
+  for (const add of [true, false]) {
+    const r = await w.post('/api/adding', { add, id: one.id }, { cookie: two.cookie });
+    assert.deepEqual([r.status, (await r.json()).error], [409, 'offer_over']);
+  }
+  out.add('880002');
+  assert.deepEqual(await (await w.post('/api/adding', { add: true, id: two.id }, { cookie: two.cookie })).json(), { error: 'not_invited' });
+  assert.deepEqual(await there('880001', '880002'), []);
+  out.clear();
+  assert.equal((await w.post('/api/adding', { add: true, id: two.id }, { cookie: two.cookie })).status, 200);
+  assert.deepEqual(await there('880001', '880002'), ['880002']);
+  // The other tab's account is a second one on Discord by now.
+  assert.equal((await w.post('/api/adding', { add: true, id: one.id }, { cookie: one.cookie })).status, 409);
+  assert.deepEqual(await there('880001', '880002'), ['880002']);
+});
+
+test('a yes, a no, a logout and another yes at the same moment: one after the other', { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  const more = async () => {
+    const c = await connect(process.env.TEST_DATABASE_URL);
+    t.after(() => c.close());
+    await c.exec(`SET search_path TO ${db.schema}`);
+    return { ...c, pid: (await c.query('SELECT pg_backend_pid() AS pid')).rows[0].pid };
+  };
+  const [hold, a, b] = [await more(), await more(), await more()];
+  const waits = async (c) => {
+    for (let i = 0; i < 200; i++) {
+      if ((await db.query('SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted', [c.pid])).rows.length) return;
+      await sleep(10);
+    }
+    assert.fail('it did not wait');
+  };
+  const link = async (who) => {
+    const id = randomBytes(32).toString('hex');
+    await db.query("INSERT INTO connect_links (token_hash, surface, workspace_id, external_user_id, expires_at) VALUES ($1, $2, $3, $4, now() + interval '10 minutes')", [id, who.surface, who.workspaceId, who.externalUserId]);
+    return { id, ...who };
+  };
+  const someone = (surface) => ({ surface, workspaceId: '', externalUserId: randomBytes(6).toString('hex') });
+  const setUp = async () => {
+    const user = await redeemLink(db, await link(someone('slack')), 'Sam');
+    const session = await openSession(db, user);
+    const offer = async () => { const l = await link(someone('discord')); return { link: l, id: (await offeredAccount(db, session, await offerAccount(db, l, session, 'sam'))).id }; };
+    return { user, session, offer };
+  };
+  const count = async (user) => (await db.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'discord'", [user])).rows.length;
+
+  // The yes has begun and waits for the link: a no or a logout waits for it, and the no hears that it came too late.
+  for (const other of ['no', 'logout']) {
+    const { user, session, offer } = await setUp();
+    const o = await offer();
+    await hold.exec('BEGIN');
+    await hold.query('SELECT 1 FROM connect_links WHERE token_hash = $1 FOR UPDATE', [o.link.id]);
+    const yes = addAccount(a, session, o.id);
+    await waits(a);
+    const second = other === 'no' ? dropOffer(b, o.id) : closeSession(b, session);
+    await waits(b);
+    await hold.exec('COMMIT');
+    assert.deepEqual([await yes, await second, await count(user)], [true, other === 'no' ? false : undefined, 1]);
+  }
+  // The no or the logout was first: the waiting yes adds nothing.
+  for (const other of ['no', 'logout']) {
+    const { user, session, offer } = await setUp();
+    const o = await offer();
+    await hold.exec('BEGIN');
+    await (other === 'no' ? dropOffer(hold, o.id) : closeSession(hold, session));
+    const yes = addAccount(a, session, o.id);
+    await waits(a);
+    await hold.exec('COMMIT');
+    assert.deepEqual([await yes, await count(user)], [false, 0]);
+  }
+  // Two yeses for two Discord accounts: one is added, and the other one's link stays good.
+  const { user, session, offer } = await setUp();
+  const [one, two] = [await offer(), await offer()];
+  await hold.exec('BEGIN');
+  assert.equal(await addAccount(hold, session, one.id), true);
+  const yes = addAccount(a, session, two.id);
+  await waits(a);
+  await hold.exec('COMMIT');
+  assert.deepEqual([await yes, await count(user)], [false, 1]);
+  assert.equal((await db.query('SELECT used_at FROM connect_links WHERE token_hash = $1', [two.link.id])).rows[0].used_at, null);
+  assert.equal(await accountPlace(db, two.link, user), null);
+});
+
+test('the page can tell two accounts with the same name apart', async () => {
+  const oauth = createOAuth({ redirectUri: 'https://archie.test/auth/callback', slack: { clientId: 'a', clientSecret: 'b' }, discord: { clientId: 'a', clientSecret: 'b' }, fetch: fakeProviders([]) });
+  assert.equal((await oauth.identify('slack', 'code.T1.U1')).account, 'Sam (T1, U1)');
+  const { name, account } = await oauth.identify('discord', 'code..1');
+  assert.deepEqual([name, account], ['Sam S', 'sam']);
 });
 
 test('an account that is not invited is not offered', async (t) => {

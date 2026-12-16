@@ -11,6 +11,7 @@ const PROBLEMS = {
   provider_failed: "We couldn't confirm your account just now. Open the link from your direct message to try again.",
   wrong_account: "You're signed in to a different account than the one this link was sent to. Switch accounts, then open the link again.",
   not_invited: 'archie is only for people who were invited, for now. Whoever runs it can add you. After that, ask archie for a new link in a direct message.',
+  offer_over: 'That question is no longer open, and this page added nothing. To add the account, open the link from archie again, or ask it for a new one.',
   separate_account: 'That account already has its own archie, so it can’t be added to the one you’re signed in to here. To open its own, log out below, then open the link again.',
   signed_out: 'Your session has ended. Ask archie for a new link in a direct message.',
   not_configured: "This part of archie isn't set up yet.",
@@ -235,7 +236,7 @@ async function askToAdd() {
   show('adding', true);
   const answer = (add, text) => async () => {
     show('adding', false);
-    try { await call('/api/adding', { add }); notice(text); } catch (err) { problem(err.code); }
+    try { await call('/api/adding', { add, id: account.id }); notice(text); } catch (err) { problem(err.code); }
   };
   $('adding-yes').onclick = answer(true, `Added. Your bots now answer you in ${service} too.`);
   $('adding-no').onclick = answer(false, 'Not added. To give that account its own archie, log out below, then open the link again.');
