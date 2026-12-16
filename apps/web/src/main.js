@@ -1,5 +1,5 @@
 import { allowList, loadConfig, stopWithLauncher } from '@archie/core';
-import { connect } from '@archie/db';
+import { connectRuntime } from '@archie/db';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
 import { createWeb } from './server.js';
@@ -9,7 +9,7 @@ const config = loadConfig();
 const { env } = process;
 const log = (event, fields = {}) => console.log(['web:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
 const origin = config.web.origin ?? `http://localhost:${config.web.port}`;
-const db = await connect(config.databaseUrl);
+const db = await connectRuntime(config.databaseUrl);
 const { vault, provisioner, onboarding } = await createMachines({ config, env, db, log });
 
 const server = createWeb({
