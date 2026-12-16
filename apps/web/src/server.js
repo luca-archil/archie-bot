@@ -122,7 +122,7 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
     const place = here && await accountPlace(db, link, here.user);
     if (place === 'apart') return back('separate_account');
     if (place === 'new') {
-      const offer = await offerAccount(db, link, here.id, who.name);
+      const offer = await offerAccount(db, link, here.id, who.account);
       return back(null, [cookie(ADDING, `${offer.secret}.${Buffer.from(offer.name).toString('base64url')}`, STATE_TTL_MS)], '/#add');
     }
     const user = await redeemLink(db, link, who.name);

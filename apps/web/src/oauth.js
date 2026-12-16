@@ -37,7 +37,10 @@ export function createOAuth({ redirectUri, slack, discord, fetch = globalThis.fe
       return url.href;
     },
 
-    /** @returns {Promise<{ workspaceId: string, externalUserId: string, name: string|null }>} */
+    /**
+     * `name` is what we call them; `account` tells them which account it is (a Discord display name can be anyone's).
+     * @returns {Promise<{ workspaceId: string, externalUserId: string, name: string|null, account: string|null }>}
+     */
     async identify(surface, code) {
       const app = apps[surface];
       const { access_token: access } = await ask(app.token, {
@@ -47,11 +50,12 @@ export function createOAuth({ redirectUri, slack, discord, fetch = globalThis.fe
       });
       if (typeof access !== 'string' || !access) throw new Error('sign-in provider gave no token');
       const me = await ask(app.me, { headers: { authorization: `Bearer ${access}` } });
-      const [workspaceId, externalUserId, name] = surface === 'slack'
-        ? [me['https://slack.com/team_id'], me['https://slack.com/user_id'], me.name]
-        : ['', me.id, me.global_name ?? me.username];
+      const [workspaceId, externalUserId, name, account] = surface === 'slack'
+        ? [me['https://slack.com/team_id'], me['https://slack.com/user_id'], me.name, me.name]
+        : ['', me.id, me.global_name ?? me.username, me.username];
       if (typeof externalUserId !== 'string' || !externalUserId || typeof workspaceId !== 'string') throw new Error('sign-in provider named no account');
-      return { workspaceId, externalUserId, name: typeof name === 'string' ? name.slice(0, 80) : null };
+      const text = (v) => (typeof v === 'string' ? v.slice(0, 80) : null);
+      return { workspaceId, externalUserId, name: text(name), account: text(account) };
     },
   };
 }

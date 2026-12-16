@@ -49,7 +49,7 @@ function fakeProviders(seen) {
     if (url.endsWith('oauth2/token')) return ok({ access_token: `access-${body.code}` });
     const [, team, user] = /^Bearer access-code\.(\w*)\.(\w+)$/.exec(init.headers.authorization);
     if (url.endsWith('userInfo')) return ok({ ok: true, 'https://slack.com/team_id': team, 'https://slack.com/user_id': user, name: 'Sam' });
-    return ok({ id: user, username: 'sam' });
+    return ok({ id: user, username: 'sam', global_name: 'Sam S' });
   };
 }
 
