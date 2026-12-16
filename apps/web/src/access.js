@@ -80,3 +80,9 @@ export async function findSession(db, id) {
 export async function closeSession(db, id) {
   await db.query('DELETE FROM web_sessions WHERE id_hash = $1', [hash(id)]);
 }
+
+/** Is this still someone who may use archie? @param {(who: object) => boolean} allowed   allowList() in packages/core */
+export async function isInvited(db, userId, allowed) {
+  const { rows } = await db.query('SELECT surface, external_user_id FROM identities WHERE user_id = $1', [userId]);
+  return rows.some((r) => allowed({ surface: r.surface, externalUserId: r.external_user_id }));
+}

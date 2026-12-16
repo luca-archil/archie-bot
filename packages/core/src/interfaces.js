@@ -87,14 +87,20 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  */
 
 /**
- * Something the worker does besides runs: a file in apps/worker/src/steps, and a line in its index.js. Every part is
- * optional. There is one database connection, so a claim is one statement. One that throws is logged, and stops nothing.
+ * Something the worker does besides runs: a file in apps/worker/src/steps that makes one, and a line in its index.js.
+ * Every part is optional. There is one database connection, so a claim is one statement. One that throws is logged, and
+ * stops nothing. `run` is { id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, to, attempts }; `to` is where
+ * its answer goes: reply_to, or for a background run the bot's home_channel.
+ * @typedef {(o: { db: object, surfaces: Record<string, Surface>, log: (event: string, fields?: object) => void }) => Step} CreateStep
+ *
  * @typedef {object} Step
  * @property {string} name
- * @property {() => Promise<void>} [tick]   on every poll
+ * @property {() => Promise<void>} [tick]   on every poll. Runs wait for it, so anything slow goes
+ *   on without being awaited
  * @property {(run: object) => Promise<{ notBefore: Date }|void>} [beforeRun]   a date puts the run back until then. A
  *   background run put back doesn't hold up the bot's newer messages
- * @property {(run: object, result: object) => Promise<void>} [afterRun]
+ * @property {(run: object, result: { status: 'succeeded'|'failed', reason: string|null }) => Promise<void>} [afterRun]   when it is
+ *   over and saved. result: what the bot's run gave, or only these two if it gave nothing
  */
 
 /**

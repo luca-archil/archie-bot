@@ -57,7 +57,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
   await once(gateway, 'listening');
   const workers = [];
   const work = async (o) => {
-    const w = createWorker({ db, ...process(), surfaces, origin, log, pollMs: 10, leaseMs: 2000, editMs: 5, retryMs: 20, ...more, ...o });
+    const w = createWorker({ db, ...process(), surfaces, origin, allowed: () => true, log, pollMs: 10, leaseMs: 2000, editMs: 5, retryMs: 20, ...more, ...o });
     workers.push(w);
     await w.start();
     return w;
