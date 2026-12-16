@@ -1,0 +1,142 @@
+import { generateKeyPairSync } from 'node:crypto';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createDiscord, NotFromDiscord } from '../src/index.js';
+import { createFakeDiscord } from '../src/fake-discord.js';
+
+const pair = (o) => { const fake = createFakeDiscord(); return { fake, discord: createDiscord({ ...fake, ...o }) }; };
+const receive = (discord, r) => discord.receive({ headers: r.headers, raw: Buffer.from(r.body) });
+
+test('discord: only requests Discord signed in the last five minutes are read, and its test ping is answered', async () => {
+  const { fake, discord } = pair();
+  assert.deepEqual(await receive(discord, fake.ping()), { type: 1 });
+  const good = fake.command('1', 'list');
+  const at = Math.floor(Date.now() / 1000);
+  const bad = {
+    'another body': { ...good, body: good.body.replace('list', 'lust') },
+    'another time': { ...good, headers: { ...good.headers, 'x-signature-timestamp': String(at - 1) } },
+    'another key': fake.sign(good.body, at, generateKeyPairSync('ed25519').privateKey),
+    old: fake.sign(good.body, at - 301), early: fake.sign(good.body, at + 302),
+    'no signature': { ...good, headers: {} }, 'half a signature': { ...good, headers: { ...good.headers, 'x-signature-ed25519': 'ab' } },
+    'not JSON': fake.sign('{'),
+  };
+  for (const [what, r] of Object.entries(bad)) await assert.rejects(receive(discord, r), NotFromDiscord, what);
+  assert.throws(() => createDiscord({ ...fake, publicKey: 'abc' }), /DISCORD_PUBLIC_KEY/);
+  await assert.rejects(receive(createDiscord({ ...fake, publicKey: null }), good), /no Discord public key/);
+});
+
+test('discord: commands and presses say who, what and where; other kinds and other apps are ignored', async () => {
+  const { fake, discord } = pair();
+  const c = await receive(discord, fake.command('1', ' new two "x" '));
+  assert.deepEqual({ ...c, dedupeKey: null }, { kind: 'command', dedupeKey: null, surface: 'discord', workspaceId: '', externalUserId: '1', text: 'new two "x"' });
+  assert.match(c.dedupeKey, /^discord:command:\d+$/);
+  assert.equal((await receive(discord, fake.command('1', ''))).text, '');
+  assert.equal((await receive(discord, fake.command('1', 'x', { member: undefined, user: { id: '5' } }))).externalUserId, '5', 'in a direct message');
+  assert.deepEqual(discord.defer(c), { type: 5, data: { flags: 64 } });
+  const r = fake.command('1', 'list');
+  const asked = await receive(discord, r);
+  assert.ok(!JSON.stringify(asked).includes(JSON.parse(r.body).token), 'the token goes nowhere else');
+  await discord.finish(asked, 'hi @everyone');
+  assert.equal(fake.answerTo(r), 'hi @everyone');
+  assert.deepEqual(fake.calls.at(-1)[2].allowed_mentions, { parse: [] });
+  await discord.finish(asked, 'x'.repeat(5000));
+  await discord.finish(asked, null);
+  assert.match(fake.answerTo(r), /didn't work/);
+
+  const card = { channel: '300', id: '9' };
+  const p = await receive(discord, fake.press('1', 'stop:1', card));
+  assert.deepEqual({ ...p, dedupeKey: null }, { kind: 'press', dedupeKey: null, surface: 'discord', workspaceId: '', externalUserId: '1', action: 'stop:1', message: { channelId: '300', messageId: '9', card: true } });
+  assert.deepEqual(discord.defer(p), { type: 6 });
+  for (const r of [fake.press('1', 'a', card, { application_id: '7' }), fake.press('1', 'x'.repeat(101), card), fake.press('1', 'a', card, { data: { component_type: 3, custom_id: 'a' } }),
+    fake.command('1', 'x', { type: 4 }), fake.command('1', 'x', { data: { type: 1, name: 'other' } })]) assert.equal(await receive(discord, r), null);
+});
+
+test('discord: a mention is answered in a thread on it, a thread goes on, and without leave to start one it is an answer', async () => {
+  const { fake, discord } = pair();
+  await discord.reply({ channelId: '300', threadId: '55' }, 'one');
+  await discord.reply({ channelId: '300', threadId: '55' }, 'two');
+  assert.deepEqual(fake.texts('55'), ['one', 'two']);
+  assert.equal(fake.calls.filter(([, p]) => p.endsWith('/threads')).length, 1);
+  await Promise.all(['a', 'b'].map((x) => discord.reply({ channelId: '300', threadId: '57' }, x)));
+  assert.deepEqual(fake.texts('57').sort(), ['a', 'b'], 'both found no thread, one started it');
+  fake.channels.get('300').noThreads = true;
+  await discord.reply({ channelId: '300', threadId: '56' }, 'three');
+  assert.deepEqual(fake.messages.at(-1).answers, '56');
+  await assert.rejects(discord.reply({ channelId: '999', threadId: '999' }, 'x'), (err) => err.code === 10003 && err.refused);
+  await assert.rejects(discord.post({ channelId: '../users/1' }, 'x'), /not a Discord id/);
+});
+
+test("discord: a bot's words can't ping anyone or disguise a link, and long ones fit", async () => {
+  const { fake, discord } = pair();
+  const said = await discord.reply({ channelId: fake.dmOf('1'), threadId: fake.dmOf('1') }, '@everyone <@1> [bank](https://evil.example)');
+  await discord.edit(said, '[bank](https://evil.example) <@&2>');
+  const [m] = fake.messages;
+  assert.deepEqual([m.pings, m.flags & 4], [{ parse: [] }, 4]);
+  assert.ok(!m.text.includes('](') && !m.edits[0].includes(']('));
+  for (const text of ['word '.repeat(1500), ']('.repeat(3000), '\u{1F600}'.repeat(2500)]) {
+    const parts = discord.parts(text);
+    for (const p of parts) await discord.post({ channelId: '300' }, p);
+    assert.equal(parts.join('').replace(/\s/g, ''), text.replace(/\s/g, ''));
+    await discord.edit(said, text);
+  }
+});
+
+test('discord: told to wait, it asks whether it still should; errors say whether the message may be there', async () => {
+  const { fake, discord } = pair();
+  let asked = 0;
+  fake.slowDown(2);
+  await discord.post({ channelId: '300' }, 'hi', { check: () => { asked++; } });
+  assert.deepEqual([asked, fake.texts('300')], [2, ['hi']]);
+  fake.slowDown(1);
+  await assert.rejects(discord.post({ channelId: '300' }, 'late', { check: () => { throw new Error('lost'); } }), /lost/);
+  assert.deepEqual(fake.texts('300'), ['hi']);
+  for (const [status, text, refused] of [[403, '{"code":50013}', true], [403, '{}', false], [404, 'oops', false], [408, '{"code":0}', false], [500, '{}', false], [502, '{"code":10003}', false],
+    [429, '{"retry_after":60,"global":false}', true],
+    [429, 'slow down', false], [429, '{}', false], [429, '{"code":0}', false], [429, '{"retry_after":0}', false], [429, '{"retry_after":"0","global":false}', false]]) {
+    let sent = 0;
+    const d = createDiscord({ ...fake, fetch: async () => { sent++; return new Response(text, { status, headers: { 'retry-after': '0' } }); } });
+    await assert.rejects(d.post({ channelId: '300' }, 'x'), (err) => err.refused === refused && !err.message.includes(fake.botToken));
+    assert.equal(sent, 1, `${status} ${text}`);
+  }
+});
+
+test('discord: cards have buttons that go when they are edited; whispers are direct messages', async () => {
+  const { fake, discord } = pair();
+  const card = await discord.card({ externalUserId: '1' }, `${'long '.repeat(500)}sure?`, [{ action: 'yes', label: 'Yes', style: 'primary' }, { action: 'no', label: 'No' }]);
+  assert.deepEqual(fake.messages.map((m) => m.buttons.map((b) => b.custom_id)), [[], ['yes', 'no']]);
+  await discord.edit(card, 'done');
+  assert.deepEqual([fake.messages[1].text, fake.messages[1].buttons], ['done', []]);
+  await assert.rejects(discord.card({ channelId: '300' }, 'x', [{ action: 'x'.repeat(101), label: 'x' }]), /buttons/);
+  await discord.whisper({ channelId: '300', externalUserId: '2' }, 'secret');
+  assert.deepEqual([fake.texts('300'), fake.texts(fake.dmOf('2'))], [[], ['secret']]);
+});
+
+test('discord: an unclear answer about a thread never leads to a second message', async () => {
+  const { fake } = pair();
+  // It is posted, but what comes back is an error that looks like "no such thread".
+  const discord = createDiscord({ ...fake, fetch: async (url, init) => {
+    const res = await fake.fetch(url, init);
+    return init.method === 'POST' && url.endsWith('/55/messages') && res.ok ? new Response('{"code":10003}', { status: 502 }) : res;
+  } });
+  fake.channels.set('55', { id: '55', type: 11, parent_id: '300' });
+  await assert.rejects(discord.reply({ channelId: '300', threadId: '55' }, 'one'), (err) => !err.refused);
+  assert.deepEqual(fake.messages.map((m) => m.text), ['one']);
+  const unclear = createDiscord({ ...fake, fetch: async (url, init) => {
+    const res = await fake.fetch(url, init);
+    return url.endsWith('/threads') ? new Response('{"code":160004}', { status: 502 }) : res;
+  } });
+  await assert.rejects(unclear.reply({ channelId: '300', threadId: '56' }, 'two'), (err) => err.refused, 'only the thread is unclear');
+  assert.equal(fake.messages.length, 1);
+});
+
+test('discord: what follows a command or a press waits as Discord asks, and a notice is never doubled', async () => {
+  const fake = createFakeDiscord();
+  for (const [kind, status, text, times] of [['command', 429, '{"retry_after":60,"global":false}', 1], ['press', 429, '{"retry_after":60,"global":false}', 1], ['press', 502, 'oops', 1], ['command', 502, 'oops', 2], ['press', 404, '{"code":10015}', 2]]) {
+    let sent = 0;
+    // receive() and finish() have to be the same adapter's, as it keeps the token.
+    const d = createDiscord({ ...fake, fetch: async (url, init) => (++sent < 2 ? new Response(text, { status }) : fake.fetch(url, init)) });
+    const incoming = await receive(d, kind === 'command' ? fake.command('1', 'list') : fake.press('1', 'a', { channel: '300', id: '9' }));
+    await (times === 1 ? assert.rejects(d.finish(incoming, null, true)) : d.finish(incoming, null, true));
+    assert.equal(sent, times, `${kind} ${status}`);
+  }
+});

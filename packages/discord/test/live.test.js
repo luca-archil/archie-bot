@@ -1,0 +1,160 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createDiscord } from '../src/index.js';
+import { createFakeDiscord } from '../src/fake-discord.js';
+
+const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const until = async (ok, what) => { for (let i = 0; i < 500; i++) { if (await ok()) return; await pause(10); } assert.fail(`never happened: ${what}`); };
+
+async function start(t, { fakeOptions, live, onIncoming, ...o } = {}) {
+  const fake = await createFakeDiscord(fakeOptions).start();
+  const heard = [];
+  const logged = [];
+  const discord = createDiscord({ ...fake, log: (e) => logged.push(e), live: { waitMs: 5, tickMs: 20, ...live }, ...o });
+  const stop = discord.listen(onIncoming ?? (async (m) => { heard.push(m); }));
+  t.after(async () => { await stop(); await fake.stop(); });
+  return { fake, heard, logged, stop, texts: () => heard.map((m) => m.text) };
+}
+const sessionsMade = (fake) => fake.seen.filter(([op]) => op === 2).length;
+
+test('live: direct messages, mentions and threads are normalized; the rest is ignored, our own words too', async (t) => {
+  const { fake, heard, texts } = await start(t);
+  await until(fake.connected, 'connected');
+  fake.chat('1', 'not to us');
+  fake.dmFrom('1', 'a bot', { author: { id: '1', bot: true } });
+  fake.dmFrom('1', 'a hook', { webhook_id: '4' });
+  fake.mention('1', 'joined', { type: 7 });
+  const dm = fake.dmFrom('1', ' hello ');
+  const m = fake.mention('2', 'research: whales');
+  fake.channels.set(m.id, { id: m.id, type: 11, parent_id: '300' });
+  fake.mention('2', 'and dolphins', { channel_id: m.id });
+  await until(() => heard.length === 3, 'three');
+  assert.deepEqual(texts(), ['hello', 'research: whales', 'and dolphins']);
+  assert.deepEqual(heard[0], { kind: 'message', dedupeKey: `discord:message:${dm.id}`, surface: 'discord', workspaceId: '', externalUserId: '1', private: true, channelId: fake.dmOf('1'), threadId: fake.dmOf('1'), text: 'hello' });
+  assert.deepEqual(heard.slice(1).map((x) => [x.channelId, x.threadId, x.private]), [['300', m.id, false], ['300', m.id, false]]);
+  assert.deepEqual(fake.commands.get('archie').options[0].name, 'text');
+});
+
+test('live: a dropped connection neither loses nor doubles a message', async (t) => {
+  const { fake, texts, logged } = await start(t);
+  await until(fake.connected, 'connected');
+  const want = [];
+  for (let i = 0; i < 6; i++) {
+    const say = (x) => { want.push(x); fake.dmFrom('1', x); };
+    say(`${i} before`);
+    if (i % 2) fake.cut(); else if (i === 2) fake.tell({ op: 7 }); else fake.close(4000);
+    say(`${i} while away`);
+    await until(() => !fake.connected() || logged.filter((x) => x === 'discord connected again').length > i, 'noticed');
+    say(`${i} after`);
+    await until(() => texts().length === want.length, `all of round ${i}`);
+  }
+  await pause(50);
+  assert.deepEqual(texts(), want);
+  assert.equal(sessionsMade(fake), 1, 'always the same session');
+});
+
+test('live: a connection that went quiet, or a session Discord forgot, is replaced', async (t) => {
+  const { fake, texts, logged } = await start(t, { fakeOptions: { beatMs: 40 } });
+  await until(fake.connected, 'connected');
+  fake.silence();
+  fake.dmFrom('1', 'unheard');
+  await until(() => logged.includes('discord went quiet, reconnecting'), 'noticed');
+  fake.silence(false);
+  await until(() => texts().length === 1, 'sent again');
+  fake.forget();
+  fake.cut();
+  await until(() => sessionsMade(fake) === 2 && fake.connected(), 'a new session');
+  fake.dmFrom('1', 'fresh');
+  await until(() => texts().includes('fresh'), 'heard');
+  assert.deepEqual(texts(), ['unheard', 'fresh']);
+});
+
+test('live: a message is kept while it can\'t be handled, in order', async (t) => {
+  let away = 3;
+  const got = [];
+  const { fake } = await start(t, { onIncoming: async (m) => { if (away-- > 0) throw new Error('database away'); got.push(m.text); } });
+  await until(fake.connected, 'connected');
+  fake.dmFrom('1', 'one');
+  fake.dmFrom('1', 'two');
+  await until(() => got.length === 2, 'both');
+  assert.deepEqual(got, ['one', 'two']);
+});
+
+test('live: stopping doesn\'t wait for a message that can\'t be handled', async (t) => {
+  let tried = 0;
+  const { fake, stop } = await start(t, { live: { waitMs: 10_000 }, onIncoming: async () => { tried++; throw new Error('database away'); } });
+  await until(fake.connected, 'connected');
+  fake.dmFrom('1', 'three');
+  await until(() => tried, 'tried');
+  const from = Date.now();
+  await stop();
+  assert.ok(Date.now() - from < 1000);
+});
+
+test('live: a wrong token is said once and not tried again', async (t) => {
+  const { fake, logged } = await start(t, { live: {} });
+  await until(fake.connected, 'connected');
+  fake.close(4004);
+  await until(() => logged.some((x) => x.startsWith('discord refused')), 'said');
+  await pause(100);
+  assert.equal(fake.connected(), false);
+});
+
+test('live: a program that was frozen reconnects at once and hears what it missed', async (t) => {
+  const fake = await createFakeDiscord().start();
+  t.after(() => fake.stop());
+  // The program's web calls don't matter here, only its connection: it gets the address from us.
+  const code = `
+    import { openLive } from ${JSON.stringify(new URL('../src/live.js', import.meta.url).href)};
+    openLive({ address: async () => process.env.URL_, token: process.env.TOKEN_, intents: 4609, tickMs: 20, waitMs: 5,
+      log: (e) => console.log('log ' + e), handle: async (type, d) => console.log('heard ' + d.content) });`;
+  const p = spawn(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, URL_: fake.url, TOKEN_: fake.botToken }, stdio: ['ignore', 'pipe', 'inherit'] });
+  const gone = once(p, 'exit');
+  t.after(async () => { p.kill('SIGKILL'); await gone; });
+  const lines = [];
+  createInterface({ input: p.stdout }).on('line', (l) => lines.push(l));
+  await until(() => lines.includes('log discord connected'), 'connected');
+  p.kill('SIGSTOP');
+  fake.silence(); // what is sent meanwhile goes nowhere, and nobody says the line is dead
+  fake.dmFrom('1', 'while frozen');
+  await pause(600);
+  fake.silence(false);
+  p.kill('SIGCONT');
+  await until(() => lines.includes('heard while frozen'), 'heard');
+  assert.ok(lines.includes('log paused for a while, reconnecting to discord'));
+  assert.equal(lines.filter((l) => l.startsWith('heard')).length, 1);
+  assert.equal(sessionsMade(fake), 1);
+});
+
+test('live: a connection that answers heartbeats but never lets us in is replaced, and the session is kept for a while', async (t) => {
+  const { fake, texts, logged } = await start(t, { fakeOptions: { beatMs: 50 } });
+  const tries = (op) => fake.seen.filter(([x]) => x === op).length;
+  fake.hold(1);
+  await until(() => tries(2) === 2 && fake.connected(), 'a second try');
+  fake.hold(2);
+  fake.cut();
+  fake.dmFrom('1', 'meanwhile');
+  await until(() => texts().length === 1, 'heard');
+  assert.deepEqual([tries(6), tries(2)], [3, 2], 'the same session');
+  fake.hold(3);
+  fake.cut();
+  await until(() => tries(2) === 3 && fake.connected(), 'a new session after three');
+  assert.ok(logged.includes('discord did not let us in, reconnecting'));
+});
+
+test('live: a message that fails while we are stopping is not tried again', async (t) => {
+  let fail;
+  let tried = 0;
+  const { fake, stop } = await start(t, { live: { waitMs: 10_000 }, onIncoming: () => { tried++; return new Promise((_, no) => { fail = no; }); } });
+  await until(fake.connected, 'connected');
+  fake.dmFrom('1', 'one');
+  await until(() => fail, 'tried');
+  const from = Date.now();
+  const stopping = stop();
+  fail(new Error('database away'));
+  await stopping;
+  assert.ok(Date.now() - from < 1000 && tried === 1);
+});

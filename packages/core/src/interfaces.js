@@ -35,6 +35,10 @@ export class NotFromSurface extends Error {}
  *   own checks. Throws NotFromSurface
  * @property {(text: string|null, incoming: Incoming|null) => object} answer   the JSON body that answers a
  *   request. text: what a command says, to that person only
+ * @property {(incoming: Incoming) => object} [defer]   for a service that gives up on a request within seconds: the JSON
+ *   body that says we have it, sent before anything is done. Then finish() is called instead of answer()
+ * @property {(incoming: Incoming, text: string|null, failed?: boolean) => Promise<void>} [finish]   with defer: what
+ *   answer() would have said. failed: it wasn't done, and the person has to be told, whatever they did
  * @property {(onIncoming: (m: Incoming) => Promise<string|null>) => () => Promise<void>} [listen]   for a service that
  *   sends events over a live connection: opens it, and returns what closes it
  * @property {(text: string) => string[]} parts   cut a long text into messages of a size it takes, at least one
@@ -43,6 +47,7 @@ export class NotFromSurface extends Error {}
  * @property {(message: object, text: string, o?: { check?: () => Promise<void> }) => Promise<void>} edit     replace a posted message's text. An error has
  *   `refused: true` if it surely wasn't done; otherwise it may have been
  * @property {(target: object, text: string) => Promise<void>} whisper   post in a thread so only one person sees it
+ * @property {boolean} [whispersByDm]   it can't do that in a channel: a whisper is a direct message
  * @property {(target: { channelId: string }, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} post   into
  *   a channel, in no thread; returns what edit() takes
  * @property {(target: object, text: string, buttons: Button[], o?: { check?: () => Promise<void> }) => Promise<object>} card   a
