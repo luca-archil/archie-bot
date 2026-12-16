@@ -32,6 +32,8 @@ function statusOf(answer) {
   return status;
 }
 
+const CHANGE = /\b(INSERT|UPDATE|DELETE|BEGIN)\b/i;
+
 async function servePglite(happened) {
   const db = await PGlite.create();
   const sockets = new Set();
@@ -56,13 +58,15 @@ async function servePglite(happened) {
     let work = Promise.resolve();
     const run = (data) => {
       work = work.then(async () => {
+        // Also before a change, so that a step that isn't seen here (the key file) can't run into the next one.
+        if (!inTransaction && CHANGE.test(data.toString('latin1')) && await happened()) return;
         await take(me);
         const answer = Buffer.from(await db.execProtocolRaw(data));
         inTransaction = (statusOf(answer) ?? 'I') !== 'I';
         sent += data.toString('latin1');
         if (!inTransaction) {
           release();
-          const changed = /\b(INSERT|UPDATE|DELETE)\b/i.test(sent) && !/\bROLLBACK\b/i.test(sent);
+          const changed = CHANGE.test(sent) && !/\bROLLBACK\b/i.test(sent);
           sent = '';
           if (changed) await happened();
         }
@@ -111,7 +115,8 @@ async function servePglite(happened) {
 
 /**
  * An empty database for one test: its own schema in TEST_DATABASE_URL, or PGlite.
- * @param {() => any} happened  PGlite only: called when a change is saved, before the app is told
+ * @param {() => any} happened  PGlite only: called before a change, and when it is saved but the app isn't told yet. It says
+ *   whether the app is gone now, and then a change that hadn't begun isn't made
  */
 export async function startDatabase(happened = () => {}) {
   const real = process.env.TEST_DATABASE_URL;
