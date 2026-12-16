@@ -1,9 +1,9 @@
 // Operator-side deployment. All resource calls are supplied by the caller.
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
-const names = { data: 'archie-data', backups: 'archie-backups', keeperDisk: 'archie-keeper', database: 'archie-db', app: 'archie', keeper: 'archie-keeper' };
+const names = { data: 'archie-data', backups: 'archie-backups', keeperDisk: 'archie-keeper', database: 'archie-db', app: 'archie', keeper: 'archie-keeper', restoreDisk: 'archie-restore-data', restoreDatabase: 'archie-restore-db' };
 const dataPath = '/mnt/archil';
 const backupsPath = '/mnt/archie-backups';
 
@@ -35,7 +35,8 @@ function verify(resource, id, name) {
   if (!resource || resource.id !== id || resource.name !== name) throw new Error(`Recorded resource does not match ${name}`);
   return resource;
 }
-const command = (entry) => ['node', `deploy/${entry}.js`];
+const revision = (id, phase) => createHash('sha256').update(id).update(':').update(phase).digest('hex');
+const command = (entry, build) => ['node', 'deploy/release.js', entry, build];
 const imageRef = (source) => {
   if (typeof source !== 'string' || !/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/i.test(source)) {
     throw new Error('Use an OCI image reference pinned by digest');
@@ -64,20 +65,30 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
   }
 
   const getDisk = async (value, key) => verify(await archil.disks.get(value[key]), value[key], names[key]);
-  const getDatabase = async (value) => verify(await postgres.get(value.database), value.database, names.database);
+  const getDatabase = async (value, key = 'database') => verify(await postgres.get(value[key]), value[key], names[key]);
   const getService = async (disk, value, key) => verify(await disk.services.get(value[key]), value[key], names[key]);
 
-  async function create({ source, registryAuth, env = {}, keeper = true }) {
+  const newDisk = async (key) => (await archil.disks.create({ name: names[key], rootAttrs: { uid: 1000, gid: 1000, mode: 0o700 } })).disk.id;
+  const newDatabase = async (key) => (await postgres.create({ name: names[key] })).id;
+  async function ready(disk, value, key, image, entry, phase) {
+    const build = revision(image, phase);
+    const service = await getService(disk, value, key);
+    if (service.imageId !== image || service.command?.join(' ') !== command(entry, build).join(' ') || !await checkHealth(endpoint(service), build)) {
+      throw new Error('Expected revision did not become healthy');
+    }
+    return endpoint(service);
+  }
+  async function create({ source, registryAuth, env = {}, keeper = false }) {
     const pinned = imageRef(source);
     const value = await state();
     if (value.source && value.source !== pinned) throw new Error('Use update to change the installed image');
     value.source = pinned;
-    const newDisk = async (key) => (await archil.disks.create({ name: names[key], rootAttrs: { uid: 1000, gid: 1000, mode: 0o700 } })).disk.id;
+    if (value.keeperDisk && !keeper) throw new Error('Resume creation with the recorded keeper');
     await allocate(value, 'data', () => newDisk('data'));
     const data = await getDisk(value, 'data');
     await allocate(value, 'backups', () => newDisk('backups'));
     const backups = await getDisk(value, 'backups');
-    await allocate(value, 'database', async () => (await postgres.create({ name: names.database })).id);
+    await allocate(value, 'database', () => newDatabase('database'));
     const database = await getDatabase(value);
     await allocate(value, 'image', async () => (await archil.images.build({ source: pinned, registryAuth })).imageId);
     const baseEnv = {
@@ -89,7 +100,7 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
     if (!value.app) await maintenance.migrate(database.connectionString);
     const service = { imageId: value.image, port: 8080, authMode: 'public', stopSignal: 'SIGTERM', stopTimeoutSeconds: 30 };
     await allocate(value, 'app', async () => (await data.services.install({
-      ...service, name: names.app, command: command('start'), env: baseEnv,
+      ...service, name: names.app, command: command('start', revision(value.image, 'initial')), env: baseEnv,
       mounts: [{ diskId: data.id, path: dataPath }, { diskId: backups.id, path: backupsPath }],
     })).id);
     const app = await getService(data, value, 'app');
@@ -99,26 +110,29 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
       await allocate(value, 'keeperDisk', () => newDisk('keeperDisk'));
       const disk = await getDisk(value, 'keeperDisk');
       await allocate(value, 'keeper', async () => (await disk.services.install({
-        ...service, name: names.keeper, command: command('keeper'), env: { ARCHIE_HEALTH_URL: `${origin}/healthz` },
+        ...service, name: names.keeper, command: command('keeper', revision(value.image, 'keeper')), env: { ARCHIE_HEALTH_URL: `${origin}/healthz` },
       })).id);
-      keeperOrigin = endpoint(await getService(disk, value, 'keeper'));
+      keeperOrigin = value.configured ? endpoint(await getService(disk, value, 'keeper'))
+        : await ready(disk, value, 'keeper', value.image, 'keeper', 'keeper');
     }
     if (!value.configured) {
-      await data.services.update(app.id, { env: {
+      await data.services.update(app.id, { command: command('start', revision(value.image, 'app')), env: {
         ...env, ...baseEnv, ARCHIE_WEB_URL: origin, ...(keeperOrigin ? { ARCHIE_KEEPER_URL: keeperOrigin } : {}),
         ARCHIE_WATCH_PEOPLE: '',
       } });
+      await ready(data, value, 'app', value.image, 'start', 'app');
       value.configured = true;
       await record.write(value);
     }
     return { origin, keeperOrigin };
   }
 
-  async function update({ source, registryAuth }) {
+  async function update({ source, registryAuth, migrationPolicy }) {
     const pinned = imageRef(source);
     const value = await state();
     if (!value.configured) throw new Error('Finish creating the service before updating');
     if (pinned === value.source && !value.replacementImage) return;
+    if (migrationPolicy !== 'backward-compatible') throw new Error('Image rollback requires backward-compatible migrations');
     if (value.replacementSource && pinned !== value.replacementSource) throw new Error('Finish the recorded update before selecting another image');
     const data = await getDisk(value, 'data');
     const backups = await getDisk(value, 'backups');
@@ -137,11 +151,13 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
       await maintenance.migrate(db.connectionString);
     }
     try {
-      if (app.imageId !== value.replacementImage) await data.services.update(app.id, { imageId: value.replacementImage });
-      if (!await checkHealth(origin)) throw new Error('Updated service did not become healthy');
+      if (app.imageId !== value.replacementImage) await data.services.update(app.id, {
+        imageId: value.replacementImage, command: command('start', revision(value.replacementImage, 'app')),
+      });
+      if (await ready(data, value, 'app', value.replacementImage, 'start', 'app') !== origin) throw new Error('Service address changed');
     } catch {
-      await data.services.update(app.id, { imageId: value.image });
-      if (!await checkHealth(origin)) throw new Error('Update and rollback did not become healthy');
+      await data.services.update(app.id, { imageId: value.image, command: command('start', revision(value.image, 'app')) });
+      if (await ready(data, value, 'app', value.image, 'start', 'app') !== origin) throw new Error('Rollback service address changed');
       delete value.replacementImage;
       delete value.replacementSource;
       await record.write(value);
@@ -165,10 +181,19 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
   async function restore(backup) {
     if (!/^\d{4}-\d{2}-\d{2}T[\d-]+Z$/.test(backup)) throw new Error('Use a recorded backup name');
     const value = await state();
-    const data = await getDisk(value, 'data');
+    if (value.restoreComplete === backup) return { diskId: value.restoreDisk, databaseId: value.restoreDatabase };
+    if (value.restoreFrom && value.restoreFrom !== backup) throw new Error('Use a separate record to restore another backup');
     const backups = await getDisk(value, 'backups');
-    const db = await getDatabase(value);
+    value.restoreFrom = backup;
+    await allocate(value, 'restoreDisk', () => newDisk('restoreDisk'));
+    await allocate(value, 'restoreDatabase', () => newDatabase('restoreDatabase'));
+    if (value.restoreDisk === value.data || value.restoreDatabase === value.database) throw new Error('Restore needs separate resources');
+    const data = await getDisk(value, 'restoreDisk');
+    const db = await getDatabase(value, 'restoreDatabase');
     await maintenance.restore({ data, backups, databaseUrl: db.connectionString, backup });
+    value.restoreComplete = backup;
+    await record.write(value);
+    return { diskId: data.id, databaseId: db.id };
   }
 
   return { create, update, status, restore };
