@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createFakeArchil } from '../src/fake-archil.js';
-import { createPgLocks, createPgStore, createProvisioner, UnresolvedRunError } from '../src/index.js';
+import { createLocalLocks, createPgLocks, createPgStore, createProvisioner, UnresolvedRunError } from '../src/index.js';
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const until = async (ok) => { for (let i = 0; i < 400; i++) { if (await ok()) return; await sleep(10); } throw new Error('never happened'); };
@@ -244,9 +244,93 @@ test('two processes that both find the sandbox paused wake it once', async () =>
   assert.equal(changes(w).filter((m) => m === 'resumeSandbox').length, 1);
 });
 
+test('a claim that runs out while the paused sandbox is looked up does not wake it; another run with a good one still does', async () => {
+  const gone = new Error('not yours any more');
+  for (const others of ['none', 'joins', 'was first']) {
+    const w = await pair();
+    const other = others === 'none' ? null : (await db.query("INSERT INTO bots (user_id, name) VALUES ($1, 'other') RETURNING id", [w.userId])).rows[0].id;
+    if (other) await w.web.addBot(w.userId, other);
+    await w.web.pauseUser(w.userId);
+    const resumes = () => changes(w).filter((m) => m === 'resumeSandbox').length;
+    const was = resumes();
+    let lost = false;
+    let looked;
+    const { getSandbox } = w.api;
+    let n = 0;
+    // The lookup right before the change is the second one of a wake.
+    w.api.getSandbox = async (...a) => { if (++n === 2) await new Promise((r) => { looked = r; }); return getSandbox(...a); };
+    const mine = { ...up, claim: async () => { if (lost) throw gone; } };
+    const good = () => w.web.runBot(w.userId, other, { ...up, claim: async () => {} });
+    const first = others === 'was first' ? good() : w.web.runBot(w.userId, w.botId, mine);
+    first.catch(() => {});
+    await until(() => looked);
+    const second = others === 'joins' ? good() : others === 'was first' ? w.web.runBot(w.userId, w.botId, mine) : null;
+    second?.catch(() => {});
+    await sleep(50);
+    lost = true;
+    looked();
+    const [bad, ok] = others === 'was first' ? [second, first] : [first, second];
+    await assert.rejects(bad, gone);
+    if (ok) assert.equal((await ok).result.status, 'succeeded');
+    assert.equal(resumes() - was, ok ? 1 : 0, others);
+  }
+});
+
 test('approvedOnly: a run is refused in a sandbox whose image has not passed the gate', async () => {
   const w = await pair();
   await db.query("UPDATE users SET sandbox_image_id = 'older' WHERE id = $1", [w.userId]);
   await assert.rejects(w.worker.runBot(w.userId, w.botId, { ...up, approvedOnly: true }), /hasn't passed the gate/);
   assert.equal(w.bots(), 0);
+});
+
+test('a claim that runs out while the lock is being marked: the sandbox is not woken', async () => {
+  const userId = await newUser();
+  const bot = (await db.query("INSERT INTO bots (user_id, name) VALUES ($1, 'a') RETURNING id", [userId])).rows[0].id;
+  const archil = createFakeArchil();
+  const { imageId } = await archil.buildImage({ dockerfile: 'FROM x' });
+  let marks = -1;
+  let mine = true;
+  const slow = { query: async (sql, ...x) => {
+    const r = await db.query(sql, ...x);
+    if (/SET busy_id = \$2/.test(sql) && marks >= 0 && ++marks === 2) mine = false; // the mark right before the request
+    return r;
+  } };
+  const p = createProvisioner({ api: archil, store: createPgStore(db), locks: createPgLocks(slow, FAST), imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
+  await p.provisionUser(userId);
+  await p.addBot(userId, bot);
+  await p.pauseUser(userId);
+  marks = 0;
+  const gone = new Error('claim lost');
+  await assert.rejects(p.runBot(userId, bot, { event: { text: 'x' }, claim: async () => { if (!mine) throw gone; } }), gone);
+  assert.equal(marks, 2);
+  assert.equal([...archil.sandboxes.values()][0].status, 'paused');
+});
+
+test('a claim that ran out: the sandbox is not woken, and the next change of several is not made', async () => {
+  for (const locks of [createLocalLocks(), createPgLocks(db, FAST)]) {
+    const userId = (await db.query('INSERT INTO users DEFAULT VALUES RETURNING id')).rows[0].id;
+    const [a, b] = await Promise.all(['a', 'b'].map(async (n) => (await db.query('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [userId, n])).rows[0].id));
+    const archil = createFakeArchil({ onRun: async () => ({ stdout: `${JSON.stringify({ type: 'result', status: 'succeeded' })}\n` }) });
+    const { imageId } = await archil.buildImage({ dockerfile: 'FROM x' });
+    const p = createProvisioner({ api: archil, store: createPgStore(db), locks, imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
+    await p.provisionUser(userId);
+    await p.addBot(userId, a);
+    await p.pauseUser(userId);
+    const box = () => [...archil.sandboxes.values()][0].status;
+    const gone = new Error('claim lost');
+    await assert.rejects(p.runBot(userId, a, { event: { text: 'x' }, claim: async () => { throw gone; } }), gone);
+    assert.equal(box(), 'paused');
+
+    const { stopSandbox } = archil;
+    let mine = true;
+    archil.stopSandbox = async (...x) => { const r = await stopSandbox(...x); mine = false; return r; };
+    await assert.rejects(p.addBot(userId, b, { claim: async () => { if (!mine) throw gone; } }), gone);
+    archil.stopSandbox = stopSandbox;
+    assert.equal(box(), 'stopped', 'not started by the old attempt');
+    const at = Date.now();
+    await p.addBot(userId, b, { claim: async () => {} });
+    assert.equal(box(), 'running');
+    assert.ok(Date.now() - at < 1000, 'and the next attempt needn\'t wait');
+    assert.equal((await p.runBot(userId, b, { event: { text: 'x' } })).result.status, 'succeeded');
+  }
 });

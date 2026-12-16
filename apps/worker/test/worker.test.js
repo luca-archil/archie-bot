@@ -276,6 +276,132 @@ test('a bot whose run lost its claim is stopped before it is called interrupted 
   assert.ok(end > starts[0] && end < starts[1]);
 });
 
+test("a worker that lost its run while Slack was slow leaves the next run's session and the sign-in alone", async (t) => {
+  let n = 0;
+  const next = randomUUID();
+  const w = await start(t, { bot: () => (++n === 1 ? { sessionId: randomUUID(), loginExpired: true } : { sessionId: next }) });
+  const { who, id } = await w.person('notes');
+  const p = cutOff('UPDATE runs');
+  let release;
+  const slow = { ...w.surfaces.slack, edit: async (...a) => { if (!release) await new Promise((r) => { release = r; }); return w.surfaces.slack.edit(...a); } };
+  const old = await w.work({ db: p, surfaces: { slack: slow }, leaseMs: 400 });
+  await w.send(w.fake.dmFrom(who, 'one', { ts: '17.1' }));
+  await until(() => release);
+  p.cut = true;
+  await w.work({ leaseMs: 400 });
+  await until(() => told(w, who, '17.1'));
+  await w.send(w.fake.dmFrom(who, 'two', { ts: '17.1b', thread_ts: '17.1' }));
+  await until(() => w.fake.texts(`D${who}`, '17.1').includes('did: two'));
+  await idle();
+  p.cut = false; // it reaches the database again, but the run isn't its own any more
+  release();
+  await old.stop({ graceMs: 2000 });
+  assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows[0].session_id, next);
+  assert.equal((await db.query('SELECT claude_signed_in FROM users WHERE id = $1', [id])).rows[0].claude_signed_in, true);
+});
+
+test('a worker that lost its run while a preview was on its way does not send the answer any more', async (t) => {
+  const w = await start(t, { bot: ({ say }) => say('thinking') });
+  const { who } = await w.person('notes');
+  const p = cutOff('UPDATE runs');
+  let release;
+  const edits = [];
+  const slow = { ...w.surfaces.slack, edit: async (m, text, o) => { edits.push(text); if (text === 'thinking') await new Promise((r) => { release = r; }); return w.surfaces.slack.edit(m, text, o); } };
+  const old = await w.work({ db: p, surfaces: { slack: slow }, leaseMs: 400 });
+  await w.send(w.fake.dmFrom(who, 'one', { ts: '18.1' }));
+  await until(() => release);
+  p.cut = true;
+  await w.work({ leaseMs: 400 });
+  await until(() => told(w, who, '18.1'));
+  release();
+  await old.stop({ graceMs: 2000 });
+  assert.deepEqual(edits, ['thinking']);
+  assert.ok(!w.fake.texts(`D${who}`, '18.1').includes('did: one'));
+});
+
+/** A Slack that answers "too many requests" to a message with this text, only after go(). */
+const slowDownOn = (w, text) => {
+  const s = { asked: 0, go: null };
+  s.slack = createSlack({ ...w.fake, fetch: async (url, init) => {
+    if (JSON.parse(init.body).text?.includes(text) && ++s.asked === 1) {
+      await new Promise((r) => { s.go = r; });
+      w.fake.slowDown(1);
+    }
+    return w.fake.fetch(url, init);
+  } });
+  return s;
+};
+
+for (const [text, ts] of [['On it', '20.1'], ['Waiting for something', '20.2'], ['needs an update', '20.3']]) {
+  test(`a worker that lost its run while Slack was slow does not send "${text}…" again`, async (t) => {
+    const w = await start(t);
+    const { who, id } = await w.person('notes');
+    const { run } = w.archil;
+    let stuck = ts === '20.2';
+    if (stuck) {
+      w.archil.run = async (sid, argv, o) => { if (stuck && argv[1] === 'end') throw new Error('no answer'); return run(sid, argv, o); };
+      const [{ id: botId }] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
+      await createPgStore(db).addLaunch({ handle: randomUUID(), userId: id, botId, sandboxId: (await createPgStore(db).getUser(id)).sandboxId, runId: 'x', leaseId: null });
+    }
+    if (ts === '20.3') await db.query("UPDATE users SET sandbox_image_id = 'older' WHERE id = $1", [id]);
+    const p = cutOff('UPDATE runs');
+    const s = slowDownOn(w, text);
+    const old = await w.work({ db: p, surfaces: { slack: s.slack }, leaseMs: 400 });
+    await w.send(w.fake.dmFrom(who, 'one', { ts }));
+    await until(() => s.go);
+    p.cut = true;
+    stuck = false;
+    await w.work({ leaseMs: 400 });
+    await until(() => told(w, who, ts));
+    const before = structuredClone(w.fake.messages);
+    s.go();
+    await old.stop({ graceMs: 2000 });
+    assert.equal(s.asked, 1);
+    assert.deepEqual(w.fake.messages, before);
+    assert.equal(w.runs.length, 0);
+  });
+}
+
+for (const [what, progress, refusedEdit] of [['and there was no message to edit', false, false], ['after the edit was refused', true, true]]) {
+  test(`when the first part of a long answer is posted without a clear answer, ${what}, the rest follows`, async (t) => {
+    const long = Array.from({ length: 900 }, (_, i) => `line ${i}`).join('\n');
+    const w = await start(t, { bot: () => ({ reply: long }) });
+    const { who, id } = await w.person('notes');
+    const { reply } = w.surfaces.slack;
+    const parts = w.surfaces.slack.parts(long);
+    const posted = [];
+    w.surfaces.slack.reply = async (to, text, o) => {
+      if (text === 'On it…') { if (progress) return reply(to, text, o); throw Object.assign(new Error('x'), { refused: true }); }
+      posted.push(text);
+      if (posted.length === 1) throw Object.assign(new Error('socket'), { refused: false });
+      return reply(to, text, o);
+    };
+    if (refusedEdit) w.surfaces.slack.edit = async () => { throw Object.assign(new Error('x'), { refused: true }); };
+    await w.work();
+    await w.send(w.fake.dmFrom(who, 'one', { ts: '21.1' }));
+    await idle();
+    assert.ok(parts.length > 2);
+    assert.deepEqual(posted, parts, 'each part once, in order');
+    assert.equal((await db.query('SELECT error FROM runs WHERE user_id = $1', [id])).rows[0].error, 'reply not delivered');
+  });
+}
+
+test('when the start of a long answer may not have arrived, the rest is posted, and the run says so', async (t) => {
+  const long = Array.from({ length: 900 }, (_, i) => `line ${i}`).join('\n');
+  const w = await start(t, { bot: () => ({ reply: long }) });
+  const { who, id } = await w.person('notes');
+  let n = 0;
+  w.surfaces.slack.edit = async () => { throw Object.assign(new Error('x'), { refused: n++ > 0 }); };
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'one', { ts: '19.1' }));
+  const parts = w.surfaces.slack.parts(long);
+  assert.ok(parts.length > 2);
+  await until(() => w.fake.texts(`D${who}`, '19.1').length === parts.length);
+  await idle();
+  assert.deepEqual(w.fake.texts(`D${who}`, '19.1').slice(1), parts.slice(1));
+  assert.equal((await db.query('SELECT error FROM runs WHERE user_id = $1', [id])).rows[0].error, 'reply not delivered');
+});
+
 test('what a dead worker or a dead sign-in left running is ended also when nobody writes again', async (t) => {
   const w = await start(t);
   const { who, id } = await w.person('notes');
@@ -337,6 +463,31 @@ test('one passing Slack failure on the last edit does not lose the answer', asyn
   await idle();
   assert.deepEqual(w.fake.texts(`D${who}`, '14.1'), ['did: hi']);
 });
+
+for (const [what, tries, bot] of [
+  ['and the next try is refused', ['lost', 'refused', 'ok']],
+  ['and every other try is refused', ['lost', 'refused', 'refused', 'refused']],
+  // The last preview already says all of it.
+  ['in a preview, and every last edit is refused', ['lost', 'refused', 'refused', 'refused', 'refused'], async ({ say }) => say('did: hi')],
+]) {
+  test(`an edit that went through but whose answer got lost, ${what}: the answer is not posted again`, async (t) => {
+    const w = await start(t, { bot });
+    const { who } = await w.person('notes');
+    const { edit } = w.surfaces.slack;
+    const left = [...tries];
+    w.surfaces.slack.edit = async (...a) => {
+      const how = left.shift();
+      if (how === 'refused') throw Object.assign(new Error('ratelimited'), { refused: true });
+      await edit(...a);
+      if (how === 'lost') throw Object.assign(new Error('socket'), { refused: false });
+    };
+    await w.work();
+    await w.send(w.fake.dmFrom(who, 'hi', { ts: '15.1' }));
+    await until(() => !left.length);
+    await idle();
+    assert.deepEqual(w.fake.texts(`D${who}`, '15.1'), ['did: hi']);
+  });
+}
 
 test('an event sent again gets what was decided the first time, and another chance if nothing was', async (t) => {
   const w = await start(t);

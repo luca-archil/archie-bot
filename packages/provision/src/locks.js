@@ -7,7 +7,8 @@
 //   hold()        throws unless the lease is certainly still ours. Call it right before starting anything in the sandbox
 //   act(fn)       for changes to the sandbox or disks. fn(send) makes each one with send(() => api.change()), which checks
 //                 the lease first. Until the answer is in, nobody else gets the lock, even if this holder is gone.
-//                 send.record(save) saves what an answer said, unless someone else has taken over by then
+//                 send.record(save) saves what an answer said, unless someone else has taken over by then.
+//                 act(fn, { claim }): claim() is also called before each change, and stops it by throwing
 //   leftover      an earlier holder's change was never answered. Look at the sandbox, then call reconciled()
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
@@ -19,7 +20,7 @@ import { randomUUID } from 'node:crypto';
  */
 export const sending = new AsyncLocalStorage();
 
-const plainSend = Object.assign((call) => call(), { record: (save) => save() });
+const plainAct = (work, { claim } = {}) => work(Object.assign(async (call) => { await claim?.(); return call(); }, { record: (save) => save() }));
 
 /** For one process. */
 export function createLocalLocks() {
@@ -31,7 +32,7 @@ export function createLocalLocks() {
       const id = randomUUID();
       live.add(id);
       try {
-        return await fn({ id, signal: new AbortController().signal, hold: async () => {}, act: (work) => work(plainSend), leftover: false, reconciled: async () => {} });
+        return await fn({ id, signal: new AbortController().signal, hold: async () => {}, act: plainAct, leftover: false, reconciled: async () => {} });
       } finally { live.delete(id); }
     });
   };
@@ -43,8 +44,8 @@ const NOW_MS = '(extract(epoch FROM clock_timestamp()) * 1000)';
 const CHANGING = 'change_id = $2 AND change_until > clock_timestamp()';
 const RUNNING = `(runs -> $2::uuid::text)::numeric > ${NOW_MS}`;
 const NO_CHANGE = '(change_until IS NULL OR change_until < clock_timestamp()) AND (busy_until IS NULL OR busy_until < clock_timestamp())';
-// While its sender is alive, a change on its way keeps its full grace.
-const STAY_BUSY = `busy_until = CASE WHEN busy_id = $2 THEN ${IN(4)} ELSE busy_until END`;
+// A change on its way keeps its full grace while its sender is alive. After that ($4 is 0) the time just runs out.
+const STAY_BUSY = `busy_until = CASE WHEN busy_id = $2 THEN greatest(busy_until, ${IN(4)}) ELSE busy_until END`;
 const SQL = {
   // Each is one UPDATE of one row whose condition reads only that row, so two processes can't both succeed.
   change: {
@@ -62,8 +63,8 @@ const SQL = {
   },
 };
 
-/** Archil said no: the change didn't happen. Anything else, a timeout or a 5xx, leaves it open. */
-const refused = (err) => err?.status >= 400 && err.status < 500 && err.status !== 408;
+/** Archil said no: the change didn't happen. That includes having no room for it. Anything else, a timeout or another 5xx, leaves it open. */
+export const saidNo = (status, code) => (status >= 400 && status < 500 && status !== 408) || (status === 503 && ['no_capacity', 'runtime_retryable'].includes(code));
 
 /**
  * For several processes on one database. Within a process, waiting is first come first served; between processes it
@@ -91,12 +92,13 @@ export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500, graceMs = 120_
     const lost = new AbortController();
     const gone = () => { if (!lost.signal.aborted) lost.abort(new Error("lost the lock on this user's sandbox")); return lost.signal.reason; };
     let over = false;
+    let acting = 0; // changes being made now
     let timer;
     // Given up on a little before the database does, measured from before the request, so there is no overlap.
     const giveUpAt = () => from + ttlMs * 0.8;
     const renew = async () => {
       const asked = Date.now();
-      if (!await did(sql.renew, ttlMs, graceMs)) return false;
+      if (!await did(sql.renew, ttlMs, acting ? graceMs : 0)) return false;
       from = Math.max(from, asked);
       return true;
     };
@@ -130,12 +132,25 @@ export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500, graceMs = 120_
       }
     };
     let open = false; // a change of ours that was never clearly answered: only time closes it
-    const act = async (work) => {
+    const act = async (work, { claim } = {}) => {
+      acting++;
+      try { return await changing(work, claim); } finally { acting--; }
+    };
+    const changing = async (work, claim) => {
       await mark();
       const send = async (call) => {
-        await mark();
-        const change = { check: mark, unclear: false };
-        try { return await sending.run(change, call); } catch (err) { if (!refused(err)) open = true; throw err; } finally {
+        let stopped; // by us, so not sent
+        // The claim last, and nothing to wait for after it: it could run out meanwhile. The lease is kept up by then.
+        const check = async () => {
+          try {
+            await mark();
+            await claim?.();
+            if (lost.signal.aborted || Date.now() >= giveUpAt()) throw gone();
+          } catch (err) { stopped = err; throw err; }
+        };
+        await check();
+        const change = { check, unclear: false };
+        try { return await sending.run(change, call); } catch (err) { if (err !== stopped && !saidNo(err?.status, err?.code)) open = true; throw err; } finally {
           // A later answer says nothing about an earlier request: that one may still be carried out.
           if (change.unclear) open = true;
         }

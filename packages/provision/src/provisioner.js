@@ -206,7 +206,7 @@ export function createProvisioner({
     return s;
   }
 
-  async function wake(user, lease) {
+  async function wake(user, lease, claim) {
     const look = async () => {
       const s = await ownedSandbox(user);
       if (!s) throw new Error(`user ${user.id} has no sandbox`);
@@ -216,7 +216,7 @@ export function createProvisioner({
     const { s, mounts } = await look();
     if (s.status === 'running') return assertUp(s, mounts);
     // Looked at again inside: a run in another process may have woken it while this one waited its turn.
-    return lease.act(async (send) => wakeFrom(user, await look(), send));
+    return lease.act(async (send) => wakeFrom(user, await look(), send), { claim });
   }
   async function wakeFrom(user, { s, bots, mounts }, send) {
     if (s.status === 'running') return assertUp(s, mounts);
@@ -232,12 +232,30 @@ export function createProvisioner({
     }
     throw new Error(`sandbox ${s.id} is ${s.status}; try again shortly`);
   }
-  /** Concurrent runs of one user share a single wake-up. */
-  function wakeOnce(user, lease) {
-    if (!waking.has(user.id)) {
-      waking.set(user.id, wake(user, lease).finally(() => waking.delete(user.id)));
+  /**
+   * Concurrent runs of one user share a single wake-up. It goes on for as long as one of them still has its claim (one
+   * without a claim always does), which is looked at before each change.
+   */
+  async function wakeOnce(user, lease, claim = async () => {}) {
+    for (;;) {
+      let w = waking.get(user.id);
+      if (!w) {
+        w = { claims: new Set(), gaveUp: null };
+        const { claims } = w;
+        w.done = wake(user, lease, async () => {
+          for (const c of claims) {
+            try { await c(); return; } catch (err) { claims.delete(c); w.gaveUp = err; }
+          }
+          throw w.gaveUp;
+        }).finally(() => waking.delete(user.id));
+        waking.set(user.id, w);
+      }
+      w.claims.add(claim);
+      try { return await w.done; } catch (err) {
+        if (err !== w.gaveUp) throw err;
+        await claim(); // the others had lost theirs; if ours is good, we wake it ourselves
+      }
     }
-    return waking.get(user.id);
   }
 
   /** One attempt to end a run in a running sandbox. True only when the sandbox confirms nothing of it is left. */
@@ -273,7 +291,7 @@ export function createProvisioner({
    * the sandbox the run was launched in. A paused one is resumed for it, since pausing keeps processes.
    * runId: only the launches of that run, and then one that is still someone's work isn't over either.
    */
-  async function settleEarlier(user, lease, { botId = null, runId = null } = {}) {
+  async function settleEarlier(user, lease, { botId = null, runId = null, claim } = {}) {
     if (lease.leftover) {
       // An earlier holder sent a change and never heard back. Its time is up; what matters is where it left the sandbox.
       const s = await ownedSandbox(user);
@@ -293,7 +311,7 @@ export function createProvisioner({
       let cause;
       try {
         let s = assertOwned(await api.getSandbox(run.sandboxId), user);
-        if (s?.status === 'paused' && s.id === user.sandboxId) s = await wakeOnce(user, lease);
+        if (s?.status === 'paused' && s.id === user.sandboxId) s = await wakeOnce(user, lease, claim);
         over = !s || DOWN.has(s.status) || await endRun(s.id, run.handle);
         if (over) await store.removeLaunch(run.handle);
       } catch (err) {
@@ -317,7 +335,7 @@ export function createProvisioner({
     try { await claim?.(); await lease.hold(); signal.throwIfAborted(); } catch (err) { throw new NotStarted('not started', { cause: err }); }
     let lost;
     const ended = new Promise((_, reject) => { lost = () => reject(signal.reason); signal.addEventListener('abort', lost, { once: true }); });
-    const check = async () => { signal.throwIfAborted(); await lease.hold(); };
+    const check = async () => { signal.throwIfAborted(); await lease.hold(); signal.throwIfAborted(); };
     return Promise.race([sending.run({ check }, start), ended]).finally(() => signal.removeEventListener('abort', lost));
   }
 
@@ -431,8 +449,8 @@ export function createProvisioner({
 
     /**
      * Create the bot's disk and mount it into the user's sandbox (a stop + cold start). `agents` is the text of its
-     * AGENTS.md (its job), written before the disk is mounted. claim: called once it is this call's turn; throws if the
-     * work isn't the caller's any more.
+     * AGENTS.md (its job), written before the disk is mounted. claim: called before each change; throws if the work isn't
+     * the caller's any more. Whoever has it then calls this again, which picks up from wherever this one stopped.
      */
     addBot: (userId, botId, { agents, claim } = {}) => exclusive(userId, (lease) => lease.act(async (send) => {
       await claim?.();
@@ -447,7 +465,7 @@ export function createProvisioner({
       if (agents !== undefined) await send(() => api.putFile(diskId, 'AGENTS.md', agents, { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 }));
       await restart(s, mountsFor(user, await store.listBotDisks(userId)), send);
       return { diskId, path: names.botPath(botId) };
-    })),
+    }, { claim })),
 
     /** Unmount the bot's disk (stop + cold start) and delete it. claim: as for addBot. */
     removeBot: (userId, botId, { claim } = {}) => exclusive(userId, (lease) => lease.act(async (send) => {
@@ -463,7 +481,7 @@ export function createProvisioner({
       const disk = await deleteOwnedDisk(bot.diskId, names.botDisk(botId), send);
       await send.record(() => store.updateBot(botId, { diskId: null }));
       return { disk };
-    })),
+    }, { claim })),
 
     /**
      * End what is left of work nobody is doing any more: one run's, or without runId all of the user's. Resolves once
@@ -481,7 +499,7 @@ export function createProvisioner({
      * can't be confirmed within settle.waitMs, the run is unresolved: `unresolved: true` next to its result, or an
      * UnresolvedRunError if there is none.
      * approvedOnly: refuse a sandbox whose image hasn't passed the gate. Set it wherever a real login or key is used.
-     * claim: called right before the bot is started; if it throws, it isn't. signal: ends the run.
+     * claim: called before each change that wakes the sandbox and right before the bot is started; if it throws, that doesn't happen. signal: ends the run.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
@@ -493,10 +511,12 @@ export function createProvisioner({
         if (!RUN_ID_RE.test(runId)) throw new TypeError(`bad run id: ${JSON.stringify(runId)}`);
         const user = await loadUser(userId);
         if (approvedOnly) needApproved(user.sandboxImageId);
-        await settleEarlier(user, lease, { botId });
+        await claim?.();
+        await settleEarlier(user, lease, { botId, claim });
         const ownKey = !!await claudeKey(userId);
         const t0 = Date.now();
-        const s = await wakeOnce(user, lease);
+        await claim?.();
+        const s = await wakeOnce(user, lease, claim);
         const wakeMs = Date.now() - t0;
         const botDir = names.botPath(botId);
         const handle = randomUUID();
