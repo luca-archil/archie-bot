@@ -117,7 +117,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
     async state(userId) {
       const u = await userRow(userId);
       const { rows } = await db.query('SELECT name, job, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
-      const { rows: [chat = null] } = await db.query('SELECT surface, workspace_id AS "workspaceId" FROM identities WHERE user_id = $1 ORDER BY created_at, surface LIMIT 1', [userId]);
+      const { rows: [chat = null] } = await db.query('SELECT surface, workspace_id AS "workspaceId" FROM identities WHERE user_id = $1 ORDER BY created_at, id LIMIT 1', [userId]);
       const doing = busy.get(userId) ?? null;
       return {
         name: u.display_name,

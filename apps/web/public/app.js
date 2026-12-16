@@ -53,19 +53,26 @@ const problem = (code) => notice(PROBLEMS[code] ?? PROBLEMS.failed);
 const draw = (id, svg) => { if ($(id).dataset.drawn !== svg) { $(id).innerHTML = svg; $(id).dataset.drawn = svg; } };
 const look = (index) => figures.bots[index % figures.bots.length];
 
+/** Ask the server. An answer that comes after the person signed out is dropped: it belongs to the session that ended. */
 async function call(path, body) {
+  const mine = session;
+  const ended = () => { if (mine !== session) throw Object.assign(new Error(), { code: 'signed_out' }); };
   let res;
   try {
     res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
   } catch {
+    ended();
     throw Object.assign(new Error(), { code: 'failed' });
   }
   const data = await res.json().catch(() => ({}));
+  ended();
   if (!res.ok) throw Object.assign(new Error(), { code: data.error });
   return data;
 }
 
 let state = null;
+let session = 0; // goes up when the person's session ends
+let asked = 0; // which look at the server is the newest
 let wakes = null; // what is set to wake the bots; null: not known
 let timer = 0;
 let working = false;
@@ -82,12 +89,16 @@ const unfolded = new Set();
 async function act(fn, doing = '') {
   if (working) return;
   working = true;
+  const mine = session;
   const from = document.activeElement;
   const was = shown;
   notice();
   $('doing').textContent = doing;
   render();
-  try { await fn(); } catch (err) { problem(err.code); }
+  let code = null;
+  try { await fn(); } catch (err) { code = err.code ?? 'failed'; }
+  if (mine !== session) return;
+  if (code) problem(code);
   working = false;
   $('doing').textContent = '';
   await refresh();
@@ -100,25 +111,56 @@ async function act(fn, doing = '') {
 
 async function refresh() {
   clearTimeout(timer);
+  const mine = ++asked;
   try {
-    state = await call('/api/state');
-    wakes = state.bots.length ? await call('/api/triggers/list', {}).then((r) => r.triggers ?? null, () => null) : null;
+    const now = await call('/api/state');
+    if (mine !== asked) return;
+    state = now;
     if (offline) notice();
     offline = false;
   } catch (err) {
+    if (mine !== asked) return;
     if (err.code === 'signed_out') { welcome(state ? PROBLEMS.signed_out : OPEN_LINK); return; }
     if (!state) { welcome(PROBLEMS.failed, 'That didn’t work.'); show('retry', true); return; }
     offline = true;
     problem(err.code);
   }
   render();
-  if (state?.machine === 'starting') timer = setTimeout(refresh, 2000);
+  if (state.machine === 'starting') timer = setTimeout(refresh, 2000);
+  if (state.bots.length) lookAtWakes(mine);
+}
+
+/** When the bots wake, which the page can do without: nothing waits for it. */
+async function lookAtWakes(mine) {
+  const found = await call('/api/triggers/list', {}).then((r) => r.triggers ?? null, () => null);
+  if (mine !== asked) return;
+  wakes = found;
+  render();
+}
+
+/** Nothing of the person stays on the page, and nothing still on its way can bring it back. */
+function forget() {
+  session++;
+  asked++;
+  clearTimeout(timer);
+  if (terminalOpen) $('login-cancel').onclick();
+  terminalOpen = false;
+  state = wakes = want = failure = made = finishing = null;
+  working = offline = false;
+  unfolded.clear();
+  for (const id of ['key', 'bot-name', 'bot-job']) $(id).value = '';
+  for (const id of ['bot-templates', 'bots', 'terminal']) $(id).replaceChildren();
+  for (const id of ['doing', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say']) $(id).textContent = '';
+  $('ready-open').removeAttribute('href');
+  delete $('bots').dataset.drawn;
 }
 
 function welcome(text, title) {
-  state = null;
-  want = failure = made = finishing = null;
-  clearTimeout(timer);
+  forget();
+  greet(text, title);
+}
+/** The welcome screen with these words. */
+function greet(text, title) {
   $('welcome-title').textContent = title ?? 'Meet your bots.';
   $('welcome-text').textContent = text;
   $('crew').classList.toggle('one', !!title);
@@ -217,7 +259,7 @@ function renderClaude() {
   show('terminal-box', terminalOpen);
   show('check', open && !terminalOpen && (claude.checkedAt !== null || key));
   show('key-remove', key && !terminalOpen && ['ready', 'old'].includes(state.machine));
-  show('bot-first', !signInOpen && !bots.length);
+  show('bot-first', !bots.length && !terminalOpen && state.machine === 'ready' && (!signInOpen || claude.signedIn));
   draw('claude-figure', failed ? figures.oops : figures.machine);
   return failed ? 'coral' : 'sun';
 }
@@ -234,7 +276,7 @@ function renderBot() {
   $('bot-unfinished').textContent = again >= 0 ? `${finishing} isn’t finished yet. Check its job and create it again.` : '';
   show('bot-unfinished', again >= 0);
   $('bot-name').readOnly = again >= 0;
-  show('bot-cancel', bots.length > 0);
+  $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
   if (!$('bot-templates').children.length) {
     for (const t of [...templates, { id: '', title: 'Describe it myself' }]) {
       const label = document.createElement('label');
@@ -301,15 +343,16 @@ function renderHome() {
   $('home-alert-do').textContent = button ?? '';
   $('home-alert-do').onclick = run ?? null;
 
-  const now = JSON.stringify([bots, wakes, machine, new Date().toDateString()]);
-  if ($('bots').dataset.drawn === now) return 'paper'; // keeps the place of someone who is reading or tabbing
+  const now = JSON.stringify([bots, machine]);
+  const wakesShown = () => { [...$('bots').querySelectorAll('.wakes')].forEach((p, i) => { p.textContent = bots[i].ready ? wakeText(bots[i].name) : 'Not finished yet'; }); return 'paper'; };
+  if ($('bots').dataset.drawn === now) return wakesShown(); // keeps the place of someone who is reading or tabbing
   $('bots').dataset.drawn = now;
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
   $('bots').replaceChildren(...bots.map((b, i) => {
     const { figure, colour } = look(i);
     const card = Object.assign(document.createElement('article'), { className: `bot ${colour}` });
     add(card, 'h2', '', b.name);
-    add(card, 'p', 'wakes', b.ready ? wakeText(b.name) : 'Not finished yet');
+    add(card, 'p', 'wakes', '');
     const job = add(card, 'p', 'job', b.job);
     if (b.job.length > 320) {
       const more = add(card, 'button', 'quiet small', '');
@@ -334,7 +377,7 @@ function renderHome() {
     add(card, 'button', 'small', 'Make another bot').onclick = () => makeBot();
     $('bots').append(card);
   }
-  return 'paper';
+  return wakesShown();
 }
 
 /** When a bot wakes by itself next, from what is really set up for it. */
@@ -407,9 +450,14 @@ function login() {
   });
 }
 
-const provision = () => act(() => call('/api/provision', {}));
+const provision = () => act(() => {
+  state = { ...state, machine: 'starting' }; // shown at once; the look at the server after this says how it really is
+  render();
+  return call('/api/provision', {});
+}, state.bots.length ? '' : 'Working on your machine…');
 const dropKey = () => act(async () => { await call('/api/claude/key/remove', {}); failure = null; });
 const home = () => { want = null; failure = null; finishing = null; notice(); render(); };
+const toClaude = () => { want = 'claude'; failure = null; notice(); render(); };
 $('machine-start').onclick = provision;
 $('retry').onclick = refresh;
 $('login').onclick = () => act(async () => {
@@ -429,10 +477,10 @@ $('key-form').onsubmit = (e) => {
   $('key').value = '';
   act(async () => tell(await call('/api/claude/key', { key })), 'Checking the key with Anthropic…');
 };
-$('bot-first').onclick = () => makeBot();
+$('bot-first').onclick = () => { want = 'bot'; notice(); render(); }; // what was typed before going back is still there
 $('bot-name').oninput = typed;
 $('bot-job').oninput = typed;
-$('bot-cancel').onclick = home;
+$('bot-cancel').onclick = () => { if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = (e) => {
   e.preventDefault();
   const bot = { name: $('bot-name').value, template: template(), job: $('bot-job').value };
@@ -447,12 +495,12 @@ $('bot-form').onsubmit = (e) => {
 $('ready-more').onclick = () => makeBot();
 $('ready-home').onclick = home;
 $('to-home').onclick = home;
-$('to-claude').onclick = () => { want = 'claude'; failure = null; notice(); render(); };
-$('logout').onclick = async () => { // also while a sign-in is open, which it ends
-  if (terminalOpen) $('login-cancel').onclick();
-  try { await call('/api/logout', {}); } catch (err) { problem(err.code); await refresh(); return; }
-  notice();
-  welcome(OPEN_LINK, 'You’re signed out.');
+$('to-claude').onclick = toClaude;
+$('logout').onclick = async () => { // also while a sign-in or anything else is going on, which it ends
+  welcome('', 'Signing out…');
+  draw('crew', figures.asleep);
+  try { await call('/api/logout', {}); } catch (err) { await refresh(); if (state) { problem(err.code); return; } }
+  if ($('retry').hidden) welcome(OPEN_LINK, 'You’re signed out.');
 };
 window.addEventListener('resize', typed);
 
@@ -468,7 +516,7 @@ if (token) {
     try { location.assign((await call('/api/connect', { token })).url); } catch (err) { stopped(err.code); }
   };
 } else {
-  const slow = setTimeout(() => { welcome('', 'One moment…'); draw('crew', figures.asleep); }, 400);
+  const slow = setTimeout(() => { if (!state) { greet('', 'One moment…'); draw('crew', figures.asleep); } }, 400);
   await refresh();
   clearTimeout(slow);
   if (came) { if (state) problem(came); else stopped(came); }
