@@ -46,7 +46,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
   const fake = {
     appId, self, botToken, publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
     messages, calls, channels, commands, sessions, seen, sign, dmOf,
-    /** What the person sees after a command: `request` as command() made it. */
+    /** What only that person sees after a command or press: `request` as command() or press() made it. */
     answerTo: (request) => answers.get(JSON.parse(request.body).token)?.content ?? null,
     texts: (channel) => messages.filter((m) => m.channel === channel).map((m) => m.text),
     slowDown(times) { busy = times; },
@@ -114,7 +114,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       if (path === '/gateway/bot') return answer({ url: fake.url, shards: 1 });
       if (path === '/users/@me/channels') return answer({ id: dmOf(body.recipient_id), type: 1 });
       if (path === `/applications/${appId}/commands`) { commands.set(body.name, body); return answer({ id: '1', ...body }); }
-      const hook = /^\/webhooks\/(\d+)\/(\w+)\/messages\/@original$/.exec(path);
+      const hook = /^\/webhooks\/(\d+)\/(\w+)(\/messages\/@original)?$/.exec(path);
       if (hook) { if (body.content.length > 2000) return no(50035); answers.set(hook[2], body); return answer({ id: '1' }); }
       const [, channel, what, message, threads] = /^\/channels\/(\d+)(?:\/(messages)(?:\/(\d+)(\/threads)?)?)?$/.exec(path) ?? [];
       const c = channels.get(channel);

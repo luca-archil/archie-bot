@@ -17,7 +17,7 @@ const INTENTS = (1 << 0) | (1 << 9) | (1 << 12); // servers, messages there, dir
 const NO_EMBEDS = 1 << 2; // also: Discord doesn't open the links in it, which may work only once
 const ONLY_THEM = 1 << 6;
 const NO_PINGS = { parse: [] };
-const REFUSALS = [400, 401, 403, 404, 405, 429]; // the answers of Discord itself that mean nothing was done
+const REFUSALS = [400, 401, 403, 404, 405]; // the answers of Discord itself that mean nothing was done
 const LONGEST_WAIT_S = 30;
 const IN_THREAD = [10, 11, 12]; // kinds of channel that are a thread
 const COMMAND = {
@@ -65,16 +65,17 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
       });
       const answer = await res.json().catch(() => null);
       // Only "too many requests" is tried again: after any other failure the message may be there already.
-      const s = Number(answer?.retry_after ?? res.headers.get('retry-after') ?? 1);
-      if (res.status === 429 && tries < 3 && !(s > LONGEST_WAIT_S)) { // longer than that isn't worth it to whoever waits
-        await new Promise((r) => { setTimeout(r, (s >= 0 ? s : 1) * 1000); });
+      // And only when Discord itself says so: something in between may say it after Discord took the message.
+      const slow = res.status === 429 && answer?.retry_after >= 0 && typeof answer.retry_after === 'number' && typeof answer.global === 'boolean';
+      if (slow && tries < 3 && answer.retry_after <= LONGEST_WAIT_S) { // longer than that isn't worth it to whoever waits
+        await new Promise((r) => { setTimeout(r, answer.retry_after * 1000); });
         await check?.();
         continue;
       }
       if (res.ok) return answer;
       // refused: Discord itself said no, so nothing was done. Anything unclear may have been done.
       const code = Number.isInteger(answer?.code) ? answer.code : null;
-      throw Object.assign(new Error(`Discord ${method}: ${code ?? `HTTP ${res.status}`}`), { code, refused: REFUSALS.includes(res.status) && (code !== null || (res.status === 429 && typeof answer?.retry_after === 'number')) });
+      throw Object.assign(new Error(`Discord ${method}: ${code ?? `HTTP ${res.status}`}`), { code, slow, refused: slow || (REFUSALS.includes(res.status) && code !== null) });
     }
   }
   const id = (x) => { if (!/^\d{1,20}$/.test(String(x))) throw Object.assign(new TypeError('not a Discord id'), { refused: true }); return x; };
@@ -147,19 +148,23 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
       }
       const action = i.data?.custom_id;
       if (i.type !== 3 || i.data.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
-      return { kind: 'press', dedupeKey: `discord:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } };
+      return remember({ kind: 'press', dedupeKey: `discord:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
     },
     /** Only for what we ignore. The rest has three seconds to be answered, so that is done first. */
     answer: (text) => ({ type: 4, data: body(fit(text || FAILED), { flags: NO_EMBEDS | ONLY_THEM }) }),
     defer: (incoming) => (incoming.kind === 'press' ? { type: 6 } : { type: 5, data: { flags: ONLY_THEM } }),
-    async finish(incoming, text) {
-      if (incoming.kind === 'press') return;
+    async finish(incoming, text, failed = false) {
+      const pressed = incoming.kind === 'press';
+      if (pressed && !failed) return; // the card itself shows what came of it
       const token = tokens.get(incoming);
       if (!/^[\w-]+$/.test(token ?? '')) throw new TypeError('no token to answer with');
-      // Doing this twice is the same as once. Discord may not know of the command's first answer yet.
+      const hook = `/webhooks/${id(appId)}/${token}`;
+      // Discord may not know of our first answer yet, so it is tried again. Editing twice is the same as once; a new message isn't.
       for (let tries = 0; ; tries++) {
-        try { return void await call('PATCH', `/webhooks/${id(appId)}/${token}/messages/@original`, body(fit(text || FAILED))); } catch (err) {
-          if (tries >= 3) throw err;
+        try {
+          return void await (pressed ? call('POST', hook, body(FAILED, { flags: NO_EMBEDS | ONLY_THEM })) : call('PATCH', `${hook}/messages/@original`, body(fit(text || FAILED))));
+        } catch (err) {
+          if (tries >= 3 || err.slow || (pressed && !err.refused)) throw err;
           await new Promise((r) => { setTimeout(r, 250 * 4 ** tries); });
         }
       }

@@ -37,8 +37,8 @@ export class NotFromSurface extends Error {}
  *   request. text: what a command says, to that person only
  * @property {(incoming: Incoming) => object} [defer]   for a service that gives up on a request within seconds: the JSON
  *   body that says we have it, sent before anything is done. Then finish() is called instead of answer()
- * @property {(incoming: Incoming, text: string|null) => Promise<void>} [finish]   with defer: what answer() would have
- *   said. null: it failed, or there is nothing to say
+ * @property {(incoming: Incoming, text: string|null, failed?: boolean) => Promise<void>} [finish]   with defer: what
+ *   answer() would have said. failed: it wasn't done, and the person has to be told, whatever they did
  * @property {(onIncoming: (m: Incoming) => Promise<string|null>) => () => Promise<void>} [listen]   for a service that
  *   sends events over a live connection: opens it, and returns what closes it
  * @property {(text: string) => string[]} parts   cut a long text into messages of a size it takes, at least one

@@ -36,15 +36,22 @@ test('a command and a press are answered before anything is done, and what came 
   await until(() => go);
   go();
   await until(() => order.filter((x) => x === 'later').length === 2);
+  assert.equal(w.fake.calls.length, 1, 'a press that worked says nothing more');
 });
 
-test('when it fails after that, the person is told', async (t) => {
+test('when it fails after that, the person is told, after a press too, and the card stays as it is', async (t) => {
   const w = await start(t, async () => { throw new Error('database away'); });
   const r = w.fake.command('1', 'list');
   assert.equal((await w.send(r)).type, 5);
   await until(() => w.fake.answerTo(r));
   assert.match(w.fake.answerTo(r), /didn't work/);
-  assert.deepEqual(w.logged, ['request failed']);
+  const p = w.fake.press('1', 'a', { id: '1', channel: '300' });
+  assert.deepEqual(await w.send(p), { type: 6 });
+  await until(() => w.fake.answerTo(p));
+  assert.match(w.fake.answerTo(p), /didn't work/);
+  const [method, path, body] = w.fake.calls.at(-1);
+  assert.deepEqual([method, path.includes('@original'), body.flags & 64], ['POST', false, 64], 'a message only they see');
+  assert.deepEqual(w.logged, ['request failed', 'request failed']);
 });
 
 test('nothing is done for a request Discord has given up on', async (t) => {

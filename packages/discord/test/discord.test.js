@@ -91,9 +91,12 @@ test('discord: told to wait, it asks whether it still should; errors say whether
   await assert.rejects(discord.post({ channelId: '300' }, 'late', { check: () => { throw new Error('lost'); } }), /lost/);
   assert.deepEqual(fake.texts('300'), ['hi']);
   for (const [status, text, refused] of [[403, '{"code":50013}', true], [403, '{}', false], [404, 'oops', false], [408, '{"code":0}', false], [500, '{}', false], [502, '{"code":10003}', false],
-    [429, '{"retry_after":60}', true]]) {
-    const d = createDiscord({ ...fake, fetch: async () => new Response(text, { status }) });
+    [429, '{"retry_after":60,"global":false}', true],
+    [429, 'slow down', false], [429, '{}', false], [429, '{"code":0}', false], [429, '{"retry_after":0}', false], [429, '{"retry_after":"0","global":false}', false]]) {
+    let sent = 0;
+    const d = createDiscord({ ...fake, fetch: async () => { sent++; return new Response(text, { status, headers: { 'retry-after': '0' } }); } });
     await assert.rejects(d.post({ channelId: '300' }, 'x'), (err) => err.refused === refused && !err.message.includes(fake.botToken));
+    assert.equal(sent, 1, `${status} ${text}`);
   }
 });
 
@@ -124,4 +127,16 @@ test('discord: an unclear answer about a thread never leads to a second message'
   } });
   await assert.rejects(unclear.reply({ channelId: '300', threadId: '56' }, 'two'), (err) => err.refused, 'only the thread is unclear');
   assert.equal(fake.messages.length, 1);
+});
+
+test('discord: what follows a command or a press waits as Discord asks, and a notice is never doubled', async () => {
+  const fake = createFakeDiscord();
+  for (const [kind, status, text, times] of [['command', 429, '{"retry_after":60,"global":false}', 1], ['press', 429, '{"retry_after":60,"global":false}', 1], ['press', 502, 'oops', 1], ['command', 502, 'oops', 2], ['press', 404, '{"code":10015}', 2]]) {
+    let sent = 0;
+    // receive() and finish() have to be the same adapter's, as it keeps the token.
+    const d = createDiscord({ ...fake, fetch: async (url, init) => (++sent < 2 ? new Response(text, { status }) : fake.fetch(url, init)) });
+    const incoming = await receive(d, kind === 'command' ? fake.command('1', 'list') : fake.press('1', 'a', { channel: '300', id: '9' }));
+    await (times === 1 ? assert.rejects(d.finish(incoming, null, true)) : d.finish(incoming, null, true));
+    assert.equal(sent, times, `${kind} ${status}`);
+  }
 });
