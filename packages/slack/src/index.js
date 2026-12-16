@@ -140,7 +140,7 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
       };
     },
 
-    answer: (text) => ({ response_type: 'ephemeral', text: escape(text) }),
+    answer: (text) => (text ? { response_type: 'ephemeral', text: escape(text) } : {}),
     parts: (text) => split(text),
 
     /** Post in a thread. Returns what edit() needs. */

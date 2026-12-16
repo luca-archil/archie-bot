@@ -1,0 +1,145 @@
+// The gateway with the real router and database, and fakes for the chat services.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { randomBytes } from 'node:crypto';
+import { allowList, assertImplements, loadConfig, NotFromSurface, SURFACE_METHODS } from '@archie/core';
+import { migrateUp } from '@archie/db';
+import { createGateway } from '@archie/gateway';
+import { createRouter } from '@archie/gateway/router';
+import { createSlack } from '@archie/slack';
+import { createFakeSlack } from '@archie/slack/fake';
+import { openTestDb } from '../../../packages/db/test/helpers.js';
+
+let db;
+before(async () => { db = await openTestDb(); await migrateUp(db); });
+after(() => db.close());
+const id = () => String(BigInt(`0x${randomBytes(6).toString('hex')}`) + 10_000_000n);
+
+/** A chat service that isn't Slack: its own paths, signature, answers and size of messages. */
+function fakeDiscord() {
+  const posted = [];
+  const put = (how) => async (to, text) => { posted.push({ how, to, text }); return { channelId: to.channelId ?? `dm-${to.externalUserId}`, messageId: String(posted.length) }; };
+  return assertImplements('Surface', {
+    name: 'discord', posted, paths: ['/discord/interactions'],
+    async receive({ headers, raw }) {
+      if (headers['x-fake-signature'] !== 'ok') throw new NotFromSurface();
+      const m = JSON.parse(raw);
+      return m.ping ? { type: 1 } : m.ignore ? null : { surface: 'discord', workspaceId: '', ...m };
+    },
+    answer: (text, incoming) => (text ? { type: 4, data: text } : { type: incoming?.kind === 'press' ? 6 : 5 }),
+    parts: (x) => [x], reply: put('reply'), post: put('post'), card: put('card'), whisper: put('whisper'), dm: put('dm'), edit: put('edit'),
+  }, SURFACE_METHODS);
+}
+
+async function start(t, o = {}) {
+  const fake = createFakeSlack();
+  const discord = fakeDiscord();
+  const surfaces = { slack: createSlack({ ...fake, fetch: fake.fetch }), discord };
+  const logged = [];
+  const route = createRouter({ db, surfaces, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, ...o });
+  const server = createGateway(loadConfig({}), { surfaces, route, log: (...x) => logged.push(JSON.stringify(x)) });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const toDiscord = async (body, signature = 'ok') => {
+    const res = await fetch(`${base}/discord/interactions`, { method: 'POST', headers: { 'x-fake-signature': signature }, body: JSON.stringify(body) });
+    return [res.status, await res.json()];
+  };
+  const toSlack = async (r, path = 'interactions') => { const res = await fetch(`${base}/slack/${path}`, r); return [res.status, await res.json()]; };
+  return { fake, discord, toDiscord, toSlack, logged };
+}
+/** Someone with an account and a finished bot. */
+async function person(surface, externalUserId, workspaceId = surface === 'slack' ? 'T1' : '') {
+  const { rows: [user] } = await db.query("INSERT INTO users (claude_signed_in, sandbox_id) VALUES (true, $1) RETURNING id", [`s-${id()}`]);
+  await db.query('INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, $2, $3, $4)', [user.id, surface, workspaceId, externalUserId]);
+  await db.query("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, 'notes', 'be notes', now())", [user.id]);
+  return user.id;
+}
+const count = async (table, where = 'true', params = []) => (await db.query(`SELECT count(*)::int AS n FROM ${table} WHERE ${where}`, params)).rows[0].n;
+const until = async (ok) => { for (let i = 0; i < 300; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail('never happened'); };
+
+test('a second chat service works with no change to the gateway or the router', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const user = await person('discord', who);
+  assert.deepEqual(await w.toDiscord({ ping: true }), [200, { type: 1 }]);
+  assert.deepEqual(await w.toDiscord({ ignore: true }), [200, { type: 5 }]);
+  assert.deepEqual(await w.toDiscord({ ping: true }, 'bad'), [401, { ok: false, error: 'not from discord' }]);
+  const m = { kind: 'message', dedupeKey: `d:${who}:1`, externalUserId: who, channelId: 'c', threadId: 't', private: true, text: 'hello' };
+  await Promise.all([w.toDiscord(m), w.toDiscord(m)]);
+  const { rows } = await db.query('SELECT event, reply_to FROM runs WHERE user_id = $1', [user]);
+  assert.deepEqual(rows, [{ event: { kind: 'message', text: 'hello' }, reply_to: { surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't' } }]);
+  assert.deepEqual(await w.toDiscord({ kind: 'command', dedupeKey: `d:${who}:2`, externalUserId: who, text: 'list' }), [200, { type: 4, data: 'notes: be notes' }]);
+});
+
+test('commands: a new one is a line in a list; it gets the person, their bots and the id of the request', async (t) => {
+  const got = [];
+  const extra = { name: 'remind', aliases: ['reminder'], help: '/archie remind <when>', run: async (o) => { got.push(o); return { answer: `ok ${o.args}` }; } };
+  const w = await start(t, { commands: [extra] });
+  const who = id();
+  const user = await person('discord', who);
+  const command = async (n, text) => (await w.toDiscord({ kind: 'command', dedupeKey: `d:${who}:${n}`, externalUserId: who, text }))[1].data;
+  assert.equal(await command(1, 'reminder at 9 "x"'), 'ok at 9 "x"');
+  assert.equal(await command(1, 'reminder at 9 "x"'), 'ok at 9 "x"');
+  assert.equal(got.length, 1, 'one that comes again gets the answer there is');
+  assert.deepEqual([got[0].user.id, got[0].bots.map((b) => b.name), got[0].requestId], [user, ['notes'], `d:${who}:1`]);
+  assert.match(await command(2, ''), /\/archie remind <when>/);
+});
+
+test('a press reaches its handler once even when sent twice, and an unsigned one is refused', async (t) => {
+  const got = [];
+  const keep = { name: 'keep', handles: (a) => a.startsWith('keep:'), run: async (o) => { got.push(o); return 'Kept.'; } };
+  const w = await start(t, { presses: [keep] });
+  const who = `U${id()}`;
+  const user = await person('slack', who);
+  const card = { channel: `D${who}`, ts: '1.1', thread: null, text: 'Keep?', edits: [], blocks: [{}] };
+  w.fake.messages.push(card);
+  const press = w.fake.press(who, 'keep:1', card);
+  assert.deepEqual(await Promise.all([w.toSlack(press), w.toSlack(press)]), [[200, {}], [200, {}]]);
+  assert.deepEqual(await w.toSlack(press), [200, {}]);
+  await until(() => card.text === 'Kept.');
+  assert.deepEqual([got.length, got[0].user.id, got[0].action, card.edits, card.blocks], [1, user, 'keep:1', ['Kept.'], []]);
+  assert.equal((await w.toSlack({ ...press, headers: { 'content-type': press.headers['content-type'] } }))[0], 401);
+  assert.equal((await w.toSlack(createFakeSlack().press(who, 'keep:1', card)))[0], 401);
+  assert.deepEqual(await w.toSlack(w.fake.press(who, 'other:1', card)), [200, {}], 'a button nobody knows does nothing');
+  assert.deepEqual(await w.toSlack(w.fake.press(`U${id()}`, 'keep:1', card)), [200, {}], 'nor does someone without an account');
+  assert.equal(got.length, 1);
+});
+
+test('someone who isn\'t on the list gets no bot, no run and no link, and their presses do nothing; with no list that is everyone', async (t) => {
+  const pressed = [];
+  const presses = [{ name: 'any', handles: () => true, run: async () => { pressed.push(1); return null; } }];
+  const who = `U${id()}`;
+  const user = await person('slack', who); // has an account, so only the list stands in the way
+  for (const [why, allowed] of [['others listed', allowList(['slack:UOTHER', `discord:${who.slice(1)}`])], ['empty list', allowList([])], ['nothing said', undefined]]) {
+    const w = await start(t, { allowed, presses });
+    const before = [await count('users'), await count('connect_links')];
+    const invited = new RegExp(`only for people who were invited.*slack:${who}`);
+    assert.match((await w.toSlack(w.fake.command(who, 'new extra "be extra"'), 'commands'))[1].text, invited, why);
+    assert.match((await w.toSlack(w.fake.command(who, 'list'), 'commands'))[1].text, invited, why);
+    await w.toSlack(w.fake.dmFrom(who, 'hello'), 'events');
+    await w.toSlack(w.fake.mention(who, 'hello'), 'events');
+    await until(() => w.fake.messages.length === 2);
+    for (const m of w.fake.messages) assert.match(m.text, invited, why);
+    assert.equal(w.fake.messages.find((m) => m.channel === 'C1').only, who, 'in a channel only they see it');
+    await w.toSlack(w.fake.press(who, 'x', { channel: 'C1', ts: '1.1' }));
+    assert.deepEqual([await count('runs', 'user_id = $1', [user]), await count('chores', 'user_id = $1', [user]), pressed.length], [0, 0, 0], why);
+    assert.deepEqual([await count('users'), await count('connect_links')], before, why);
+  }
+  const w = await start(t, { allowed: allowList([`slack:${who}`]), presses });
+  await w.toSlack(w.fake.dmFrom(who, 'hello'), 'events');
+  await w.toSlack(w.fake.press(who, 'x', { channel: 'C1', ts: '1.1' }));
+  assert.deepEqual([await count('runs', 'user_id = $1', [user]), pressed.length], [1, 1], 'control: listed');
+});
+
+test('without an Archil key archie says it isn\'t open yet', async (t) => {
+  const env = { ARCHIL_REGION: 'r', ARCHIE_SANDBOX_IMAGE_ID: 'i', ARCHIE_GATE_PASSED_IMAGE_ID: 'i' };
+  const who = `U${id()}`;
+  await person('slack', who);
+  const closed = await start(t, { botsOn: loadConfig(env).archil.ready });
+  assert.match((await closed.toSlack(closed.fake.command(who, 'list'), 'commands'))[1].text, /isn't open yet/);
+  const open = await start(t, { botsOn: loadConfig({ ...env, ARCHIL_API_KEY: 'fake' }).archil.ready });
+  assert.equal((await open.toSlack(open.fake.command(who, 'list'), 'commands'))[1].text, 'notes: be notes');
+});

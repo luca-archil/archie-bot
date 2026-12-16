@@ -1,15 +1,15 @@
-// Gateway: the stateless HTTP entry point for chat surfaces: a health check, and Slack's events and commands.
+// Gateway: the stateless HTTP entry point for chat surfaces: a health check, and what they send.
 import http from 'node:http';
-import { NotFromSlack } from '@archie/slack';
+import { NotFromSurface } from '@archie/core';
 
 const BODY_MAX = 256 * 1024;
 
 /**
  * @param {{ missing: readonly string[] }} config
- * @param {{ slack?: import('@archie/core').Surface|null, route?: ReturnType<typeof import('./router.js').createRouter>,
- *   log?: (event: string, fields?: Record<string, string>) => void }} [o]   without slack, its paths don't exist
+ * @param {{ surfaces?: Record<string, import('@archie/core').Surface>, route?: ReturnType<typeof import('./router.js').createRouter>,
+ *   log?: (event: string, fields?: Record<string, string>) => void }} [o]   the paths of a surface that isn't there don't exist
  */
-export function createGateway(config, { slack = null, route, log = () => {} } = {}) {
+export function createGateway(config, { surfaces = {}, route, log = () => {} } = {}) {
   return http.createServer((req, res) => {
     let url;
     try {
@@ -22,30 +22,31 @@ export function createGateway(config, { slack = null, route, log = () => {} } = 
       // Names of unset inputs only, never values.
       return send(res, 200, { ok: true, service: 'gateway', missingConfig: config.missing });
     }
-    if (slack && req.method === 'POST' && ['/slack/events', '/slack/commands'].includes(url.pathname)) {
+    const surface = req.method === 'POST' && Object.values(surfaces).find((s) => s.paths.includes(url.pathname));
+    if (surface) {
       // The log gets what kind of error it was, never what someone wrote.
-      return fromSlack(req, res).catch((err) => {
-        log('slack request failed', { error: err.name });
-        if (!res.headersSent) send(res, 500, { ok: false, error: 'failed' }); // Slack sends the event again
+      return from(surface, req, res).catch((err) => {
+        log('request failed', { surface: surface.name, error: err.name });
+        if (!res.headersSent) send(res, 500, { ok: false, error: 'failed' }); // the service sends the event again
       });
     }
     return send(res, 404, { ok: false, error: 'not found' });
   });
 
-  async function fromSlack(req, res) {
+  async function from(surface, req, res) {
     const raw = await read(req);
     if (!raw) return send(res, 413, { ok: false, error: 'too large' });
     let incoming;
     try {
-      incoming = await slack.receive({ headers: req.headers, raw });
+      incoming = await surface.receive({ headers: req.headers, raw });
     } catch (err) {
-      if (err instanceof NotFromSlack) return send(res, 401, { ok: false, error: 'not from Slack' });
+      if (err instanceof NotFromSurface) return send(res, 401, { ok: false, error: `not from ${surface.name}` });
       throw err;
     }
-    if (!incoming) return send(res, 200, {});
-    if ('challenge' in incoming) return send(res, 200, { challenge: incoming.challenge });
+    if (!incoming) return send(res, 200, surface.answer(null, null));
+    if (!incoming.kind) return send(res, 200, incoming);
     const { answer, later } = await route(incoming);
-    send(res, 200, answer ? { response_type: 'ephemeral', text: answer.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') } : {});
+    send(res, 200, surface.answer(answer ?? null, incoming));
     await later?.().catch((err) => log('could not answer', { error: err.message }));
   }
 }

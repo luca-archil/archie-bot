@@ -30,10 +30,11 @@ export class NotFromSurface extends Error {}
  * @typedef {object} Surface
  * @property {string} name
  * @property {readonly string[]} paths   the web paths its service posts to
- * @property {(req: { headers: object, raw: Buffer }) => Promise<Incoming|{ challenge: string }|null>} receive   verify +
- *   normalize an incoming event. null = ignore; challenge: to be
- *   sent back. Throws NotFromSurface
- * @property {(text: string) => object} answer    the JSON body that answers a command, for that person only
+ * @property {(req: { headers: object, raw: Buffer }) => Promise<Incoming|object|null>} receive   verify +
+ *   normalize an incoming event. null = ignore; an object without `kind`: the JSON body to answer with, for a service's
+ *   own checks. Throws NotFromSurface
+ * @property {(text: string|null, incoming: Incoming|null) => object} answer   the JSON body that answers a
+ *   request. text: what a command says, to that person only
  * @property {(onIncoming: (m: Incoming) => Promise<string|null>) => () => Promise<void>} [listen]   for a service that
  *   sends events over a live connection: opens it, and returns what closes it
  * @property {(text: string) => string[]} parts   cut a long text into messages of a size it takes, at least one
@@ -72,6 +73,17 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * @typedef {object} CommandResult
  * @property {string} answer
  * @property {{ kind: string, args: object }} [chore]   for the worker
+ */
+
+/**
+ * What buttons do: a file in apps/gateway/src/presses, and a line in its index.js. The same press is handed over once,
+ * but two quick clicks are two presses, and anyone can send any `action`: check in one statement that it is this
+ * `user`'s and hasn't been done. It has the 3 seconds in which a service wants its answer.
+ * @typedef {object} Press
+ * @property {string} name
+ * @property {(action: string) => boolean} handles
+ * @property {(o: { user: object, action: string, message: object, db: object }) => Promise<string|null>} run   what the card
+ *   says from now on, without its buttons. null: leave it
  */
 
 /**

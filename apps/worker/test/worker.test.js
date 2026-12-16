@@ -52,7 +52,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
   const { provisioner, onboarding } = process();
   const surfaces = { slack: createSlack({ ...fake, fetch: fake.fetch }) };
   const origin = 'https://archie.example.com';
-  const gateway = createGateway(loadConfig({}), { slack: surfaces.slack, route: createRouter({ db, surfaces, origin, botsOn }), log });
+  const gateway = createGateway(loadConfig({}), { surfaces, route: createRouter({ db, surfaces, origin, botsOn, allowed: () => true }), log });
   gateway.listen(0, '127.0.0.1');
   await once(gateway, 'listening');
   const workers = [];
