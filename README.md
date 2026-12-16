@@ -8,7 +8,8 @@ Status: build step 3. `archie-cc-run` runs one bot event through Claude Code on 
 
 ## Run it
 
-Node 22.13 or later (`.nvmrc`).
+Node 22.13 or later (`.nvmrc`). Vault writes and the vault tests use the util-linux `flock` command. The vault and
+its adjacent lock file must be on the same filesystem shared by the web and worker processes.
 
 ```sh
 npm install
@@ -30,8 +31,9 @@ npm run dev:web         # http://localhost:8081 (apps/web/README.md)
 ```
 
 `npm start` (`deploy/start.js`) runs gateway, worker and web together behind one port, for hosts that give a service one
-address and one start command. [render.yaml](render.yaml) is a draft setup for Render that uses it. Another host needs only
-`npm ci`, `npm run migrate`, that command, a Postgres and the settings in `.env.example`. `npm start` doesn't read `.env`.
+address and one start command. The Archil disk service uses this launcher with Archil's Postgres app. For local use, run
+`npm ci`, configure Postgres and the settings in `.env.example`, then run `npm run migrate` and `npm start`. The launcher uses
+environment variables supplied by its caller.
 
 The `npm run` scripts load `.env` if it exists (Node's `--env-file-if-exists`); variables already exported in
 your shell win over it. Running a file with plain `node` doesn't read `.env`: export the variables instead.

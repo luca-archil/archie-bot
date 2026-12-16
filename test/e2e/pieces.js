@@ -1,0 +1,81 @@
+// The parts of the MVP that aren't in this code yet. A scenario that needs one is reported as WAITING, never as
+// passed, and runs by itself once the piece is here. It was written against the plan's contracts, not real code, so
+// expect to correct names in it (those are in `wording` below) when its piece lands.
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+
+const at = (p) => fileURLToPath(new URL(`../../${p}`, import.meta.url));
+const has = (...files) => files.every((f) => existsSync(at(f)));
+const migration = (n) => readdirSync(at('packages/db/migrations')).some((f) => f.startsWith(n));
+const uses = (folder, what) => has(folder) && readdirSync(at(folder), { recursive: true }).some((f) => f.endsWith('.js') && what.test(readFileSync(`${at(folder)}/${f}`, 'utf8')));
+
+/** landed: what the piece does is here, not only its table or an empty package (groundwork brings those early). */
+export const PIECES = {
+  G: { name: 'groundwork (allowed people, buttons, home channel)', landed: () => migration('0005') && uses('apps/gateway/src', /\ballowed\b|allowList/) && uses('apps/web/src', /\ballowed\b|allowList/) },
+  D: { name: 'Discord', landed: () => uses('apps/gateway/src', /@archie\/discord/) && uses('packages/discord/src', /^export (?!\{\s*\})/m) },
+  A: { name: 'one archie for a Slack and a Discord account', landed: () => uses('apps/web/src', /\/api\/adding/) },
+  W: { name: 'schedules, tasks and watches', landed: () => migration('0006') && has('apps/worker/src/steps/due.js') },
+  M: { name: 'memory about the person', landed: () => migration('0007') && has('apps/worker/src/steps/outbox.js') },
+  C: { name: 'connected tools', landed: () => migration('0008') && has('apps/web/src/api/connections.js') },
+  L: { name: 'plan limits and expired logins for background runs', landed: () => migration('0009') && has('apps/worker/src/steps/limits.js') },
+  L2: { name: 'deleting an account', landed: () => has('apps/web/src/api/account.js', 'apps/worker/src/steps/delete-account.js') },
+};
+
+/** What a person types, or the page sends, for pieces that don't exist yet or came after the scenarios. */
+export const wording = {
+  schedule: (bot, when, job) => `schedule add ${bot} ${when} | ${job}`,
+  task: (bot, when, job) => `task add ${bot} ${when.toISOString()} | ${job}`,
+  watch: (bot, url, job) => `watch add ${bot} ${url} | ${job}`,
+  forget: (fact) => `forget ${fact}`,
+  connect: ['/api/connections', { name: 'notebook', url: 'https://tools.e2e.test/mcp', key: 'e2e-tool-key-123456' }],
+  enable: (bot) => ['/api/connections/enable', { name: 'notebook', bot }],
+  deleteAccount: ['/api/account/delete', { confirm: 'delete my account' }],
+  deleting: /Your account is being deleted/,
+  gone: /Your archie account is gone\./,
+  slow: /longer/i, // to the person, once, after 10 tries
+  slowLog: /delet\w*[^\n]*(tries|attempts|longer)/i, // to the operator
+  mismatchLog: /delet\w*[^\n]*(match|name|label)/i,
+};
+
+export const WAITING = 'WAITING for ';
+export const missing = (needs) => needs.filter((p) => !PIECES[p].landed());
+let broken = null;
+let world = () => null;
+/** The app the scenarios of this file play in. @param {() => any} get */
+export const playIn = (get) => { world = get; };
+
+/**
+ * One scenario of the story. They run in order, in one app. A request the stand-ins didn't know, or a command they had
+ * to stop, fails the scenario it happened in.
+ * @param {string} name
+ * @param {{ needs?: (keyof typeof PIECES)[], base?: boolean, timeout?: number }} o  base: the later ones can't work without it
+ * @param {() => Promise<void>} play
+ */
+export function scenario(name, { needs = [], base = false, timeout = 180_000 }, play) {
+  const waiting = missing(needs);
+  const skip = waiting.length ? `${WAITING}${waiting.map((p) => `${p}: ${PIECES[p].name}`).join(' and ')}` : false;
+  test(name, { skip, timeout: timeout + 30_000 }, async () => {
+    if (broken) throw Object.assign(new Error(`not played: "${broken}" failed`), { stack: `not played: "${broken}" failed` });
+    const w = world();
+    const problems = () => [...w?.archil.problems ?? [], ...w?.providers.problems ?? []];
+    const before = new Set(problems());
+    const fresh = () => problems().filter((p) => !before.has(p));
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        broken = name; // it may still be doing things, so nothing after it would mean much
+        reject(new Error(`not done after ${timeout / 1000} s`));
+      }, timeout);
+    });
+    try {
+      await Promise.race([play(), late]);
+      if (fresh().length) throw new Error('the stand-ins had problems');
+    } catch (err) {
+      if (base) broken ??= name;
+      w?.archil.stopAll();
+      if (fresh().length) err.message += `\nThe stand-ins said:\n  ${fresh().join('\n  ')}`;
+      throw err;
+    } finally { clearTimeout(timer); }
+  });
+}

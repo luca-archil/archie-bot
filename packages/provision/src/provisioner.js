@@ -101,6 +101,10 @@ export function createProvisioner({
     if (!user) throw new Error(`user ${userId} not found`);
     return user;
   }
+  function refuseDeletion(user) {
+    if (user.deletingAt) throw Object.assign(new Error('The account is being deleted'), { code: 'account_deleting' });
+  }
+
   async function loadBot(userId, botId) {
     assertId('bot', botId);
     const bot = await store.getBot(botId);
@@ -312,9 +316,11 @@ export function createProvisioner({
       try {
         let s = assertOwned(await api.getSandbox(run.sandboxId), user);
         if (s?.status === 'paused' && s.id === user.sandboxId) s = await wakeOnce(user, lease, claim);
+        await claim?.();
         over = !s || DOWN.has(s.status) || await endRun(s.id, run.handle);
         if (over) await store.removeLaunch(run.handle);
       } catch (err) {
+        if (err instanceof OwnershipError) throw err;
         over = false;
         cause = err;
       }
@@ -322,8 +328,11 @@ export function createProvisioner({
     }
   }
   /** An operation that must not overlap a run: waits for runs, and refuses while one is unresolved. */
-  const exclusive = (userId, fn) => locks.change(userId, async (lease) => {
-    await settleEarlier(await loadUser(userId), lease);
+  const exclusive = (userId, fn, { deleting = false, claim } = {}) => locks.change(userId, async (lease) => {
+    const user = await loadUser(userId);
+    if (!deleting) refuseDeletion(user);
+    await claim?.();
+    await settleEarlier(user, lease, { claim });
     return fn(lease);
   });
   /**
@@ -487,7 +496,12 @@ export function createProvisioner({
      * End what is left of work nobody is doing any more: one run's, or without runId all of the user's. Resolves once
      * the sandbox confirms it is over; throws UnresolvedRunError while it can't, or while a live process still has that run.
      */
-    settle: (userId, { runId = null } = {}) => locks.run(userId, async (lease) => settleEarlier(await loadUser(userId), lease, { runId })),
+    settle: (userId, { runId = null, claim, deleting = false } = {}) => locks.run(userId, async (lease) => {
+      const user = await loadUser(userId);
+      if (!deleting) refuseDeletion(user);
+      await claim?.();
+      return settleEarlier(user, lease, { runId, claim });
+    }),
     /** Users with such work, in every process. */
     abandoned: () => store.listAbandoned(),
 
@@ -510,6 +524,7 @@ export function createProvisioner({
         if (!event || typeof event !== 'object') throw new TypeError('event must be an object');
         if (!RUN_ID_RE.test(runId)) throw new TypeError(`bad run id: ${JSON.stringify(runId)}`);
         const user = await loadUser(userId);
+        refuseDeletion(user);
         if (approvedOnly) needApproved(user.sandboxImageId);
         await claim?.();
         await settleEarlier(user, lease, { botId, claim });
@@ -680,7 +695,7 @@ export function createProvisioner({
      * Delete everything provisioned for the user: the sandbox, every bot disk, the profile disk and the home
      * disk (by id, without reading it). Each record is cleared only after its resource is gone.
      */
-    deleteUser: (userId) => exclusive(userId, (lease) => lease.act(async (send) => {
+    deleteUser: (userId, { claim } = {}) => exclusive(userId, (lease) => lease.act(async (send) => {
       const user = await loadUser(userId);
       const out = { sandbox: 'none', bots: {}, profile: 'none', home: 'none' };
       const s = await ownedSandbox(user);
@@ -704,6 +719,6 @@ export function createProvisioner({
         await send.record(() => store.updateUser(userId, { homeDiskId: null }));
       }
       return out;
-    })),
+    }, { claim }), { deleting: true, claim }),
   };
 }

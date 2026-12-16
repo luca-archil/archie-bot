@@ -16,14 +16,20 @@ const inMs = (ms) => new Date(Date.now() + ms).toISOString();
  * A one-time link for one Slack or Discord account, for a DM to that person only: the first sign-in, or a new one.
  * The secret part comes after "#", so it reaches no server log, and opening or previewing the page doesn't use it up.
  */
-export async function createConnectLink(db, { origin, surface, workspaceId = '', externalUserId }) {
+export async function createConnectLink(db, { origin, surface, workspaceId = '', externalUserId, accountSettings = false }) {
   if (!SURFACES.includes(surface)) throw new TypeError(`unknown surface: ${surface}`);
   if (!externalUserId || (surface === 'slack' && !workspaceId)) throw new TypeError('a link needs the account it is for');
   await db.query("DELETE FROM connect_links WHERE expires_at < now() - interval '1 day'");
   const t = token();
-  await db.query('INSERT INTO connect_links (token_hash, surface, workspace_id, external_user_id, expires_at) VALUES ($1, $2, $3, $4, $5)',
-    [hash(t), surface, surface === 'discord' ? '' : workspaceId, externalUserId, inMs(LINK_TTL_MS)]);
-  return `${origin}/#connect=${t}`;
+  const { rows } = await db.query(
+    `WITH known AS (
+       SELECT u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
+       WHERE (i.surface, i.workspace_id, i.external_user_id) = ($2, $3, $4) FOR SHARE OF u
+     )
+     INSERT INTO connect_links (token_hash, surface, workspace_id, external_user_id, expires_at, account_settings)
+     SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS (SELECT 1 FROM known WHERE deleting_at IS NOT NULL)
+     RETURNING 1`, [hash(t), surface, surface === 'discord' ? '' : workspaceId, externalUserId, inMs(LINK_TTL_MS), accountSettings]);
+  return rows.length ? `${origin}/#connect=${t}` : null;
 }
 
 /** Begin the OAuth round trip for a live link. null if it is unknown, used or expired. */
@@ -44,36 +50,51 @@ export async function takeState(db, state) {
   if (typeof state !== 'string' || !TOKEN_RE.test(state)) return null;
   const { rows } = await db.query(
     `WITH s AS (DELETE FROM oauth_states WHERE state_hash = $1 RETURNING link_hash, expires_at)
-     SELECT l.token_hash, l.surface, l.workspace_id, l.external_user_id FROM s JOIN connect_links l ON l.token_hash = s.link_hash
-     WHERE s.expires_at > now() AND l.used_at IS NULL AND l.expires_at > now()`, [hash(state)]);
+     SELECT l.token_hash, l.surface, l.workspace_id, l.external_user_id, l.account_settings FROM s JOIN connect_links l ON l.token_hash = s.link_hash
+     WHERE s.expires_at > now() AND l.used_at IS NULL AND l.expires_at > now()
+       AND NOT EXISTS (SELECT 1 FROM identities i JOIN users u ON u.id = i.user_id
+         WHERE (i.surface, i.workspace_id, i.external_user_id) = (l.surface, l.workspace_id, l.external_user_id)
+           AND u.deleting_at IS NOT NULL)`, [hash(state)]);
   const r = rows[0];
-  return r ? { id: r.token_hash, surface: r.surface, workspaceId: r.workspace_id, externalUserId: r.external_user_id } : null;
+  return r ? { id: r.token_hash, surface: r.surface, workspaceId: r.workspace_id, externalUserId: r.external_user_id, ...(r.account_settings ? { accountSettings: true } : {}) } : null;
 }
 
 /** Use up the link and return its user, created on first sight. One statement, so a link can't count twice. */
 export async function redeemLink(db, link, displayName) {
   const { rows } = await db.query(
-    `WITH link AS (UPDATE connect_links SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
-                   RETURNING surface, workspace_id, external_user_id),
-          known AS (SELECT i.user_id FROM identities i JOIN link USING (surface, workspace_id, external_user_id)),
-          made AS (INSERT INTO users (display_name) SELECT $2 FROM link WHERE NOT EXISTS (SELECT 1 FROM known) RETURNING id),
-          ident AS (INSERT INTO identities (user_id, surface, workspace_id, external_user_id)
-                    SELECT made.id, link.surface, link.workspace_id, link.external_user_id FROM made, link RETURNING user_id)
-     SELECT user_id FROM known UNION ALL SELECT user_id FROM ident`, [link.id, displayName]);
+    `WITH candidate AS (
+           SELECT token_hash, surface, workspace_id, external_user_id FROM connect_links WHERE token_hash = $1
+         ), known AS (
+           SELECT i.user_id, u.deleting_at FROM identities i JOIN candidate USING (surface, workspace_id, external_user_id)
+           JOIN users u ON u.id = i.user_id FOR SHARE OF u
+         ), link AS (
+           UPDATE connect_links SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
+             AND NOT EXISTS (SELECT 1 FROM known WHERE deleting_at IS NOT NULL)
+           RETURNING surface, workspace_id, external_user_id
+         ), made AS (
+           INSERT INTO users (display_name) SELECT $2 FROM link WHERE NOT EXISTS (SELECT 1 FROM known) RETURNING id
+         ), ident AS (
+           INSERT INTO identities (user_id, surface, workspace_id, external_user_id)
+           SELECT made.id, link.surface, link.workspace_id, link.external_user_id FROM made, link RETURNING user_id
+         )
+     SELECT user_id FROM known CROSS JOIN link UNION ALL SELECT user_id FROM ident`, [link.id, displayName]);
   return rows[0]?.user_id ?? null;
 }
 
 export async function openSession(db, userId) {
   await db.query('DELETE FROM web_sessions WHERE expires_at < now()');
   const id = token();
-  await db.query('INSERT INTO web_sessions (id_hash, user_id, expires_at) VALUES ($1, $2, $3)', [hash(id), userId, inMs(SESSION_TTL_MS)]);
-  return id;
+  const { rows } = await db.query(
+    `INSERT INTO web_sessions (id_hash, user_id, expires_at)
+     SELECT $1, u.id, $3 FROM users u WHERE u.id = $2 AND u.deleting_at IS NULL FOR SHARE OF u RETURNING 1`,
+    [hash(id), userId, inMs(SESSION_TTL_MS)]);
+  return rows.length ? id : null;
 }
 
 /** The live session with this id, or null. */
 export async function findSession(db, id) {
   if (typeof id !== 'string' || !TOKEN_RE.test(id)) return null;
-  const { rows } = await db.query('SELECT user_id, expires_at FROM web_sessions WHERE id_hash = $1 AND expires_at > now()', [hash(id)]);
+  const { rows } = await db.query('SELECT s.user_id, s.expires_at FROM web_sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = $1 AND s.expires_at > now() AND u.deleting_at IS NULL', [hash(id)]);
   return rows[0] ? { id, user: rows[0].user_id, expiresAt: new Date(rows[0].expires_at).getTime() } : null;
 }
 

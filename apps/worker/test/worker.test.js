@@ -1,4 +1,4 @@
-// Slack end to end on fakes: signed requests into the real gateway, the real queue, database, provisioner and worker,
+// Slack, and the main conversations on Discord too, end to end on fakes: signed requests into the real gateway, the real queue, database, provisioner and worker,
 // with a fake Slack and a fake Archil. The fake bot answers from what it is sent.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,9 +6,11 @@ import { once } from 'node:events';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { loadConfig } from '@archie/core';
 import { migrateUp } from '@archie/db';
-import { createGateway } from '@archie/gateway';
+import { createGateway, listener } from '@archie/gateway';
 import { createRouter } from '@archie/gateway/router';
 import { createPgLocks, createPgStore, createProvisioner } from '@archie/provision';
+import { createDiscord } from '@archie/discord';
+import { createFakeDiscord } from '@archie/discord/fake';
 import { createSlack } from '@archie/slack';
 import { createFakeSlack } from '@archie/slack/fake';
 import { createOnboarding } from '@archie/web';
@@ -24,9 +26,9 @@ before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 
 /** @param {{ bot?: (x: { text: string, resume: string|null, say: (t: string) => void }) => Promise<object|void>, botsOn?: boolean }} [o] */
-async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {} } = {}) {
+async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {}, on = 'slack' } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')"); // left by an earlier test
-  const fake = createFakeSlack();
+  const fake = on === 'slack' ? createFakeSlack() : await createFakeDiscord().start();
   const runs = [];
   const archil = createFakeArchil({
     onRun: async ({ argv }) => {
@@ -50,11 +52,13 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
     return { provisioner, onboarding: createOnboarding({ db, provisioner, vault: null, log }) };
   };
   const { provisioner, onboarding } = process();
-  const surfaces = { slack: createSlack({ ...fake, fetch: fake.fetch }) };
+  const surfaces = on === 'slack' ? { slack: createSlack({ ...fake, fetch: fake.fetch }) } : { discord: createDiscord({ ...fake, live: { waitMs: 5 } }) };
   const origin = 'https://archie.example.com';
-  const gateway = createGateway(loadConfig({}), { surfaces, route: createRouter({ db, surfaces, origin, botsOn, allowed: () => true }), log });
+  const route = createRouter({ db, surfaces, origin, botsOn, allowed: () => true });
+  const gateway = createGateway(loadConfig({}), { surfaces, route, log });
   gateway.listen(0, '127.0.0.1');
   await once(gateway, 'listening');
+  const unlisten = surfaces.discord?.listen(listener(route, log));
   const workers = [];
   const work = async (o) => {
     const w = createWorker({ db, ...process(), surfaces, origin, allowed: () => true, log, pollMs: 10, leaseMs: 2000, editMs: 5, retryMs: 20, ...more, ...o });
@@ -62,21 +66,26 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
     await w.start();
     return w;
   };
-  t.after(async () => { await Promise.all(workers.map((w) => w.stop({ graceMs: 500 }))); gateway.close(); gateway.closeAllConnections(); });
+  t.after(async () => { await Promise.all(workers.map((w) => w.stop({ graceMs: 500 }))); gateway.close(); gateway.closeAllConnections(); await unlisten?.(); await fake.stop?.(); });
 
-  const send = (r, p = r.headers['content-type'].includes('json') ? 'events' : 'commands') => fetch(`http://127.0.0.1:${gateway.address().port}/slack/${p}`, r);
-  const command = async (who, text) => (await (await send(fake.command(who, text))).json()).text;
+  const send = (r, p = r.headers['content-type'].includes('json') ? 'events' : 'commands') => fetch(`http://127.0.0.1:${gateway.address().port}${on === 'slack' ? `/slack/${p}` : '/discord/interactions'}`, r);
+  const command = async (who, text) => {
+    const r = fake.command(who, text);
+    const a = await (await send(r)).json();
+    return on === 'slack' ? a.text : until(() => fake.answerTo(r));
+  };
+  const newId = () => (on === 'slack' ? `U${randomBytes(4).toString('hex').toUpperCase()}` : String(randomBytes(4).readUInt32BE() + 1000));
   /** Someone who has been through onboarding, with these bots. */
   const person = async (...names) => {
-    const who = `U${randomBytes(4).toString('hex').toUpperCase()}`;
+    const who = newId();
     const [{ id }] = (await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id')).rows;
-    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', $2)", [id, who]);
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, $2, $3, $4)", [id, on, on === 'slack' ? 'T1' : '', who]);
     await provisioner.provisionUser(id);
     for (const name of names) await onboarding.createBot(id, { name, job: `be ${name}` });
     return { who, id };
   };
   const nameOf = async (r) => (await db.query('SELECT name FROM bots WHERE id = $1', [r.botId])).rows[0].name;
-  return { fake, surfaces, origin, archil, provisioner, onboarding, runs, logged, send, command, person, work, nameOf };
+  return { newId, fake, surfaces, origin, archil, provisioner, onboarding, runs, logged, send, command, person, work, nameOf };
 }
 const idle = () => until(async () => (await db.query("SELECT 1 FROM runs WHERE status IN ('queued', 'running') UNION ALL SELECT 1 FROM chores WHERE status IN ('queued', 'running')")).rows.length === 0, 'the queue is empty');
 
@@ -298,6 +307,7 @@ test("a worker that lost its run while Slack was slow leaves the next run's sess
   await old.stop({ graceMs: 2000 });
   assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows[0].session_id, next);
   assert.equal((await db.query('SELECT claude_signed_in FROM users WHERE id = $1', [id])).rows[0].claude_signed_in, true);
+  assert.equal(w.fake.texts(`D${who}`).filter((text) => text.includes('#connect=')).length, 0);
 });
 
 test('a worker that lost its run while a preview was on its way does not send the answer any more', async (t) => {
@@ -537,9 +547,16 @@ test('when something from before is in the way the run waits its turn, and a fai
   await w.send(w.fake.dmFrom(who, 'crash', { ts: '8.2' }));
   await until(() => w.fake.texts(`D${who}`, '8.2').some((x) => /went wrong/.test(x)));
   await w.send(w.fake.dmFrom(who, 'expired', { ts: '8.3' }));
-  await until(() => w.fake.texts(`D${who}`).some((x) => /Sign in to Claude again[\s\S]*#connect=/.test(x)));
+  await until(() => w.fake.texts(`D${who}`).some((x) => /Sign in again here:[\s\S]*#connect=/.test(x)));
   await idle();
   assert.equal((await db.query('SELECT claude_signed_in AS s FROM users WHERE id = $1', [id])).rows[0].s, false);
+  const prior = (await db.query('SELECT session_id FROM threads WHERE user_id = $1 AND thread_id = $2', [id, '8.1'])).rows[0].session_id;
+  await w.send(w.fake.dmFrom(who, 'after expiry', { ts: '8.4', thread_ts: '8.1' }));
+  await until(() => w.fake.texts(`D${who}`, '8.1').some((text) => text.includes('Use the sign-in link')));
+  await idle();
+  assert.equal(w.fake.texts(`D${who}`).filter((text) => text.includes('#connect=')).length, 1);
+  assert.ok(!w.runs.some(({ text }) => text === 'after expiry'));
+  assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1 AND thread_id = $2', [id, '8.1'])).rows[0].session_id, prior);
 });
 
 test('a machine from an older image does nothing until it is updated, and its owner is told how', async (t) => {
@@ -554,13 +571,14 @@ test('a machine from an older image does nothing until it is updated, and its ow
   assert.equal(w.runs.length, 0);
 });
 
-test('bots off: archie says it isn\'t open yet, starts nothing, and a worker takes nothing', async (t) => {
+test('bots off: archie says it isn\'t open yet and the worker only polls for account deletion', async (t) => {
   const w = await start(t, { botsOn: false, approved: false });
   const who = 'UOFF';
   await w.send(w.fake.dmFrom(who, 'hi'));
   await until(() => w.fake.texts(`D${who}`).some((x) => /isn't open yet/.test(x)));
   assert.match(await w.command(who, 'new a "b"'), /isn't open yet/);
-  assert.equal((await w.work()).running, false);
+  assert.equal((await w.work()).running, true);
+  assert.equal(w.runs.length, 0);
 });
 
 test('gateway: unsigned requests are refused, a full queue says so, and a database that is away makes Slack try again', async (t) => {
@@ -581,3 +599,138 @@ test('gateway: unsigned requests are refused, a full queue says so, and a databa
   await w.send(hello);
   await until(() => w.fake.texts('DUNEW').some((x) => x.includes('#connect=')));
 });
+
+/**
+ * People talking, the same way on both: say() sends a message and gives the conversation it is in, which follow-ups
+ * name. texts() is what archie wrote there, alone() what only that person saw.
+ */
+const TALK = {
+  slack: (w) => {
+    const send = async (kind, who, text, at) => {
+      const ts = w.fake.ts();
+      const r = w.fake[kind](who, text, { ts, ...(at ? { thread_ts: at.thread } : {}) });
+      await w.send(r);
+      return at ?? { channel: kind === 'mention' ? 'C1' : `D${who}`, thread: ts, again: () => w.send(r) };
+    };
+    return {
+      dm: (who, text, at) => send('dmFrom', who, text, at), mention: (who, text, at) => send('mention', who, text, at),
+      texts: (at) => w.fake.texts(at.channel, at.thread), alone: (who) => w.fake.texts(`D${who}`),
+      open: () => w.fake.messages.filter((m) => m.channel === 'C1' && !m.only).map((m) => m.text),
+    };
+  },
+  discord: (w) => {
+    const send = async (kind, who, text, at) => {
+      await until(() => w.fake.connected());
+      const m = w.fake[kind](who, text, at ? { channel_id: at.channel } : {});
+      return at ?? { channel: kind === 'mention' ? m.id : m.channel_id, again: () => w.fake.again(m) };
+    };
+    return {
+      dm: (who, text, at) => send('dmFrom', who, text, at), mention: (who, text, at) => send('mention', who, text, at),
+      texts: (at) => w.fake.texts(at.channel), alone: (who) => w.fake.texts(w.fake.dmOf(who)),
+      open: () => w.fake.messages.filter((m) => !m.channel.startsWith('77')).map((m) => m.text),
+    };
+  },
+};
+
+for (const on of ['slack', 'discord']) {
+  const begin = async (t, o) => { const w = await start(t, { on, ...o }); return { w, talk: TALK[on](w) }; };
+
+  test(`${on}: a direct message is answered in one message, also when ${on} is busy, and a follow-up goes on with the session`, async (t) => {
+    const { w, talk } = await begin(t, { bot: async ({ say }) => { say('looking it up'); say('almost there'); } });
+    const { who, id } = await w.person('notes');
+    await w.work();
+    const at = await talk.dm(who, 'milk and eggs');
+    await until(() => talk.texts(at).includes('did: milk and eggs'));
+    await idle();
+    assert.deepEqual(talk.texts(at), ['did: milk and eggs']);
+    w.fake.slowDown(2);
+    await talk.dm(who, 'and bread', at);
+    await until(() => talk.texts(at).includes('did: and bread'));
+    await idle();
+    assert.equal(talk.texts(at).length, 2);
+    const { rows } = await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id]);
+    assert.equal(rows.length, 1);
+    assert.deepEqual(w.runs.map((r) => r.resume), [null, rows[0].session_id]);
+  });
+
+  test(`${on}: a message sent again makes one run and one answer`, async (t) => {
+    const { w, talk } = await begin(t);
+    const { who, id } = await w.person('notes');
+    const at = await talk.dm(who, 'once');
+    await at.again();
+    await w.work();
+    await until(() => talk.texts(at).includes('did: once'));
+    await at.again();
+    await talk.dm(who, 'last', at);
+    await until(() => talk.texts(at).includes('did: last'));
+    await idle();
+    assert.equal((await db.query('SELECT 1 FROM runs WHERE user_id = $1', [id])).rows.length, 2);
+    assert.deepEqual(talk.texts(at), ['did: once', 'did: last']);
+  });
+
+  test(`${on}: a mention is answered in its thread, which keeps its bot until another is named`, async (t) => {
+    const { w, talk } = await begin(t);
+    const { who } = await w.person('notes', 'research');
+    await w.work();
+    const at = await talk.mention(who, 'Research: whales');
+    for (const [text, answer] of [[null, 'whales'], ['and dolphins', 'and dolphins'], ['notes keep that', 'keep that']]) {
+      if (text) await talk.mention(who, text, at);
+      await until(() => talk.texts(at).includes(`did: ${answer}`), answer);
+    }
+    await idle();
+    assert.deepEqual(await Promise.all(w.runs.map(w.nameOf)), ['research', 'research', 'notes']);
+    assert.equal(talk.texts(at).length, 3);
+  });
+
+  test(`${on}: a stranger gets a private link, never in the channel`, async (t) => {
+    const { w, talk } = await begin(t);
+    const who = w.newId();
+    await talk.mention(who, 'hi');
+    await until(() => talk.alone(who).length);
+    assert.match(talk.alone(who)[0], /https:\/\/archie\.example\.com\/#connect=/);
+    assert.match(await w.command(who, 'list'), /#connect=/);
+    assert.deepEqual(talk.open(), []);
+  });
+
+  test(`${on}: /archie new, list and delete`, async (t) => {
+    const { w, talk } = await begin(t);
+    const { who } = await w.person('one');
+    await w.work();
+    const heard = (re) => until(() => talk.alone(who).find((x) => re.test(x)), String(re));
+    assert.match(await w.command(who, ''), /\/archie new/);
+    assert.match(await w.command(who, 'new two "Keep my list."'), /Making two/);
+    await heard(/two is ready/);
+    assert.equal(await w.command(who, 'list'), 'one: be one\ntwo: Keep my list.');
+    assert.match(await w.command(who, 'delete two'), /can't be undone/);
+    await w.command(who, 'delete two yes');
+    await heard(/two is gone/);
+    assert.equal(await w.command(who, 'list'), 'one: be one');
+  });
+
+  test(`${on}: a long answer comes in parts, with nothing lost or doubled`, async (t) => {
+    const reply = Array.from({ length: 1500 }, (_, i) => `word${i}`).join(' ');
+    const { w, talk } = await begin(t, { bot: async () => ({ reply }) });
+    const { who } = await w.person('notes');
+    await w.work();
+    const at = await talk.dm(who, 'long');
+    await until(() => talk.texts(at).join(' ').endsWith('word1499'));
+    await idle();
+    assert.ok(talk.texts(at).length > 1);
+    assert.equal(talk.texts(at).join(' ').replace(/\s+/g, ' '), reply);
+  });
+
+  test(`${on}: a worker that dies mid-run: the person is told, and the next message is answered`, async (t) => {
+    const { w, talk } = await begin(t, { worker: { leaseMs: 300 } });
+    const { who, id } = await w.person('notes');
+    const at = await talk.dm(who, 'half done');
+    const left = async () => (await db.query(`UPDATE runs SET status = 'running', claim_id = $2, attempts = 1, lease_until = now() + interval '200 milliseconds'
+      WHERE user_id = $1 AND event->>'text' = 'half done' RETURNING id`, [id, randomUUID()])).rows.length;
+    await until(left);
+    await talk.dm(who, 'next', at);
+    await w.work();
+    await until(() => talk.texts(at).includes('did: next'));
+    await idle();
+    assert.deepEqual(talk.texts(at).map((x) => /interrupted/.test(x)), [true, false]);
+    assert.deepEqual(w.runs.map((r) => r.text), ['next']);
+  });
+}

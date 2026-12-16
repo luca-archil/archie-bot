@@ -1,0 +1,146 @@
+// One local server for everything outside archie and Archil: Slack, Discord and a web page to watch.
+// The preload sends requests for https://<host>/<path> to <this>/<host>/<path>.
+import { createServer } from 'node:http';
+import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { WebSocketServer } from 'ws';
+import { createFakeSlack } from '@archie/slack/fake';
+
+/** @param {() => any} happened  called when Slack has done something, before the app is told */
+export async function startProviders(happened = () => {}) {
+  const slack = createFakeSlack();
+  const discord = createFakeDiscord();
+  const page = { url: 'https://news.example.com/today', text: 'Nothing new today.', reads: 0 };
+  const problems = []; // requests nothing here knows
+
+  /** A sign-in: the code is "code.<workspace>.<person>", as if that person had pressed Allow. */
+  const signIn = (what, req, body) => {
+    const [, workspace, user] = (what === 'token' ? new URLSearchParams(body).get('code') ?? '' : (req.headers.authorization ?? '').replace('Bearer ', '')).split('.');
+    if (!user) return null;
+    return what === 'token' ? { ok: true, access_token: `access.${workspace}.${user}` } : { workspace, user };
+  };
+
+  async function answer(req, body) {
+    const { pathname } = new URL(req.url, 'http://x');
+    const [, host, ...rest] = pathname.split('/');
+    const path = rest.join('/');
+    if (host === 'slack.com') {
+      if (path === 'api/openid.connect.token') return signIn('token', req, body) ?? { ok: false, error: 'invalid_code' };
+      if (path === 'api/openid.connect.userInfo') {
+        const me = signIn('me', req);
+        return me ? { ok: true, 'https://slack.com/team_id': me.workspace, 'https://slack.com/user_id': me.user, name: `Person ${me.user}` } : { ok: false, error: 'invalid_auth' };
+      }
+      const r = await slack.fetch(`https://slack.com/${path}`, { body, headers: { authorization: req.headers.authorization } });
+      const json = await r.json();
+      await happened();
+      if (json.error && json.error !== 'ratelimited') problems.push(`Slack ${path}: ${json.error}`);
+      return { status: r.status, headers: Object.fromEntries(r.headers), json };
+    }
+    if (host === 'discord.com') {
+      if (path.endsWith('oauth2/token')) return signIn('token', req, body) ?? { status: 400, json: { error: 'invalid_grant' } };
+      if (path.endsWith('users/@me') && req.headers.authorization?.startsWith('Bearer ')) {
+        const me = signIn('me', req);
+        return me ? { id: me.user, username: `person${me.user}` } : { status: 401, json: {} };
+      }
+      const r = discord.rest(req, path.replace(/^api\/(v\d+\/)?/, ''), body);
+      if (r) return r;
+    }
+    if (`https://${host}/${path}` === page.url) {
+      page.reads += 1;
+      return { headers: { 'content-type': 'text/html' }, raw: `<!doctype html><title>News</title><p>${page.text}</p>` };
+    }
+    problems.push(`${req.method} https://${host}/${path}`);
+    return { status: 404, json: { error: 'not found' } };
+  }
+
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const r = await answer(req, body).catch((err) => { problems.push(`${req.url}: ${err.stack}`); return { status: 500, json: {} }; });
+    const whole = r.json || r.raw !== undefined;
+    res.writeHead((whole && r.status) || 200, { 'content-type': 'application/json', ...(whole ? r.headers : {}) });
+    res.end(r.raw ?? JSON.stringify(whole ? r.json : r));
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  discord.serve(server, url);
+  return {
+    url, slack, discord, page, problems,
+    async close() { discord.close(); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); },
+  };
+}
+
+/**
+ * Discord as far as the scenario waiting for piece D needs it: messages over its live connection, signed commands, and
+ * posting. From Discord's docs; no archie code has used it yet, so expect to correct it when D lands.
+ */
+function createFakeDiscord() {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const messages = []; // { channel, id, text, edits }
+  const live = new Set();
+  const asked = new Set(); // the commands' tokens
+  const answers = new Map(); // token → text
+  let n = 1000;
+  let sequence = 0;
+  let sockets;
+  let address;
+  const discord = {
+    appId: '4000', clientSecret: randomBytes(12).toString('hex'), botToken: `discord-${randomBytes(12).toString('hex')}`, messages,
+    publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
+    get connected() { return live.size > 0; },
+    /** A direct message from a person, over the live connection. */
+    dmFrom(user, content) {
+      const d = { id: String(++n), channel_id: `9${user}`, author: { id: user, username: `person${user}`, bot: false }, content, mentions: [], type: 0, timestamp: new Date().toISOString() };
+      for (const ws of live) ws.send(JSON.stringify({ op: 0, t: 'MESSAGE_CREATE', s: ++sequence, d }));
+    },
+    /** A slash command, ready to POST, with Discord's signature. */
+    command(user, text) {
+      const token = randomBytes(8).toString('hex');
+      asked.add(token);
+      const body = JSON.stringify({ id: String(++n), application_id: discord.appId, type: 2, token, channel_id: `9${user}`,
+        user: { id: user, username: `person${user}` }, data: { id: '1', name: 'archie', type: 1, options: [{ name: 'text', type: 3, value: text }] } });
+      const at = String(Math.floor(Date.now() / 1000));
+      return { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-signature-timestamp': at, 'x-signature-ed25519': sign(null, Buffer.from(at + body), privateKey).toString('hex') } };
+    },
+    /** What the person sees after a command: `request` as command() made it. */
+    answerTo: (request) => answers.get(JSON.parse(request.body).token),
+    rest(req, path, body) {
+      // The answer to a command: no bot token, as the command's own token is in the address.
+      const hook = /^webhooks\/(\d+)\/(\w+)\/messages\/@original$/.exec(path);
+      if (hook && req.method === 'PATCH' && hook[1] === discord.appId && asked.has(hook[2])) { answers.set(hook[2], JSON.parse(body).content); return { id: String(++n) }; }
+      if (req.headers.authorization !== `Bot ${discord.botToken}`) return null;
+      if (path === `applications/${discord.appId}/commands` && req.method === 'POST') return { id: '1', ...JSON.parse(body) };
+      if (path === 'gateway/bot' || path === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
+      if (path === 'users/@me/channels') return { id: `9${JSON.parse(body).recipient_id}`, type: 1 };
+      const m = /^channels\/(\d+)\/messages(?:\/(\d+))?$/.exec(path);
+      if (!m) return null;
+      const { content } = JSON.parse(body);
+      if (content.length > 2000) return { status: 400, json: { message: 'Must be 2000 or fewer in length.' } };
+      if (req.method === 'POST') { const one = { channel: m[1], id: String(++n), text: content, edits: [] }; messages.push(one); return { id: one.id, channel_id: m[1] }; }
+      const one = messages.find((x) => x.id === m[2]);
+      if (!one) return { status: 404, json: { message: 'Unknown Message' } };
+      one.edits.push(content);
+      one.text = content;
+      return { id: one.id, channel_id: m[1] };
+    },
+    serve(server, url) {
+      address = url;
+      sockets = new WebSocketServer({ server }); // any path: clients add /?v=10&encoding=json to the address
+      sockets.on('connection', (ws) => {
+        ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 10_000 } }));
+        ws.on('close', () => live.delete(ws));
+        ws.on('message', (data) => {
+          const { op, d } = JSON.parse(data);
+          if (op === 1) ws.send(JSON.stringify({ op: 11 }));
+          if (op === 2 && d.token !== discord.botToken) ws.close(4004);
+          else if (op === 2 || op === 6) {
+            ws.send(JSON.stringify({ op: 0, s: ++sequence, ...(op === 6 ? { t: 'RESUMED', d: {} }
+              : { t: 'READY', d: { v: 10, user: { id: discord.appId }, session_id: 'e2e', resume_gateway_url: `${address.replace('http:', 'ws:')}/discord-live`, guilds: [], application: { id: discord.appId } } }) }));
+            live.add(ws);
+          }
+        });
+      });
+    },
+    close() { for (const ws of sockets.clients) ws.terminate(); sockets.close(); },
+  };
+  return discord;
+}

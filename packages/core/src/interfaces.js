@@ -35,6 +35,10 @@ export class NotFromSurface extends Error {}
  *   own checks. Throws NotFromSurface
  * @property {(text: string|null, incoming: Incoming|null) => object} answer   the JSON body that answers a
  *   request. text: what a command says, to that person only
+ * @property {(incoming: Incoming) => object|null} [defer]   the acknowledgement to send before running the handler.
+ *   Return null for an interaction that uses the normal answer(). Then finish() is used for acknowledged interactions.
+ * @property {(incoming: Incoming, text: string|null, failed?: boolean) => Promise<void>} [finish]   with defer: what
+ *   answer() would have said. failed: it wasn't done, and the person has to be told, whatever they did
  * @property {(onIncoming: (m: Incoming) => Promise<string|null>) => () => Promise<void>} [listen]   for a service that
  *   sends events over a live connection: opens it, and returns what closes it
  * @property {(text: string) => string[]} parts   cut a long text into messages of a size it takes, at least one
@@ -43,6 +47,7 @@ export class NotFromSurface extends Error {}
  * @property {(message: object, text: string, o?: { check?: () => Promise<void> }) => Promise<void>} edit     replace a posted message's text. An error has
  *   `refused: true` if it surely wasn't done; otherwise it may have been
  * @property {(target: object, text: string) => Promise<void>} whisper   post in a thread so only one person sees it
+ * @property {boolean} [whispersByDm]   it can't do that in a channel: a whisper is a direct message
  * @property {(target: { channelId: string }, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} post   into
  *   a channel, in no thread; returns what edit() takes
  * @property {(target: object, text: string, buttons: Button[], o?: { check?: () => Promise<void> }) => Promise<object>} card   a
@@ -65,13 +70,17 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * writes itself must come to the same when done again with the same `requestId`.
  * @typedef {object} Command
  * @property {string} name
+ * @property {boolean} [availableWhenClosed]   available to invited people when bot execution is off
+ * @property {boolean} [privateLink]   issue a fresh private link on each command delivery
+ * @property {boolean} [needsMachine]   false for commands available before provisioning
  * @property {string[]} [aliases]
  * @property {string} help   its lines in the help text
- * @property {(o: { user: object, args: string, bots: object[], db: object, requestId: string }) => Promise<CommandResult>} run
+ * @property {(o: { user: object, args: string, bots: object[], db: object, requestId: string, origin: string, connect: (accountSettings?: boolean) => Promise<string|null> }) => Promise<CommandResult>} run
  *   bots: the person's own. The answer goes to that person only
  *
  * @typedef {object} CommandResult
  * @property {string} answer
+ * @property {boolean} [secret]   do not store the answer
  * @property {{ kind: string, args: object }} [chore]   for the worker
  */
 
@@ -91,7 +100,7 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * Every part is optional. There is one database connection, so a claim is one statement. One that throws is logged, and
  * stops nothing. `run` is { id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, to, attempts }; `to` is where
  * its answer goes: reply_to, or for a background run the bot's home_channel.
- * @typedef {(o: { db: object, surfaces: Record<string, Surface>, log: (event: string, fields?: object) => void,
+ * @typedef {(o: { db: object, surfaces: Record<string, Surface>, origin: string, log: (event: string, fields?: object) => void,
  *   allowed: (who: { surface: string, externalUserId: string }) => boolean }) => Step} CreateStep   allowed: the invite list. A
  *   step asks it before doing anything for someone outside a run; for a user's id, isInvited() in @archie/web/access
  *
@@ -99,8 +108,8 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * @property {string} name
  * @property {() => Promise<void>} [tick]   on every poll. Runs wait for it, so anything slow goes
  *   on without being awaited
- * @property {(run: object) => Promise<{ notBefore: Date }|void>} [beforeRun]   a date puts the run back until then. A
- *   background run put back doesn't hold up the bot's newer messages
+ * @property {(run: object) => Promise<{ notBefore: Date, quotaEpoch?: number }|{ reply: string }|void>} [beforeRun]   a date puts the run back until then. A
+ *   background run put back doesn't hold up the bot's newer messages. A reply finishes the run without starting Claude.
  * @property {(run: object, result: { status: 'succeeded'|'failed'|'cancelled', reason: string|null }) => Promise<void>} [afterRun]   when it
  *   is over and saved, once at most. result: what the bot's run gave, or only these two if it gave nothing. cancelled: the
  *   bot never started, because its person isn't invited ('not invited'), the chat service is gone ('no such surface') or
