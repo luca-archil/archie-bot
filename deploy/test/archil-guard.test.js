@@ -121,7 +121,11 @@ function fixture(overrides = {}) {
 test('the settings and plan keep operator and runtime credentials separate and redact invalid input', async () => {
   assert.deepEqual(parseHostingSettings(JSON.stringify(FIXTURE)), FIXTURE);
   assert.throws(() => parseHostingSettings('{"apiKey":"fake-secret-from-parse" '), { message: 'Invalid private hosting settings' });
-  for (const change of [{ runtimeApiKey: FIXTURE.apiKey }, { deployment: 'af-Spindle' }, { env: { NODE_OPTIONS: '--import=fixture' } }]) {
+  for (const change of [
+    { runtimeApiKey: FIXTURE.apiKey }, { runtimeApiKey: ` ${FIXTURE.apiKey}` }, { deployment: 'af-Spindle' },
+    { env: { NODE_OPTIONS: '--import=fixture' } }, { env: { SLACK_SIGNING_SECRET: FIXTURE.apiKey } },
+    { registryAuth: { username: 'fixture', password: FIXTURE.runtimeApiKey } },
+  ]) {
     assert.throws(() => parseHostingSettings(JSON.stringify({ ...FIXTURE, ...change })), /Invalid private hosting settings/);
   }
   const args = { action: 'create', cfg: FIXTURE, state: {}, recordFile: '/private/test.json', revision: 'fixture' };

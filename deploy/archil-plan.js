@@ -12,7 +12,7 @@ const SERVICE_ENV = new Set([
   'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN',
 ]);
 const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
-const text = (v) => typeof v === 'string' && v.length > 0 && !/[\r\n\0]/.test(v);
+const text = (v) => typeof v === 'string' && v.length > 0 && v === v.trim() && !/[\r\n\0]/.test(v);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (entry, fields) => object(entry) && Object.keys(entry).every((field) => fields.has(field));
 
@@ -24,7 +24,9 @@ export function parseHostingSettings(raw) {
         || !text(cfg.source) || !/^ghcr\.io\/luca-archil\/archie-bot\/archie-host@sha256:[a-f0-9]{64}$/.test(cfg.source)
         || !only(cfg.registryAuth, new Set(['username', 'password']))
         || !text(cfg.registryAuth.username) || !text(cfg.registryAuth.password)
-        || !only(cfg.env, SERVICE_ENV) || !Object.values(cfg.env).every((v) => typeof v === 'string' && !/[\r\n\0]/.test(v))
+        || !only(cfg.env, SERVICE_ENV) || !Object.values(cfg.env).every((v) => typeof v === 'string'
+          && !/[\r\n\0]/.test(v) && !v.includes(cfg.apiKey) && !v.includes(cfg.runtimeApiKey))
+        || [cfg.registryAuth.username, cfg.registryAuth.password].some((v) => v.includes(cfg.apiKey) || v.includes(cfg.runtimeApiKey))
         || !['live', 'test'].includes(cfg.mode)
         || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
         || (cfg.migrationPolicy !== undefined && cfg.migrationPolicy !== 'backward-compatible')) {
