@@ -5,8 +5,15 @@ import pg from 'pg';
 /** Connect to Postgres with node-postgres. Uses one client so session locks work. */
 export async function connect(databaseUrl, { connectTimeoutMs } = {}) {
   const client = new pg.Client({ connectionString: databaseUrl, ...(connectTimeoutMs ? { connectionTimeoutMillis: connectTimeoutMs } : {}) });
+  // A connection that breaks later emits 'error' on the client; without a listener that crashes the process.
+  // The handle rejects `lost` instead, so callers can stop waiting and retry.
+  let markLost;
+  const lost = new Promise((_, reject) => { markLost = reject; });
+  lost.catch(() => {});
+  client.on('error', (error) => markLost(error));
   await client.connect();
   return {
+    lost,
     query: (sql, params) => client.query(sql, params),
     // Multi-statement SQL (migration files) goes through the simple query protocol.
     exec: async (sql) => { await client.query(sql); },

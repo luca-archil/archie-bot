@@ -23,8 +23,8 @@ function service({ healthyAfterMs = Infinity, requestMs = 4000 } = {}) {
 }
 
 test('the health window outlasts the slowest start migration with a margin', () => {
-  assert.equal(MIGRATION_WORST_CASE_MS,
-    MIGRATION_LIMITS.attempts * MIGRATION_LIMITS.connectTimeoutMs + (MIGRATION_LIMITS.attempts - 1) * MIGRATION_LIMITS.waitMs);
+  const { attempts, connectTimeoutMs, migrateTimeoutMs, closeTimeoutMs, waitMs } = MIGRATION_LIMITS;
+  assert.equal(MIGRATION_WORST_CASE_MS, attempts * (connectTimeoutMs + migrateTimeoutMs + closeTimeoutMs) + (attempts - 1) * waitMs);
   assert.ok(HEALTH_MARGIN_MS >= 60_000);
   assert.equal(HEALTH_WINDOW_MS, MIGRATION_WORST_CASE_MS + HEALTH_MARGIN_MS);
 });

@@ -157,3 +157,15 @@ test('connect gives up on a database that never answers, when given a time limit
   await assert.rejects(connect(`postgresql://u:p@127.0.0.1:${silent.address().port}/db`, { connectTimeoutMs: 300 }), /timeout/i);
   assert.ok(performance.now() - started < 3000);
 });
+
+test('a migration connection that drops later rejects lost instead of crashing the process', { timeout: 5000 }, async (t) => {
+  const { connect } = await import('@archie/db');
+  const fake = await standIn(t);
+  const db = await connect(fake.url);
+  const stuck = db.query('stop responding');
+  stuck.catch(() => {});
+  await fake.drop();
+  await assert.rejects(db.lost, /terminated|ECONNRESET|closed/i);
+  await assert.rejects(stuck);
+  await db.close().catch(() => {});
+});
