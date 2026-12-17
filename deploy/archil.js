@@ -2,7 +2,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { CLEAR_WAIT_MS, HostingRefusal } from './hosting-reason.js';
+import { HostingRefusal } from './hosting-reason.js';
 
 
 const dataPath = '/mnt/archil';
@@ -215,13 +215,14 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const value = await record.read();
     const slot = value.pending;
     if (!['app', 'keeper'].includes(slot) || value[slot] || value.pendingIdentity) throw new HostingRefusal('PENDING_SLOT');
-    // A request that left may still be carried out: wait before looking, so a late service is seen, not missed.
-    const sent = value.installSent?.slot === slot ? Date.parse(value.installSent.at) : null;
-    if (sent !== null && !(Date.now() - sent >= CLEAR_WAIT_MS)) throw new HostingRefusal('PENDING_TOO_RECENT');
+    // A request that left may still be carried out later, so no listing clears it. Records from before the mark
+    // say neither; their plan shows that, and the approvers decide.
+    const install = value.install?.slot === slot ? value.install : null;
+    if (install && install.sent !== false) throw new HostingRefusal('REQUEST_SENT');
     await resources.preflight();
-    const evidence = { ...await resources.pendingServiceAbsent(slot), requestSent: sent === null ? 'not recorded' : value.installSent.at };
+    const evidence = { ...await resources.pendingServiceAbsent(slot), requestSent: install ? 'no' : 'not recorded' };
     delete value.pending;
-    delete value.installSent;
+    delete value.install;
     value.clearedPending = [...(Array.isArray(value.clearedPending) ? value.clearedPending : []), evidence];
     await record.write(value);
     return { cleared: evidence };

@@ -20,11 +20,8 @@ export const REASONS = Object.freeze([
   'INSTALL_RESULT', // Archil's answer to the install does not identify the planned service
   'PENDING_SLOT', // nothing to clear: the record holds no pending service, or it was already recorded
   'SERVICE_EXISTS', // the pending service exists on the owner disk, so the marker stays
-  'PENDING_TOO_RECENT', // the install request was sent less than CLEAR_WAIT_MS ago: Archil may still make it
+  'REQUEST_SENT', // the install request left: no listing can prove Archil won't still make the service
 ]);
-
-// How long after an install request was sent a pending marker may be cleared.
-export const CLEAR_WAIT_MS = 10 * 60_000;
 
 // Archil's documented error codes (docs.archil.com API reference) and the usual HTTP ones.
 const ARCHIL_CODES = new Set([
@@ -48,7 +45,7 @@ export function refusal(reason, error) {
 
 /** One line for the operator: a code from REASONS, and for an Archil answer its status and known code. */
 export function describeFailure(error) {
-  const reason = error instanceof HostingRefusal ? error.reason : 'UNCODED';
+  const reason = error instanceof HostingRefusal ? (REASONS.includes(error.reason) ? error.reason : 'RECORD_MISMATCH') : 'UNCODED';
   const answer = error instanceof HostingRefusal ? error.cause : error;
   const status = Number.isInteger(answer?.status) && answer.status >= 400 && answer.status <= 599 ? answer.status : null;
   const code = typeof answer?.code === 'string' && ARCHIL_CODES.has(answer.code.toLowerCase()) ? answer.code.toLowerCase() : null;
