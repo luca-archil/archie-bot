@@ -59,8 +59,10 @@ const PROBLEMS = {
   tool_sign_in_over: "The tool didn't accept that sign-in. Start it again.",
   tool_cancelled: "You're not signed in to the tool, so it isn't connected. Start again if you want to connect it.",
   tool_off_later: "It's off, but we couldn't take it out of your machine just now. We do that before your bots next start.",
+  tool_off_no_room: "It's off. I'm busy right now, so I'll finish removing it before your bots next start.",
 };
 const WAITING = "I'm busy, I'll start as soon as there's room."; // what archie says in chat too
+const atWork = () => (state.waiting ? WAITING : 'Working on your machine. This can take a minute.');
 const CHECKS = {
   not_signed_in: "Claude isn't signed in. Sign in again, and paste the whole code Claude gives you.",
   key_rejected: "Anthropic didn't accept that key, so we removed it.",
@@ -120,6 +122,7 @@ let working = false;
 let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
 let want = null; // a screen the person asked for: 'claude', 'bot', 'ready', 'tools' or 'delete'
 let offer = null; // another chat account that just signed in here: { id, surface, name }
+let dropped = false; // the question was for whoever was signed in before another tab changed that
 let unasked = location.hash === '#add'; // the server may have an offer this page has yet to fetch, or to check again
 let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
@@ -218,7 +221,7 @@ async function refresh(quiet = false) {
     if (!quiet) { offline = true; problem(err.code); }
   }
   render();
-  if (state.machine === 'starting') timer = setTimeout(refresh, 2000);
+  if (state.machine === 'starting' && !state.waiting) timer = setTimeout(refresh, 2000);
   else if (!document.hidden) timer = setTimeout(refresh, ASK_MS, true);
   if (state.bots.length) lookAtWakes(mine);
   lookAtTools();
@@ -232,10 +235,15 @@ async function lookAtOffer(mine, quiet) {
     if (typeof found.id !== 'string' || typeof found.surface !== 'string') throw Object.assign(new Error(), { code: 'failed' });
     if ($('notice').querySelector('button')) notice();
     offer = found;
-    unasked = false;
+    unasked = dropped = false;
   } catch (err) {
     if (mine !== asked) return;
-    if (refused(err)) { answered(); problem(err.code); return; }
+    if (refused(err)) {
+      const theirs = dropped; // whoever is here now may never have seen it
+      answered();
+      if (!theirs) problem(err.code);
+      return;
+    }
     if (offer) { if (!quiet) problem(err.code); return; } // the clock doesn't say it again
     notice('We couldn’t ask you about adding your other account. ');
     $('notice').append(Object.assign(document.createElement('button'), { className: 'quiet small', textContent: 'Try again', onclick: () => refresh() }));
@@ -246,7 +254,7 @@ const refused = (err) => err.code !== 'failed' && Object.hasOwn(PROBLEMS, err.co
 /** The question is closed. Until then #add stays in the address, so that a reload asks it again. */
 function answered() {
   offer = null;
-  unasked = false;
+  unasked = dropped = false;
   history.replaceState(null, '', '/');
 }
 
@@ -267,6 +275,8 @@ function hideMemory() {
 /** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
 function dropTyped() {
   unasked ||= !!offer; // if it is still the same person, the question is asked again
+  dropped = unasked;
+  for (const id of ['adding-yes', 'adding-no']) $(id).disabled = true; // until it is
   made = finishing = failure = offer = tools = null;
   if (want === 'ready') want = null;
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key']) $(id).value = '';
@@ -386,7 +396,8 @@ function render() {
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
   const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, tools: renderTools, delete: renderDelete, home: renderHome }[now]();
   renderMemory(state.memory);
-  for (const b of document.querySelectorAll('main button, #nav button')) b.disabled = working || state.machine === 'starting';
+  for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting';
+  for (const b of document.querySelectorAll('#nav button, #memory button')) b.disabled = working; // these don't need the machine
   for (const i of document.querySelectorAll('#tool-list input')) i.disabled = working || state.machine === 'starting' || (!tools?.open && !i.checked);
   $('login-cancel').disabled = false;
   for (const b of document.querySelectorAll('#delete button')) b.disabled = working; // doesn't wait for the machine
@@ -405,7 +416,7 @@ function renderMachine() {
   $('machine-title').textContent = { none: 'Create your machine', starting: state.waiting ? 'Waiting for room' : 'Creating your machine', old: 'Update your machine', failed: 'That didn’t work' }[machine];
   $('machine-text').textContent = {
     none: 'A private machine in the cloud where your bots run. Only your bots use it.',
-    starting: state.waiting ? WAITING : 'This can take a minute. You can leave this page open or come back later.',
+    starting: state.waiting ? `${WAITING} You can come back later and check.` : 'This can take a minute. You can leave this page open or come back later.',
     old: 'Your machine needs an update before you can sign in to Claude. Your bots and their files stay.',
     failed: 'Creating your machine didn’t work. Try again; it picks up where it stopped.',
   }[machine];
@@ -425,6 +436,7 @@ function renderClaude() {
   $('claude-title').textContent = failed ? failure.title : claude.signedIn ? 'Claude account' : 'Sign in to Claude';
   $('claude-text').textContent = failed ? failure.text
     : !signInOpen ? `${PROBLEMS.gate_closed}${bots.length ? '' : ' You can make your first bot now.'}`
+    : state.machine === 'starting' ? atWork()
     : !open ? PROBLEMS.old_machine
     : claude.signedIn ? `${key ? 'Your bots use your API key.' : 'Your bots use your Claude plan.'}${when}`
     : 'Your bots run on your own Claude account.';
@@ -537,7 +549,7 @@ const signOutOfClaude = ({ auth }) => (auth === 'api_key' ? 'If you made the API
 
 function renderHome() {
   const { machine, claude, bots, signInOpen } = state;
-  const [text, button, run] = machine === 'starting' ? [state.waiting ? WAITING : 'Working on your machine. This can take a minute.']
+  const [text, button, run] = machine === 'starting' ? [atWork()]
     : machine === 'old' ? ['Your machine needs an update. Your bots and their files stay.', 'Update my machine', provision]
     : machine === 'failed' ? ['Updating your machine didn’t work. Try again; it picks up where it stopped.', 'Try again', provision]
     : !signInOpen ? [PROBLEMS.gate_closed]
@@ -683,6 +695,7 @@ function renderTools() {
   $('tools-text').textContent = !tools ? 'Looking up your tools…'
     : failed ? 'We couldn’t look up your tools just now.'
     : off ? PROBLEMS.not_configured
+    : state.machine === 'starting' ? atWork()
     : list.length ? (open ? 'Choose which bots may use each tool. A bot that’s working now gets it the next time it starts.' : 'Tools aren’t open to you right now, so your bots can’t use these. You can turn them off or disconnect them.')
     : open ? 'None yet.' : PROBLEMS.tool_not_open;
   show('tools-retry', !!failed);
@@ -697,13 +710,14 @@ const toolCode = (code) => (Object.hasOwn(PROBLEMS, `tool_${code}`) ? `tool_${co
 const askTools = (path, body) => call(path, body).catch((err) => { throw Object.assign(new Error(), { code: toolCode(err.code) }); });
 /** One change to a tool. It may have worked in part, so what the server has afterwards decides what is said. */
 const changeTool = (action, body) => act(async () => {
-  let problem = null;
-  try { await askTools(`/api/connections/${action}`, body); } catch (err) { problem = err; }
+  let wrong = null;
+  try { await askTools(`/api/connections/${action}`, body); } catch (err) { wrong = err; }
   await loadTools();
-  if (!problem) return;
+  if (!wrong) return;
+  if (wrong.code === 'no_room' && action !== 'enable') throw Object.assign(new Error(), { code: 'tool_off_no_room' }); // saved before the machine was needed
   const t = tools?.list?.find((x) => x.name === body.name);
   const off = t && (action === 'disable' ? !t.bots.includes(body.bot) : action === 'remove' && t.state === 'removing');
-  throw off ? Object.assign(new Error(), { code: 'tool_off_later' }) : problem;
+  throw off ? Object.assign(new Error(), { code: 'tool_off_later' }) : wrong;
 });
 function allow(name, bot, on) {
   const t = tools?.list?.find((x) => x.name === name);
