@@ -20,7 +20,11 @@ export const REASONS = Object.freeze([
   'INSTALL_RESULT', // Archil's answer to the install does not identify the planned service
   'PENDING_SLOT', // nothing to clear: the record holds no pending service, or it was already recorded
   'SERVICE_EXISTS', // the pending service exists on the owner disk, so the marker stays
+  'PENDING_TOO_RECENT', // the install request was sent less than CLEAR_WAIT_MS ago: Archil may still make it
 ]);
+
+// How long after an install request was sent a pending marker may be cleared.
+export const CLEAR_WAIT_MS = 10 * 60_000;
 
 // Archil's documented error codes (docs.archil.com API reference) and the usual HTTP ones.
 const ARCHIL_CODES = new Set([

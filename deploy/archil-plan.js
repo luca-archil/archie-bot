@@ -153,7 +153,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     runtime: cfg.healthOnly ? 'health-only: no Archil key in the service' : 'runtime Archil key in the service',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
     ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
-    ...(action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil` } : {}),
+    ...(action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: state.installSent?.slot === state.pending ? `sent at ${state.installSent.at}; clearing waits 10 minutes after it` : 'not recorded as sent' } : {}),
   };
   // Bind to all settings, including credentials and the exact journal. Only
   // the commitment is printed, never credential values or their raw hashes.

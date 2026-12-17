@@ -157,6 +157,8 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       required(!options.mounts && Object.keys(options.env).join(' ') === 'ARCHIE_HEALTH_URL'
         && options.env.ARCHIE_HEALTH_URL === `https://${app.hostname}/healthz`, 'INSTALL_SETTINGS');
     }
+    // From here Archil may make the service even if its answer is lost: clear-pending must know the request left.
+    await record.checkpoint({ installSent: { slot, at: new Date().toISOString() } });
     const result = await step('INSTALL_REFUSED', () => parent.services.install({ ...options, name: names[slot] }));
     await step('INSTALL_RESULT', () => remember(slot, 'service', result, { diskId: parent.id }));
     return { id: result.id };

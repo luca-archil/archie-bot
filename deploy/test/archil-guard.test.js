@@ -585,6 +585,7 @@ test('a pending app marker is cleared only when the recorded data disk lists no 
   assert.throws(() => hostingPlan({ action: 'clear-pending', cfg: f.cfg, state: {}, recordFile: 'r.json', revision: 'r' }), /No pending service/);
   const plan = hostingPlan({ action: 'clear-pending', cfg: f.cfg, state: pending, recordFile: 'r.json', revision: 'r' });
   assert.equal(plan.clear, `remove the pending app marker only if recorded disk ${pending.entries.data.id} lists no service named ${f.names.app}; changes nothing on Archil`);
+  assert.match(plan.installRequest, /^sent at .+; clearing waits 10 minutes after it$/);
   assert.notEqual(plan.fingerprint, hostingPlan({ action: 'create', cfg: f.cfg, state: pending, recordFile: 'r.json', revision: 'r' }).fingerprint);
 
   // A service that Archil did make (an answer lost on the way back) keeps the marker.
@@ -595,23 +596,49 @@ test('a pending app marker is cleared only when the recorded data disk lists no 
     services.install = async (options) => { await install(options); throw new Error('lost install response'); };
   })).create({ ...lost.cfg, env: {} }));
   const writes = lost.writes.length;
+  const early = await lost.deployment().controller.clearPending().then(() => null, (caught) => caught);
+  assert.equal(early.reason, 'PENDING_TOO_RECENT');
+  const late = await lost.record.read();
+  await lost.record.write({ ...late, installSent: { ...late.installSent, at: new Date(Date.now() - 11 * 60_000).toISOString() } });
   const kept = await lost.deployment().controller.clearPending().then(() => null, (caught) => caught);
   assert.ok(['SERVICE_EXISTS', 'SERVICE_NAME_IN_USE'].includes(kept.reason));
   assert.equal((await lost.record.read()).pending, 'app');
   assert.equal(lost.writes.length, writes);
+
+  // The request left, so Archil may still make the service: too soon to look.
+  assert.equal((await f.deployment().controller.clearPending().then(() => null, (caught) => caught)).reason, 'PENDING_TOO_RECENT');
+  assert.equal((await f.record.read()).pending, 'app');
+  const sentAt = new Date(Date.now() - 11 * 60_000).toISOString();
+  await f.record.write({ ...await f.record.read(), installSent: { slot: 'app', at: sentAt } });
+  const waited = await f.record.read();
 
   // With no such service anywhere, the marker goes and the evidence stays; the record then resumes as planned.
   const before = f.writes.length;
   const { cleared } = await f.deployment().controller.clearPending();
   assert.equal(f.writes.length, before); // reads only: nothing on Archil changed
   assert.deepEqual({ ...cleared, checkedAt: undefined },
-    { slot: 'app', diskId: pending.entries.data.id, plannedName: f.names.app, servicesOnDisk: 0, checkedAt: undefined });
+    { slot: 'app', diskId: pending.entries.data.id, plannedName: f.names.app, servicesOnDisk: 0, checkedAt: undefined, requestSent: sentAt });
   const cleaned = await f.record.read();
+  assert.equal(waited.installSent.at, sentAt);
   assert.equal(cleaned.pending, undefined);
+  assert.equal(cleaned.installSent, undefined);
   assert.deepEqual(cleaned.clearedPending, [cleared]);
   assert.deepEqual(cleaned.entries, pending.entries);
   assert.equal((await f.deployment().controller.clearPending().then(() => null, (caught) => caught)).reason, 'PENDING_SLOT');
   restore();
   await f.deployment().controller.create({ ...f.cfg, env: {} });
   assert.ok([...f.services.values()].some(({ name, imageId }) => name === f.names.app && imageId === pending.entries.image.id));
+});
+
+test('a guard refusal before the request leaves no sent mark, so its marker can be cleared at once', async () => {
+  const f = fixture(HEALTH_ONLY);
+  await assert.rejects(installingWith(f, appOnly((options) => ({ ...options, port: 9090 }))).create({ ...f.cfg, env: {} }));
+  const pending = await f.record.read();
+  assert.equal(pending.pending, 'app');
+  assert.equal(pending.installSent, undefined);
+  assert.equal(hostingPlan({ action: 'clear-pending', cfg: f.cfg, state: pending, recordFile: 'r.json', revision: 'r' }).installRequest, 'not recorded as sent');
+  const { cleared } = await f.deployment().controller.clearPending();
+  assert.equal(cleared.requestSent, 'not recorded');
+  await f.deployment().controller.create({ ...f.cfg, env: {} });
+  assert.equal((await f.record.read()).installSent, undefined);
 });
