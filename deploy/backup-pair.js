@@ -9,10 +9,16 @@ export async function capturePair({ databaseUrl, readVault, output, signal }) {
     const { rows: [{ snapshot }] } = await db.query('SELECT pg_export_snapshot() AS snapshot');
     // Pending credentials remain fenced by their status in the SQL snapshot.
     // Only an active credential promises a usable key in the sealed file.
-    const { rows } = await db.query("SELECT secret_ref FROM connections WHERE provider = 'anthropic' AND status = 'active'");
+    // Read the tool auth mode without assuming the connector migration has run.
+    const { rows } = await db.query(`
+      SELECT secret_ref FROM connections AS c
+      WHERE status = 'active' AND (
+        provider = 'anthropic'
+        OR (provider LIKE 'mcp:%' AND to_jsonb(c)->>'auth' IN ('key', 'sign_in'))
+      )`);
     const entries = vault ? JSON.parse(Buffer.from(vault).toString('utf8')) : {};
     if (rows.some(({ secret_ref }) => !secret_ref || !Object.hasOwn(entries, secret_ref))) {
-      throw new Error('Claude credential state changed during backup');
+      throw new Error('Sealed credential state changed during backup');
     }
     await postgresTool('pg_dump', ['--format=custom', '--no-password', '--exclude-schema', 'archie_restore', '--snapshot', snapshot], databaseUrl, { output: output(), signal });
     const after = await readVault();

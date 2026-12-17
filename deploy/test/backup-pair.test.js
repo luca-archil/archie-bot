@@ -35,7 +35,7 @@ test('matching vault and SQL capture restores atomically and rejects vault chang
   const db = await connect(source);
   try {
     await db.exec(`CREATE TABLE connections (provider text, status text, secret_ref text);
-      INSERT INTO connections VALUES ('anthropic', 'active', 'anthropic/fixture'),
+      INSERT INTO connections (provider, status, secret_ref) VALUES ('anthropic', 'active', 'anthropic/fixture'),
         ('anthropic', 'revoked', 'anthropic/pending-removal'),
         ('anthropic', 'error', 'anthropic/pending-replacement');`);
   } finally { await db.close(); }
@@ -89,6 +89,39 @@ test('matching vault and SQL capture restores atomically and rejects vault chang
     assert.equal((await second.query('SELECT count(*)::int AS count FROM connections')).rows[0].count, 3);
     assert.equal((await second.query('SELECT count(*)::int AS count FROM archie_restore.receipt')).rows[0].count, 1);
   } finally { await second.close(); }
+
+  const toolKey = 'stand-in-tool-key';
+  const toolRef = 'tools/fixture';
+  const toolsDb = await connect(source);
+  const toolVault = openVault({ file: sourceVault, key });
+  const readToolsVault = () => readFile(sourceVault);
+  try {
+    await toolsDb.exec(`ALTER TABLE connections ADD COLUMN auth text;
+      CREATE TABLE connection_secrets (ref text PRIMARY KEY);
+      INSERT INTO connection_secrets VALUES ('tools/retired');
+      INSERT INTO connections VALUES ('mcp:open', 'active', NULL, 'none'),
+        ('mcp:removed', 'revoked', 'tools/removed', 'key'),
+        ('mcp:pending', 'error', 'tools/pending', 'sign_in'),
+        ('mcp:fixture', 'active', NULL, 'key');`);
+    await assert.rejects(capture(readToolsVault, join(workspace, 'missing-ref.dump')), /credential state changed/);
+    await toolsDb.query("UPDATE connections SET secret_ref = $1 WHERE provider = 'mcp:fixture'", [toolRef]);
+    await assert.rejects(capture(readToolsVault, join(workspace, 'missing-tool-key.dump')), /credential state changed/);
+    await toolVault.set(toolRef, JSON.stringify({ access: toolKey }));
+    await toolsDb.exec("INSERT INTO connections VALUES ('mcp:login', 'active', 'tools/login', 'sign_in')");
+    await assert.rejects(capture(readToolsVault, join(workspace, 'missing-tool-login.dump')), /credential state changed/);
+    await toolVault.set('tools/login', JSON.stringify({ access: 'stand-in-login-token' }));
+  } finally { await toolsDb.close(); }
+  const toolsArchive = join(workspace, 'tools.dump');
+  const toolsVault = await capture(readToolsVault, toolsArchive);
+  const decodedSql = join(workspace, 'tools.sql');
+  await postgresTool('pg_restore', ['--file', '-', toolsArchive], source, {
+    output: createWriteStream(decodedSql, { flags: 'wx', mode: 0o600 }),
+  });
+  assert.equal((await readFile(decodedSql, 'utf8')).includes(toolKey), false);
+  assert.equal(Buffer.from(toolsVault).includes(toolKey), false);
+  const archivedVault = join(workspace, 'tools-vault.json');
+  await writeFile(archivedVault, toolsVault, { mode: 0o600 });
+  assert.deepEqual(JSON.parse(await openVault({ file: archivedVault, key }).get(toolRef)), { access: toolKey });
 });
 
 
