@@ -204,11 +204,12 @@ function hideMemory() {
   if (state) state.memory = null;
   renderMemory(null);
 }
-/** The bot being made, or just made, may be an earlier person's: its name and job don't stay for the next one. */
+/** The bot being made, or just made, may be an earlier person's: its name and job don't stay for the next one, and
+ * neither does a half-typed key. */
 function dropBot() {
   made = finishing = failure = null;
   if (want === 'ready') want = null;
-  for (const id of ['bot-name', 'bot-job']) $(id).value = '';
+  for (const id of ['key', 'bot-name', 'bot-job']) $(id).value = '';
   $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
   for (const id of ['bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-say']) $(id).textContent = '';
 }

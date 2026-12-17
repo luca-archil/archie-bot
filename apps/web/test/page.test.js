@@ -286,9 +286,11 @@ test('a bot that is made late, after someone else signed in, leaves no name for 
   answers.bots = () => new Promise((r) => { made = r; });
   page.$('bot-name').value = 'samsbot';
   page.$('bot-job').value = 'what Sam wants';
+  page.$('key').value = 'sams-key';
   page.$('bot-form').onsubmit({ preventDefault() {} });
   await settle();
   for (const other of browser) other.onmessage?.({ data: 'session' });
+  assert.equal(page.$('key').value, '', 'a half-typed key goes at once');
   const next = stateOf('Kim');
   next.body.bots = [];
   answers.state = () => next;
