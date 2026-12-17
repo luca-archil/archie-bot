@@ -191,6 +191,18 @@ test('a second tool disconnected while the first is being taken out: Claude is o
   assert.deepEqual([w.rules(), w.mounts, await w.tools.list(w.user), await w.tools.pending(w.user)], [[], [], [], false]);
 });
 
+test('a tool disconnected while the machine is already waking for a Claude check: gone before Claude is asked', async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  await w.run('scout');
+  await w.prov.pauseUser(w.user);
+  w.during = async () => { w.seen = [w.rules().map((r) => r.target), [...w.mounts]]; };
+  const off = disconnectIn(w, 'resumeSandbox', 'keyed');
+  await w.prov.checkClaude(w.user);
+  await off.done;
+  assert.deepEqual(w.seen, [['mcp.notes.dev'], []]);
+});
+
 for (const [what, change] of [
   ['the Claude key is put in', (w) => w.prov.applyClaudeKey(w.user)],
   ['another Claude key is tried and kept', (w) => w.prov.tryClaudeKey(w.user, 'key-tried', async () => true)],
