@@ -307,6 +307,55 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
   assert.equal(f.writes.every(([, id]) => id.startsWith('own-')), true);
 });
 
+const ANONYMOUS = without(FIXTURE, 'registryAuth');
+
+test('a public image can be pulled with no registry credentials, and the plan shows and binds it', () => {
+  assert.deepEqual(parseHostingSettings(JSON.stringify(ANONYMOUS)), ANONYMOUS);
+  assert.deepEqual(parseHostingSettings(JSON.stringify(without(HEALTH_ONLY, 'registryAuth'))), without(HEALTH_ONLY, 'registryAuth'));
+  for (const registryAuth of [
+    { username: 'fixture' }, { password: 'fake-pull-token' }, {}, null, 'fake-pull-token',
+    { username: '', password: 'fake-pull-token' }, { username: 'fixture', password: '' },
+    { username: 'fixture', password: 'fake-pull-token', extra: 'x' },
+  ]) {
+    assert.throws(() => parseHostingSettings(JSON.stringify({ ...FIXTURE, registryAuth })), /Invalid private hosting settings/);
+  }
+  const args = { action: 'create', state: {}, recordFile: '/private/test.json', revision: 'fixture' };
+  const anonymous = hostingPlan({ ...args, cfg: ANONYMOUS });
+  const credentialed = hostingPlan({ ...args, cfg: FIXTURE });
+  assert.match(anonymous.pull, /^anonymous: public image/);
+  assert.equal(credentialed.pull, 'registry credentials');
+  assert.doesNotMatch(JSON.stringify([anonymous, credentialed]), /fake-operator|fake-runtime|fake-pull/);
+  assert.throws(() => confirmHostingPlan(anonymous, credentialed.fingerprint), /confirmed fingerprint/);
+  assert.throws(() => confirmHostingPlan(credentialed, anonymous.fingerprint), /confirmed fingerprint/);
+  confirmHostingPlan(anonymous, anonymous.fingerprint);
+});
+
+test('an anonymous import sends no registry credentials, and a credentialed one sends them', async () => {
+  const marker = 'f'.repeat(64);
+  const imageId = 'd'.repeat(64);
+  for (const registryAuth of [undefined, FIXTURE.registryAuth]) {
+    const bodies = [];
+    const control = createImageControl({ apiKey: FIXTURE.apiKey, region: FIXTURE.region, wait: async () => {},
+      async fetchImage(path, options) {
+        if (options.method === 'POST') bodies.push(JSON.parse(options.body));
+        return new Response(JSON.stringify({ success: true, data: { image_id: imageId, private: true, status: 'ready',
+          source: FIXTURE.source, start: { env: { ARCHIE_IMAGE_BUILD_NONCE: marker } }, created_at: CREATED } }));
+      },
+    });
+    await control.build({ source: FIXTURE.source, registryAuth, marker, onAccepted() {} });
+    assert.equal(bodies.length, 1);
+    if (registryAuth) assert.deepEqual(bodies[0].registry_auth, registryAuth);
+    else assert.ok(!('registry_auth' in bodies[0]));
+  }
+});
+
+test('a guarded setup completes with an anonymous pull', async () => {
+  const f = fixture({ registryAuth: undefined }); // the fixture spreads over FIXTURE, so clear the field
+  await f.create();
+  assert.ok(f.record.entries.image?.id);
+  assert.ok([...f.services.values()].some(({ name }) => name === f.names.app));
+});
+
 test('the importing capability sends one build request and rejects an older image', async () => {
   let calls = [];
   const marker = 'f'.repeat(64);

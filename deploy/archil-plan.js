@@ -32,11 +32,12 @@ export function parseHostingSettings(raw) {
     if (!operatorKey || runtimeKey === '' || operatorKey === runtimeKey
         || cfg.region !== 'aws-us-west-2' || typeof cfg.keeper !== 'boolean'
         || !text(cfg.source) || !/^ghcr\.io\/luca-archil\/archie-bot\/archie-host@sha256:[a-f0-9]{64}$/.test(cfg.source)
-        || !only(cfg.registryAuth, new Set(['username', 'password']))
-        || !text(cfg.registryAuth.username) || !text(cfg.registryAuth.password)
+        // Without registryAuth the public image is pulled anonymously; a half-set pair is refused.
+        || (cfg.registryAuth !== undefined && (!only(cfg.registryAuth, new Set(['username', 'password']))
+          || !text(cfg.registryAuth.username) || !text(cfg.registryAuth.password)))
         || !only(cfg.env, SERVICE_ENV) || !Object.values(cfg.env).every((v) => typeof v === 'string'
           && !/[\r\n\0]/.test(v) && !includesArchilKey(v))
-        || [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey)
+        || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey))
         || !['live', 'test'].includes(cfg.mode)
         || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
         || (cfg.migrationPolicy !== undefined && cfg.migrationPolicy !== 'backward-compatible')) {
@@ -145,6 +146,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     action, mode: cfg.mode, deployment: cfg.deployment, region: cfg.region,
     release: revision, record: resolve(recordFile), source: cfg.source, keeper: cfg.keeper,
     // Shown in the preview and bound by the fingerprint: approving one mode never runs the other.
+    pull: cfg.registryAuth ? 'registry credentials' : 'anonymous: public image, no registry credentials',
     runtime: cfg.healthOnly ? 'health-only: no Archil key in the service' : 'runtime Archil key in the service',
     names, recorded, ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
   };
