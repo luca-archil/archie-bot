@@ -2,11 +2,10 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { CLEAR_WAIT_MS, HostingRefusal } from './hosting-reason.js';
+import { HostingRefusal } from './hosting-reason.js';
 
 
 const dataPath = '/mnt/archil';
-const backupsPath = '/mnt/archie-backups';
 
 export function deploymentRecord(file) {
   return {
@@ -96,9 +95,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     value.source = pinned;
     if (value.keeperDisk && !keeper) throw new Error('Resume creation with the recorded keeper');
     await allocate(value, 'data', () => newDisk('data'));
-    const data = await getDisk(value, 'data');
+    await getDisk(value, 'data');
     await allocate(value, 'backups', () => newDisk('backups'));
-    const backups = await getDisk(value, 'backups');
+    await getDisk(value, 'backups');
     await allocate(value, 'database', () => newDatabase('database'));
     const database = await getDatabase(value);
     await allocate(value, 'image', async () => (await resources.buildImage('image', { source: pinned, registryAuth })).imageId);
@@ -106,13 +105,14 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       DATABASE_URL: database.connectionString,
       ARCHIE_VAULT_FILE: `${dataPath}/keys.json`,
       ARCHIE_LOG_DIR: `${dataPath}/logs`,
-      ARCHIE_BACKUP_DIR: backupsPath,
     };
+    // No ARCHIE_BACKUP_DIR: without a second-disk mount the service has no independent place for archives, so the
+    // only backup is the operator's, written to the backups disk through the object API, which restore reads.
     // No database connection from here: the service migrates its own database when it starts (deploy/release.js).
     const service = { imageId: value.image, port: 8080, authMode: 'public', stopSignal: 'SIGTERM', stopTimeoutSeconds: 30 };
     await allocate(value, 'app', async () => (await resources.installService('app', {
+      // No mounts field: Archil documents only the default, the owning data disk at /mnt/archil.
       ...service, command: command('start', revision(value.image, 'initial')), env: baseEnv,
-      mounts: [{ diskId: data.id, path: dataPath }, { diskId: backups.id, path: backupsPath }],
     })).id);
     const app = await getService(value, 'app');
     const origin = endpoint(app);
@@ -215,13 +215,14 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const value = await record.read();
     const slot = value.pending;
     if (!['app', 'keeper'].includes(slot) || value[slot] || value.pendingIdentity) throw new HostingRefusal('PENDING_SLOT');
-    // A request that left may still be carried out: wait before looking, so a late service is seen, not missed.
-    const sent = value.installSent?.slot === slot ? Date.parse(value.installSent.at) : null;
-    if (sent !== null && !(Date.now() - sent >= CLEAR_WAIT_MS)) throw new HostingRefusal('PENDING_TOO_RECENT');
+    // A request that left may still be carried out later, so no listing clears it. Only the sealed record's own
+    // mark that the guard stopped before the request lets a marker go; a record without that mark (older records,
+    // a mark for another slot, or #47's installSent) is fenced, since its request may have left.
+    if (!(value.install?.slot === slot && value.install.sent === false && !value.installSent)) throw new HostingRefusal('REQUEST_SENT');
     await resources.preflight();
-    const evidence = { ...await resources.pendingServiceAbsent(slot), requestSent: sent === null ? 'not recorded' : value.installSent.at };
+    const evidence = { ...await resources.pendingServiceAbsent(slot), requestSent: 'no' };
     delete value.pending;
-    delete value.installSent;
+    delete value.install;
     value.clearedPending = [...(Array.isArray(value.clearedPending) ? value.clearedPending : []), evidence];
     await record.write(value);
     return { cleared: evidence };

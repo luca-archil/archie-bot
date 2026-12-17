@@ -18,5 +18,21 @@ export function createDiskControl({ apiKey, region, fetchDisk = fetch }) {
       }
       return result.data.diskId;
     },
+    // The SDK reads a missing service list as an empty one. Evidence that a service is absent needs a list
+    // that Archil actually returned.
+    async listServices(diskId) {
+      if (!/^dsk-[a-f0-9]{16}$/.test(diskId)) throw new Error('Invalid recorded disk ID');
+      const response = await fetchDisk(`${url}/${diskId}/services`, {
+        method: 'GET', headers: { authorization: `Bearer ${apiKey}` }, redirect: 'error', signal: AbortSignal.timeout(30_000),
+      });
+      if (response.status !== 200) throw new Error('Archil did not list the disk services');
+      const result = await response.json();
+      const services = result?.data?.services;
+      if (result?.success !== true || !Array.isArray(services)
+          || !services.every((item) => typeof item?.name === 'string' && typeof item.service_id === 'string')) {
+        throw new Error('Archil did not return a service list');
+      }
+      return services.map((item) => ({ id: item.service_id, name: item.name }));
+    },
   };
 }

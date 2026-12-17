@@ -19,7 +19,7 @@ const timestamp = (value) => {
 const missing = (error) => error?.status === 404;
 const INSTALL_FIELDS = ['imageId', 'command', 'env', 'mounts', 'port', 'authMode', 'stopSignal', 'stopTimeoutSeconds'];
 // The only variables a health-only app may hold: the ones the deployment generates itself.
-const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs', ARCHIE_BACKUP_DIR: '/mnt/archie-backups' };
+const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs' };
 const required = (condition, reason = 'RECORD_MISMATCH') => { if (!condition) throw new HostingRefusal(reason); };
 // Runs one step of an operation and names it in the refusal, keeping a more specific reason from inside the step.
 const step = async (reason, run) => {
@@ -133,6 +133,9 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   async function installService(slot, options) {
     const owner = SERVICES[slot];
     required(Object.keys(options).every((key) => INSTALL_FIELDS.includes(key)), 'INSTALL_FIELDS');
+    required(owner && !record.entries[slot], 'INSTALL_SETTINGS');
+    // Until the request leaves, clear-pending may remove the marker; once it has, nothing can.
+    await record.checkpoint({ install: { slot, sent: false } });
     required(owner && !record.entries[slot]
       && launchCommand(options.command, slot === 'app' ? 'start' : 'keeper')
       && options.port === 8080 && options.authMode === 'public'
@@ -148,17 +151,15 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       throw new HostingRefusal('SERVICE_NAME_IN_USE', {}, 'A planned service name is already in use');
     }
     if (slot === 'app') {
-      const backups = await step('MOUNTS', () => disk('backups'));
-      required(options.mounts?.length === 2
-        && options.mounts[0].diskId === parent.id && options.mounts[0].path === '/mnt/archil'
-        && options.mounts[1].diskId === backups.id && options.mounts[1].path === '/mnt/archie-backups', 'MOUNTS');
+      // Only the documented default: the owning disk at /mnt/archil. No second disk, no explicit disk ID.
+      required(options.mounts === undefined, 'MOUNTS');
     } else {
+      required(!options.mounts && Object.keys(options.env ?? {}).join(' ') === 'ARCHIE_HEALTH_URL', 'INSTALL_SETTINGS');
       const app = await step('INSTALL_SETTINGS', () => service('app'));
-      required(!options.mounts && Object.keys(options.env).join(' ') === 'ARCHIE_HEALTH_URL'
-        && options.env.ARCHIE_HEALTH_URL === `https://${app.hostname}/healthz`, 'INSTALL_SETTINGS');
+      required(options.env.ARCHIE_HEALTH_URL === `https://${app.hostname}/healthz`, 'INSTALL_SETTINGS');
     }
-    // From here Archil may make the service even if its answer is lost: clear-pending must know the request left.
-    await record.checkpoint({ installSent: { slot, at: new Date().toISOString() } });
+    // From here Archil may make the service even if its answer is lost, so the marker can no longer be cleared.
+    await record.checkpoint({ install: { slot, sent: true, at: new Date().toISOString() } });
     const result = await step('INSTALL_REFUSED', () => parent.services.install({ ...options, name: names[slot] }));
     await step('INSTALL_RESULT', () => remember(slot, 'service', result, { diskId: parent.id }));
     return { id: result.id };
@@ -169,7 +170,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   async function pendingServiceAbsent(slot) {
     required(Object.hasOwn(SERVICES, slot) && !record.entries[slot], 'PENDING_SLOT');
     const parent = await step('OWNER_DISK_CHECK', () => disk(SERVICES[slot]));
-    const listed = await step('SERVICE_LIST', () => parent.services.list());
+    const listed = await step('SERVICE_LIST', () => diskControl.listServices(parent.id));
     required(Array.isArray(listed), 'SERVICE_LIST');
     required(!listed.some((item) => item.name === names[slot]), 'SERVICE_EXISTS');
     return {
