@@ -152,6 +152,79 @@ test('a second tool disconnected while the machine wakes for the first: both are
   assert.deepEqual([w.rules(), w.mounts, await w.tools.list(w.user), await w.tools.pending(w.user)], [[], [], [], false]);
 });
 
+/** Disconnect a tool from within a call to Archil, up to where it waits for the machine. */
+const disconnectIn = (w, call, name) => {
+  const real = w.api[call];
+  const out = {};
+  w.api[call] = async (...args) => {
+    w.api[call] = real;
+    out.done = w.tools.remove(w.user, name);
+    out.done.catch(() => {});
+    while (!(await w.tools.forSandbox(w.user)).gone.length) await new Promise((r) => { setTimeout(r, 5); });
+    return real(...args);
+  };
+  return out;
+};
+
+test('a second tool disconnected while the first is being taken out: Claude is only asked once both are gone', async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  await w.run('scout');
+  await w.run('writer');
+  await w.prov.pauseUser(w.user);
+  let free = false;
+  w.prov = w.make({ room: { take: async () => free, creating: async () => async () => {} } });
+  await assert.rejects(w.tools.remove(w.user, 'keyed'), MachineLimitError);
+  free = true;
+  const update = w.api.updateNetwork;
+  let second;
+  w.api.updateNetwork = async (...args) => { // its rules were looked up before this
+    w.api.updateNetwork = update;
+    second = w.tools.remove(w.user, 'notes');
+    while ((await w.tools.forSandbox(w.user)).gone.length < 2) await new Promise((r) => { setTimeout(r, 5); });
+    return update(...args);
+  };
+  w.during = async () => { w.seen = [w.rules(), [...w.mounts]]; };
+  await w.prov.checkClaude(w.user);
+  await second;
+  assert.deepEqual(w.seen, [[], []]);
+  assert.deepEqual([w.rules(), w.mounts, await w.tools.list(w.user), await w.tools.pending(w.user)], [[], [], [], false]);
+});
+
+for (const [what, change] of [
+  ['the Claude key is put in', (w) => w.prov.applyClaudeKey(w.user)],
+  ['another Claude key is tried and kept', (w) => w.prov.tryClaudeKey(w.user, 'key-tried', async () => true)],
+  ['another Claude key is tried and not kept', (w) => w.prov.tryClaudeKey(w.user, 'key-tried', async () => false)],
+]) {
+  test(`a tool disconnected just before the machine wakes, while ${what}: it doesn't come back`, async (t) => {
+    const w = await setup(t);
+    await w.connect();
+    await w.run('scout');
+    await w.prov.pauseUser(w.user);
+    w.during = async () => { w.seen = JSON.stringify(w.api.specOf(w.sandbox).network); };
+    const off = disconnectIn(w, 'getSandbox', 'keyed');
+    await change(w);
+    await off.done;
+    assert.ok(!w.seen?.includes('key-of-sam'), 'not there for the check either');
+    assert.deepEqual(w.rules().map((r) => r.target).filter((x) => /docs\.dev|notes\.dev/.test(x)), ['mcp.notes.dev']);
+    assert.deepEqual([(await w.tools.list(w.user)).map((x) => x.name), await w.tools.pending(w.user)], [['notes'], false]);
+  });
+}
+
+test("a tool disconnected while another Claude key is tried and not kept: gone right after, with the old rules put back", async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  await w.run('scout');
+  let off;
+  w.during = async () => {
+    off = w.tools.remove(w.user, 'keyed');
+    while (!await w.tools.pending(w.user)) await new Promise((r) => { setTimeout(r, 5); });
+  };
+  await w.prov.tryClaudeKey(w.user, 'key-tried', async () => false);
+  await off;
+  assert.deepEqual([w.rules().map((r) => r.target), await w.tools.pending(w.user)], [['mcp.notes.dev'], false]);
+});
+
 test('a tool taken from one bot and left to another: gone from the first, also if that took two tries', async (t) => {
   const w = await setup(t);
   await w.connect();

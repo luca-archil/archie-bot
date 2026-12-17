@@ -297,9 +297,9 @@ export function createProvisioner({
     if (s.status === 'running' && !await stale()) return assertUp(s, mounts);
     // Looked at again inside: a run in another process may have woken it while this one waited its turn.
     return lease.act(async (send) => {
-      const old = await stale();
-      const up = await wakeFrom(user, await look(), send, old);
-      if (old) await putTools(user, up, send); // still recorded if this fails, so nothing gets to use the sandbox
+      const up = await wakeFrom(user, await look(), send, await stale());
+      // Until none is left: another may be taken away meanwhile. Still recorded if this fails, so nothing gets to use the sandbox.
+      while (await stale()) await putTools(user, up, send);
       return up;
     }, { claim });
   }
@@ -757,9 +757,10 @@ export function createProvisioner({
     tryClaudeKey: (userId, key, keep) => exclusive(userId, async (lease) => {
       const user = await loadUser(userId);
       needApproved(user.sandboxImageId);
+      const s = await wake(user, lease);
+      // After waking, which may have taken a tool out. One taken away from here on is still recorded, and goes next.
       const before = await networkOf(userId, user.sandboxImageId);
       const trying = await networkOf(userId, user.sandboxImageId, key);
-      const s = await wake(user, lease);
       let kept = false;
       try {
         await lease.act((send) => send(() => api.updateNetwork(s.id, trying)));
@@ -775,8 +776,9 @@ export function createProvisioner({
     /** Put the user's current choice (own API key or not) into the sandbox's egress policy. No run is going on then. */
     applyClaudeKey: (userId) => exclusive(userId, async (lease) => {
       const user = await loadUser(userId);
-      const policy = await networkOf(userId, user.sandboxImageId);
+      if (await claudeKey(userId, { forPolicy: true })) needApproved(user.sandboxImageId); // before waking anything
       const s = await wake(user, lease);
+      const policy = await networkOf(userId, user.sandboxImageId); // after it: waking may have taken a tool out
       await lease.act((send) => send(() => api.updateNetwork(s.id, policy ?? {})));
     }),
 
