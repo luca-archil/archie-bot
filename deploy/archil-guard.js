@@ -1,0 +1,261 @@
+import { randomBytes } from 'node:crypto';
+import { hostingNames } from './archil-plan.js';
+
+const DISKS = ['data', 'backups', 'keeperDisk', 'restoreDisk'];
+const DATABASES = ['database', 'restoreDatabase'];
+const IMAGES = ['image', 'replacementImage'];
+const SERVICES = { app: 'data', keeper: 'keeperDisk' };
+const BACKUP_MEMBER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\/(database\.dump|vault\.json|complete\.json)$/;
+const launchCommand = (command, entry) => Array.isArray(command) && command.length === 4
+  && command[0] === 'node' && command[1] === 'deploy/release.js' && command[2] === entry
+  && typeof command[3] === 'string' && /^[a-f0-9]{64}$/.test(command[3]);
+const identifier = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
+const timestamp = (value) => {
+  const parsed = value == null ? NaN : +new Date(value);
+  if (!Number.isFinite(parsed)) throw new Error('Resource has no creation timestamp');
+  return new Date(parsed).toISOString();
+};
+const missing = (error) => error?.status === 404;
+const required = (condition) => { if (!condition) throw new Error('Archil resource does not match its creation record'); };
+
+export function createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg }) {
+  const names = hostingNames(cfg);
+  const expected = (slot, kind) => {
+    const item = record.entries[slot];
+    required(item?.kind === kind && item.name === (kind === 'image' ? null : names[slot])
+      && identifier(item.id) && typeof item.createdAt === 'string');
+    return item;
+  };
+
+  function matched(item, resource) {
+    required(resource && (resource.id ?? resource.imageId) === item.id
+      && (item.name === null || resource.name === item.name) && timestamp(resource.createdAt) === item.createdAt);
+    return resource;
+  }
+
+  function remember(slot, kind, value, extra = {}) {
+    const id = value?.id ?? value?.imageId;
+    required(!record.entries[slot] && identifier(id)
+      && (kind === 'image' || value.name === names[slot])
+      && !Object.values(record.entries).some((item) => item.id === id));
+    record.entries[slot] = { kind, id, name: names[slot] ?? null, createdAt: timestamp(value.createdAt), ...extra };
+    return value;
+  }
+
+  async function disk(slot) {
+    required(DISKS.includes(slot));
+    const item = expected(slot, 'disk');
+    return matched(item, await archil.disks.get(item.id));
+  }
+
+  async function database(slot) {
+    required(DATABASES.includes(slot));
+    const item = expected(slot, 'database');
+    return matched(item, await postgres.get(item.id));
+  }
+
+  async function image(slot) {
+    required(IMAGES.includes(slot));
+    const item = expected(slot, 'image');
+    const current = matched(item, await imageControl.get(item.id));
+    required(current.status === 'ready' && current.source === item.source && current.marker === item.marker);
+    return current;
+  }
+
+  async function service(slot) {
+    const owner = SERVICES[slot];
+    required(owner);
+    const item = expected(slot, 'service');
+    const parent = await disk(owner);
+    required(parent.id === item.diskId);
+    return matched(item, await parent.services.get(item.id));
+  }
+
+  const created = { disk, database, service, image };
+
+  async function preflight({ checkNames = true } = {}) {
+    for (const [slot, item] of Object.entries(record.entries)) {
+      required(Object.hasOwn(created, item.kind));
+      await created[item.kind](slot);
+    }
+    if (!checkNames) return;
+    const [allDisks, allDatabases] = await Promise.all([archil.disks.list(), postgres.list()]);
+    for (const [resources, slots] of [[allDisks, DISKS], [allDatabases, DATABASES]]) {
+      for (const slot of slots) {
+        if (resources.some((item) => item.name === names[slot] && item.id !== record.entries[slot]?.id)) {
+          throw new Error('A planned resource name is already in use');
+        }
+      }
+    }
+    // Service inventory is per disk. Only read lists here, including on other
+    // owner disks, and keep the sweep bounded before the first mutation.
+    for (let offset = 0; offset < allDisks.length; offset += 8) {
+      const owners = allDisks.slice(offset, offset + 8);
+      const serviceLists = await Promise.all(owners.map((owner) => owner.services.list()));
+      for (const [index, list] of serviceLists.entries()) {
+        for (const slot of Object.keys(SERVICES)) {
+          const entry = record.entries[slot];
+          if (list.some((item) => item.name === names[slot] && (item.id !== entry?.id || owners[index].id !== entry.diskId))) {
+            throw new Error('A planned service name is already in use');
+          }
+        }
+      }
+    }
+  }
+
+  async function buildImage(slot, { source, registryAuth }) {
+    required(IMAGES.includes(slot) && !record.entries[slot] && source === cfg.source);
+    const marker = randomBytes(32).toString('hex');
+    const result = await imageControl.build({ source, registryAuth, marker, onAccepted: async (accepted) => {
+      required(accepted.source === source && accepted.marker === marker);
+      remember(slot, 'image', accepted, { source, marker });
+      await record.checkpoint();
+    } });
+    required(result.status === 'ready' && result.source === source && result.marker === marker
+      && expected(slot, 'image').id === result.imageId);
+    return { imageId: result.imageId };
+  }
+
+  async function verifyImage(imageId) {
+    const slot = IMAGES.find((name) => record.entries[name]?.id === imageId);
+    required(slot);
+    await image(slot);
+  }
+
+  async function installService(slot, options) {
+    const owner = SERVICES[slot];
+    required(owner && !record.entries[slot]
+      && launchCommand(options.command, slot === 'app' ? 'start' : 'keeper')
+      && options.port === 8080 && options.authMode === 'public'
+      && options.stopSignal === 'SIGTERM' && options.stopTimeoutSeconds === 30);
+    await verifyImage(options.imageId);
+    const parent = await disk(owner);
+    if ((await parent.services.list()).some((item) => item.name === names[slot])) {
+      throw new Error('A planned service name is already in use');
+    }
+    if (slot === 'app') {
+      const backups = await disk('backups');
+      required(options.mounts?.length === 2
+        && options.mounts[0].diskId === parent.id && options.mounts[0].path === '/mnt/archil'
+        && options.mounts[1].diskId === backups.id && options.mounts[1].path === '/mnt/archie-backups');
+    } else {
+      required(!options.mounts && Object.keys(options.env).join(' ') === 'ARCHIE_HEALTH_URL'
+        && options.env.ARCHIE_HEALTH_URL === `https://${(await service('app')).hostname}/healthz`);
+    }
+    const result = await parent.services.install({ ...options, name: names[slot] });
+    remember(slot, 'service', result, { diskId: parent.id });
+    return { id: result.id };
+  }
+
+  async function updateApp(options) {
+    required(Object.keys(options).every((key) => ['imageId', 'command', 'env'].includes(key))
+      && launchCommand(options.command, 'start'));
+    const parent = await disk('data');
+    const app = await service('app');
+    const imageId = options.imageId ?? app.imageId;
+    await verifyImage(imageId);
+    if (options.env) {
+      const { ARCHIL_API_KEY, ARCHIE_KEEPER_URL } = options.env;
+      required(ARCHIL_API_KEY === cfg.runtimeApiKey && options.env.ARCHIE_WEB_URL === `https://${app.hostname}`);
+      if (ARCHIE_KEEPER_URL) required(ARCHIE_KEEPER_URL === `https://${(await service('keeper')).hostname}`);
+    }
+    await parent.services.update(app.id, options);
+  }
+
+  const deployment = Object.freeze({
+    preflight,
+    buildImage,
+    async resumeImage(slot) {
+      const item = expected(slot, 'image');
+      required(item.source === cfg.source);
+      return (await image(slot)).imageId;
+    },
+    installService,
+    updateApp,
+    finishImage(promote) {
+      const replacement = expected('replacementImage', 'image');
+      const previous = expected('image', 'image');
+      record.retainImage(promote ? previous : replacement);
+      if (promote) record.entries.image = replacement;
+      delete record.entries.replacementImage;
+    },
+    async createDisk(slot, rootAttrs) {
+      required(DISKS.includes(slot) && !record.entries[slot]);
+      const id = await diskControl.create({ name: names[slot], rootAttrs });
+      required(identifier(id));
+      await record.checkpoint({ pendingIdentity: { kind: 'disk', name: names[slot], id } });
+      const result = await archil.disks.get(id);
+      required(result.id === id);
+      return { id: remember(slot, 'disk', result).id };
+    },
+    async createDatabase(slot) {
+      required(DATABASES.includes(slot) && !record.entries[slot]);
+      return { id: remember(slot, 'database', await postgres.create({ name: names[slot] })).id };
+    },
+    async getDisk(slot, id) {
+      const item = await disk(slot);
+      required(item.id === id);
+      const permittedKey = (key) => slot === 'data' || slot === 'restoreDisk' ? key === 'keys.json'
+        : slot === 'backups' && BACKUP_MEMBER.test(key);
+      return {
+        id: item.id, name: item.name,
+        async getObject(key) { required(permittedKey(key)); return (await disk(slot)).getObject(key); },
+        async putObject(key, value) {
+          required(slot !== 'data' && permittedKey(key));
+          await (await disk(slot)).putObject(key, value);
+        },
+      };
+    },
+    async getDatabase(slot, id) {
+      const item = await database(slot);
+      required(item.id === id);
+      return { id: item.id, name: item.name, connectionString: item.connectionString };
+    },
+    async getService(slot, id) {
+      const item = await service(slot);
+      required(item.id === id);
+      const { name, hostname, status, imageId, command } = item;
+      return { id, name, hostname, status, imageId, command };
+    },
+  });
+
+  async function cleanup(state) {
+    if (cfg.mode !== 'test' || state.mode !== 'test' || state.pending) throw new Error('Cleanup requires an unambiguous test record');
+    for (const [slot, item] of Object.entries(record.entries)) {
+      required(Object.hasOwn(created, item.kind));
+      await created[item.kind](slot).catch((error) => { if (!missing(error)) throw error; });
+    }
+    const ownDisks = DISKS.filter((slot) => record.entries[slot]);
+    for (const slot of ownDisks) {
+      const parent = await disk(slot).catch((error) => { if (!missing(error)) throw error; });
+      if (!parent) continue;
+      const own = Object.entries(SERVICES).filter(([, owner]) => owner === slot).map(([role]) => record.entries[role]);
+      if ((await parent.services.list()).some((item) => !own.some((entry) => entry?.id === item.id && entry.name === item.name && entry.createdAt === timestamp(item.createdAt)))) {
+        throw new Error('A recorded disk has an unrecorded service');
+      }
+    }
+
+    async function remove(slot, read, drop) {
+      if (!(slot in record.entries)) return;
+      const item = await read(slot).catch((error) => { if (!missing(error)) throw error; });
+      if (item) await drop(item);
+      delete record.entries[slot];
+      delete state[slot];
+      await record.write(state);
+    }
+    // Remove the keeper endpoint first, so the main service cannot wake it.
+    for (const slot of ['keeper', 'app']) {
+      await remove(slot, service, async (item) => (await disk(SERVICES[slot])).services.delete(item.id));
+    }
+    // The API does not provide a conditional delete for a backing disk or
+    // database. Leave them recorded rather than risk cascading to a resource
+    // installed by another operator between a check and a delete.
+    return {
+      retainedDisks: ownDisks.map((slot) => record.entries[slot]),
+      retainedDatabases: DATABASES.map((slot) => record.entries[slot]).filter(Boolean),
+      retainedImageIds: [...record.retainedImages, ...IMAGES.map((slot) => record.entries[slot]).filter(Boolean)].map((item) => item.id),
+    };
+  }
+
+  return { deployment, cleanup };
+}
