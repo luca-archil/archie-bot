@@ -19,7 +19,7 @@ const timestamp = (value) => {
 const missing = (error) => error?.status === 404;
 const INSTALL_FIELDS = ['imageId', 'command', 'env', 'mounts', 'port', 'authMode', 'stopSignal', 'stopTimeoutSeconds'];
 // The only variables a health-only app may hold: the ones the deployment generates itself.
-const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs', ARCHIE_BACKUP_DIR: '/mnt/archil/backups' };
+const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs' };
 const required = (condition, reason = 'RECORD_MISMATCH') => { if (!condition) throw new HostingRefusal(reason); };
 // Runs one step of an operation and names it in the refusal, keeping a more specific reason from inside the step.
 const step = async (reason, run) => {

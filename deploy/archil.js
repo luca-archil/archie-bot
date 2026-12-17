@@ -105,9 +105,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       DATABASE_URL: database.connectionString,
       ARCHIE_VAULT_FILE: `${dataPath}/keys.json`,
       ARCHIE_LOG_DIR: `${dataPath}/logs`,
-      // On the data disk: the backups disk is written by the operator's backup (object API), not mounted in the service.
-      ARCHIE_BACKUP_DIR: `${dataPath}/backups`,
     };
+    // No ARCHIE_BACKUP_DIR: without a second-disk mount the service has no independent place for archives, so the
+    // only backup is the operator's, written to the backups disk through the object API, which restore reads.
     // No database connection from here: the service migrates its own database when it starts (deploy/release.js).
     const service = { imageId: value.image, port: 8080, authMode: 'public', stopSignal: 'SIGTERM', stopTimeoutSeconds: 30 };
     await allocate(value, 'app', async () => (await resources.installService('app', {
