@@ -58,10 +58,12 @@ const look = (index) => figures.bots[index % figures.bots.length];
 
 /**
  * Ask the server. An answer that comes after the person signed out is dropped: it belongs to the session that ended.
- * An answer that says the session has ended, for example in another tab, clears the page, whatever was asked.
+ * An answer that says the session has ended, for example in another tab, clears the page, whatever was asked. Unless the
+ * page has asked again since: then this one may be about the session before, and the newer answer decides.
  */
 async function call(path, body, signal) {
   const mine = session;
+  const look = asked;
   const ended = () => { if (mine !== session) throw Object.assign(new Error(), { code: 'signed_out' }); };
   let res;
   try {
@@ -72,7 +74,7 @@ async function call(path, body, signal) {
   }
   const data = await res.json().catch(() => ({}));
   ended();
-  if (data.error === 'signed_out' && state) welcome(PROBLEMS.signed_out);
+  if (data.error === 'signed_out' && state && look === asked) welcome(PROBLEMS.signed_out);
   if (!res.ok) throw Object.assign(new Error(), { code: data.error });
   return data;
 }
@@ -90,6 +92,7 @@ let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
 let finishing = null; // the name of an unfinished bot being made again
 let shown = null;
+let changes = 0; // how often another tab said that the session changed
 let offline = false; // the last look at the server failed
 const unfolded = new Set();
 
@@ -100,12 +103,15 @@ async function act(fn, doing = '') {
   const mine = session;
   const from = document.activeElement;
   const was = shown;
+  const inMemory = $('memory').contains(from); // its row may be gone afterwards
   notice();
   $('doing').textContent = doing;
   render();
+  const then = changes;
   let code = null;
   try { await fn(); } catch (err) { code = err.code ?? 'failed'; }
   if (mine !== session) return;
+  if (then !== changes) dropBot(); // what it just made may be an earlier person's
   if (code) problem(code);
   working = false;
   $('doing').textContent = '';
@@ -114,6 +120,7 @@ async function act(fn, doing = '') {
   const lost = () => document.activeElement === document.body || !document.activeElement.getClientRects().length;
   if (shown !== was || !lost()) return;
   from.focus();
+  if (lost() && inMemory && !$('memory').hidden) $('memory-title').focus();
   if (lost()) $(shown).querySelector('h1').focus({ preventScroll: true });
 }
 
@@ -163,8 +170,16 @@ function hideMemory() {
   if (state) state.memory = null;
   renderMemory(null);
 }
+/** The bot being made, or just made, may be an earlier person's: its name and job don't stay for the next one. */
+function dropBot() {
+  made = finishing = failure = null;
+  if (want === 'ready') want = null;
+  for (const id of ['bot-name', 'bot-job']) $(id).value = '';
+  $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
+  for (const id of ['bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-say']) $(id).textContent = '';
+}
 function watchSession() {
-  tabs.onmessage = () => { hideMemory(); refresh(); };
+  tabs.onmessage = () => { changes++; dropBot(); hideMemory(); refresh(); };
   document.addEventListener('visibilitychange', () => { hideMemory(); if (!document.hidden && state) refresh(); });
   tabs.postMessage('session'); // signing in ends with this page being opened
 }
@@ -422,28 +437,40 @@ function renderHome() {
 }
 
 /** Facts come from bots, so they are only ever set as text. Without `memory` none are left on the page, hidden or not. */
-const USED = 'Your bots can use what you saved anywhere you call them, including channels where others read their answers.';
 let remembered;
 function renderMemory(memory) {
   const now = JSON.stringify(memory);
   if (now === remembered) return; // keep the buttons someone may be pressing
   remembered = now;
   const { facts, suggestions } = memory ?? { facts: [], suggestions: [] };
+  const some = facts.length + suggestions.length > 0;
   show('memory', !!memory);
-  $('memory-text').textContent = suggestions.length ? `Your bots suggest sharing these with all of them. Nothing is shared unless you save it. ${USED}`
-    : facts.length ? USED : 'Nothing yet. When a bot suggests something, you decide here or in chat.';
-  const row = (f, text, actions) => {
+  $('memory-text').textContent = suggestions.length ? 'Your bots suggest sharing these with all of them. Nothing is shared unless you save it.'
+    : facts.length ? 'All your bots can use these.' : 'Nothing yet. When a bot suggests something, you decide here or in chat.';
+  $('memory-used').textContent = some ? 'Your bots can use what you saved anywhere you call them, including channels where others read their answers.' : '';
+  $('memory-tools').textContent = some ? 'When a bot uses a tool you connected, what you saved can reach that tool too, and the company behind it may keep it. Connect only tools you trust.' : '';
+  show('memory-used', some);
+  show('memory-tools', some);
+  const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
+  const row = (f, words, actions) => {
     const li = document.createElement('li');
-    li.append(Object.assign(document.createElement('span'), { textContent: text }), ...actions.map(([label, action]) => Object.assign(document.createElement('button'), {
-      textContent: label, className: 'quiet small', onclick: () => act(async () => {
+    const buttons = make('div', '', { className: 'row' });
+    buttons.append(...actions.map(([label, action, className]) => {
+      const b = make('button', label, { className, onclick: () => act(async () => {
         const r = await call(`/api/memory/${action}`, { id: f.id });
         if (r.status === 'full') throw Object.assign(new Error(), { code: 'memory_full' });
-      }),
-    })));
+      }) });
+      b.ariaLabel = `${label}: ${f.text}`; // read out by itself, "Save" doesn't say what
+      return b;
+    }));
+    li.append(...words, buttons);
     return li;
   };
-  $('memory-suggestions').replaceChildren(...suggestions.map((f) => row(f, `${f.bot ?? 'A bot'} suggests: ${f.text} `, [['Save', 'save'], ['Discard', 'discard']])));
-  $('memory-facts').replaceChildren(...facts.map((f) => row(f, `${f.text} `, [['Forget', 'forget']])));
+  $('memory-suggestions').replaceChildren(...suggestions.map((f) => row(f, [make('p', `${f.bot ?? 'A bot'} suggests`, { className: 'from' }), make('p', f.text, { className: 'fact' })], [['Save', 'save', 'small'], ['Discard', 'discard', 'quiet small']])));
+  $('memory-facts').replaceChildren(...facts.map((f) => row(f, [make('p', f.text, { className: 'fact' })], [['Forget', 'forget', 'quiet small']])));
+  show('memory-suggestions', suggestions.length > 0);
+  show('memory-saved', facts.length > 0 && suggestions.length > 0);
+  show('memory-facts', facts.length > 0);
 }
 
 /** When a bot wakes by itself next, from what is really set up for it. */

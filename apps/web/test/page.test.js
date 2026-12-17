@@ -14,7 +14,7 @@ function element() {
     appendChild(kid) { this.children.push(kid); return kid; },
     replaceChildren(...kids) { this.children = kids; },
     prepend() {}, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, getClientRects: () => [1],
-    querySelector: () => element(), querySelectorAll: () => [],
+    contains: () => false, querySelector: () => element(), querySelectorAll: () => [],
   };
 }
 const textOf = (el) => [el.textContent, ...el.children.map(textOf)].join(' ');
@@ -62,7 +62,8 @@ test('facts leave the page, hidden ones too, as soon as the person has signed ou
   const answers = { state: () => stateOf('Sam') };
   let page = await open(answers);
   assert.match(page.shown(), /Sam is tall[\s\S]*Sam is loud/);
-  assert.match(page.$('memory-text').textContent, /channels where others read their answers/);
+  assert.match(page.$('memory-used').textContent, /channels where others read their answers/);
+  assert.match(page.$('memory-tools').textContent, /Connect only tools you trust/);
   assert.equal(page.$('memory').hidden, false);
   for (const after of [{}, { status: 500, body: { error: 'failed' } }]) {
     await refresh(page);
@@ -273,4 +274,61 @@ test('an answer on its way when another tab changes the session is not shown, al
   await settle();
   assert.match(page.shown(), /Kim is tall/);
   assert.doesNotMatch(page.shown(), /Sam/);
+});
+
+test('a bot that is made late, after someone else signed in, leaves no name for the next person', async () => {
+  const browser = new Set();
+  const answers = { state: () => stateOf('Sam') };
+  const page = await open(answers, browser);
+  await settle();
+  let made;
+  answers.bots = () => new Promise((r) => { made = r; });
+  page.$('bot-name').value = 'samsbot';
+  page.$('bot-job').value = 'what Sam wants';
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  for (const other of browser) other.onmessage?.({ data: 'session' });
+  const next = stateOf('Kim');
+  next.body.bots = [];
+  answers.state = () => next;
+  made({});
+  await settle();
+  assert.equal(page.$('step-bot').hidden, false, 'the next person makes their first bot');
+  const seen = ['bot-name', 'bot-job', 'bot-tag', 'bot-title', 'bot-unfinished', 'ready-title', 'ready-say'].map((id) => `${page.$(id).value} ${textOf(page.$(id))}`).join(' ');
+  assert.doesNotMatch(seen, /sam/i);
+});
+
+test('the same when the earlier person was still looking at the bot they just made', async () => {
+  const browser = new Set();
+  const answers = { state: () => stateOf('Sam'), bots: () => ({}) };
+  const page = await open(answers, browser);
+  await settle();
+  page.$('bot-name').value = 'samsbot';
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.match(page.$('ready-title').textContent, /samsbot/);
+  answers.state = () => stateOf('Kim');
+  for (const other of browser) other.onmessage?.({ data: 'session' });
+  await settle();
+  assert.equal(page.$('home').hidden, false);
+  assert.doesNotMatch(page.$('ready-title').textContent + page.$('ready-say').textContent, /samsbot/);
+});
+
+test('a "signed out" that comes late, after the page asked again, does not clear the screen', async () => {
+  const answers = { state: () => stateOf('Sam') };
+  const page = await open(answers);
+  await settle();
+  let late;
+  answers.state = () => new Promise((r) => { late = r; });
+  page.clock(); // asks
+  await settle();
+  answers.state = () => stateOf('Kim');
+  page.show(false);
+  page.show(true); // asks again, and hears at once
+  await settle();
+  assert.match(page.shown(), /Kim is tall/);
+  late(signedOut);
+  await settle();
+  assert.match(page.shown(), /Kim is tall/);
+  assert.equal(page.$('home').hidden, false);
 });
