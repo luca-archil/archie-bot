@@ -133,6 +133,25 @@ for (const how of ['disconnected', 'taken from its bot']) {
   });
 }
 
+test('a second tool disconnected while the machine wakes for the first: both are gone', async (t) => {
+  const w = await setup(t);
+  await w.connect();
+  await w.run('scout');
+  await w.run('writer');
+  await w.prov.pauseUser(w.user);
+  const update = w.api.updateNetwork;
+  let second;
+  w.api.updateNetwork = async (...args) => {
+    w.api.updateNetwork = update;
+    second = w.tools.remove(w.user, 'notes'); // what goes in now was looked up before this
+    while ((await w.tools.forSandbox(w.user)).gone.length < 2) await new Promise((r) => { setTimeout(r, 5); });
+    return update(...args);
+  };
+  await w.tools.remove(w.user, 'keyed');
+  await second;
+  assert.deepEqual([w.rules(), w.mounts, await w.tools.list(w.user), await w.tools.pending(w.user)], [[], [], [], false]);
+});
+
 test('a tool taken from one bot and left to another: gone from the first, also if that took two tries', async (t) => {
   const w = await setup(t);
   await w.connect();
