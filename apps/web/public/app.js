@@ -20,6 +20,7 @@ const PROBLEMS = {
   no_machine: 'Create your machine first.',
   old_machine: 'Update your machine first.',
   busy: 'Still working on the last step. Give it a moment.',
+  no_room: "I'm busy right now. Try again in a few minutes.",
   too_soon: 'Just checked. Try again in a few seconds.',
   key_in_use: 'Remove your API key first to sign in with a Claude plan.',
   not_an_api_key: "That's a Claude plan token, not an API key. To use your plan, choose “Sign in with my Claude plan”.",
@@ -35,6 +36,7 @@ const PROBLEMS = {
   accounts_changed: 'The chat accounts in your archie have changed, so nothing was deleted. Look at the list below, then type the words again.',
   failed: 'Something went wrong on our side. Try again in a minute.',
 };
+const WAITING = "I'm busy, I'll start as soon as there's room."; // what archie says in chat too
 const CHECKS = {
   not_signed_in: "Claude isn't signed in. Sign in again, and paste the whole code Claude gives you.",
   key_rejected: "Anthropic didn't accept that key, so we removed it.",
@@ -99,7 +101,7 @@ let finishing = null; // the name of an unfinished bot being made again
 let shown = null;
 let changes = 0; // how often another tab said that the session changed
 const DELETING = 'deleting-account'; // held by the tab that asks, until it has its answer. The browser lets go of it if that tab closes.
-let looking = false; // the account's state is being fetched
+let looking = false; // the account's state is being fetched: true, or 'quietly'
 let held = null; // what another tab last said about deleting the account, while this one waits to hear how it went
 let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
@@ -120,8 +122,8 @@ async function act(fn, doing = '') {
   let code = null;
   try { await fn(); } catch (err) { code = err.code ?? 'failed'; }
   if (mine !== session) return;
-  if (then !== changes) dropBot(); // what it just made may be an earlier person's
-  if (code) { problem(code); $('notice').scrollIntoView({ block: 'nearest' }); }
+  if (then !== changes) dropTyped(); // what it just made may be an earlier person's
+  else if (code) { problem(code); $('notice').scrollIntoView({ block: 'nearest' }); } // and so may what went wrong
   working = false;
   $('doing').textContent = '';
   await refresh();
@@ -139,12 +141,15 @@ async function act(fn, doing = '') {
 const ASK_MS = 10_000;
 const ANSWER_MS = 5_000;
 
-/** @param {boolean} [quiet]  asked by the clock, not by the person: a failure takes the facts away but says nothing */
+/**
+ * @param {boolean} [quiet]  asked by the clock, not by the person: a failure takes the facts away but says nothing
+ * @returns {Promise<string|undefined>}  'signed_out' if the server said so
+ */
 async function refresh(quiet = false) {
   clearTimeout(timer);
   const mine = ++asked; // also when not asking now: what is still on its way may be about an earlier session
   if (working) { hideMemory(); return; } // the action under way looks when it is over; until then its screen stays
-  looking = true;
+  looking = quiet ? 'quietly' : true;
   await navigator.locks.request(DELETING, { mode: 'shared' }, () => {}); // not while a tab is deleting the account: it may be gone any moment
   if (mine !== asked) return;
   try {
@@ -169,7 +174,7 @@ async function refresh(quiet = false) {
     if (err.code === 'signed_out') answered(); // the account it was to be added to is gone from this browser
     if (quiet && !state && !unsure) return; // nobody is signed in here still, so the screen keeps its words
     if (err.code === 'signed_out') {
-      if (!unsure) { welcome(OPEN_LINK); return; }
+      if (!unsure) { welcome(OPEN_LINK); return 'signed_out'; }
       welcome(`Your account may be on its way out. Send archie a direct message to check: it tells you if the account is being deleted. ${signOutOfClaude({})}`, 'You’re signed out.');
       tabs.postMessage('ended');
       return;
@@ -231,14 +236,14 @@ function hideMemory() {
   if (state) state.memory = null;
   renderMemory(null);
 }
-/** The bot being made, or just made, may be an earlier person's: its name and job don't stay for the next one, and
- * neither does a half-typed key. */
-function dropBot() {
-  made = finishing = failure = null;
+/** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
+function dropTyped() {
+  unasked ||= !!offer; // if it is still the same person, the question is asked again
+  made = finishing = failure = offer = null;
   if (want === 'ready') want = null;
   for (const id of ['key', 'bot-name', 'bot-job']) $(id).value = '';
   $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
-  for (const id of ['bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-say']) $(id).textContent = '';
+  for (const id of ['doing', 'adding-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-say']) $(id).textContent = '';
 }
 function watchSession() {
   tabs.onmessage = ({ data }) => hear(data);
@@ -250,7 +255,8 @@ function watchSession() {
 /** What another tab says: 'session' (someone signed in), 'ended', or how deleting the account goes: 'deleting', 'kept', 'unsure'. */
 function hear(news) {
   const empty = !state && !looking && !held; // nothing of the person is here or on its way
-  if (news === 'session') { changes++; dropBot(); hideMemory(); refresh(empty); return; }
+  const quietly = empty || (!state && !held && looking === 'quietly'); // the screen's words stay, also when two tabs open close together
+  if (news === 'session') { changes++; dropTyped(); hideMemory(); refresh(quietly); return; }
   if (empty) return;
   if (!state && looking && unsure && held !== 'deleting' && news === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
   if (news === 'ended') { welcome(PROBLEMS.signed_out); refresh(true); return; } // someone else may have signed in already
@@ -363,10 +369,10 @@ function renderAdding() {
 
 function renderMachine() {
   const { machine, claude } = state;
-  $('machine-title').textContent = { none: 'Create your machine', starting: 'Creating your machine', old: 'Update your machine', failed: 'That didn’t work' }[machine];
+  $('machine-title').textContent = { none: 'Create your machine', starting: state.waiting ? 'Waiting for room' : 'Creating your machine', old: 'Update your machine', failed: 'That didn’t work' }[machine];
   $('machine-text').textContent = {
     none: 'A private machine in the cloud where your bots run. Only your bots use it.',
-    starting: 'This can take a minute. You can leave this page open or come back later.',
+    starting: state.waiting ? WAITING : 'This can take a minute. You can leave this page open or come back later.',
     old: 'Your machine needs an update before you can sign in to Claude. Your bots and their files stay.',
     failed: 'Creating your machine didn’t work. Try again; it picks up where it stopped.',
   }[machine];
@@ -495,7 +501,7 @@ const signOutOfClaude = ({ auth }) => (auth === 'api_key' ? 'If you made the API
 
 function renderHome() {
   const { machine, claude, bots, signInOpen } = state;
-  const [text, button, run] = machine === 'starting' ? ['Working on your machine. This can take a minute.']
+  const [text, button, run] = machine === 'starting' ? [state.waiting ? WAITING : 'Working on your machine. This can take a minute.']
     : machine === 'old' ? ['Your machine needs an update. Your bots and their files stay.', 'Update my machine', provision]
     : machine === 'failed' ? ['Updating your machine didn’t work. Try again; it picks up where it stopped.', 'Try again', provision]
     : !signInOpen ? [PROBLEMS.gate_closed]
@@ -752,8 +758,14 @@ async function deleteAccount(confirm) {
 $('logout').onclick = async () => { // also while a sign-in or anything else is going on, which it ends
   welcome('', 'Signing out…');
   draw('crew', figures.asleep);
-  try { await call('/api/logout', {}); } catch (err) { await refresh(); if (state) { problem(err.code); return; } }
-  if ($('retry').hidden) { answered(); welcome(OPEN_LINK, 'You’re signed out.'); tabs.postMessage('ended'); }
+  const mine = session;
+  try { await call('/api/logout', {}); } catch (err) {
+    if (mine !== session) return; // another tab's news is on the screen
+    if (err.code !== 'signed_out' && await refresh() !== 'signed_out') { if (state) problem(err.code); return; } // the session may live on
+  }
+  answered();
+  welcome(OPEN_LINK, 'You’re signed out.');
+  tabs.postMessage('ended');
 };
 window.addEventListener('resize', typed);
 const answer = (add) => () => act(async () => {
