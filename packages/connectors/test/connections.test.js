@@ -41,7 +41,7 @@ test('a key tool and a sign-in tool work for the bot they are on for, and not fo
     any: true,
     rules: [{ host: 'keyed.docs.dev', headers: { authorization: 'Bearer key-of-sam' } }, { host: 'mcp.notes.dev', headers: { authorization: 'Bearer access-1' } }],
     bots: { [w.sam.bots.scout]: [{ name: 'keyed', url: KEYED.url }], [w.sam.bots.writer]: [{ name: 'notes', url: NOTES.url }] },
-    failed: {}, gone: [],
+    failed: {}, gone: [], taken: [],
   });
   assert.deepEqual(await w.c.list(w.sam.id), [
     { name: 'keyed', url: KEYED.url, auth: 'key', bots: ['scout'], state: 'ready' }, { name: 'notes', url: NOTES.url, auth: 'sign_in', bots: ['writer'], state: 'ready' }]);
@@ -221,12 +221,12 @@ test('no vault entry is ever off the record before it is deleted', async (t) => 
   const del = w.vault.delete;
   w.vault.delete = async () => { throw new Error('vault down'); };
   await assert.rejects(w.c.remove(w.sam.id, 'keyed'), /vault down/);
-  await w.c.settled(w.sam.id, (await w.c.forSandbox(w.sam.id)).gone);
+  await w.c.settled(w.sam.id, await w.c.forSandbox(w.sam.id));
   assert.deepEqual([(await w.c.list(w.sam.id))[0].state, w.sealed.size], ['removing', 1]);
   assert.ok((await onRecord()).includes([...w.sealed.keys()][0]));
   w.vault.delete = del;
   await w.c.remove(w.sam.id, 'keyed');
-  await w.c.settled(w.sam.id, (await w.c.forSandbox(w.sam.id)).gone);
+  await w.c.settled(w.sam.id, await w.c.forSandbox(w.sam.id));
   assert.deepEqual([w.sealed.size, await w.c.list(w.sam.id), await onRecord()], [0, [], []]);
   // A write that comes after its tool was disconnected doesn't happen.
   let late;
@@ -236,7 +236,7 @@ test('no vault entry is ever off the record before it is deleted', async (t) => 
   const slow = change('key-number-5');
   await there;
   await w.c.remove(w.sam.id, 'keyed');
-  await w.c.settled(w.sam.id, (await w.c.forSandbox(w.sam.id)).gone);
+  await w.c.settled(w.sam.id, await w.c.forSandbox(w.sam.id));
   free();
   await assert.rejects(slow, refused('changed'));
   assert.deepEqual([w.sealed.size, await w.c.list(w.sam.id), await onRecord()], [0, [], []]);
@@ -246,11 +246,11 @@ test('no vault entry is ever off the record before it is deleted', async (t) => 
   w.vault.set = set;
   assert.equal((await onRecord()).length, 1);
   await w.c.remove(w.sam.id, 'keyed');
-  await w.c.settled(w.sam.id, (await w.c.forSandbox(w.sam.id)).gone);
+  await w.c.settled(w.sam.id, await w.c.forSandbox(w.sam.id));
   assert.deepEqual([await w.c.list(w.sam.id), await onRecord()], [[], []]);
   // One in use stays.
   await change('key-number-3');
-  await w.c.settled(w.sam.id, []);
+  await w.c.settled(w.sam.id, { gone: [], taken: [] });
   assert.deepEqual([w.sealed.size, await onRecord()], [1, [...w.sealed.keys()]]);
 });
 
@@ -264,7 +264,7 @@ test('someone it is not open for gets no tools, and can still disconnect the one
   await assert.rejects(w.c.finish(w.sam.id, w.tool.signIn(started.signIn)), refused('not_open'));
   await assert.rejects(w.c.add(w.sam.id, { ...KEYED, key: 'another-key' }, back), refused('not_open'));
   await assert.rejects(w.c.allow(w.sam.id, 'keyed', 'scout', true), refused('not_open'));
-  assert.deepEqual(await w.c.forSandbox(w.sam.id), { any: true, rules: [], bots: {}, failed: {}, gone: [] });
+  assert.deepEqual(await w.c.forSandbox(w.sam.id), { any: true, rules: [], bots: {}, failed: {}, gone: [], taken: [] });
   await w.c.allow(w.sam.id, 'keyed', 'scout', false);
   await w.c.remove(w.sam.id, 'keyed');
   assert.equal(w.sealed.size, 0);
@@ -317,6 +317,23 @@ test('taking a tool from a bot again tries the sandbox again', async (t) => {
   assert.deepEqual(w.applied, [w.sam.id]);
 });
 
+test('a tool taken away is noted until the sandbox is without it, and once more if it was taken away again meanwhile', async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, KEYED, back);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', true);
+  assert.equal(await w.c.pending(w.sam.id), false);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', false);
+  const got = await w.c.forSandbox(w.sam.id);
+  await w.c.settled(w.kim.id, got);
+  assert.deepEqual([await w.c.pending(w.sam.id), await w.c.pending(w.kim.id)], [true, false]);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', true);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', false);
+  await w.c.settled(w.sam.id, got);
+  assert.equal(await w.c.pending(w.sam.id), true, 'the later one is not settled by the earlier look');
+  await w.c.settled(w.sam.id, await w.c.forSandbox(w.sam.id));
+  assert.equal(await w.c.pending(w.sam.id), false);
+});
+
 test('disconnecting removes the key at once, and the tool once the sandbox is without it', async (t) => {
   const w = await setup(t);
   await w.c.add(w.sam.id, KEYED, back);
@@ -328,9 +345,9 @@ test('disconnecting removes the key at once, and the tool once the sandbox is wi
   await assert.rejects(w.c.add(w.sam.id, KEYED, back), refused('being_removed'));
   const got = await w.c.forSandbox(w.sam.id);
   assert.deepEqual([got.rules, got.bots, got.failed, got.gone.length], [[], {}, {}, 1]);
-  await w.c.settled(w.kim.id, got.gone);
+  await w.c.settled(w.kim.id, got);
   assert.equal((await w.c.list(w.sam.id)).length, 1, "someone else's can't be cleared");
-  await w.c.settled(w.sam.id, got.gone);
+  await w.c.settled(w.sam.id, got);
   assert.deepEqual(await w.c.list(w.sam.id), []);
   await w.c.add(w.sam.id, KEYED, back);
   await w.c.allow(w.sam.id, 'keyed', 'scout', true);

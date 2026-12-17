@@ -60,3 +60,9 @@ test('assertImplements: accepts complete adapters, names what is missing', () =>
   assert.throws(() => assertImplements('Provider', { step() {} }, PROVIDER_METHODS), /missing name/);
   assert.throws(() => assertImplements('Provider', { name: 'p', run() {} }, PROVIDER_METHODS), /missing step/);
 });
+
+test('loadConfig: five machines at once unless told otherwise, and nothing that is not a number', () => {
+  assert.equal(loadConfig({}).archil.maxMachines, 5);
+  assert.equal(loadConfig({ ARCHIE_MAX_MACHINES: '12' }).archil.maxMachines, 12);
+  for (const v of ['0', '-1', '2.5', 'many', '1e3', '99999']) assert.throws(() => loadConfig({ ARCHIE_MAX_MACHINES: v }), /ARCHIE_MAX_MACHINES/, v);
+});

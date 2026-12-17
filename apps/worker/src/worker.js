@@ -6,7 +6,7 @@
 // person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
-import { ImageNotApprovedError, UnresolvedRunError } from '@archie/provision';
+import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
 import { createDeleteAccount } from './steps/delete-account.js';
@@ -26,6 +26,7 @@ const SAY = {
   stuck: "I couldn't start: something from before may still be running on your machine. Try again in a few minutes.",
   failed: 'Something went wrong on my side and I could not finish this. Try again in a few minutes.',
   old_machine: 'Your machine needs an update before I can work. Open this and press the button:',
+  no_room: "I'm busy, I'll start as soon as there's room.",
   key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
 };
 const NEW_BOT = {
@@ -45,7 +46,7 @@ const NEW_BOT = {
  * @param {import('@archie/core').CreateStep[]} [o.steps]
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;
   const deleteAccount = createDeleteAccount({
@@ -102,7 +103,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home. */
-  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, claim_id, wake_unstarted,
+  const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to"`;
   const post = (to, text, claim) => surfaces[to.surface][to.threadId ? 'reply' : to.channelId ? 'post' : 'dm'](to, text, claim);
 
@@ -129,6 +130,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (!closed.length) throw new ClaimLost();
     await each('afterRun', run, { status, reason });
   }
+
+  /** When to ask for room again. Our own limit costs nothing to ask about; Archil is asked less and less often. */
+  const roomDelay = (err, waits) => (err.byArchil ? Math.min(roomMs * 2 ** Math.min(waits, 8), 10 * 60_000) : roomMs);
 
   async function finishUnstarted(run, claim, delay, exhausted) {
     const [{ status }] = await rows('SELECT finish_unstarted_run($1, $2, $3, $4, $5) AS status',
@@ -234,7 +238,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await end(run, claim, { status: delivery ? 'failed' : 'succeeded', reason: delivery });
     };
     if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
-    if (asked) shown = await aside(() => surface.reply(to, WORKING, claim));
+    // They know already if it had to wait for room.
+    if (asked && !run.waits) shown = await aside(() => surface.reply(to, WORKING, claim));
     if (run.trigger_id) {
       await claim.check();
       const dispatched = await rows(`UPDATE runs SET wake_state = 'dispatched'
@@ -260,6 +265,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         }
       }
     } catch (err) {
+      if (err instanceof MachineLimitError) {
+        await claim.check();
+        // Not a try: it waits for as long as it takes. Put back before the person is told, which can take a while.
+        const [{ status }] = await rows('SELECT wait_for_room($1, $2, $3, $4) AS status', [run.id, claim.id, run.trigger_id, roomDelay(err, run.waits)]);
+        if (!status) throw new ClaimLost();
+        if (status === 'cancelled') await each('afterRun', run, { status, reason: 'wake cancelled' });
+        else if (shown) await surface.edit(shown, SAY.no_room).catch((e) => log('could not tell', { run: run.id, error: e.message }));
+        return;
+      }
       log('run failed', { run: run.id, error: err.name });
       await claim.check();
       // It ran and may still be running. The row stays with the bot until that is settled; see lostRun.
@@ -357,7 +371,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
          AND (c.not_before IS NULL OR c.not_before <= now())
          AND NOT EXISTS (SELECT 1 FROM chores o WHERE o.user_id = c.user_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (c.created_at, c.id))))
          ORDER BY c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
-       RETURNING id, user_id, kind, args, tell, attempts, claim_id`, [randomUUID(), botsOn]).catch((err) => { if (err.code === '23505') return []; throw err; });
+       RETURNING id, user_id, kind, args, tell, attempts, waits, claim_id`, [randomUUID(), botsOn]).catch((err) => { if (err.code === '23505') return []; throw err; });
     return taken[0] ?? null;
   }
 
@@ -394,6 +408,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     } catch (err) {
       await claim.check();
       const code = err instanceof Refused ? err.code : null;
+      const full = err instanceof MachineLimitError ? err : code === 'no_room' ? err.cause : null;
+      if (full) {
+        const waits = await rows(`UPDATE chores SET status = 'queued', attempts = attempts - 1, waits = waits + 1, not_before = now() + $3 * interval '1 millisecond', lease_until = NULL
+          WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1`, [c.id, claim.id, roomDelay(full, c.waits)]);
+        if (waits.length && !c.waits) await surfaces[c.tell.surface].dm(c.tell, SAY.no_room).catch((e) => log('could not tell', { chore: c.id, error: e.message }));
+        return;
+      }
       if (code === 'name_taken' && c.attempts > 1) text = `${name} is ready. Write "${name}" and then what you need.`; // made just before a crash
       else if (Object.hasOwn(NEW_BOT, code ?? '')) { status = 'failed'; text = NEW_BOT[code](name); }
       else {
