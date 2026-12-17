@@ -448,7 +448,7 @@ function renderMemory(memory) {
   $('memory-text').textContent = suggestions.length ? 'Your bots suggest sharing these with all of them. Nothing is shared unless you save it.'
     : facts.length ? 'All your bots can use these.' : 'Nothing yet. When a bot suggests something, you decide here or in chat.';
   $('memory-used').textContent = some ? 'Your bots can use what you saved anywhere you call them, including channels where others read their answers.' : '';
-  $('memory-tools').textContent = some ? 'When a bot uses a tool you connected, what you saved can reach that tool too, and the company behind it may keep it. Connect only tools you trust.' : '';
+  $('memory-tools').textContent = some ? 'When a bot uses a tool you connected, it may send what you saved to the company behind that tool. Forgetting it here doesn’t erase their copy. Connect only tools you trust.' : '';
   show('memory-used', some);
   show('memory-tools', some);
   const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
