@@ -138,6 +138,8 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   if (!['create', 'update', 'restore', 'cleanup', 'clear-pending'].includes(action)) throw new Error('Unknown hosting action');
   if (action === 'cleanup' && cfg.mode !== 'test') throw new Error('Cleanup only accepts a test rehearsal');
   if (action === 'clear-pending' && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
+  const install = state.install?.slot === state.pending ? state.install : null;
+  if (action === 'clear-pending' && install && install.sent !== false) throw new Error('The install request was sent; its marker cannot be cleared');
   if (action === 'restore' && !/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(backup ?? '')) {
     throw new Error('Use a completed timestamped backup name');
   }
@@ -153,7 +155,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     runtime: cfg.healthOnly ? 'health-only: no Archil key in the service' : 'runtime Archil key in the service',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
     ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
-    ...(action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: state.installSent?.slot === state.pending ? `sent at ${state.installSent.at}; clearing waits 10 minutes after it` : 'not recorded as sent' } : {}),
+    ...(action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: install ? 'not sent: the guard refused before the request' : 'not recorded: the record predates this mark' } : {}),
   };
   // Bind to all settings, including credentials and the exact journal. Only
   // the commitment is printed, never credential values or their raw hashes.

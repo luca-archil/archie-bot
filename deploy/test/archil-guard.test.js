@@ -52,6 +52,7 @@ function fixture(overrides = {}) {
   const remove = (kind, map, id) => { writes.push([`delete:${kind}`, id]); map.delete(id); };
   function attach(diskInfo) {
     const attached = new Map();
+    diskInfo.serviceRecords = () => [...attached.values()];
     diskInfo.services = {
       async list() { return [...attached.values()]; },
       async get(id) { return read(attached, id); },
@@ -80,6 +81,8 @@ function fixture(overrides = {}) {
     async get(id) { return read(disks, id); },
   } };
   const diskControl = {
+    // Stands in for Archil's own list, read apart from the SDK's.
+    async listServices(id) { return read(disks, id).serviceRecords().map((item) => ({ id: item.id, name: item.name })); },
     async create({ name }) {
       if (refuseDiskCreate) throw new Error('Archil did not confirm a newly created disk');
       return attach(create('disk', disks, { name })).id;
@@ -568,77 +571,111 @@ test('the resume run as recorded: Archil refusing the install leaves pending app
   assert.ok(![...f.services.values()].some(({ name }) => name === f.names.app));
 });
 
-test('a pending app marker is cleared only when the recorded data disk lists no app service, with the evidence kept', async () => {
-  const refuse = async (f) => {
-    const services = f.disks.get(f.record.entries.data.id).services;
-    const install = services.install;
-    services.install = async () => { throw archilAnswer(400, 'bad_request'); };
-    return () => { services.install = install; };
-  };
-  const f = fixture(HEALTH_ONLY);
-  let restore;
-  await assert.rejects(installingWith(f, appOnly(async () => { restore = await refuse(f); })).create({ ...f.cfg, env: {} }));
-  const pending = await f.record.read();
-  assert.equal(pending.pending, 'app');
+const refusedBeforeRequest = async (f) => {
+  await assert.rejects(installingWith(f, appOnly((options) => ({ ...options, port: 9090 }))).create({ ...f.cfg, env: {} }));
+  return f.record.read();
+};
+const clearPlan = (f, state) => hostingPlan({ action: 'clear-pending', cfg: f.cfg, state, recordFile: 'r.json', revision: 'r' });
+const refusedWith = async (promise) => (await promise.then(() => null, (caught) => caught))?.reason;
 
-  // Nothing else may run until the marker is resolved, and the plan says exactly what clearing checks.
-  assert.throws(() => hostingPlan({ action: 'clear-pending', cfg: f.cfg, state: {}, recordFile: 'r.json', revision: 'r' }), /No pending service/);
-  const plan = hostingPlan({ action: 'clear-pending', cfg: f.cfg, state: pending, recordFile: 'r.json', revision: 'r' });
+test('once the install request has left, the pending marker can never be cleared', async () => {
+  for (const answer of [() => { throw archilAnswer(400, 'bad_request'); }, null]) {
+    const f = fixture(HEALTH_ONLY);
+    await assert.rejects(installingWith(f, appOnly(() => {
+      const services = f.disks.get(f.record.entries.data.id).services;
+      const install = services.install;
+      // Refused by Archil, or made by Archil with the answer lost on the way back.
+      services.install = answer ?? (async (options) => { await install(options); throw new Error('lost install response'); });
+    })).create({ ...f.cfg, env: {} }));
+    const pending = await f.record.read();
+    assert.deepEqual([pending.pending, pending.install.slot, pending.install.sent], ['app', 'app', true]);
+    assert.throws(() => clearPlan(f, pending), /request was sent/);
+    const writes = f.writes.length;
+    assert.equal(await refusedWith(f.deployment().controller.clearPending()), 'REQUEST_SENT');
+    assert.deepEqual(await f.record.read(), pending);
+    assert.equal(f.writes.length, writes);
+  }
+});
+
+test('a marker left by a guard refusal before the request is cleared on the list Archil returns, with the evidence kept', async () => {
+  const f = fixture(HEALTH_ONLY);
+  const pending = await refusedBeforeRequest(f);
+  assert.deepEqual([pending.pending, pending.install.sent], ['app', false]);
+  const plan = clearPlan(f, pending);
   assert.equal(plan.clear, `remove the pending app marker only if recorded disk ${pending.entries.data.id} lists no service named ${f.names.app}; changes nothing on Archil`);
-  assert.match(plan.installRequest, /^sent at .+; clearing waits 10 minutes after it$/);
+  assert.equal(plan.installRequest, 'not sent: the guard refused before the request');
+  assert.throws(() => clearPlan(f, {}), /No pending service/);
   assert.notEqual(plan.fingerprint, hostingPlan({ action: 'create', cfg: f.cfg, state: pending, recordFile: 'r.json', revision: 'r' }).fingerprint);
 
-  // A service that Archil did make (an answer lost on the way back) keeps the marker.
-  const lost = fixture(HEALTH_ONLY);
-  await assert.rejects(installingWith(lost, appOnly(() => {
-    const services = lost.disks.get(lost.record.entries.data.id).services;
-    const install = services.install;
-    services.install = async (options) => { await install(options); throw new Error('lost install response'); };
-  })).create({ ...lost.cfg, env: {} }));
-  const writes = lost.writes.length;
-  const early = await lost.deployment().controller.clearPending().then(() => null, (caught) => caught);
-  assert.equal(early.reason, 'PENDING_TOO_RECENT');
-  const late = await lost.record.read();
-  await lost.record.write({ ...late, installSent: { ...late.installSent, at: new Date(Date.now() - 11 * 60_000).toISOString() } });
-  const kept = await lost.deployment().controller.clearPending().then(() => null, (caught) => caught);
-  assert.ok(['SERVICE_EXISTS', 'SERVICE_NAME_IN_USE'].includes(kept.reason));
-  assert.equal((await lost.record.read()).pending, 'app');
-  assert.equal(lost.writes.length, writes);
-
-  // The request left, so Archil may still make the service: too soon to look.
-  assert.equal((await f.deployment().controller.clearPending().then(() => null, (caught) => caught)).reason, 'PENDING_TOO_RECENT');
-  assert.equal((await f.record.read()).pending, 'app');
-  const sentAt = new Date(Date.now() - 11 * 60_000).toISOString();
-  await f.record.write({ ...await f.record.read(), installSent: { slot: 'app', at: sentAt } });
-  const waited = await f.record.read();
-
-  // With no such service anywhere, the marker goes and the evidence stays; the record then resumes as planned.
   const before = f.writes.length;
   const { cleared } = await f.deployment().controller.clearPending();
   assert.equal(f.writes.length, before); // reads only: nothing on Archil changed
   assert.deepEqual({ ...cleared, checkedAt: undefined },
-    { slot: 'app', diskId: pending.entries.data.id, plannedName: f.names.app, servicesOnDisk: 0, checkedAt: undefined, requestSent: sentAt });
+    { slot: 'app', diskId: pending.entries.data.id, plannedName: f.names.app, servicesOnDisk: 0, checkedAt: undefined, requestSent: 'no' });
   const cleaned = await f.record.read();
-  assert.equal(waited.installSent.at, sentAt);
-  assert.equal(cleaned.pending, undefined);
-  assert.equal(cleaned.installSent, undefined);
+  assert.deepEqual([cleaned.pending, cleaned.install], [undefined, undefined]);
   assert.deepEqual(cleaned.clearedPending, [cleared]);
   assert.deepEqual(cleaned.entries, pending.entries);
-  assert.equal((await f.deployment().controller.clearPending().then(() => null, (caught) => caught)).reason, 'PENDING_SLOT');
-  restore();
+  assert.equal(await refusedWith(f.deployment().controller.clearPending()), 'PENDING_SLOT');
   await f.deployment().controller.create({ ...f.cfg, env: {} });
   assert.ok([...f.services.values()].some(({ name, imageId }) => name === f.names.app && imageId === pending.entries.image.id));
+  assert.equal((await f.record.read()).install, undefined);
 });
 
-test('a guard refusal before the request leaves no sent mark, so its marker can be cleared at once', async () => {
+test('a record from before the mark is cleared only when no service has the planned name, and says so', async () => {
   const f = fixture(HEALTH_ONLY);
-  await assert.rejects(installingWith(f, appOnly((options) => ({ ...options, port: 9090 }))).create({ ...f.cfg, env: {} }));
-  const pending = await f.record.read();
-  assert.equal(pending.pending, 'app');
-  assert.equal(pending.installSent, undefined);
-  assert.equal(hostingPlan({ action: 'clear-pending', cfg: f.cfg, state: pending, recordFile: 'r.json', revision: 'r' }).installRequest, 'not recorded as sent');
+  const { install, ...legacy } = await refusedBeforeRequest(f);
+  assert.equal(install.sent, false);
+  await f.record.write(legacy);
+  assert.equal(clearPlan(f, legacy).installRequest, 'not recorded: the record predates this mark');
+  const data = f.disks.get(legacy.entries.data.id);
+  const made = await data.services.install({ name: f.names.app });
+  assert.ok(['SERVICE_NAME_IN_USE', 'SERVICE_EXISTS'].includes(await refusedWith(f.deployment().controller.clearPending())));
+  assert.equal((await f.record.read()).pending, 'app');
+  await data.services.delete(made.id);
   const { cleared } = await f.deployment().controller.clearPending();
   assert.equal(cleared.requestSent, 'not recorded');
+});
+
+test('the absence evidence needs a service list Archil actually returned', async () => {
+  const diskId = 'dsk-0123456789abcdef';
+  const listing = (status, body) => createDiskControl({ apiKey: FIXTURE.apiKey, region: FIXTURE.region,
+    async fetchDisk(url, options) {
+      assert.equal(url, `https://control.green.us-west-2.aws.prod.archil.com/api/disks/${diskId}/services`);
+      assert.equal(options.method, 'GET');
+      return new Response(JSON.stringify(body), { status });
+    } }).listServices(diskId);
+  assert.deepEqual(await listing(200, { success: true, data: { services: [] } }), []);
+  assert.deepEqual(await listing(200, { success: true, data: { services: [{ service_id: 's1', name: 'x' }] } }), [{ id: 's1', name: 'x' }]);
+  for (const [status, body] of [
+    [200, { success: true, data: {} }], [200, { success: true }], [200, { success: true, data: { services: null } }],
+    [200, { success: false, data: { services: [] } }], [200, { success: true, data: { services: [{ name: 'x' }] } }],
+    [404, { success: true, data: { services: [] } }], [500, {}],
+  ]) {
+    await assert.rejects(listing(status, body), /service list|list the disk services/, JSON.stringify(body));
+  }
+  await assert.rejects(createDiskControl({ apiKey: 'k', region: FIXTURE.region, fetchDisk: assert.fail }).listServices('../x'), /Invalid recorded disk ID/);
+
+  // In the guard: an SDK list that reads as empty is not used as evidence.
+  const f = fixture(HEALTH_ONLY);
+  await refusedBeforeRequest(f);
+  const { guard } = f.deployment();
+  f.disks.get(f.record.entries.data.id).services.list = async () => [];
+  await f.disks.get(f.record.entries.data.id).services.install({ name: f.names.app });
+  assert.equal(await refusedWith(guard.deployment.pendingServiceAbsent('app')), 'SERVICE_EXISTS');
+});
+
+test('a keeper install with wrong settings is refused before any read', async () => {
+  const f = fixture(HEALTH_ONLY);
   await f.deployment().controller.create({ ...f.cfg, env: {} });
-  assert.equal((await f.record.read()).installSent, undefined);
+  const { guard } = f.deployment();
+  let reads = 0;
+  const disk = f.disks.get(f.record.entries.data.id);
+  const get = disk.services.get;
+  disk.services.get = async (id) => { reads++; return get(id); };
+  const options = { imageId: f.record.entries.image.id, port: 8080, authMode: 'public', stopSignal: 'SIGTERM', stopTimeoutSeconds: 30,
+    command: ['node', 'deploy/release.js', 'keeper', 'a'.repeat(64)], env: { OTHER: 'x' } };
+  assert.ok(f.record.entries.keeper);
+  assert.equal(await refusedWith(guard.deployment.installService('keeper', options)), 'INSTALL_SETTINGS');
+  assert.equal(reads, 0);
 });

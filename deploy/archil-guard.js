@@ -133,6 +133,9 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   async function installService(slot, options) {
     const owner = SERVICES[slot];
     required(Object.keys(options).every((key) => INSTALL_FIELDS.includes(key)), 'INSTALL_FIELDS');
+    required(owner && !record.entries[slot], 'INSTALL_SETTINGS');
+    // Until the request leaves, clear-pending may remove the marker; once it has, nothing can.
+    await record.checkpoint({ install: { slot, sent: false } });
     required(owner && !record.entries[slot]
       && launchCommand(options.command, slot === 'app' ? 'start' : 'keeper')
       && options.port === 8080 && options.authMode === 'public'
@@ -153,12 +156,12 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
         && options.mounts[0].diskId === parent.id && options.mounts[0].path === '/mnt/archil'
         && options.mounts[1].diskId === backups.id && options.mounts[1].path === '/mnt/archie-backups', 'MOUNTS');
     } else {
+      required(!options.mounts && Object.keys(options.env ?? {}).join(' ') === 'ARCHIE_HEALTH_URL', 'INSTALL_SETTINGS');
       const app = await step('INSTALL_SETTINGS', () => service('app'));
-      required(!options.mounts && Object.keys(options.env).join(' ') === 'ARCHIE_HEALTH_URL'
-        && options.env.ARCHIE_HEALTH_URL === `https://${app.hostname}/healthz`, 'INSTALL_SETTINGS');
+      required(options.env.ARCHIE_HEALTH_URL === `https://${app.hostname}/healthz`, 'INSTALL_SETTINGS');
     }
-    // From here Archil may make the service even if its answer is lost: clear-pending must know the request left.
-    await record.checkpoint({ installSent: { slot, at: new Date().toISOString() } });
+    // From here Archil may make the service even if its answer is lost, so the marker can no longer be cleared.
+    await record.checkpoint({ install: { slot, sent: true, at: new Date().toISOString() } });
     const result = await step('INSTALL_REFUSED', () => parent.services.install({ ...options, name: names[slot] }));
     await step('INSTALL_RESULT', () => remember(slot, 'service', result, { diskId: parent.id }));
     return { id: result.id };
@@ -169,7 +172,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   async function pendingServiceAbsent(slot) {
     required(Object.hasOwn(SERVICES, slot) && !record.entries[slot], 'PENDING_SLOT');
     const parent = await step('OWNER_DISK_CHECK', () => disk(SERVICES[slot]));
-    const listed = await step('SERVICE_LIST', () => parent.services.list());
+    const listed = await step('SERVICE_LIST', () => diskControl.listServices(parent.id));
     required(Array.isArray(listed), 'SERVICE_LIST');
     required(!listed.some((item) => item.name === names[slot]), 'SERVICE_EXISTS');
     return {
