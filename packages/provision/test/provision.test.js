@@ -263,16 +263,17 @@ test('shellQuote quotes every argument so the shell interprets none of them', ()
   assert.throws(() => shellQuote(['a\0b']), /NUL/);
 });
 
-test('the repro script dry-runs end to end on the fake: every step ok, nothing left behind', async () => {
+test('the repro script dry-runs end to end, stops the sandbox and reports its retained disks', async () => {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
   const script = new URL('../scripts/provision-repro.mjs', import.meta.url).pathname;
   const { stdout } = await promisify(execFile)(process.execPath, [script, '--fake'], { env: { PATH: process.env.PATH } });
   const report = JSON.parse(stdout);
   assert.equal(report.ok, true, stdout);
-  assert.deepEqual(report.leftBehind, []);
   assert.ok(report.steps.every((s) => s.ok));
-  assert.deepEqual(report.deleted.bots && Object.values(report.deleted.bots), ['deleted', 'deleted']);
+  assert.equal(report.steps.at(-1).step, 'stop rehearsal sandbox');
+  assert.equal(new Set(report.retainedDiskIds).size, 4);
+  assert.ok(report.sandboxId);
 });
 
 const CHANGES = new Set(['createDisk', 'createSandbox', 'startSandbox', 'stopSandbox', 'resumeSandbox', 'deleteSandbox', 'deleteDisk', 'putFile']);

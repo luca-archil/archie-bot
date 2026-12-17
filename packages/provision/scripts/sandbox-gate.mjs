@@ -5,10 +5,10 @@
 // then runs step 3's mock-API policy test there as the run user, on the production paths: the first bot is the
 // one under test, the second its sibling, and the home disk holds a fake login. It passes only if the test
 // leaves evidence (src/gate.js) that sandboxed Bash worked and every denial was enforced. No real Claude login:
-// the test talks to a local mock Messages API with a dummy key. Everything is deleted afterwards, by recorded id.
+// the test talks to a local mock Messages API with a dummy key. The recorded sandbox is stopped afterwards. Storage is retained.
 //
 // Run by shared-account.mjs, which puts a guard in front of Archil; it refuses to run without one.
-// Exit code 0 = gate passed and everything cleaned up.
+// Exit code 0 = gate passed and its sandbox is inactive.
 import { parseArgs } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -16,6 +16,7 @@ import {
   createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, GUEST, RUN_USER,
 } from '../src/index.js';
 import { withMountCheck } from './lib/mount-check.mjs';
+import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
 
 const { values } = parseArgs({ options: { out: { type: 'string' } } });
 const log = [];
@@ -80,12 +81,12 @@ try {
   say(`GATE ERROR: ${err.message}`);
 } finally {
   if (prov) {
-    const recorded = await store.getUser(userId);
+    const { sandboxId } = await store.getUser(userId);
     try {
-      say(`cleanup: ${JSON.stringify(await prov.deleteUser(userId))}`);
+      await stopRehearsalSandbox(api, sandboxId, names.sandbox(userId));
     } catch (err) {
       passed = false;
-      say(`CLEANUP FAILED: ${err.message}; delete by hand: ${JSON.stringify({ ...recorded, bots: await store.listBotDisks(userId) })}`);
+      say(`Could not confirm the rehearsal sandbox was stopped: ${err.message}`);
     }
   }
   // Last, and whatever the results above say.

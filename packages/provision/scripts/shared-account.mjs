@@ -9,7 +9,7 @@
 // A plan is used once: its run folder is run-<runId> next to the plan file, and `run` refuses if it exists. It gets
 // inventory-before/after.json, journal.jsonl (every id, saved as it is created), gate.txt, repro.json and
 // summary.json. The journal's first line ties it to this plan, commit, region, folder and inventory; `cleanup`
-// deletes what that journal lists, and only if all of that and the reviewed journal's hash still match.
+// stops its recorded sandboxes and reports retained resources once those bindings and the journal hash match.
 // Plan: { runId, region, gate: [user, bot, bot], repro: [user, bot, bot] }.
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createArchilApi, buildSandboxImage, namesFor } from '../src/index.js';
 import { causeOf, inventory, openJournal, startGuard } from './lib/archil-guard.mjs';
+import { sandboxIsInactive, stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
@@ -91,7 +92,7 @@ export function sameAccount(before, now) {
   return before.disks.length > 0 && kept * 2 > before.disks.length;
 }
 
-/** Stop and delete what this run's journal lists as created and not deleted, by exact id, checking each name first. */
+/** Stop this run's recorded sandboxes and report the retained resources. */
 export async function cleanupRun({ dir, binding, names, journalSha256, target, apiKey, say }) {
   const { before, journal } = loadRun(dir, binding, names, journalSha256);
   if (!sameAccount(before, await inventory({ target, apiKey }))) throw new Error('this key opens a different account than the run used; nothing changed');
@@ -104,13 +105,21 @@ export async function cleanupRun({ dir, binding, names, journalSha256, target, a
       if (x && x.name !== e.name) throw new Error(`${e.kind} ${e.id} is named ${x.name}, expected ${e.name}; nothing changed`);
     }
     for (const e of open.filter((x) => x.kind === 'sandbox')) {
-      const s = await api.getSandbox(e.id);
-      if (s && !['stopped', 'failed', 'exited'].includes(s.status)) await api.stopSandbox(e.id);
-      say(`sandbox ${e.id}: ${(await api.deleteSandbox(e.id)) ? 'deleted' : 'already gone'}`);
+      await stopRehearsalSandbox(api, e.id, e.name);
+      say(`sandbox ${e.id}: inactive`);
     }
-    for (const e of open.filter((x) => x.kind === 'disk')) say(`disk ${e.id}: ${(await api.deleteDisk(e.id)) ? 'deleted' : 'already gone'}`);
+    for (const { kind, id } of [...open.filter((x) => x.kind === 'disk'), ...journal.entries.filter((x) => x.kind === 'image' && x.op === 'created')]) {
+      say(`${kind} ${id}: recorded, left untouched`);
+    }
   } finally { await guard.close(); }
-  return { before, journal };
+  const after = await inventory({ target, apiKey });
+  const diff = compare(before, after, journal);
+  say(`ours left: ${JSON.stringify(diff.oursLeft)}`);
+  const unresolved = unresolvedCreates(journal);
+  if (unresolved.length) say(`unresolved creates left untouched: ${JSON.stringify(unresolved)}`);
+  const unverified = unverifiedSandboxes(after, journal);
+  if (unverified.length) say(`sandbox state unresolved: ${JSON.stringify(unverified)}`);
+  return { before, journal, code: unverified.length || unresolved.some(({ kind }) => kind === 'sandbox') ? 1 : 0 };
 }
 
 /** What changed between two inventories, split into ours (in the journal) and others'. */
@@ -128,6 +137,21 @@ export function compare(before, after, journal) {
   return out;
 }
 
+function unresolvedCreates(journal) {
+  return [
+    ...journal.pending().map(({ kind, name }) => ({ kind, name, outcome: 'pending' })),
+    ...journal.entries.filter(({ op }) => op === 'unclear').map(({ kind, name }) => ({ kind, name, outcome: 'unclear' })),
+  ];
+}
+
+function unverifiedSandboxes(inventory, journal) {
+  const current = new Map(inventory.sandboxes.map((sandbox) => [sandbox.id, sandbox]));
+  return journal.open().filter(({ kind }) => kind === 'sandbox').flatMap((entry) => {
+    const sandbox = current.get(entry.id);
+    return sandboxIsInactive(sandbox, entry) ? [] : [{ id: entry.id, name: entry.name, status: sandbox?.status ?? 'unverified' }];
+  });
+}
+
 /** The reviewed commit's files in a new folder, so nothing untracked or ignored can get into the image. */
 function committedTree(git, commit) {
   const dir = mkdtempSync(path.join(tmpdir(), 'archie-tree-'));
@@ -142,7 +166,7 @@ const clashes = (inv, names) => [...inv.disks, ...inv.sandboxes].filter((x) => n
 
 /**
  * The run itself: inventory, image, gate, repro, inventory. Everything it does to Archil goes through the guard.
- * @returns {Promise<number>} 0 only if the gate and the repro passed and nothing of ours is left
+ * @returns {Promise<number>} 0 only if the gate and repro passed and our sandboxes are inactive
  */
 export async function runPlan({ plan, names, binding, dir, tree, target, s3Target, apiKey, say, stdio = 'inherit' }) {
   const file = (n) => path.join(dir, n);
@@ -172,7 +196,11 @@ export async function runPlan({ plan, names, binding, dir, tree, target, s3Targe
     const api = await createArchilApi({ apiKey: 'guarded', region: plan.region, baseUrl: guard.url });
     const imageId = await buildSandboxImage(api, { repoRoot: tree, runId: guard.imageNonce });
     summary.gate = await child('sandbox-gate.mjs', plan.gate, imageId, 'gate.txt', 30);
-    if (summary.gate === 0 && !guard.halted() && !journal.open().length) {
+    const gateSandboxes = journal.open().filter(({ kind }) => kind === 'sandbox');
+    const gateSandbox = gateSandboxes[0];
+    const gateStopped = summary.gate === 0 && !guard.halted() && gateSandboxes.length === 1
+      && sandboxIsInactive(await api.getSandbox(gateSandbox.id), gateSandbox);
+    if (gateStopped) {
       summary.repro = await child('provision-repro.mjs', plan.repro, imageId, 'repro.json', 30);
     } else say('repro skipped: the gate did not pass cleanly');
   } catch (err) {
@@ -183,20 +211,23 @@ export async function runPlan({ plan, names, binding, dir, tree, target, s3Targe
   }
   summary.halted = guard.halted();
   summary.blocked = guard.refused;
-  summary.leftOpen = journal.open().map(({ kind, id, name }) => ({ kind, id, name }));
+  summary.unresolvedCreates = unresolvedCreates(journal);
+  summary.recordedUntouchedDisks = journal.open().filter(({ kind }) => kind === 'disk').map(({ id, name }) => ({ id, name }));
   summary.images = journal.entries.filter((e) => e.op === 'created' && e.kind === 'image').map((e) => e.id);
   try {
     const after = await inventory({ target, apiKey });
     save('inventory-after.json', after);
     say(`after: ${count(after)}`);
     Object.assign(summary, compare(before, after, journal));
+    summary.leftOpen = unverifiedSandboxes(after, journal);
   } catch (err) { summary.inventoryError = err.message; }
   save('summary.json', summary);
   say(JSON.stringify(summary, null, 2));
   for (const s of summary.othersStatusChanged ?? []) say(`FLAG: sandbox ${s.name} (${s.id}), not ours, went from ${s.from} to ${s.to} during the run. Not touched.`);
   for (const x of summary.othersGone ?? []) say(`FLAG: ${x.kind} ${x.name} (${x.id}), not ours, disappeared during the run. Not touched by us.`);
-  if (summary.leftOpen.length) say(`LEFT BEHIND, ours: ${JSON.stringify(summary.leftOpen)}. Cleanup needs its own review of ${file('journal.jsonl')}.`);
-  return summary.gate === 0 && summary.repro === 0 && !summary.leftOpen.length && !summary.oursLeft?.length && !summary.inventoryError ? 0 : 1;
+  if (summary.leftOpen?.length) say(`LEFT BEHIND, ours: ${JSON.stringify(summary.leftOpen)}. Cleanup needs its own review of ${file('journal.jsonl')}.`);
+  journal.close();
+  return summary.gate === 0 && summary.repro === 0 && summary.leftOpen?.length === 0 && !summary.unresolvedCreates.some(({ kind }) => kind === 'sandbox') && !summary.inventoryError ? 0 : 1;
 }
 
 async function main() {
@@ -231,12 +262,9 @@ async function main() {
 
   if (mode === 'cleanup') {
     const dir = path.join(path.dirname(realpathSync(v.plan)), `run-${plan.runId}`);
-    const { before, journal } = await cleanupRun({ dir, binding, names, journalSha256: v['journal-sha256'], target, apiKey, say });
-    const diff = compare(before, await inventory({ target, apiKey }), journal);
-    say(`ours left: ${JSON.stringify(diff.oursLeft)}`);
-    for (const e of journal.entries.filter((x) => x.op === 'unclear')) say(`UNCLEAR create, not touched: ${e.kind} ${e.name}`);
-    for (const e of journal.pending()) say(`create with no recorded outcome, not touched: ${e.kind} ${e.name}`);
-    process.exitCode = diff.oursLeft.length ? 1 : 0;
+    const { journal, code } = await cleanupRun({ dir, binding, names, journalSha256: v['journal-sha256'], target, apiKey, say });
+    journal.close();
+    process.exitCode = code;
     return;
   }
 
