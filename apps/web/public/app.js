@@ -69,8 +69,9 @@ async function call(path, body) {
     ended();
     throw Object.assign(new Error(), { code: 'failed' });
   }
-  const data = await res.json().catch(() => ({}));
+  const data = await res.json().catch(() => null);
   ended();
+  if (!data || typeof data !== 'object') throw Object.assign(new Error(), { code: 'failed' }); // not from our server: a proxy's page, say
   if (data.error === 'signed_out' && state) { answered(); welcome(PROBLEMS.signed_out); }
   if (!res.ok) throw Object.assign(new Error(), { code: data.error });
   return data;
@@ -145,14 +146,20 @@ async function lookAtOffer() {
   try {
     const found = await call('/api/adding');
     if (mine !== session) return;
+    if (typeof found.id !== 'string' || typeof found.surface !== 'string') throw Object.assign(new Error(), { code: 'failed' });
+    if ($('notice').querySelector('button')) notice();
     offer = found;
     unasked = false;
   } catch (err) {
     if (mine !== session) return;
-    problem(err.code);
-    if (err.code !== 'failed') answered(); // otherwise the next look at the server asks again
+    if (refused(err)) { answered(); problem(err.code); return; }
+    if (offer) { problem(err.code); return; }
+    notice('We couldn’t ask you about adding your other account. ');
+    $('notice').append(Object.assign(document.createElement('button'), { className: 'quiet small', textContent: 'Try again', onclick: refresh }));
   }
 }
+/** The server said no, in words this page knows. After anything else the question may still be open. */
+const refused = (err) => err.code !== 'failed' && Object.hasOwn(PROBLEMS, err.code);
 /** The question is closed. Until then #add stays in the address, so that a reload asks it again. */
 function answered() {
   offer = null;
@@ -546,9 +553,10 @@ $('logout').onclick = async () => { // also while a sign-in or anything else is 
 window.addEventListener('resize', typed);
 const answer = (add) => () => act(async () => {
   const { id, surface } = offer;
-  try { await call('/api/adding', { add, id }); } catch (err) {
-    if (err.code === 'failed') unasked = true; // it may have arrived all the same: the server knows
-    else answered();
+  try {
+    if ((await call('/api/adding', { add, id })).ok !== true) throw Object.assign(new Error(), { code: 'failed' });
+  } catch (err) {
+    if (refused(err)) answered(); else unasked = true; // it may have arrived all the same: the server knows
     throw err;
   }
   answered();
