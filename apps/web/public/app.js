@@ -125,8 +125,8 @@ const ANSWER_MS = 5_000;
 /** @param {boolean} [quiet]  asked by the clock, not by the person: a failure takes the facts away but says nothing */
 async function refresh(quiet = false) {
   clearTimeout(timer);
+  const mine = ++asked; // also when not asking now: what is still on its way may be about an earlier session
   if (working) { hideMemory(); return; } // the action under way looks when it is over; until then its screen stays
-  const mine = ++asked;
   try {
     const now = await call('/api/state', undefined, AbortSignal.timeout(ANSWER_MS));
     if (mine !== asked) return;

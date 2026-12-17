@@ -247,3 +247,30 @@ test('coming back to the tab does not wipe why a sign-in failed', async () => {
   assert.equal(page.$('welcome-text').textContent, why);
   assert.equal(page.$('welcome').hidden, false);
 });
+
+test('an answer on its way when another tab changes the session is not shown, also while an action is under way', async () => {
+  const browser = new Set();
+  const answers = { state: () => stateOf('Sam') };
+  const page = await open(answers, browser);
+  await settle();
+  let late;
+  answers.state = () => new Promise((r) => { late = r; });
+  page.clock(); // asks
+  await settle();
+  let made;
+  answers.bots = () => new Promise((r) => { made = r; });
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.ok(late && made);
+  for (const other of browser) other.onmessage?.({ data: 'session' });
+  assert.doesNotMatch(page.shown(), /Sam/);
+  late(stateOf('Sam'));
+  await settle();
+  assert.doesNotMatch(page.shown(), /Sam/);
+  assert.equal(page.$('memory').hidden, true);
+  answers.state = () => stateOf('Kim');
+  made({});
+  await settle();
+  assert.match(page.shown(), /Kim is tall/);
+  assert.doesNotMatch(page.shown(), /Sam/);
+});
