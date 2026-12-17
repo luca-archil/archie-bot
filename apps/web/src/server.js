@@ -8,6 +8,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { createMemoryStore } from '@archie/memory';
 import { API } from './api/index.js';
 import { accountPlace, addAccount, closeSession, dropOffer, findSession, isInvited, offerAccount, offeredAccount, openSession, redeemLink, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
 import { ToolError } from '@archie/connectors';
@@ -167,7 +168,9 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, a
     if (/^GET \/tools\/callback\/[\w-]{22}$/.test(at)) return toolCallback(req, res, url);
     if (at === 'GET /api/state') {
       const user = await userOf(req);
-      return user ? send(res, 200, await onboarding.state(user)) : send(res, 401, { error: 'signed_out' });
+      if (!user) return send(res, 401, { error: 'signed_out' });
+      // In one answer, so that the page can't show one person's facts with another's account.
+      return send(res, 200, { ...await onboarding.state(user), memory: await createMemoryStore(db).list(user) });
     }
     if (at === 'GET /api/adding') {
       const session = await sessionOf(req);

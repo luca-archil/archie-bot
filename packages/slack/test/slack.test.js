@@ -106,6 +106,9 @@ test('slack: posts in a channel, and cards whose buttons go when they are edited
     { type: 'button', action_id: 'save:1', text: { type: 'plain_text', text: 'Save' }, style: 'primary' }, { type: 'button', action_id: 'drop:1', text: { type: 'plain_text', text: 'Discard' } }] }]);
   await slack.edit((await get(fake.press('U7', 'save:1', m))).message, 'Saved.');
   assert.deepEqual([m.text, m.blocks], ['Saved.', []]);
+  const before = fake.messages.length;
+  await assert.rejects(slack.card({ workspaceId: 'T-other', externalUserId: 'U7' }, 'x', buttons), /workspace/);
+  assert.equal(fake.messages.length, before, 'the same id in another workspace is someone else');
   await slack.card({ channelId: 'C7', threadId: '1.0' }, '&'.repeat(3000), buttons);
   const long = fake.messages.at(-1);
   assert.deepEqual([long.channel, long.thread], ['C7', '1.0']);

@@ -141,6 +141,12 @@
     <h1 id="home-title" class="unseen" tabindex="-1">Your bots</h1>
     <div id="home-alert" hidden><p id="home-alert-text"></p><button id="home-alert-do"></button></div>
     <div id="bots"></div>
+    <section id="memory" hidden>
+      <h2>What all your bots know about you</h2>
+      <p id="memory-text"></p>
+      <ul id="memory-suggestions"></ul>
+      <ul id="memory-facts"></ul>
+    </section>
   </section>
 
   <section id="delete" class="task" hidden>
@@ -156,6 +162,7 @@
       <ul class="rules">
         <li id="delete-bots"></li>
         <li>Your machine and every file on it, and the Claude login or API key you gave archie.</li>
+        <li>What you saved for all your bots to know.</li>
       </ul>
       <h2>What stays</h2>
       <ul class="rules">

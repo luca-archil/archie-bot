@@ -6,6 +6,7 @@
 #   hard gate (scripts/sandbox-gate.mjs).
 # - bin/run-group (root-owned) gives each run its own cgroup, so a run can be ended exactly. Needs cgroup v2.
 # - bin/mount-tools (root) mounts the tools a person connected under /mcp, with mcpfs and fuse3.
+# - bin/archie is the command bots suggest shared facts with; see runtime-cc/src/outbox.js.
 # - Runs happen as the unprivileged `archie` user (uid/gid 1001, src/names.js RUN_USER), which owns the
 #   mounted disks' roots; Archil itself runs commands as root unless told otherwise.
 # mcpfs (outside tools as folders), from a pinned commit: it has no releases.
@@ -33,4 +34,5 @@ COPY . /opt/archie
 RUN cd /opt/archie \
  && npm install --omit=dev --no-audit --no-fund \
  && chmod 0755 runtime-cc/bin/archie-cc-run.js bin/fake-claude bin/run-group bin/mount-tools \
+ && install -m 0755 bin/archie /usr/local/bin/archie \
  && ln -s /opt/archie/runtime-cc/bin/archie-cc-run.js /usr/local/bin/archie-cc-run

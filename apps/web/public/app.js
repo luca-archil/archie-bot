@@ -27,6 +27,7 @@ const PROBLEMS = {
   bad_name: 'Use only lowercase letters, numbers and dashes in the name, starting with a letter or number.',
   bad_job: 'Describe the job in up to 4,000 characters.',
   name_taken: 'You already have a bot with that name.',
+  memory_full: 'You have the most facts you can have. Forget one first.',
   too_many_bots: "You've reached the limit of 3 bots.",
   too_much_input: 'The sign-in was stopped because too much was pasted in. Try again.',
   too_much_output: 'The sign-in was stopped because of an error. Try again.',
@@ -61,12 +62,12 @@ const look = (index) => figures.bots[index % figures.bots.length];
  * Ask the server. An answer that comes after the person signed out is dropped: it belongs to the session that ended.
  * An answer that says the session has ended, for example in another tab, clears the page, whatever was asked.
  */
-async function call(path, body) {
+async function call(path, body, signal) {
   const mine = session;
   const ended = () => { if (mine !== session) throw Object.assign(new Error(), { code: 'signed_out' }); };
   let res;
   try {
-    res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
+    res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : { signal });
   } catch {
     ended();
     throw Object.assign(new Error(), { code: 'failed' });
@@ -79,7 +80,7 @@ async function call(path, body) {
   return data;
 }
 
-const tabs = new BroadcastChannel('archie');
+const tabs = new BroadcastChannel('archie-session'); // the tabs of one browser share a session
 let state = null;
 let session = 0; // goes up when the person's session ends
 let asked = 0; // which look at the server is the newest
@@ -124,15 +125,24 @@ async function act(fn, doing = '') {
   if (lost()) $(shown).querySelector('h1').focus({ preventScroll: true });
 }
 
-async function refresh() {
+/** Someone else may sign in to this browser without this tab hearing of it, so a tab in sight keeps asking. Facts stay at
+ * most 20 seconds after the session changed: an answer may take 5, the next question comes 10 later and may take 5. */
+const ASK_MS = 10_000;
+const ANSWER_MS = 5_000;
+
+/** @param {boolean} [quiet]  asked by the clock, not by the person: a failure takes the facts away but says nothing */
+async function refresh(quiet = false) {
   clearTimeout(timer);
-  const mine = ++asked;
+  const mine = ++asked; // also when not asking now: what is still on its way may be about an earlier session
+  if (working) { hideMemory(); return; } // the action under way looks when it is over; until then its screen stays
   looking = true;
   await navigator.locks.request(DELETING, { mode: 'shared' }, () => {}); // not while a tab is deleting the account: it may be gone any moment
   if (mine !== asked) return;
   try {
-    const now = await call('/api/state');
+    const now = await call('/api/state', undefined, AbortSignal.timeout(ANSWER_MS));
     if (mine !== asked) return;
+    if (!now.machine) throw Object.assign(new Error(), { code: 'failed' }); // cut off halfway
+    if (document.hidden) now.memory = null;
     looking = false;
     held = null;
     state = now;
@@ -142,6 +152,7 @@ async function refresh() {
   } catch (err) {
     if (mine !== asked) return;
     looking = false;
+    if (quiet && !state && !unsure) return; // nobody is signed in here still, so the screen keeps its words
     if (err.code === 'signed_out') {
       if (!unsure) { welcome(OPEN_LINK); return; }
       welcome(`Your account may be on its way out. Send archie a direct message to check: it tells you if the account is being deleted. ${signOutOfClaude({})}`, 'You’re signed out.');
@@ -156,11 +167,12 @@ async function refresh() {
       show('retry', true);
       return;
     }
-    offline = true;
-    problem(err.code);
+    state.memory = null; // not known whose session this is
+    if (!quiet) { offline = true; problem(err.code); }
   }
   render();
   if (state.machine === 'starting') timer = setTimeout(refresh, 2000);
+  else if (!document.hidden) timer = setTimeout(refresh, ASK_MS, true);
   if (state.bots.length) lookAtWakes(mine);
 }
 
@@ -170,6 +182,34 @@ async function lookAtWakes(mine) {
   if (mine !== asked) return;
   wakes = found;
   render();
+}
+
+// Someone else may have signed in to this browser since this tab last asked. So its facts go when another tab signs in or
+// out and when it is out of sight, and come back only with a fresh answer.
+function hideMemory() {
+  if (state) state.memory = null;
+  renderMemory(null);
+}
+function watchSession() {
+  tabs.onmessage = ({ data }) => hear(data);
+  document.addEventListener('visibilitychange', () => { hideMemory(); if (!document.hidden && state) refresh(); });
+  window.addEventListener('pageshow', (e) => { if (e.persisted && state) refresh(); });
+  tabs.postMessage('session'); // signing in ends with this page being opened
+}
+
+/** What another tab says: 'session' (someone signed in), 'ended', or how deleting the account goes: 'deleting', 'kept', 'unsure'. */
+function hear(news) {
+  const empty = !state && !looking && !held; // nothing of the person is here or on its way
+  if (news === 'session') { hideMemory(); refresh(empty); return; }
+  if (empty) return;
+  if (!state && looking && unsure && held !== 'deleting' && news === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
+  if (news === 'ended') { welcome(PROBLEMS.signed_out); refresh(true); return; } // someone else may have signed in already
+  welcome('You asked to delete your account in another tab. This one waits to hear how that went.', 'One moment…');
+  draw('crew', figures.asleep);
+  show('retry', news !== 'deleting');
+  held = news;
+  unsure = news !== 'kept';
+  refresh(); // waits until the other tab has its answer, or is gone
 }
 
 /** Nothing of the person stays on the page, and nothing still on its way can bring it back. */
@@ -188,6 +228,7 @@ function forget() {
   for (const id of ['doing', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   delete $('bots').dataset.drawn;
+  renderMemory(null);
 }
 
 function welcome(text, title) {
@@ -255,6 +296,7 @@ function render() {
   }
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
   const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, delete: renderDelete, home: renderHome }[now]();
+  renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button, #nav button')) b.disabled = working || state.machine === 'starting';
   $('login-cancel').disabled = false;
   for (const b of document.querySelectorAll('#delete button')) b.disabled = working; // doesn't wait for the machine
@@ -450,6 +492,31 @@ function renderHome() {
   return wakesShown();
 }
 
+/** Facts come from bots, so they are only ever set as text. Without `memory` none are left on the page, hidden or not. */
+const USED = 'Your bots can use what you saved anywhere you call them, including channels where others read their answers.';
+let remembered;
+function renderMemory(memory) {
+  const now = JSON.stringify(memory);
+  if (now === remembered) return; // keep the buttons someone may be pressing
+  remembered = now;
+  const { facts, suggestions } = memory ?? { facts: [], suggestions: [] };
+  show('memory', !!memory);
+  $('memory-text').textContent = suggestions.length ? `Your bots suggest sharing these with all of them. Nothing is shared unless you save it. ${USED}`
+    : facts.length ? USED : 'Nothing yet. When a bot suggests something, you decide here or in chat.';
+  const row = (f, text, actions) => {
+    const li = document.createElement('li');
+    li.append(Object.assign(document.createElement('span'), { textContent: text }), ...actions.map(([label, action]) => Object.assign(document.createElement('button'), {
+      textContent: label, className: 'quiet small', onclick: () => act(async () => {
+        const r = await call(`/api/memory/${action}`, { id: f.id });
+        if (r.status === 'full') throw Object.assign(new Error(), { code: 'memory_full' });
+      }),
+    })));
+    return li;
+  };
+  $('memory-suggestions').replaceChildren(...suggestions.map((f) => row(f, `${f.bot ?? 'A bot'} suggests: ${f.text} `, [['Save', 'save'], ['Discard', 'discard']])));
+  $('memory-facts').replaceChildren(...facts.map((f) => row(f, `${f.text} `, [['Forget', 'forget']])));
+}
+
 /** When a bot wakes by itself next, from what is really set up for it. */
 function wakeText(name) {
   if (!wakes) return '';
@@ -531,7 +598,7 @@ const dropKey = () => act(async () => { await call('/api/claude/key/remove', {})
 const home = () => { want = null; failure = null; finishing = null; notice(); render(); };
 const toClaude = () => { want = 'claude'; failure = null; notice(); render(); };
 $('machine-start').onclick = provision;
-$('retry').onclick = refresh;
+$('retry').onclick = () => refresh();
 $('login').onclick = () => act(async () => {
   let done;
   try { done = await login(); } catch (err) { failure = { title: 'That didn’t work', text: PROBLEMS[err.code] ?? PROBLEMS.failed }; return; }
@@ -636,23 +703,6 @@ const answer = (add) => () => act(async () => {
 $('adding-yes').onclick = answer(true);
 $('adding-no').onclick = answer(false);
 
-// Other tabs of this browser have the same session: what ends it here clears them too.
-tabs.onmessage = ({ data }) => {
-  if (!state && !looking && !held) return; // nothing of the person is here or on its way
-  if (!state && looking && unsure && held !== 'deleting' && data === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
-  if (data === 'ended') { welcome(PROBLEMS.signed_out); return; }
-  welcome('You asked to delete your account in another tab. This one waits to hear how that went.', 'One moment…');
-  draw('crew', figures.asleep);
-  show('retry', data !== 'deleting');
-  held = data;
-  unsure = data !== 'kept';
-  refresh(); // waits until the other tab has its answer, or is gone
-};
-// It can also end elsewhere, so someone coming back to the page gets a fresh look.
-const back = () => { if (state && !working && document.visibilityState === 'visible') refresh(); };
-document.addEventListener('visibilitychange', back);
-window.addEventListener('pageshow', (e) => { if (e.persisted) back(); });
-
 const token = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
 const adding = location.hash === '#add';
 const came = new URLSearchParams(location.search).get('problem');
@@ -667,6 +717,7 @@ if (token) {
     try { location.assign((await call('/api/connect', { token })).url); } catch (err) { stopped(err.code); }
   };
 } else {
+  watchSession();
   const slow = setTimeout(() => { if (!state) { greet('', 'One moment…'); draw('crew', figures.asleep); } }, 400);
   if (account) want = 'delete';
   await refresh();

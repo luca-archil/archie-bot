@@ -98,6 +98,10 @@ form .row, #key-form button { margin-top: 24px; }
 .bot .job.long { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
 .bot .small { margin-top: 14px; }
 .bot .who { width: 250px; max-width: 70%; margin: auto auto 0; padding-top: 24px; }
+#memory { padding: 28px 36px 36px; }
+#memory ul { list-style: none; margin: 0; padding: 0; }
+#memory li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 14px; }
+#memory li span { overflow-wrap: anywhere; max-width: 34em; }
 
 @media (max-width: 900px) {
   header { flex-wrap: wrap; padding: 16px 22px 0; }
@@ -122,6 +126,7 @@ form .row, #key-form button { margin-top: 24px; }
   #bot-name { font-size: 26px; }
   #home-alert { padding: 14px 22px; }
   #bots { display: block; }
+  #memory { padding: 26px 22px; }
   .bot { display: grid; grid-template-columns: 1fr 92px; column-gap: 14px; padding: 26px 22px; }
   .bot h2 { font-size: 36px; align-self: end; }
   .bot .wakes { font-size: 18px; margin: 8px 0 12px; }

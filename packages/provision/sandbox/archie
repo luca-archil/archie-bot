@@ -1,0 +1,17 @@
+#!/bin/sh
+# The one thing a bot can ask of archie itself:  archie remember-about-user "<fact>"
+# It leaves the fact in outbox/ on the bot's own disk. The runner takes it from there when the run ends, and the person
+# decides. Nothing written here is trusted. Plain sh, so that it needs no files but this one in Claude Code's sandbox.
+set -eu
+umask 077
+usage() { echo 'usage: archie remember-about-user "<one fact about the user, in one short sentence>"' >&2; exit 2; }
+[ "$#" -ge 2 ] && [ "$1" = remember-about-user ] || usage
+shift
+fact=$*
+[ -n "$fact" ] || usage
+[ "$(printf %s "$fact" | wc -c)" -le 1200 ] || { echo 'archie: too long. One short sentence, at most 300 characters.' >&2; exit 2; }
+outbox="${ARCHIE_BOT_DIR:?archie only works in a bot run}/outbox"
+mkdir -p "$outbox"
+file=$(mktemp "$outbox/fact-XXXXXXXXXX")
+printf %s "$fact" > "$file"
+echo 'Suggested. After this run the user is asked whether to share it with all their bots. Links, passwords and keys are dropped, and so is what they already know.'

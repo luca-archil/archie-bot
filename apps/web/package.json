@@ -11,6 +11,7 @@
     "@archie/connectors": "0.0.0",
     "@archie/core": "0.0.0",
     "@archie/db": "0.0.0",
+    "@archie/memory": "0.0.0",
     "@archie/provision": "0.0.0",
     "@archie/triggers": "0.0.0",
     "@fontsource-variable/bricolage-grotesque": "^5.3.2",
