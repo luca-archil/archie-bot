@@ -16,6 +16,9 @@ const timestamp = (value) => {
   return new Date(parsed).toISOString();
 };
 const missing = (error) => error?.status === 404;
+const INSTALL_FIELDS = ['imageId', 'command', 'env', 'mounts', 'port', 'authMode', 'stopSignal', 'stopTimeoutSeconds'];
+// The only variables a health-only app may hold: the ones the deployment generates itself.
+const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs', ARCHIE_BACKUP_DIR: '/mnt/archie-backups' };
 const required = (condition) => { if (!condition) throw new Error('Archil resource does not match its creation record'); };
 
 export function createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg }) {
@@ -124,12 +127,13 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
 
   async function installService(slot, options) {
     const owner = SERVICES[slot];
+    required(Object.keys(options).every((key) => INSTALL_FIELDS.includes(key)));
     required(owner && !record.entries[slot]
       && launchCommand(options.command, slot === 'app' ? 'start' : 'keeper')
       && options.port === 8080 && options.authMode === 'public'
       && options.stopSignal === 'SIGTERM' && options.stopTimeoutSeconds === 30);
     await verifyImage(options.imageId);
-    if (cfg.healthOnly) required(keyless(options.env, cfg));
+    if (cfg.healthOnly && slot === 'app') required(await healthEnv(options.env, []));
     const parent = await disk(owner);
     if ((await parent.services.list()).some((item) => item.name === names[slot])) {
       throw new Error('A planned service name is already in use');
@@ -148,6 +152,13 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     return { id: result.id };
   }
 
+  async function healthEnv(env, extra) {
+    const names = Object.keys(env ?? {});
+    if (!keyless(env, cfg) || !names.every((name) => ['DATABASE_URL', ...Object.keys(HEALTH_FILES), ...extra].includes(name))) return false;
+    if (!Object.entries(HEALTH_FILES).every(([name, value]) => env[name] === value)) return false;
+    return env.DATABASE_URL === (await database('database')).connectionString;
+  }
+
   async function updateApp(options) {
     required(Object.keys(options).every((key) => ['imageId', 'command', 'env'].includes(key))
       && launchCommand(options.command, 'start'));
@@ -157,7 +168,10 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     await verifyImage(imageId);
     if (options.env) {
       const { ARCHIL_API_KEY, ARCHIE_KEEPER_URL } = options.env;
-      required((cfg.healthOnly ? keyless(options.env, cfg) : ARCHIL_API_KEY === cfg.runtimeApiKey)
+      required((cfg.healthOnly
+        ? await healthEnv(options.env, ['ARCHIE_WEB_URL', 'ARCHIE_WATCH_PEOPLE', 'ARCHIE_KEEPER_URL'])
+          && options.env.ARCHIE_WATCH_PEOPLE === ''
+        : ARCHIL_API_KEY === cfg.runtimeApiKey)
         && options.env.ARCHIE_WEB_URL === `https://${app.hostname}`);
       if (ARCHIE_KEEPER_URL) required(ARCHIE_KEEPER_URL === `https://${(await service('keeper')).hostname}`);
     }

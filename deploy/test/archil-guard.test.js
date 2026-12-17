@@ -152,6 +152,9 @@ test('a health-only setup names no runtime key, and its plan shows and binds the
     { ...HEALTH_ONLY, healthOnly: false }, { ...HEALTH_ONLY, healthOnly: 'yes' },
     without(FIXTURE, 'runtimeApiKey'), // without health-only mode the runtime key stays required
     { ...HEALTH_ONLY, env: { SLACK_BOT_TOKEN: FIXTURE.apiKey } },
+    { ...HEALTH_ONLY, env: { SLACK_BOT_TOKEN: 'fake-slack-token' } }, { ...HEALTH_ONLY, env: { DISCORD_BOT_TOKEN: 'x' } },
+    { ...HEALTH_ONLY, env: { ARCHIE_ALLOWED_PEOPLE: 'U1' } }, { ...HEALTH_ONLY, env: { ARCHIE_VAULT_KEY: 'fake-vault' } },
+    without(HEALTH_ONLY, 'env'),
     { ...HEALTH_ONLY, env: { ARCHIL_API_KEY: 'fake-other-key' } },
   ]) {
     assert.throws(() => parseHostingSettings(JSON.stringify(bad)), /Invalid private hosting settings/);
@@ -182,6 +185,7 @@ test('a health-only setup installs the service with no Archil key and refuses on
   for (const env of [
     { ARCHIL_API_KEY: 'fake-runtime-key' }, { ARCHIL_API_KEY: FIXTURE.apiKey }, { ARCHIL_REGION: FIXTURE.region },
     { archil_api_key: 'fake-runtime-key' }, { SLACK_BOT_TOKEN: `x${FIXTURE.apiKey}` },
+    { SLACK_BOT_TOKEN: 'fake-slack-token' }, { ARCHIE_VAULT_KEY: 'fake-vault' }, { ARCHIE_ALLOWED_PEOPLE: 'U1' },
     { SLACK_BOT_TOKEN: `key-${FIXTURE.apiKey}` },
   ]) {
     const g = fixture(HEALTH_ONLY);
@@ -190,6 +194,38 @@ test('a health-only setup installs the service with no Archil key and refuses on
     assert.ok(Object.keys(app?.env ?? {}).every((name) => !/^ARCHIL_/i.test(name)));
     assert.doesNotMatch(JSON.stringify(app?.env ?? {}), /fake-operator|fake-runtime/);
     assert.ok(!g.writes.some(([kind]) => kind === 'update:service'));
+  }
+});
+
+test('a health-only setup never adopts a record or service made with a runtime key', async () => {
+  const keyed = fixture();
+  await keyed.create();
+  const app = [...keyed.services.values()].find(({ name }) => name === keyed.names.app);
+  assert.equal(app.env.ARCHIL_API_KEY, FIXTURE.runtimeApiKey);
+  // The same signed record, read with health-only settings, is refused before anything runs.
+  await assert.rejects(authenticatedRecord(keyed.storage, HEALTH_ONLY).read(), /does not match/);
+  // A record written before the mode existed carries no health-only mark, so it is refused too.
+  const legacy = await keyed.storage.read();
+  assert.equal(legacy.body.healthOnly, undefined);
+
+  const health = fixture(HEALTH_ONLY);
+  await health.deployment().controller.create({ ...health.cfg, env: serviceEnv(health.cfg) });
+  assert.equal((await health.storage.read()).body.healthOnly, true);
+  await authenticatedRecord(health.storage, HEALTH_ONLY).read();
+  // And a health-only record cannot be picked up by keyed settings to add a key later without a new record.
+  await assert.rejects(authenticatedRecord(health.storage, FIXTURE).read(), /does not match/);
+});
+
+test('the guard installs only the fields a service needs', async () => {
+  for (const extra of [{ args: ['--inspect'] }, { params: { x: 1 } }]) {
+    const f = fixture(HEALTH_ONLY);
+    const { guard } = f.deployment();
+    // A caller that adds an unchecked SDK field to an otherwise valid install request.
+    const resources = { ...guard.deployment, installService: (slot, options) => guard.deployment.installService(slot, { ...options, ...extra }) };
+    const controller = createArchilDeployment({ resources, record: f.record, region: f.cfg.region,
+      maintenance: { migrate: async () => {}, backup: async () => {} }, checkHealth: async () => true });
+    await assert.rejects(controller.create({ ...f.cfg, env: {} }), /does not match its creation record/);
+    assert.ok(![...f.services.values()].some(({ name }) => name === f.names.app));
   }
 });
 

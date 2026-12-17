@@ -23,6 +23,8 @@ export function parseHostingSettings(raw) {
     // Health only: the service gets no Archil key at all, so there is no runtime key to name.
     if (cfg.healthOnly !== undefined && cfg.healthOnly !== true) throw new Error();
     if (cfg.healthOnly ? cfg.runtimeApiKey !== undefined : !text(cfg.runtimeApiKey)) throw new Error();
+    // No chat credentials, invitations or vault key either: the service only proves it starts and answers.
+    if (cfg.healthOnly && (!object(cfg.env) || Object.keys(cfg.env).length > 0)) throw new Error();
     // The control plane accepts the bearer key with or without this prefix.
     const operatorKey = cfg.apiKey.replace(/^key-/, '');
     const runtimeKey = cfg.healthOnly ? null : cfg.runtimeApiKey.replace(/^key-/, '');
@@ -80,7 +82,10 @@ function ordered(value) {
 }
 
 const mac = (key, value) => createHmac('sha256', key).update(JSON.stringify(ordered(value))).digest('hex');
+// A health-only setup only trusts a record that was written in health-only mode from the start, so it can
+// never adopt a service that was configured with a runtime key (records from before the mode included).
 const immutable = (state, cfg) => state.version === 2 && state.mode === cfg.mode
+  && (state.healthOnly === true) === (cfg.healthOnly === true)
   && state.region === cfg.region && state.deployment === cfg.deployment && object(state.entries) && Array.isArray(state.retainedImages);
 
 export function authenticatedRecord(storage, cfg) {
@@ -118,7 +123,10 @@ export function authenticatedRecord(storage, cfg) {
       return body;
     },
     async write(value) {
-      const body = { ...value, version: 2, mode: cfg.mode, region: cfg.region, deployment: cfg.deployment, entries: load(), retainedImages };
+      const body = {
+        ...value, version: 2, mode: cfg.mode, region: cfg.region, deployment: cfg.deployment,
+        ...(cfg.healthOnly ? { healthOnly: true } : {}), entries: load(), retainedImages,
+      };
       await storage.write({ body, seal: mac(cfg.apiKey, body) });
       latest = body;
     },
