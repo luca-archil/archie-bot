@@ -109,7 +109,7 @@ export async function cleanupRun({ dir, binding, names, journalSha256, target, a
       say(`sandbox ${e.id}: inactive`);
     }
     for (const { kind, id } of [...open.filter((x) => x.kind === 'disk'), ...journal.entries.filter((x) => x.kind === 'image' && x.op === 'created')]) {
-      say(`${kind} ${id}: retained`);
+      say(`${kind} ${id}: recorded, left untouched`);
     }
   } finally { await guard.close(); }
   return { before, journal };
@@ -128,6 +128,14 @@ export function compare(before, after, journal) {
     for (const x of before[key]) if (!a.has(x.id)) out.othersGone.push({ kind, ...x });
   }
   return out;
+}
+
+function unverifiedSandboxes(inventory, journal) {
+  const current = new Map(inventory.sandboxes.map((sandbox) => [sandbox.id, sandbox]));
+  return journal.open().filter(({ kind }) => kind === 'sandbox').flatMap((entry) => {
+    const sandbox = current.get(entry.id);
+    return sandboxIsInactive(sandbox, entry) ? [] : [{ id: entry.id, name: entry.name, status: sandbox?.status ?? 'unverified' }];
+  });
 }
 
 /** The reviewed commit's files in a new folder, so nothing untracked or ignored can get into the image. */
@@ -175,10 +183,9 @@ export async function runPlan({ plan, names, binding, dir, tree, target, s3Targe
     const imageId = await buildSandboxImage(api, { repoRoot: tree, runId: guard.imageNonce });
     summary.gate = await child('sandbox-gate.mjs', plan.gate, imageId, 'gate.txt', 30);
     const gateSandboxes = journal.open().filter(({ kind }) => kind === 'sandbox');
-    const gateStopped = summary.gate === 0 && !guard.halted() && (await Promise.all(gateSandboxes.map(async ({ id, name }) => {
-      const sandbox = await api.getSandbox(id);
-      return sandboxIsInactive(sandbox) && (!sandbox || (sandbox.id === id && sandbox.name === name));
-    }))).every(Boolean);
+    const gateSandbox = gateSandboxes[0];
+    const gateStopped = summary.gate === 0 && !guard.halted() && gateSandboxes.length === 1
+      && sandboxIsInactive(await api.getSandbox(gateSandbox.id), gateSandbox);
     if (gateStopped) {
       summary.repro = await child('provision-repro.mjs', plan.repro, imageId, 'repro.json', 30);
     } else say('repro skipped: the gate did not pass cleanly');
@@ -190,15 +197,14 @@ export async function runPlan({ plan, names, binding, dir, tree, target, s3Targe
   }
   summary.halted = guard.halted();
   summary.blocked = guard.refused;
-  summary.retainedDisks = journal.open().filter(({ kind }) => kind === 'disk').map(({ id, name }) => ({ id, name }));
+  summary.recordedUntouchedDisks = journal.open().filter(({ kind }) => kind === 'disk').map(({ id, name }) => ({ id, name }));
   summary.images = journal.entries.filter((e) => e.op === 'created' && e.kind === 'image').map((e) => e.id);
   try {
     const after = await inventory({ target, apiKey });
     save('inventory-after.json', after);
     say(`after: ${count(after)}`);
     Object.assign(summary, compare(before, after, journal));
-    summary.leftOpen = summary.oursLeft.filter((entry) => entry.kind === 'sandbox'
-      && (!sandboxIsInactive(entry) || entry.name !== journal.nameOf('sandbox', entry.id)));
+    summary.leftOpen = unverifiedSandboxes(after, journal);
   } catch (err) { summary.inventoryError = err.message; }
   save('summary.json', summary);
   say(JSON.stringify(summary, null, 2));
@@ -242,13 +248,15 @@ async function main() {
   if (mode === 'cleanup') {
     const dir = path.join(path.dirname(realpathSync(v.plan)), `run-${plan.runId}`);
     const { before, journal } = await cleanupRun({ dir, binding, names, journalSha256: v['journal-sha256'], target, apiKey, say });
-    const diff = compare(before, await inventory({ target, apiKey }), journal);
+    const after = await inventory({ target, apiKey });
+    const diff = compare(before, after, journal);
     say(`ours left: ${JSON.stringify(diff.oursLeft)}`);
     for (const e of journal.entries.filter((x) => x.op === 'unclear')) say(`UNCLEAR create, not touched: ${e.kind} ${e.name}`);
     for (const e of journal.pending()) say(`create with no recorded outcome, not touched: ${e.kind} ${e.name}`);
-    const active = diff.oursLeft.some((e) => e.kind === 'sandbox' && (!sandboxIsInactive(e) || e.name !== journal.nameOf('sandbox', e.id)));
+    const unverified = unverifiedSandboxes(after, journal);
+    if (unverified.length) say(`sandbox state unresolved: ${JSON.stringify(unverified)}`);
     journal.close();
-    process.exitCode = active ? 1 : 0;
+    process.exitCode = unverified.length ? 1 : 0;
     return;
   }
 

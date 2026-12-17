@@ -991,7 +991,7 @@ test('rehearsal: the whole run passes against the fake with one build, exec incl
   assert.equal(r.summary.images.length, 1);
   for (const x of r.up.requests.filter((y) => y.method === 'POST' && y.path === '/api/sandboxes')) assert.equal(x.body.image_id, r.summary.images[0]);
   assert.deepEqual([r.summary.leftOpen, r.summary.othersGone, r.summary.othersNew, r.summary.othersStatusChanged], [[], [], [], []]);
-  assert.equal(r.summary.retainedDisks.length, 8);
+  assert.equal(r.summary.recordedUntouchedDisks.length, 8);
   assert.equal(r.summary.oursLeft.filter((e) => e.kind === 'sandbox' && e.status === 'stopped').length, 2);
 });
 
@@ -1030,8 +1030,24 @@ test('rehearsal skips the repro when stopping the gate sandbox fails', async (t)
       : null,
   });
   assert.deepEqual([r.code, r.summary.gate, r.summary.repro], [1, 1, null]);
-  assert.equal(r.summary.retainedDisks.length, 4);
+  assert.equal(r.summary.recordedUntouchedDisks.length, 4);
   assert.equal(r.summary.leftOpen.length, 1);
+  assert.equal(r.summary.leftOpen[0].status, 'running');
+});
+
+test('rehearsal holds the repro when the recorded gate sandbox read returns an HTML 404', async (t) => {
+  let readEvidence = false;
+  const r = await rehearse(t, {
+    guest: { seen: (lines, [command, file]) => {
+      if (command === 'cat' && file.startsWith('/tmp/archie-gate-')) readEvidence = true;
+      return lines;
+    } },
+    intercept: ({ method, path: p }) => readEvidence && method === 'GET' && /^\/api\/sandboxes\/[^/]+$/.test(p)
+      ? { status: 404, raw: '<html>not found</html>' }
+      : null,
+  });
+  assert.deepEqual([r.code, r.summary.gate, r.summary.repro], [1, 1, null]);
+  assert.equal(r.sent('POST /api/sandboxes'), 1);
   assert.equal(r.summary.leftOpen[0].status, 'running');
 });
 
