@@ -40,7 +40,7 @@ export function createImageControl({ apiKey, region, fetchImage = fetch, wait = 
     async build({ source, registryAuth, marker, onAccepted }) {
       if (!/^[a-f0-9]{64}$/.test(marker)) throw new Error('Invalid image import marker');
       let result = await request('', 'POST', {
-        source, registry_auth: registryAuth,
+        source, ...(registryAuth ? { registry_auth: registryAuth } : {}),
         start: { command: 'exec sleep 3600', ready_command: 'true', env: { [markerEnv]: marker } },
       });
       const id = result.imageId;
