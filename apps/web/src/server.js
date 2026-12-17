@@ -29,7 +29,9 @@ const CSS = 'text/css; charset=utf-8';
 const FILES = new Map(Object.entries({
   '/': [own('index.html'), 'text/html; charset=utf-8'],
   '/app.js': [own('app.js'), JS],
+  '/figures.js': [own('figures.js'), JS],
   '/style.css': [own('style.css'), CSS],
+  '/font.woff2': [dep('@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wght-normal.woff2'), 'font/woff2'],
   '/xterm.js': [dep('@xterm/xterm/lib/xterm.mjs'), JS],
   '/xterm-fit.js': [dep('@xterm/addon-fit/lib/addon-fit.mjs'), JS],
   '/xterm-links.js': [dep('@xterm/addon-web-links/lib/addon-web-links.mjs'), JS],
@@ -54,7 +56,7 @@ function cookies(req) {
 export function createWeb({ db, origin, oauth, onboarding, connections = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS }) {
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
-    'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
+    'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
       + "base-uri 'none'; form-action 'none'; frame-ancestors 'none'", // xterm adds its own <style>
     'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff',

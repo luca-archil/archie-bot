@@ -3,7 +3,7 @@ import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
-const names = { data: 'archie-data', backups: 'archie-backups', keeperDisk: 'archie-keeper', database: 'archie-db', app: 'archie', keeper: 'archie-keeper', restoreDisk: 'archie-restore-data', restoreDatabase: 'archie-restore-db' };
+
 const dataPath = '/mnt/archil';
 const backupsPath = '/mnt/archie-backups';
 
@@ -31,10 +31,6 @@ const endpoint = ({ hostname }) => {
   if (typeof hostname !== 'string' || !/^[a-z0-9.-]+$/i.test(hostname)) throw new Error('Service did not return a hostname');
   return `https://${hostname}`;
 };
-function verify(resource, id, name) {
-  if (!resource || resource.id !== id || resource.name !== name) throw new Error(`Recorded resource does not match ${name}`);
-  return resource;
-}
 const revision = (id, phase) => createHash('sha256').update(id).update(':').update(phase).digest('hex');
 const command = (entry, build) => ['node', 'deploy/release.js', entry, build];
 const imageRef = (source) => {
@@ -44,11 +40,19 @@ const imageRef = (source) => {
   return source;
 };
 
-export function createArchilDeployment({ archil, postgres, record, maintenance, checkHealth, region }) {
+export function createArchilDeployment({ resources, record, maintenance, checkHealth, region }) {
   async function state() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
-    if (value.pending) throw new Error(`Resolve the recorded incomplete ${value.pending} operation before continuing`);
+    if (value.pending) {
+      const slot = value.pending;
+      if (!['image', 'replacementImage'].includes(slot) || !value.entries?.[slot]) {
+        throw new Error(`Resolve the recorded incomplete ${slot} operation before continuing`);
+      }
+      value[slot] = await resources.resumeImage(slot);
+      delete value.pending;
+      await record.write(value);
+    }
     return { ...value, region };
   }
 
@@ -60,19 +64,19 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
     const id = await create();
     if (typeof id !== 'string' || !id) throw new Error(`No ID returned for ${key}`);
     value[key] = id;
+    delete value.pendingIdentity;
     await record.write(value);
     return id;
   }
 
-  const getDisk = async (value, key) => verify(await archil.disks.get(value[key]), value[key], names[key]);
-  const getDatabase = async (value, key = 'database') => verify(await postgres.get(value[key]), value[key], names[key]);
-  const getService = async (disk, value, key) => verify(await disk.services.get(value[key]), value[key], names[key]);
-
-  const newDisk = async (key) => (await archil.disks.create({ name: names[key], rootAttrs: { uid: 1000, gid: 1000, mode: 0o700 } })).disk.id;
-  const newDatabase = async (key) => (await postgres.create({ name: names[key] })).id;
-  async function ready(disk, value, key, image, entry, phase) {
+  const getDisk = (value, key) => resources.getDisk(key, value[key]);
+  const getDatabase = (value, key = 'database') => resources.getDatabase(key, value[key]);
+  const getService = (value, key) => resources.getService(key, value[key]);
+  const newDisk = async (key) => (await resources.createDisk(key, { uid: 1000, gid: 1000, mode: 0o700 })).id;
+  const newDatabase = async (key) => (await resources.createDatabase(key)).id;
+  async function ready(value, key, image, entry, phase) {
     const build = revision(image, phase);
-    const service = await getService(disk, value, key);
+    const service = await getService(value, key);
     if (service.imageId !== image || service.command?.join(' ') !== command(entry, build).join(' ') || !await checkHealth(endpoint(service), build)) {
       throw new Error('Expected revision did not become healthy');
     }
@@ -81,6 +85,7 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
   async function create({ source, registryAuth, env = {}, keeper = false }) {
     const pinned = imageRef(source);
     const value = await state();
+    await resources.preflight();
     if (value.source && value.source !== pinned) throw new Error('Use update to change the installed image');
     value.source = pinned;
     if (value.keeperDisk && !keeper) throw new Error('Resume creation with the recorded keeper');
@@ -90,7 +95,7 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
     const backups = await getDisk(value, 'backups');
     await allocate(value, 'database', () => newDatabase('database'));
     const database = await getDatabase(value);
-    await allocate(value, 'image', async () => (await archil.images.build({ source: pinned, registryAuth })).imageId);
+    await allocate(value, 'image', async () => (await resources.buildImage('image', { source: pinned, registryAuth })).imageId);
     const baseEnv = {
       DATABASE_URL: database.connectionString,
       ARCHIE_VAULT_FILE: `${dataPath}/keys.json`,
@@ -99,28 +104,27 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
     };
     if (!value.app) await maintenance.migrate(database.connectionString);
     const service = { imageId: value.image, port: 8080, authMode: 'public', stopSignal: 'SIGTERM', stopTimeoutSeconds: 30 };
-    await allocate(value, 'app', async () => (await data.services.install({
-      ...service, name: names.app, command: command('start', revision(value.image, 'initial')), env: baseEnv,
+    await allocate(value, 'app', async () => (await resources.installService('app', {
+      ...service, command: command('start', revision(value.image, 'initial')), env: baseEnv,
       mounts: [{ diskId: data.id, path: dataPath }, { diskId: backups.id, path: backupsPath }],
     })).id);
-    const app = await getService(data, value, 'app');
+    const app = await getService(value, 'app');
     const origin = endpoint(app);
     let keeperOrigin;
     if (keeper) {
       await allocate(value, 'keeperDisk', () => newDisk('keeperDisk'));
-      const disk = await getDisk(value, 'keeperDisk');
-      await allocate(value, 'keeper', async () => (await disk.services.install({
-        ...service, name: names.keeper, command: command('keeper', revision(value.image, 'keeper')), env: { ARCHIE_HEALTH_URL: `${origin}/healthz` },
+      await allocate(value, 'keeper', async () => (await resources.installService('keeper', {
+        ...service, command: command('keeper', revision(value.image, 'keeper')), env: { ARCHIE_HEALTH_URL: `${origin}/healthz` },
       })).id);
-      keeperOrigin = value.configured ? endpoint(await getService(disk, value, 'keeper'))
-        : await ready(disk, value, 'keeper', value.image, 'keeper', 'keeper');
+      keeperOrigin = value.configured ? endpoint(await getService(value, 'keeper'))
+        : await ready(value, 'keeper', value.image, 'keeper', 'keeper');
     }
     if (!value.configured) {
-      await data.services.update(app.id, { command: command('start', revision(value.image, 'app')), env: {
+      await resources.updateApp({ command: command('start', revision(value.image, 'app')), env: {
         ...env, ...baseEnv, ARCHIE_WEB_URL: origin, ...(keeperOrigin ? { ARCHIE_KEEPER_URL: keeperOrigin } : {}),
         ARCHIE_WATCH_PEOPLE: '',
       } });
-      await ready(data, value, 'app', value.image, 'start', 'app');
+      await ready(value, 'app', value.image, 'start', 'app');
       value.configured = true;
       await record.write(value);
     }
@@ -131,33 +135,35 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
     const pinned = imageRef(source);
     const value = await state();
     if (!value.configured) throw new Error('Finish creating the service before updating');
+    await resources.preflight({ checkNames: false });
     if (pinned === value.source && !value.replacementImage) return;
     if (migrationPolicy !== 'backward-compatible') throw new Error('Image rollback requires backward-compatible migrations');
     if (value.replacementSource && pinned !== value.replacementSource) throw new Error('Finish the recorded update before selecting another image');
     const data = await getDisk(value, 'data');
     const backups = await getDisk(value, 'backups');
     const db = await getDatabase(value);
-    const app = await getService(data, value, 'app');
+    const app = await getService(value, 'app');
     const origin = endpoint(app);
     if (app.imageId !== value.image && app.imageId !== value.replacementImage) {
       throw new Error('Running image does not match deployment record');
     }
     if (!value.replacementImage) {
       value.replacementSource = pinned;
-      await allocate(value, 'replacementImage', async () => (await archil.images.build({ source: pinned, registryAuth })).imageId);
+      await allocate(value, 'replacementImage', async () => (await resources.buildImage('replacementImage', { source: pinned, registryAuth })).imageId);
     }
     if (app.imageId === value.image) {
       await maintenance.backup({ data, backups, databaseUrl: db.connectionString });
       await maintenance.migrate(db.connectionString);
     }
     try {
-      if (app.imageId !== value.replacementImage) await data.services.update(app.id, {
+      if (app.imageId !== value.replacementImage) await resources.updateApp({
         imageId: value.replacementImage, command: command('start', revision(value.replacementImage, 'app')),
       });
-      if (await ready(data, value, 'app', value.replacementImage, 'start', 'app') !== origin) throw new Error('Service address changed');
+      if (await ready(value, 'app', value.replacementImage, 'start', 'app') !== origin) throw new Error('Service address changed');
     } catch {
-      await data.services.update(app.id, { imageId: value.image, command: command('start', revision(value.image, 'app')) });
-      if (await ready(data, value, 'app', value.image, 'start', 'app') !== origin) throw new Error('Rollback service address changed');
+      await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app')) });
+      if (await ready(value, 'app', value.image, 'start', 'app') !== origin) throw new Error('Rollback service address changed');
+      resources.finishImage(false);
       delete value.replacementImage;
       delete value.replacementSource;
       await record.write(value);
@@ -165,6 +171,7 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
     }
     value.source = pinned;
     value.image = value.replacementImage;
+    resources.finishImage(true);
     delete value.replacementImage;
     delete value.replacementSource;
     await record.write(value);
@@ -173,14 +180,14 @@ export function createArchilDeployment({ archil, postgres, record, maintenance, 
   async function status() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
-    const data = value.data ? await getDisk(value, 'data') : null;
-    const app = data && value.app ? await getService(data, value, 'app') : null;
+    const app = value.app ? await getService(value, 'app') : null;
     return { recorded: value, ...(app ? { origin: endpoint(app), serviceStatus: app.status } : {}) };
   }
 
   async function restore(backup) {
     if (!/^\d{4}-\d{2}-\d{2}T[\d-]+Z$/.test(backup)) throw new Error('Use a recorded backup name');
     const value = await state();
+    await resources.preflight();
     if (value.restoreComplete === backup) return { diskId: value.restoreDisk, databaseId: value.restoreDatabase };
     if (value.restoreFrom && value.restoreFrom !== backup) throw new Error('Use a separate record to restore another backup');
     const backups = await getDisk(value, 'backups');

@@ -170,11 +170,11 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
       }
     },
 
-    listen(onIncoming) {
+    listen(onIncoming, store) {
       // Adds /archie, or brings it up to date. Doing it again changes nothing.
       call('POST', `/applications/${id(appId)}/commands`, COMMAND).catch((err) => log('could not set up /archie', { error: err.message }));
       return openLive({
-        ...live, log, token: botToken, intents: INTENTS, address: async () => (await call('GET', '/gateway/bot')).url,
+        ...live, log, store, token: botToken, intents: INTENTS, address: async () => (await call('GET', '/gateway/bot')).url,
         handle: async (type, data, self) => {
           const m = type === 'MESSAGE_CREATE' ? await message(data, self) : null;
           if (m) await onIncoming(m);

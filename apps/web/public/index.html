@@ -3,70 +3,132 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Set up archie</title>
+<title>archie</title>
 <link rel="stylesheet" href="/xterm.css">
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/app.js"></script>
 </head>
-<body>
+<body class="coral">
+<header>
+  <strong>archie</strong>
+  <ol id="progress" aria-label="Setup" hidden>
+    <li>Machine</li>
+    <li>Claude</li>
+    <li>First bot</li>
+  </ol>
+  <nav id="nav" hidden>
+    <button id="to-home">Bots</button>
+    <button id="to-claude">Claude account</button>
+  </nav>
+  <button id="logout" class="link" hidden>Sign out</button>
+</header>
 <main>
-  <header><strong>archie</strong><button id="logout" class="quiet" hidden>Sign out</button></header>
-  <p id="notice" role="alert" hidden></p>
-
   <section id="welcome" hidden>
-    <h1 id="welcome-title">Set up archie</h1>
+    <h1 id="welcome-title" tabindex="-1">Meet your bots.</h1>
     <p id="welcome-text"></p>
     <button id="connect" hidden>Continue</button>
+    <button id="retry" hidden>Try again</button>
+    <p id="connect-note" class="hint" hidden>Continue only if archie sent this link to you. You’ll sign in with the chat account you got it on.</p>
+    <div id="crew"></div>
   </section>
 
-  <ol id="steps" hidden>
-    <li id="step-machine">
-      <h2>Your machine</h2>
-      <p id="machine-text"></p>
-      <button id="machine-start">Create my machine</button>
-    </li>
-    <li id="step-claude">
-      <h2>Sign in to Claude</h2>
-      <p id="claude-text"></p>
-      <div id="claude-ways">
-        <p>You're signing in to Claude Code on your own machine. What you type passes through archie to get there. We don't store or log it.</p>
-        <p>You sign in on claude.ai, in your own browser, and at most paste a code back here. Never type your password in the terminal. Claude Code saves the login on your own machine's disk at Archil.</p>
-        <button id="login">Sign in with my Claude plan</button>
-        <details id="own-key">
-          <summary>Use an Anthropic API key instead</summary>
-          <p>Anthropic bills you for what your bots use. The key is stored encrypted and added to requests on their way to Anthropic; it never enters your machine. Make one just for archie in the <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">Claude Console</a>.</p>
-          <form id="key-form">
-            <label for="key">API key</label>
-            <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api…" required>
-            <button>Check and save</button>
-          </form>
-        </details>
+  <section id="step-machine" class="task" hidden>
+    <div class="title">
+      <p class="count">Step 1 of 3</p>
+      <h1 id="machine-title" tabindex="-1">Create your machine</h1>
+      <div id="machine-figure" class="figure"></div>
+    </div>
+    <div class="do">
+      <p id="machine-text" class="lead"></p>
+      <div class="row">
+        <button id="machine-start">Create my machine</button>
+        <button id="old-key-remove" class="quiet" hidden>Remove my API key</button>
       </div>
+    </div>
+  </section>
+
+  <section id="step-claude" class="task" hidden>
+    <div class="title">
+      <p class="count">Step 2 of 3</p>
+      <h1 id="claude-title" tabindex="-1">Sign in to Claude</h1>
+      <div id="claude-figure" class="figure"></div>
+    </div>
+    <div class="do">
+      <p id="claude-text" class="lead"></p>
+      <ul id="claude-rules" class="rules">
+        <li>Your password stays on claude.ai. Never type it in the terminal.</li>
+        <li>What you type passes through archie to your machine. We don’t store or log it.</li>
+        <li>Claude Code saves the login on your own machine’s disk at Archil.</li>
+      </ul>
       <div id="terminal-box" hidden>
-        <p id="terminal-text">Open the link below, approve, and paste the code it gives you back here.</p>
+        <p>Open the link below, approve, and paste the code it gives you back here.</p>
         <div id="terminal"></div>
         <button id="login-cancel" class="quiet">Cancel</button>
       </div>
       <div class="row">
+        <button id="login">Sign in with my Claude plan</button>
+        <button id="own-key" class="quiet" aria-expanded="false" aria-controls="key-form">Use an API key instead</button>
         <button id="check" class="quiet" hidden>Check again</button>
         <button id="key-remove" class="quiet" hidden>Remove my API key</button>
+        <button id="bot-first" hidden>Make a bot now</button>
       </div>
-    </li>
-    <li id="step-bot">
-      <h2>Your first bot</h2>
-      <ul id="bots"></ul>
-      <form id="bot-form">
-        <label for="bot-name">Name</label>
-        <input id="bot-name" maxlength="40" pattern="[a-z0-9][a-z0-9\-]*" autocomplete="off" autocapitalize="none" required aria-describedby="name-hint">
-        <small id="name-hint">Lowercase letters, numbers and dashes.</small>
-        <label for="bot-template">Start from</label>
-        <select id="bot-template"></select>
-        <label for="bot-job">Its job</label>
-        <textarea id="bot-job" rows="5" maxlength="4000" required></textarea>
-        <button>Create bot</button>
+      <form id="key-form" hidden>
+        <p>Anthropic bills you for what your bots use. The key is stored encrypted and added to requests on their way to Anthropic; it never enters your machine. Make one just for archie in the <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">Claude Console</a>.</p>
+        <label for="key">Anthropic API key</label>
+        <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api…" required>
+        <button>Check and save</button>
       </form>
-    </li>
-  </ol>
+    </div>
+  </section>
+
+  <section id="step-bot" class="task" hidden>
+    <div class="title">
+      <p class="count">Step 3 of 3</p>
+      <h1 id="bot-title" tabindex="-1">Make your first bot</h1>
+      <div class="figure"><div id="bot-figure"></div><span id="bot-tag" aria-hidden="true"></span></div>
+    </div>
+    <div class="do">
+      <p id="bot-unfinished" class="lead" hidden></p>
+      <form id="bot-form">
+        <fieldset>
+          <legend>Start from</legend>
+          <div id="bot-templates" class="pick"></div>
+        </fieldset>
+        <label for="bot-name">Name</label>
+        <input id="bot-name" maxlength="40" pattern="[a-z0-9][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="name-hint">
+        <p id="name-hint" class="hint">Lowercase letters, numbers and dashes.</p>
+        <label for="bot-job">Its job</label>
+        <textarea id="bot-job" rows="4" maxlength="4000" required aria-describedby="job-hint"></textarea>
+        <p id="job-hint" class="hint">Change this to fit you.</p>
+        <div class="row"><button>Create bot</button><button id="bot-cancel" type="button" class="quiet">Cancel</button></div>
+      </form>
+    </div>
+  </section>
+
+  <section id="step-ready" class="task" hidden>
+    <div class="title">
+      <h1 id="ready-title" tabindex="-1"></h1>
+      <div id="ready-figure" class="figure"></div>
+    </div>
+    <div class="do">
+      <p id="ready-text" class="lead"></p>
+      <p id="ready-say" class="say"></p>
+      <div class="row">
+        <a id="ready-open" class="button" target="_blank" rel="noopener"></a>
+        <button id="ready-more" class="quiet">Make another bot</button>
+        <button id="ready-home" class="quiet">See my bots</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="home" hidden>
+    <h1 id="home-title" class="unseen" tabindex="-1">Your bots</h1>
+    <div id="home-alert" hidden><p id="home-alert-text"></p><button id="home-alert-do"></button></div>
+    <div id="bots"></div>
+  </section>
+
+  <p id="notice" role="alert" hidden></p>
+  <p id="doing" role="status"></p>
 </main>
 </body>
 </html>

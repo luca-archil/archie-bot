@@ -204,9 +204,13 @@ test('web routes enforce ownership and the wake migration rolls back cleanly', a
   assert.deepEqual(await call('list', f.user, {}), { triggers: [{ ...trigger, botName: 'helper' }] });
   assert.deepEqual(await call('delete', f.other, { id: trigger.id, kind: 'watch' }), { error: 'not_found' });
   assert.deepEqual(await call('delete', f.user, { id: trigger.id, kind: 'watch' }), { ok: true });
-  assert.deepEqual(await migrateDown(f.db, { steps: 3 }), ['0009', '0008', '0006']);
+  // Later ones go down first, whatever they are.
+  const { rows } = await f.db.query("SELECT version FROM schema_migrations WHERE version >= '0006' ORDER BY version");
+  const since = rows.map((r) => r.version);
+  assert.equal(since[0], '0006');
+  assert.deepEqual(await migrateDown(f.db, { steps: since.length }), since.toReversed());
   assert.equal((await f.db.query("SELECT to_regclass('background_run_days') AS name")).rows[0].name, null);
-  assert.deepEqual(await migrateUp(f.db), ['0006', '0008', '0009']);
+  assert.deepEqual(await migrateUp(f.db), since);
   assert.deepEqual(await call('list', f.user, {}), { triggers: [] });
 });
 

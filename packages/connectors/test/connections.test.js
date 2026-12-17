@@ -181,6 +181,26 @@ test('disconnecting during a renewal leaves nothing behind', async (t) => {
   assert.equal(w.sealed.size, 0);
 });
 
+test('a renewal that ends while its entry is being deleted does not write it again', async (t) => {
+  const w = await setup(t);
+  await w.signIn();
+  await w.c.allow(w.sam.id, 'notes', 'scout', true);
+  w.time += 50 * 60_000;
+  let removing, go;
+  const renewed = new Promise((r) => { go = r; });
+  const remove = w.vault.delete;
+  // Deleted from the vault, not yet off the record: that is when the renewal comes back.
+  w.tool.duringToken = () => new Promise((deleted) => {
+    w.vault.delete = async (k) => { await remove(k); deleted(); await renewed; };
+    removing = w.c.remove(w.sam.id, 'notes');
+  });
+  assert.deepEqual((await w.c.forSandbox(w.sam.id)).rules, []);
+  assert.equal(w.sealed.size, 0);
+  go();
+  await removing;
+  assert.equal((await w.db.query('SELECT 1 FROM connection_secrets')).rows.length, 0);
+});
+
 test('no vault entry is ever off the record before it is deleted', async (t) => {
   const w = await setup(t);
   const onRecord = async () => (await w.db.query('SELECT ref FROM connection_secrets ORDER BY ref')).rows.map((r) => r.ref);
