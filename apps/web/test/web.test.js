@@ -182,7 +182,7 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
   assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
   s = await w.state(me);
   assert.deepEqual(s.bots, [{ name: 'notes', job: TEMPLATES.notes.job, ready: true }]);
-  assert.deepEqual(s.chats, [{ surface: 'slack', workspaceId: 'T1' }]);
+  assert.deepEqual(s.chats, [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }]);
   // Two chat accounts from the same moment: the page opens the one a new bot's messages go to.
   const { rows: [twin] } = await db.query(`INSERT INTO identities (id, user_id, surface, external_user_id, created_at)
     SELECT 'ffffffff-ffff-4fff-bfff-ffffffffffff', user_id, 'discord', 'D1', created_at FROM identities WHERE external_user_id = 'U1' RETURNING id`);

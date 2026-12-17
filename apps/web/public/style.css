@@ -63,6 +63,8 @@ main > #doing { margin: 12px 40px 0; }
 .lead { font-size: 23px; line-height: 1.35; margin-bottom: 26px; }
 .rules { list-style: none; padding: 0; margin-bottom: 32px; display: grid; gap: 16px; }
 #delete h2 { font-size: 28px; margin-bottom: 16px; }
+#delete-chats { margin-bottom: 16px; overflow-wrap: anywhere; }
+#delete-others { margin-bottom: 32px; }
 .rules li { padding-left: 20px; border-left: 5px solid var(--ink); }
 .say { background: var(--paper); border-radius: 20px 20px 20px 4px; padding: 18px 24px; font-size: 24px; line-height: 1.35; margin-bottom: 30px; width: fit-content; max-width: 100%; overflow-wrap: anywhere; }
 
