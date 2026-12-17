@@ -66,8 +66,28 @@ async function fixture(t) {
       restored.add(backup);
     },
   };
+  const names = { data: 'archie-data', backups: 'archie-backups', app: 'archie', keeperDisk: 'archie-keeper', keeper: 'archie-keeper',
+    database: 'archie-db', restoreDisk: 'archie-restore-data', restoreDatabase: 'archie-restore-db' };
+  const verified = (item, slot, id) => {
+    if (item?.name !== names[slot] || item.id !== id) throw new Error(`Recorded resource does not match ${names[slot]}`);
+    return item;
+  };
+  const resources = {
+    async preflight() {},
+    async createDisk(slot) { return (await archil.disks.create({ name: names[slot] })).disk; },
+    createDatabase: (slot) => postgres.create({ name: names[slot] }),
+    buildImage: (_, options) => archil.images.build(options),
+    installService(slot, options) {
+      return disks.get(slot === 'app' ? 'disk-archie-data' : 'disk-archie-keeper').services.install({ ...options, name: names[slot] });
+    },
+    updateApp: (options) => disks.get('disk-archie-data').services.update('svc-archie', options),
+    async getDisk(slot, id) { return verified(await archil.disks.get(id), slot, id); },
+    async getDatabase(slot, id) { return verified(await postgres.get(id), slot, id); },
+    async getService(slot, id) { return verified(services.get(id), slot, id); },
+    finishImage() {},
+  };
   const make = () => createArchilDeployment({
-    archil, postgres, record: {
+    resources, record: {
       read: record.read,
       async write(value) {
         if (value.restoreComplete && failRestoreRecord) {

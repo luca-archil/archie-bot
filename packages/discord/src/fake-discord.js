@@ -68,6 +68,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       server.on('connection', (ws) => {
         const tell = (x) => { if (!silent) ws.send(JSON.stringify(x)); };
         tell({ op: 10, d: { heartbeat_interval: beatMs } });
+        // Like Discord: a normal goodbye from the bot ends its session.
+        ws.on('close', (code) => { if (code === 1000 || code === 1001) for (const [id, s] of sessions) if (s.ws === ws) sessions.delete(id); });
         ws.on('message', (raw) => {
           const { op, d } = JSON.parse(raw);
           seen.push([op, d]);
@@ -77,8 +79,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
           if (op === 2) {
             const s = { seq: 1, sent: [], ws, intents: d.intents };
             const id = randomBytes(8).toString('hex');
-            sessions.clear();
-            sessions.set(id, s);
+            sessions.set(id, s); // beside any other: each hears everything
             return tell({ op: 0, t: 'READY', s: 1, d: { session_id: id, resume_gateway_url: fake.url, user: { id: self } } });
           }
           const s = sessions.get(d.session_id);
