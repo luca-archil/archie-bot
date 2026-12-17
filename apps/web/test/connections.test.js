@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { migrateUp } from '@archie/db';
 import { createConnections } from '@archie/connectors';
+import { MachineLimitError } from '@archie/provision';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 import { fakeTool } from '../../../packages/connectors/test/fake-tool.js';
 import { openSession } from '../src/access.js';
@@ -22,7 +23,7 @@ async function start(t, { withTools = true } = {}) {
   };
   const w = { tool: fakeTool(), sealed: new Map(), logged: [], said: '', applied: 0, me: await person('U1'), other: await person('U2') };
   const vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v, { allowed }) => { if (!await allowed()) return false; w.sealed.set(k, v); return true; }, delete: async (k) => { w.sealed.delete(k); } };
-  const connections = withTools ? createConnections({ db, vault, open: async () => true, fetch: w.tool.fetch, apply: async () => { w.applied += 1; } }) : undefined;
+  const connections = withTools ? createConnections({ db, vault, open: async () => true, fetch: w.tool.fetch, apply: async () => { if (w.full) throw new MachineLimitError('full'); w.applied += 1; } }) : undefined;
   const server = createWeb({ db, origin, oauth: {}, onboarding: {}, connections, allowed: () => true, log: (...a) => w.logged.push(a) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -56,6 +57,9 @@ test('a person connects a tool with a key and one with a sign-in, and no answer 
   assert.equal((await w.call('/disable', { name: 'keyed', bot: 'scout' })).ok, true);
   assert.equal((await w.call('/list', {})).open, true);
   assert.deepEqual([(await w.call('/list', {})).tools[0].bots, w.applied], [[], 1]);
+  w.full = true;
+  assert.deepEqual(await w.call('/remove', { name: 'keyed' }), { status: 409, error: 'no_room' });
+  w.full = false;
   assert.equal((await w.call('/remove', { name: 'keyed' })).ok, true);
   assert.equal(w.applied, 2);
   assert.ok(!/key-of-sam|access-\d|refresh-\d/.test(w.said + JSON.stringify(w.logged)));

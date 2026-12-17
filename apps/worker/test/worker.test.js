@@ -9,7 +9,7 @@ import { migrateUp } from '@archie/db';
 import { createGateway, listener } from '@archie/gateway';
 import { createRouter } from '@archie/gateway/router';
 import { createMemoryStore } from '@archie/memory';
-import { createPgLocks, createPgStore, createProvisioner } from '@archie/provision';
+import { createPgLocks, createPgRoom, createPgStore, createProvisioner } from '@archie/provision';
 import { createDiscord } from '@archie/discord';
 import { createFakeDiscord } from '@archie/discord/fake';
 import { createSlack } from '@archie/slack';
@@ -27,7 +27,8 @@ before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 
 /** @param {{ bot?: (x: { text: string, resume: string|null, say: (t: string) => void }) => Promise<object|void>, botsOn?: boolean }} [o] */
-async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {}, on = 'slack' } = {}) {
+async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {}, on = 'slack', max = null } = {}) {
+  await db.query('DELETE FROM machine_slots');
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')"); // left by an earlier test
   const fake = on === 'slack' ? createFakeSlack() : await createFakeDiscord().start();
   const runs = [];
@@ -49,7 +50,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
   const logged = [];
   const log = (event, f) => logged.push(`${event} ${JSON.stringify(f ?? {})}`);
   const process = () => {
-    const provisioner = createProvisioner({ api: archil, store: createPgStore(db), locks: createPgLocks(db, { ttlMs: 2000, pollMs: 10, graceMs: 2000 }), imageId, approvedImageId: approved ? imageId : null, settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
+    const provisioner = createProvisioner({ api: archil, store: createPgStore(db), locks: createPgLocks(db, { ttlMs: 2000, pollMs: 10, graceMs: 2000 }), room: max ? createPgRoom(db, { max }) : undefined, imageId, approvedImageId: approved ? imageId : null, settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
     return { provisioner, onboarding: createOnboarding({ db, provisioner, vault: null, log }) };
   };
   const { provisioner, onboarding } = process();
@@ -778,5 +779,38 @@ for (const on of ['slack', 'discord']) {
     await idle();
     assert.deepEqual(talk.texts(at).map((x) => /interrupted/.test(x)), [true, false]);
     assert.deepEqual(w.runs.map((r) => r.text), ['next']);
+  });
+}
+
+for (const on of ['slack', 'discord']) {
+  test(`no room for another machine (${on}): told once, costs no tries, and it starts when there is room`, async (t) => {
+    const w = await start(t, { on, max: 1, worker: { roomMs: 20 } });
+    const me = await w.person('notes');
+    const machine = async (id) => (await db.query('SELECT sandbox_id FROM users WHERE id = $1', [id])).rows[0].sandbox_id;
+    w.archil.forceStatus(await machine(me.id), 'paused');
+    const other = await w.person();
+    for (let i = 0; i < 2; i++) await w.work();
+    const before = w.archil.calls.length;
+    const { query } = db;
+    t.after(() => { db.query = query; });
+    const mine = () => w.fake.messages.filter((m) => /On it|busy|did:/.test(m.text));
+    const told = []; // what they had read when the run was put back
+    db.query = async (sql, params) => {
+      const r = await query(sql, params);
+      if (sql.includes('wait_for_room')) told.push(mine().map((m) => m.text).join());
+      return r;
+    };
+    await TALK[on](w).dm(me.who, 'milk and eggs');
+    const row = async () => (await db.query('SELECT * FROM runs WHERE user_id = $1', [me.id])).rows[0];
+    const waited = await until(async () => { const r = await row(); return r?.waits > 5 && r; }, 'it waits, longer than it may fail');
+    assert.ok(waited.attempts <= 1);
+    assert.match(told[0], /^On it/, `put back first, not: ${told[0]}`);
+    assert.deepEqual([mine().length, mine()[0].text, mine()[0].edits.length], [1, "I'm busy, I'll start as soon as there's room.", 1]);
+    assert.ok(w.archil.calls.slice(before).every(([op]) => ['getDisk', 'getSandbox', 'listSandboxesByLabels'].includes(op)), 'nobody is stopped, nothing is started');
+    w.archil.forceStatus(await machine(other.id), 'paused');
+    await idle();
+    assert.deepEqual([(await row()).status, w.runs.map((r) => r.text)], ['succeeded', ['milk and eggs']]);
+    assert.equal(mine().at(-1).text, 'did: milk and eggs');
+    assert.equal([...w.archil.sandboxes.values()].filter((s) => s.status === 'running').length, 1);
   });
 }

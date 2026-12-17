@@ -28,6 +28,8 @@ export function loadConfig(env = process.env) {
       // The image that passed step 4's hard gate. Claude sign-in stays off unless it is the one in use.
       gatePassedImageId: str('ARCHIE_GATE_PASSED_IMAGE_ID'),
       hasKey: !!str('ARCHIL_API_KEY'),
+      // People's machines running at once. The account has one limit for everything on it.
+      maxMachines: wholeNumber('ARCHIE_MAX_MACHINES', str('ARCHIE_MAX_MACHINES'), 5),
     },
     slack: { appId: str('SLACK_APP_ID'), teamId: str('SLACK_TEAM_ID'), clientId: str('SLACK_CLIENT_ID') },
     discord: { appId: str('DISCORD_APP_ID'), publicKey: str('DISCORD_PUBLIC_KEY') },
@@ -53,6 +55,12 @@ function origin(value) {
     throw new Error('ARCHIE_WEB_URL must be an https origin without a path, like https://archie.example.com');
   }
   return url.origin;
+}
+
+function wholeNumber(name, value, fallback) {
+  if (value === null) return fallback;
+  if (!/^[1-9]\d{0,3}$/.test(value)) throw new Error(`${name} must be a whole number from 1 to 9999, got ${value}`);
+  return Number(value);
 }
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];

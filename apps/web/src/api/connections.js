@@ -1,10 +1,13 @@
 import { ToolError } from '@archie/connectors';
+import { MachineLimitError } from '@archie/provision';
 import { Refused } from '../onboarding.js';
 
 /** The page knows the codes; anything else is a failure of ours. */
 const asked = (work) => async (user, body, { connections, origin }) => {
   if (!connections) throw new Refused('not_configured');
   try { return await work(connections, user.id, body, `${origin}/tools/callback`) ?? { ok: true }; } catch (err) {
+    // Taking a tool out of a paused machine wakes it. If it can't now, whatever wakes it next takes it out first.
+    if (err instanceof MachineLimitError) throw Object.assign(new Refused('no_room'), { cause: err });
     throw err instanceof ToolError ? new Refused(err.code) : err;
   }
 };
