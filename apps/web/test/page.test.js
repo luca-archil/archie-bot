@@ -454,7 +454,7 @@ test('a machine that waits for room says so, on the first screen and over the bo
   assert.equal(page.$('machine-start').hidden, true);
 });
 
-test('a tool that is turned off or removed while there is no room is off, and says so', async () => {
+test('a tool that is turned off or removed while there is no room says the change is saved', async () => {
   const answers = { state: () => stateOf('Sam') };
   const tool = { name: 'docs', url: 'https://docs.example/mcp', auth: 'key', state: 'ready', bots: ['notes'] };
   let tools = [tool];
@@ -468,14 +468,96 @@ test('a tool that is turned off or removed while there is no room is off, and sa
     tools = [{ ...tool, bots: [], state: path.endsWith('/remove') ? 'removing' : 'ready' }];
     return { status: 409, body: { error: 'no_room' } };
   };
-  const off = "It's off. I'm busy right now, so I'll finish removing it before your bots next start.";
+  const off = "Your change is saved. I'm busy right now, so I'll finish removing it before your bots next start.";
   find((e) => e.type === 'checkbox').onchange({ target: { checked: false } });
   await settle();
   assert.equal(page.$('notice').textContent, off);
   find((e) => e.textContent === 'Disconnect').onclick();
   await settle();
   assert.equal(page.$('notice').textContent, off);
-  assert.match(textOf(page.$('tool-list')), /Off, but not gone from your machine yet/);
+  assert.match(textOf(page.$('tool-list')), /Not fully off yet\. A bot that’s already running may still use it/);
+});
+
+/** Opens the tools page with one tool. `server.tools` is what the server has; every answer is a copy. */
+async function openTools(server, answers = {}) {
+  Object.assign(answers, { state: () => stateOf('Sam'), tools: () => structuredClone({ body: { open: true, tools: server.tools } }) });
+  const page = await open(answers);
+  page.$('to-tools').onclick();
+  await settle();
+  const all = (el) => [el, ...(el.children ?? []).flatMap(all)];
+  return { page, answers, find: (ok) => all(page.$('tool-list')).find(ok) };
+}
+const docs = { name: 'docs', url: 'https://docs.example/mcp', auth: 'key', state: 'ready', bots: ['notes'] };
+const failed = { status: 500, body: { error: 'failed' } };
+
+test('a tool that could not be turned off is not called off, also when the clock looks at the same moment', async () => {
+  for (const [overlap, saved] of [[false, false], [true, false], [false, true], [true, true]]) {
+    const server = { tools: [structuredClone(docs)] };
+    const { page, answers, find } = await openTools(server);
+    let state;
+    if (overlap) {
+      answers.state = () => new Promise((r) => { state = r; });
+      page.clock();
+      await settle();
+      assert.ok(state);
+    }
+    answers.change = () => { if (saved) server.tools[0].bots = []; return failed; };
+    const now = answers.tools;
+    const late = [];
+    answers.tools = () => new Promise((r) => { const found = now(); late.push(() => r(found)); });
+    find((e) => e.type === 'checkbox').onchange({ target: { checked: false } });
+    await settle();
+    answers.state = () => stateOf('Sam');
+    state?.(stateOf('Sam'));
+    await settle();
+    assert.equal(late.length, overlap ? 2 : 1);
+    answers.tools = now;
+    late[0]();
+    await settle();
+    late[1]?.();
+    await settle();
+    assert.match(page.$('notice').textContent, saved ? /^Your change is saved, but we couldn't finish it.*may still use the tool/ : /^Something went wrong/);
+  }
+});
+
+test('a tool that is gone after a disconnect that failed is not called a problem; one that stayed is', async () => {
+  for (const gone of [true, false]) {
+    const server = { tools: [structuredClone(docs)] };
+    const { page, answers, find } = await openTools(server);
+    answers.change = () => { if (gone) server.tools = []; return failed; };
+    find((e) => e.textContent === 'Disconnect').onclick();
+    await settle();
+    assert.match(page.$('notice').textContent, gone ? /^$/ : /^Something went wrong/);
+  }
+});
+
+test('connecting a tool again that now needs a key says so, with its name filled in', async () => {
+  const { page, answers, find } = await openTools({ tools: [{ ...docs, auth: 'none', state: 'failed' }] });
+  answers.change = () => ({ status: 409, body: { error: 'needs_key' } });
+  find((e) => e.textContent === 'Connect again').onclick();
+  await settle();
+  assert.match(page.$('notice').textContent, /key/);
+  assert.equal(page.$('tool-name').value, 'docs');
+});
+
+test('typed keys go when the server says it is someone else, without word from another tab', async () => {
+  const { page, answers } = await openTools({ tools: [] });
+  for (const id of ['key', 'tool-name', 'tool-url', 'tool-key']) page.$(id).value = 'sams';
+  page.clock();
+  await settle();
+  assert.equal(page.$('tool-key').value, 'sams', 'the same person keeps what they type');
+  const more = stateOf('Sam');
+  more.body.chats.push({ surface: 'discord', workspaceId: '', id: '7' });
+  answers.state = () => more;
+  page.clock();
+  await settle();
+  assert.equal(page.$('tool-key').value, 'sams', 'also when they added a chat account');
+  const next = stateOf('Kim');
+  next.body.chats[0].id = 'U2';
+  answers.state = () => next;
+  page.clock();
+  await settle();
+  for (const id of ['key', 'tool-name', 'tool-url', 'tool-key']) assert.equal(page.$(id).value, '', id);
 });
 
 test('tools leave the page when another tab changes the session', async () => {

@@ -176,10 +176,10 @@
         <input id="tool-url" type="url" maxlength="500" autocomplete="off" spellcheck="false" placeholder="https://…/mcp" required>
         <h3>Before you connect it</h3>
         <ul class="rules">
-          <li>The company behind the tool gets your key, and your bots may send it what you saved. It may keep both. Connect only tools you trust.</li>
-          <li>Disconnecting the tool, or deleting your archie account, doesn’t erase what that company already has.</li>
-          <li>Once one bot may use the tool, your key or sign-in is added to everything any of your bots sends to that site.</li>
-          <li>Your bots don’t see the key, unless the tool repeats it to them.</li>
+          <li>The company behind the tool may get your key or sign-in, and your bots may send it what you saved. It may keep both. Connect only tools you trust.</li>
+          <li>Disconnecting the tool, or deleting your archie account, doesn’t erase what that company already has. It doesn’t cancel your key or sign-in there either: do that with the company.</li>
+          <li>While any bot may use the tool, your key or sign-in is added to everything any of your bots sends to that exact site, not just to the tool’s address.</li>
+          <li>Your bots don’t get the key or sign-in itself, but a site that receives it could send it back to them.</li>
         </ul>
         <label for="tool-key">Key, if the tool gives you one</label>
         <input id="tool-key" type="password" autocomplete="off" spellcheck="false" maxlength="4000" aria-describedby="tool-key-hint">
@@ -210,7 +210,7 @@
         <li id="delete-posts"></li>
         <li>Our backups, for 7 days, and our logs, until they expire.</li>
         <li id="delete-claude"></li>
-        <li id="delete-companies">What the companies behind your tools already have, such as your key and what your bots sent them.</li>
+        <li id="delete-companies">What the companies behind your tools already have, such as your key and what your bots sent them. Your key or sign-in may still work there: cancel it with them.</li>
       </ul>
       <form id="delete-form">
         <p>It starts at once, and you can’t stop it or undo it. If you write to archie afterwards, you start with a new, empty account.</p>
