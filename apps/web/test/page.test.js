@@ -13,7 +13,7 @@ function element() {
     append(...kids) { this.children.push(...kids); },
     appendChild(kid) { this.children.push(kid); return kid; },
     replaceChildren(...kids) { this.children = kids; },
-    prepend() {}, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, getClientRects: () => [1],
+    prepend() {}, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, scrollIntoView() {}, getClientRects: () => [1],
     contains: () => false, querySelector: () => element(), querySelectorAll: () => [],
   };
 }
@@ -356,4 +356,98 @@ test('a question about another account that fails late, after the page asked aga
   const page = await opening;
   assert.equal(page.$('adding').hidden, false);
   assert.equal(page.$('notice').textContent, '');
+});
+
+test('what an earlier person typed or was asked goes when another tab changes the session', async () => {
+  const browser = new Set();
+  const answers = { hash: '#add', state: () => stateOf('Sam'), adding: () => ({ body: { id: '7', surface: 'discord', name: 'sams-other' } }) };
+  const page = await open(answers, browser);
+  await settle();
+  assert.match(page.$('adding-text').textContent, /sams-other/);
+  page.$('key').value = 'sams-key';
+  let made;
+  answers.bots = () => new Promise((r) => { made = r; });
+  page.$('bot-name').value = 'samsbot';
+  page.$('bot-form').onsubmit({ preventDefault() {} });
+  await settle();
+  assert.match(page.$('doing').textContent, /samsbot/);
+  answers.state = () => stateOf('Kim');
+  answers.adding = () => ({ status: 404, body: { error: 'link_used' } });
+  for (const other of browser) other.onmessage?.({ data: 'session' });
+  const left = () => ['key', 'doing', 'adding-text', 'bot-name'].map((id) => page.$(id).value + page.$(id).textContent).join('');
+  assert.equal(left(), '', 'at once, also while the bot is still being made');
+  made({});
+  await settle();
+  assert.doesNotMatch(left(), /sam/);
+  assert.equal(page.$('home').hidden, false);
+  assert.match(page.shown(), /Kim is tall/);
+});
+
+test('what went wrong for an earlier person is not said to the next one', async () => {
+  const browser = new Set();
+  const answers = { state: () => stateOf('Sam') };
+  const page = await open(answers, browser);
+  await settle();
+  for (const someoneElse of [false, true]) {
+    let made;
+    answers.bots = () => new Promise((r) => { made = r; });
+    page.$('bot-form').onsubmit({ preventDefault() {} });
+    await settle();
+    if (someoneElse) for (const other of browser) other.onmessage?.({ data: 'session' });
+    made({ status: 409, body: { error: 'no_room' } });
+    await settle();
+    assert.equal(page.$('notice').textContent, someoneElse ? '' : "I'm busy right now. Try again in a few minutes.");
+  }
+});
+
+test('"signed out" is only said once it is so', async () => {
+  const browser = new Set();
+  const answers = { state: () => stateOf('Sam'), logout: () => ({ status: 500, body: { error: 'failed' } }) };
+  const page = await open(answers, browser);
+  await settle();
+  const late = [];
+  answers.state = () => new Promise((r) => { late.push(r); });
+  const out = page.$('logout').onclick();
+  await settle();
+  for (const other of browser) other.onmessage?.({ data: 'session' }); // a tab opens while this one finds out
+  await settle();
+  assert.equal(late.length, 2);
+  late[0](stateOf('Sam')); // no longer the newest look, so it decides nothing
+  await out;
+  assert.doesNotMatch(page.$('welcome-title').textContent, /signed out/);
+  late[1](stateOf('Sam'));
+  await settle();
+  assert.equal(page.$('home').hidden, false, 'the session lives on');
+  answers.state = () => signedOut;
+  await page.$('logout').onclick();
+  assert.match(page.$('welcome-title').textContent, /signed out/, 'the server says it is over');
+});
+
+test('tabs that open close together leave the words about a deleted account', async () => {
+  const browser = new Set();
+  const answers = { state: () => stateOf('Sam') };
+  const page = await open(answers, browser);
+  await settle();
+  answers.state = () => signedOut;
+  for (const other of browser) other.onmessage?.({ data: 'ended' });
+  await settle();
+  const words = ['welcome-title', 'welcome-text'];
+  for (const id of words) page.$(id).textContent = 'Goodbye';
+  for (const other of browser) { other.onmessage?.({ data: 'session' }); other.onmessage?.({ data: 'session' }); }
+  await settle();
+  assert.deepEqual(words.map((id) => page.$(id).textContent), ['Goodbye', 'Goodbye']);
+});
+
+test('a machine that waits for room says so, on the first screen and over the bots', async () => {
+  const answers = { state: () => { const s = stateOf('Sam'); Object.assign(s.body, { machine: 'starting', waiting: true }); return s; } };
+  let page = await open(answers);
+  const busy = "I'm busy, I'll start as soon as there's room.";
+  assert.equal(page.$('home-alert-text').textContent, busy);
+  assert.equal(page.$('home-alert-do').hidden, true, 'it starts by itself');
+  assert.deepEqual(page.due(), [2000]);
+  const more = answers.state;
+  answers.state = () => { const s = more(); s.body.bots = []; return s; };
+  page = await open(answers);
+  assert.equal(page.$('machine-text').textContent, busy);
+  assert.equal(page.$('machine-start').hidden, true);
 });
