@@ -18,6 +18,11 @@ import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
 export class OwnershipError extends Error {}
+/** No room for another machine now. Nothing was started; try again later. byArchil: Archil said so, not our own limit. */
+export class MachineLimitError extends Error {
+  constructor(message, { byArchil = false, cause } = {}) { super(message, { cause }); this.byArchil = byArchil; }
+}
+const noRoomAtArchil = (err) => err?.status === 429 || (err?.status === 503 && ['no_capacity', 'runtime_retryable'].includes(err.code));
 
 /** Egress for a user's sandbox: Claude Code's API and sign-in hosts only. Connector hosts come with step 8. */
 export const DEFAULT_NETWORK = Object.freeze({
@@ -82,12 +87,14 @@ const STDERR_KEEP = 4096;
  *   isn't confirmed, the first gives null and the second throws.
  * @param {string|null} [o.approvedImageId]  the image that passed the gate. openLogin, checkClaude and adding a key
  *   refuse any sandbox not made from it. null: all of them.
+ * @param {{ take: (userId: string, isDown: (userId: string, ageMs: number) => Promise<boolean>) => Promise<boolean> }} [o.room]
+ *   createPgRoom(db, { max }): how many machines may run at once. Without it there is no limit.
  * @param {ReturnType<typeof createLocalLocks>} [o.locks]  createPgLocks(db) when more than one process works on these users
  */
 export function createProvisioner({
   api, store, imageId, names = namesFor(), sandbox = {}, network = DEFAULT_NETWORK, runnerBin = 'archie-cc-run',
   groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {}, claudeKey = async () => null, approvedImageId = null,
-  locks = createLocalLocks(),
+  locks = createLocalLocks(), room = { take: async () => true },
 }) {
   if (!api || !store) throw new TypeError('api and store are required');
   if (!imageId) throw new TypeError('imageId is required (build it with buildSandboxImage)');
@@ -174,10 +181,30 @@ export function createProvisioner({
     if (!DOWN.has(after?.status)) throw new Error(`sandbox ${s.id} is ${after?.status} after a stop`);
   }
 
-  /** Cold-start with these mounts. Callers have already run checkDisks. */
+  /** Only looks. Throws, so not certain, if Archil doesn't answer or the machine isn't the one we made for them. */
+  async function isDown(userId, ageMs) {
+    const user = await loadUser(userId);
+    // None on record: one may have been made without us hearing of it. By then it has paused by itself.
+    if (!user.sandboxId) return ageMs > (shape.idleTtlSeconds + 600) * 1000;
+    const s = await within(callMs, ownedSandbox(user));
+    return !s || s.status === 'paused' || DOWN.has(s.status);
+  }
+  /** Before the first change of anything that starts a machine. */
+  async function needRoom(userId) {
+    if (!await room.take(userId, isDown)) throw new MachineLimitError('as many machines are running as may');
+  }
+  /** Every request that starts a machine. */
+  async function starting(send, call) {
+    try { return await send(call); } catch (err) {
+      if (noRoomAtArchil(err)) throw new MachineLimitError('Archil has no room for another machine', { byArchil: true, cause: err });
+      throw err;
+    }
+  }
+
+  /** Cold-start with these mounts. Callers have already run checkDisks and needRoom. */
   async function restart(s, mounts, send) {
     await stop(s, send);
-    return assertUp(await send(() => api.startSandbox(s.id, { mounts })), mounts);
+    return assertUp(await starting(send, () => api.startSandbox(s.id, { mounts })), mounts);
   }
 
   async function createDisk(name, record, send) {
@@ -228,10 +255,12 @@ export function createProvisioner({
       // Checked before resuming, because that brings its saved processes back to life on these mounts.
       assertMounts(s, mounts);
       await checkDisks(user, bots);
-      return assertUp(await send(() => api.resumeSandbox(s.id)), mounts);
+      await needRoom(user.id);
+      return assertUp(await starting(send, () => api.resumeSandbox(s.id)), mounts);
     }
     if (DOWN.has(s.status)) {
       await checkDisks(user, bots);
+      await needRoom(user.id);
       return restart(s, mounts, send);
     }
     throw new Error(`sandbox ${s.id} is ${s.status}; try again shortly`);
@@ -320,7 +349,7 @@ export function createProvisioner({
         over = !s || DOWN.has(s.status) || await endRun(s.id, run.handle);
         if (over) await store.removeLaunch(run.handle);
       } catch (err) {
-        if (err instanceof OwnershipError) throw err;
+        if (err instanceof OwnershipError || err instanceof MachineLimitError) throw err;
         over = false;
         cause = err;
       }
@@ -402,6 +431,9 @@ export function createProvisioner({
       const bots = await store.listBotDisks(userId);
       let s = await ownedSandbox(user);
       await checkDisks(user, bots);
+      const ready = s && user.sandboxImageId === imageId && ['running', 'paused'].includes(s.status)
+        && user.homeDiskId && user.profileDiskId && sameMounts(s.mounts, mountsFor(user, bots));
+      if (!ready) await needRoom(userId);
       if (!user.homeDiskId) {
         await createDisk(names.homeDisk(userId), (id) => store.updateUser(userId, { homeDiskId: id }), send);
       }
@@ -418,7 +450,7 @@ export function createProvisioner({
         s = null;
       }
       if (!s) {
-        s = await send(() => api.createSandbox({
+        s = await starting(send, () => api.createSandbox({
           name: names.sandbox(userId),
           imageId,
           vcpuCount: shape.vcpuCount,
@@ -469,6 +501,7 @@ export function createProvisioner({
       const s = await ownedSandbox(user);
       if (!s) throw new Error(`user ${userId} has no sandbox; call provisionUser first`);
       await checkDisks(user, await store.listBotDisks(userId));
+      await needRoom(userId);
       const diskId = bot.diskId
         ?? await createDisk(names.botDisk(botId), (id) => store.updateBot(botId, { diskId: id }), send);
       if (agents !== undefined) await send(() => api.putFile(diskId, 'AGENTS.md', agents, { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 }));
@@ -485,6 +518,7 @@ export function createProvisioner({
       const s = await ownedSandbox(user);
       const bots = await store.listBotDisks(userId);
       await checkDisks(user, bots, { missingBot: botId });
+      if (s) await needRoom(userId);
       // The disk is deleted only once the sandbox is verifiably running without it.
       if (s) await restart(s, mountsFor(user, bots.filter((b) => b.id !== botId)), send);
       const disk = await deleteOwnedDisk(bot.diskId, names.botDisk(botId), send);

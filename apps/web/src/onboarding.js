@@ -4,6 +4,7 @@
 // Hard gate (plan step 4): a real Claude login or key may be used only in a sandbox made from the image that passed the
 // gate. Otherwise signIn, check and setKey are refused. The provisioner checks the user's own sandbox again.
 
+import { MachineLimitError } from '@archie/provision';
 import { VaultWriteUncertain } from './vault.js';
 
 export const MAX_BOTS = 3; // free plan
@@ -29,11 +30,13 @@ export class Refused extends Error {
  * @param {ReturnType<import('@archie/provision').createProvisioner>|null} o.provisioner  null: not configured yet
  * @param {ReturnType<import('./vault.js').openVault>|null} o.vault                        null: own API keys are off
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
+ * @param {number} [o.roomMs]  how long to wait before asking again for room for a new machine; longer each time
  */
-export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
+export function createOnboarding({ db, provisioner, vault, log = () => {}, roomMs = 15_000 }) {
   const gatePassed = !!provisioner?.approved;
   const busy = new Map(); // user id → what is going on
   const machineFailed = new Set();
+  const machineWaits = new Set();
   const checkedAt = new Map();
 
   async function only(userId, what, fn) {
@@ -42,6 +45,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
     try {
       return await fn();
     } catch (err) {
+      if (err instanceof MachineLimitError) throw Object.assign(new Refused('no_room'), { cause: err });
       if (!(err instanceof Refused)) log(`${what} failed`, { user: userId, error: err.name });
       throw err;
     } finally {
@@ -121,6 +125,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
       return {
         name: u.display_name,
         busy: doing,
+        waiting: machineWaits.has(userId), // for room: too many machines are running
         machine: doing === 'machine' ? 'starting' : machineFailed.has(userId) ? 'failed' : !u.sandbox_id ? 'none'
           : gatePassed && u.sandbox_image_id !== provisioner.imageId ? 'old' : 'ready',
         signInOpen: gatePassed,
@@ -139,10 +144,18 @@ export function createOnboarding({ db, provisioner, vault, log = () => {} }) {
       return only(userId, 'machine', async () => {
         machineFailed.delete(userId);
         try {
-          await provisioner.provisionUser(userId);
+          for (let pause = roomMs; ; pause = Math.min(pause * 2, 5 * 60_000)) {
+            try { await provisioner.provisionUser(userId); break; } catch (err) {
+              if (!(err instanceof MachineLimitError)) throw err;
+              machineWaits.add(userId);
+              await new Promise((r) => { setTimeout(r, pause).unref(); });
+            }
+          }
         } catch (err) {
           machineFailed.add(userId);
           throw err;
+        } finally {
+          machineWaits.delete(userId);
         }
       });
     },
