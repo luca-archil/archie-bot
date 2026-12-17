@@ -418,11 +418,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       const kind = m[1] === 'disks' ? 'disk' : 'sandbox';
       mine(kind, m[2]);
       if (kind === 'disk') refuse('disk storage is retained after rehearsals');
-      const r = await pass(upstream);
-      // Recorded as gone only on an answer that says so. Otherwise it stays listed as left behind.
-      const gone = r.status === 204 || (r.status === 200 && parse(r.text)?.success === true) || (r.status === 404 && parse(r.text)?.success === false);
-      if (gone) journal.add({ op: 'deleted', kind, id: m[2], status: r.status });
-      return r;
+      refuse('rehearsals may stop recorded sandboxes, but cannot delete them');
     }
     return refuse(`no route for ${at}`);
   }

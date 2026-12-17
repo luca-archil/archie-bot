@@ -112,7 +112,14 @@ export async function cleanupRun({ dir, binding, names, journalSha256, target, a
       say(`${kind} ${id}: recorded, left untouched`);
     }
   } finally { await guard.close(); }
-  return { before, journal };
+  const after = await inventory({ target, apiKey });
+  const diff = compare(before, after, journal);
+  say(`ours left: ${JSON.stringify(diff.oursLeft)}`);
+  const unresolved = unresolvedCreates(journal);
+  if (unresolved.length) say(`unresolved creates left untouched: ${JSON.stringify(unresolved)}`);
+  const unverified = unverifiedSandboxes(after, journal);
+  if (unverified.length) say(`sandbox state unresolved: ${JSON.stringify(unverified)}`);
+  return { before, journal, code: unverified.length || unresolved.some(({ kind }) => kind === 'sandbox') ? 1 : 0 };
 }
 
 /** What changed between two inventories, split into ours (in the journal) and others'. */
@@ -128,6 +135,13 @@ export function compare(before, after, journal) {
     for (const x of before[key]) if (!a.has(x.id)) out.othersGone.push({ kind, ...x });
   }
   return out;
+}
+
+function unresolvedCreates(journal) {
+  return [
+    ...journal.pending().map(({ kind, name }) => ({ kind, name, outcome: 'pending' })),
+    ...journal.entries.filter(({ op }) => op === 'unclear').map(({ kind, name }) => ({ kind, name, outcome: 'unclear' })),
+  ];
 }
 
 function unverifiedSandboxes(inventory, journal) {
@@ -197,6 +211,7 @@ export async function runPlan({ plan, names, binding, dir, tree, target, s3Targe
   }
   summary.halted = guard.halted();
   summary.blocked = guard.refused;
+  summary.unresolvedCreates = unresolvedCreates(journal);
   summary.recordedUntouchedDisks = journal.open().filter(({ kind }) => kind === 'disk').map(({ id, name }) => ({ id, name }));
   summary.images = journal.entries.filter((e) => e.op === 'created' && e.kind === 'image').map((e) => e.id);
   try {
@@ -212,7 +227,7 @@ export async function runPlan({ plan, names, binding, dir, tree, target, s3Targe
   for (const x of summary.othersGone ?? []) say(`FLAG: ${x.kind} ${x.name} (${x.id}), not ours, disappeared during the run. Not touched by us.`);
   if (summary.leftOpen?.length) say(`LEFT BEHIND, ours: ${JSON.stringify(summary.leftOpen)}. Cleanup needs its own review of ${file('journal.jsonl')}.`);
   journal.close();
-  return summary.gate === 0 && summary.repro === 0 && summary.leftOpen?.length === 0 && !summary.inventoryError ? 0 : 1;
+  return summary.gate === 0 && summary.repro === 0 && summary.leftOpen?.length === 0 && !summary.unresolvedCreates.some(({ kind }) => kind === 'sandbox') && !summary.inventoryError ? 0 : 1;
 }
 
 async function main() {
@@ -247,16 +262,9 @@ async function main() {
 
   if (mode === 'cleanup') {
     const dir = path.join(path.dirname(realpathSync(v.plan)), `run-${plan.runId}`);
-    const { before, journal } = await cleanupRun({ dir, binding, names, journalSha256: v['journal-sha256'], target, apiKey, say });
-    const after = await inventory({ target, apiKey });
-    const diff = compare(before, after, journal);
-    say(`ours left: ${JSON.stringify(diff.oursLeft)}`);
-    for (const e of journal.entries.filter((x) => x.op === 'unclear')) say(`UNCLEAR create, not touched: ${e.kind} ${e.name}`);
-    for (const e of journal.pending()) say(`create with no recorded outcome, not touched: ${e.kind} ${e.name}`);
-    const unverified = unverifiedSandboxes(after, journal);
-    if (unverified.length) say(`sandbox state unresolved: ${JSON.stringify(unverified)}`);
+    const { journal, code } = await cleanupRun({ dir, binding, names, journalSha256: v['journal-sha256'], target, apiKey, say });
     journal.close();
-    process.exitCode = unverified.length ? 1 : 0;
+    process.exitCode = code;
     return;
   }
 

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -370,7 +370,7 @@ test("guard: the HTTP library the SDK brings in doesn't resend a write that fail
   const s = await w.api.createSandbox({ name: w.names.sandboxes[0], imageId: (await w.image()).imageId, network: DEFAULT_NETWORK, mounts: [{ diskId: id, path: '/x' }] });
   const busy = (status) => ({ status, json: { success: false, error: 'busy' } });
   for (const [method, p, answer] of [['POST', `/api/sandboxes/${s.id}/pause`, busy(429)], ['POST', `/api/sandboxes/${s.id}/pause`, busy(503)],
-    ['POST', `/api/sandboxes/${s.id}/pause`, 'hang-up'], ['DELETE', `/api/sandboxes/${s.id}`, busy(502)], ['DELETE', `/api/sandboxes/${s.id}`, 'hang-up']]) {
+    ['POST', `/api/sandboxes/${s.id}/pause`, 'hang-up'], ['POST', `/api/sandboxes/${s.id}/stop`, busy(502)], ['POST', `/api/sandboxes/${s.id}/stop`, 'hang-up']]) {
     w.hook.fn = (r) => (r.method === method && r.path === p ? answer : null);
     const n = w.writes().length;
     await raw(w.guard, method, p);
@@ -822,7 +822,8 @@ test('cleanup stops only what this run made, checks every name first, and can cr
   await assert.rejects(w.clean(), /is named renamed/);
   assert.deepEqual(w.writes(), []);
   d.name = name;
-  const { journal } = await w.clean();
+  const { journal, code } = await w.clean();
+  assert.equal(code, 0);
   assert.deepEqual(journal.pending().map((e) => e.name), [w.names.disks[2]], 'reported, not guessed at');
   const after = await inventory({ target: w.up.url, apiKey: 'real-key' });
   const diff = compare(w.before, after, journal);
@@ -834,8 +835,27 @@ test('cleanup stops only what this run made, checks every name first, and can cr
   t.after(() => guard.close());
   const api = await createArchilApi({ apiKey: 'guarded', region: 'aws-us-west-2', baseUrl: guard.url });
   await assert.rejects(api.createDisk({ name: w.names.disks[3] }), /cleanup only/);
+  await assert.rejects(api.deleteSandbox(w.user.sandboxId), /cannot delete them/);
+  assert.ok(w.up.fake.sandboxes.has(w.user.sandboxId));
   for (const op of ['connections', 'start', 'resume']) {
     assert.match((await (await raw(guard, 'POST', `/api/sandboxes/${w.user.sandboxId}/${op}`)).json()).error, /cleanup only/);
+  }
+});
+
+test('cleanup reports unresolved sandbox creates and never adopts a matching name', async (t) => {
+  const w = await diedMidRun(t);
+  const name = w.names.sandboxes[1];
+  const unrecorded = await w.up.fake.createSandbox({ name });
+  await appendFile(w.journalFile, JSON.stringify({ op: 'intent', kind: 'sandbox', name }) + '\n');
+  for (const outcome of ['pending', 'unclear']) {
+    if (outcome === 'unclear') await appendFile(w.journalFile, JSON.stringify({ op: 'unclear', kind: 'sandbox', name }) + '\n');
+    const messages = [];
+    const { code, journal } = await w.clean({ say: (line) => messages.push(line) });
+    journal.close();
+    assert.equal(code, 1);
+    assert.ok(messages.some((line) => line.includes(JSON.stringify({ kind: 'sandbox', name, outcome }))));
+    assert.ok(!w.writes().some((line) => line.includes(unrecorded.id)));
+    assert.equal(w.up.fake.sandboxes.get(unrecorded.id).status, 'running');
   }
 });
 
@@ -1004,6 +1024,15 @@ test("rehearsal: upload headers that can't be sent end the run with the reason i
   assert.equal(r.journal.filter((e) => ['intent', 'created'].includes(e.op)).length, 0);
 });
 
+test('rehearsal summary reports a sandbox create with a lost response', async (t) => {
+  const r = await rehearse(t, {
+    intercept: ({ method, path: p }) => method === 'POST' && p === '/api/sandboxes' ? 'hang-up' : null,
+  });
+  assert.equal(r.code, 1);
+  assert.equal(r.summary.repro, null);
+  assert.deepEqual(r.summary.unresolvedCreates.map(({ kind, outcome }) => ({ kind, outcome })), [{ kind: 'sandbox', outcome: 'unclear' }]);
+});
+
 test('rehearsal: a failed gate cleans up and skips the repro; an interrupted build creates nothing', async (t) => {
   const failed = await rehearse(t, { guest: { gatePasses: false } });
   assert.deepEqual([failed.code, failed.summary.gate, failed.summary.repro, failed.summary.leftOpen], [1, 1, null, []]);
@@ -1102,11 +1131,13 @@ test('rehearsal: with a foreign disk really attached during stop, nothing is sen
   }
 });
 
-test('guard refuses deletion of a recorded disk and any database', async (t) => {
+test('guard refuses deletion of recorded disks and sandboxes and any database', async (t) => {
   const w = await world(t);
   const disk = await w.api.createDisk({ name: w.names.disks[0] });
+  const sandbox = await w.api.createSandbox({ name: w.names.sandboxes[0], imageId: (await w.image()).imageId, network: DEFAULT_NETWORK, mounts: [{ diskId: disk.id, path: '/x' }] });
   const n = w.writes().length;
   await assert.rejects(w.api.deleteDisk(disk.id), /disk storage is retained/);
+  await assert.rejects(w.api.deleteSandbox(sandbox.id), /cannot delete them/);
   assert.equal((await raw(w.guard, 'DELETE', '/api/app-instances/database-id')).status, 403);
   assert.equal((await raw(w.guard, 'DELETE', '/api/apps/postgres/instances/database-id')).status, 403);
   assert.deepEqual(w.writes().slice(n), []);
