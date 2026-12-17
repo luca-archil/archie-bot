@@ -58,8 +58,8 @@ const PROBLEMS = {
   tool_sign_in_expired: "That sign-in took too long or didn't come back the way it should. Start it again.",
   tool_sign_in_over: "The tool didn't accept that sign-in. Start it again.",
   tool_cancelled: "You're not signed in to the tool, so it isn't connected. Start again if you want to connect it.",
-  tool_off_later: "It's off, but we couldn't take it out of your machine just now. We do that before your bots next start.",
-  tool_off_no_room: "It's off. I'm busy right now, so I'll finish removing it before your bots next start.",
+  tool_off_later: "Your change is saved, but we couldn't finish it just now. A bot that's already running may still use the tool. We finish before your bots next start.",
+  tool_off_no_room: "Your change is saved. I'm busy right now, so I'll finish removing it before your bots next start.",
 };
 const WAITING = "I'm busy, I'll start as soon as there's room."; // what archie says in chat too
 const atWork = () => (state.waiting ? WAITING : 'Working on your machine. This can take a minute.');
@@ -189,7 +189,7 @@ async function refresh(quiet = false) {
     if (document.hidden) now.memory = null;
     looking = false;
     held = null;
-    if (state && JSON.stringify(now.chats) !== JSON.stringify(state.chats)) tools = null; // someone else's, perhaps
+    if (state && !samePerson(state.chats, now.chats)) dropTyped();
     state = now;
     unsure = false;
     if (offline) notice();
@@ -226,6 +226,12 @@ async function refresh(quiet = false) {
   else if (!document.hidden) timer = setTimeout(refresh, ASK_MS, true);
   if (state.bots.length) lookAtWakes(mine);
   lookAtTools();
+}
+
+/** A chat account is one person's, so someone who added one still has another that was there before. */
+function samePerson(before, after) {
+  const now = after.map((c) => JSON.stringify(c));
+  return String(before.map((c) => JSON.stringify(c))) === String(now) || before.some((c) => now.includes(JSON.stringify(c)));
 }
 
 /** Someone signed in here has just signed in to another chat account: is that still to be answered? */
@@ -399,7 +405,8 @@ function render() {
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting';
   for (const b of document.querySelectorAll('#nav button, #memory button')) b.disabled = working; // these don't need the machine
-  for (const i of document.querySelectorAll('#tool-list input')) i.disabled = working || state.machine === 'starting' || (!tools?.open && !i.checked);
+  if (state.waiting) for (const b of document.querySelectorAll('#tool-list [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
+  for (const i of document.querySelectorAll('#tool-list input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
   $('login-cancel').disabled = false;
   for (const b of document.querySelectorAll('#delete button')) b.disabled = working; // doesn't wait for the machine
   go(now, colour, inside);
@@ -635,7 +642,7 @@ function renderMemory(memory) {
   show('memory-facts', facts.length > 0);
 }
 
-/** The person's tools, as the server has them now. Only the newest look counts, and only for the person it was about. */
+/** The person's tools, as the server has them now. Only the newest look is shown, and only to the person it was about. Returns what this one found. */
 async function loadTools() {
   const mine = ++listed;
   const [who, then] = [session, changes];
@@ -647,6 +654,7 @@ async function loadTools() {
     if (err.code === 'not_configured') found = { open: false, list: [], off: true };
   }
   if (mine === listed && who === session && then === changes) tools = found;
+  return found;
 }
 /** Nothing waits for it: the page can do without. */
 async function lookAtTools() {
@@ -655,7 +663,7 @@ async function lookAtTools() {
 }
 
 const HOW = { key: 'Connected with your key.', sign_in: 'Connected with your sign-in.', none: 'Connected. It needs no key.' };
-const STATES = { sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Off, but not gone from your machine yet. We finish that before your bots next start.' };
+const STATES = { sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
 /** A new list only when something else than its switches changed: that keeps the place of someone tabbing through it. */
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};
@@ -666,7 +674,7 @@ function drawTools() {
     const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
     $('tool-list').replaceChildren(...list.map((t) => {
       const li = make('li', '');
-      li.append(make('h2', t.name), make('p', t.url, { className: 'at' }), make('p', STATES[t.state] ?? HOW[t.auth] ?? 'Connected.', { className: 'how' }));
+      li.append(make('h2', t.name), make('p', t.url, { className: 'at' }), make('p', '', { className: 'how' }));
       if (t.state !== 'removing') {
         const set = make('fieldset', '');
         const pick = make('div', '', { className: 'pick' });
@@ -679,16 +687,17 @@ function drawTools() {
         li.append(set);
       }
       const row = make('div', '', { className: 'row' });
-      const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); };
+      const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); return b; };
       if (open && t.state !== 'removing') {
         if (t.auth === 'key') button('Use a new key', () => newKey(t));
         else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
       }
-      button(t.state === 'removing' ? 'Finish now' : 'Disconnect', () => changeTool('remove', { name: t.name }));
+      button(t.state === 'removing' ? 'Finish now' : 'Disconnect', () => changeTool('remove', { name: t.name })).dataset.off = 'yes';
       li.append(row);
       return li;
     }));
   }
+  list.forEach((t, i) => { $('tool-list').children[i].children[2].textContent = working && slow === t.name ? SAVING : STATES[t.state] ?? HOW[t.auth] ?? 'Connected.'; });
   for (const i of $('tool-list').querySelectorAll('input')) i.checked = list.some((t) => t.name === i.name && t.bots.includes(i.value));
 }
 function renderTools() {
@@ -696,7 +705,7 @@ function renderTools() {
   $('tools-text').textContent = !tools ? 'Looking up your tools…'
     : failed ? 'We couldn’t look up your tools just now.'
     : off ? PROBLEMS.not_configured
-    : state.machine === 'starting' ? atWork()
+    : state.machine === 'starting' ? `${atWork()}${state.waiting && list.length ? ' You can still turn tools off or disconnect them.' : ''}`
     : list.length ? (open ? 'Choose which bots may use each tool. A bot that’s working now gets it the next time it starts.' : 'Tools aren’t open to you right now, so your bots can’t use these. You can turn them off or disconnect them.')
     : open ? 'None yet.' : PROBLEMS.tool_not_open;
   show('tools-retry', !!failed);
@@ -709,25 +718,35 @@ function renderTools() {
 /** The page has its own words for what goes wrong with a tool. */
 const toolCode = (code) => (Object.hasOwn(PROBLEMS, `tool_${code}`) ? `tool_${code}` : code);
 const askTools = (path, body) => call(path, body).catch((err) => { throw Object.assign(new Error(), { code: toolCode(err.code) }); });
+const SAVING = 'Saving your change. This can take a few minutes.';
+let slow = null; // the tool being changed while the machine waits for room: that is said at the tool as well
 /** One change to a tool. It may have worked in part, so what the server has afterwards decides what is said. */
-const changeTool = (action, body) => act(async () => {
-  let wrong = null;
-  try { await askTools(`/api/connections/${action}`, body); } catch (err) { wrong = err; }
-  await loadTools();
-  if (!wrong) return;
-  if (wrong.code === 'no_room' && action !== 'enable') throw Object.assign(new Error(), { code: 'tool_off_no_room' }); // saved before the machine was needed
-  const t = tools?.list?.find((x) => x.name === body.name);
-  const off = t && (action === 'disable' ? !t.bots.includes(body.bot) : action === 'remove' && t.state === 'removing');
-  throw off ? Object.assign(new Error(), { code: 'tool_off_later' }) : wrong;
-});
+const changeTool = (action, body) => {
+  slow = state.waiting ? body.name : null;
+  return act(async () => {
+    let wrong = null;
+    try { await askTools(`/api/connections/${action}`, body); } catch (err) { wrong = err; }
+    const found = await loadTools(); // not `tools`: that may still have what allow() put there
+    slow = null;
+    if (!wrong) return;
+    const t = found.list?.find((x) => x.name === body.name);
+    if (action === 'remove' && found.list && !found.off && !t) return; // it is gone all the same
+    if (wrong.code === 'no_room' && action !== 'enable') throw Object.assign(new Error(), { code: 'tool_off_no_room' }); // saved before the machine was needed
+    const off = t && (action === 'disable' ? !t.bots.includes(body.bot) : action === 'remove' && t.state === 'removing');
+    throw off ? Object.assign(new Error(), { code: 'tool_off_later' }) : wrong;
+  }, slow ? SAVING : '');
+};
 function allow(name, bot, on) {
   const t = tools?.list?.find((x) => x.name === name);
   if (!t || working) { drawTools(); return; }
   t.bots = on ? [...t.bots, bot] : t.bots.filter((b) => b !== bot); // shown at once
   changeTool(on ? 'enable' : 'disable', { name, bot });
 }
-function newKey({ name, url }) {
+function newKey(tool) {
   notice();
+  askKey(tool);
+}
+function askKey({ name, url }) {
   $('tool-name').value = name;
   $('tool-url').value = url;
   $('tool-key').value = '';
@@ -754,7 +773,7 @@ async function connectTool(tool) {
     $('notice').scrollIntoView({ block: 'nearest' });
   }, 'Connecting…');
   if (key && shown === 'tools' && !$('tool-form').hidden) {
-    if (!$('tool-name').value) newKey(tool); // it came from the list
+    if (!$('tool-name').value) askKey(tool); // it came from the list
     show('notice', true);
     $('tool-key').focus();
   }
