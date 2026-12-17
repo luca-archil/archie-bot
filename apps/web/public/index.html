@@ -20,12 +20,14 @@
     <button id="to-home">Bots</button>
     <button id="to-claude">Claude account</button>
   </nav>
+  <button id="to-delete" class="link" hidden>Delete account</button>
   <button id="logout" class="link" hidden>Sign out</button>
 </header>
 <main>
   <section id="welcome" hidden>
     <h1 id="welcome-title" tabindex="-1">Meet your bots.</h1>
     <p id="welcome-text"></p>
+    <p id="welcome-more" hidden></p>
     <button id="connect" hidden>Continue</button>
     <button id="retry" hidden>Try again</button>
     <p id="connect-note" class="hint" hidden>Continue only if archie sent this link to you. You’ll sign in with the chat account you got it on.</p>
@@ -145,6 +147,36 @@
       <ul id="memory-suggestions"></ul>
       <ul id="memory-facts"></ul>
     </section>
+  </section>
+
+  <section id="delete" class="task" hidden>
+    <div class="title">
+      <h1 tabindex="-1">Delete your account</h1>
+      <div id="delete-figure" class="figure"></div>
+    </div>
+    <div class="do">
+      <p id="delete-text" class="lead"></p>
+      <ul id="delete-chats" class="rules"></ul>
+      <p id="delete-others"></p>
+      <h2>What goes</h2>
+      <ul class="rules">
+        <li id="delete-bots"></li>
+        <li>Your machine and every file on it, and the Claude login or API key you gave archie.</li>
+        <li>What you saved for all your bots to know.</li>
+      </ul>
+      <h2>What stays</h2>
+      <ul class="rules">
+        <li id="delete-posts"></li>
+        <li>Our backups, for 7 days, and our logs, until they expire.</li>
+        <li id="delete-claude"></li>
+      </ul>
+      <form id="delete-form">
+        <p>It starts at once, and you can’t stop it or undo it. If you write to archie afterwards, you start with a new, empty account.</p>
+        <label for="delete-words">Type “delete my account” to confirm</label>
+        <input id="delete-words" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="60" required>
+        <div class="row"><button>Delete my account</button><button id="delete-cancel" type="button" class="quiet">Keep my account</button></div>
+      </form>
+    </div>
   </section>
 
   <p id="notice" role="alert" hidden></p>

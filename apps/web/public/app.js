@@ -31,6 +31,8 @@ const PROBLEMS = {
   too_many_bots: "You've reached the limit of 3 bots.",
   too_much_input: 'The sign-in was stopped because too much was pasted in. Try again.',
   too_much_output: 'The sign-in was stopped because of an error. Try again.',
+  confirmation_required: 'To delete your account, type the words exactly: delete my account.',
+  accounts_changed: 'The chat accounts in your archie have changed, so nothing was deleted. Look at the list below, then type the words again.',
   failed: 'Something went wrong on our side. Try again in a minute.',
 };
 const CHECKS = {
@@ -73,11 +75,12 @@ async function call(path, body, signal) {
   const data = await res.json().catch(() => null);
   ended();
   if (!data || typeof data !== 'object') throw Object.assign(new Error(), { code: 'failed' }); // not from our server: a proxy's page, say
-  if (data.error === 'signed_out' && state) { answered(); welcome(PROBLEMS.signed_out); }
+  if (data.error === 'signed_out' && state) { answered(); welcome(PROBLEMS.signed_out); tabs.postMessage('ended'); }
   if (!res.ok) throw Object.assign(new Error(), { code: data.error });
   return data;
 }
 
+const tabs = new BroadcastChannel('archie-session'); // the tabs of one browser share a session
 let state = null;
 let session = 0; // goes up when the person's session ends
 let asked = 0; // which look at the server is the newest
@@ -85,13 +88,17 @@ let wakes = null; // what is set to wake the bots; null: not known
 let timer = 0;
 let working = false;
 let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
-let want = null; // a screen the person asked for: 'claude', 'bot' or 'ready'
+let want = null; // a screen the person asked for: 'claude', 'bot', 'ready' or 'delete'
 let offer = null; // another chat account that just signed in here: { id, surface, name }
 let unasked = location.hash === '#add'; // the server may have an offer this page has yet to fetch, or to check again
 let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
 let finishing = null; // the name of an unfinished bot being made again
 let shown = null;
+const DELETING = 'deleting-account'; // held by the tab that asks, until it has its answer. The browser lets go of it if that tab closes.
+let looking = false; // the account's state is being fetched
+let held = null; // what another tab last said about deleting the account, while this one waits to hear how it went
+let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
 const unfolded = new Set();
 
@@ -108,7 +115,7 @@ async function act(fn, doing = '') {
   let code = null;
   try { await fn(); } catch (err) { code = err.code ?? 'failed'; }
   if (mine !== session) return;
-  if (code) problem(code);
+  if (code) { problem(code); $('notice').scrollIntoView({ block: 'nearest' }); }
   working = false;
   $('doing').textContent = '';
   await refresh();
@@ -129,12 +136,18 @@ async function refresh(quiet = false) {
   clearTimeout(timer);
   const mine = ++asked; // also when not asking now: what is still on its way may be about an earlier session
   if (working) { hideMemory(); return; } // the action under way looks when it is over; until then its screen stays
+  looking = true;
+  await navigator.locks.request(DELETING, { mode: 'shared' }, () => {}); // not while a tab is deleting the account: it may be gone any moment
+  if (mine !== asked) return;
   try {
     const now = await call('/api/state', undefined, AbortSignal.timeout(ANSWER_MS));
     if (mine !== asked) return;
     if (!now.machine) throw Object.assign(new Error(), { code: 'failed' }); // cut off halfway
     if (document.hidden) now.memory = null;
+    looking = false;
+    held = null;
     state = now;
+    unsure = false;
     if (offline) notice();
     offline = false;
     if (unasked && !(quiet && $('notice').querySelector('button'))) { // Try again is there for the person, so the clock leaves it alone
@@ -144,8 +157,23 @@ async function refresh(quiet = false) {
     }
   } catch (err) {
     if (mine !== asked) return;
-    if (err.code === 'signed_out') { answered(); welcome(OPEN_LINK); return; }
-    if (!state) { welcome(PROBLEMS.failed, 'That didn’t work.'); show('retry', true); return; }
+    looking = false;
+    if (err.code === 'signed_out') answered(); // the account it was to be added to is gone from this browser
+    if (quiet && !state && !unsure) return; // nobody is signed in here still, so the screen keeps its words
+    if (err.code === 'signed_out') {
+      if (!unsure) { welcome(OPEN_LINK); return; }
+      welcome(`Your account may be on its way out. Send archie a direct message to check: it tells you if the account is being deleted. ${signOutOfClaude({})}`, 'You’re signed out.');
+      tabs.postMessage('ended');
+      return;
+    }
+    if (!state) {
+      const keep = [want, unsure];
+      if (unsure) welcome('We didn’t hear back, so we can’t tell yet if your account is being deleted. Try again to find out.', 'We’re not sure.');
+      else welcome(PROBLEMS.failed, 'That didn’t work.');
+      [want, unsure] = keep;
+      show('retry', true);
+      return;
+    }
     state.memory = null; // not known whose session this is
     if (!quiet) { offline = true; problem(err.code); }
   }
@@ -192,15 +220,30 @@ async function lookAtWakes(mine) {
 
 // Someone else may have signed in to this browser since this tab last asked. So its facts go when another tab signs in or
 // out and when it is out of sight, and come back only with a fresh answer.
-const tabs = new BroadcastChannel('archie-session');
 function hideMemory() {
   if (state) state.memory = null;
   renderMemory(null);
 }
 function watchSession() {
-  tabs.onmessage = () => { hideMemory(); refresh(); };
+  tabs.onmessage = ({ data }) => hear(data);
   document.addEventListener('visibilitychange', () => { hideMemory(); if (!document.hidden && state) refresh(); });
+  window.addEventListener('pageshow', (e) => { if (e.persisted && state) refresh(); });
   tabs.postMessage('session'); // signing in ends with this page being opened
+}
+
+/** What another tab says: 'session' (someone signed in), 'ended', or how deleting the account goes: 'deleting', 'kept', 'unsure'. */
+function hear(news) {
+  const empty = !state && !looking && !held; // nothing of the person is here or on its way
+  if (news === 'session') { hideMemory(); refresh(empty); return; }
+  if (empty) return;
+  if (!state && looking && unsure && held !== 'deleting' && news === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
+  if (news === 'ended') { welcome(PROBLEMS.signed_out); refresh(true); return; } // someone else may have signed in already
+  welcome('You asked to delete your account in another tab. This one waits to hear how that went.', 'One moment…');
+  draw('crew', figures.asleep);
+  show('retry', news !== 'deleting');
+  held = news;
+  unsure = news !== 'kept';
+  refresh(); // waits until the other tab has its answer, or is gone
 }
 
 /** Nothing of the person stays on the page, and nothing still on its way can bring it back. */
@@ -212,11 +255,12 @@ function forget() {
   terminalOpen = null;
   unasked ||= !!offer; // should the session turn out to live on, it is asked again
   state = wakes = want = offer = failure = made = finishing = null;
-  working = offline = false;
+  working = offline = looking = unsure = false;
+  held = null;
   unfolded.clear();
-  for (const id of ['key', 'bot-name', 'bot-job']) $(id).value = '';
-  for (const id of ['bot-templates', 'bots', 'terminal']) $(id).replaceChildren();
-  for (const id of ['doing', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say']) $(id).textContent = '';
+  for (const id of ['key', 'bot-name', 'bot-job', 'delete-words']) $(id).value = '';
+  for (const id of ['bot-templates', 'bots', 'terminal', 'delete-chats']) $(id).replaceChildren();
+  for (const id of ['doing', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   delete $('bots').dataset.drawn;
   renderMemory(null);
@@ -232,7 +276,7 @@ function greet(text, title) {
   $('welcome-text').textContent = text;
   $('crew').classList.toggle('one', !!title);
   draw('crew', title ? figures.oops : figures.bots.map((b) => b.figure).join(''));
-  for (const id of ['logout', 'nav', 'progress', 'connect', 'connect-note', 'retry']) show(id, false);
+  for (const id of ['welcome-more', 'logout', 'to-delete', 'nav', 'progress', 'connect', 'connect-note', 'retry']) show(id, false);
   go('welcome', 'coral');
 }
 const stopped = (code) => welcome(PROBLEMS[code] ?? PROBLEMS.failed, WELCOME_TITLES[code] ?? 'That didn’t work.');
@@ -259,6 +303,7 @@ function screen() {
   const { machine, claude, bots, signInOpen } = state;
   if (offer) return 'adding';
   if (terminalOpen) return 'step-claude';
+  if (want === 'delete') return 'delete';
   if (machine === 'none' || (machine !== 'ready' && !bots.length)) return 'step-machine';
   if (want === 'ready' && made) return 'step-ready';
   if (want === 'claude') return 'step-claude';
@@ -274,20 +319,22 @@ function render() {
   const inside = bots.length > 0 && !['adding', 'step-ready'].includes(now);
   show('logout', true);
   show('nav', inside);
-  show('progress', !bots.length && now !== 'adding');
+  show('to-delete', !terminalOpen && now !== 'adding');
+  show('progress', !bots.length && !['adding', 'delete'].includes(now));
   const step = ['step-machine', 'step-claude', 'step-bot'].indexOf(now);
   [...$('progress').children].forEach((li, i) => {
     li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
     if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
   });
-  for (const [id, on] of [['to-home', now === 'home'], ['to-claude', now === 'step-claude']]) {
+  for (const [id, on] of [['to-home', now === 'home'], ['to-claude', now === 'step-claude'], ['to-delete', now === 'delete']]) {
     if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
-  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, home: renderHome }[now]();
+  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, delete: renderDelete, home: renderHome }[now]();
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button, #nav button')) b.disabled = working || state.machine === 'starting';
   $('login-cancel').disabled = false;
+  for (const b of document.querySelectorAll('#delete button')) b.disabled = working; // doesn't wait for the machine
   go(now, colour, inside);
 }
 
@@ -390,7 +437,7 @@ function makeBot(bot = null) {
 }
 
 function renderReady() {
-  const { claude, chat, bots, signInOpen } = state;
+  const { claude, chats: [chat], bots, signInOpen } = state;
   const { title, url } = CHATS[chat?.surface] ?? { title: 'your chat app' };
   const can = claude.signedIn && signInOpen;
   $('ready-title').textContent = `${made.name} is ready`;
@@ -405,6 +452,30 @@ function renderReady() {
   draw('ready-figure', figure);
   return colour;
 }
+
+const all = (words) => new Intl.ListFormat('en').format(words);
+/** One chat account, so that it can't be taken for another with the same name. The saved name is that of the first one. */
+const chatAccount = ({ surface, workspaceId, id }, name) => `${name ? `${name} on ` : ''}${CHATS[surface]?.title ?? surface}: ${surface === 'slack' ? `member ID ${id}, workspace ID ${workspaceId}` : `user ID ${id}`}`;
+function renderDelete() {
+  const { bots, chats, claude, name } = state;
+  const where = all(chats.map((c) => CHATS[c.surface]?.title ?? c.surface));
+  $('delete-text').textContent = chats.length > 1 ? 'This deletes the one archie account that all of these use:' : 'This deletes the archie account of:';
+  const lines = chats.map((c, i) => chatAccount(c, i ? null : name));
+  if (lines.join('\n') !== [...$('delete-chats').children].map((li) => li.textContent).join('\n')) {
+    $('delete-words').value = ''; // typed for another list
+    $('delete-chats').replaceChildren(...lines.map((textContent) => Object.assign(document.createElement('li'), { textContent })));
+  }
+  $('delete-others').textContent = 'If you use archie from any other chat account, that one is separate and stays.';
+  $('delete-bots').textContent = bots.length ? `${all(bots.map((b) => b.name))}: ${bots.length > 1 ? 'their jobs' : 'its job'}, the chats archie keeps, and anything set to wake ${bots.length > 1 ? 'them' : 'it'}. Work going on now stops.`
+    : 'Everything archie keeps about you. You have no bots.';
+  $('delete-posts').textContent = `Messages already posted in ${where}.`;
+  $('delete-claude').textContent = `Your own Claude account. ${signOutOfClaude(claude)}`;
+  draw('delete-figure', figures.asleep);
+  return 'coral';
+}
+/** Deleting the saved login may not end the sign-in on Claude's side, so the person does that there. */
+const signOutOfClaude = ({ auth }) => (auth === 'api_key' ? 'If you made the API key just for archie, delete it in the Claude Console too. ' : '')
+  + 'If you signed in with your Claude plan, sign archie out in Claude’s settings too: deleting your account here may not end that sign-in.';
 
 function renderHome() {
   const { machine, claude, bots, signInOpen } = state;
@@ -599,11 +670,62 @@ $('ready-more').onclick = () => makeBot();
 $('ready-home').onclick = home;
 $('to-home').onclick = home;
 $('to-claude').onclick = toClaude;
+const toDelete = () => { want = 'delete'; failure = null; finishing = null; $('delete-words').value = ''; notice(); render(); };
+$('to-delete').onclick = toDelete;
+$('delete-cancel').onclick = home;
+$('delete-words').oninput = () => $('delete-words').setCustomValidity('');
+$('delete-form').onsubmit = (e) => {
+  e.preventDefault();
+  const confirm = $('delete-words').value.trim().toLowerCase(); // phones add capitals and spaces
+  if (confirm !== 'delete my account') {
+    $('delete-words').setCustomValidity('Type these words: delete my account');
+    $('delete-words').reportValidity();
+    return;
+  }
+  if (!working) deleteAccount(confirm);
+};
+/** The page is cleared first: from here on the account may be going, also if no answer comes back. */
+async function deleteAccount(confirm) {
+  const { chats } = state; // the ones the page showed
+  const more = signOutOfClaude(state.claude);
+  welcome('', 'Deleting your account…');
+  draw('crew', figures.asleep);
+  const mine = session;
+  const code = await navigator.locks.request(DELETING, async () => {
+    tabs.postMessage('deleting');
+    try {
+      const r = await call('/api/account/delete', { confirm, chats });
+      if (r.deleting === true) {
+        welcome('This can take a while. archie tries to send you a direct message when it’s done. You can close this page.', 'Your account is being deleted.');
+        $('welcome-more').textContent = more;
+        show('welcome-more', true);
+        draw('crew', figures.asleep);
+        tabs.postMessage('ended');
+        return null;
+      }
+      if (typeof r.error !== 'string') throw new Error('not an answer');
+      tabs.postMessage('kept');
+      return r.error;
+    } catch (err) {
+      if (mine !== session) return null;
+      if (err.code === 'signed_out') { welcome(PROBLEMS.signed_out); tabs.postMessage('ended'); return null; }
+      unsure = true;
+      tabs.postMessage('unsure');
+      return 'failed';
+    }
+  });
+  if (!code) return;
+  want = 'delete';
+  await refresh();
+  if (!state) return;
+  problem(code);
+  $('notice').scrollIntoView({ block: 'nearest' });
+}
 $('logout').onclick = async () => { // also while a sign-in or anything else is going on, which it ends
   welcome('', 'Signing out…');
   draw('crew', figures.asleep);
-  try { await call('/api/logout', {}); tabs.postMessage('session'); } catch (err) { await refresh(); if (state) { problem(err.code); return; } }
-  if ($('retry').hidden) { answered(); welcome(OPEN_LINK, 'You’re signed out.'); }
+  try { await call('/api/logout', {}); } catch (err) { await refresh(); if (state) { problem(err.code); return; } }
+  if ($('retry').hidden) { answered(); welcome(OPEN_LINK, 'You’re signed out.'); tabs.postMessage('ended'); }
 };
 window.addEventListener('resize', typed);
 const answer = (add) => () => act(async () => {
@@ -623,6 +745,7 @@ $('adding-no').onclick = answer(false);
 
 const token = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
 const came = new URLSearchParams(location.search).get('problem');
+const account = location.hash === '#account'; // from /archie delete-account
 history.replaceState(null, '', unasked ? '/#add' : '/'); // the link's secret doesn't stay in the address bar or the history
 if (token) {
   welcome('They live in your chat. Give each one a name and a job, then just message it.');
@@ -635,6 +758,7 @@ if (token) {
 } else {
   watchSession();
   const slow = setTimeout(() => { if (shown === null) { greet('', 'One moment…'); draw('crew', figures.asleep); } }, 400);
+  if (account) want = 'delete';
   await refresh();
   clearTimeout(slow);
   if (came) { if (state) problem(came); else stopped(came); }
