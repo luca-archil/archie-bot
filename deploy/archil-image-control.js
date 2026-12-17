@@ -40,6 +40,9 @@ export function createImageControl({ apiKey, region, fetchImage = fetch, wait = 
     async build({ source, registryAuth, marker, onAccepted }) {
       if (!/^[a-f0-9]{64}$/.test(marker)) throw new Error('Invalid image import marker');
       let result = await request('', 'POST', {
+        // Without registry_auth the image is still private to this account from creation: Archil's control plane
+        // (confirmed with Archil, 2026-12-16) makes an image private when it has registry credentials, a Dockerfile
+        // or a start command, and scopes its ID to the account. Every import here sends the start command below.
         source, ...(registryAuth ? { registry_auth: registryAuth } : {}),
         start: { command: 'exec sleep 3600', ready_command: 'true', env: { [markerEnv]: marker } },
       });
