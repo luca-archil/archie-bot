@@ -12,6 +12,8 @@ const PROBLEMS = {
   provider_failed: "We couldn't confirm your account just now. Open the link from your direct message to try again.",
   wrong_account: "You're signed in to a different account than the one this link was sent to. Switch accounts, then open the link again.",
   not_invited: 'archie is only for people who were invited, for now. Whoever runs it can add you. After that, ask archie for a new link in a direct message.',
+  offer_over: 'That question is no longer open, and this page added nothing. To add the account, open the link from archie again, or ask it for a new one.',
+  separate_account: 'That account already has its own archie, so it can’t be added to the one you’re signed in to here. To open its own, use Sign out at the top of this page, then open the link again.',
   signed_out: 'Your session has ended. Ask archie for a new link in a direct message.',
   not_configured: "This part of archie isn't set up yet.",
   gate_closed: "Signing in to Claude isn't open yet. We're still finishing the safety checks on the machines.",
@@ -82,6 +84,7 @@ let timer = 0;
 let working = false;
 let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
 let want = null; // a screen the person asked for: 'claude', 'bot' or 'ready'
+let offer = null; // another chat account that just signed in here: { id, surface, name }
 let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
 let finishing = null; // the name of an unfinished bot being made again
@@ -149,12 +152,12 @@ function forget() {
   clearTimeout(timer);
   if (terminalOpen) $('login-cancel').onclick();
   terminalOpen = null;
-  state = wakes = want = failure = made = finishing = null;
+  state = wakes = want = offer = failure = made = finishing = null;
   working = offline = false;
   unfolded.clear();
   for (const id of ['key', 'bot-name', 'bot-job']) $(id).value = '';
   for (const id of ['bot-templates', 'bots', 'terminal']) $(id).replaceChildren();
-  for (const id of ['doing', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say']) $(id).textContent = '';
+  for (const id of ['doing', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   delete $('bots').dataset.drawn;
 }
@@ -194,6 +197,7 @@ function go(id, colour, inside = false) {
 /** The one screen that fits how far this person is. */
 function screen() {
   const { machine, claude, bots, signInOpen } = state;
+  if (offer) return 'adding';
   if (terminalOpen) return 'step-claude';
   if (machine === 'none' || (machine !== 'ready' && !bots.length)) return 'step-machine';
   if (want === 'ready' && made) return 'step-ready';
@@ -207,10 +211,10 @@ function render() {
   if (!state) return;
   const { bots } = state;
   const now = screen();
-  const inside = bots.length > 0 && now !== 'step-ready';
+  const inside = bots.length > 0 && !['adding', 'step-ready'].includes(now);
   show('logout', true);
   show('nav', inside);
-  show('progress', !bots.length);
+  show('progress', !bots.length && now !== 'adding');
   const step = ['step-machine', 'step-claude', 'step-bot'].indexOf(now);
   [...$('progress').children].forEach((li, i) => {
     li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
@@ -220,10 +224,17 @@ function render() {
     if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
-  const colour = { 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, home: renderHome }[now]();
+  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, home: renderHome }[now]();
   for (const b of document.querySelectorAll('main button, #nav button')) b.disabled = working || state.machine === 'starting';
   $('login-cancel').disabled = false;
   go(now, colour, inside);
+}
+
+function renderAdding() {
+  const service = CHATS[offer.surface]?.title ?? 'chat';
+  $('adding-text').textContent = `Add the ${service} account ${offer.name ? `“${offer.name}”` : 'you just signed in to'} to the archie you’re signed in to here? It will reach the same bots, and can do everything you can.`;
+  draw('adding-figure', figures.bots[0].figure);
+  return 'lilac';
 }
 
 function renderMachine() {
@@ -509,8 +520,18 @@ $('logout').onclick = async () => { // also while a sign-in or anything else is 
   if ($('retry').hidden) welcome(OPEN_LINK, 'You’re signed out.');
 };
 window.addEventListener('resize', typed);
+const answer = (add) => () => act(async () => {
+  const { id, surface } = offer;
+  offer = null; // answered once, whatever comes of it
+  await call('/api/adding', { add, id });
+  notice(add ? `Added. Your bots now answer you in ${CHATS[surface]?.title ?? 'that chat'} too.`
+    : 'Not added. To give that account its own archie, use Sign out at the top of this page, then open the link again.');
+});
+$('adding-yes').onclick = answer(true);
+$('adding-no').onclick = answer(false);
 
 const token = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
+const adding = location.hash === '#add';
 const came = new URLSearchParams(location.search).get('problem');
 history.replaceState(null, '', '/'); // the link's secret doesn't stay in the address bar or the history
 if (token) {
@@ -526,4 +547,16 @@ if (token) {
   await refresh();
   clearTimeout(slow);
   if (came) { if (state) problem(came); else stopped(came); }
+  if (adding && state) await askToAdd();
+}
+
+/** Someone signed in here has just signed in to another chat account: add it to the same archie? */
+async function askToAdd() {
+  const mine = session;
+  try {
+    const found = await call('/api/adding');
+    if (mine !== session) return;
+    offer = found;
+    render();
+  } catch (err) { if (mine === session) problem(err.code); }
 }
