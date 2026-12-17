@@ -13,7 +13,9 @@ import { missing, playIn, scenario, wording } from './pieces.js';
 const [KIM, LEE, MAX, LOU] = ['U2', 'U3', 'U4', 'U5'];
 const needs = ['G', 'W', 'L', 'L2'];
 const here = (p) => !missing([p]).length; // facts and tools are part of it once those pieces are here
-const [DELETE, YES] = wording.deleteAccount;
+const [DELETE, yes] = wording.deleteAccount;
+/** What the page sends: the words, and the chat accounts it showed. */
+const confirmed = async (browser) => yes((await browser.state()).chats);
 const apiKey = (name) => `sk-ant-api03-${name.repeat(12)}`.slice(0, 80);
 let w;
 let vault;
@@ -119,11 +121,13 @@ let lee;
 scenario('deleting an account needs the exact words, from the page itself, and only for yourself', { needs, base: true }, async () => {
   lee = await settleIn(LEE);
   const mine = await belongings(LEE);
+  const YES = await confirmed(lee.browser);
   const refused = async (body, from) => {
     const r = await lee.browser.try(DELETE, body, from);
     assert.ok(r.status < 500 && r.body?.error, `${JSON.stringify(body)} from ${from ?? 'the page'}: HTTP ${r.status} ${JSON.stringify(r.body)}`);
   };
-  for (const body of [{}, { confirm: '' }, { confirm: true }, { confirm: 'yes' }, { confirm: `${YES.confirm}s` }]) await refused(body);
+  for (const body of [{}, { confirm: '' }, { confirm: true }, { ...YES, confirm: 'yes' }, { ...YES, confirm: `${YES.confirm}s` },
+    { confirm: YES.confirm }, { ...YES, chats: [] }, { ...YES, chats: [...YES.chats, { ...YES.chats[0], id: KIM }] }]) await refused(body);
   await refused(YES, 'https://elsewhere.e2e.test');
   const other = await userId(KIM);
   for (const name of ['id', 'userId', 'user_id']) await refused({ ...YES, [name]: other });
@@ -136,6 +140,7 @@ scenario('deleting an account needs the exact words, from the page itself, and o
 
 scenario('deleting an account goes on after a crash at every step, and leaves nothing', { needs, timeout: 600_000 }, async () => {
   const oldLink = await linkFor(LEE);
+  const sure = await confirmed(lee.browser);
   const from = w.slack.messages.length;
   await w.deliver(w.slack.dmFrom(LEE, 'notes take 200 seconds over this'));
   const work = await until(() => [...w.archil.processes.values()].find((p) => p.sandboxId === lee.sandbox && p.handle), 'a bot at work');
@@ -156,7 +161,7 @@ scenario('deleting an account goes on after a crash at every step, and leaves no
     const crashed = w.crashWhen(done, what);
     crashed.catch(() => {}); // awaited below
     if (i) await w.start().catch((err) => { if (!/ended while starting/.test(err.message)) throw err; }); // it may be that quick
-    else await lee.browser.try(DELETE, YES).catch(() => {}); // the app dies before it can answer
+    else await lee.browser.try(DELETE, sure).catch(() => {}); // the app dies before it can answer
     await crashed;
     await w.timePasses();
     if (!i) {
@@ -198,7 +203,7 @@ scenario('deleting an account finishes after Archil failed 11 times, and loses n
   };
   w.archil.failing.deletes = true;
   try {
-    assert.deepEqual(await max.browser.post(DELETE, YES), { deleting: true });
+    assert.deepEqual(await max.browser.post(DELETE, await confirmed(max.browser)), { deleting: true });
     await until(async () => {
       await soon();
       return (await one("SELECT attempts FROM chores WHERE user_id = $1 AND kind = 'delete_user'", [max.id])).attempts > 11;
@@ -254,7 +259,7 @@ scenario("deleting an account stops, and removes nothing, if a disk isn't the re
   const logFrom = w.log.length;
   const from = w.slack.messages.length;
   w.archil.fake.disks.get(lou.login).name = 'someone-elses-disk'; // the last one to go, so the check has to come first
-  await lou.browser.post(DELETE, YES);
+  await lou.browser.post(DELETE, await confirmed(lou.browser));
   await until(() => wording.mismatchLog.test(w.log.slice(logFrom)), 'a line for the operator');
   await makeDue(lou.id);
   await w.say(LOU, 'notes are you there', wording.deleting);

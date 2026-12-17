@@ -42,15 +42,15 @@ async function open(answers, browser = new Set()) {
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', script)(
+  await new AsyncFunction('window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', script)(
     window, figures, () => {}, document, BroadcastChannel,
-    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test' }, { replaceState() {} }, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal);
+    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test' }, { replaceState() {} }, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } });
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
   return { $, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
 }
 const stateOf = (name) => ({ body: {
-  machine: 'ready', claude: { auth: 'login', signedIn: true, checkedAt: null }, bots: [{ name: 'notes', job: 'x', ready: true }], maxBots: 3, signInOpen: true, ownKeyOpen: false, templates: [{ id: 'notes', title: 'Notes', job: 'x' }],
+  machine: 'ready', chats: [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }], claude: { auth: 'login', signedIn: true, checkedAt: null }, bots: [{ name: 'notes', job: 'x', ready: true }], maxBots: 3, signInOpen: true, ownKeyOpen: false, templates: [{ id: 'notes', title: 'Notes', job: 'x' }],
   memory: { facts: [{ id: '1', text: `${name} is tall`, bot: 'notes' }], suggestions: [{ id: '2', text: `${name} is loud`, bot: 'notes' }] },
 } });
 const signedOut = { status: 401, body: { error: 'signed_out' } };
@@ -150,6 +150,7 @@ test('a tab out of sight holds no facts, and shows them again only after asking 
   let late;
   answers.state = () => new Promise((r) => { late = r; });
   page.show(true);
+  await tick(); // it asks once no tab is deleting the account
   assert.equal(page.$('memory').hidden, true);
   late(stateOf('Kim'));
   for (let i = 0; i < 20; i++) await tick();

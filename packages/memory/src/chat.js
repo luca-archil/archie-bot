@@ -11,7 +11,7 @@ const SAID = {
 
 /** @returns {{ text: string, buttons: import('@archie/core').Button[] }}  checkFact() keeps backticks out, so the fact shows as it is */
 export const suggestionCard = ({ id, bot, text }) => ({
-  text: `${bot ?? 'One of your bots'} suggests that all your bots know this about you:\n\`${text}\`\nNothing is shared unless you save it. Saved, your bots can use it anywhere you call them, including channels where others read their answers.`,
+  text: `${bot ?? 'One of your bots'} suggests that all your bots know this about you:\n\`${text}\`\nNothing is shared unless you save it. Saved, your bots can use it anywhere you call them, including channels where others read their answers. When a bot uses a tool you connected, it may send what you saved to the company behind that tool. Forgetting it here doesn't erase their copy.`,
   buttons: [{ action: `fact:save:${id}`, label: 'Save', style: 'primary' }, { action: `fact:discard:${id}`, label: 'Discard' }],
 });
 

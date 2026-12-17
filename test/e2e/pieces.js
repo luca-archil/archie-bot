@@ -31,7 +31,7 @@ export const wording = {
   connect: ['/api/connections', { name: 'notebook', url: 'https://tools.example.com/mcp', key: 'e2e-tool-key-123456' }],
   disconnect: ['/api/connections/remove', { name: 'notebook' }],
   enable: (bot) => ['/api/connections/enable', { name: 'notebook', bot }],
-  deleteAccount: ['/api/account/delete', { confirm: 'delete my account' }],
+  deleteAccount: ['/api/account/delete', (chats) => ({ confirm: 'delete my account', chats })],
   deleting: /Your account is being deleted/,
   gone: /Your archie account is gone\./,
   slow: /longer/i, // to the person, once, after 10 tries
