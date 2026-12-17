@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Step 4's repro: on a test Archil account, create a user with 2 bots, run the fake-claude runner in the
-// user's sandbox for each, pause and resume, delete everything, and check nothing is left. Prints a JSON report
+// user's sandbox for each, pause and resume, then stop the sandbox and retain its disks. Prints a JSON report
 // with timings, including cold wake (resume from pause) and cold start (start from stopped).
 //
 // For real it is run by shared-account.mjs, which puts a guard in front of Archil; it refuses to run without one.
@@ -17,6 +17,7 @@ import {
 } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 import { uncheckedArgv, withMountCheck } from './lib/mount-check.mjs';
+import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
 
 const { values } = parseArgs({ options: { fake: { type: 'boolean', default: false }, out: { type: 'string' } } });
 if (!values.fake && (!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ARCHIE_GUARD_URL ?? '') || !process.env.ARCHIE_SANDBOX_IMAGE_ID || !process.env.ARCHIE_IDS)) {
@@ -106,22 +107,16 @@ try {
 } catch (err) {
   report.error = err.message;
 } finally {
-  // Cleanup always runs, by recorded ids only.
-  const recorded = { ...(await store.getUser(userId)), bots: await store.listBotDisks(userId) };
+  const { sandboxId, homeDiskId, profileDiskId } = await store.getUser(userId);
+  const botsOnDisk = await store.listBotDisks(userId);
+  report.retainedDiskIds = [homeDiskId, profileDiskId, ...botsOnDisk.map(({ diskId }) => diskId)].filter(Boolean);
+  report.sandboxId = sandboxId ?? null;
   try {
-    if (prov) report.deleted = await time('delete everything', () => prov.deleteUser(userId));
+    await time('stop rehearsal sandbox', () => stopRehearsalSandbox(api, sandboxId, names.sandbox(userId)));
   } catch (err) {
     report.ok = false;
     report.cleanupError = err.message;
   }
-  const left = [];
-  for (const id of [recorded.homeDiskId, recorded.profileDiskId, ...recorded.bots.map((b) => b.diskId)].filter(Boolean)) {
-    if (await api.getDisk(id)) left.push(`disk ${id}`);
-  }
-  if (recorded.sandboxId && await api.getSandbox(recorded.sandboxId)) left.push(`sandbox ${recorded.sandboxId}`);
-  for (const s of await api.listSandboxesByLabels({ repro: tag })) left.push(`sandbox ${s.id} (by label)`);
-  report.leftBehind = left;
-  if (left.length) report.ok = false;
 }
 
 // Last, and whatever the results above say.

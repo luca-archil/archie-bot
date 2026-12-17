@@ -160,11 +160,15 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
     if (reserved.has(name) || journal.entries.some((e) => e.op === 'intent' && e.kind === kind && e.name === name)) refuse(`${kind} ${name} was already requested once`);
     reserved.add(name);
   };
-  /** Our sandbox as it is now: still ours by name, and mounting only our disks. No mount list is not "no mounts". Returns the mounts, whole, to compare. */
-  const checkLive = async (id) => {
+  const readOwnedSandbox = async (id) => {
     const res = await call('GET', `${target}/api/sandboxes/${id}`);
     const s = res.status === 200 ? dataOf(await res.text()) : null;
     if (!isObject(s) || s.sandbox_id !== id || s.name !== journal.nameOf('sandbox', id)) refuse(`sandbox ${id} could not be checked before use`);
+    return s;
+  };
+  /** The sandbox must mount only disks from this run before the guard lets code execute. */
+  const checkLive = async (id) => {
+    const s = await readOwnedSandbox(id);
     if (!Array.isArray(s.mounts)) refuse(`sandbox ${id} could not be checked before use: no mount information`);
     for (const m of s.mounts) {
       if (!isObject(m) || typeof m.disk_id !== 'string') refuse(`sandbox ${id} could not be checked before use: malformed mount`);
@@ -394,6 +398,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       } else if (m[2] === 'start') refuse('a start must list its mounts');
       let mounted;
       if (['start', 'resume', 'connections'].includes(m[2])) { mounted = await checkLive(m[1]); canCreate(); }
+      if (m[2] === 'stop') { await readOwnedSandbox(m[1]); canWrite(); }
       const r = await pass(upstream);
       if (m[2] === 'connections' && r.status < 300) {
         // Looked at again before the token is handed over. A change after this moment is
@@ -412,6 +417,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       canWrite();
       const kind = m[1] === 'disks' ? 'disk' : 'sandbox';
       mine(kind, m[2]);
+      if (kind === 'disk') refuse('disk storage is retained after rehearsals');
       const r = await pass(upstream);
       // Recorded as gone only on an answer that says so. Otherwise it stays listed as left behind.
       const gone = r.status === 204 || (r.status === 200 && parse(r.text)?.success === true) || (r.status === 404 && parse(r.text)?.success === false);
