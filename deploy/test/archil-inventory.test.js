@@ -12,13 +12,17 @@ import { allowed, shown, startGate, takeInventory } from '../archil-inventory.js
 const KEY = 'stand-in-key-0123456789';
 
 // A stand-in for Archil that records every request it gets.
-async function fakeArchil(t, { fail, more } = {}) {
+async function fakeArchil(t, { fail, more, odd } = {}) {
   const seen = [];
   const server = http.createServer((req, res) => {
     seen.push({ method: req.method, url: req.url, auth: req.headers.authorization });
     const u = new URL(req.url, 'http://x');
     const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
     if (fail && u.pathname === fail) return send(500, { success: false, error: `boom on ${u.pathname} with ${KEY}` });
+    if (odd && u.pathname === odd.path) {
+      const data = u.pathname === '/api/apps/postgres/instances' ? { instances: [], next_cursor: 'more' } : u.pathname === '/api/sandboxes' ? { sandboxes: [], next_cursor: 'more' } : [];
+      return send(odd.status, { success: true, data });
+    }
     const page = (body) => (more && u.pathname === more ? { ...body, nextCursor: 'more' } : body);
     const disk = (id) => ({ id, name: `name-${id}`, organization: 'org', status: 'ready', provider: 'aws', region: 'aws-us-west-2', createdAt: '2026-01-01T00:00:00Z' });
     if (u.pathname === '/api/disks') {
@@ -154,7 +158,7 @@ test('errors name no disk', async (t) => {
   const err = await takeInventory({ env: { ARCHIL_API_KEY: KEY }, dir, upstream }).catch((e) => e);
   assert.match(err.message, /no file was saved/);
   assert.ok(!err.message.includes('dsk-') && !err.message.includes('boom') && !err.message.includes(KEY), err.message);
-  assert.equal(err.message, 'The listing failed, so no file was saved: Archil answered HTTP 500');
+  assert.equal(err.message, 'The listing failed, so no file was saved: /api/disks/<id>/services answered HTTP 500');
   assert.equal(err.cause, undefined, 'the SDK error is not passed along');
   assert.equal(shown('/api/disks/dsk-1/services'), '/api/disks/<id>/services');
 });
@@ -192,4 +196,33 @@ test('the command prints only its own fixed messages', async (t) => {
   const none = await run({});
   assert.equal(none.stderr, 'ARCHIL_API_KEY is not set: set it in this terminal first. Nothing was read.\n');
   assert.equal((await run({ ARCHIL_API_KEY: KEY }, ['--x'])).stderr, 'This command takes no arguments.\n');
+});
+
+test('only a plain 200 counts: a 206 or another success saves nothing', async (t) => {
+  for (const [p, status] of [['/api/apps/postgres/instances', 206], ['/api/apps/postgres/instances', 203], ['/api/sandboxes', 206], ['/api/disks', 206], ['/api/disks/dsk-0000000000000002/services', 206], ['/api/disks', 304]]) {
+    const { upstream } = await fakeArchil(t, { odd: { path: p, status } });
+    const dir = await folder(t);
+    const err = await takeInventory({ env: { ARCHIL_API_KEY: KEY }, dir, upstream }).catch((e) => e);
+    assert.ok(err instanceof Error, `${p} ${status} must fail`);
+    assert.match(err.message, new RegExp(`answered HTTP ${status}.*no file was saved|no file was saved.*answered HTTP ${status}`), err.message);
+    assert.ok(!err.message.includes('dsk-'), err.message);
+    assert.deepEqual(await readdir(dir), []);
+  }
+});
+
+test('requests the gate cannot read are refused, not thrown', async (t) => {
+  const { upstream, seen } = await fakeArchil(t);
+  const gate = await startGate({ upstream, apiKey: KEY });
+  t.after(() => gate.close());
+  const { origin, pathname: prefix } = new URL(gate.base);
+  const raw = (target) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: new URL(origin).port, method: 'GET', path: target }, (res) => { res.resume(); resolve(res.statusCode); });
+    req.on('error', reject); req.end();
+  });
+  for (const target of [`${prefix}/api/disks?%E0%A4%A=1`, `${prefix}/%`, `${prefix}/api/disks/%ZZ/services`]) {
+    assert.ok([403].includes(await raw(target)), target);
+  }
+  assert.equal(await raw(`${prefix}/api/disks?limit=1`), 200, 'the gate is still up');
+  assert.equal(allowed('GET', undefined), null);
+  assert.ok(seen.every((r) => r.url === '/api/disks?limit=1'));
 });

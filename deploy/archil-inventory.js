@@ -35,10 +35,18 @@ export const shown = (pathname) => pathname.replace(/^\/api\/disks\/[^/]+/, '/ap
 
 /** The request as a URL relative to the gate, or null when it isn't one of the listings. */
 export function allowed(method, rawUrl, prefix = '') {
-  if (method !== 'GET' || !rawUrl.startsWith(`${prefix}/`) || rawUrl.startsWith(`${prefix}//`)) return null;
-  const url = new URL(rawUrl.slice(prefix.length), 'http://gate');
-  if (url.origin !== 'http://gate') return null;
-  return LISTINGS.some((p) => p.test(url.pathname)) && [...url.searchParams.keys()].every((k) => QUERY.has(k)) ? url : null;
+  if (method !== 'GET' || typeof rawUrl !== 'string' || !rawUrl.startsWith(`${prefix}/`) || rawUrl.startsWith(`${prefix}//`)) return null;
+  try {
+    const url = new URL(rawUrl.slice(prefix.length), 'http://gate');
+    if (url.origin !== 'http://gate') return null;
+    return LISTINGS.some((p) => p.test(url.pathname)) && [...url.searchParams.keys()].every((k) => QUERY.has(k)) ? url : null;
+  } catch { return null; }
+}
+
+/** Where a refused request went, for messages: never its query, never a disk id. */
+function where(rawUrl, prefix) {
+  if (!rawUrl?.startsWith(`${prefix}/`)) return 'outside the gate';
+  try { return shown(new URL(rawUrl.slice(prefix.length), 'http://gate').pathname); } catch { return 'an unreadable path'; }
 }
 
 /** A gate on 127.0.0.1 that forwards allowed GETs to `upstream` with the key, and refuses the rest. */
@@ -48,25 +56,41 @@ export async function startGate({ upstream = CONTROL, apiKey, fetchUpstream = fe
   const prefix = `/${randomBytes(16).toString('hex')}`;
   const refused = [];
   const incomplete = [];
+  const failed = [];
+  const fail = (res, why) => {
+    failed.push(why);
+    res.writeHead(502, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: 'the inventory gate stopped this answer' }));
+  };
   const refuse = (res, why) => {
     refused.push(why);
     res.writeHead(403, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ success: false, error: 'refused: this inventory only reads' }));
   };
   const server = http.createServer(async (req, res) => {
-    const body = [];
-    for await (const part of req) body.push(part);
-    const url = allowed(req.method, req.url, prefix);
-    if (!url || Buffer.concat(body).length) return refuse(res, `${req.method} ${req.url.startsWith(prefix) ? shown(new URL(req.url.slice(prefix.length), 'http://gate').pathname) : 'outside the gate'}`);
-    const dest = new URL(url.pathname + url.search, origin);
-    if (dest.origin !== origin) return refuse(res, `${req.method} ${shown(url.pathname)}`);
+    let url;
+    try {
+      const body = [];
+      for await (const part of req) body.push(part);
+      url = allowed(req.method, req.url, prefix);
+      if (!url || Buffer.concat(body).length) return refuse(res, `${req.method} ${where(req.url, prefix)}`);
+      const dest = new URL(url.pathname + url.search, origin);
+      if (dest.origin !== origin) return refuse(res, `${req.method} ${shown(url.pathname)}`);
+      url.dest = dest;
+    } catch {
+      if (!res.headersSent) return refuse(res, 'an unreadable request');
+      return undefined;
+    }
+    const dest = url.dest;
     try {
       const answer = await fetchUpstream(dest.href, {
         method: 'GET', headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
         redirect: 'manual', signal: AbortSignal.timeout(60_000),
       });
       const raw = Buffer.from(await answer.arrayBuffer());
-      if (answer.status === 200 && ONE_PAGE.some((p) => p.test(url.pathname))) {
+      // Only a plain 200 counts as a listing: a 206 or any other answer could be part of one.
+      if (answer.status !== 200) return fail(res, `${shown(url.pathname)} answered HTTP ${answer.status}`);
+      if (ONE_PAGE.some((p) => p.test(url.pathname))) {
         let parsed = null;
         try { parsed = JSON.parse(raw.toString('utf8')); } catch { /* the SDK reports it */ }
         if (parsed?.nextCursor || parsed?.next_cursor || parsed?.data?.nextCursor || parsed?.data?.next_cursor) incomplete.push(shown(url.pathname));
@@ -80,7 +104,7 @@ export async function startGate({ upstream = CONTROL, apiKey, fetchUpstream = fe
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}${prefix}`;
-  return { base, refused, incomplete, close: () => new Promise((resolve) => server.close(resolve)) };
+  return { base, refused, incomplete, failed, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
 /** A message of our own, safe to print. Anything else is printed as a fixed line. */
@@ -137,11 +161,12 @@ export async function takeInventory({ env = process.env, dir = join(homedir(), '
     found = await listAccount({ base: gate.base });
   } catch (err) {
     // The SDK's message can name a disk: say only where it failed.
-    const why = gate.refused.length ? `refused ${gate.refused.join(', ')}` : Number.isInteger(err?.status) ? `Archil answered HTTP ${err.status}` : 'Archil gave no usable answer';
+    const why = gate.refused.length ? `refused ${gate.refused.join(', ')}` : gate.failed.length ? gate.failed[0] : Number.isInteger(err?.status) ? `Archil answered HTTP ${err.status}` : 'Archil gave no usable answer';
     // The SDK error is left out on purpose: its message can carry what Archil said.
     throw new Stop(`The listing failed, so no file was saved: ${why}`);
   } finally { await gate.close(); }
   if (gate.refused.length) throw new Stop(`Refused ${gate.refused.join(', ')}; no file was saved`);
+  if (gate.failed.length) throw new Stop(`${gate.failed[0]}; no file was saved`);
   if (gate.incomplete.length) throw new Stop(`Archil gave more than one page for ${[...new Set(gate.incomplete)].join(', ')}, which this command can't read whole; no file was saved`);
   const at = now().toISOString();
   const inventory = {
