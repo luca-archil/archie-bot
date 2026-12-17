@@ -67,3 +67,10 @@ test('the release start command migrates before it starts archie', async () => {
   assert.ok(migrate > 0 && migrate < source.indexOf("import('./start.js')"));
   assert.ok(source.indexOf("entry === 'start'") < migrate);
 });
+
+test('a connect timeout without a code is logged as a timeout, without its message', async () => {
+  const s = stand({ failures: 1, error: new Error(`Connection terminated due to connection timeout (${URL_WITH_SECRET})`) });
+  await migrateOnStart(s.options);
+  assert.match(s.lines[0], /attempt 1 of 4 failed \(timeout\)/);
+  assert.ok(!s.lines.join('\n').includes('stand-in-secret'));
+});

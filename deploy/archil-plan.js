@@ -143,7 +143,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   const names = hostingNames(cfg);
   const recorded = Object.entries(state.entries ?? {}).map(([slot, item]) => [slot, item.kind, item.name, item.id, item.createdAt]);
   const unused = state.entries?.image;
-  const setsAside = action === 'create' && unused && unused.source !== cfg.source && !state.entries.app && !state.entries.keeper;
+  const setsAside = action === 'create' && unused && unused.source !== cfg.source && !state.entries.app && !state.entries.keeper && !state.entries.replacementImage;
   const plan = {
     action, mode: cfg.mode, deployment: cfg.deployment, region: cfg.region,
     release: revision, record: resolve(recordFile), source: cfg.source, keeper: cfg.keeper,

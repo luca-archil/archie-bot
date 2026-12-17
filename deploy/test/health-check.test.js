@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { checkHealth, HEALTH_MARGIN_MS, HEALTH_WINDOW_MS } from '../health-check.js';
+import { MIGRATION_LIMITS, MIGRATION_WORST_CASE_MS } from '../migrate-on-start.js';
+
+// A clock that only moves when the check waits or a request takes its time.
+function service({ healthyAfterMs = Infinity, requestMs = 4000 } = {}) {
+  let clock = 0;
+  const seen = [];
+  return {
+    seen, elapsed: () => clock,
+    options: {
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+      async fetchHealth(url, options) {
+        seen.push(url);
+        assert.equal(options.redirect, 'error');
+        if (clock < healthyAfterMs) { clock += requestMs; throw new Error('not listening yet'); }
+        return new Response(JSON.stringify({ ok: true }), { headers: { 'x-archie-release': 'build-1' } });
+      },
+    },
+  };
+}
+
+test('the health window outlasts the slowest start migration with a margin', () => {
+  assert.equal(MIGRATION_WORST_CASE_MS,
+    MIGRATION_LIMITS.attempts * MIGRATION_LIMITS.connectTimeoutMs + (MIGRATION_LIMITS.attempts - 1) * MIGRATION_LIMITS.waitMs);
+  assert.ok(HEALTH_MARGIN_MS >= 60_000);
+  assert.equal(HEALTH_WINDOW_MS, MIGRATION_WORST_CASE_MS + HEALTH_MARGIN_MS);
+});
+
+test('a service that only answers once its slowest migration is done still counts as healthy', async () => {
+  const s = service({ healthyAfterMs: MIGRATION_WORST_CASE_MS + 30_000 });
+  assert.equal(await checkHealth('https://app.example', 'build-1', s.options), true);
+  assert.ok(s.seen.every((url) => url === 'https://app.example/healthz'));
+});
+
+test('a service that never answers fails once the window has passed, and not long after', async () => {
+  const s = service();
+  assert.equal(await checkHealth('https://app.example', 'build-1', s.options), false);
+  assert.ok(s.elapsed() >= HEALTH_WINDOW_MS);
+  assert.ok(s.elapsed() < HEALTH_WINDOW_MS + 10_000);
+});
+
+test('an answer from another release is not healthy', async () => {
+  const s = service({ healthyAfterMs: 0 });
+  assert.equal(await checkHealth('https://app.example', 'build-2', { ...s.options, windowMs: 20_000 }), false);
+});

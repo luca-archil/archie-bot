@@ -8,9 +8,17 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 // Only the error's kind is ever shown: a driver message can repeat parts of the connection string, and Node prints an
 // error's cause along with it, so the caught error is deliberately not attached to the one thrown.
-const kind = (error) => error?.code || error?.name || 'Error';
+// A connect timeout from pg has no code, so it gets a fixed word; the message is only matched, never shown.
+const kind = (error) => error?.code || (/timeout/i.test(error?.message ?? '') ? 'timeout' : error?.name || 'Error');
 
-export async function migrateOnStart({ databaseUrl, connect, migrateUp, attempts = 4, connectTimeoutMs = 60_000, waitMs = 5000, sleep = delay, log = console.log }) {
+export const MIGRATION_LIMITS = Object.freeze({ attempts: 4, connectTimeoutMs: 60_000, waitMs: 5000 });
+// The longest a start can wait for its database before it serves /healthz or gives up (the migration steps themselves
+// come on top, and setup's health window leaves a margin for them: deploy/health-check.js).
+export const MIGRATION_WORST_CASE_MS = MIGRATION_LIMITS.attempts * MIGRATION_LIMITS.connectTimeoutMs
+  + (MIGRATION_LIMITS.attempts - 1) * MIGRATION_LIMITS.waitMs;
+
+export async function migrateOnStart({ databaseUrl, connect, migrateUp, attempts = MIGRATION_LIMITS.attempts,
+  connectTimeoutMs = MIGRATION_LIMITS.connectTimeoutMs, waitMs = MIGRATION_LIMITS.waitMs, sleep = delay, log = console.log }) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   let failure;
   for (let attempt = 1; attempt <= attempts; attempt++) {

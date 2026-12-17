@@ -465,6 +465,9 @@ test('a setup that stopped before the service resumes on the recorded disks and 
   const next = { ...f.cfg, source: `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${'b'.repeat(64)}` };
   const preview = hostingPlan({ action: 'create', cfg: next, state: stopped, recordFile: 'record.json', revision: 'r' });
   assert.match(preview.image, new RegExp(`recorded image ${before.image.id} runs nowhere and stays retained, never deleted`));
+  // The preview never promises a set-aside that create would refuse.
+  const midUpdate = { ...stopped, entries: { ...stopped.entries, replacementImage: before.image } };
+  assert.equal(hostingPlan({ action: 'create', cfg: next, state: midUpdate, recordFile: 'record.json', revision: 'r' }).image, undefined);
   const journal = authenticatedRecord(f.storage, next);
   await f.deployment(next, journal).controller.create({ ...next, env });
 
