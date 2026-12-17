@@ -589,7 +589,7 @@ test('once the install request has left, the pending marker can never be cleared
     })).create({ ...f.cfg, env: {} }));
     const pending = await f.record.read();
     assert.deepEqual([pending.pending, pending.install.slot, pending.install.sent], ['app', 'app', true]);
-    assert.throws(() => clearPlan(f, pending), /request was sent/);
+    assert.throws(() => clearPlan(f, pending), /may have been sent/);
     const writes = f.writes.length;
     assert.equal(await refusedWith(f.deployment().controller.clearPending()), 'REQUEST_SENT');
     assert.deepEqual(await f.record.read(), pending);
@@ -622,19 +622,24 @@ test('a marker left by a guard refusal before the request is cleared on the list
   assert.equal((await f.record.read()).install, undefined);
 });
 
-test('a record from before the mark is cleared only when no service has the planned name, and says so', async () => {
+test('a record without the pre-send mark is never cleared: older records, another slot, or an installSent mark', async () => {
   const f = fixture(HEALTH_ONLY);
   const { install, ...legacy } = await refusedBeforeRequest(f);
   assert.equal(install.sent, false);
-  await f.record.write(legacy);
-  assert.equal(clearPlan(f, legacy).installRequest, 'not recorded: the record predates this mark');
-  const data = f.disks.get(legacy.entries.data.id);
-  const made = await data.services.install({ name: f.names.app });
-  assert.ok(['SERVICE_NAME_IN_USE', 'SERVICE_EXISTS'].includes(await refusedWith(f.deployment().controller.clearPending())));
-  assert.equal((await f.record.read()).pending, 'app');
-  await data.services.delete(made.id);
-  const { cleared } = await f.deployment().controller.clearPending();
-  assert.equal(cleared.requestSent, 'not recorded');
+  for (const variant of [
+    legacy,
+    { ...legacy, install: { slot: 'keeper', sent: false } },
+    { ...legacy, install, installSent: { slot: 'app', at: new Date(0).toISOString() } },
+    { ...legacy, installSent: { slot: 'app', at: new Date(0).toISOString() } },
+    { ...legacy, install: { slot: 'app' } },
+  ]) {
+    await f.record.write(variant);
+    assert.throws(() => clearPlan(f, variant), /may have been sent/);
+    assert.equal(await refusedWith(f.deployment().controller.clearPending()), 'REQUEST_SENT');
+    assert.equal((await f.record.read()).pending, 'app');
+  }
+  await f.record.write({ ...legacy, install });
+  assert.equal((await f.deployment().controller.clearPending()).cleared.requestSent, 'no');
 });
 
 test('the absence evidence needs a service list Archil actually returned', async () => {

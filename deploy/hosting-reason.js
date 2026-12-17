@@ -20,7 +20,7 @@ export const REASONS = Object.freeze([
   'INSTALL_RESULT', // Archil's answer to the install does not identify the planned service
   'PENDING_SLOT', // nothing to clear: the record holds no pending service, or it was already recorded
   'SERVICE_EXISTS', // the pending service exists on the owner disk, so the marker stays
-  'REQUEST_SENT', // the install request left: no listing can prove Archil won't still make the service
+  'REQUEST_SENT', // the install request may have left: no listing can prove Archil won't still make the service
 ]);
 
 // Archil's documented error codes (docs.archil.com API reference) and the usual HTTP ones.

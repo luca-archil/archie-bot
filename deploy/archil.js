@@ -215,12 +215,12 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const value = await record.read();
     const slot = value.pending;
     if (!['app', 'keeper'].includes(slot) || value[slot] || value.pendingIdentity) throw new HostingRefusal('PENDING_SLOT');
-    // A request that left may still be carried out later, so no listing clears it. Records from before the mark
-    // say neither; their plan shows that, and the approvers decide.
-    const install = value.install?.slot === slot ? value.install : null;
-    if (install && install.sent !== false) throw new HostingRefusal('REQUEST_SENT');
+    // A request that left may still be carried out later, so no listing clears it. Only the sealed record's own
+    // mark that the guard stopped before the request lets a marker go; a record without that mark (older records,
+    // a mark for another slot, or #47's installSent) is fenced, since its request may have left.
+    if (!(value.install?.slot === slot && value.install.sent === false && !value.installSent)) throw new HostingRefusal('REQUEST_SENT');
     await resources.preflight();
-    const evidence = { ...await resources.pendingServiceAbsent(slot), requestSent: install ? 'no' : 'not recorded' };
+    const evidence = { ...await resources.pendingServiceAbsent(slot), requestSent: 'no' };
     delete value.pending;
     delete value.install;
     value.clearedPending = [...(Array.isArray(value.clearedPending) ? value.clearedPending : []), evidence];
