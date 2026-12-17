@@ -34,6 +34,30 @@ const PROBLEMS = {
   confirmation_required: 'To delete your account, type the words exactly: delete my account.',
   accounts_changed: 'The chat accounts in your archie have changed, so nothing was deleted. Look at the list below, then type the words again.',
   failed: 'Something went wrong on our side. Try again in a minute.',
+  // About tools. A code that isn't here means the same as above.
+  tool_not_open: "Connecting your own tools isn't open to you yet.",
+  tool_bad_name: 'Give the tool one short word as its name, like docs: lowercase letters, numbers and dashes, starting with a letter.',
+  tool_bad_address: "That address can't be used. It has to be a public web address that starts with https://.",
+  tool_not_https: 'The address has to start with https://.',
+  tool_reserved_address: "That address is one archie uses itself, so it can't be a tool.",
+  tool_key_in_address: 'Put the key in the key field, not in the name or the address.',
+  tool_bad_key: "That doesn't look like a key. It has at least 8 characters and no spaces.",
+  tool_needs_key: 'That tool needs a key. Make one there, then paste it in the key field.',
+  tool_no_issuer: "That tool's sign-in isn't supported yet. If it can give you a key, connect it with that.",
+  tool_no_sign_in: "That tool doesn't let archie sign in. If it can give you a key, connect it with that.",
+  tool_no_answer: "That tool didn't answer. Check the address, or try again in a few minutes.",
+  tool_not_a_tool: "There is no tool archie can use at that address. Check it in the tool's help pages.",
+  tool_name_taken: 'You already have a tool with that name at another address. Pick another name, or disconnect that one first.',
+  tool_address_taken: 'You already have a tool at that site. Disconnect it first.',
+  tool_too_many: 'You have the most tools you can have. Disconnect one first.',
+  tool_being_removed: 'A tool with that name is still being disconnected. Try again in a minute.',
+  tool_changed: 'Something changed in the meantime. Look at the list, then try again.',
+  tool_not_found: "That tool isn't connected any more.",
+  tool_no_such_bot: "You don't have that bot any more.",
+  tool_sign_in_expired: "That sign-in took too long or didn't come back the way it should. Start it again.",
+  tool_sign_in_over: "The tool didn't accept that sign-in. Start it again.",
+  tool_cancelled: "You're not signed in to the tool, so it isn't connected. Start again if you want to connect it.",
+  tool_off_later: "It's off, but we couldn't take it out of your machine just now. We do that before your bots next start.",
 };
 const CHECKS = {
   not_signed_in: "Claude isn't signed in. Sign in again, and paste the whole code Claude gives you.",
@@ -87,10 +111,12 @@ let state = null;
 let session = 0; // goes up when the person's session ends
 let asked = 0; // which look at the server is the newest
 let wakes = null; // what is set to wake the bots; null: not known
+let tools = null; // { open, list }: may they connect tools, and the ones they have. { failed }: no answer. null: not known yet
+let listed = 0; // which look at the tools is the newest
 let timer = 0;
 let working = false;
 let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
-let want = null; // a screen the person asked for: 'claude', 'bot', 'ready' or 'delete'
+let want = null; // a screen the person asked for: 'claude', 'bot', 'ready', 'tools' or 'delete'
 let offer = null; // another chat account that just signed in here: { id, surface, name }
 let unasked = location.hash === '#add'; // the server may have an offer this page has yet to fetch, or to check again
 let failure = null; // why the last sign-in or key didn't work
@@ -99,7 +125,7 @@ let finishing = null; // the name of an unfinished bot being made again
 let shown = null;
 let changes = 0; // how often another tab said that the session changed
 const DELETING = 'deleting-account'; // held by the tab that asks, until it has its answer. The browser lets go of it if that tab closes.
-let looking = false; // the account's state is being fetched
+let looking = false; // the account's state is being fetched: true, or 'quietly'
 let held = null; // what another tab last said about deleting the account, while this one waits to hear how it went
 let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
@@ -120,8 +146,11 @@ async function act(fn, doing = '') {
   let code = null;
   try { await fn(); } catch (err) { code = err.code ?? 'failed'; }
   if (mine !== session) return;
-  if (then !== changes) dropBot(); // what it just made may be an earlier person's
-  if (code) { problem(code); $('notice').scrollIntoView({ block: 'nearest' }); }
+  if (then !== changes) dropTyped(); // what it just made may be an earlier person's
+  if (code && then === changes) { // so may what went wrong
+    problem(code);
+    $('notice').scrollIntoView({ block: 'nearest' });
+  }
   working = false;
   $('doing').textContent = '';
   await refresh();
@@ -144,7 +173,7 @@ async function refresh(quiet = false) {
   clearTimeout(timer);
   const mine = ++asked; // also when not asking now: what is still on its way may be about an earlier session
   if (working) { hideMemory(); return; } // the action under way looks when it is over; until then its screen stays
-  looking = true;
+  looking = quiet ? 'quietly' : true;
   await navigator.locks.request(DELETING, { mode: 'shared' }, () => {}); // not while a tab is deleting the account: it may be gone any moment
   if (mine !== asked) return;
   try {
@@ -154,6 +183,7 @@ async function refresh(quiet = false) {
     if (document.hidden) now.memory = null;
     looking = false;
     held = null;
+    if (state && JSON.stringify(now.chats) !== JSON.stringify(state.chats)) tools = null; // someone else's, perhaps
     state = now;
     unsure = false;
     if (offline) notice();
@@ -169,7 +199,7 @@ async function refresh(quiet = false) {
     if (err.code === 'signed_out') answered(); // the account it was to be added to is gone from this browser
     if (quiet && !state && !unsure) return; // nobody is signed in here still, so the screen keeps its words
     if (err.code === 'signed_out') {
-      if (!unsure) { welcome(OPEN_LINK); return; }
+      if (!unsure) { welcome(OPEN_LINK); return 'signed_out'; }
       welcome(`Your account may be on its way out. Send archie a direct message to check: it tells you if the account is being deleted. ${signOutOfClaude({})}`, 'You’re signed out.');
       tabs.postMessage('ended');
       return;
@@ -189,6 +219,7 @@ async function refresh(quiet = false) {
   if (state.machine === 'starting') timer = setTimeout(refresh, 2000);
   else if (!document.hidden) timer = setTimeout(refresh, ASK_MS, true);
   if (state.bots.length) lookAtWakes(mine);
+  lookAtTools();
 }
 
 /** Someone signed in here has just signed in to another chat account: is that still to be answered? */
@@ -231,26 +262,28 @@ function hideMemory() {
   if (state) state.memory = null;
   renderMemory(null);
 }
-/** The bot being made, or just made, may be an earlier person's: its name and job don't stay for the next one, and
- * neither does a half-typed key. */
-function dropBot() {
-  made = finishing = failure = null;
+/** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
+function dropTyped() {
+  unasked ||= !!offer; // if it is still the same person, the question is asked again
+  made = finishing = failure = offer = tools = null;
   if (want === 'ready') want = null;
-  for (const id of ['key', 'bot-name', 'bot-job']) $(id).value = '';
+  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key']) $(id).value = '';
   $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
-  for (const id of ['bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-say']) $(id).textContent = '';
+  for (const id of ['doing', 'adding-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-say']) $(id).textContent = '';
+  drawTools();
 }
 function watchSession() {
   tabs.onmessage = ({ data }) => hear(data);
   document.addEventListener('visibilitychange', () => { hideMemory(); if (!document.hidden && state) refresh(); });
-  window.addEventListener('pageshow', (e) => { if (e.persisted && state) refresh(); });
+  window.addEventListener('pageshow', (e) => { if (!e.persisted) return; sessionStorage.removeItem(AT_TOOL); if (state) { notice(); refresh(); } }); // back from a tool's sign-in, say
   tabs.postMessage('session'); // signing in ends with this page being opened
 }
 
 /** What another tab says: 'session' (someone signed in), 'ended', or how deleting the account goes: 'deleting', 'kept', 'unsure'. */
 function hear(news) {
   const empty = !state && !looking && !held; // nothing of the person is here or on its way
-  if (news === 'session') { changes++; dropBot(); hideMemory(); refresh(empty); return; }
+  const quietly = empty || (!state && !held && looking === 'quietly'); // the screen's words stay, also when two tabs open close together
+  if (news === 'session') { changes++; dropTyped(); hideMemory(); refresh(quietly); return; }
   if (empty) return;
   if (!state && looking && unsure && held !== 'deleting' && news === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
   if (news === 'ended') { welcome(PROBLEMS.signed_out); refresh(true); return; } // someone else may have signed in already
@@ -270,15 +303,16 @@ function forget() {
   if (terminalOpen) $('login-cancel').onclick();
   terminalOpen = null;
   unasked ||= !!offer; // should the session turn out to live on, it is asked again
-  state = wakes = want = offer = failure = made = finishing = null;
+  state = wakes = tools = want = offer = failure = made = finishing = null;
   working = offline = looking = unsure = false;
   held = null;
   unfolded.clear();
-  for (const id of ['key', 'bot-name', 'bot-job', 'delete-words']) $(id).value = '';
+  for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'delete-words']) $(id).value = '';
   for (const id of ['bot-templates', 'bots', 'terminal', 'delete-chats']) $(id).replaceChildren();
-  for (const id of ['doing', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude']) $(id).textContent = '';
+  for (const id of ['doing', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   delete $('bots').dataset.drawn;
+  drawTools();
   renderMemory(null);
 }
 
@@ -323,6 +357,7 @@ function screen() {
   if (machine === 'none' || (machine !== 'ready' && !bots.length)) return 'step-machine';
   if (want === 'ready' && made) return 'step-ready';
   if (want === 'claude') return 'step-claude';
+  if (want === 'tools' && bots.length) return 'tools';
   if (want === 'bot' && machine === 'ready' && (finishing || bots.length < state.maxBots)) return 'step-bot';
   if (bots.length) return 'home';
   return claude.signedIn && signInOpen ? 'step-bot' : 'step-claude';
@@ -335,6 +370,7 @@ function render() {
   const inside = bots.length > 0 && !['adding', 'step-ready'].includes(now);
   show('logout', true);
   show('nav', inside);
+  if (!tools?.failed) show('to-tools', now === 'tools' || !!tools?.open || !!tools?.list.length);
   show('to-delete', !terminalOpen && now !== 'adding');
   show('progress', !bots.length && !['adding', 'delete'].includes(now));
   const step = ['step-machine', 'step-claude', 'step-bot'].indexOf(now);
@@ -342,13 +378,14 @@ function render() {
     li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
     if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
   });
-  for (const [id, on] of [['to-home', now === 'home'], ['to-claude', now === 'step-claude'], ['to-delete', now === 'delete']]) {
+  for (const [id, on] of [['to-home', now === 'home'], ['to-tools', now === 'tools'], ['to-claude', now === 'step-claude'], ['to-delete', now === 'delete']]) {
     if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
-  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, delete: renderDelete, home: renderHome }[now]();
+  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, tools: renderTools, delete: renderDelete, home: renderHome }[now]();
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button, #nav button')) b.disabled = working || state.machine === 'starting';
+  for (const i of document.querySelectorAll('#tool-list input')) i.disabled = working || state.machine === 'starting' || (!tools?.open && !i.checked);
   $('login-cancel').disabled = false;
   for (const b of document.querySelectorAll('#delete button')) b.disabled = working; // doesn't wait for the machine
   go(now, colour, inside);
@@ -486,6 +523,9 @@ function renderDelete() {
     : 'Everything archie keeps about you. You have no bots.';
   $('delete-posts').textContent = `Messages already posted in ${where}.`;
   $('delete-claude').textContent = `Your own Claude account. ${signOutOfClaude(claude)}`;
+  const names = tools?.list?.map((t) => t.name);
+  $('delete-tools').textContent = names?.length ? `The connection to your tools (${all(names)}), with any key or sign-in archie has for them.` : 'The connection to any tools of yours, with any key or sign-in archie has for them.';
+  for (const id of ['delete-tools', 'delete-companies']) show(id, !names || names.length > 0);
   draw('delete-figure', figures.asleep);
   return 'coral';
 }
@@ -580,6 +620,129 @@ function renderMemory(memory) {
   show('memory-facts', facts.length > 0);
 }
 
+/** The person's tools, as the server has them now. Only the newest look counts, and only for the person it was about. */
+async function loadTools() {
+  const mine = ++listed;
+  const [who, then] = [session, changes];
+  let found = { failed: true };
+  try {
+    const r = await call('/api/connections/list', {});
+    if (Array.isArray(r.tools)) found = { open: r.open === true, list: r.tools };
+  } catch (err) {
+    if (err.code === 'not_configured') found = { open: false, list: [], off: true };
+  }
+  if (mine === listed && who === session && then === changes) tools = found;
+}
+/** Nothing waits for it: the page can do without. */
+async function lookAtTools() {
+  await loadTools();
+  render();
+}
+
+const HOW = { key: 'Connected with your key.', sign_in: 'Connected with your sign-in.', none: 'Connected. It needs no key.' };
+const STATES = { sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Off, but not gone from your machine yet. We finish that before your bots next start.' };
+/** A new list only when something else than its switches changed: that keeps the place of someone tabbing through it. */
+function drawTools() {
+  const { open = false, list = [] } = tools ?? {};
+  const bots = state?.bots.map((b) => b.name) ?? [];
+  const now = JSON.stringify([open, bots, list.map((t) => [t.name, t.url, t.auth, t.state])]);
+  if ($('tool-list').dataset.drawn !== now) {
+    $('tool-list').dataset.drawn = now;
+    const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
+    $('tool-list').replaceChildren(...list.map((t) => {
+      const li = make('li', '');
+      li.append(make('h2', t.name), make('p', t.url, { className: 'at' }), make('p', STATES[t.state] ?? HOW[t.auth] ?? 'Connected.', { className: 'how' }));
+      if (t.state !== 'removing') {
+        const set = make('fieldset', '');
+        const pick = make('div', '', { className: 'pick' });
+        pick.append(...bots.map((bot) => {
+          const label = make('label', '');
+          label.append(make('input', '', { type: 'checkbox', name: t.name, value: bot, onchange: (e) => allow(t.name, bot, e.target.checked) }), bot);
+          return label;
+        }));
+        set.append(make('legend', `Bots that may use ${t.name}`), pick);
+        li.append(set);
+      }
+      const row = make('div', '', { className: 'row' });
+      const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); };
+      if (open && t.state !== 'removing') {
+        if (t.auth === 'key') button('Use a new key', () => newKey(t));
+        else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
+      }
+      button(t.state === 'removing' ? 'Finish now' : 'Disconnect', () => changeTool('remove', { name: t.name }));
+      li.append(row);
+      return li;
+    }));
+  }
+  for (const i of $('tool-list').querySelectorAll('input')) i.checked = list.some((t) => t.name === i.name && t.bots.includes(i.value));
+}
+function renderTools() {
+  const { open, list, failed, off } = tools ?? {};
+  $('tools-text').textContent = !tools ? 'Looking up your tools…'
+    : failed ? 'We couldn’t look up your tools just now.'
+    : off ? PROBLEMS.not_configured
+    : list.length ? (open ? 'Choose which bots may use each tool. A bot that’s working now gets it the next time it starts.' : 'Tools aren’t open to you right now, so your bots can’t use these. You can turn them off or disconnect them.')
+    : open ? 'None yet.' : PROBLEMS.tool_not_open;
+  show('tools-retry', !!failed);
+  if (!failed) show('tool-form', !!open); // what someone is typing stays through a look that failed
+  drawTools();
+  draw('tools-figure', figures.bots[1 % figures.bots.length].figure);
+  return 'mint';
+}
+
+/** The page has its own words for what goes wrong with a tool. */
+const toolCode = (code) => (Object.hasOwn(PROBLEMS, `tool_${code}`) ? `tool_${code}` : code);
+const askTools = (path, body) => call(path, body).catch((err) => { throw Object.assign(new Error(), { code: toolCode(err.code) }); });
+/** One change to a tool. It may have worked in part, so what the server has afterwards decides what is said. */
+const changeTool = (action, body) => act(async () => {
+  let problem = null;
+  try { await askTools(`/api/connections/${action}`, body); } catch (err) { problem = err; }
+  await loadTools();
+  if (!problem) return;
+  const t = tools?.list?.find((x) => x.name === body.name);
+  const off = t && (action === 'disable' ? !t.bots.includes(body.bot) : action === 'remove' && t.state === 'removing');
+  throw off ? Object.assign(new Error(), { code: 'tool_off_later' }) : problem;
+});
+function allow(name, bot, on) {
+  const t = tools?.list?.find((x) => x.name === name);
+  if (!t || working) { drawTools(); return; }
+  t.bots = on ? [...t.bots, bot] : t.bots.filter((b) => b !== bot); // shown at once
+  changeTool(on ? 'enable' : 'disable', { name, bot });
+}
+function newKey({ name, url }) {
+  notice();
+  $('tool-name').value = name;
+  $('tool-url').value = url;
+  $('tool-key').value = '';
+  $('tool-key').focus();
+}
+const AT_TOOL = 'at-tool'; // which tool this tab went to sign in at
+async function connectTool(tool) {
+  let key = false; // what is missing is a key
+  await act(async () => {
+    const then = changes;
+    const r = await askTools('/api/connections', tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in)$/.test(err.code); throw err; });
+    if (then !== changes) return; // someone else is signed in here by now
+    if (r.signIn) {
+      const to = URL.canParse(r.signIn) ? new URL(r.signIn) : null;
+      if (to?.protocol !== 'https:') throw Object.assign(new Error(), { code: 'failed' });
+      sessionStorage.setItem(AT_TOOL, tool.name);
+      notice(`Taking you to ${to.hostname} to sign in…`, true);
+      location.assign(to.href);
+      return;
+    }
+    $('tool-name').value = $('tool-url').value = '';
+    await loadTools();
+    notice(`${tool.name} is connected. Choose which bots may use it.${tool.key ? ' We haven’t tried your key.' : ''}`, true);
+    $('notice').scrollIntoView({ block: 'nearest' });
+  }, 'Connecting…');
+  if (key && shown === 'tools' && !$('tool-form').hidden) {
+    if (!$('tool-name').value) newKey(tool); // it came from the list
+    show('notice', true);
+    $('tool-key').focus();
+  }
+}
+
 /** When a bot wakes by itself next, from what is really set up for it. */
 function wakeText(name) {
   if (!wakes) return '';
@@ -659,6 +822,7 @@ const provision = () => act(() => {
 }, state.bots.length ? '' : 'Working on your machine…');
 const dropKey = () => act(async () => { await call('/api/claude/key/remove', {}); failure = null; });
 const home = () => { want = null; failure = null; finishing = null; notice(); render(); };
+const toTools = () => { want = 'tools'; failure = null; finishing = null; notice(); render(); };
 const toClaude = () => { want = 'claude'; failure = null; notice(); render(); };
 $('machine-start').onclick = provision;
 $('retry').onclick = () => refresh();
@@ -698,6 +862,15 @@ $('ready-more').onclick = () => makeBot();
 $('ready-home').onclick = home;
 $('to-home').onclick = home;
 $('to-claude').onclick = toClaude;
+$('to-tools').onclick = toTools;
+$('tools-retry').onclick = () => act(loadTools);
+$('tool-form').onsubmit = (e) => {
+  e.preventDefault();
+  if (working) return;
+  const tool = { name: $('tool-name').value.trim(), url: $('tool-url').value.trim(), key: $('tool-key').value.trim() };
+  $('tool-key').value = '';
+  connectTool(tool);
+};
 const toDelete = () => { want = 'delete'; failure = null; finishing = null; $('delete-words').value = ''; notice(); render(); };
 $('to-delete').onclick = toDelete;
 $('delete-cancel').onclick = home;
@@ -752,8 +925,14 @@ async function deleteAccount(confirm) {
 $('logout').onclick = async () => { // also while a sign-in or anything else is going on, which it ends
   welcome('', 'Signing out…');
   draw('crew', figures.asleep);
-  try { await call('/api/logout', {}); } catch (err) { await refresh(); if (state) { problem(err.code); return; } }
-  if ($('retry').hidden) { answered(); welcome(OPEN_LINK, 'You’re signed out.'); tabs.postMessage('ended'); }
+  const mine = session;
+  try { await call('/api/logout', {}); } catch (err) {
+    if (mine !== session) return; // another tab ended it, and its news is on the screen
+    if (err.code !== 'signed_out' && await refresh() !== 'signed_out') { if (state) problem(err.code); return; } // the session may live on
+  }
+  answered();
+  welcome(OPEN_LINK, 'You’re signed out.');
+  tabs.postMessage('ended');
 };
 window.addEventListener('resize', typed);
 const answer = (add) => () => act(async () => {
@@ -774,6 +953,9 @@ $('adding-no').onclick = answer(false);
 const token = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
 const came = new URLSearchParams(location.search).get('problem');
 const account = location.hash === '#account'; // from /archie delete-account
+const toolsFirst = location.hash === '#tools'; // back from a tool's sign-in
+const atTool = sessionStorage.getItem(AT_TOOL);
+sessionStorage.removeItem(AT_TOOL);
 history.replaceState(null, '', unasked ? '/#add' : '/'); // the link's secret doesn't stay in the address bar or the history
 if (token) {
   welcome('They live in your chat. Give each one a name and a job, then just message it.');
@@ -787,7 +969,8 @@ if (token) {
   watchSession();
   const slow = setTimeout(() => { if (shown === null) { greet('', 'One moment…'); draw('crew', figures.asleep); } }, 400);
   if (account) want = 'delete';
+  if (toolsFirst || (atTool && came)) want = 'tools';
   await refresh();
   clearTimeout(slow);
-  if (came) { if (state) problem(came); else stopped(came); }
+  if (came) { if (state) problem(atTool ? toolCode(came) : came); else stopped(came); } else if (atTool && toolsFirst && state) notice(`${atTool} is connected. Choose which bots may use it.`, true);
 }

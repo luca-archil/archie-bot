@@ -18,6 +18,7 @@
   </ol>
   <nav id="nav" hidden>
     <button id="to-home">Bots</button>
+    <button id="to-tools" hidden>Tools</button>
     <button id="to-claude">Claude account</button>
   </nav>
   <button id="to-delete" class="link" hidden>Delete account</button>
@@ -156,6 +157,38 @@
     </section>
   </section>
 
+  <section id="tools" class="task" hidden>
+    <div class="title">
+      <h1 id="tools-title" tabindex="-1">Your tools</h1>
+      <div id="tools-figure" class="figure"></div>
+    </div>
+    <div class="do">
+      <p id="tools-text" class="lead"></p>
+      <button id="tools-retry" hidden>Try again</button>
+      <ul id="tool-list"></ul>
+      <form id="tool-form" hidden>
+        <h2>Connect a tool</h2>
+        <p>A tool is a service your bots can use for you. It needs the address of its MCP server, which the service’s help pages give if it has one.</p>
+        <label for="tool-name">Name</label>
+        <input id="tool-name" maxlength="20" pattern="[a-z][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="tool-name-hint">
+        <p id="tool-name-hint" class="hint">One short word, like docs. Lowercase letters, numbers and dashes.</p>
+        <label for="tool-url">Address</label>
+        <input id="tool-url" type="url" maxlength="500" autocomplete="off" spellcheck="false" placeholder="https://…/mcp" required>
+        <h3>Before you connect it</h3>
+        <ul class="rules">
+          <li>The company behind the tool gets your key, and your bots may send it what you saved. It may keep both. Connect only tools you trust.</li>
+          <li>Disconnecting the tool, or deleting your archie account, doesn’t erase what that company already has.</li>
+          <li>Once one bot may use the tool, your key or sign-in is added to everything any of your bots sends to that site.</li>
+          <li>Your bots don’t see the key, unless the tool repeats it to them.</li>
+        </ul>
+        <label for="tool-key">Key, if the tool gives you one</label>
+        <input id="tool-key" type="password" autocomplete="off" spellcheck="false" maxlength="4000" aria-describedby="tool-key-hint">
+        <p id="tool-key-hint" class="hint">Leave it empty to sign in on the tool’s own page, or if it needs neither.</p>
+        <div class="row"><button>Connect</button></div>
+      </form>
+    </div>
+  </section>
+
   <section id="delete" class="task" hidden>
     <div class="title">
       <h1 tabindex="-1">Delete your account</h1>
@@ -170,12 +203,14 @@
         <li id="delete-bots"></li>
         <li>Your machine and every file on it, and the Claude login or API key you gave archie.</li>
         <li>What you saved for all your bots to know.</li>
+        <li id="delete-tools"></li>
       </ul>
       <h2>What stays</h2>
       <ul class="rules">
         <li id="delete-posts"></li>
         <li>Our backups, for 7 days, and our logs, until they expire.</li>
         <li id="delete-claude"></li>
+        <li id="delete-companies">What the companies behind your tools already have, such as your key and what your bots sent them.</li>
       </ul>
       <form id="delete-form">
         <p>It starts at once, and you can’t stop it or undo it. If you write to archie afterwards, you start with a new, empty account.</p>
