@@ -38,11 +38,13 @@ header strong { font-size: 26px; font-weight: 800; letter-spacing: -.05em; margi
 main { flex: 1; display: flex; flex-direction: column; }
 main > section { flex: 1; }
 #notice { background: var(--paper); border-radius: 20px 20px 20px 4px; padding: 16px 22px; margin-bottom: 26px; font-weight: 600; overflow-wrap: anywhere; }
+#notice button { display: flex; margin-top: 10px; }
 #doing { font-weight: 600; margin-top: 18px; }
 #doing:empty { display: none; }
 main > #notice { margin: 20px 40px 0; }
 main > #doing { margin: 12px 40px 0; }
 .inside > main > #notice { background: var(--coral); border-radius: 14px; margin-bottom: 20px; }
+.inside > main > #notice.good { background: var(--mint); }
 
 #welcome { position: relative; overflow: hidden; padding: 58px 56px 40px; }
 #welcome h1 { font-size: clamp(64px, 8.9vw, 128px); max-width: 9.5ch; }
@@ -59,7 +61,7 @@ main > #doing { margin: 12px 40px 0; }
 .count { font-weight: 700; margin-bottom: 14px; }
 .figure { position: relative; width: 310px; max-width: 80%; margin: auto 0 0 20px; padding-top: 30px; }
 .do { max-width: 590px; padding: 8px 0 50px; }
-.lead { font-size: 23px; line-height: 1.35; margin-bottom: 26px; }
+.lead { font-size: 23px; line-height: 1.35; margin-bottom: 26px; overflow-wrap: anywhere; }
 .rules { list-style: none; padding: 0; margin-bottom: 32px; display: grid; gap: 16px; }
 .rules li { padding-left: 20px; border-left: 5px solid var(--ink); }
 .say { background: var(--paper); border-radius: 20px 20px 20px 4px; padding: 18px 24px; font-size: 24px; line-height: 1.35; margin-bottom: 30px; width: fit-content; max-width: 100%; overflow-wrap: anywhere; }

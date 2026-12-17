@@ -29,7 +29,7 @@ async function open(answers, browser = new Set()) {
   const AbortSignal = { timeout: () => ({ ended: new Promise((_, no) => { giveUp = () => no(new Error('timed out')); }) }) };
   const fetch = async (path, { signal } = {}) => {
     signal?.ended.catch(() => {}); // only the wait that is raced below may fail
-    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])]) : {};
+    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])]) : {};
     return { ok: status === 200, status, json: async () => body };
   };
   const on = {};
@@ -41,9 +41,10 @@ async function open(answers, browser = new Set()) {
     postMessage(data) { for (const other of browser) if (other !== this) other.onmessage?.({ data }); }
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
+  answers.opened?.({ show }); // for a test that acts before the page has finished opening
   await new AsyncFunction('window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', script)(
     window, figures, () => {}, document, BroadcastChannel,
-    { hash: '', search: answers.search ?? '', origin: 'https://archie.test' }, { replaceState() {} }, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal);
+    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test' }, { replaceState() {} }, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal);
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
   return { $, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
@@ -331,4 +332,25 @@ test('a "signed out" that comes late, after the page asked again, does not clear
   await settle();
   assert.match(page.shown(), /Kim is tall/);
   assert.equal(page.$('home').hidden, false);
+});
+
+test('a question about another account that fails late, after the page asked again, puts no notice over the good one', async () => {
+  const late = [];
+  const answers = { hash: '#add', state: () => stateOf('Sam'), adding: () => new Promise((r) => { late.push(r); }) };
+  let tab;
+  answers.opened = (t) => { tab = t; };
+  const opening = open(answers);
+  await settle();
+  assert.equal(late.length, 1);
+  tab.show(false);
+  tab.show(true); // asks again
+  await settle();
+  assert.equal(late.length, 2);
+  late[1]({ body: { id: '7', surface: 'discord', name: 'Sam' } });
+  await settle();
+  late[0]({ status: 500, body: { error: 'failed' } });
+  await settle();
+  const page = await opening;
+  assert.equal(page.$('adding').hidden, false);
+  assert.equal(page.$('notice').textContent, '');
 });
