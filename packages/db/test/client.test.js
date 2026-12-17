@@ -146,3 +146,56 @@ test('close immediately releases queries waiting on a replacement connection', {
   await ended;
   assert.deepEqual(fake.statements, ['drop during query']);
 });
+
+test('connect gives up on a database that never answers, when given a time limit', { timeout: 5000 }, async (t) => {
+  const { connect } = await import('@archie/db');
+  const silent = createServer((socket) => { socket.on('error', () => {}); });
+  silent.listen(0, '127.0.0.1');
+  await once(silent, 'listening');
+  t.after(() => { silent.close(); });
+  const started = performance.now();
+  await assert.rejects(connect(`postgresql://u:p@127.0.0.1:${silent.address().port}/db`, { connectTimeoutMs: 300 }), /timeout/i);
+  assert.ok(performance.now() - started < 3000);
+});
+
+test('a migration connection that drops later rejects lost instead of crashing the process', { timeout: 5000 }, async (t) => {
+  const { connect } = await import('@archie/db');
+  const fake = await standIn(t);
+  const db = await connect(fake.url);
+  const stuck = db.query('stop responding');
+  stuck.catch(() => {});
+  await fake.drop();
+  await assert.rejects(db.lost, /terminated|ECONNRESET|closed/i);
+  await assert.rejects(stuck);
+  await db.close().catch(() => {});
+});
+
+test('a statement limit is set on the server session right after connecting, and must be a whole number', { timeout: 5000 }, async (t) => {
+  const { connect } = await import('@archie/db');
+  const fake = await standIn(t);
+  const db = await connect(fake.url, { statementTimeoutMs: 1234 });
+  assert.deepEqual(fake.statements, ['SET statement_timeout = 1234; SET lock_timeout = 1234; SET idle_in_transaction_session_timeout = 1234']);
+  await db.close();
+  for (const bad of [0, -1, 1.5, '1; DROP TABLE x', Number.NaN]) {
+    await assert.rejects(connect(fake.url, { statementTimeoutMs: bad }), /positive whole number/);
+  }
+  assert.equal(fake.accepts(), 1);
+});
+
+// Needs a real server with two sessions, so it runs where TEST_DATABASE_URL is set (CI).
+test('the server ends a migration session\'s lock wait and long statement by itself', { skip: !process.env.TEST_DATABASE_URL, timeout: 20_000 }, async () => {
+  const { connect } = await import('@archie/db');
+  const url = process.env.TEST_DATABASE_URL;
+  const holder = await connect(url);
+  const limited = await connect(url, { statementTimeoutMs: 300 });
+  try {
+    await holder.query('SELECT pg_advisory_lock(4242001)');
+    const started = performance.now();
+    await assert.rejects(limited.query('SELECT pg_advisory_lock(4242001)'), (error) => ['55P03', '57014'].includes(error.code));
+    await assert.rejects(limited.query('SELECT pg_sleep(5)'), (error) => error.code === '57014');
+    assert.ok(performance.now() - started < 4000);
+  } finally {
+    await holder.query('SELECT pg_advisory_unlock(4242001)').catch(() => {});
+    await Promise.all([holder.close(), limited.close()]);
+  }
+});

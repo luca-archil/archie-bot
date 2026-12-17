@@ -100,10 +100,10 @@ function fixture(overrides = {}) {
     },
     async get(id) { return read(images, id); },
   };
-  const deployment = () => {
-    const guard = createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg });
+  const deployment = (next = cfg, journal = record, controllerRecord = journal) => {
+    const guard = createHostingGuard({ archil, postgres, diskControl, imageControl, record: journal, cfg: next });
     const controller = createArchilDeployment({
-      resources: guard.deployment, record, region: cfg.region, checkHealth: async () => true,
+      resources: guard.deployment, record: controllerRecord, region: next.region, checkHealth: async () => true,
       maintenance: { async migrate() {}, async backup() {}, async restore() {} },
     });
     return { guard, controller };
@@ -446,4 +446,44 @@ test('release verification ignores inherited Git directory and worktree override
       else process.env[name] = value;
     }
   }
+});
+
+test('a setup that stopped before the service resumes on the recorded disks and database with a new image, and keeps the old one', async () => {
+  const f = fixture({ registryAuth: undefined });
+  const env = { ARCHIL_API_KEY: f.cfg.runtimeApiKey };
+  // Stop where the first rehearsal stopped: everything recorded up to the image, no service, nothing pending.
+  const stopping = { read: () => f.record.read(), write: (value) => value.pending === 'app' ? Promise.reject(new Error('stopped before the service')) : f.record.write(value) };
+  await assert.rejects(f.deployment(f.cfg, f.record, stopping).controller.create({ ...f.cfg, env }), /stopped before the service/);
+  const stopped = await f.record.read();
+  assert.deepEqual(Object.keys(stopped.entries).sort(), ['backups', 'data', 'database', 'image']);
+  assert.equal(stopped.pending, undefined);
+  const before = structuredClone(stopped.entries);
+  // The same source has nothing to set aside.
+  assert.throws(() => f.deployment().guard.deployment.retireUnusedImage(), /creation record/);
+  assert.equal(hostingPlan({ action: 'create', cfg: f.cfg, state: stopped, recordFile: 'record.json', revision: 'r' }).image, undefined);
+
+  const next = { ...f.cfg, source: `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${'b'.repeat(64)}` };
+  const preview = hostingPlan({ action: 'create', cfg: next, state: stopped, recordFile: 'record.json', revision: 'r' });
+  assert.match(preview.image, new RegExp(`recorded image ${before.image.id} runs nowhere and stays retained, never deleted`));
+  // The preview never promises a set-aside that create would refuse.
+  const midUpdate = { ...stopped, entries: { ...stopped.entries, replacementImage: before.image } };
+  assert.equal(hostingPlan({ action: 'create', cfg: next, state: midUpdate, recordFile: 'record.json', revision: 'r' }).image, undefined);
+  const journal = authenticatedRecord(f.storage, next);
+  await f.deployment(next, journal).controller.create({ ...next, env });
+
+  const done = await journal.read();
+  for (const slot of ['data', 'backups', 'database']) assert.deepEqual(done.entries[slot], before[slot]);
+  assert.equal(done.entries.image.source, next.source);
+  assert.notEqual(done.entries.image.id, before.image.id);
+  assert.deepEqual(done.retainedImages, [before.image]);
+  assert.ok(f.images.has(before.image.id));
+  const made = (kind) => f.writes.filter(([action]) => action === `create:${kind}`).length;
+  assert.deepEqual([made('disk'), made('database'), made('image')], [3, 1, 2]); // the third disk is the keeper's
+  assert.ok(!f.writes.some(([action]) => action.startsWith('delete:')));
+  assert.ok([...f.services.values()].some(({ name, imageId }) => name === f.names.app && imageId === done.entries.image.id));
+
+  // Once a service runs an image, another source goes through update, never create.
+  const later = { ...next, source: `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${'c'.repeat(64)}` };
+  await assert.rejects(f.deployment(later, authenticatedRecord(f.storage, later)).controller.create({ ...later, env }), /Use update/);
+  assert.equal(made('image'), 2);
 });

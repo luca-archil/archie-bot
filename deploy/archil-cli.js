@@ -5,9 +5,9 @@ import { serviceEnv } from './archil-plan.js';
 import { confirmedArgument, runHostingOperation } from './archil-operator.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { connect, migrateUp } from '@archie/db';
 import { capturePair } from './backup-pair.js';
+import { checkHealth } from './health-check.js';
 import { restorePair } from './restore-pair.js';
 
 async function optionalObject(disk, key) {
@@ -46,17 +46,6 @@ const maintenance = {
     });
   },
 };
-
-async function checkHealth(origin, build) {
-  for (let attempt = 0; attempt < 15; attempt++) {
-    try {
-      const response = await fetch(`${origin}/healthz`, { redirect: 'error', signal: AbortSignal.timeout(4000) });
-      if (response.ok && response.headers.get('x-archie-release') === build && (await response.json()).ok === true) return true;
-    } catch { /* give the new service time to wake */ }
-    await sleep(2000);
-  }
-  return false;
-}
 
 async function main([command, settingsFile, recordFile, ...rest]) {
   const planOnly = command === 'plan';

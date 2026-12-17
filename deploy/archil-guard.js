@@ -188,6 +188,15 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     },
     installService,
     updateApp,
+    // Before any service exists, a recorded image of an older source runs nowhere. It stays recorded as retained
+    // (images are never deleted) and the image slot is free for an import of the confirmed source.
+    retireUnusedImage() {
+      required(Object.keys(SERVICES).every((slot) => !record.entries[slot]) && !record.entries.replacementImage);
+      const previous = expected('image', 'image');
+      required(previous.source !== cfg.source);
+      record.retainImage(previous);
+      delete record.entries.image;
+    },
     finishImage(promote) {
       const replacement = expected('replacementImage', 'image');
       const previous = expected('image', 'image');

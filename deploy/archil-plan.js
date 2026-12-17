@@ -142,13 +142,16 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   }
   const names = hostingNames(cfg);
   const recorded = Object.entries(state.entries ?? {}).map(([slot, item]) => [slot, item.kind, item.name, item.id, item.createdAt]);
+  const unused = state.entries?.image;
+  const setsAside = action === 'create' && unused && unused.source !== cfg.source && !state.entries.app && !state.entries.keeper && !state.entries.replacementImage;
   const plan = {
     action, mode: cfg.mode, deployment: cfg.deployment, region: cfg.region,
     release: revision, record: resolve(recordFile), source: cfg.source, keeper: cfg.keeper,
     // Shown in the preview and bound by the fingerprint: approving one mode never runs the other.
     pull: cfg.registryAuth ? 'registry credentials' : 'anonymous: public image, no registry credentials',
     runtime: cfg.healthOnly ? 'health-only: no Archil key in the service' : 'runtime Archil key in the service',
-    names, recorded, ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
+    names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
+    ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
   };
   // Bind to all settings, including credentials and the exact journal. Only
   // the commitment is printed, never credential values or their raw hashes.

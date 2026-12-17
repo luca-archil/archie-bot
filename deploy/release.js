@@ -2,6 +2,9 @@
 const [entry, release] = process.argv.slice(2);
 if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry)) throw new Error('Invalid release command');
 if (entry === 'start') {
+  const { connect, migrateUp } = await import('@archie/db');
+  const { migrateOnStart } = await import('./migrate-on-start.js');
+  await migrateOnStart({ databaseUrl: process.env.DATABASE_URL, connect, migrateUp });
   const { start } = await import('./start.js');
   const service = start();
   service.server.prependListener('request', (req, res) => {
