@@ -7,7 +7,7 @@
 // computer, which sends GETs of the listings below on to Archil and refuses everything else, so nothing in the
 // account can change. The full list goes to a new file in ~/archie-inventory (only you can read it); the screen
 // shows a summary with counts only, which is what you send back.
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { lstat, mkdir, open } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -27,40 +27,64 @@ const LISTINGS = [
   /^\/api\/apps\/postgres\/instances$/,
 ];
 const QUERY = new Set(['limit', 'cursor']);
+// Listings that the SDK reads in one answer: a further page there would leave the list short.
+const ONE_PAGE = [LISTINGS[1], LISTINGS[3]];
 
-export function allowed(method, rawUrl) {
-  if (method !== 'GET') return false;
-  const url = new URL(rawUrl, 'http://gate');
-  return LISTINGS.some((p) => p.test(url.pathname)) && [...url.searchParams.keys()].every((k) => QUERY.has(k));
+/** A path for messages: disk ids are left out. */
+export const shown = (pathname) => pathname.replace(/^\/api\/disks\/[^/]+/, '/api/disks/<id>');
+
+/** The request as a URL relative to the gate, or null when it isn't one of the listings. */
+export function allowed(method, rawUrl, prefix = '') {
+  if (method !== 'GET' || !rawUrl.startsWith(`${prefix}/`) || rawUrl.startsWith(`${prefix}//`)) return null;
+  const url = new URL(rawUrl.slice(prefix.length), 'http://gate');
+  if (url.origin !== 'http://gate') return null;
+  return LISTINGS.some((p) => p.test(url.pathname)) && [...url.searchParams.keys()].every((k) => QUERY.has(k)) ? url : null;
 }
 
 /** A gate on 127.0.0.1 that forwards allowed GETs to `upstream` with the key, and refuses the rest. */
+// The gate's address carries a random prefix, so another program on this computer can't use it to read the account.
 export async function startGate({ upstream = CONTROL, apiKey, fetchUpstream = fetch }) {
+  const origin = new URL(upstream).origin;
+  const prefix = `/${randomBytes(16).toString('hex')}`;
   const refused = [];
+  const incomplete = [];
+  const refuse = (res, why) => {
+    refused.push(why);
+    res.writeHead(403, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: 'refused: this inventory only reads' }));
+  };
   const server = http.createServer(async (req, res) => {
     const body = [];
     for await (const part of req) body.push(part);
-    if (!allowed(req.method, req.url) || Buffer.concat(body).length) {
-      refused.push(`${req.method} ${new URL(req.url, 'http://gate').pathname}`);
-      res.writeHead(403, { 'content-type': 'application/json' });
-      return res.end(JSON.stringify({ success: false, error: 'refused: this inventory only reads' }));
-    }
+    const url = allowed(req.method, req.url, prefix);
+    if (!url || Buffer.concat(body).length) return refuse(res, `${req.method} ${req.url.startsWith(prefix) ? shown(new URL(req.url.slice(prefix.length), 'http://gate').pathname) : 'outside the gate'}`);
+    const dest = new URL(url.pathname + url.search, origin);
+    if (dest.origin !== origin) return refuse(res, `${req.method} ${shown(url.pathname)}`);
     try {
-      const answer = await fetchUpstream(upstream + req.url, {
+      const answer = await fetchUpstream(dest.href, {
         method: 'GET', headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
         redirect: 'manual', signal: AbortSignal.timeout(60_000),
       });
+      const raw = Buffer.from(await answer.arrayBuffer());
+      if (answer.status === 200 && ONE_PAGE.some((p) => p.test(url.pathname))) {
+        let parsed = null;
+        try { parsed = JSON.parse(raw.toString('utf8')); } catch { /* the SDK reports it */ }
+        if (parsed?.nextCursor || parsed?.next_cursor || parsed?.data?.nextCursor || parsed?.data?.next_cursor) incomplete.push(shown(url.pathname));
+      }
       res.writeHead(answer.status, { 'content-type': answer.headers.get('content-type') ?? 'application/json' });
-      res.end(Buffer.from(await answer.arrayBuffer()));
+      res.end(raw);
     } catch {
       res.writeHead(502, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ success: false, error: 'Archil could not be reached' }));
     }
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const base = `http://127.0.0.1:${server.address().port}`;
-  return { base, refused, close: () => new Promise((resolve) => server.close(resolve)) };
+  const base = `http://127.0.0.1:${server.address().port}${prefix}`;
+  return { base, refused, incomplete, close: () => new Promise((resolve) => server.close(resolve)) };
 }
+
+/** A message of our own, safe to print. Anything else is printed as a fixed line. */
+export class Stop extends Error {}
 
 const day = (d) => (d instanceof Date ? (Number.isNaN(d.getTime()) ? null : d.toISOString()) : d ?? null);
 
@@ -97,24 +121,28 @@ export async function listAccount({ base, concurrency = 8 }) {
 async function privateFolder(dir) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const st = await lstat(dir);
-  if (!st.isDirectory() || st.isSymbolicLink()) throw new Error(`${dir} is not a plain folder`);
-  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error(`${dir} belongs to someone else`);
-  if ((st.mode & 0o077) !== 0) throw new Error(`${dir} can be opened by others; run chmod 700 on it first`);
+  if (!st.isDirectory() || st.isSymbolicLink()) throw new Stop(`${dir} is not a plain folder`);
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Stop(`${dir} belongs to someone else`);
+  if ((st.mode & 0o077) !== 0) throw new Stop(`${dir} can be opened by others; run chmod 700 on it first`);
 }
 
 export async function takeInventory({ env = process.env, dir = join(homedir(), 'archie-inventory'), upstream = CONTROL, fetchUpstream, now = () => new Date() } = {}) {
   const apiKey = env.ARCHIL_API_KEY;
-  if (!apiKey) throw new Error('ARCHIL_API_KEY is not set: set it in this terminal first. Nothing was read.');
-  if (env.ARCHIL_REGION && env.ARCHIL_REGION !== REGION) throw new Error(`Only ${REGION} is supported. Nothing was read.`);
+  if (!apiKey) throw new Stop('ARCHIL_API_KEY is not set: set it in this terminal first. Nothing was read.');
+  if (env.ARCHIL_REGION && env.ARCHIL_REGION !== REGION) throw new Stop(`Only ${REGION} is supported. Nothing was read.`);
   await privateFolder(dir);
   const gate = await startGate({ upstream, apiKey, fetchUpstream });
   let found;
   try {
     found = await listAccount({ base: gate.base });
   } catch (err) {
-    throw new Error(`The listing failed, so no file was saved: ${gate.refused.length ? `refused ${gate.refused.join(', ')}` : err.message}`, { cause: err });
+    // The SDK's message can name a disk: say only where it failed.
+    const why = gate.refused.length ? `refused ${gate.refused.join(', ')}` : Number.isInteger(err?.status) ? `Archil answered HTTP ${err.status}` : 'Archil gave no usable answer';
+    // The SDK error is left out on purpose: its message can carry what Archil said.
+    throw new Stop(`The listing failed, so no file was saved: ${why}`);
   } finally { await gate.close(); }
-  if (gate.refused.length) throw new Error(`Refused ${gate.refused.join(', ')}; no file was saved`);
+  if (gate.refused.length) throw new Stop(`Refused ${gate.refused.join(', ')}; no file was saved`);
+  if (gate.incomplete.length) throw new Stop(`Archil gave more than one page for ${[...new Set(gate.incomplete)].join(', ')}, which this command can't read whole; no file was saved`);
   const at = now().toISOString();
   const inventory = {
     takenAt: at, region: REGION,
@@ -122,7 +150,7 @@ export async function takeInventory({ env = process.env, dir = join(homedir(), '
     ...found,
   };
   const text = `${JSON.stringify(inventory, null, 2)}\n`;
-  if (text.includes(apiKey)) throw new Error('The answer contained the key; no file was saved');
+  if (text.includes(apiKey)) throw new Stop('The answer contained the key; no file was saved');
   const file = join(dir, `inventory-${at.replace(/[:.]/g, '-')}.json`);
   const handle = await open(file, 'wx', 0o600);
   try { await handle.writeFile(text); } finally { await handle.close(); }
@@ -136,7 +164,7 @@ export async function takeInventory({ env = process.env, dir = join(homedir(), '
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   try {
-    if (process.argv.length > 2) throw new Error('This command takes no arguments.');
+    if (process.argv.length > 2) throw new Stop('This command takes no arguments.');
     const { file, summary } = await takeInventory();
     console.log(`Saved the full inventory, for you only, at ${file}`);
     console.log('Send back only the summary between the lines:');
@@ -144,7 +172,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     console.log(JSON.stringify(summary, null, 2));
     console.log('-----');
   } catch (err) {
-    console.error(err.message);
+    // Only our own messages: one from elsewhere could carry what Archil said.
+    console.error(err instanceof Stop ? err.message : 'The inventory stopped on an unexpected error. Nothing was saved.');
     process.exitCode = 1;
   }
 }
