@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Claude Code PreToolUse hook: denies tool calls that would touch the user's Claude login, or another
 // bot's disk.
-//   node guard-hook.js --home <homeDir> [--fence <dir> --allow <dir>...]   (hook JSON on stdin)
+//   node guard-hook.js --home <homeDir> [--fence <dir>... --allow <dir>...]   (hook JSON on stdin)
 // --fence: file-tool paths inside this folder (the one holding the bot disks) are denied unless they are
 // inside an --allow folder (the bot's own disk, the profile).
 // File tools: their path fields are resolved against the run's cwd, with "~" as the home and links
@@ -54,7 +54,7 @@ const within = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? di
  * @param {{ home: string }} opts
  * @returns {string|null} a reason to deny, or null to leave the call to Claude Code's own rules
  */
-export function decide(input, { home, fence = null, allowed = [] }) {
+export function decide(input, { home, fence = [], allowed = [] }) {
   if (!input || typeof input !== 'object' || typeof input.tool_name !== 'string') return 'unreadable hook input';
   const toolInput = input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {};
   if (input.tool_name === 'Bash') {
@@ -64,7 +64,7 @@ export function decide(input, { home, fence = null, allowed = [] }) {
   const cwd = typeof input.cwd === 'string' && path.isAbsolute(input.cwd) ? input.cwd : '/';
   const targets = [path.join(home, '.claude'), path.join(home, '.claude.json')];
   const protectedPaths = [...new Set(targets.flatMap((t) => [t, real(t)]))];
-  const fences = fence ? [...new Set([fence, real(fence)])] : [];
+  const fences = [...new Set([fence].flat().flatMap((f) => [f, real(f)]))];
   const allowedRoots = allowed.flatMap((a) => [a, real(a)]);
   const fields = PATH_FIELDS[input.tool_name];
   const expand = (v) => (v === '~' || v.startsWith('~/') ? path.join(home, v.slice(1)) : v);
@@ -113,7 +113,7 @@ async function main() {
   const args = process.argv.slice(2);
   const opt = (name) => args.flatMap((a, i) => (a === name && args[i + 1] !== undefined ? [args[i + 1]] : []));
   const [home = null] = opt('--home');
-  const [fence = null] = opt('--fence');
+  const fence = opt('--fence');
   const allowed = opt('--allow');
   let raw = '';
   for await (const chunk of process.stdin) {

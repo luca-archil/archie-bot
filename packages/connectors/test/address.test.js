@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
+import { test } from 'node:test';
+import { notInAddress, toolKey, toolName, toolUrl } from '../src/address.js';
+import { isPublicIp, publicLookup, safeFetch } from '../src/safe-fetch.js';
+
+const code = (fn) => { try { fn(); return null; } catch (e) { return e.code; } };
+
+test('a tool needs a public https address that is not one of ours', () => {
+  assert.equal(toolUrl(' https://MCP.linear.app/mcp#x ').href, 'https://mcp.linear.app/mcp');
+  for (const [url, want] of [
+    ['http://mcp.linear.app/mcp', 'not_https'], ['ftp://mcp.linear.app', 'not_https'], ['linear', 'bad_address'], ['', 'bad_address'],
+    ['https://u:p@mcp.linear.app/', 'key_in_address'], ['https://mcp.linear.app/?api_key=1', 'key_in_address'], ['https://mcp.linear.app/?accessToken=1', 'key_in_address'],
+    ['https://mcp.linear.app:8443/', 'bad_address'], ['https://localhost/', 'bad_address'], ['https://intranet/', 'bad_address'], ['https://a.internal/', 'bad_address'],
+    ['https://127.0.0.1/', 'bad_address'], ['https://2130706433/', 'bad_address'], ['https://0x7f.1/', 'bad_address'], ['https://[::1]/', 'bad_address'], ['https://*.linear.app/', 'bad_address'],
+    ['https://linear.app./', 'bad_address'], [`https://linear.app/${'a'.repeat(500)}`, 'bad_address'],
+    ['https://api.anthropic.com/', 'reserved_address'], ['https://anthropic.com/', 'reserved_address'], ['https://claude.ai/', 'reserved_address'], ['https://platform.claude.com/', 'reserved_address'],
+    ['https://docs.archil.com/mcp', 'reserved_address'], ['https://API.GitHub.com/', 'reserved_address'], ['https://api.githubcopilot.com/mcp', 'reserved_address'], ['https://raw.githubusercontent.com/', 'reserved_address'],
+    ['https://app.archie.chat/', 'reserved_address'],
+  ]) assert.equal(code(() => toolUrl(url, { reserved: ['archie.chat'] })), want, url);
+  assert.equal(code(() => toolUrl('https://notgithub.com/')), null, 'only whole names count');
+});
+
+test('names and keys', () => {
+  assert.equal(toolName(' Linear '), 'linear');
+  for (const n of ['', '1a', '../x', 'a/b', 'a b', 'a'.repeat(21)]) assert.equal(code(() => toolName(n)), 'bad_name', n);
+  assert.equal(toolKey(' abcd-123 '), 'abcd-123');
+  for (const k of ['', 'short', 'abcd\nefg: c', 'abcd efgh', 'éabcdefgh', 'x'.repeat(4001)]) assert.equal(code(() => toolKey(k)), 'bad_key');
+});
+
+test('a key is refused in the name or address, however it is written', () => {
+  const key = 'Sk-a/b+c=12';
+  const at = (url, name = 'x') => code(() => notInAddress(key, { name, url: new URL(url) }));
+  const twice = encodeURIComponent(encodeURIComponent(key));
+  for (const u of [`/u/${key}/mcp`, `/${encodeURIComponent(key)}`, `/?profile=${encodeURIComponent(key)}`, `/${twice}`, `/${key.toUpperCase()}`, '/%53k-a/b+c=12']) {
+    assert.equal(at(`https://tool.dev${u}`), 'key_in_address', u);
+  }
+  assert.equal(code(() => notInAddress('abcd-1234', { name: 'abcd-1234', url: new URL('https://tool.dev/') })), 'key_in_address');
+  assert.equal(at('https://tool.dev/mcp?profile=me%'), null);
+});
+
+test('our own requests only go to public machines', async () => {
+  for (const ip of ['8.8.8.8', '2606:4700::1111']) assert.equal(isPublicIp(ip), true, ip);
+  for (const ip of ['10.1.2.3', '127.0.0.1', '169.254.169.254', '172.20.0.1', '192.168.1.1', '100.64.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255', '::1', '::', 'fd00::1', 'fe80::1', '::ffff:10.0.0.1',
+    '::ffff:8.8.8.8', '2002:a00:1::', '2001:db8::1', '64:ff9b::a00:1', 'x']) assert.equal(isPublicIp(ip), false, ip);
+  const ask = (found, options = {}) => new Promise((done) => {
+    publicLookup((h, o, cb) => cb(null, found))('a.dev', options, (err, a) => done(err?.code ?? a));
+  });
+  const good = { address: '8.8.8.8', family: 4 };
+  assert.equal(await ask([good]), '8.8.8.8');
+  assert.deepEqual(await ask([good], { all: true }), [good]);
+  assert.equal(await ask([good, { address: '10.0.0.1', family: 4 }]), 'ENOTPUBLIC', 'one private answer is enough');
+  assert.equal(await ask([]), 'ENOTPUBLIC');
+});
+
+test('an answer that is too long is dropped, and a redirect is not followed', async (t) => {
+  const asked = [];
+  const server = http.createServer((req, res) => {
+    asked.push(req.url);
+    if (req.url === '/moved') res.writeHead(302, { location: 'https://tool.dev/ok' }).end();
+    else res.end('x'.repeat(req.url === '/long' ? 2000 : 1000));
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  // The same request, to a server here instead of the public one.
+  const to = t.mock.method(https, 'request', (u, o, done) => http.request({ host: '127.0.0.1', port: server.address().port, path: u.pathname, signal: o.signal }, done));
+  syncBuiltinESMExports();
+  t.after(() => { to.mock.restore(); syncBuiltinESMExports(); server.close(); });
+  const get = (path) => safeFetch(`https://tool.dev${path}`, { maxBytes: 1000 });
+  assert.equal((await get('/ok')).text.length, 1000);
+  await assert.rejects(get('/long'), /too long/);
+  assert.equal((await get('/moved')).status, 302);
+  assert.deepEqual(asked, ['/ok', '/long', '/moved']);
+});

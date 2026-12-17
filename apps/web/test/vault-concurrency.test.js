@@ -60,6 +60,27 @@ test('web saves and worker deletions survive two processes rewriting the vault',
   }
 });
 
+test('a write that is no longer allowed by its turn does not happen, and one that is ends before a delete', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'archie-vault-turn-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const open = () => openVault({ file: join(folder, 'keys.json'), key: fixtureKey });
+  const [web, worker] = [open(), open()];
+  let closed = false;
+  let deleting;
+  const order = [];
+  const written = await web.set('tool', 'fixture', { allowed: async () => {
+    closed = true; // right after it was looked at
+    deleting = worker.delete('tool').then(() => order.push('deleted'));
+    await new Promise((r) => { setTimeout(r, 200); });
+    assert.deepEqual(order, [], 'the delete waits');
+    return true;
+  } });
+  await deleting;
+  assert.deepEqual([written, await web.get('tool')], [true, null]);
+  assert.equal(await web.set('tool', 'fixture', { allowed: async () => !closed }), false);
+  assert.equal(await web.get('tool'), null);
+});
+
 test('the vault syncs ciphertext before replacing the file and syncs its directory after', async (t) => {
   const folder = await mkdtemp(join(tmpdir(), 'archie-vault-sync-'));
   t.after(() => rm(folder, { recursive: true, force: true }));
