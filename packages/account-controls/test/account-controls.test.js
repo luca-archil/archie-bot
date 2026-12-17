@@ -52,7 +52,8 @@ async function until(read, message) {
   assert.fail(message);
 }
 
-const confirmation = { confirm: 'delete my account' };
+const chatOf = (id) => ({ surface: 'slack', workspaceId: 'T1', id });
+const confirmation = { confirm: 'delete my account', chats: [chatOf('U1')] };
 const claim = { check: async () => {} };
 class OwnershipMismatch extends Error {}
 
@@ -348,7 +349,7 @@ test('the authenticated deletion route stops an active worker run and the identi
       body: JSON.stringify(body),
     });
     assert.equal((await confirm(confirmation, 'https://other.example')).status, 403);
-    for (const body of [{}, { confirm: 'wrong' }, { ...confirmation, userId: f.other }]) {
+    for (const body of [{}, { ...confirmation, confirm: 'wrong' }, { confirm: confirmation.confirm }, { ...confirmation, userId: f.other }]) {
       assert.deepEqual(await (await confirm(body)).json(), { error: 'confirmation_required' });
     }
     assert.equal((await f.one('SELECT deleting_at FROM users WHERE id = $1', [f.user])).deleting_at, null);
@@ -376,6 +377,50 @@ test('the authenticated deletion route stops an active worker run and the identi
     web.closeAllConnections();
     await new Promise((resolve) => web.close(resolve));
   }
+});
+
+const addDiscord = (f, id = 'D1') => f.rows("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', '', $2)", [f.user, id]);
+const discord = { surface: 'discord', workspaceId: '', id: 'D1' };
+
+test('an account is only deleted with exactly the chat accounts the person was shown', async (t) => {
+  const f = await fixture(t);
+  await f.rows("INSERT INTO web_sessions (id_hash, user_id, expires_at) VALUES ('s', $1, now() + interval '1 day')", [f.user]);
+  const run = await f.makeRun(f.user, new Date());
+  await addDiscord(f);
+  const both = [chatOf('U1'), discord];
+  const untouched = async (why) => {
+    assert.equal((await f.one('SELECT deleting_at FROM users WHERE id = $1', [f.user])).deleting_at, null, why);
+    assert.deepEqual([(await f.rows('SELECT 1 FROM chores')).length, (await f.rows('SELECT 1 FROM web_sessions')).length, (await f.one('SELECT status FROM runs WHERE id = $1', [run.id])).status], [0, 1, 'queued'], why);
+  };
+  for (const chats of [[chatOf('U1')], [discord], [...both, chatOf('U9')], [chatOf('U1'), chatOf('U1')], [chatOf('U1'), { ...discord, id: 'D2' }], [chatOf('U1'), { ...discord, workspaceId: 'T1' }], [chatOf('U1'), { ...discord, surface: 'slack' }], [chatOf('U2')]]) {
+    assert.deepEqual(await f.route({ ...confirmation, chats }), { error: 'accounts_changed' }, JSON.stringify(chats));
+    await untouched(JSON.stringify(chats));
+  }
+  for (const chats of [undefined, null, {}, 'U1', [], [null], ['U1'], [[]], [...both, {}], [{ surface: 'slack', id: 'U1' }], [{ ...chatOf('U1'), id: 1 }], [{ ...chatOf('U1'), id: '' }], [{ ...chatOf('U1'), surface: '' }], [{ ...chatOf('U1'), workspaceId: null }], [{ ...chatOf('U1'), id: 'U1\0' }], [{ ...chatOf('U1'), extra: 'x' }]]) {
+    assert.deepEqual(await f.route({ ...confirmation, chats }), { error: 'confirmation_required' }, JSON.stringify(chats));
+    await untouched(JSON.stringify(chats));
+  }
+  for (const body of [undefined, null, [], 'delete my account']) assert.deepEqual(await f.route(body), { error: 'confirmation_required' });
+  assert.deepEqual(await f.route({ ...confirmation, chats: both.toReversed() }), { deleting: true }, 'in any order');
+  assert.equal((await f.one('SELECT deleting_at FROM users WHERE id = $1', [f.other])).deleting_at, null);
+});
+
+test('a chat account being added while the person confirms: the deletion waits for it, and then asks again', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL' }, async (t) => {
+  const f = await fixture(t);
+  const adding = await connect(process.env.TEST_DATABASE_URL);
+  t.after(() => adding.close());
+  await adding.exec(`SET search_path TO ${f.db.schema}`);
+  await adding.exec('BEGIN');
+  await adding.query('SELECT 1 FROM users WHERE id = $1 FOR SHARE', [f.user]); // as addAccount does
+  await adding.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', '', 'D1')", [f.user]);
+  let answer = null;
+  const asked = f.route(confirmation).then((r) => { answer = r; });
+  await delay(300);
+  assert.equal(answer, null, 'it waits');
+  await adding.exec('COMMIT');
+  await asked;
+  assert.deepEqual(answer, { error: 'accounts_changed' });
+  assert.equal((await f.one('SELECT deleting_at FROM users WHERE id = $1', [f.user])).deleting_at, null);
 });
 
 test('an account with a pending first key stays locked until the worker can clean its vault', async (t) => {
@@ -544,7 +589,7 @@ test('without provisioning, resource-free accounts can delete and unresolved cha
     VALUES ('expired-legacy', 'old response', now() - interval '31 days'),
            ('recent-legacy', 'recent response', now() - interval '29 days')`);
   await f.route(confirmation);
-  await f.route(confirmation, f.other);
+  await f.route({ ...confirmation, chats: [chatOf('U2')] }, f.other);
   const deleted = [];
   const worker = createWorker({ db: f.db, pollMs: 10, leaseMs: 1000, surfaces: {
     slack: { dm: async (to, text) => { deleted.push([to.externalUserId, text]); } },

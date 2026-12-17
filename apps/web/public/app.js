@@ -31,6 +31,7 @@ const PROBLEMS = {
   too_much_input: 'The sign-in was stopped because too much was pasted in. Try again.',
   too_much_output: 'The sign-in was stopped because of an error. Try again.',
   confirmation_required: 'To delete your account, type the words exactly: delete my account.',
+  accounts_changed: 'The chat accounts in your archie have changed, so nothing was deleted. Look at the list below, then type the words again.',
   failed: 'Something went wrong on our side. Try again in a minute.',
 };
 const CHECKS = {
@@ -70,8 +71,9 @@ async function call(path, body) {
     ended();
     throw Object.assign(new Error(), { code: 'failed' });
   }
-  const data = await res.json().catch(() => ({}));
+  const data = await res.json().catch(() => null);
   ended();
+  if (!data || typeof data !== 'object') throw Object.assign(new Error(), { code: 'failed' }); // not from our server: a proxy's page, say
   if (data.error === 'signed_out' && state) { welcome(PROBLEMS.signed_out); tabs.postMessage('ended'); }
   if (!res.ok) throw Object.assign(new Error(), { code: data.error });
   return data;
@@ -91,6 +93,8 @@ let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
 let finishing = null; // the name of an unfinished bot being made again
 let shown = null;
+let looking = false; // the account's state is being fetched
+let held = false; // another tab is deleting the account, and this one waits to hear how it went
 let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
 const unfolded = new Set();
@@ -122,15 +126,18 @@ async function act(fn, doing = '') {
 async function refresh() {
   clearTimeout(timer);
   const mine = ++asked;
+  looking = true;
   try {
     const now = await call('/api/state');
     if (mine !== asked) return;
+    looking = held = false;
     state = now;
     unsure = false;
     if (offline) notice();
     offline = false;
   } catch (err) {
     if (mine !== asked) return;
+    looking = false;
     if (err.code === 'signed_out') {
       if (!unsure) { welcome(OPEN_LINK); return; }
       welcome(`Your account may be on its way out. Send archie a direct message to check: it tells you if the account is being deleted. ${signOutOfClaude({})}`, 'You’re signed out.');
@@ -169,7 +176,7 @@ function forget() {
   if (terminalOpen) $('login-cancel').onclick();
   terminalOpen = null;
   state = wakes = want = offer = failure = made = finishing = null;
-  working = offline = unsure = false;
+  working = offline = looking = held = unsure = false;
   unfolded.clear();
   for (const id of ['key', 'bot-name', 'bot-job', 'delete-words']) $(id).value = '';
   for (const id of ['bot-templates', 'bots', 'terminal', 'delete-chats']) $(id).replaceChildren();
@@ -371,7 +378,11 @@ function renderDelete() {
   const { bots, chats, claude, name } = state;
   const where = all(chats.map((c) => CHATS[c.surface]?.title ?? c.surface));
   $('delete-text').textContent = chats.length > 1 ? 'This deletes the one archie account that all of these use:' : 'This deletes the archie account of:';
-  $('delete-chats').replaceChildren(...chats.map((c, i) => Object.assign(document.createElement('li'), { textContent: chatAccount(c, i ? null : name) })));
+  const lines = chats.map((c, i) => chatAccount(c, i ? null : name));
+  if (lines.join('\n') !== [...$('delete-chats').children].map((li) => li.textContent).join('\n')) {
+    $('delete-words').value = ''; // typed for another list
+    $('delete-chats').replaceChildren(...lines.map((textContent) => Object.assign(document.createElement('li'), { textContent })));
+  }
   $('delete-others').textContent = 'If you use archie from any other chat account, that one is separate and stays.';
   $('delete-bots').textContent = bots.length ? `${all(bots.map((b) => b.name))}: ${bots.length > 1 ? 'their jobs' : 'its job'}, the chats archie keeps, and anything set to wake ${bots.length > 1 ? 'them' : 'it'}. Work going on now stops.`
     : 'Everything archie keeps about you. You have no bots.';
@@ -568,14 +579,16 @@ $('delete-form').onsubmit = (e) => {
 };
 /** The page is cleared first: from here on the account may be going, also if no answer comes back. */
 async function deleteAccount(confirm) {
+  const { chats } = state; // the ones the page showed
   const more = signOutOfClaude(state.claude);
+  tabs.postMessage('deleting');
   welcome('', 'Deleting your account…');
   draw('crew', figures.asleep);
   const mine = session;
   let code = 'failed';
   try {
-    const r = await call('/api/account/delete', { confirm });
-    if (r.deleting) {
+    const r = await call('/api/account/delete', { confirm, chats });
+    if (r.deleting === true) {
       welcome('This can take a while. archie tries to send you a direct message when it’s done. You can close this page.', 'Your account is being deleted.');
       $('welcome-more').textContent = more;
       show('welcome-more', true);
@@ -583,7 +596,9 @@ async function deleteAccount(confirm) {
       tabs.postMessage('ended');
       return;
     }
+    if (typeof r.error !== 'string') throw Object.assign(new Error(), { code });
     code = r.error;
+    tabs.postMessage('kept');
   } catch (err) {
     if (mine !== session) return;
     if (err.code === 'signed_out') { welcome(PROBLEMS.signed_out); tabs.postMessage('ended'); return; }
@@ -615,9 +630,15 @@ $('adding-no').onclick = answer(false);
 
 // Other tabs of this browser have the same session: what ends it here clears them too.
 tabs.onmessage = ({ data }) => {
-  if (!state) return;
-  welcome(PROBLEMS.signed_out);
-  if (data === 'unsure') { unsure = true; refresh(); }
+  if (!state && !looking && !held) return; // nothing of the person is here or on its way
+  if (!state && looking && unsure && data === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
+  if (data === 'ended') { welcome(PROBLEMS.signed_out); return; }
+  welcome('You asked to delete your account in another tab. This one waits to hear how that went.', 'One moment…');
+  draw('crew', figures.asleep);
+  show('retry', true);
+  held = true;
+  unsure = data !== 'kept';
+  if (data !== 'deleting') refresh();
 };
 // It can also end elsewhere, so someone coming back to the page gets a fresh look.
 const back = () => { if (state && !working && document.visibilityState === 'visible') refresh(); };
