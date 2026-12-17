@@ -12,7 +12,7 @@ const PROBLEMS = {
   provider_failed: "We couldn't confirm your account just now. Open the link from your direct message to try again.",
   wrong_account: "You're signed in to a different account than the one this link was sent to. Switch accounts, then open the link again.",
   not_invited: 'archie is only for people who were invited, for now. Whoever runs it can add you. After that, ask archie for a new link in a direct message.',
-  offer_over: 'That question is no longer open, and this page added nothing. To add the account, open the link from archie again, or ask it for a new one.',
+  offer_over: 'That question is no longer open. If your bots don’t answer you in that account and you want them to, open the link from archie again, or ask it for a new one.',
   separate_account: 'That account already has its own archie, so it can’t be added to the one you’re signed in to here. To open its own, use Sign out at the top of this page, then open the link again.',
   signed_out: 'Your session has ended. Ask archie for a new link in a direct message.',
   not_configured: "This part of archie isn't set up yet.",
@@ -50,7 +50,7 @@ const CHATS = {
   slack: { title: 'Slack', url: (id) => `https://app.slack.com/client/${encodeURIComponent(id)}` },
   discord: { title: 'Discord', url: () => 'https://discord.com/channels/@me' },
 };
-const notice = (text) => { $('notice').textContent = text ?? ''; show('notice', !!text); };
+const notice = (text, good = false) => { $('notice').textContent = text ?? ''; $('notice').classList.toggle('good', good); show('notice', !!text); };
 const problem = (code) => notice(PROBLEMS[code] ?? PROBLEMS.failed);
 const draw = (id, svg) => { if ($(id).dataset.drawn !== svg) { $(id).innerHTML = svg; $(id).dataset.drawn = svg; } };
 const look = (index) => figures.bots[index % figures.bots.length];
@@ -71,7 +71,7 @@ async function call(path, body) {
   }
   const data = await res.json().catch(() => ({}));
   ended();
-  if (data.error === 'signed_out' && state) welcome(PROBLEMS.signed_out);
+  if (data.error === 'signed_out' && state) { answered(); welcome(PROBLEMS.signed_out); }
   if (!res.ok) throw Object.assign(new Error(), { code: data.error });
   return data;
 }
@@ -85,6 +85,7 @@ let working = false;
 let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
 let want = null; // a screen the person asked for: 'claude', 'bot' or 'ready'
 let offer = null; // another chat account that just signed in here: { id, surface, name }
+let unasked = location.hash === '#add'; // the server may have an offer this page has yet to fetch, or to check again
 let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
 let finishing = null; // the name of an unfinished bot being made again
@@ -125,9 +126,10 @@ async function refresh() {
     state = now;
     if (offline) notice();
     offline = false;
+    if (unasked) { await lookAtOffer(); if (mine !== asked) return; }
   } catch (err) {
     if (mine !== asked) return;
-    if (err.code === 'signed_out') { welcome(OPEN_LINK); return; }
+    if (err.code === 'signed_out') { answered(); welcome(OPEN_LINK); return; }
     if (!state) { welcome(PROBLEMS.failed, 'That didn’t work.'); show('retry', true); return; }
     offline = true;
     problem(err.code);
@@ -135,6 +137,27 @@ async function refresh() {
   render();
   if (state.machine === 'starting') timer = setTimeout(refresh, 2000);
   if (state.bots.length) lookAtWakes(mine);
+}
+
+/** Someone signed in here has just signed in to another chat account: is that still to be answered? */
+async function lookAtOffer() {
+  const mine = session;
+  try {
+    const found = await call('/api/adding');
+    if (mine !== session) return;
+    offer = found;
+    unasked = false;
+  } catch (err) {
+    if (mine !== session) return;
+    problem(err.code);
+    if (err.code !== 'failed') answered(); // otherwise the next look at the server asks again
+  }
+}
+/** The question is closed. Until then #add stays in the address, so that a reload asks it again. */
+function answered() {
+  offer = null;
+  unasked = false;
+  history.replaceState(null, '', '/');
 }
 
 /** When the bots wake, which the page can do without: nothing waits for it. */
@@ -152,6 +175,7 @@ function forget() {
   clearTimeout(timer);
   if (terminalOpen) $('login-cancel').onclick();
   terminalOpen = null;
+  unasked ||= !!offer; // should the session turn out to live on, it is asked again
   state = wakes = want = offer = failure = made = finishing = null;
   working = offline = false;
   unfolded.clear();
@@ -517,23 +541,26 @@ $('logout').onclick = async () => { // also while a sign-in or anything else is 
   welcome('', 'Signing out…');
   draw('crew', figures.asleep);
   try { await call('/api/logout', {}); } catch (err) { await refresh(); if (state) { problem(err.code); return; } }
-  if ($('retry').hidden) welcome(OPEN_LINK, 'You’re signed out.');
+  if ($('retry').hidden) { answered(); welcome(OPEN_LINK, 'You’re signed out.'); }
 };
 window.addEventListener('resize', typed);
 const answer = (add) => () => act(async () => {
   const { id, surface } = offer;
-  offer = null; // answered once, whatever comes of it
-  await call('/api/adding', { add, id });
-  notice(add ? `Added. Your bots now answer you in ${CHATS[surface]?.title ?? 'that chat'} too.`
-    : 'Not added. To give that account its own archie, use Sign out at the top of this page, then open the link again.');
+  try { await call('/api/adding', { add, id }); } catch (err) {
+    if (err.code === 'failed') unasked = true; // it may have arrived all the same: the server knows
+    else answered();
+    throw err;
+  }
+  answered();
+  notice(add ? `Added. Your bots ${state.bots.length ? 'now' : 'will'} answer you in ${CHATS[surface]?.title ?? 'that chat'} too.`
+    : 'Not added. To give that account its own archie, use Sign out at the top of this page, then open the link again.', true);
 });
 $('adding-yes').onclick = answer(true);
 $('adding-no').onclick = answer(false);
 
 const token = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
-const adding = location.hash === '#add';
 const came = new URLSearchParams(location.search).get('problem');
-history.replaceState(null, '', '/'); // the link's secret doesn't stay in the address bar or the history
+history.replaceState(null, '', unasked ? '/#add' : '/'); // the link's secret doesn't stay in the address bar or the history
 if (token) {
   welcome('They live in your chat. Give each one a name and a job, then just message it.');
   show('connect', true);
@@ -543,20 +570,8 @@ if (token) {
     try { location.assign((await call('/api/connect', { token })).url); } catch (err) { stopped(err.code); }
   };
 } else {
-  const slow = setTimeout(() => { if (!state) { greet('', 'One moment…'); draw('crew', figures.asleep); } }, 400);
+  const slow = setTimeout(() => { if (shown === null) { greet('', 'One moment…'); draw('crew', figures.asleep); } }, 400);
   await refresh();
   clearTimeout(slow);
   if (came) { if (state) problem(came); else stopped(came); }
-  if (adding && state) await askToAdd();
-}
-
-/** Someone signed in here has just signed in to another chat account: add it to the same archie? */
-async function askToAdd() {
-  const mine = session;
-  try {
-    const found = await call('/api/adding');
-    if (mine !== session) return;
-    offer = found;
-    render();
-  } catch (err) { if (mine === session) problem(err.code); }
 }
