@@ -156,11 +156,12 @@ async function act(fn, doing = '') {
   working = false;
   $('doing').textContent = '';
   await refresh();
-  // A button that waited lost the keyboard focus. Give it back, or go on from the heading.
+  // A button that waited lost the keyboard focus. Give it back, or go on from the heading. Without scrolling to it after
+  // a failure: the button may be far below the problem, which must stay in sight.
   const lost = () => document.activeElement === document.body || !document.activeElement.getClientRects().length;
   if (shown !== was || !lost()) return;
-  from.focus();
-  if (lost() && inMemory && !$('memory').hidden) $('memory-title').focus();
+  from.focus({ preventScroll: !!code });
+  if (lost() && inMemory && !$('memory').hidden) $('memory-title').focus({ preventScroll: !!code });
   if (lost()) $(shown).querySelector('h1').focus({ preventScroll: true });
 }
 
