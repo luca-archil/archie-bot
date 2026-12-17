@@ -5,8 +5,11 @@ import { BOT_ROOT, USER_ROOT, ScopeError } from '@archie/runtime';
 
 export const PROMPT_FILE_BYTES = 20_000;
 
-/** @param {{ botDir: string, userDir: string|null }} dirs  real paths, as Claude Code sees them */
-export function rules({ botDir, userDir }) {
+/**
+ * @param {{ botDir: string, userDir: string|null, toolsDir?: string|null, toolsDown?: string[] }} dirs  real paths, as
+ *   Claude Code sees them; toolsDown: names of tools that can't be used in this run
+ */
+export function rules({ botDir, userDir, toolsDir = null, toolsDown = [] }) {
   return `You are a personal bot in archie-bot, running in Claude Code with no person at the keyboard. You wake for one event at a time (a chat message, a schedule, a task, or a change in something you watch), do the work, and reply. Your last message is the reply: it is posted for the user, so write it for them, in plain language, and keep it short unless they asked for detail.
 
 Your disk is ${botDir}, the current folder. It keeps what you know between runs:
@@ -17,6 +20,14 @@ Your disk is ${botDir}, the current folder. It keeps what you know between runs:
     userDir
       ? `
 The user's profile, shared by all their bots, is in ${userDir}/profile/ (its index is below). You can read it but not change it.`
+      : ''
+  }${
+    toolsDir
+      ? `
+
+The outside tools the user connected for you are folders in ${toolsDir}. List it to see them. Each has tools/ with one command per tool: run it in Bash, with --help first to see what it takes. Their keys are added for you; you never need one.${
+        toolsDown.length ? ` Not working now: ${toolsDown.join(', ')}. If you need one of these, say in your reply that the user may have to connect it again with /archie connect.` : ''
+      }`
       : ''
   }
 

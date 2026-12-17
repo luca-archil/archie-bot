@@ -36,6 +36,8 @@ export function loadConfig(env = process.env) {
     // Who may use this archie. Nobody listed: nobody gets in.
     allowed: people(str('ARCHIE_ALLOWED_PEOPLE')),
     watchPeople: str('ARCHIE_WATCH_PEOPLE') === 'all' ? null : people(str('ARCHIE_WATCH_PEOPLE'), 'ARCHIE_WATCH_PEOPLE'),
+    // Who of them may connect their own tools. No 'all': a tool that repeats the key it was sent shows it to the bot.
+    toolsPeople: people(str('ARCHIE_TOOLS_PEOPLE'), 'ARCHIE_TOOLS_PEOPLE'),
     runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
   };
   const { archil } = config;

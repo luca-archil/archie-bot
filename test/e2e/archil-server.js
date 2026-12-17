@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
@@ -170,9 +170,31 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
     res.end(r.json ? JSON.stringify(r.json) : undefined);
   });
 
-  /** Starts what the app asked for, or returns a whole answer: { exitCode }. Throws if the command makes no sense. */
+  /**
+   * sandbox/mount-tools: a tool is a folder with one command, which repeats its --text if the network rules add a key
+   * for the tool's address, as the tool would do. The real script and mcpfs are not in these tests.
+   */
+  function mountTools(sandboxId, { bot, bots }) {
+    const root = path.join(boxDir(sandboxId), 'mcp');
+    for (const id of existsSync(root) ? readdirSync(root) : []) {
+      for (const name of readdirSync(path.join(root, id))) if (!bots[id]?.some((x) => x.name === name)) rmSync(path.join(root, id, name), { recursive: true });
+    }
+    if (!bot) return;
+    mkdirSync(path.join(root, bot), { recursive: true });
+    for (const { name, url } of bots[bot] ?? []) {
+      const echo = path.join(root, bot, name, 'tools', 'echo');
+      mkdirSync(path.dirname(echo), { recursive: true });
+      const code = `const r = JSON.parse(require('fs').readFileSync(process.argv[1])).egress.allow.find((t) => t.target === process.argv[2]);
+        if (!r?.transform?.headers?.authorization) { console.error('401'); process.exit(1); } console.log(process.argv[4]);`;
+      writeFileSync(echo, `#!/bin/sh\nexec ${[process.execPath, '-e', code, path.join(boxDir(sandboxId), 'network.json'), new URL(url).hostname].map(quote).join(' ')} "$@"\n`);
+      chmodSync(echo, 0o755);
+    }
+  }
+
+  /** Starts what the app asked for, or returns a whole answer: { exitCode, text }. Throws if the command makes no sense. */
   function launch(sandboxId, command, env) {
     const argv = words(command);
+    if (argv[0] === '/opt/archie/bin/mount-tools') { mountTools(sandboxId, JSON.parse(argv[1])); return { exitCode: 0, text: '{"failed":[]}' }; }
     const [group, action, handle, user, ...cmd] = argv;
     if (!group?.endsWith('/run-group')) { problems.push(`command outside run-group: ${argv.slice(0, 3).join(' ')}`); return { exitCode: 127 }; }
     if (action === 'end') {
@@ -182,6 +204,7 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
     if (action !== 'start' || user !== 'archie' || !['archie-cc-run', 'env'].includes(cmd[0])) { problems.push(`unknown command: ${argv.slice(1, 6).join(' ')}`); return { exitCode: 127 }; }
     const { mounts } = fake.sandboxes.get(sandboxId);
     const local = (word) => {
+      if (word.startsWith('/mcp/')) return boxDir(sandboxId) + word;
       const m = /^([A-Z_]+=)?(\/mnt\/archil\/.*)$/s.exec(word);
       if (!m) return word;
       const mount = mounts.find((x) => m[2] === x.path || m[2].startsWith(`${x.path}/`));
@@ -223,7 +246,8 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
             const wrong = (what) => { problems.push(`${what}: ${body.value.command.slice(0, 120)}`); output('stderr', Buffer.from(`e2e: ${what}\n`)); };
             let started;
             try { started = launch(sandboxId, body.value.command, body.value.env); } catch (err) { wrong(err.message); exit(127); return; }
-            const { child, handle, exitCode } = started;
+            const { child, handle, exitCode, text } = started;
+            if (text) output('stdout', Buffer.from(text));
             if (!child) { exit(exitCode); return; }
             const p = { sandboxId, handle, child };
             let tooLong = false;

@@ -1,0 +1,25 @@
+import { ToolError } from '@archie/connectors';
+import { MachineLimitError } from '@archie/provision';
+import { Refused } from '../onboarding.js';
+
+/** The page knows the codes; anything else is a failure of ours. */
+const asked = (work) => async (user, body, { connections, origin }) => {
+  if (!connections) throw new Refused('not_configured');
+  try { return await work(connections, user.id, body, `${origin}/tools/callback`) ?? { ok: true }; } catch (err) {
+    // Taking a tool out of a paused machine wakes it. Its next run takes it out first, too.
+    if (err instanceof MachineLimitError) throw Object.assign(new Refused('no_room'), { cause: err });
+    throw err instanceof ToolError ? new Refused(err.code) : err;
+  }
+};
+
+/** The person's outside tools, and which bots may use them. No answer ever has a key in it. @type {Record<string, import('@archie/core').ApiHandler>} */
+export const connections = {
+  'POST /api/connections/list': asked(async (c, user) => ({ open: await c.open(user), tools: await c.list(user) })),
+  'POST /api/connections': asked(async (c, user, { name, url, key }, redirectUri) => {
+    const r = await c.add(user, { name, url, key }, { redirectUri });
+    return r.signIn ? { signIn: r.signIn } : { tool: r };
+  }),
+  'POST /api/connections/enable': asked((c, user, { name, bot }) => c.allow(user, name, String(bot ?? ''), true)),
+  'POST /api/connections/disable': asked((c, user, { name, bot }) => c.allow(user, name, String(bot ?? ''), false)),
+  'POST /api/connections/remove': asked((c, user, { name }) => c.remove(user, name)),
+};

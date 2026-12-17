@@ -114,6 +114,11 @@ async function answer() {
   if (/^what did I say before/i.test(said)) return `Before this you said: ${before.join(' | ') || 'nothing'}`;
   if ((m = /^open (\S+)$/i.exec(said))) return tool('Read', { file_path: m[1] }) ?? 'I am not allowed to open that.';
   if ((m = /^run: (.+)$/is.exec(said))) return tool('Bash', { command: m[1] }) ?? 'That command did not work.';
+  // Where its tools are, only the prompt says. Claude Code's own closing of the other folders isn't played here.
+  if ((m = /^use your (\S+) to say (\w+)$/i.exec(said))) {
+    const tools = /outside tools the user connected for you are folders in (\S+)\. /.exec(system)?.[1];
+    return tools ? tool('Bash', { command: `'${tools}/${m[1]}/tools/echo' --text ${m[2]}` }) ?? 'That tool did not work.' : 'I have no tools.';
+  }
   if ((m = /^take (\d+) seconds/i.exec(said))) await new Promise((r) => { setTimeout(r, m[1] * 1000); });
   return `${me} here. You said: ${said}`;
 }

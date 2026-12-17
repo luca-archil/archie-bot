@@ -15,6 +15,7 @@
 import { randomUUID } from 'node:crypto';
 import { createLocalLocks, saidNo, sending } from './locks.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
+import { mountArgv, networkWithTools, readMounts, toolsPath } from './connections.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
 export class OwnershipError extends Error {}
@@ -86,6 +87,8 @@ const STDERR_KEEP = 4096;
  *   instead of a Claude plan. It goes only into the sandbox's egress policy; inside there is a placeholder.
  *   Called with { forPolicy: true } for that policy, and without it before Claude is used: while the removal of a key
  *   isn't confirmed, the first gives null and the second throws.
+ * @param {{ forSandbox: Function, settled: Function }|null} [o.tools]  the outside tools a person connected
+ *   (createConnections in @archie/connectors). Their keys, too, go only into the egress policy.
  * @param {string|null} [o.approvedImageId]  the image that passed the gate. openLogin, checkClaude and adding a key
  *   refuse any sandbox not made from it. null: all of them.
  * @param {Pick<ReturnType<typeof import('./room.js').createPgRoom>, 'take' | 'creating'>} [o.room]
@@ -94,7 +97,7 @@ const STDERR_KEEP = 4096;
  */
 export function createProvisioner({
   api, store, imageId, names = namesFor(), sandbox = {}, network = DEFAULT_NETWORK, runnerBin = 'archie-cc-run',
-  groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {}, claudeKey = async () => null, approvedImageId = null,
+  groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {}, claudeKey = async () => null, tools = null, approvedImageId = null,
   locks = createLocalLocks(), room = { take: async () => true, creating: async () => async () => {} },
 }) {
   if (!api || !store) throw new TypeError('api and store are required');
@@ -168,12 +171,50 @@ export function createProvisioner({
   function needApproved(sandboxImageId) {
     if (!approvedImageId || sandboxImageId !== approvedImageId) throw new ImageNotApprovedError("this sandbox's image hasn't passed the gate");
   }
-  /** The egress policy for this user in a sandbox made from that image. */
-  async function networkOf(userId, sandboxImageId) {
-    const key = await claudeKey(userId, { forPolicy: true });
-    if (key) needApproved(sandboxImageId);
-    return networkWithKey(network, key);
+  // The tools' keys that runs may come across, if a tool repeats the one it was sent: taken out of all a run gives us,
+  // so not in a chat, the database or a log. A bot can still see its own tool's key then, and write it on its disk.
+  const hidden = new Map(); // user id -> the last few
+  const hide = (userId, key) => key.length >= 8 && hidden.set(userId, [key, ...(hidden.get(userId) ?? []).filter((k) => k !== key)].slice(0, 50));
+  function withoutKeys(userId, v) {
+    if (typeof v === 'string') return (hidden.get(userId) ?? []).reduce((s, k) => s.replaceAll(k, '[key]'), v);
+    if (Array.isArray(v)) return v.map((x) => withoutKeys(userId, x));
+    return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, withoutKeys(userId, x)])) : v;
   }
+
+  /**
+   * The egress policy for this user in a sandbox made from that image: the only place one is put together, because
+   * Archil replaces all of it at once. key: instead of the one they use now.
+   */
+  async function policyOf(userId, sandboxImageId, key) {
+    key ??= await claudeKey(userId, { forPolicy: true });
+    if (key) needApproved(sandboxImageId);
+    const connected = await tools?.forSandbox(userId) ?? { rules: [], bots: {}, failed: {}, gone: [], any: false };
+    for (const { headers } of connected.rules) if (headers) hide(userId, headers.authorization.replace(/^Bearer /, ''));
+    // No one's keys in a sandbox that hasn't passed the gate.
+    if (!approvedImageId || sandboxImageId !== approvedImageId) Object.assign(connected, { rules: [], bots: {} });
+    return { policy: networkWithTools(networkWithKey(network, key), connected.rules), connected };
+  }
+  const networkOf = async (...args) => (await policyOf(...args)).policy;
+
+  /**
+   * Bring the person's tools in their running sandbox up to date: addresses and keys (renewed if they'd expire during
+   * a run), then the mounts. Looked up inside act(), so that the last change to go in is also the newest.
+   * @returns {Promise<{ dir: string|null, down: string[] }|null>}  null: they have none. down: the bot's that don't work
+   */
+  const syncTools = (user, s, lease, { botId = null, claim } = {}) => (tools ? lease.act(async (send) => {
+    const { policy, connected } = await policyOf(user.id, user.sandboxImageId);
+    if (!connected.any) return null;
+    await send(() => api.updateNetwork(s.id, policy ?? {}));
+    const down = await send(async () => {
+      const proc = await api.run(s.id, mountArgv(connected.bots, botId), { user: 'root', cwd: '/', timeoutSeconds: 60 });
+      let text = '';
+      const dec = new TextDecoder();
+      for await (const { stream, data } of proc.output) if (stream !== 'stderr') text += dec.decode(data, { stream: true });
+      return readMounts(text, (await proc.wait()).exitCode);
+    });
+    await tools.settled(user.id, connected.gone);
+    return { dir: botId && toolsPath(botId), down: [...down, ...(connected.failed[botId] ?? [])] };
+  }, { claim }) : null);
 
   // Every change to the sandbox or a disk goes through `send`, from the lease's act() (see locks.js).
   async function stop(s, send) {
@@ -581,6 +622,7 @@ export function createProvisioner({
         await claim?.();
         const s = await wakeOnce(user, lease, claim);
         const wakeMs = Date.now() - t0;
+        const outside = await syncTools(user, s, lease, { botId, claim });
         const botDir = names.botPath(botId);
         const handle = randomUUID();
         const argv = [groupBin, 'start', handle, RUN_USER.name, runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
@@ -589,6 +631,7 @@ export function createProvisioner({
         if (maxTurns) argv.push('--max-turns', String(maxTurns));
         if (claudeBin) argv.push('--claude', claudeBin);
         if (ownKey) argv.push('--own-api-key', KEY_PLACEHOLDER);
+        if (outside) argv.push('--tools-dir', outside.dir, '--tools-down', outside.down.join(','));
 
         let result = null;
         let exitCode = null;
@@ -601,7 +644,7 @@ export function createProvisioner({
         const take = (line) => {
           if (!line.trim()) return;
           let msg;
-          try { msg = JSON.parse(line); } catch { return; }
+          try { msg = withoutKeys(userId, JSON.parse(line)); } catch { return; }
           if (msg?.type === 'text' && typeof msg.text === 'string') {
             try { Promise.resolve(onText?.(msg.text)).catch(noteText); } catch (err) { noteText(err); }
           }
@@ -640,7 +683,7 @@ export function createProvisioner({
           if (!result) throw Object.assign(new UnresolvedRunError(`run ${runId} could not be confirmed over`, { cause: failure }), { started: true });
         }
         if (failure && !result) throw failure;
-        return { result, exitCode, runnerError: result ? null : (stderr.trim() || 'archie-cc-run gave no result'), textError, unresolved: !over, wakeMs };
+        return { result, exitCode, runnerError: result ? null : (withoutKeys(userId, stderr.trim()) || 'archie-cc-run gave no result'), textError, unresolved: !over, wakeMs };
       }),
 
     /**
@@ -706,10 +749,11 @@ export function createProvisioner({
       const user = await loadUser(userId);
       needApproved(user.sandboxImageId);
       const before = await networkOf(userId, user.sandboxImageId);
+      const trying = await networkOf(userId, user.sandboxImageId, key);
       const s = await wake(user, lease);
       let kept = false;
       try {
-        await lease.act((send) => send(() => api.updateNetwork(s.id, networkWithKey(network, key))));
+        await lease.act((send) => send(() => api.updateNetwork(s.id, trying)));
         const check = await ask(userId, lease, s, true);
         await lease.hold();
         kept = await keep(check);
@@ -725,6 +769,21 @@ export function createProvisioner({
       const policy = await networkOf(userId, user.sandboxImageId);
       const s = await wake(user, lease);
       await lease.act((send) => send(() => api.updateNetwork(s.id, policy ?? {})));
+    }),
+
+    /**
+     * A tool was disconnected, or taken from a bot: take its key, address and mount out of the sandbox now. Runs may be
+     * going on; the tool stops working in them. If this fails, the next run does it before it starts.
+     */
+    applyTools: (userId) => locks.run(userId, async (lease) => {
+      const user = await loadUser(userId);
+      refuseDeletion(user);
+      if (!user.sandboxId) {
+        const { gone } = await tools.forSandbox(userId);
+        await tools.settled(userId, gone);
+        return;
+      }
+      await syncTools(user, await wakeOnce(user, lease), lease);
     }),
 
     /** Pause the user's sandbox (memory kept). No-op unless it is running. */

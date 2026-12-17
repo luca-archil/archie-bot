@@ -4,7 +4,7 @@
 // show: a sandbox's walls, its network rules, the real `claude`.
 import assert from 'node:assert/strict';
 import { after, before } from 'node:test';
-import { rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createConnectLink } from '@archie/web/access';
@@ -447,17 +447,25 @@ scenario('a bot suggests a fact: nothing is shared until it is saved, then the o
   await until(async () => !(await filesWith((await w.disks(SAM)).profile, ['I am vegetarian'])).length, 'the fact to be gone');
 });
 
-// The stand-in for Archil can't mount a tool's folder; C has to say how to fake that before this can pass.
 scenario('a connected tool works for the bot it was given to, and not for the other', { needs: ['G', 'C'] }, async () => {
   const [at, tool] = wording.connect;
   await sam.post(at, tool);
   await sam.post(...wording.enable('scout'));
-  const use = `run: /mcp/${tool.name}/tools/echo --text ping`;
-  await w.say(SAM, `scout ${use}`, /ping/);
-  await w.say(SAM, `notes ${use}`, /did not work/);
+  await w.say(SAM, `scout use your ${tool.name} to say ping`, /ping/);
+  await w.say(SAM, `notes use your ${tool.name} to say ping`, /did not work/);
+  const { rows: [scout] } = await w.db.query("SELECT b.id, u.sandbox_id FROM bots b JOIN users u ON u.id = b.user_id JOIN identities i ON i.user_id = u.id WHERE i.external_user_id = $1 AND b.name = 'scout'", [SAM]);
+  const theirs = path.join(w.base, 'sandboxes', scout.sandbox_id, 'mcp', scout.id, tool.name, 'tools', 'echo');
+  await readFile(theirs); // it's there
+  await w.say(SAM, `scout open ${theirs}`, /node/);
+  await w.say(SAM, `notes open ${theirs}`, /not allowed to open/);
   assert.deepEqual(await filesWith(path.join(w.base, 'disks'), [tool.key]), []);
   assert.ok(!w.log.includes(tool.key));
   assert.ok(!JSON.stringify(await sam.state()).includes(tool.key));
+  const rules = () => readFile(path.join(w.base, 'sandboxes', scout.sandbox_id, 'network.json'), 'utf8');
+  assert.ok((await rules()).includes(tool.key), 'the only place in the machine it is in');
+  await sam.post(...wording.disconnect);
+  assert.ok(!(await rules()).includes(tool.key));
+  await w.say(SAM, `scout use your ${tool.name} to say ping`, /no tools/);
 });
 
 scenario('at the plan limit, bots that wake by themselves wait, say so once, and go on afterwards', { needs: ['G', 'W', 'L'] }, async () => {

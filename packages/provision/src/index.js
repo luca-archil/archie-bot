@@ -8,3 +8,4 @@ export { buildSandboxImage, writeBuildContext, RUNNER_WORKSPACES } from './image
 export { gateVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from './gate.js';
 export { KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 export { shellQuote } from './shell.js';
+export { networkWithTools } from './connections.js';

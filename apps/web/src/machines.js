@@ -1,5 +1,8 @@
 // The parts that work on people's machines, put together from the settings. archie web and the worker share them.
+import { allowList } from '@archie/core';
+import { createConnections } from '@archie/connectors';
 import { createArchilApi, createPgLocks, createPgRoom, createPgStore, createProvisioner } from '@archie/provision';
+import { isInvited } from './access.js';
 import { claudeKeyFrom, createOnboarding } from './onboarding.js';
 import { openVault } from './vault.js';
 
@@ -7,7 +10,12 @@ import { openVault } from './vault.js';
 export async function createMachines({ config, env, db, log }) {
   const vault = env.ARCHIE_VAULT_KEY && env.ARCHIE_VAULT_FILE ? openVault({ file: env.ARCHIE_VAULT_FILE, key: env.ARCHIE_VAULT_KEY }) : null;
   const { region, imageId, gatePassedImageId, maxMachines } = config.archil;
+  const toolsAllowed = allowList(config.toolsPeople);
+  const connections = createConnections({ db, vault, open: (user) => isInvited(db, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
+    if (!provisioner) throw new Error('machines are off');
+    return provisioner.applyTools(user);
+  } });
   const provisioner = env.ARCHIL_API_KEY && region && imageId
-    ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), locks: createPgLocks(db), room: createPgRoom(db, { max: maxMachines }), imageId, approvedImageId: gatePassedImageId, claudeKey: claudeKeyFrom({ db, vault }) }) : null;
-  return { vault, provisioner, onboarding: createOnboarding({ db, provisioner, vault, log }) };
+    ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), locks: createPgLocks(db), room: createPgRoom(db, { max: maxMachines }), imageId, approvedImageId: gatePassedImageId, claudeKey: claudeKeyFrom({ db, vault }), tools: connections }) : null;
+  return { vault, provisioner, connections, onboarding: createOnboarding({ db, provisioner, vault, log }) };
 }

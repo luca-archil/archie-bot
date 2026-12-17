@@ -77,7 +77,7 @@ export async function startWorld({ people }) {
     get log() { return log; },
     /** @param {string[]} [invited]  who may use archie from now on, if not the same people */
     async start(invited = people) {
-      env.ARCHIE_ALLOWED_PEOPLE = invited.join(',');
+      env.ARCHIE_ALLOWED_PEOPLE = env.ARCHIE_TOOLS_PEOPLE = invited.join(',');
       child = spawn(process.execPath, [path.join(REPO, 'deploy/start.js')], { cwd: REPO, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
       for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { log += d; });
       ended = new Promise((r) => { child.on('close', (code, sig) => r(code ?? sig)); });
