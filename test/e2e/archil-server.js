@@ -22,7 +22,7 @@ import { requireSealed } from './sealed.js';
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
 const RUNNER = path.join(REPO, 'runtime-cc/bin/archie-cc-run.js');
 const CLAUDE = fileURLToPath(new URL('./fake-claude.mjs', import.meta.url));
-const ARCHIE = path.join(REPO, 'packages/provision/sandbox/bin/archie'); // the bots' own command, once piece M is there
+const ARCHIE = path.join(REPO, 'packages/provision/sandbox/archie'); // the bots' own command
 const quote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 /** The words of a command made by shellQuote: each in single quotes. Throws on one that isn't finished. */

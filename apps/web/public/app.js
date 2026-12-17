@@ -27,6 +27,7 @@ const PROBLEMS = {
   bad_name: 'Use only lowercase letters, numbers and dashes in the name, starting with a letter or number.',
   bad_job: 'Describe the job in up to 4,000 characters.',
   name_taken: 'You already have a bot with that name.',
+  memory_full: 'You have the most facts you can have. Forget one first.',
   too_many_bots: "You've reached the limit of 3 bots.",
   too_much_input: 'The sign-in was stopped because too much was pasted in. Try again.',
   too_much_output: 'The sign-in was stopped because of an error. Try again.',
@@ -59,12 +60,12 @@ const look = (index) => figures.bots[index % figures.bots.length];
  * Ask the server. An answer that comes after the person signed out is dropped: it belongs to the session that ended.
  * An answer that says the session has ended, for example in another tab, clears the page, whatever was asked.
  */
-async function call(path, body) {
+async function call(path, body, signal) {
   const mine = session;
   const ended = () => { if (mine !== session) throw Object.assign(new Error(), { code: 'signed_out' }); };
   let res;
   try {
-    res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
+    res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : { signal });
   } catch {
     ended();
     throw Object.assign(new Error(), { code: 'failed' });
@@ -116,12 +117,21 @@ async function act(fn, doing = '') {
   if (lost()) $(shown).querySelector('h1').focus({ preventScroll: true });
 }
 
-async function refresh() {
+/** Someone else may sign in to this browser without this tab hearing of it, so a tab in sight keeps asking. Facts stay at
+ * most 20 seconds after the session changed: an answer may take 5, the next question comes 10 later and may take 5. */
+const ASK_MS = 10_000;
+const ANSWER_MS = 5_000;
+
+/** @param {boolean} [quiet]  asked by the clock, not by the person: a failure takes the facts away but says nothing */
+async function refresh(quiet = false) {
   clearTimeout(timer);
-  const mine = ++asked;
+  const mine = ++asked; // also when not asking now: what is still on its way may be about an earlier session
+  if (working) { hideMemory(); return; } // the action under way looks when it is over; until then its screen stays
   try {
-    const now = await call('/api/state');
+    const now = await call('/api/state', undefined, AbortSignal.timeout(ANSWER_MS));
     if (mine !== asked) return;
+    if (!now.machine) throw Object.assign(new Error(), { code: 'failed' }); // cut off halfway
+    if (document.hidden) now.memory = null;
     state = now;
     if (offline) notice();
     offline = false;
@@ -129,11 +139,12 @@ async function refresh() {
     if (mine !== asked) return;
     if (err.code === 'signed_out') { welcome(OPEN_LINK); return; }
     if (!state) { welcome(PROBLEMS.failed, 'That didn’t work.'); show('retry', true); return; }
-    offline = true;
-    problem(err.code);
+    state.memory = null; // not known whose session this is
+    if (!quiet) { offline = true; problem(err.code); }
   }
   render();
   if (state.machine === 'starting') timer = setTimeout(refresh, 2000);
+  else if (!document.hidden) timer = setTimeout(refresh, ASK_MS, true);
   if (state.bots.length) lookAtWakes(mine);
 }
 
@@ -143,6 +154,19 @@ async function lookAtWakes(mine) {
   if (mine !== asked) return;
   wakes = found;
   render();
+}
+
+// Someone else may have signed in to this browser since this tab last asked. So its facts go when another tab signs in or
+// out and when it is out of sight, and come back only with a fresh answer.
+const tabs = new BroadcastChannel('archie-session');
+function hideMemory() {
+  if (state) state.memory = null;
+  renderMemory(null);
+}
+function watchSession() {
+  tabs.onmessage = () => { hideMemory(); refresh(); };
+  document.addEventListener('visibilitychange', () => { hideMemory(); if (!document.hidden && state) refresh(); });
+  tabs.postMessage('session'); // signing in ends with this page being opened
 }
 
 /** Nothing of the person stays on the page, and nothing still on its way can bring it back. */
@@ -160,6 +184,7 @@ function forget() {
   for (const id of ['doing', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
   delete $('bots').dataset.drawn;
+  renderMemory(null);
 }
 
 function welcome(text, title) {
@@ -225,6 +250,7 @@ function render() {
   }
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
   const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, home: renderHome }[now]();
+  renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button, #nav button')) b.disabled = working || state.machine === 'starting';
   $('login-cancel').disabled = false;
   go(now, colour, inside);
@@ -395,6 +421,31 @@ function renderHome() {
   return wakesShown();
 }
 
+/** Facts come from bots, so they are only ever set as text. Without `memory` none are left on the page, hidden or not. */
+const USED = 'Your bots can use what you saved anywhere you call them, including channels where others read their answers.';
+let remembered;
+function renderMemory(memory) {
+  const now = JSON.stringify(memory);
+  if (now === remembered) return; // keep the buttons someone may be pressing
+  remembered = now;
+  const { facts, suggestions } = memory ?? { facts: [], suggestions: [] };
+  show('memory', !!memory);
+  $('memory-text').textContent = suggestions.length ? `Your bots suggest sharing these with all of them. Nothing is shared unless you save it. ${USED}`
+    : facts.length ? USED : 'Nothing yet. When a bot suggests something, you decide here or in chat.';
+  const row = (f, text, actions) => {
+    const li = document.createElement('li');
+    li.append(Object.assign(document.createElement('span'), { textContent: text }), ...actions.map(([label, action]) => Object.assign(document.createElement('button'), {
+      textContent: label, className: 'quiet small', onclick: () => act(async () => {
+        const r = await call(`/api/memory/${action}`, { id: f.id });
+        if (r.status === 'full') throw Object.assign(new Error(), { code: 'memory_full' });
+      }),
+    })));
+    return li;
+  };
+  $('memory-suggestions').replaceChildren(...suggestions.map((f) => row(f, `${f.bot ?? 'A bot'} suggests: ${f.text} `, [['Save', 'save'], ['Discard', 'discard']])));
+  $('memory-facts').replaceChildren(...facts.map((f) => row(f, `${f.text} `, [['Forget', 'forget']])));
+}
+
 /** When a bot wakes by itself next, from what is really set up for it. */
 function wakeText(name) {
   if (!wakes) return '';
@@ -476,7 +527,7 @@ const dropKey = () => act(async () => { await call('/api/claude/key/remove', {})
 const home = () => { want = null; failure = null; finishing = null; notice(); render(); };
 const toClaude = () => { want = 'claude'; failure = null; notice(); render(); };
 $('machine-start').onclick = provision;
-$('retry').onclick = refresh;
+$('retry').onclick = () => refresh();
 $('login').onclick = () => act(async () => {
   let done;
   try { done = await login(); } catch (err) { failure = { title: 'That didn’t work', text: PROBLEMS[err.code] ?? PROBLEMS.failed }; return; }
@@ -516,7 +567,7 @@ $('to-claude').onclick = toClaude;
 $('logout').onclick = async () => { // also while a sign-in or anything else is going on, which it ends
   welcome('', 'Signing out…');
   draw('crew', figures.asleep);
-  try { await call('/api/logout', {}); } catch (err) { await refresh(); if (state) { problem(err.code); return; } }
+  try { await call('/api/logout', {}); tabs.postMessage('session'); } catch (err) { await refresh(); if (state) { problem(err.code); return; } }
   if ($('retry').hidden) welcome(OPEN_LINK, 'You’re signed out.');
 };
 window.addEventListener('resize', typed);
@@ -543,6 +594,7 @@ if (token) {
     try { location.assign((await call('/api/connect', { token })).url); } catch (err) { stopped(err.code); }
   };
 } else {
+  watchSession();
   const slow = setTimeout(() => { if (!state) { greet('', 'One moment…'); draw('crew', figures.asleep); } }, 400);
   await refresh();
   clearTimeout(slow);

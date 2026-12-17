@@ -12,6 +12,7 @@ import { createScope, BOT_ROOT } from '@archie/runtime';
 import { buildSettings, shellQuote, DEFAULT_ALLOW, TOOLS_ROOT, MIN_CLAUDE_VERSION, parseVersion, versionAtLeast } from './settings.js';
 import { buildAppendedPrompt, eventPrompt } from './prompt.js';
 import { runProcess } from './proc.js';
+import { takeSuggestions } from './outbox.js';
 import { createStreamState, classify, usageOf, denialsOf, transcriptEntry, REPLIES } from './stream.js';
 
 export const DEFAULT_LIMITS = Object.freeze({
@@ -163,6 +164,7 @@ export async function runClaudeCode({
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       DISABLE_AUTOUPDATER: '1',
+      ARCHIE_BOT_DIR: real.botDir, // for the `archie` command
       ...apiEnv,
     };
     const version = await claudeVersion(claudeBin, childEnv);
@@ -222,7 +224,10 @@ export async function runClaudeCode({
       usage: usageOf(r),
       permissionDenials: denialsOf(r),
     });
-    return result;
+    // Not worth losing the reply over. The suggestions themselves are only for whoever started the run and not in its
+    // logs. Those do keep the conversation (event.json, transcript.jsonl), so also what was said there in so many words.
+    const suggestions = await takeSuggestions(scope).catch(() => []);
+    return suggestions.length ? { ...result, suggestions } : result;
   } catch (err) {
     Object.assign(result, { status: 'failed', reason: 'error', reply: REPLIES.error, error: String(err?.message ?? err) });
     return result;
