@@ -14,7 +14,7 @@ export const RUNNER_WORKSPACES = Object.freeze(['packages/core', 'runtime', 'run
 
 /**
  * Write the build context into a new temp folder: the runner workspaces (with runtime-cc's tests, which the
- * gate runs and the repro's fake claude uses), a package.json naming them, and bin/ (fake-claude, run-group, mount-tools).
+ * gate runs and the repro's fake claude uses), a package.json naming them, and bin/ (fake-claude, run-group, mount-tools, archie).
  * @returns {Promise<string>} the folder; the caller removes it
  */
 export async function writeBuildContext(repoRoot = REPO_ROOT, { runId } = {}) {
@@ -28,7 +28,7 @@ export async function writeBuildContext(repoRoot = REPO_ROOT, { runId } = {}) {
     name: 'archie-sandbox', private: true, type: 'module', engines: root.engines, workspaces: [...RUNNER_WORKSPACES],
   }, null, 2) + '\n');
   await mkdir(path.join(dir, 'bin'));
-  for (const f of ['fake-claude', 'run-group', 'mount-tools']) await cp(path.join(repoRoot, SANDBOX, f), path.join(dir, 'bin', f));
+  for (const f of ['fake-claude', 'run-group', 'mount-tools', 'archie']) await cp(path.join(repoRoot, SANDBOX, f), path.join(dir, 'bin', f));
   if (runId) await writeFile(path.join(dir, 'archie-run'), `${runId}\n`);
   return dir;
 }

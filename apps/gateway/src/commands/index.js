@@ -8,5 +8,6 @@ import signIn from './sign-in.js';
 import schedule from './schedule.js';
 import task from './task.js';
 import watch from './watch.js';
+import memory, { forgetCommand as forget } from './memory.js';
 
-export const COMMANDS = [create, list, remove, connect, signIn, deleteAccount, schedule, task, watch];
+export const COMMANDS = [create, list, remove, connect, signIn, deleteAccount, schedule, task, watch, memory, forget];

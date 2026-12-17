@@ -175,7 +175,9 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
       const { ts } = await send(channelId, null, text, o);
       return { channelId, messageId: ts };
     },
-    async card({ channelId, threadId, externalUserId }, text, buttons, o) {
+    async card({ workspaceId, channelId, threadId, externalUserId }, text, buttons, o) {
+      // A user id means someone else, or nobody, in another workspace.
+      if (!channelId && workspaceId !== undefined && workspaceId !== teamId) throw Object.assign(new Error('Slack: not our workspace'), { refused: true });
       const blocks = blocksOf(text, buttons);
       const to = channelId ?? await open(externalUserId, o);
       const { ts } = await send(to, channelId ? threadId : null, text, o, blocks);
