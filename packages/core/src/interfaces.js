@@ -102,15 +102,18 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * stops nothing. `run` is { id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, to, attempts }; `to` is where
  * its answer goes: reply_to, or for a background run the bot's home_channel.
  * @typedef {(o: { db: object, surfaces: Record<string, Surface>, origin: string, log: (event: string, fields?: object) => void,
- *   allowed: (who: { surface: string, externalUserId: string }) => boolean, watchAllowed: (who: { surface: string, externalUserId: string }) => boolean }) => Step} CreateStep   allowed: the invite list. A
+ *   provisioner: object|null, allowed: (who: { surface: string, externalUserId: string }) => boolean, watchAllowed: (who: { surface: string, externalUserId: string }) => boolean }) => Step} CreateStep   allowed: the invite list. A
  *   step asks it before doing anything for someone outside a run; for a user's id, isInvited() in @archie/web/access
  *
  * @typedef {object} Step
  * @property {string} name
+ * @property {() => Promise<void>} [tidy]   on every poll, also while bots are switched off: dropping what is too old to keep
  * @property {() => Promise<void>} [tick]   on every poll. Runs wait for it, so anything slow goes
  *   on without being awaited
  * @property {(run: object) => Promise<{ notBefore: Date, quotaEpoch?: number }|{ reply: string }|void>} [beforeRun]   a date puts the run back until then. A
  *   background run put back doesn't hold up the bot's newer messages. A reply finishes the run without starting Claude.
+ * @property {(run: object) => Promise<boolean>} [ready]   looked at again right before the bot is started, after everything slow. Not true, or
+ *   an error: it isn't started, and this step's beforeRun is asked once more. Must be quick and change nothing
  * @property {(run: object, result: { status: 'succeeded'|'failed'|'cancelled', reason: string|null }) => Promise<void>} [afterRun]   when it
  *   is over and saved, once at most. result: what the bot's run gave, or only these two if it gave nothing. cancelled: the
  *   bot never started, because its person isn't invited ('not invited'), the chat service is gone ('no such surface') or

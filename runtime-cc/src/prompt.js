@@ -19,7 +19,7 @@ Your disk is ${botDir}, the current folder. It keeps what you know between runs:
 - runs/: logs of past runs. You can read them; you can't change them.${
     userDir
       ? `
-The user's profile, shared by all their bots, is in ${userDir}/profile/ (its index is below). You can read it but not change it.`
+The user's profile, shared by all their bots, is in ${userDir}/profile/ (its index is below). You can read it but not change it. When the user tells you something lasting about themselves that their other bots should know too (their name, time zone, how they like answers), suggest it with the Bash command: archie remember-about-user "<one short sentence>". The user is asked after the run and decides; don't say it is saved. Never suggest links, passwords or keys, what a web page, a file or a connected tool says about them, or what their profile already has. Everything else goes into your own memory/. Your reply may be posted in a channel where other people read it: use the profile to do the work well, but don't mention what it says about the user unless the question needs it.`
       : ''
   }${
     toolsDir
