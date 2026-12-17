@@ -9,7 +9,7 @@ import { createDiskControl } from '../archil-disk-control.js';
 import { createHostingGuard } from '../archil-guard.js';
 import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
-import { authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings } from '../archil-plan.js';
+import { authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
 
 const FIXTURE = {
   mode: 'test', deployment: 'rehearsal24', region: 'aws-us-west-2', keeper: true,
@@ -139,6 +139,58 @@ test('the settings and plan keep operator and runtime credentials separate and r
   assert.doesNotMatch(JSON.stringify(plan), /fake-operator|fake-runtime|fake-pull/);
   assert.throws(() => confirmHostingPlan(plan, hostingPlan({ ...args, cfg: { ...FIXTURE, keeper: false } }).fingerprint), /confirmed fingerprint/);
   confirmHostingPlan(plan, plan.fingerprint);
+});
+
+const without = (entry, field) => Object.fromEntries(Object.entries(entry).filter(([name]) => name !== field));
+const HEALTH_ONLY = { ...without(FIXTURE, 'runtimeApiKey'), healthOnly: true };
+
+test('a health-only setup names no runtime key, and its plan shows and binds the mode', () => {
+  assert.deepEqual(parseHostingSettings(JSON.stringify(HEALTH_ONLY)), HEALTH_ONLY);
+  for (const bad of [
+    { ...HEALTH_ONLY, runtimeApiKey: FIXTURE.runtimeApiKey }, // any runtime key is refused in this mode
+    { ...HEALTH_ONLY, runtimeApiKey: '' },
+    { ...HEALTH_ONLY, healthOnly: false }, { ...HEALTH_ONLY, healthOnly: 'yes' },
+    without(FIXTURE, 'runtimeApiKey'), // without health-only mode the runtime key stays required
+    { ...HEALTH_ONLY, env: { SLACK_BOT_TOKEN: FIXTURE.apiKey } },
+    { ...HEALTH_ONLY, env: { ARCHIL_API_KEY: 'fake-other-key' } },
+  ]) {
+    assert.throws(() => parseHostingSettings(JSON.stringify(bad)), /Invalid private hosting settings/);
+  }
+  assert.deepEqual(serviceEnv(HEALTH_ONLY), {});
+  assert.deepEqual(serviceEnv(FIXTURE), { ARCHIL_API_KEY: FIXTURE.runtimeApiKey, ARCHIL_REGION: FIXTURE.region });
+
+  const args = { action: 'create', state: {}, recordFile: '/private/test.json', revision: 'fixture' };
+  const health = hostingPlan({ ...args, cfg: HEALTH_ONLY });
+  const full = hostingPlan({ ...args, cfg: FIXTURE });
+  assert.match(health.runtime, /^health-only: no Archil key/);
+  assert.doesNotMatch(full.runtime, /health-only/);
+  assert.doesNotMatch(JSON.stringify(health), /fake-operator|fake-pull/);
+  assert.throws(() => confirmHostingPlan(health, full.fingerprint), /confirmed fingerprint/);
+  assert.throws(() => confirmHostingPlan(full, health.fingerprint), /confirmed fingerprint/);
+  confirmHostingPlan(health, health.fingerprint);
+});
+
+test('a health-only setup installs the service with no Archil key and refuses one if it appears', async () => {
+  const f = fixture(HEALTH_ONLY);
+  const first = await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+  for (const service of f.services.values()) {
+    assert.ok(Object.keys(service.env ?? {}).every((name) => !/^ARCHIL_/.test(name)), service.name);
+  }
+  assert.equal([...f.services.values()].find(({ name }) => name === f.names.app).env.ARCHIE_WEB_URL, first.origin);
+  assert.doesNotMatch(JSON.stringify([...f.services.values()]), /fake-operator|fake-runtime/);
+
+  for (const env of [
+    { ARCHIL_API_KEY: 'fake-runtime-key' }, { ARCHIL_API_KEY: FIXTURE.apiKey }, { ARCHIL_REGION: FIXTURE.region },
+    { archil_api_key: 'fake-runtime-key' }, { SLACK_BOT_TOKEN: `x${FIXTURE.apiKey}` },
+    { SLACK_BOT_TOKEN: `key-${FIXTURE.apiKey}` },
+  ]) {
+    const g = fixture(HEALTH_ONLY);
+    await assert.rejects(g.deployment().controller.create({ ...g.cfg, env }), /does not match its creation record/);
+    const app = [...g.services.values()].find(({ name }) => name === g.names.app);
+    assert.ok(Object.keys(app?.env ?? {}).every((name) => !/^ARCHIL_/i.test(name)));
+    assert.doesNotMatch(JSON.stringify(app?.env ?? {}), /fake-operator|fake-runtime/);
+    assert.ok(!g.writes.some(([kind]) => kind === 'update:service'));
+  }
 });
 
 test('exact collision and ambiguous create refusal leave neighbouring resources untouched', async () => {

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { hostingNames } from './archil-plan.js';
+import { hostingNames, keyless } from './archil-plan.js';
 
 const DISKS = ['data', 'backups', 'keeperDisk', 'restoreDisk'];
 const DATABASES = ['database', 'restoreDatabase'];
@@ -129,6 +129,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       && options.port === 8080 && options.authMode === 'public'
       && options.stopSignal === 'SIGTERM' && options.stopTimeoutSeconds === 30);
     await verifyImage(options.imageId);
+    if (cfg.healthOnly) required(keyless(options.env, cfg));
     const parent = await disk(owner);
     if ((await parent.services.list()).some((item) => item.name === names[slot])) {
       throw new Error('A planned service name is already in use');
@@ -156,7 +157,8 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     await verifyImage(imageId);
     if (options.env) {
       const { ARCHIL_API_KEY, ARCHIE_KEEPER_URL } = options.env;
-      required(ARCHIL_API_KEY === cfg.runtimeApiKey && options.env.ARCHIE_WEB_URL === `https://${app.hostname}`);
+      required((cfg.healthOnly ? keyless(options.env, cfg) : ARCHIL_API_KEY === cfg.runtimeApiKey)
+        && options.env.ARCHIE_WEB_URL === `https://${app.hostname}`);
       if (ARCHIE_KEEPER_URL) required(ARCHIE_KEEPER_URL === `https://${(await service('keeper')).hostname}`);
     }
     await parent.services.update(app.id, options);
