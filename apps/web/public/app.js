@@ -60,10 +60,12 @@ const look = (index) => figures.bots[index % figures.bots.length];
 
 /**
  * Ask the server. An answer that comes after the person signed out is dropped: it belongs to the session that ended.
- * An answer that says the session has ended, for example in another tab, clears the page, whatever was asked.
+ * An answer that says the session has ended, for example in another tab, clears the page, whatever was asked. Unless the
+ * page has asked again since: then this one may be about the session before, and the newer answer decides.
  */
 async function call(path, body, signal) {
   const mine = session;
+  const look = asked;
   const ended = () => { if (mine !== session) throw Object.assign(new Error(), { code: 'signed_out' }); };
   let res;
   try {
@@ -75,7 +77,7 @@ async function call(path, body, signal) {
   const data = await res.json().catch(() => null);
   ended();
   if (!data || typeof data !== 'object') throw Object.assign(new Error(), { code: 'failed' }); // not from our server: a proxy's page, say
-  if (data.error === 'signed_out' && state) { answered(); welcome(PROBLEMS.signed_out); tabs.postMessage('ended'); }
+  if (data.error === 'signed_out' && state && look === asked) { answered(); welcome(PROBLEMS.signed_out); tabs.postMessage('ended'); }
   if (!res.ok) throw Object.assign(new Error(), { code: data.error });
   return data;
 }
@@ -95,6 +97,7 @@ let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
 let finishing = null; // the name of an unfinished bot being made again
 let shown = null;
+let changes = 0; // how often another tab said that the session changed
 const DELETING = 'deleting-account'; // held by the tab that asks, until it has its answer. The browser lets go of it if that tab closes.
 let looking = false; // the account's state is being fetched
 let held = null; // what another tab last said about deleting the account, while this one waits to hear how it went
@@ -109,12 +112,15 @@ async function act(fn, doing = '') {
   const mine = session;
   const from = document.activeElement;
   const was = shown;
+  const inMemory = $('memory').contains(from); // its row may be gone afterwards
   notice();
   $('doing').textContent = doing;
   render();
+  const then = changes;
   let code = null;
   try { await fn(); } catch (err) { code = err.code ?? 'failed'; }
   if (mine !== session) return;
+  if (then !== changes) dropBot(); // what it just made may be an earlier person's
   if (code) { problem(code); $('notice').scrollIntoView({ block: 'nearest' }); }
   working = false;
   $('doing').textContent = '';
@@ -123,11 +129,13 @@ async function act(fn, doing = '') {
   const lost = () => document.activeElement === document.body || !document.activeElement.getClientRects().length;
   if (shown !== was || !lost()) return;
   from.focus();
+  if (lost() && inMemory && !$('memory').hidden) $('memory-title').focus();
   if (lost()) $(shown).querySelector('h1').focus({ preventScroll: true });
 }
 
 /** Someone else may sign in to this browser without this tab hearing of it, so a tab in sight keeps asking. Facts stay at
- * most 20 seconds after the session changed: an answer may take 5, the next question comes 10 later and may take 5. */
+ * most 25 seconds after the session changed: an answer may take 5, the question about another chat account 5 more, the next
+ * look comes 10 later and may take 5. */
 const ASK_MS = 10_000;
 const ANSWER_MS = 5_000;
 
@@ -152,7 +160,7 @@ async function refresh(quiet = false) {
     offline = false;
     if (unasked && !(quiet && $('notice').querySelector('button'))) { // Try again is there for the person, so the clock leaves it alone
       renderMemory(null); // until it is known what to show
-      await lookAtOffer();
+      await lookAtOffer(mine, quiet);
       if (mine !== asked) return;
     }
   } catch (err) {
@@ -184,19 +192,18 @@ async function refresh(quiet = false) {
 }
 
 /** Someone signed in here has just signed in to another chat account: is that still to be answered? */
-async function lookAtOffer() {
-  const mine = session;
+async function lookAtOffer(mine, quiet) {
   try {
     const found = await call('/api/adding', undefined, AbortSignal.timeout(ANSWER_MS));
-    if (mine !== session) return;
+    if (mine !== asked) return; // a newer look asks it again
     if (typeof found.id !== 'string' || typeof found.surface !== 'string') throw Object.assign(new Error(), { code: 'failed' });
     if ($('notice').querySelector('button')) notice();
     offer = found;
     unasked = false;
   } catch (err) {
-    if (mine !== session) return;
+    if (mine !== asked) return;
     if (refused(err)) { answered(); problem(err.code); return; }
-    if (offer) { problem(err.code); return; }
+    if (offer) { if (!quiet) problem(err.code); return; } // the clock doesn't say it again
     notice('We couldn’t ask you about adding your other account. ');
     $('notice').append(Object.assign(document.createElement('button'), { className: 'quiet small', textContent: 'Try again', onclick: () => refresh() }));
   }
@@ -224,6 +231,15 @@ function hideMemory() {
   if (state) state.memory = null;
   renderMemory(null);
 }
+/** The bot being made, or just made, may be an earlier person's: its name and job don't stay for the next one, and
+ * neither does a half-typed key. */
+function dropBot() {
+  made = finishing = failure = null;
+  if (want === 'ready') want = null;
+  for (const id of ['key', 'bot-name', 'bot-job']) $(id).value = '';
+  $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
+  for (const id of ['bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-say']) $(id).textContent = '';
+}
 function watchSession() {
   tabs.onmessage = ({ data }) => hear(data);
   document.addEventListener('visibilitychange', () => { hideMemory(); if (!document.hidden && state) refresh(); });
@@ -234,7 +250,7 @@ function watchSession() {
 /** What another tab says: 'session' (someone signed in), 'ended', or how deleting the account goes: 'deleting', 'kept', 'unsure'. */
 function hear(news) {
   const empty = !state && !looking && !held; // nothing of the person is here or on its way
-  if (news === 'session') { hideMemory(); refresh(empty); return; }
+  if (news === 'session') { changes++; dropBot(); hideMemory(); refresh(empty); return; }
   if (empty) return;
   if (!state && looking && unsure && held !== 'deleting' && news === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
   if (news === 'ended') { welcome(PROBLEMS.signed_out); refresh(true); return; } // someone else may have signed in already
@@ -528,28 +544,40 @@ function renderHome() {
 }
 
 /** Facts come from bots, so they are only ever set as text. Without `memory` none are left on the page, hidden or not. */
-const USED = 'Your bots can use what you saved anywhere you call them, including channels where others read their answers.';
 let remembered;
 function renderMemory(memory) {
   const now = JSON.stringify(memory);
   if (now === remembered) return; // keep the buttons someone may be pressing
   remembered = now;
   const { facts, suggestions } = memory ?? { facts: [], suggestions: [] };
+  const some = facts.length + suggestions.length > 0;
   show('memory', !!memory);
-  $('memory-text').textContent = suggestions.length ? `Your bots suggest sharing these with all of them. Nothing is shared unless you save it. ${USED}`
-    : facts.length ? USED : 'Nothing yet. When a bot suggests something, you decide here or in chat.';
-  const row = (f, text, actions) => {
+  $('memory-text').textContent = suggestions.length ? 'Your bots suggest sharing these with all of them. Nothing is shared unless you save it.'
+    : facts.length ? 'All your bots can use these.' : 'Nothing yet. When a bot suggests something, you decide here or in chat.';
+  $('memory-used').textContent = some ? 'Your bots can use what you saved anywhere you call them, including channels where others read their answers.' : '';
+  $('memory-tools').textContent = some ? 'When a bot uses a tool you connected, it may send what you saved to the company behind that tool. Forgetting it here doesn’t erase their copy. Connect only tools you trust.' : '';
+  show('memory-used', some);
+  show('memory-tools', some);
+  const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
+  const row = (f, words, actions) => {
     const li = document.createElement('li');
-    li.append(Object.assign(document.createElement('span'), { textContent: text }), ...actions.map(([label, action]) => Object.assign(document.createElement('button'), {
-      textContent: label, className: 'quiet small', onclick: () => act(async () => {
+    const buttons = make('div', '', { className: 'row' });
+    buttons.append(...actions.map(([label, action, className]) => {
+      const b = make('button', label, { className, onclick: () => act(async () => {
         const r = await call(`/api/memory/${action}`, { id: f.id });
         if (r.status === 'full') throw Object.assign(new Error(), { code: 'memory_full' });
-      }),
-    })));
+      }) });
+      b.ariaLabel = `${label}: ${f.text}`; // read out by itself, "Save" doesn't say what
+      return b;
+    }));
+    li.append(...words, buttons);
     return li;
   };
-  $('memory-suggestions').replaceChildren(...suggestions.map((f) => row(f, `${f.bot ?? 'A bot'} suggests: ${f.text} `, [['Save', 'save'], ['Discard', 'discard']])));
-  $('memory-facts').replaceChildren(...facts.map((f) => row(f, `${f.text} `, [['Forget', 'forget']])));
+  $('memory-suggestions').replaceChildren(...suggestions.map((f) => row(f, [make('p', `${f.bot ?? 'A bot'} suggests`, { className: 'from' }), make('p', f.text, { className: 'fact' })], [['Save', 'save', 'small'], ['Discard', 'discard', 'quiet small']])));
+  $('memory-facts').replaceChildren(...facts.map((f) => row(f, [make('p', f.text, { className: 'fact' })], [['Forget', 'forget', 'quiet small']])));
+  show('memory-suggestions', suggestions.length > 0);
+  show('memory-saved', facts.length > 0 && suggestions.length > 0);
+  show('memory-facts', facts.length > 0);
 }
 
 /** When a bot wakes by itself next, from what is really set up for it. */

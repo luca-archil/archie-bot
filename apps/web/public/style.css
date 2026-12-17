@@ -100,10 +100,19 @@ form .row, #key-form button { margin-top: 24px; }
 .bot .job.long { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
 .bot .small { margin-top: 14px; }
 .bot .who { width: 250px; max-width: 70%; margin: auto auto 0; padding-top: 24px; }
-#memory { padding: 28px 36px 36px; }
-#memory ul { list-style: none; margin: 0; padding: 0; }
-#memory li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 14px; }
-#memory li span { overflow-wrap: anywhere; max-width: 34em; }
+#memory { display: grid; grid-template-columns: 1fr 1.4fr; gap: 24px 56px; padding: 44px 40px 52px; background: var(--paper); }
+#memory h2 { font-size: clamp(30px, 2.9vw, 42px); line-height: 1.02; }
+#memory h2:focus { outline: none; }
+#memory h2 ~ p { margin-top: 14px; max-width: 30em; }
+#memory-text { font-size: 20px; font-weight: 700; }
+#memory h3 { font-size: 18px; margin: 30px 0 12px; }
+#memory ul { list-style: none; padding: 0; display: grid; gap: 16px; }
+#memory .fact { overflow-wrap: anywhere; max-width: 34em; }
+#memory-suggestions li { background: var(--sun); border-radius: 20px 20px 20px 4px; padding: 18px 24px 20px; }
+#memory-suggestions .from { font-weight: 700; overflow-wrap: anywhere; }
+#memory-suggestions .fact { font-size: 21px; line-height: 1.35; margin: 4px 0 16px; }
+#memory-facts li { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding-left: 20px; border-left: 5px solid var(--ink); }
+#memory-facts .row { flex: none; }
 
 @media (max-width: 900px) {
   header { flex-wrap: wrap; padding: 16px 22px 0; }
@@ -128,7 +137,10 @@ form .row, #key-form button { margin-top: 24px; }
   #bot-name { font-size: 26px; }
   #home-alert { padding: 14px 22px; }
   #bots { display: block; }
-  #memory { padding: 26px 22px; }
+  #memory { display: block; padding: 34px 22px 40px; }
+  #memory h2 { font-size: 34px; }
+  #memory-text { font-size: 18px; }
+  #memory > div + div { margin-top: 24px; }
   .bot { display: grid; grid-template-columns: 1fr 92px; column-gap: 14px; padding: 26px 22px; }
   .bot h2 { font-size: 36px; align-self: end; }
   .bot .wakes { font-size: 18px; margin: 8px 0 12px; }
