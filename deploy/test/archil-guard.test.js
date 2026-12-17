@@ -9,6 +9,7 @@ import { createDiskControl } from '../archil-disk-control.js';
 import { createHostingGuard } from '../archil-guard.js';
 import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
+import { HostingRefusal, REASONS, describeFailure } from '../hosting-reason.js';
 import { authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
 
 const FIXTURE = {
@@ -486,4 +487,131 @@ test('a setup that stopped before the service resumes on the recorded disks and 
   const later = { ...next, source: `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${'c'.repeat(64)}` };
   await assert.rejects(f.deployment(later, authenticatedRecord(f.storage, later)).controller.create({ ...later, env }), /Use update/);
   assert.equal(made('image'), 2);
+});
+
+// A controller whose install step can be changed just before the guard checks it, as one rehearsal run would see it.
+function installingWith(f, before, cfg = f.cfg, journal = f.record) {
+  const { guard } = f.deployment(cfg, journal);
+  const resources = { ...guard.deployment, async installService(slot, options) {
+    return guard.deployment.installService(slot, (await before(slot, options)) ?? options);
+  } };
+  return createArchilDeployment({ resources, record: journal, region: cfg.region, checkHealth: async () => true,
+    maintenance: { async migrate() {}, async backup() {}, async restore() {} } });
+}
+const archilAnswer = (status, code) => Object.assign(
+  new Error('install refused: disk dsk-0000feed at svc-postgres-x.example.com, key fake-operator-key'), { status, code });
+const appOnly = (run) => async (current, options) => (current === 'app' ? run(options) : options);
+
+test('each refused app install names its step with a code from the fixed list', async () => {
+  const cases = [
+    ['INSTALL_FIELDS', () => (options) => ({ ...options, args: ['--inspect'] })],
+    ['INSTALL_SETTINGS', () => (options) => ({ ...options, port: 9090 })],
+    ['IMAGE_CHECK', (f) => () => { f.images.get(f.record.entries.image.id).status = 'building'; }],
+    ['HEALTH_ENV_KEY', () => (options) => ({ ...options, env: { ...options.env, ARCHIL_REGION: 'aws-us-west-2' } })],
+    ['HEALTH_ENV_NAMES', () => (options) => ({ ...options, env: { ...options.env, NODE_OPTIONS: '--inspect' } })],
+    ['HEALTH_ENV_FILES', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_LOG_DIR: '/tmp' } })],
+    // The address the service gets differs from a fresh read of the recorded database.
+    ['HEALTH_ENV_DATABASE_URL', (f) => () => { f.databases.get(f.record.entries.database.id).connectionString = 'postgres://moved'; }],
+    ['DATABASE_CHECK', (f) => () => { f.databases.delete(f.record.entries.database.id); }],
+    ['SERVICE_NAME_IN_USE', (f) => async () => { await f.disks.get(f.record.entries.data.id).services.install({ name: f.names.app }); }],
+    ['MOUNTS', () => (options) => ({ ...options, mounts: [options.mounts[0]] })],
+    ['INSTALL_REFUSED', (f) => () => { f.disks.get(f.record.entries.data.id).services.install = async () => { throw archilAnswer(400, 'bad_request'); }; }],
+    ['INSTALL_RESULT', (f) => () => {
+      const services = f.disks.get(f.record.entries.data.id).services;
+      const install = services.install;
+      services.install = async (options) => ({ ...await install(options), name: 'renamed' });
+    }],
+  ];
+  for (const [reason, change] of cases) {
+    const f = fixture(HEALTH_ONLY);
+    const run = installingWith(f, appOnly(change(f)));
+    const error = await run.create({ ...f.cfg, env: serviceEnv(f.cfg) }).then(() => null, (caught) => caught);
+    assert.ok(error instanceof HostingRefusal, reason);
+    assert.equal(error.reason, reason);
+    assert.ok(REASONS.includes(describeFailure(error).match(/^Reason: ([A-Z_]+)/)[1]), reason);
+    assert.equal((await f.record.read()).pending, 'app', reason);
+    assert.equal(f.record.entries.app, undefined, reason);
+  }
+});
+
+test('the operator line carries a code, status and known Archil code only, never the message', () => {
+  const refused = new HostingRefusal('INSTALL_REFUSED', { cause: archilAnswer(400, 'bad_request') });
+  assert.equal(describeFailure(refused), 'Reason: INSTALL_REFUSED (HTTP 400, bad_request)');
+  assert.equal(describeFailure(new HostingRefusal('INSTALL_REFUSED', { cause: archilAnswer(422, 'disk dsk-1 at host.example') })),
+    'Reason: INSTALL_REFUSED (HTTP 422)');
+  assert.equal(describeFailure(new HostingRefusal('INSTALL_REFUSED', { cause: archilAnswer(200, 'bad_request') })), 'Reason: INSTALL_REFUSED');
+  assert.equal(describeFailure(new HostingRefusal('a reason from elsewhere')), 'Reason: RECORD_MISMATCH');
+  assert.equal(describeFailure(archilAnswer(500, 'internal_server_error')), 'Reason: UNCODED (HTTP 500, internal_server_error)');
+  assert.equal(describeFailure(new Error('postgresql://user:secret@host.example/db')), 'Reason: UNCODED');
+  assert.equal(describeFailure(undefined), 'Reason: UNCODED');
+  for (const line of [refused, archilAnswer(400, 'fake-operator-key')].map(describeFailure)) {
+    assert.doesNotMatch(line, /dsk-|example|fake-operator|secret/);
+  }
+});
+
+test('the resume run as recorded: Archil refusing the install leaves pending app, and the CLI line names it', async () => {
+  const f = fixture({ ...HEALTH_ONLY, registryAuth: undefined });
+  // Stop where the first rehearsal stopped, with the old image recorded and nothing pending.
+  const stopping = { read: () => f.record.read(), write: (value) => value.pending === 'app' ? Promise.reject(new Error('stopped')) : f.record.write(value) };
+  await assert.rejects(f.deployment(f.cfg, f.record, stopping).controller.create({ ...f.cfg, env: {} }), /stopped/);
+  const next = { ...f.cfg, source: `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${'b'.repeat(64)}` };
+  const journal = authenticatedRecord(f.storage, next);
+  const run = installingWith(f, appOnly(() => {
+    f.disks.get(f.record.entries.data.id).services.install = async () => { throw archilAnswer(400, 'bad_request'); };
+  }), next, journal);
+  const error = await run.create({ ...next, env: {} }).then(() => null, (caught) => caught);
+  assert.equal(describeFailure(error), 'Reason: INSTALL_REFUSED (HTTP 400, bad_request)');
+  const after = await journal.read();
+  assert.equal(after.pending, 'app');
+  assert.equal(after.entries.image.source, next.source);
+  assert.equal(after.retainedImages.length, 1);
+  assert.ok(![...f.services.values()].some(({ name }) => name === f.names.app));
+});
+
+test('a pending app marker is cleared only when the recorded data disk lists no app service, with the evidence kept', async () => {
+  const refuse = async (f) => {
+    const services = f.disks.get(f.record.entries.data.id).services;
+    const install = services.install;
+    services.install = async () => { throw archilAnswer(400, 'bad_request'); };
+    return () => { services.install = install; };
+  };
+  const f = fixture(HEALTH_ONLY);
+  let restore;
+  await assert.rejects(installingWith(f, appOnly(async () => { restore = await refuse(f); })).create({ ...f.cfg, env: {} }));
+  const pending = await f.record.read();
+  assert.equal(pending.pending, 'app');
+
+  // Nothing else may run until the marker is resolved, and the plan says exactly what clearing checks.
+  assert.throws(() => hostingPlan({ action: 'clear-pending', cfg: f.cfg, state: {}, recordFile: 'r.json', revision: 'r' }), /No pending service/);
+  const plan = hostingPlan({ action: 'clear-pending', cfg: f.cfg, state: pending, recordFile: 'r.json', revision: 'r' });
+  assert.equal(plan.clear, `remove the pending app marker only if recorded disk ${pending.entries.data.id} lists no service named ${f.names.app}; changes nothing on Archil`);
+  assert.notEqual(plan.fingerprint, hostingPlan({ action: 'create', cfg: f.cfg, state: pending, recordFile: 'r.json', revision: 'r' }).fingerprint);
+
+  // A service that Archil did make (an answer lost on the way back) keeps the marker.
+  const lost = fixture(HEALTH_ONLY);
+  await assert.rejects(installingWith(lost, appOnly(() => {
+    const services = lost.disks.get(lost.record.entries.data.id).services;
+    const install = services.install;
+    services.install = async (options) => { await install(options); throw new Error('lost install response'); };
+  })).create({ ...lost.cfg, env: {} }));
+  const writes = lost.writes.length;
+  const kept = await lost.deployment().controller.clearPending().then(() => null, (caught) => caught);
+  assert.ok(['SERVICE_EXISTS', 'SERVICE_NAME_IN_USE'].includes(kept.reason));
+  assert.equal((await lost.record.read()).pending, 'app');
+  assert.equal(lost.writes.length, writes);
+
+  // With no such service anywhere, the marker goes and the evidence stays; the record then resumes as planned.
+  const before = f.writes.length;
+  const { cleared } = await f.deployment().controller.clearPending();
+  assert.equal(f.writes.length, before); // reads only: nothing on Archil changed
+  assert.deepEqual({ ...cleared, checkedAt: undefined },
+    { slot: 'app', diskId: pending.entries.data.id, plannedName: f.names.app, servicesOnDisk: 0, checkedAt: undefined });
+  const cleaned = await f.record.read();
+  assert.equal(cleaned.pending, undefined);
+  assert.deepEqual(cleaned.clearedPending, [cleared]);
+  assert.deepEqual(cleaned.entries, pending.entries);
+  assert.equal((await f.deployment().controller.clearPending().then(() => null, (caught) => caught)).reason, 'PENDING_SLOT');
+  restore();
+  await f.deployment().controller.create({ ...f.cfg, env: {} });
+  assert.ok([...f.services.values()].some(({ name, imageId }) => name === f.names.app && imageId === pending.entries.image.id));
 });

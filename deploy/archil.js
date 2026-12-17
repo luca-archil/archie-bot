@@ -2,6 +2,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { HostingRefusal } from './hosting-reason.js';
 
 
 const dataPath = '/mnt/archil';
@@ -208,5 +209,19 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { diskId: data.id, databaseId: db.id };
   }
 
-  return { create, update, status, restore };
+  // Clears a pending service marker only when the account shows the service was never made: the guard reads the
+  // owner disk by its recorded ID and finds no service with the planned name. The evidence stays in the record.
+  async function clearPending() {
+    const value = await record.read();
+    const slot = value.pending;
+    if (!['app', 'keeper'].includes(slot) || value[slot] || value.pendingIdentity) throw new HostingRefusal('PENDING_SLOT');
+    await resources.preflight();
+    const evidence = await resources.pendingServiceAbsent(slot);
+    delete value.pending;
+    value.clearedPending = [...(Array.isArray(value.clearedPending) ? value.clearedPending : []), evidence];
+    await record.write(value);
+    return { cleared: evidence };
+  }
+
+  return { create, update, status, restore, clearPending };
 }

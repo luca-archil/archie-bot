@@ -10,6 +10,7 @@ import { createDiskControl } from './archil-disk-control.js';
 import { createImageControl } from './archil-image-control.js';
 import { createHostingGuard } from './archil-guard.js';
 import { deploymentRecord } from './archil.js';
+import { HostingRefusal } from './hosting-reason.js';
 
 function flock(fd) {
   return new Promise((resolve, reject) => {
@@ -58,8 +59,9 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       if (planOnly) return;
       confirmHostingPlan(plan, confirmed);
       const pendingImage = action === 'create' ? 'image' : action === 'update' ? 'replacementImage' : null;
-      if (state.pending && (state.pending !== pendingImage || !state.entries?.[state.pending])) {
-        throw new Error('An earlier create needs reconciliation');
+      if (action === 'clear-pending' ? !['app', 'keeper'].includes(state.pending)
+        : state.pending && (state.pending !== pendingImage || !state.entries?.[state.pending])) {
+        throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier create needs reconciliation');
       }
     }
     const archil = new Archil({
