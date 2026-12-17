@@ -10,6 +10,8 @@ import { createWorker } from '@archie/worker';
 import { UnresolvedRunError } from '@archie/provision';
 import { createDuePicker, createWakeStep } from '@archie/triggers';
 import { STEPS } from '../src/steps/index.js';
+import { MachineLimitError } from '@archie/provision';
+import { Refused } from '@archie/web';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -21,7 +23,7 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** For rows whose order matters: PGlite's clock only counts milliseconds, and the queue goes by it. Postgres has microseconds. */
 const inserted = async (sql, params) => { await pause(2); return (await one(sql, params)).id; };
 
-async function start(t, { steps = [], allowed = () => true, result = {}, run, home, sending } = {}) {
+async function start(t, { steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10 } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')");
   await db.query("UPDATE chores SET status = 'failed' WHERE status IN ('queued', 'running')");
   const posted = [];
@@ -44,7 +46,7 @@ async function start(t, { steps = [], allowed = () => true, result = {}, run, ho
   const bot = (await one("INSERT INTO bots (user_id, name, job, ready_at, home_channel) VALUES ($1, 'notes', 'x', now(), $2) RETURNING id",
     [user, JSON.stringify(home === undefined ? { surface: 'discord', workspaceId: '', externalUserId: who } : home)])).id;
   const logged = [];
-  const worker = createWorker({ db, provisioner, onboarding: { createBot: async () => { did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs: 2000, editMs: 1, retryMs: 20 });
+  const worker = createWorker({ roomMs, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs: 2000, editMs: 1, retryMs: 20 });
   t.after(() => worker.stop({ graceMs: 500 }));
   // These tests assert queue order. Distinct timestamps keep it independent of UUID tie-breaking.
   let queuedAt = Date.now();
@@ -394,3 +396,37 @@ for (const scenario of ['before retry', 'during the final notice', 'during claim
     assert.equal(starts, 2);
   });
 }
+
+/** Throws this, so many times. */
+const times = (n, err) => async () => { if (n-- > 0) throw err; };
+const full = new MachineLimitError('full');
+
+test('no room for another machine: a scheduled run waits quietly, and is not given up', async (t) => {
+  const w = await start(t, { run: times(8, full) });
+  const id = await w.queue('tea');
+  await w.worker.start();
+  await w.over(id);
+  assert.deepEqual([(await w.status(id)).status, (await w.status(id)).attempts], ['succeeded', 1]);
+  assert.deepEqual(w.posted.map((p) => p.text), ['did tea']);
+});
+
+test('no room for another machine: making a bot waits too, and says so once', async (t) => {
+  for (const err of [full, Object.assign(new Refused('no_room'), { cause: full })]) {
+    const w = await start(t, { create: times(8, err) });
+    const id = await inserted("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'new_bot', $2, $3) RETURNING id",
+      [w.user, JSON.stringify({ name: 'extra', job: 'x' }), JSON.stringify({ surface: 'discord', workspaceId: '', externalUserId: w.who })]);
+    await w.worker.start();
+    await until(async () => (await one('SELECT status FROM chores WHERE id = $1', [id])).status === 'done', 'the bot is made');
+    await w.worker.stop();
+    assert.deepEqual([w.did, w.posted.filter((p) => /busy/.test(p.text)).length, w.posted.length], [['create'], 1, 2]);
+  }
+});
+
+test('when Archil itself has no room it is asked less and less often', async (t) => {
+  const at = [];
+  const w = await start(t, { roomMs: 40, run: async () => { at.push(Date.now()); if (at.length < 5) throw new MachineLimitError('full', { byArchil: true }); } });
+  const id = await w.queue('tea');
+  await w.worker.start();
+  await w.over(id);
+  assert.ok(at[4] - at[3] >= 300, `${at.map((x) => x - at[0])}`); // 40, 80, 160, 320
+});

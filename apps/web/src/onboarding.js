@@ -30,7 +30,7 @@ export class Refused extends Error {
  * @param {ReturnType<import('@archie/provision').createProvisioner>|null} o.provisioner  null: not configured yet
  * @param {ReturnType<import('./vault.js').openVault>|null} o.vault                        null: own API keys are off
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
- * @param {number} [o.roomMs]  how long to wait before asking again for room for a new machine; longer each time
+ * @param {number} [o.roomMs]  how long to wait before asking again for room for a new machine; longer each time if Archil said no
  */
 export function createOnboarding({ db, provisioner, vault, log = () => {}, roomMs = 15_000 }) {
   const gatePassed = !!provisioner?.approved;
@@ -146,11 +146,12 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       return only(userId, 'machine', async () => {
         machineFailed.delete(userId);
         try {
-          for (let pause = roomMs; ; pause = Math.min(pause * 2, 5 * 60_000)) {
+          for (let pause = roomMs; ;) {
             try { await provisioner.provisionUser(userId); break; } catch (err) {
               if (!(err instanceof MachineLimitError)) throw err;
               machineWaits.add(userId);
               await new Promise((r) => { setTimeout(r, pause).unref(); });
+              if (err.byArchil) pause = Math.min(pause * 2, 10 * 60_000); // asked less and less often
             }
           }
         } catch (err) {
