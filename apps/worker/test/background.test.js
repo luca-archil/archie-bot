@@ -418,6 +418,7 @@ test('no room for another machine: making a bot waits too, and says so once', as
     await w.worker.start();
     await until(async () => (await one('SELECT status FROM chores WHERE id = $1', [id])).status === 'done', 'the bot is made');
     await w.worker.stop();
+    assert.deepEqual(await one('SELECT attempts, waits FROM chores WHERE id = $1', [id]), { attempts: 1, waits: 8 });
     assert.deepEqual([w.did, w.posted.filter((p) => /busy/.test(p.text)).length, w.posted.length], [['create'], 1, 2]);
   }
 });
