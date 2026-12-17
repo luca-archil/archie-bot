@@ -250,12 +250,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     } catch (err) {
       if (err instanceof MachineLimitError) {
         await claim.check();
-        if (shown) await aside(() => surface.edit(shown, SAY.no_room, claim));
-        // Not a try: it waits for as long as it takes.
-        const waits = await rows(`UPDATE runs SET attempts = attempts - 1, waits = waits + 1
-          WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1`, [run.id, claim.id]);
-        if (!waits.length) throw new ClaimLost();
-        await finishUnstarted(run, claim, roomDelay(err, run.waits), false);
+        // Not a try: it waits for as long as it takes. Put back before the person is told, which can take a while.
+        const [{ status }] = await rows('SELECT wait_for_room($1, $2, $3, $4) AS status', [run.id, claim.id, run.trigger_id, roomDelay(err, run.waits)]);
+        if (!status) throw new ClaimLost();
+        if (status === 'cancelled') await each('afterRun', run, { status, reason: 'wake cancelled' });
+        else if (shown) await surface.edit(shown, SAY.no_room).catch((e) => log('could not tell', { run: run.id, error: e.message }));
         return;
       }
       log('run failed', { run: run.id, error: err.name });

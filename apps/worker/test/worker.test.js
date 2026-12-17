@@ -745,11 +745,20 @@ for (const on of ['slack', 'discord']) {
     const other = await w.person();
     for (let i = 0; i < 2; i++) await w.work();
     const before = w.archil.calls.length;
+    const { query } = db;
+    t.after(() => { db.query = query; });
+    const mine = () => w.fake.messages.filter((m) => /On it|busy|did:/.test(m.text));
+    const told = []; // what they had read when the run was put back
+    db.query = async (sql, params) => {
+      const r = await query(sql, params);
+      if (sql.includes('wait_for_room')) told.push(mine().map((m) => m.text).join());
+      return r;
+    };
     await TALK[on](w).dm(me.who, 'milk and eggs');
     const row = async () => (await db.query('SELECT * FROM runs WHERE user_id = $1', [me.id])).rows[0];
     const waited = await until(async () => { const r = await row(); return r?.waits > 5 && r; }, 'it waits, longer than it may fail');
     assert.ok(waited.attempts <= 1);
-    const mine = () => w.fake.messages.filter((m) => /On it|busy|did:/.test(m.text));
+    assert.match(told[0], /^On it/, `put back first, not: ${told[0]}`);
     assert.deepEqual([mine().length, mine()[0].text, mine()[0].edits.length], [1, "I'm busy, I'll start as soon as there's room.", 1]);
     assert.ok(w.archil.calls.slice(before).every(([op]) => ['getDisk', 'getSandbox', 'listSandboxesByLabels'].includes(op)), 'nobody is stopped, nothing is started');
     w.archil.forceStatus(await machine(other.id), 'paused');

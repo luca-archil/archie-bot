@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { migrateUp } from '@archie/db';
+import { connect, migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 import { createPgLocks, createPgRoom, createPgStore, createProvisioner, MachineLimitError } from '../src/index.js';
@@ -28,7 +28,7 @@ async function setup({ max = 2, ...opts } = {}) {
   const row = async (userId) => (await db.query('SELECT * FROM users WHERE id = $1', [userId])).rows[0];
   const changes = () => api.calls.filter(([op]) => !LOOKS.has(op));
   const running = () => [...api.sandboxes.values()].filter((s) => s.status === 'running').length;
-  return { api, prov, bot, row, changes, running };
+  return { api, prov, bot, row, changes, running, imageId };
 }
 const full = (byArchil) => (err) => err instanceof MachineLimitError && err.byArchil === byArchil;
 
@@ -52,6 +52,29 @@ test('places: many at the same moment, over several processes', async () => {
   const got = await Promise.all(ids.map((u) => createPgRoom(db, { max: 5 }).take(u, up)));
   assert.equal(got.filter(Boolean).length, 5);
   assert.equal((await holders()).length, 5);
+});
+
+test('places: many at the same moment, each on its own connection, also when one comes free', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL' }, async (t) => {
+  const links = await Promise.all(Array.from({ length: 8 }, async () => {
+    const c = await connect(process.env.TEST_DATABASE_URL);
+    t.after(() => c.close());
+    await c.exec(`SET search_path TO ${db.schema}`);
+    return c;
+  }));
+  for (let round = 0; round < 10; round++) {
+    await db.query('DELETE FROM machine_slots');
+    const ids = await users(8);
+    const got = await Promise.all(ids.map((u, i) => createPgRoom(links[i], { max: 3 }).take(u, up)));
+    assert.equal(got.filter(Boolean).length, 3);
+    // All three machines are down. Their people want them again while the others want the places.
+    const again = await Promise.all(ids.map((u, i) => createPgRoom(links[i], { max: 3 }).take(u, down)));
+    assert.ok(again.some(Boolean));
+    assert.ok((await holders()).length <= 3);
+    // The number is lowered: whoever gets the place then is the only one.
+    const { rows } = await db.query('SELECT user_id FROM machine_slots');
+    const one = await Promise.all(rows.map(({ user_id }, i) => createPgRoom(links[i], { max: 1 }).take(user_id, up)));
+    assert.equal(one.filter(Boolean).length, rows.length === 1 ? 1 : 0);
+  }
 });
 
 test("places: one isn't taken back while its machine is being changed, or when it was taken again meanwhile", async () => {
@@ -82,6 +105,62 @@ test('places: a lower number holds at once', async () => {
   assert.equal(await room.take(c, up), true, 'one of the two now');
   assert.deepEqual(await holders(), [d, c]);
   for (const max of [0, 1.5, NaN, undefined]) assert.throws(() => createPgRoom(db, { max }), TypeError);
+});
+
+test('a low place is no way past a lowered number', async () => {
+  const w = await setup({ max: 3 });
+  const [a, b, c] = await users(3);
+  for (const u of [a, b, c]) await w.prov.provisionUser(u);
+  w.api.forceStatus((await w.row(a)).sandbox_id, 'paused');
+  const lower = createProvisioner({ api: w.api, store: createPgStore(db), locks: createPgLocks(db), room: createPgRoom(db, { max: 2 }), imageId: w.imageId });
+  await assert.rejects(lower.resumeUser(a), full(false));
+  assert.equal(w.running(), 2);
+  w.api.forceStatus((await w.row(b)).sandbox_id, 'paused');
+  await lower.resumeUser(a);
+  assert.deepEqual([w.running(), (await holders()).toSorted()], [2, [a, c].toSorted()]);
+});
+
+test('a machine that was asked for and never heard of keeps its place until it is surely down', async () => {
+  const w = await setup({ max: 1 });
+  const [a, b] = await users(2);
+  const create = w.api.createSandbox;
+  w.api.createSandbox = async (spec) => { await create(spec); throw new Error('the connection broke'); };
+  await assert.rejects(w.prov.provisionUser(a), /connection broke/);
+  w.api.createSandbox = create;
+  const [made] = w.api.sandboxes.keys();
+  assert.equal((await w.row(a)).sandbox_id, null);
+  const later = (age) => db.query(`UPDATE machine_slots SET taken_at = now() - interval '1 day', create_sent_at = now() - $1::interval WHERE user_id = $2`, [age, a]);
+  const forget = () => db.query('DELETE FROM user_locks'); // the time in which nobody else may change it is over
+  const no = async (why) => { await assert.rejects(w.prov.provisionUser(b), full(false), why); assert.equal(w.running() <= 1, true); };
+  await forget();
+  await later('59 minutes');
+  w.api.forceStatus(made, 'paused');
+  await no('it may not be in the list yet, or start again');
+  await later('61 minutes');
+  w.api.forceStatus(made, 'running');
+  await no('the list shows it running');
+  const list = w.api.listSandboxesByLabels;
+  w.api.listSandboxesByLabels = async () => { throw new Error('no answer'); };
+  await no('no list, so not sure');
+  w.api.listSandboxesByLabels = list;
+  // Asking again gets a clear no, as the name is taken. That says nothing about the first.
+  await assert.rejects(w.prov.provisionUser(a), (err) => err.status === 409);
+  await forget();
+  assert.equal(await createPgRoom(db, { max: 1 }).take(b, async (id, sent) => { assert.ok(id === a && sent > 60 * 60_000, `${sent}`); return false; }), false);
+  w.api.forceStatus(made, 'paused');
+  await w.prov.provisionUser(b);
+  assert.deepEqual([await holders(), w.running()], [[b], 1]);
+});
+
+test('a machine that was clearly refused, or is on record, is not waited for', async () => {
+  const w = await setup({ max: 1 });
+  const [a, b] = await users(2);
+  const create = w.api.createSandbox;
+  w.api.createSandbox = async () => { throw Object.assign(new Error('no'), { status: 400 }); };
+  await assert.rejects(w.prov.provisionUser(a), (err) => err.status === 400);
+  w.api.createSandbox = create;
+  await w.prov.provisionUser(b);
+  assert.deepEqual((await db.query('SELECT user_id, create_sent_at FROM machine_slots')).rows, [{ user_id: b, create_sent_at: null }]);
 });
 
 test('at the number, nothing that would start a machine changes anything, and nobody is stopped for it', async () => {

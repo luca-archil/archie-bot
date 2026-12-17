@@ -13,7 +13,7 @@
 //     mountsFor() is the one place that puts it in a mount list, and this package has no other way to mount
 //     a disk. Deleting a user deletes the home disk by id without reading it.
 import { randomUUID } from 'node:crypto';
-import { createLocalLocks, sending } from './locks.js';
+import { createLocalLocks, saidNo, sending } from './locks.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
@@ -22,6 +22,7 @@ export class OwnershipError extends Error {}
 export class MachineLimitError extends Error {
   constructor(message, { byArchil = false, cause } = {}) { super(message, { cause }); this.byArchil = byArchil; }
 }
+const UNHEARD_MS = 60 * 60_000;
 const noRoomAtArchil = (err) => err?.status === 429 || (err?.status === 503 && ['no_capacity', 'runtime_retryable'].includes(err.code));
 
 /** Egress for a user's sandbox: Claude Code's API and sign-in hosts only. Connector hosts come with step 8. */
@@ -87,14 +88,14 @@ const STDERR_KEEP = 4096;
  *   isn't confirmed, the first gives null and the second throws.
  * @param {string|null} [o.approvedImageId]  the image that passed the gate. openLogin, checkClaude and adding a key
  *   refuse any sandbox not made from it. null: all of them.
- * @param {{ take: (userId: string, isDown: (userId: string, ageMs: number) => Promise<boolean>) => Promise<boolean> }} [o.room]
+ * @param {Pick<ReturnType<typeof import('./room.js').createPgRoom>, 'take' | 'creating'>} [o.room]
  *   createPgRoom(db, { max }): how many machines may run at once. Without it there is no limit.
  * @param {ReturnType<typeof createLocalLocks>} [o.locks]  createPgLocks(db) when more than one process works on these users
  */
 export function createProvisioner({
   api, store, imageId, names = namesFor(), sandbox = {}, network = DEFAULT_NETWORK, runnerBin = 'archie-cc-run',
   groupBin = '/opt/archie/bin/run-group', labels = {}, settle = {}, claudeKey = async () => null, approvedImageId = null,
-  locks = createLocalLocks(), room = { take: async () => true },
+  locks = createLocalLocks(), room = { take: async () => true, creating: async () => async () => {} },
 }) {
   if (!api || !store) throw new TypeError('api and store are required');
   if (!imageId) throw new TypeError('imageId is required (build it with buildSandboxImage)');
@@ -182,12 +183,17 @@ export function createProvisioner({
   }
 
   /** Only looks. Throws, so not certain, if Archil doesn't answer or the machine isn't the one we made for them. */
-  async function isDown(userId, ageMs) {
+  async function isDown(userId, sentMs) {
     const user = await loadUser(userId);
-    // None on record: one may have been made without us hearing of it. By then it has paused by itself.
-    if (!user.sandboxId) return ageMs > (shape.idleTtlSeconds + 600) * 1000;
+    const off = (s) => s.status === 'paused' || DOWN.has(s.status);
+    // One may have been made without us hearing of it. After an hour it would be in Archil's list. Only looked at, to count it.
+    if (sentMs !== null) {
+      if (sentMs < UNHEARD_MS) return false;
+      if (!(await within(callMs, api.listSandboxesByLabels({ ...labels, ...names.sandboxLabels(userId) }))).every(off)) return false;
+    }
+    if (!user.sandboxId) return true;
     const s = await within(callMs, ownedSandbox(user));
-    return !s || s.status === 'paused' || DOWN.has(s.status);
+    return !s || off(s);
   }
   /** Before the first change of anything that starts a machine. */
   async function needRoom(userId) {
@@ -450,7 +456,8 @@ export function createProvisioner({
         s = null;
       }
       if (!s) {
-        s = await starting(send, () => api.createSandbox({
+        const heard = await room.creating(userId);
+        const make = () => api.createSandbox({
           name: names.sandbox(userId),
           imageId,
           vcpuCount: shape.vcpuCount,
@@ -461,9 +468,16 @@ export function createProvisioner({
           mounts,
           labels: { ...labels, ...names.sandboxLabels(userId) },
           ...(policy ? { network: policy } : {}),
-        }));
+        });
+        s = await starting(send, async () => {
+          try { return await make(); } catch (err) {
+            if (saidNo(err?.status, err?.code) && !sending.getStore()?.unclear) await heard();
+            throw err;
+          }
+        });
         // Recorded before its state is checked, so a failed one can be retried or deleted.
         await send.record(() => store.updateUser(userId, { sandboxId: s.id, sandboxImageId: imageId }));
+        await heard();
         assertUp(s, mounts);
       } else if (DOWN.has(s.status)) {
         await restart(s, mounts, send);

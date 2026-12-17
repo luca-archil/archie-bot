@@ -410,6 +410,25 @@ test('no room for another machine: a scheduled run waits quietly, and is not giv
   assert.deepEqual(w.posted.map((p) => p.text), ['did tea']);
 });
 
+test('no room for another machine: the run is put back at once, so a crash can not make it look interrupted', async (t) => {
+  const w = await start(t, { run: times(2, full) });
+  const id = await w.queue('tea');
+  const seen = [];
+  const { query } = db;
+  t.after(() => { db.query = query; });
+  // What another process would find after each statement.
+  db.query = async (sql, params) => {
+    const r = await query(sql, params);
+    seen.push((await query('SELECT status, attempts, waits FROM runs WHERE id = $1', [id])).rows[0]);
+    return r;
+  };
+  await w.worker.start();
+  await w.over(id);
+  db.query = query;
+  const kinds = new Set(seen.filter((r) => r.waits < 2).map((r) => `${r.status} ${r.attempts} ${r.waits}`));
+  assert.deepEqual([...kinds], ['queued 0 0', 'running 1 0', 'queued 0 1', 'running 1 1']);
+});
+
 test('no room for another machine: making a bot waits too, and says so once', async (t) => {
   for (const err of [full, Object.assign(new Refused('no_room'), { cause: full })]) {
     const w = await start(t, { create: times(8, err) });
