@@ -17,7 +17,7 @@ function element() {
     contains: () => false, querySelector: () => element(), querySelectorAll: () => [],
   };
 }
-const textOf = (el) => [el.textContent, ...el.children.map(textOf)].join(' ');
+const textOf = (el) => typeof el === 'string' ? el : [el.textContent, ...el.children.map(textOf)].join(' ');
 
 /** Opens the page. `answers.state` is called for every GET /api/state. */
 async function open(answers, browser = new Set()) {
@@ -29,10 +29,12 @@ async function open(answers, browser = new Set()) {
   const AbortSignal = { timeout: () => ({ ended: new Promise((_, no) => { giveUp = () => no(new Error('timed out')); }) }) };
   const fetch = async (path, { signal } = {}) => {
     signal?.ended.catch(() => {}); // only the wait that is raced below may fail
-    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])]) : {};
+    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : {};
     return { ok: status === 200, status, json: async () => body };
   };
   const on = {};
+  const kept = new Map(Object.entries(answers.kept ?? {}));
+  const sessionStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v); }, removeItem: (k) => { kept.delete(k); } };
   const document = { hidden: false, getElementById: $, createElement: element, querySelectorAll: () => [], addEventListener: (name, fn) => { on[name] = fn; }, body: element(), activeElement: element() };
   const window = { addEventListener() {}, scrollTo() {} };
   const figures = { bots: [{ figure: '', colour: 'sun' }], machine: '', asleep: '', oops: '' };
@@ -42,9 +44,9 @@ async function open(answers, browser = new Set()) {
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', script)(
+  await new AsyncFunction('window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', script)(
     window, figures, () => {}, document, BroadcastChannel,
-    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test' }, { replaceState() {} }, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } });
+    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test' }, { replaceState() {} }, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
   return { $, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
@@ -372,7 +374,7 @@ test('what an earlier person typed or was asked goes when another tab changes th
   await settle();
   assert.match(page.$('doing').textContent, /samsbot/);
   answers.state = () => stateOf('Kim');
-  answers.adding = () => ({ status: 404, body: { error: 'link_used' } });
+  answers.adding = () => ({ status: 409, body: { error: 'offer_over' } });
   for (const other of browser) other.onmessage?.({ data: 'session' });
   const left = () => ['key', 'doing', 'adding-text', 'bot-name'].map((id) => page.$(id).value + page.$(id).textContent).join('');
   assert.equal(left(), '', 'at once, also while the bot is still being made');
@@ -444,10 +446,70 @@ test('a machine that waits for room says so, on the first screen and over the bo
   const busy = "I'm busy, I'll start as soon as there's room.";
   assert.equal(page.$('home-alert-text').textContent, busy);
   assert.equal(page.$('home-alert-do').hidden, true, 'it starts by itself');
-  assert.deepEqual(page.due(), [2000]);
+  assert.deepEqual(page.due(), [10_000], 'it can take long, so it asks no more than usual');
   const more = answers.state;
   answers.state = () => { const s = more(); s.body.bots = []; return s; };
   page = await open(answers);
-  assert.equal(page.$('machine-text').textContent, busy);
+  assert.equal(page.$('machine-text').textContent, `${busy} You can come back later and check.`);
   assert.equal(page.$('machine-start').hidden, true);
+});
+
+test('a tool that is turned off or removed while there is no room is off, and says so', async () => {
+  const answers = { state: () => stateOf('Sam') };
+  const tool = { name: 'docs', url: 'https://docs.example/mcp', auth: 'key', state: 'ready', bots: ['notes'] };
+  let tools = [tool];
+  answers.tools = () => ({ body: { open: true, tools } });
+  const page = await open(answers);
+  page.$('to-tools').onclick();
+  await settle();
+  const all = (el) => [el, ...(el.children ?? []).flatMap(all)];
+  const find = (ok) => all(page.$('tool-list')).find(ok);
+  answers.change = (path) => {
+    tools = [{ ...tool, bots: [], state: path.endsWith('/remove') ? 'removing' : 'ready' }];
+    return { status: 409, body: { error: 'no_room' } };
+  };
+  const off = "It's off. I'm busy right now, so I'll finish removing it before your bots next start.";
+  find((e) => e.type === 'checkbox').onchange({ target: { checked: false } });
+  await settle();
+  assert.equal(page.$('notice').textContent, off);
+  find((e) => e.textContent === 'Disconnect').onclick();
+  await settle();
+  assert.equal(page.$('notice').textContent, off);
+  assert.match(textOf(page.$('tool-list')), /Off, but not gone from your machine yet/);
+});
+
+test('tools leave the page when another tab changes the session', async () => {
+  const browser = new Set();
+  const answers = { state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: [{ name: 'docs', url: 'https://docs.example/mcp', auth: 'none', state: 'ready', bots: [] }] } }) };
+  const page = await open(answers, browser);
+  page.$('to-tools').onclick();
+  await settle();
+  assert.match(textOf(page.$('tool-list')), /docs\.example/);
+  page.$('tool-key').value = 'half-typed';
+  answers.state = () => new Promise(() => {});
+  for (const other of browser) other.onmessage?.({ data: 'session' });
+  assert.doesNotMatch(textOf(page.$('tool-list')), /docs/);
+  assert.equal(page.$('tool-key').value, '');
+});
+
+test('a question that was for an earlier person is not called closed to the next one, and can\'t be answered meanwhile', async () => {
+  for (const someoneElse of [false, true]) {
+    const browser = new Set();
+    const answers = { hash: '#add', state: () => stateOf('Sam'), adding: () => ({ body: { id: 'x', surface: 'discord', name: 'sam' } }) };
+    const page = await open(answers, browser);
+    await settle();
+    assert.equal(page.$('adding').hidden, false);
+    answers.adding = () => ({ status: 409, body: { error: 'offer_over' } });
+    if (someoneElse) {
+      for (const other of browser) other.onmessage?.({ data: 'session' });
+      assert.equal(page.$('adding-yes').disabled, true);
+      await settle();
+      assert.equal(page.$('notice').textContent, '');
+    } else {
+      page.$('adding-yes').onclick();
+      await settle();
+      assert.match(page.$('notice').textContent, /no longer open/);
+    }
+    assert.equal(page.$('home').hidden, false);
+  }
 });

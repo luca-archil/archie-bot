@@ -114,6 +114,22 @@ form .row, #key-form button { margin-top: 24px; }
 #memory-facts li { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding-left: 20px; border-left: 5px solid var(--ink); }
 #memory-facts .row { flex: none; }
 
+#tool-list { list-style: none; padding: 0; display: grid; gap: 30px; }
+#tool-list:empty { display: none; }
+#tool-list li { padding-left: 20px; border-left: 5px solid var(--ink); }
+#tool-list h2 { font-size: 30px; line-height: 1.05; }
+#tool-list .at { font-size: 16px; overflow-wrap: anywhere; }
+#tool-list .how { font-weight: 700; margin: 8px 0 14px; }
+#tool-list fieldset { margin-bottom: 16px; }
+#tool-list input:disabled { cursor: default; }
+#tool-list label:has(:disabled) { opacity: .5; }
+.pick label:has([type=checkbox]:checked)::before { content: ""; display: inline-block; width: 7px; height: 13px; border: solid currentColor; border-width: 0 3px 3px 0; transform: translateY(-1px) rotate(42deg); margin: 0 10px 0 3px; }
+#tools-retry { margin-bottom: 30px; }
+#tool-form h2 { font-size: 28px; margin-bottom: 14px; }
+#tool-form h3 { font-size: 18px; margin: 28px 0 14px; }
+#tool-form .rules { margin-bottom: 0; }
+#tool-list:not(:empty) + #tool-form { margin-top: 50px; }
+
 @media (max-width: 900px) {
   header { flex-wrap: wrap; padding: 16px 22px 0; }
   .inside header { padding: 10px 22px; gap: 2px 20px; }
