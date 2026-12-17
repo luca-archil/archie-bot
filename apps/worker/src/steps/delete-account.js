@@ -46,7 +46,8 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
       const { rows: [owner] } = await query(
         `SELECT ${needsProvisioner} AS resources,
           EXISTS (SELECT 1 FROM connections WHERE user_id = u.id
-            AND (provider = 'anthropic' OR secret_ref IS NOT NULL)) AS saved
+            AND (provider = 'anthropic' OR secret_ref IS NOT NULL))
+            OR EXISTS (SELECT 1 FROM connection_secrets WHERE user_id = u.id) AS saved
          FROM users u WHERE u.id = $1 AND u.deleting_at IS NOT NULL`, [job.user_id]);
       if (!owner) return;
       if (owner.saved && !vault) throw new Error('Vault unavailable for account deletion');
@@ -69,10 +70,13 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
 
       await claim.check();
       await provisioner?.deleteUser(job.user_id, { claim: claim.check });
+      // No new one can be added by now. One still being saved is either in the vault before we delete it there, or refused.
+      await query('UPDATE connection_secrets SET closed = true WHERE user_id = $1', [job.user_id]);
       const { rows: keys } = await query(
         `SELECT DISTINCT c.secret_ref FROM connections c
          WHERE c.user_id = $1 AND c.secret_ref IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM connections other WHERE other.user_id <> $1 AND other.secret_ref = c.secret_ref)`, [job.user_id]);
+           AND NOT EXISTS (SELECT 1 FROM connections other WHERE other.user_id <> $1 AND other.secret_ref = c.secret_ref)
+         UNION SELECT ref FROM connection_secrets WHERE user_id = $1`, [job.user_id]);
       if (keys.length && !vault) throw new Error('Vault unavailable for account deletion');
       if (vault) {
         const refs = new Set([`anthropic/${job.user_id}`, ...keys.map(({ secret_ref }) => secret_ref)]);

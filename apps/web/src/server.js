@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { API } from './api/index.js';
 import { accountPlace, addAccount, closeSession, dropOffer, findSession, isInvited, offerAccount, offeredAccount, openSession, redeemLink, startSignIn, takeState, SESSION_TTL_MS, STATE_TTL_MS } from './access.js';
+import { ToolError } from '@archie/connectors';
 import { Refused } from './onboarding.js';
 
 const SESSION = '__Host-archie_session';
@@ -57,7 +58,7 @@ function cookies(req) {
  * @param {{ db: object, origin: string, oauth: object, onboarding: object, allowed?: (who: { surface: string, externalUserId: string }) => boolean, api?: Record<string, import('@archie/core').ApiHandler>, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
  *   allowed: allowList() in packages/core; without it, nobody
  */
-export function createWeb({ db, origin, oauth, onboarding, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS }) {
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
     'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
@@ -135,6 +136,23 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
     return back(null, [cookie(SESSION, session, SESSION_TTL_MS)], link.accountSettings ? '/#account' : '/');
   }
 
+  /** Back from a tool's own sign-in. It only counts for the signed-in person who started it. */
+  async function toolCallback(req, res, url) {
+    const back = (code) => { res.writeHead(303, { ...headers, location: code ? `/?problem=${code}` : '/#tools' }); res.end(); };
+    const user = await userOf(req);
+    if (!user) return back('signed_out');
+    const [state, code, iss] = ['state', 'code', 'iss'].map((k) => url.searchParams.get(k));
+    if (!code) return back('cancelled');
+    try {
+      await connections.finish(user, { state, code, iss, redirectUri: `${origin}${url.pathname}` });
+    } catch (err) {
+      if (!(err instanceof ToolError)) log('tool sign-in failed', { error: err.name });
+      return back(err instanceof ToolError ? err.code : 'failed');
+    }
+    log('tool connected', { user });
+    return back(null);
+  }
+
   async function handle(req, res) {
     const url = URL.canParse(req.url ?? '', origin) ? new URL(req.url, origin) : null;
     if (!url) return send(res, 400, { error: 'bad_request' });
@@ -146,6 +164,7 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
       return res.end(file.body);
     }
     if (at === 'GET /auth/callback') return callback(req, res, url);
+    if (/^GET \/tools\/callback\/[\w-]{22}$/.test(at)) return toolCallback(req, res, url);
     if (at === 'GET /api/state') {
       const user = await userOf(req);
       return user ? send(res, 200, await onboarding.state(user)) : send(res, 401, { error: 'signed_out' });
@@ -187,7 +206,7 @@ export function createWeb({ db, origin, oauth, onboarding, allowed = () => false
     }
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });
-    return send(res, 200, await run({ id: user }, await json(req), { db, onboarding }));
+    return send(res, 200, await run({ id: user }, await json(req), { db, onboarding, connections, origin }));
   }
 
   const server = http.createServer((req, res) => {

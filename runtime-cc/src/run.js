@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TRIGGER_KINDS } from '@archie/core';
 import { createScope, BOT_ROOT } from '@archie/runtime';
-import { buildSettings, shellQuote, DEFAULT_ALLOW, MIN_CLAUDE_VERSION, parseVersion, versionAtLeast } from './settings.js';
+import { buildSettings, shellQuote, DEFAULT_ALLOW, TOOLS_ROOT, MIN_CLAUDE_VERSION, parseVersion, versionAtLeast } from './settings.js';
 import { buildAppendedPrompt, eventPrompt } from './prompt.js';
 import { runProcess } from './proc.js';
 import { createStreamState, classify, usageOf, denialsOf, transcriptEntry, REPLIES } from './stream.js';
@@ -67,6 +67,8 @@ export async function runClaudeCode({
   botDir,
   userDir = null,
   homeDir,
+  toolsDir = null,
+  toolsDown = [],
   event,
   runId = randomUUID(),
   resumeSessionId = null,
@@ -94,6 +96,7 @@ export async function runClaudeCode({
   // resolved; nothing inside it is opened).
   const home = await realpath(homeDir);
   if (!(await stat(home)).isDirectory()) throw new Error('homeDir must be a folder');
+  const tools = toolsDir ? await realpath(toolsDir) : null;
   const scope = await createScope({ botDir, userDir, allowSharedFilesystem });
   const real = { botDir: scope.roots[0].real, userDir: userDir ? scope.roots[1].real : null };
   for (const d of [real.botDir, real.userDir].filter(Boolean)) {
@@ -148,9 +151,9 @@ export async function runClaudeCode({
     await writeLog('event.json', { runId, event, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
 
     // The hook fences off the folder that holds the bot disks, except this bot's disk and the profile.
-    const hookArgs = ['--home', home, '--fence', path.dirname(real.botDir), '--allow', real.botDir, ...(real.userDir ? ['--allow', real.userDir] : [])];
+    const hookArgs = ['--home', home, '--fence', path.dirname(real.botDir), '--allow', real.botDir, ...(real.userDir ? ['--allow', real.userDir] : []), '--fence', tools ? path.dirname(tools) : TOOLS_ROOT, ...(tools ? ['--allow', tools] : [])];
     const hookCommand = [process.execPath, guardHook, ...hookArgs].map(shellQuote).join(' ');
-    const settings = buildSettings({ botDir: real.botDir, userDir: real.userDir, homeDir: home, hookCommand, allow });
+    const settings = buildSettings({ botDir: real.botDir, userDir: real.userDir, homeDir: home, toolsDir: tools, hookCommand, allow });
     const settingsJson = JSON.stringify(settings);
     // What this run was given, for the record. Nothing on the bot's disk configures Claude Code.
     await writeLog('settings.json', settings);
@@ -186,7 +189,7 @@ export async function runClaudeCode({
       '--strict-mcp-config',
       '--disable-slash-commands',
       '--append-system-prompt',
-      await buildAppendedPrompt(scope, real),
+      await buildAppendedPrompt(scope, { ...real, toolsDir: tools, toolsDown }),
       // The profile is a working directory so native Read/Grep/Glob reach it; writes to it are denied by
       // Edit rules and the sandbox's denyWrite (and the profile disk should be mounted read-only).
       ...(real.userDir ? ['--add-dir', real.userDir] : []),
