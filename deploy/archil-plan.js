@@ -11,7 +11,7 @@ const SERVICE_ENV = new Set([
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
   'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN',
 ]);
-const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
+const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
 const text = (v) => typeof v === 'string' && v.length > 0 && v === v.trim() && !/[\r\n\0]/.test(v);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (entry, fields) => object(entry) && Object.keys(entry).every((field) => fields.has(field));
@@ -19,12 +19,17 @@ const only = (entry, fields) => object(entry) && Object.keys(entry).every((field
 export function parseHostingSettings(raw) {
   try {
     const cfg = JSON.parse(raw);
-    if (!only(cfg, FIELDS) || !text(cfg.apiKey) || !text(cfg.runtimeApiKey)) throw new Error();
+    if (!only(cfg, FIELDS) || !text(cfg.apiKey)) throw new Error();
+    // Health only: the service gets no Archil key at all, so there is no runtime key to name.
+    if (cfg.healthOnly !== undefined && cfg.healthOnly !== true) throw new Error();
+    if (cfg.healthOnly ? cfg.runtimeApiKey !== undefined : !text(cfg.runtimeApiKey)) throw new Error();
+    // No chat credentials, invitations or vault key either: the service only proves it starts and answers.
+    if (cfg.healthOnly && (!object(cfg.env) || Object.keys(cfg.env).length > 0)) throw new Error();
     // The control plane accepts the bearer key with or without this prefix.
     const operatorKey = cfg.apiKey.replace(/^key-/, '');
-    const runtimeKey = cfg.runtimeApiKey.replace(/^key-/, '');
-    const includesArchilKey = (value) => value.includes(operatorKey) || value.includes(runtimeKey);
-    if (!operatorKey || !runtimeKey || operatorKey === runtimeKey
+    const runtimeKey = cfg.healthOnly ? null : cfg.runtimeApiKey.replace(/^key-/, '');
+    const includesArchilKey = (value) => value.includes(operatorKey) || (runtimeKey !== null && value.includes(runtimeKey));
+    if (!operatorKey || runtimeKey === '' || operatorKey === runtimeKey
         || cfg.region !== 'aws-us-west-2' || typeof cfg.keeper !== 'boolean'
         || !text(cfg.source) || !/^ghcr\.io\/luca-archil\/archie-bot\/archie-host@sha256:[a-f0-9]{64}$/.test(cfg.source)
         || !only(cfg.registryAuth, new Set(['username', 'password']))
@@ -42,6 +47,18 @@ export function parseHostingSettings(raw) {
     // JSON errors can contain the bytes that failed to parse.
     throw new Error('Invalid private hosting settings');
   }
+}
+
+/** What the app service gets from the settings: a health-only service gets no Archil variable at all. */
+export function serviceEnv(cfg) {
+  return cfg.healthOnly ? { ...cfg.env } : { ...cfg.env, ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIL_REGION: cfg.region };
+}
+
+/** True when an environment holds no Archil variable and no value containing the operator key. */
+export function keyless(env, cfg) {
+  const operatorKey = cfg.apiKey.replace(/^key-/, '');
+  return Object.entries(env ?? {}).every(([name, value]) => !/^ARCHIL_/i.test(name)
+    && (typeof value !== 'string' || !value.includes(operatorKey)));
 }
 
 export async function readHostingSettings(file) {
@@ -65,7 +82,10 @@ function ordered(value) {
 }
 
 const mac = (key, value) => createHmac('sha256', key).update(JSON.stringify(ordered(value))).digest('hex');
+// A health-only setup only trusts a record that was written in health-only mode from the start, so it can
+// never adopt a service that was configured with a runtime key (records from before the mode included).
 const immutable = (state, cfg) => state.version === 2 && state.mode === cfg.mode
+  && (state.healthOnly === true) === (cfg.healthOnly === true)
   && state.region === cfg.region && state.deployment === cfg.deployment && object(state.entries) && Array.isArray(state.retainedImages);
 
 export function authenticatedRecord(storage, cfg) {
@@ -103,7 +123,10 @@ export function authenticatedRecord(storage, cfg) {
       return body;
     },
     async write(value) {
-      const body = { ...value, version: 2, mode: cfg.mode, region: cfg.region, deployment: cfg.deployment, entries: load(), retainedImages };
+      const body = {
+        ...value, version: 2, mode: cfg.mode, region: cfg.region, deployment: cfg.deployment,
+        ...(cfg.healthOnly ? { healthOnly: true } : {}), entries: load(), retainedImages,
+      };
       await storage.write({ body, seal: mac(cfg.apiKey, body) });
       latest = body;
     },
@@ -121,6 +144,8 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   const plan = {
     action, mode: cfg.mode, deployment: cfg.deployment, region: cfg.region,
     release: revision, record: resolve(recordFile), source: cfg.source, keeper: cfg.keeper,
+    // Shown in the preview and bound by the fingerprint: approving one mode never runs the other.
+    runtime: cfg.healthOnly ? 'health-only: no Archil key in the service' : 'runtime Archil key in the service',
     names, recorded, ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
   };
   // Bind to all settings, including credentials and the exact journal. Only

@@ -1,6 +1,7 @@
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createArchilDeployment } from './archil.js';
+import { serviceEnv } from './archil-plan.js';
 import { confirmedArgument, runHostingOperation } from './archil-operator.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -72,7 +73,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
         resources: guard.deployment, record, maintenance, checkHealth, region: cfg.region,
       });
       return deployment[action](action === 'restore' ? backup : {
-        ...cfg, env: { ...cfg.env, ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIL_REGION: cfg.region },
+        ...cfg, env: serviceEnv(cfg),
       });
     },
   });
