@@ -3,8 +3,8 @@
 import pg from 'pg';
 
 /** Connect to Postgres with node-postgres. Uses one client so session locks work. */
-export async function connect(databaseUrl) {
-  const client = new pg.Client({ connectionString: databaseUrl });
+export async function connect(databaseUrl, { connectTimeoutMs } = {}) {
+  const client = new pg.Client({ connectionString: databaseUrl, ...(connectTimeoutMs ? { connectionTimeoutMillis: connectTimeoutMs } : {}) });
   await client.connect();
   return {
     query: (sql, params) => client.query(sql, params),

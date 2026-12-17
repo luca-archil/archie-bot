@@ -86,7 +86,12 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const pinned = imageRef(source);
     const value = await state();
     await resources.preflight();
-    if (value.source && value.source !== pinned) throw new Error('Use update to change the installed image');
+    if (value.source && value.source !== pinned) {
+      if (value.app || value.keeper || value.replacementImage) throw new Error('Use update to change the installed image');
+      // Nothing runs the recorded image yet: it stays recorded as retained, and the confirmed source is imported.
+      if (value.image) resources.retireUnusedImage();
+      delete value.image;
+    }
     value.source = pinned;
     if (value.keeperDisk && !keeper) throw new Error('Resume creation with the recorded keeper');
     await allocate(value, 'data', () => newDisk('data'));
@@ -102,7 +107,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       ARCHIE_LOG_DIR: `${dataPath}/logs`,
       ARCHIE_BACKUP_DIR: backupsPath,
     };
-    if (!value.app) await maintenance.migrate(database.connectionString);
+    // No database connection from here: the service migrates its own database when it starts (deploy/release.js).
     const service = { imageId: value.image, port: 8080, authMode: 'public', stopSignal: 'SIGTERM', stopTimeoutSeconds: 30 };
     await allocate(value, 'app', async () => (await resources.installService('app', {
       ...service, command: command('start', revision(value.image, 'initial')), env: baseEnv,

@@ -146,3 +146,14 @@ test('close immediately releases queries waiting on a replacement connection', {
   await ended;
   assert.deepEqual(fake.statements, ['drop during query']);
 });
+
+test('connect gives up on a database that never answers, when given a time limit', { timeout: 5000 }, async (t) => {
+  const { connect } = await import('@archie/db');
+  const silent = createServer((socket) => { socket.on('error', () => {}); });
+  silent.listen(0, '127.0.0.1');
+  await once(silent, 'listening');
+  t.after(() => { silent.close(); });
+  const started = performance.now();
+  await assert.rejects(connect(`postgresql://u:p@127.0.0.1:${silent.address().port}/db`, { connectTimeoutMs: 300 }), /timeout/i);
+  assert.ok(performance.now() - started < 3000);
+});

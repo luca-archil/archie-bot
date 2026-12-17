@@ -85,6 +85,7 @@ async function fixture(t) {
     async getDatabase(slot, id) { return verified(await postgres.get(id), slot, id); },
     async getService(slot, id) { return verified(services.get(id), slot, id); },
     finishImage() {},
+    retireUnusedImage() { calls.push('retire-image'); },
   };
   const make = () => createArchilDeployment({
     resources, record: {
@@ -104,7 +105,15 @@ async function fixture(t) {
       return serving === expectedRelease && (!healthyImage || service.imageId === healthyImage);
     },
   });
-  return { make, calls, updates, services, disks, record, path, checks, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
+  // The state the first rehearsal left: data, backups, database and image recorded, no service yet, nothing pending.
+  async function stoppedBeforeApp(source) {
+    const data = (await archil.disks.create({ name: 'archie-data' })).disk;
+    const backups = (await archil.disks.create({ name: 'archie-backups' })).disk;
+    const database = await postgres.create({ name: 'archie-db' });
+    await record.write({ region: 'aws-us-west-2', source, data: data.id, backups: backups.id, database: database.id, image: source });
+    calls.length = 0;
+  }
+  return { make, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
     healthy: (id) => { healthyImage = id; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
@@ -115,10 +124,34 @@ test('creation resumes from recorded IDs and keeps keeper settings and the recor
     origin: 'https://archie.example.com', keeperOrigin: 'https://archie-keeper.example.com',
   });
   await f.make().create(settings);
-  assert.deepEqual(f.calls, ['disk:archie-data', 'disk:archie-backups', 'database', 'build', 'migrate', 'install:archie', 'disk:archie-keeper', 'install:archie-keeper']);
+  assert.deepEqual(f.calls, ['disk:archie-data', 'disk:archie-backups', 'database', 'build', 'install:archie', 'disk:archie-keeper', 'install:archie-keeper']);
   assert.deepEqual(f.services.get('svc-archie-keeper').env, { ARCHIE_HEALTH_URL: 'https://archie.example.com/healthz' });
   assert.equal(f.updates[0].env.ARCHIE_WATCH_PEOPLE, '');
   assert.doesNotMatch(await readFile(f.path, 'utf8'), /stand-in-host-key|postgresql/);
+});
+
+test('a setup that stopped before the service reuses the recorded disks, database and image, and never connects to the database', async (t) => {
+  const f = await fixture(t);
+  await f.stoppedBeforeApp(image('a'));
+  assert.deepEqual(await f.make().create({ source: image('a'), keeper: true }), {
+    origin: 'https://archie.example.com', keeperOrigin: 'https://archie-keeper.example.com',
+  });
+  assert.deepEqual(f.calls, ['install:archie', 'disk:archie-keeper', 'install:archie-keeper']);
+  assert.deepEqual(f.services.get('svc-archie').mounts.map(({ diskId }) => diskId), ['disk-archie-data', 'disk-archie-backups']);
+  assert.equal(f.services.get('svc-archie').env.DATABASE_URL, 'postgresql://stand-in/fixture');
+  const recorded = JSON.parse(await readFile(f.path, 'utf8'));
+  assert.deepEqual([recorded.data, recorded.backups, recorded.database, recorded.image],
+    ['disk-archie-data', 'disk-archie-backups', 'database-archie-db', image('a')]);
+});
+
+test('before any service exists, a new source sets the recorded image aside and imports the new one', async (t) => {
+  const f = await fixture(t);
+  await f.stoppedBeforeApp(image('a'));
+  await f.make().create({ source: image('b'), keeper: false });
+  assert.deepEqual(f.calls, ['retire-image', 'build', 'install:archie']);
+  const recorded = JSON.parse(await readFile(f.path, 'utf8'));
+  assert.deepEqual([recorded.source, recorded.image, recorded.database], [image('b'), image('b'), 'database-archie-db']);
+  await assert.rejects(f.make().create({ source: image('c'), keeper: false }), /Use update/);
 });
 
 test('an unclear create answer is recorded and never makes a second disk', async (t) => {
