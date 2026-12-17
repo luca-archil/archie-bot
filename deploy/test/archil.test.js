@@ -137,7 +137,9 @@ test('a setup that stopped before the service reuses the recorded disks, databas
     origin: 'https://archie.example.com', keeperOrigin: 'https://archie-keeper.example.com',
   });
   assert.deepEqual(f.calls, ['install:archie', 'disk:archie-keeper', 'install:archie-keeper']);
-  assert.deepEqual(f.services.get('svc-archie').mounts.map(({ diskId }) => diskId), ['disk-archie-data', 'disk-archie-backups']);
+  // Only documented shapes: no mounts field (the owning data disk at /mnt/archil), backups under it.
+  assert.equal(f.services.get('svc-archie').mounts, undefined);
+  assert.equal(f.services.get('svc-archie').env.ARCHIE_BACKUP_DIR, '/mnt/archil/backups');
   assert.equal(f.services.get('svc-archie').env.DATABASE_URL, 'postgresql://stand-in/fixture');
   const recorded = JSON.parse(await readFile(f.path, 'utf8'));
   assert.deepEqual([recorded.data, recorded.backups, recorded.database, recorded.image],

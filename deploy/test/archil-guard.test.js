@@ -517,7 +517,7 @@ test('each refused app install names its step with a code from the fixed list', 
     ['HEALTH_ENV_DATABASE_URL', (f) => () => { f.databases.get(f.record.entries.database.id).connectionString = 'postgres://moved'; }],
     ['DATABASE_CHECK', (f) => () => { f.databases.delete(f.record.entries.database.id); }],
     ['SERVICE_NAME_IN_USE', (f) => async () => { await f.disks.get(f.record.entries.data.id).services.install({ name: f.names.app }); }],
-    ['MOUNTS', () => (options) => ({ ...options, mounts: [options.mounts[0]] })],
+    ['MOUNTS', () => (options) => ({ ...options, mounts: [{ path: '/mnt/archil' }] })],
     ['INSTALL_REFUSED', (f) => () => { f.disks.get(f.record.entries.data.id).services.install = async () => { throw archilAnswer(400, 'bad_request'); }; }],
     ['INSTALL_RESULT', (f) => () => {
       const services = f.disks.get(f.record.entries.data.id).services;

@@ -15,7 +15,7 @@ export const REASONS = Object.freeze([
   'RESOURCE_NAME_IN_USE', // a disk or database with a planned name exists outside the record
   'SERVICE_LIST', // the owner disk's services could not be listed
   'SERVICE_NAME_IN_USE', // a service with the planned name already exists
-  'MOUNTS', // the mounts are not the recorded data and backups disks at their planned paths
+  'MOUNTS', // the request names mounts: only Archil's documented default (the owning disk at /mnt/archil) is sent
   'INSTALL_REFUSED', // Archil refused or did not confirm the install request
   'INSTALL_RESULT', // Archil's answer to the install does not identify the planned service
   'PENDING_SLOT', // nothing to clear: the record holds no pending service, or it was already recorded

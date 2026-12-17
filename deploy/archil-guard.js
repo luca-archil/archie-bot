@@ -19,7 +19,7 @@ const timestamp = (value) => {
 const missing = (error) => error?.status === 404;
 const INSTALL_FIELDS = ['imageId', 'command', 'env', 'mounts', 'port', 'authMode', 'stopSignal', 'stopTimeoutSeconds'];
 // The only variables a health-only app may hold: the ones the deployment generates itself.
-const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs', ARCHIE_BACKUP_DIR: '/mnt/archie-backups' };
+const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs', ARCHIE_BACKUP_DIR: '/mnt/archil/backups' };
 const required = (condition, reason = 'RECORD_MISMATCH') => { if (!condition) throw new HostingRefusal(reason); };
 // Runs one step of an operation and names it in the refusal, keeping a more specific reason from inside the step.
 const step = async (reason, run) => {
@@ -151,10 +151,8 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       throw new HostingRefusal('SERVICE_NAME_IN_USE', {}, 'A planned service name is already in use');
     }
     if (slot === 'app') {
-      const backups = await step('MOUNTS', () => disk('backups'));
-      required(options.mounts?.length === 2
-        && options.mounts[0].diskId === parent.id && options.mounts[0].path === '/mnt/archil'
-        && options.mounts[1].diskId === backups.id && options.mounts[1].path === '/mnt/archie-backups', 'MOUNTS');
+      // Only the documented default: the owning disk at /mnt/archil. No second disk, no explicit disk ID.
+      required(options.mounts === undefined, 'MOUNTS');
     } else {
       required(!options.mounts && Object.keys(options.env ?? {}).join(' ') === 'ARCHIE_HEALTH_URL', 'INSTALL_SETTINGS');
       const app = await step('INSTALL_SETTINGS', () => service('app'));

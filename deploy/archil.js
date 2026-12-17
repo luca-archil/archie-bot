@@ -6,7 +6,6 @@ import { HostingRefusal } from './hosting-reason.js';
 
 
 const dataPath = '/mnt/archil';
-const backupsPath = '/mnt/archie-backups';
 
 export function deploymentRecord(file) {
   return {
@@ -96,9 +95,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     value.source = pinned;
     if (value.keeperDisk && !keeper) throw new Error('Resume creation with the recorded keeper');
     await allocate(value, 'data', () => newDisk('data'));
-    const data = await getDisk(value, 'data');
+    await getDisk(value, 'data');
     await allocate(value, 'backups', () => newDisk('backups'));
-    const backups = await getDisk(value, 'backups');
+    await getDisk(value, 'backups');
     await allocate(value, 'database', () => newDatabase('database'));
     const database = await getDatabase(value);
     await allocate(value, 'image', async () => (await resources.buildImage('image', { source: pinned, registryAuth })).imageId);
@@ -106,13 +105,14 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       DATABASE_URL: database.connectionString,
       ARCHIE_VAULT_FILE: `${dataPath}/keys.json`,
       ARCHIE_LOG_DIR: `${dataPath}/logs`,
-      ARCHIE_BACKUP_DIR: backupsPath,
+      // On the data disk: the backups disk is written by the operator's backup (object API), not mounted in the service.
+      ARCHIE_BACKUP_DIR: `${dataPath}/backups`,
     };
     // No database connection from here: the service migrates its own database when it starts (deploy/release.js).
     const service = { imageId: value.image, port: 8080, authMode: 'public', stopSignal: 'SIGTERM', stopTimeoutSeconds: 30 };
     await allocate(value, 'app', async () => (await resources.installService('app', {
+      // No mounts field: Archil documents only the default, the owning data disk at /mnt/archil.
       ...service, command: command('start', revision(value.image, 'initial')), env: baseEnv,
-      mounts: [{ diskId: data.id, path: dataPath }, { diskId: backups.id, path: backupsPath }],
     })).id);
     const app = await getService(value, 'app');
     const origin = endpoint(app);
