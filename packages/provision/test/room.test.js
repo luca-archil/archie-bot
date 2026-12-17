@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { connect, migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createFakeArchil } from '../src/fake-archil.js';
+import { sending } from '../src/locks.js';
 import { createPgLocks, createPgRoom, createPgStore, createProvisioner, MachineLimitError } from '../src/index.js';
 
 let db;
@@ -129,6 +130,8 @@ test('a machine that was asked for and never heard of keeps its place until it i
   w.api.createSandbox = create;
   const [made] = w.api.sandboxes.keys();
   assert.equal((await w.row(a)).sandbox_id, null);
+  const sent = async () => (await db.query('SELECT extract(epoch FROM now() - create_sent_at)::int AS s FROM machine_slots WHERE user_id = $1', [a])).rows[0].s;
+  assert.ok(await sent() < 60);
   const later = (age) => db.query(`UPDATE machine_slots SET taken_at = now() - interval '1 day', create_sent_at = now() - $1::interval WHERE user_id = $2`, [age, a]);
   const forget = () => db.query('DELETE FROM user_locks'); // the time in which nobody else may change it is over
   const no = async (why) => { await assert.rejects(w.prov.provisionUser(b), full(false), why); assert.equal(w.running() <= 1, true); };
@@ -146,7 +149,7 @@ test('a machine that was asked for and never heard of keeps its place until it i
   // Asking again gets a clear no, as the name is taken. That says nothing about the first.
   await assert.rejects(w.prov.provisionUser(a), (err) => err.status === 409);
   await forget();
-  assert.equal(await createPgRoom(db, { max: 1 }).take(b, async (id, sent) => { assert.ok(id === a && sent > 60 * 60_000, `${sent}`); return false; }), false);
+  assert.ok(await sent() > 60 * 60, 'the first is still noted');
   w.api.forceStatus(made, 'paused');
   await w.prov.provisionUser(b);
   assert.deepEqual([await holders(), w.running()], [[b], 1]);
@@ -158,9 +161,20 @@ test('a machine that was clearly refused, or is on record, is not waited for', a
   const create = w.api.createSandbox;
   w.api.createSandbox = async () => { throw Object.assign(new Error('no'), { status: 400 }); };
   await assert.rejects(w.prov.provisionUser(a), (err) => err.status === 400);
+  await w.prov.provisionUser(b).catch(() => {});
   w.api.createSandbox = create;
   await w.prov.provisionUser(b);
   assert.deepEqual((await db.query('SELECT user_id, create_sent_at FROM machine_slots')).rows, [{ user_id: b, create_sent_at: null }]);
+});
+
+test("a no to the second try says nothing about a first that wasn't answered", async () => {
+  const w = await setup({ max: 1 });
+  const [a, b] = await users(2);
+  // The SDK sends some requests again by itself.
+  w.api.createSandbox = async () => { sending.getStore().unclear = true; throw Object.assign(new Error('taken'), { status: 409 }); };
+  await assert.rejects(w.prov.provisionUser(a), (err) => err.status === 409);
+  await db.query('DELETE FROM user_locks');
+  await assert.rejects(w.prov.provisionUser(b), full(false));
 });
 
 test('at the number, nothing that would start a machine changes anything, and nobody is stopped for it', async () => {
