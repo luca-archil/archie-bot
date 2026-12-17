@@ -6,17 +6,26 @@
 // throws, the process exits with an error and the host starts it again.
 import { setTimeout as delay } from 'node:timers/promises';
 
-// Only the error's kind is ever shown, and only when it looks like one: a driver message can repeat parts of the
+// Only a known error kind is ever shown: a driver message, or any other text on the error, can repeat parts of the
 // connection string, and Node prints an error's cause along with it, so the caught error is never attached or printed.
-const NAMES = new Set(['Error', 'TypeError', 'RangeError', 'AggregateError', 'DatabaseError', 'TimeoutError', 'AbortError']);
+const KNOWN = new Set([
+  'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'TIMEOUT',
+  'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID',
+  // Postgres: shutting down, starting up, too many connections, sign-in refused, no such database, lock not available,
+  // statement cancelled or timed out, idle transaction timed out, serialization failure, deadlock.
+  '57P01', '57P03', '53300', '28P01', '28000', '3D000', '55P03', '57014', '25P03', '40001', '40P01',
+  'Error', 'TypeError', 'RangeError', 'AggregateError', 'DatabaseError', 'TimeoutError', 'AbortError',
+]);
 const kind = (error) => {
-  if (typeof error?.code === 'string' && /^[A-Z0-9_]{2,32}$/.test(error.code)) return error.code;
+  if (KNOWN.has(error?.code)) return error.code;
   if (/timeout/i.test(String(error?.message ?? ''))) return 'timeout';
-  return NAMES.has(error?.name) ? error.name : 'Error';
+  return KNOWN.has(error?.name) ? error.name : 'Error';
 };
 
 // Each attempt is bounded end to end: connecting, waiting for the migration lock and running the steps. A stopped
-// attempt closes its connection, which rolls back an open step and releases the session's advisory lock.
+// attempt closes its connection, which rolls back an open step and releases the session's advisory lock. The server
+// also limits every statement, lock wait and open transaction on that connection to the migration time, so work it
+// is still doing after the close ends by itself too.
 export const MIGRATION_LIMITS = Object.freeze({ attempts: 3, connectTimeoutMs: 60_000, migrateTimeoutMs: 60_000, closeTimeoutMs: 5000, waitMs: 5000 });
 // The longest a start can take before it serves /healthz or gives up; setup's health window adds a margin for boot
 // (deploy/health-check.js).
@@ -47,7 +56,7 @@ export async function migrateOnStart({ databaseUrl, connect, migrateUp, attempts
     let db;
     const limit = within(connectTimeoutMs + migrateTimeoutMs, 'migration');
     try {
-      const connecting = connect(databaseUrl, { connectTimeoutMs });
+      const connecting = connect(databaseUrl, { connectTimeoutMs, statementTimeoutMs: migrateTimeoutMs });
       // A connection that only opens after the limit is closed at once instead of being left open.
       connecting.then((late) => { if (limit.fired) late?.close().catch(() => {}); }, () => {});
       db = await Promise.race([connecting, limit.expired]);

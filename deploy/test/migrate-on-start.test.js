@@ -8,14 +8,16 @@ const URL_WITH_SECRET = 'postgresql://archie:stand-in-secret@db.example.com:443/
 function stand({ failures = 0, error = Object.assign(new Error(`connect failed for ${URL_WITH_SECRET}`), { code: 'ECONNRESET' }) } = {}) {
   const events = [];
   const lines = [];
+  const limits = [];
   let tries = 0;
   return {
-    events, lines,
+    events, lines, limits,
     options: {
       databaseUrl: URL_WITH_SECRET, waitMs: 7, log: (line) => lines.push(line),
       sleep: async (ms) => { events.push(`wait:${ms}`); },
-      async connect(url, { connectTimeoutMs }) {
+      async connect(url, { connectTimeoutMs, statementTimeoutMs }) {
         events.push(`connect:${connectTimeoutMs}`);
+        limits.push(statementTimeoutMs);
         assert.equal(url, URL_WITH_SECRET);
         if (tries++ < failures) throw error;
         return { close: async () => { events.push('close'); } };
@@ -125,15 +127,22 @@ test('only a well-formed error code or a known error name is ever printed', asyn
     [Object.assign(new Error('x'), { code: `bad ${URL_WITH_SECRET}` }), 'Error'],
     [Object.assign(new Error('x'), { name: 'stand-in-secret' }), 'Error'],
     [Object.assign(new Error('x'), { code: '57P01' }), '57P01'],
+    [Object.assign(new Error('x'), { code: 'STANDINSECRET' }), 'Error'], // shaped like a code, but not a known one
+    [Object.assign(new Error('x'), { code: 'ABCDE' }), 'Error'],
     [new TypeError('x'), 'TypeError'],
   ]) {
     const s = stand({ failures: 1, error });
     await migrateOnStart(s.options);
     assert.match(s.lines[0], new RegExp(`failed \\(${shown}\\)$`));
-    assert.doesNotMatch(s.lines.join('\n'), /stand-in-secret/);
+    assert.doesNotMatch(s.lines.join('\n'), /stand-in-secret|STANDINSECRET/);
   }
 });
 
-test('each attempt is bounded by connect plus migration time', () => {
-  assert.ok(MIGRATION_LIMITS.migrateTimeoutMs > 0 && MIGRATION_LIMITS.closeTimeoutMs > 0);
+test('every migration connection asks the server to stop statements, lock waits and open transactions at the migration limit', async () => {
+  const s = stand({ failures: 1 });
+  await migrateOnStart(s.options);
+  assert.deepEqual(s.limits, [MIGRATION_LIMITS.migrateTimeoutMs, MIGRATION_LIMITS.migrateTimeoutMs]);
+  const t = stand();
+  await migrateOnStart({ ...t.options, migrateTimeoutMs: 1234 });
+  assert.deepEqual(t.limits, [1234]);
 });

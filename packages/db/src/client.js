@@ -3,7 +3,14 @@
 import pg from 'pg';
 
 /** Connect to Postgres with node-postgres. Uses one client so session locks work. */
-export async function connect(databaseUrl, { connectTimeoutMs } = {}) {
+/**
+ * `statementTimeoutMs` makes the server itself stop any statement, lock wait or open transaction that runs longer,
+ * so the work ends even when the caller has already hung up.
+ */
+export async function connect(databaseUrl, { connectTimeoutMs, statementTimeoutMs } = {}) {
+  if (statementTimeoutMs !== undefined && !(Number.isInteger(statementTimeoutMs) && statementTimeoutMs > 0)) {
+    throw new Error('statementTimeoutMs must be a positive whole number of milliseconds');
+  }
   const client = new pg.Client({ connectionString: databaseUrl, ...(connectTimeoutMs ? { connectionTimeoutMillis: connectTimeoutMs } : {}) });
   // A connection that breaks later emits 'error' on the client; without a listener that crashes the process.
   // The handle rejects `lost` instead, so callers can stop waiting and retry.
@@ -12,6 +19,15 @@ export async function connect(databaseUrl, { connectTimeoutMs } = {}) {
   lost.catch(() => {});
   client.on('error', (error) => markLost(error));
   await client.connect();
+  if (statementTimeoutMs) {
+    try {
+      await client.query(`SET statement_timeout = ${statementTimeoutMs}; SET lock_timeout = ${statementTimeoutMs}; `
+        + `SET idle_in_transaction_session_timeout = ${statementTimeoutMs}`);
+    } catch (error) {
+      await client.end().catch(() => {});
+      throw error;
+    }
+  }
   return {
     lost,
     query: (sql, params) => client.query(sql, params),
