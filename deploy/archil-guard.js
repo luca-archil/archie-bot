@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { hostingNames, keyless } from './archil-plan.js';
+import { HostingRefusal, refusal } from './hosting-reason.js';
 
 const DISKS = ['data', 'backups', 'keeperDisk', 'restoreDisk'];
 const DATABASES = ['database', 'restoreDatabase'];
@@ -19,7 +20,11 @@ const missing = (error) => error?.status === 404;
 const INSTALL_FIELDS = ['imageId', 'command', 'env', 'mounts', 'port', 'authMode', 'stopSignal', 'stopTimeoutSeconds'];
 // The only variables a health-only app may hold: the ones the deployment generates itself.
 const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs', ARCHIE_BACKUP_DIR: '/mnt/archie-backups' };
-const required = (condition) => { if (!condition) throw new Error('Archil resource does not match its creation record'); };
+const required = (condition, reason = 'RECORD_MISMATCH') => { if (!condition) throw new HostingRefusal(reason); };
+// Runs one step of an operation and names it in the refusal, keeping a more specific reason from inside the step.
+const step = async (reason, run) => {
+  try { return await run(); } catch (error) { throw refusal(reason, error); }
+};
 
 export function createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg }) {
   const names = hostingNames(cfg);
@@ -86,7 +91,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     for (const [resources, slots] of [[allDisks, DISKS], [allDatabases, DATABASES]]) {
       for (const slot of slots) {
         if (resources.some((item) => item.name === names[slot] && item.id !== record.entries[slot]?.id)) {
-          throw new Error('A planned resource name is already in use');
+          throw new HostingRefusal('RESOURCE_NAME_IN_USE', {}, 'A planned resource name is already in use');
         }
       }
     }
@@ -99,7 +104,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
         for (const slot of Object.keys(SERVICES)) {
           const entry = record.entries[slot];
           if (list.some((item) => item.name === names[slot] && (item.id !== entry?.id || owners[index].id !== entry.diskId))) {
-            throw new Error('A planned service name is already in use');
+            throw new HostingRefusal('SERVICE_NAME_IN_USE', {}, 'A planned service name is already in use');
           }
         }
       }
@@ -127,36 +132,59 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
 
   async function installService(slot, options) {
     const owner = SERVICES[slot];
-    required(Object.keys(options).every((key) => INSTALL_FIELDS.includes(key)));
+    required(Object.keys(options).every((key) => INSTALL_FIELDS.includes(key)), 'INSTALL_FIELDS');
     required(owner && !record.entries[slot]
       && launchCommand(options.command, slot === 'app' ? 'start' : 'keeper')
       && options.port === 8080 && options.authMode === 'public'
-      && options.stopSignal === 'SIGTERM' && options.stopTimeoutSeconds === 30);
-    await verifyImage(options.imageId);
-    if (cfg.healthOnly && slot === 'app') required(await healthEnv(options.env, []));
-    const parent = await disk(owner);
-    if ((await parent.services.list()).some((item) => item.name === names[slot])) {
-      throw new Error('A planned service name is already in use');
+      && options.stopSignal === 'SIGTERM' && options.stopTimeoutSeconds === 30, 'INSTALL_SETTINGS');
+    await step('IMAGE_CHECK', () => verifyImage(options.imageId));
+    if (cfg.healthOnly && slot === 'app') {
+      const unhealthy = await healthEnv(options.env, []);
+      required(!unhealthy, unhealthy);
+    }
+    const parent = await step('OWNER_DISK_CHECK', () => disk(owner));
+    const existing = await step('SERVICE_LIST', () => parent.services.list());
+    if (existing.some((item) => item.name === names[slot])) {
+      throw new HostingRefusal('SERVICE_NAME_IN_USE', {}, 'A planned service name is already in use');
     }
     if (slot === 'app') {
-      const backups = await disk('backups');
+      const backups = await step('MOUNTS', () => disk('backups'));
       required(options.mounts?.length === 2
         && options.mounts[0].diskId === parent.id && options.mounts[0].path === '/mnt/archil'
-        && options.mounts[1].diskId === backups.id && options.mounts[1].path === '/mnt/archie-backups');
+        && options.mounts[1].diskId === backups.id && options.mounts[1].path === '/mnt/archie-backups', 'MOUNTS');
     } else {
+      const app = await step('INSTALL_SETTINGS', () => service('app'));
       required(!options.mounts && Object.keys(options.env).join(' ') === 'ARCHIE_HEALTH_URL'
-        && options.env.ARCHIE_HEALTH_URL === `https://${(await service('app')).hostname}/healthz`);
+        && options.env.ARCHIE_HEALTH_URL === `https://${app.hostname}/healthz`, 'INSTALL_SETTINGS');
     }
-    const result = await parent.services.install({ ...options, name: names[slot] });
-    remember(slot, 'service', result, { diskId: parent.id });
+    // From here Archil may make the service even if its answer is lost: clear-pending must know the request left.
+    await record.checkpoint({ installSent: { slot, at: new Date().toISOString() } });
+    const result = await step('INSTALL_REFUSED', () => parent.services.install({ ...options, name: names[slot] }));
+    await step('INSTALL_RESULT', () => remember(slot, 'service', result, { diskId: parent.id }));
     return { id: result.id };
   }
 
+  // Before a pending service marker is cleared: the record has no such service, and the disk that would own it,
+  // read by its recorded ID, lists no service with the planned name. Returns the evidence to record.
+  async function pendingServiceAbsent(slot) {
+    required(Object.hasOwn(SERVICES, slot) && !record.entries[slot], 'PENDING_SLOT');
+    const parent = await step('OWNER_DISK_CHECK', () => disk(SERVICES[slot]));
+    const listed = await step('SERVICE_LIST', () => parent.services.list());
+    required(Array.isArray(listed), 'SERVICE_LIST');
+    required(!listed.some((item) => item.name === names[slot]), 'SERVICE_EXISTS');
+    return {
+      slot, diskId: parent.id, plannedName: names[slot], servicesOnDisk: listed.length, checkedAt: new Date().toISOString(),
+    };
+  }
+
+  // The reason a health-only environment is refused, or null when it holds only what the deployment generates.
   async function healthEnv(env, extra) {
     const names = Object.keys(env ?? {});
-    if (!keyless(env, cfg) || !names.every((name) => ['DATABASE_URL', ...Object.keys(HEALTH_FILES), ...extra].includes(name))) return false;
-    if (!Object.entries(HEALTH_FILES).every(([name, value]) => env[name] === value)) return false;
-    return env.DATABASE_URL === (await database('database')).connectionString;
+    if (!keyless(env, cfg)) return 'HEALTH_ENV_KEY';
+    if (!names.every((name) => ['DATABASE_URL', ...Object.keys(HEALTH_FILES), ...extra].includes(name))) return 'HEALTH_ENV_NAMES';
+    if (!Object.entries(HEALTH_FILES).every(([name, value]) => env[name] === value)) return 'HEALTH_ENV_FILES';
+    const current = await step('DATABASE_CHECK', async () => (await database('database')).connectionString);
+    return env.DATABASE_URL === current ? null : 'HEALTH_ENV_DATABASE_URL';
   }
 
   async function updateApp(options) {
@@ -169,7 +197,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     if (options.env) {
       const { ARCHIL_API_KEY, ARCHIE_KEEPER_URL } = options.env;
       required((cfg.healthOnly
-        ? await healthEnv(options.env, ['ARCHIE_WEB_URL', 'ARCHIE_WATCH_PEOPLE', 'ARCHIE_KEEPER_URL'])
+        ? !await healthEnv(options.env, ['ARCHIE_WEB_URL', 'ARCHIE_WATCH_PEOPLE', 'ARCHIE_KEEPER_URL'])
           && options.env.ARCHIE_WATCH_PEOPLE === ''
         : ARCHIL_API_KEY === cfg.runtimeApiKey)
         && options.env.ARCHIE_WEB_URL === `https://${app.hostname}`);
@@ -187,6 +215,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       return (await image(slot)).imageId;
     },
     installService,
+    pendingServiceAbsent,
     updateApp,
     // Before any service exists, a recorded image of an older source runs nowhere. It stays recorded as retained
     // (images are never deleted) and the image slot is free for an import of the confirmed source.

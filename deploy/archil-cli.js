@@ -9,6 +9,7 @@ import { connect, migrateUp } from '@archie/db';
 import { capturePair } from './backup-pair.js';
 import { checkHealth } from './health-check.js';
 import { restorePair } from './restore-pair.js';
+import { describeFailure } from './hosting-reason.js';
 
 async function optionalObject(disk, key) {
   try { return await disk.getObject(key); }
@@ -50,7 +51,7 @@ const maintenance = {
 async function main([command, settingsFile, recordFile, ...rest]) {
   const planOnly = command === 'plan';
   const action = planOnly ? rest.shift() : command;
-  if (!['create', 'update', 'status', 'restore'].includes(action) || !settingsFile || !recordFile
+  if (!['create', 'update', 'status', 'restore', 'clear-pending'].includes(action) || !settingsFile || !recordFile
       || (planOnly && action === 'status')) throw new Error('Invalid deployment command');
   const backup = action === 'restore' ? rest.shift() : undefined;
   if ((planOnly || action === 'status') && rest.length) throw new Error('Unexpected arguments');
@@ -61,6 +62,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
       const deployment = createArchilDeployment({
         resources: guard.deployment, record, maintenance, checkHealth, region: cfg.region,
       });
+      if (action === 'clear-pending') return deployment.clearPending();
       return deployment[action](action === 'restore' ? backup : {
         ...cfg, env: serviceEnv(cfg),
       });
@@ -69,7 +71,9 @@ async function main([command, settingsFile, recordFile, ...rest]) {
   if (result) console.log(JSON.stringify(result, null, 2));
 }
 
-main(process.argv.slice(2)).catch(() => {
+main(process.argv.slice(2)).catch((error) => {
   console.error('Deployment refused or incomplete. Check the settings and confirmed plan before retrying.');
+  // A code from a fixed list, never the message: messages can carry addresses or IDs.
+  console.error(describeFailure(error));
   process.exitCode = 1;
 });

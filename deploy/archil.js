@@ -2,6 +2,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { CLEAR_WAIT_MS, HostingRefusal } from './hosting-reason.js';
 
 
 const dataPath = '/mnt/archil';
@@ -208,5 +209,23 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { diskId: data.id, databaseId: db.id };
   }
 
-  return { create, update, status, restore };
+  // Clears a pending service marker only when the account shows the service was never made: the guard reads the
+  // owner disk by its recorded ID and finds no service with the planned name. The evidence stays in the record.
+  async function clearPending() {
+    const value = await record.read();
+    const slot = value.pending;
+    if (!['app', 'keeper'].includes(slot) || value[slot] || value.pendingIdentity) throw new HostingRefusal('PENDING_SLOT');
+    // A request that left may still be carried out: wait before looking, so a late service is seen, not missed.
+    const sent = value.installSent?.slot === slot ? Date.parse(value.installSent.at) : null;
+    if (sent !== null && !(Date.now() - sent >= CLEAR_WAIT_MS)) throw new HostingRefusal('PENDING_TOO_RECENT');
+    await resources.preflight();
+    const evidence = { ...await resources.pendingServiceAbsent(slot), requestSent: sent === null ? 'not recorded' : value.installSent.at };
+    delete value.pending;
+    delete value.installSent;
+    value.clearedPending = [...(Array.isArray(value.clearedPending) ? value.clearedPending : []), evidence];
+    await record.write(value);
+    return { cleared: evidence };
+  }
+
+  return { create, update, status, restore, clearPending };
 }
