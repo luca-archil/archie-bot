@@ -29,7 +29,7 @@ async function open(answers, browser = new Set()) {
   const AbortSignal = { timeout: () => ({ ended: new Promise((_, no) => { giveUp = () => no(new Error('timed out')); }) }) };
   const fetch = async (path, { signal } = {}) => {
     signal?.ended.catch(() => {}); // only the wait that is raced below may fail
-    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : {};
+    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await answers.other?.(path) ?? {};
     return { ok: status === 200, status, json: async () => body };
   };
   const on = {};
@@ -49,7 +49,7 @@ async function open(answers, browser = new Set()) {
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test' }, { replaceState() {} }, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
-  return { $, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
+  return { $, document, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
 }
 const stateOf = (name) => ({ body: {
   machine: 'ready', chats: [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }], claude: { auth: 'login', signedIn: true, checkedAt: null }, bots: [{ name: 'notes', job: 'x', ready: true }], maxBots: 3, signInOpen: true, ownKeyOpen: false, templates: [{ id: 'notes', title: 'Notes', job: 'x' }],
@@ -511,5 +511,30 @@ test('a question that was for an earlier person is not called closed to the next
       assert.match(page.$('notice').textContent, /no longer open/);
     }
     assert.equal(page.$('home').hidden, false);
+  }
+});
+
+test('after a failed save the problem stays in sight: the focus goes back without scrolling to it', async () => {
+  const answers = { state: () => stateOf('Sam') };
+  const page = await open(answers);
+  await settle();
+  const { document } = page;
+  const save = () => page.$('memory-suggestions').children[0].children.at(-1).children.find((b) => b.textContent === 'Save');
+  for (const [fails, gone] of [[true, false], [false, false], [true, true], [false, true]]) {
+    const focused = [];
+    const button = { focus(o) { focused.push(['button', !o?.preventScroll]); if (!gone) document.activeElement = button; }, getClientRects: () => (gone ? [] : [1]) };
+    page.$('memory').contains = (el) => el === button;
+    page.$('memory-title').focus = (o) => { focused.push(['title', !o?.preventScroll]); document.activeElement = page.$('memory-title'); };
+    document.activeElement = button; // the person pressed it
+    let answer;
+    answers.other = (path) => (path === '/api/memory/save' ? new Promise((r) => { answer = r; }) : {});
+    save().onclick();
+    await settle();
+    document.activeElement = document.body; // it lost the focus while it waited
+    answer(fails ? { status: 500, body: { error: 'failed' } } : {});
+    await settle();
+    // The button again, or the panel's title if the row is gone. Scrolled to only after a success.
+    assert.deepEqual(focused, [['button', !fails], ...(gone ? [['title', !fails]] : [])]);
+    assert.equal(page.$('notice').textContent !== '', fails);
   }
 });
