@@ -131,7 +131,7 @@ test('a machine that was asked for and never heard of keeps its place until it i
   const [made] = w.api.sandboxes.keys();
   assert.equal((await w.row(a)).sandbox_id, null);
   const sent = async () => (await db.query('SELECT extract(epoch FROM now() - create_sent_at)::int AS s FROM machine_slots WHERE user_id = $1', [a])).rows[0].s;
-  assert.ok(await sent() < 60);
+  assert.ok(Number.isInteger(await sent()) && await sent() < 60);
   const later = (age) => db.query(`UPDATE machine_slots SET taken_at = now() - interval '1 day', create_sent_at = now() - $1::interval WHERE user_id = $2`, [age, a]);
   const forget = () => db.query('DELETE FROM user_locks'); // the time in which nobody else may change it is over
   const no = async (why) => { await assert.rejects(w.prov.provisionUser(b), full(false), why); assert.equal(w.running() <= 1, true); };
