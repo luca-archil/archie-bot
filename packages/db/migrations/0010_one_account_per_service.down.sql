@@ -1,0 +1,1 @@
+DROP INDEX identities_one_per_service_idx;
