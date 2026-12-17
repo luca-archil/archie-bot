@@ -178,6 +178,7 @@ test('the card shows the exact text and carries only its id; its buttons answer 
   const id = await suggested(sam, text);
   const card = suggestionCard({ id, bot: 'notes', text });
   assert.ok(card.text.includes(`\`${text}\``));
+  assert.ok(card.text.endsWith("channels where others read their answers. When a bot uses a tool you connected, it may send what you saved to the company behind that tool. Forgetting it here doesn't erase their copy."));
   assert.deepEqual(card.buttons.map((b) => b.label), ['Save', 'Discard']);
   for (const b of card.buttons) { assert.ok(b.action.length <= 100 && factPress.handles(b.action)); assert.ok(!b.action.includes('bold')); }
   for (const a of ['', 'fact:save:', `fact:steal:${id}`, `fact:save:${id}x`, `x fact:save:${id}`]) assert.equal(factPress.handles(a), false);
