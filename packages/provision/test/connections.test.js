@@ -103,6 +103,36 @@ test('taken away while as many machines run as may: the machine stays asleep, an
   assert.ok(!w.net.includes('key-of-sam'));
 });
 
+for (const how of ['disconnected', 'taken from its bot']) {
+  test(`a tool ${how} while there was no room: gone before anything else that wakes the machine can use it`, async (t) => {
+    const w = await setup(t);
+    await w.connect();
+    const off = () => (how === 'disconnected' ? w.tools.remove(w.user, 'keyed') : w.tools.allow(w.user, 'keyed', 'scout', false));
+    await w.run('scout');
+    await w.prov.pauseUser(w.user);
+    w.prov = w.make({ room: { take: async () => false, creating: async () => async () => {} } });
+    await assert.rejects(off(), MachineLimitError);
+    const hasKey = () => JSON.stringify(w.rules()).includes('key-of-sam');
+    assert.ok(hasKey(), 'asleep as it was');
+    w.prov = w.make();
+    const from = w.api.calls.length;
+    w.during = async () => assert.fail('Claude was started');
+    w.broken = true;
+    await assert.rejects(w.prov.checkClaude(w.user), /couldn't be set up/);
+    await assert.rejects(w.prov.checkClaude(w.user), /couldn't be set up/, 'running now, but still not clean');
+    w.broken = false;
+    w.during = async () => { w.had = hasKey() || w.mounts.some((m) => m.endsWith('/keyed')); };
+    await w.prov.checkClaude(w.user);
+    assert.equal(w.had, false);
+    const did = w.api.calls.slice(from).map(([op]) => op);
+    assert.ok(did.includes('stopSandbox') && !did.includes('resumeSandbox'), 'its saved processes are gone');
+    // Once clean it sleeps and wakes as before.
+    await w.prov.pauseUser(w.user);
+    await w.prov.checkClaude(w.user);
+    assert.equal(w.api.calls.filter(([op]) => op === 'resumeSandbox').length, 1);
+  });
+}
+
 test('a tool taken from one bot and left to another: gone from the first, also if that took two tries', async (t) => {
   const w = await setup(t);
   await w.connect();
@@ -182,9 +212,8 @@ test('disconnecting takes away key, rule and mount, also during a run, asleep, a
   assert.deepEqual([w.sealed.size, w.rules(), (await w.tools.list(w.user))[0].state], [0, [], 'removing']);
   await assert.rejects(w.run('writer'), /couldn't be set up/, 'no run while an old tool may still be there');
   w.broken = false;
-  assert.deepEqual(await w.run('writer'), { dir: `/mcp/${w.bot.writer}`, down: '' });
+  assert.equal(await w.run('writer'), null, 'waking it took the last one out');
   assert.deepEqual([w.mounts, await w.tools.list(w.user)], [[], []]);
-  assert.equal(await w.run('writer'), null);
 });
 
 test("no tool's key goes into a sandbox that hasn't passed the gate", async (t) => {

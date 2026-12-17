@@ -164,13 +164,14 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         await db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [userId, bot.id, t.id]);
         return; // the bot's next run gets it
       }
-      await db.query('DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3', [userId, bot.id, t.id]);
+      await db.query(`WITH off AS (DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3)
+        UPDATE connections SET taken_off_at = clock_timestamp() WHERE id = $3 AND user_id = $1`, [userId, bot.id, t.id]);
       await apply(userId); // also if it was off already: the last try may have stopped here
     },
 
     /** Its key is gone from the vault at once. The row goes when that worked and the sandbox is known to be without it (settled). */
     async remove(userId, name) {
-      const { rows } = await db.query("UPDATE connections SET status = 'revoked' WHERE user_id = $1 AND provider = 'mcp:' || $2 RETURNING id", [userId, toolName(name)]);
+      const { rows } = await db.query("UPDATE connections SET status = 'revoked', taken_off_at = clock_timestamp() WHERE user_id = $1 AND provider = 'mcp:' || $2 RETURNING id", [userId, toolName(name)]);
       if (!rows[0]) throw new ToolError('not_found', "That tool isn't connected.");
       await sweep(userId).catch(() => {}); // the vault can fail; the sandbox comes first, and then it's tried again
       await apply(userId);
@@ -181,13 +182,13 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
      * For the provisioner, while it holds the person's lock: the network rules and what to mount for each bot, with
      * tokens that last a run. Only tools some bot may use.
      * @returns {Promise<{ rules: { host: string, headers: Record<string, string>|null }[], bots: Record<string, { name: string, url: string }[]>,
-     *   failed: Record<string, string[]>, gone: string[], any: boolean }>}  any: they have tools, used or not. failed: tools of a bot that need the person; gone: for settled()
+     *   failed: Record<string, string[]>, gone: string[], taken: string[][], any: boolean }>}  any: they have tools, used or not. failed: tools of a bot that need the person; gone, taken: for settled()
      */
     async forSandbox(userId) {
-      const { rows } = await db.query(`SELECT c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.status, c.expires_at,
+      const { rows } = await db.query(`SELECT c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.status, c.expires_at, c.taken_off_at::text AS taken,
           array(SELECT b.id::text FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id) AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
-      const out = { any: rows.length > 0, rules: [], bots: {}, failed: {}, gone: rows.filter((r) => r.status === 'revoked').map((r) => r.id) };
+      const out = { any: rows.length > 0, rules: [], bots: {}, failed: {}, gone: rows.filter((r) => r.status === 'revoked').map((r) => r.id), taken: rows.filter((r) => r.taken).map((r) => [r.id, r.taken]) };
       if (rows.length && !await open(userId)) return out; // no keys, no tools; what's there is taken away
       for (const r of rows) {
         if (r.status === 'revoked' || !r.bots.length) continue;
@@ -200,8 +201,15 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       return out;
     },
 
+    /** Was a tool taken away that may still be in their sandbox? */
+    async pending(userId) {
+      return (await db.query('SELECT 1 FROM connections WHERE user_id = $1 AND taken_off_at IS NOT NULL LIMIT 1', [userId])).rows.length > 0;
+    },
+
     /** The sandbox is known to be without these. They go once their keys are gone too: until then it can be tried again. */
-    async settled(userId, gone) {
+    async settled(userId, { gone, taken }) {
+      // Not if it was taken away once more since forSandbox looked.
+      for (const [id, at] of taken) await db.query('UPDATE connections SET taken_off_at = NULL WHERE user_id = $1 AND id = $2 AND taken_off_at = $3::timestamptz', [userId, id, at]);
       const clear = await sweep(userId).then(() => true, () => false);
       if (gone.length && clear) await db.query("DELETE FROM connections WHERE user_id = $1 AND id = ANY($2::uuid[]) AND status = 'revoked'", [userId, gone]);
     },

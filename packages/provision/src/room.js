@@ -52,13 +52,13 @@ export function createPgRoom(db, { max }) {
     /**
      * Call right before sending a request to make this person's machine, while nobody else can change it.
      * @returns {Promise<() => Promise<unknown>>}  to call when the answer is clear: refused, or the new machine is on record.
-     *   An earlier request that was never answered stays noted.
+     *   An earlier request that was never answered stays noted, and so does a later one.
      */
     async creating(userId) {
-      const [was] = await rows(`UPDATE machine_slots m SET create_sent_at = clock_timestamp() FROM machine_slots o
-        WHERE m.user_id = $1 AND o.user_id = m.user_id RETURNING o.create_sent_at::text AS sent`, [userId]);
+      const [was] = await rows(`UPDATE machine_slots m SET create_sent_at = clock_timestamp(), create_attempt = gen_random_uuid() FROM machine_slots o
+        WHERE m.user_id = $1 AND o.user_id = m.user_id RETURNING m.create_attempt AS mine, o.create_sent_at::text AS sent, o.create_attempt AS attempt`, [userId]);
       if (!was) throw new Error('their place was given to someone else meanwhile');
-      return () => rows('UPDATE machine_slots SET create_sent_at = $2::timestamptz WHERE user_id = $1', [userId, was.sent]);
+      return () => rows('UPDATE machine_slots SET create_sent_at = $3::timestamptz, create_attempt = $4 WHERE user_id = $1 AND create_attempt = $2', [userId, was.mine, was.sent, was.attempt]);
     },
   };
 }

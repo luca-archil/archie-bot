@@ -177,6 +177,19 @@ test("a no to the second try says nothing about a first that wasn't answered", a
   await assert.rejects(w.prov.provisionUser(b), full(false));
 });
 
+test('a late no to an older request leaves a newer one noted', async () => {
+  await db.query('DELETE FROM machine_slots');
+  const [a, b] = await users(2);
+  const room = createPgRoom(db, { max: 1 });
+  await room.take(a, up);
+  const older = await room.creating(a);
+  const newer = await room.creating(a);
+  await older();
+  assert.equal(await room.take(b, async (id, sent) => sent === null), false);
+  await newer();
+  assert.equal(await room.take(b, async (id, sent) => sent === null), false, 'the older was never answered while it counted');
+});
+
 test('at the number, nothing that would start a machine changes anything, and nobody is stopped for it', async () => {
   const w = await setup({ max: 2 });
   const [a, b, c] = await users(3);

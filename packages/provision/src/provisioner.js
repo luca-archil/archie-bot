@@ -87,7 +87,7 @@ const STDERR_KEEP = 4096;
  *   instead of a Claude plan. It goes only into the sandbox's egress policy; inside there is a placeholder.
  *   Called with { forPolicy: true } for that policy, and without it before Claude is used: while the removal of a key
  *   isn't confirmed, the first gives null and the second throws.
- * @param {{ forSandbox: Function, settled: Function }|null} [o.tools]  the outside tools a person connected
+ * @param {{ forSandbox: Function, settled: Function, pending: Function }|null} [o.tools]  the outside tools a person connected
  *   (createConnections in @archie/connectors). Their keys, too, go only into the egress policy.
  * @param {string|null} [o.approvedImageId]  the image that passed the gate. openLogin, checkClaude and adding a key
  *   refuse any sandbox not made from it. null: all of them.
@@ -188,7 +188,7 @@ export function createProvisioner({
   async function policyOf(userId, sandboxImageId, key) {
     key ??= await claudeKey(userId, { forPolicy: true });
     if (key) needApproved(sandboxImageId);
-    const connected = await tools?.forSandbox(userId) ?? { rules: [], bots: {}, failed: {}, gone: [], any: false };
+    const connected = await tools?.forSandbox(userId) ?? { rules: [], bots: {}, failed: {}, gone: [], taken: [], any: false };
     for (const { headers } of connected.rules) if (headers) hide(userId, headers.authorization.replace(/^Bearer /, ''));
     // No one's keys in a sandbox that hasn't passed the gate.
     if (!approvedImageId || sandboxImageId !== approvedImageId) Object.assign(connected, { rules: [], bots: {} });
@@ -201,7 +201,8 @@ export function createProvisioner({
    * a run), then the mounts. Looked up inside act(), so that the last change to go in is also the newest.
    * @returns {Promise<{ dir: string|null, down: string[] }|null>}  null: they have none. down: the bot's that don't work
    */
-  const syncTools = (user, s, lease, { botId = null, claim } = {}) => (tools ? lease.act(async (send) => {
+  const syncTools = (user, s, lease, { botId = null, claim } = {}) => (tools ? lease.act((send) => putTools(user, s, send, botId), { claim }) : null);
+  async function putTools(user, s, send, botId = null) {
     const { policy, connected } = await policyOf(user.id, user.sandboxImageId);
     if (!connected.any) return null;
     await send(() => api.updateNetwork(s.id, policy ?? {}));
@@ -212,9 +213,9 @@ export function createProvisioner({
       for await (const { stream, data } of proc.output) if (stream !== 'stderr') text += dec.decode(data, { stream: true });
       return readMounts(text, (await proc.wait()).exitCode);
     });
-    await tools.settled(user.id, connected.gone);
+    await tools.settled(user.id, connected);
     return { dir: botId && toolsPath(botId), down: [...down, ...(connected.failed[botId] ?? [])] };
-  }, { claim }) : null);
+  }
 
   // Every change to the sandbox or a disk goes through `send`, from the lease's act() (see locks.js).
   async function stop(s, send) {
@@ -292,17 +293,25 @@ export function createProvisioner({
       return { s, bots, mounts: mountsFor(user, bots) };
     };
     const { s, mounts } = await look();
-    if (s.status === 'running') return assertUp(s, mounts);
+    const stale = async () => !!await tools?.pending(user.id);
+    if (s.status === 'running' && !await stale()) return assertUp(s, mounts);
     // Looked at again inside: a run in another process may have woken it while this one waited its turn.
-    return lease.act(async (send) => wakeFrom(user, await look(), send), { claim });
+    return lease.act(async (send) => {
+      const old = await stale();
+      const up = await wakeFrom(user, await look(), send, old);
+      if (old) await putTools(user, up, send); // still recorded if this fails, so nothing gets to use the sandbox
+      return up;
+    }, { claim });
   }
-  async function wakeFrom(user, { s, bots, mounts }, send) {
+  /** fresh: without its saved processes, which would come back with the network rules of before. */
+  async function wakeFrom(user, { s, bots, mounts }, send, fresh) {
     if (s.status === 'running') return assertUp(s, mounts);
     if (s.status === 'paused') {
       // Checked before resuming, because that brings its saved processes back to life on these mounts.
       assertMounts(s, mounts);
       await checkDisks(user, bots);
       await needRoom(user.id);
+      if (fresh) return restart(s, mounts, send);
       return assertUp(await starting(send, () => api.resumeSandbox(s.id)), mounts);
     }
     if (DOWN.has(s.status)) {
@@ -773,17 +782,17 @@ export function createProvisioner({
 
     /**
      * A tool was disconnected, or taken from a bot: take its key, address and mount out of the sandbox now. Runs may be
-     * going on; the tool stops working in them. If this fails, the next run does it before it starts.
+     * going on; the tool stops working in them. If this fails, the next to use the sandbox does it first (wake).
      */
     applyTools: (userId) => locks.run(userId, async (lease) => {
       const user = await loadUser(userId);
       refuseDeletion(user);
       if (!user.sandboxId) {
-        const { gone } = await tools.forSandbox(userId);
-        await tools.settled(userId, gone);
+        await tools.settled(userId, await tools.forSandbox(userId));
         return;
       }
-      await syncTools(user, await wakeOnce(user, lease), lease);
+      const s = await wakeOnce(user, lease);
+      if (await tools.pending(userId)) await syncTools(user, s, lease); // that wake had begun before this was taken away
     }),
 
     /** Pause the user's sandbox (memory kept). No-op unless it is running. */
