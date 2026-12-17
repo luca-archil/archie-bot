@@ -93,8 +93,9 @@ let failure = null; // why the last sign-in or key didn't work
 let made = null; // the bot just made: { name, template }
 let finishing = null; // the name of an unfinished bot being made again
 let shown = null;
+const DELETING = 'deleting-account'; // held by the tab that asks, until it has its answer. The browser lets go of it if that tab closes.
 let looking = false; // the account's state is being fetched
-let held = false; // another tab is deleting the account, and this one waits to hear how it went
+let held = null; // what another tab last said about deleting the account, while this one waits to hear how it went
 let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
 const unfolded = new Set();
@@ -127,10 +128,13 @@ async function refresh() {
   clearTimeout(timer);
   const mine = ++asked;
   looking = true;
+  await navigator.locks.request(DELETING, { mode: 'shared' }, () => {}); // not while a tab is deleting the account: it may be gone any moment
+  if (mine !== asked) return;
   try {
     const now = await call('/api/state');
     if (mine !== asked) return;
-    looking = held = false;
+    looking = false;
+    held = null;
     state = now;
     unsure = false;
     if (offline) notice();
@@ -176,7 +180,8 @@ function forget() {
   if (terminalOpen) $('login-cancel').onclick();
   terminalOpen = null;
   state = wakes = want = offer = failure = made = finishing = null;
-  working = offline = looking = held = unsure = false;
+  working = offline = looking = unsure = false;
+  held = null;
   unfolded.clear();
   for (const id of ['key', 'bot-name', 'bot-job', 'delete-words']) $(id).value = '';
   for (const id of ['bot-templates', 'bots', 'terminal', 'delete-chats']) $(id).replaceChildren();
@@ -581,30 +586,33 @@ $('delete-form').onsubmit = (e) => {
 async function deleteAccount(confirm) {
   const { chats } = state; // the ones the page showed
   const more = signOutOfClaude(state.claude);
-  tabs.postMessage('deleting');
   welcome('', 'Deleting your account…');
   draw('crew', figures.asleep);
   const mine = session;
-  let code = 'failed';
-  try {
-    const r = await call('/api/account/delete', { confirm, chats });
-    if (r.deleting === true) {
-      welcome('This can take a while. archie tries to send you a direct message when it’s done. You can close this page.', 'Your account is being deleted.');
-      $('welcome-more').textContent = more;
-      show('welcome-more', true);
-      draw('crew', figures.asleep);
-      tabs.postMessage('ended');
-      return;
+  const code = await navigator.locks.request(DELETING, async () => {
+    tabs.postMessage('deleting');
+    try {
+      const r = await call('/api/account/delete', { confirm, chats });
+      if (r.deleting === true) {
+        welcome('This can take a while. archie tries to send you a direct message when it’s done. You can close this page.', 'Your account is being deleted.');
+        $('welcome-more').textContent = more;
+        show('welcome-more', true);
+        draw('crew', figures.asleep);
+        tabs.postMessage('ended');
+        return null;
+      }
+      if (typeof r.error !== 'string') throw new Error('not an answer');
+      tabs.postMessage('kept');
+      return r.error;
+    } catch (err) {
+      if (mine !== session) return null;
+      if (err.code === 'signed_out') { welcome(PROBLEMS.signed_out); tabs.postMessage('ended'); return null; }
+      unsure = true;
+      tabs.postMessage('unsure');
+      return 'failed';
     }
-    if (typeof r.error !== 'string') throw Object.assign(new Error(), { code });
-    code = r.error;
-    tabs.postMessage('kept');
-  } catch (err) {
-    if (mine !== session) return;
-    if (err.code === 'signed_out') { welcome(PROBLEMS.signed_out); tabs.postMessage('ended'); return; }
-    unsure = true;
-    tabs.postMessage('unsure');
-  }
+  });
+  if (!code) return;
   want = 'delete';
   await refresh();
   if (!state) return;
@@ -631,14 +639,14 @@ $('adding-no').onclick = answer(false);
 // Other tabs of this browser have the same session: what ends it here clears them too.
 tabs.onmessage = ({ data }) => {
   if (!state && !looking && !held) return; // nothing of the person is here or on its way
-  if (!state && looking && unsure && data === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
+  if (!state && looking && unsure && held !== 'deleting' && data === 'ended') { refresh(); return; } // it is finding out: only a fresh answer counts now
   if (data === 'ended') { welcome(PROBLEMS.signed_out); return; }
   welcome('You asked to delete your account in another tab. This one waits to hear how that went.', 'One moment…');
   draw('crew', figures.asleep);
-  show('retry', true);
-  held = true;
+  show('retry', data !== 'deleting');
+  held = data;
   unsure = data !== 'kept';
-  if (data !== 'deleting') refresh();
+  refresh(); // waits until the other tab has its answer, or is gone
 };
 // It can also end elsewhere, so someone coming back to the page gets a fresh look.
 const back = () => { if (state && !working && document.visibilityState === 'visible') refresh(); };
