@@ -20,6 +20,7 @@ const PROBLEMS = {
   no_machine: 'Create your machine first.',
   old_machine: 'Update your machine first.',
   busy: 'Still working on the last step. Give it a moment.',
+  no_room: "I'm busy right now. Try again in a few minutes.",
   too_soon: 'Just checked. Try again in a few seconds.',
   key_in_use: 'Remove your API key first to sign in with a Claude plan.',
   not_an_api_key: "That's a Claude plan token, not an API key. To use your plan, choose “Sign in with my Claude plan”.",
@@ -59,6 +60,7 @@ const PROBLEMS = {
   tool_cancelled: "You're not signed in to the tool, so it isn't connected. Start again if you want to connect it.",
   tool_off_later: "It's off, but we couldn't take it out of your machine just now. We do that before your bots next start.",
 };
+const WAITING = "I'm busy, I'll start as soon as there's room."; // what archie says in chat too
 const CHECKS = {
   not_signed_in: "Claude isn't signed in. Sign in again, and paste the whole code Claude gives you.",
   key_rejected: "Anthropic didn't accept that key, so we removed it.",
@@ -147,10 +149,7 @@ async function act(fn, doing = '') {
   try { await fn(); } catch (err) { code = err.code ?? 'failed'; }
   if (mine !== session) return;
   if (then !== changes) dropTyped(); // what it just made may be an earlier person's
-  if (code && then === changes) { // so may what went wrong
-    problem(code);
-    $('notice').scrollIntoView({ block: 'nearest' });
-  }
+  else if (code) { problem(code); $('notice').scrollIntoView({ block: 'nearest' }); } // and so may what went wrong
   working = false;
   $('doing').textContent = '';
   await refresh();
@@ -168,7 +167,10 @@ async function act(fn, doing = '') {
 const ASK_MS = 10_000;
 const ANSWER_MS = 5_000;
 
-/** @param {boolean} [quiet]  asked by the clock, not by the person: a failure takes the facts away but says nothing */
+/**
+ * @param {boolean} [quiet]  asked by the clock, not by the person: a failure takes the facts away but says nothing
+ * @returns {Promise<string|undefined>}  'signed_out' if the server said so
+ */
 async function refresh(quiet = false) {
   clearTimeout(timer);
   const mine = ++asked; // also when not asking now: what is still on its way may be about an earlier session
@@ -400,10 +402,10 @@ function renderAdding() {
 
 function renderMachine() {
   const { machine, claude } = state;
-  $('machine-title').textContent = { none: 'Create your machine', starting: 'Creating your machine', old: 'Update your machine', failed: 'That didn’t work' }[machine];
+  $('machine-title').textContent = { none: 'Create your machine', starting: state.waiting ? 'Waiting for room' : 'Creating your machine', old: 'Update your machine', failed: 'That didn’t work' }[machine];
   $('machine-text').textContent = {
     none: 'A private machine in the cloud where your bots run. Only your bots use it.',
-    starting: 'This can take a minute. You can leave this page open or come back later.',
+    starting: state.waiting ? WAITING : 'This can take a minute. You can leave this page open or come back later.',
     old: 'Your machine needs an update before you can sign in to Claude. Your bots and their files stay.',
     failed: 'Creating your machine didn’t work. Try again; it picks up where it stopped.',
   }[machine];
@@ -535,7 +537,7 @@ const signOutOfClaude = ({ auth }) => (auth === 'api_key' ? 'If you made the API
 
 function renderHome() {
   const { machine, claude, bots, signInOpen } = state;
-  const [text, button, run] = machine === 'starting' ? ['Working on your machine. This can take a minute.']
+  const [text, button, run] = machine === 'starting' ? [state.waiting ? WAITING : 'Working on your machine. This can take a minute.']
     : machine === 'old' ? ['Your machine needs an update. Your bots and their files stay.', 'Update my machine', provision]
     : machine === 'failed' ? ['Updating your machine didn’t work. Try again; it picks up where it stopped.', 'Try again', provision]
     : !signInOpen ? [PROBLEMS.gate_closed]
@@ -927,7 +929,7 @@ $('logout').onclick = async () => { // also while a sign-in or anything else is 
   draw('crew', figures.asleep);
   const mine = session;
   try { await call('/api/logout', {}); } catch (err) {
-    if (mine !== session) return; // another tab ended it, and its news is on the screen
+    if (mine !== session) return; // another tab's news is on the screen
     if (err.code !== 'signed_out' && await refresh() !== 'signed_out') { if (state) problem(err.code); return; } // the session may live on
   }
   answered();
