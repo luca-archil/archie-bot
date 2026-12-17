@@ -472,6 +472,15 @@ test('without a list, nobody gets in', async (t) => {
   assert.equal((await fetch(`http://127.0.0.1:${server.address().port}/api/state`, { headers: me })).status, 401);
 });
 
+test('what a person shares with their bots comes with their own page only', async (t) => {
+  const w = await start(t);
+  const who = { surface: 'slack', workspaceId: 'T1', externalUserId: 'UMEM1' };
+  const [me, other] = [await w.signIn(who), await w.signIn()];
+  await db.query(`INSERT INTO profile_facts (user_id, text, fingerprint, status) SELECT user_id, 'I am tall', 'x', 'saved' FROM identities WHERE external_user_id = $1`, [who.externalUserId]);
+  assert.deepEqual((await w.state(me)).memory.facts.map((f) => f.text), ['I am tall']);
+  assert.deepEqual((await w.state(other)).memory, { facts: [], suggestions: [] });
+});
+
 test('other sites and people without a session get nowhere', async (t) => {
   const w = await start(t);
   const me = await w.signIn();

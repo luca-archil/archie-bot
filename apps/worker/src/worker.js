@@ -15,6 +15,9 @@ import { quotaReset } from './steps/limits.js';
 
 /** This attempt isn't ours any more: do nothing about it, and tell nobody. */
 class ClaimLost extends Error {}
+/** A step no longer wants this run to start. */
+class NotReady extends Error { constructor(step) { super('not ready'); this.step = step; } }
+const READY_TRIES = 3;
 
 const MAX_TRIES = 10;
 const WORKING = 'On it…';
@@ -50,7 +53,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     tell: async (target, text) => surfaces[target.surface]?.dm(target, text),
   });
   const botsOn = !!provisioner?.approved && Object.keys(surfaces).length > 0;
-  const steps = makers.map((make) => make({ db, surfaces, origin, log, allowed, watchAllowed }));
+  const steps = makers.map((make) => make({ db, surfaces, origin, log, allowed, watchAllowed, provisioner }));
   /** Each step's part, in turn. A hold ends it: the run isn't for the steps after that yet. */
   async function each(part, ...args) {
     for (const step of steps) {
@@ -226,11 +229,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await claim.check();
       return send().catch((err) => { if (err instanceof ClaimLost) throw err; return null; });
     };
-    if (typeof decision?.reply === 'string') {
-      const delivery = await tell(decision.reply);
+    const onlySay = async (text) => {
+      const delivery = await tell(text);
       await end(run, claim, { status: delivery ? 'failed' : 'succeeded', reason: delivery });
-      return;
-    }
+    };
+    if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
     if (asked) shown = await aside(() => surface.reply(to, WORKING, claim));
     if (run.trigger_id) {
       await claim.check();
@@ -239,9 +242,23 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         RETURNING id`, [run.id, claim.id]);
       if (!dispatched.length) throw new ClaimLost();
     }
+    const ready = async () => {
+      for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
+    };
+    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event: run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
     let out;
     try {
-      out = await provisioner.runBot(run.user_id, run.bot_id, { event: run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+      for (let i = 1; !out; i++) {
+        try { out = await launch(); } catch (err) {
+          if (!(err instanceof NotReady)) throw err;
+          await claim.check();
+          const held = await err.step.beforeRun?.(run);
+          if (typeof held?.reply === 'string') { await onlySay(held.reply); return; }
+          if (!held?.notBefore && i < READY_TRIES) continue;
+          await finishUnstarted(run, claim, retryMs, false);
+          return;
+        }
+      }
     } catch (err) {
       log('run failed', { run: run.id, error: err.name });
       await claim.check();
@@ -410,6 +427,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       claim_id = NULL, lease_until = NULL FROM users u WHERE u.id = c.user_id
         AND ((c.status = 'running' AND c.lease_until < now())
           OR (c.status = 'queued' AND c.kind <> 'delete_user' AND u.deleting_at IS NOT NULL))`);
+    await each('tidy');
     if (botsOn && steps.length) await each('tick');
     const queues = [[takeChore, 'chores', doChore]];
     if (botsOn) {

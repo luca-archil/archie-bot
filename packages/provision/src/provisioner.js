@@ -120,7 +120,7 @@ export function createProvisioner({
     if (!user.homeDiskId || !user.profileDiskId) throw new Error(`user ${user.id} has no home or profile disk yet`);
     return [
       { diskId: user.homeDiskId, path: GUEST.home },
-      // Read-only: bots read the profile; only seedProfile (trusted code, outside the sandbox) writes it.
+      // Read-only: bots read the profile; only seedProfile and writeProfile (trusted code, outside the sandbox) write it.
       { diskId: user.profileDiskId, path: GUEST.user, readOnly: true },
       ...bots.map((b) => ({ diskId: b.diskId, path: names.botPath(b.id) })),
     ];
@@ -379,13 +379,14 @@ export function createProvisioner({
   /**
    * Start something in the sandbox, only if the lease (and the caller's claim) is certainly still ours right before. It must
    * be on record as a launch by then: whoever takes over later ends it, even if the start arrives after that.
+   * `ready` is asked last, with nothing to wait for between its answer and the request. The lease is kept up by then, and `signal` says if not.
    * Rejects when the lease or claim is lost meanwhile: what was started must then be ended.
    */
-  async function whileHeld(lease, start, { claim, signal = lease.signal } = {}) {
-    try { await claim?.(); await lease.hold(); signal.throwIfAborted(); } catch (err) { throw new NotStarted('not started', { cause: err }); }
+  async function whileHeld(lease, start, { claim, ready, signal = lease.signal } = {}) {
+    try { await claim?.(); await lease.hold(); await ready?.(); signal.throwIfAborted(); } catch (err) { throw new NotStarted('not started', { cause: err }); }
     let lost;
     const ended = new Promise((_, reject) => { lost = () => reject(signal.reason); signal.addEventListener('abort', lost, { once: true }); });
-    const check = async () => { signal.throwIfAborted(); await lease.hold(); signal.throwIfAborted(); };
+    const check = async () => { signal.throwIfAborted(); await lease.hold(); await ready?.(); signal.throwIfAborted(); };
     return Promise.race([sending.run({ check }, start), ended]).finally(() => signal.removeEventListener('abort', lost));
   }
 
@@ -498,6 +499,21 @@ export function createProvisioner({
     })),
 
     /**
+     * Rewrite profile/index.md, which every bot of the user gets in its prompt. Trusted code only, as for seedProfile.
+     * Bots may be running: it shares the lock with them, and its one change waits for any other. `render` gives the text
+     * once it is this one's turn, so of two writes the later one has the later text.
+     */
+    writeProfile: (userId, render) => locks.run(userId, (lease) => lease.act(async (send) => {
+      const user = await loadUser(userId);
+      refuseDeletion(user);
+      if (!user.profileDiskId) throw new Error(`user ${userId} has no profile disk yet`);
+      const d = await api.getDisk(user.profileDiskId);
+      if (d?.name !== names.profileDisk(userId)) throw new OwnershipError(`disk ${user.profileDiskId} isn't ${names.profileDisk(userId)}; not writing`);
+      const text = await render();
+      await send(() => api.putFile(d.id, 'profile/index.md', text, { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 }));
+    })),
+
+    /**
      * Create the bot's disk and mount it into the user's sandbox (a stop + cold start). `agents` is the text of its
      * AGENTS.md (its job), written before the disk is mounted. claim: called before each change; throws if the work isn't
      * the caller's any more. Whoever has it then calls this again, which picks up from wherever this one stopped.
@@ -555,10 +571,11 @@ export function createProvisioner({
      * UnresolvedRunError if there is none.
      * approvedOnly: refuse a sandbox whose image hasn't passed the gate. Set it wherever a real login or key is used.
      * claim: called before each change that wakes the sandbox and right before the bot is started; if it throws, that doesn't happen. signal: ends the run.
+     * ready: called last before the start is sent, each time it is; if it throws, the bot isn't started and runBot rejects with that.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, runId = randomUUID(), resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, claim, signal } = {}) =>
+    runBot: (userId, botId, { event, runId = randomUUID(), resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, claim, ready, signal } = {}) =>
       locks.run(userId, async (lease) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
@@ -620,7 +637,7 @@ export function createProvisioner({
             }
             take(pending);
             ({ exitCode } = await proc.wait());
-          }, { claim, signal: stopped });
+          }, { claim, ready, signal: stopped });
         } catch (err) {
           if (err instanceof NotStarted) {
             await store.removeLaunch(handle);

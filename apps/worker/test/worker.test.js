@@ -8,6 +8,7 @@ import { loadConfig } from '@archie/core';
 import { migrateUp } from '@archie/db';
 import { createGateway, listener } from '@archie/gateway';
 import { createRouter } from '@archie/gateway/router';
+import { createMemoryStore } from '@archie/memory';
 import { createPgLocks, createPgStore, createProvisioner } from '@archie/provision';
 import { createDiscord } from '@archie/discord';
 import { createFakeDiscord } from '@archie/discord/fake';
@@ -124,6 +125,51 @@ test('an event Slack sends again makes one run and one answer', async (t) => {
   assert.equal((await db.query('SELECT 1 FROM runs WHERE user_id = $1', [id])).rows.length, 1);
   assert.deepEqual(w.fake.texts(`D${who}`), ['did: once']);
   assert.equal(w.fake.texts(`D${stranger}`).length, 1);
+});
+
+test('a fact forgotten while the first message is on its way to Slack is not there when the bot starts; if it can\'t be removed, the bot doesn\'t start', async (t) => {
+  const seen = [];
+  let disk;
+  const w = await start(t, { bot: async () => { seen.push(w.archil.disks.get(disk).files.get('profile/index.md')); } });
+  const { who, id } = await w.person('notes');
+  ({ rows: [{ profile_disk_id: disk }] } = await db.query('SELECT profile_disk_id FROM users WHERE id = $1', [id]));
+  const store = createMemoryStore(db);
+  const { rows: [{ id: botId }] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [id]);
+  const reply = w.surfaces.slack.reply;
+  const put = w.archil.putFile;
+  let gate;
+  w.surfaces.slack.reply = async (...a) => { const r = await reply(...a); await gate?.(); return r; };
+  await w.work();
+  const round = async (ts, { broken }) => {
+    await store.suggest({ userId: id, botId }, `I am tall ${ts}`);
+    await store.decide(id, (await store.list(id)).suggestions[0].id, true);
+    await until(async () => !(await store.behind(id)).length, 'the fact is on the disk');
+    gate = async () => {
+      gate = null;
+      if (broken) w.archil.putFile = async () => { throw new Error('down'); };
+      assert.equal(await store.forget(id, `I am tall ${ts}`), true);
+    };
+    await w.send(w.fake.dmFrom(who, 'go', { ts }));
+    await idle();
+  };
+  await round('5.1', { broken: false });
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /Nothing saved/);
+  assert.deepEqual(w.fake.texts(`D${who}`, '5.1'), ['did: go']);
+  await round('6.1', { broken: true });
+  assert.equal(seen.length, 1, 'not started');
+  assert.match(w.fake.texts(`D${who}`, '6.1').join(), /^I haven't started/);
+  w.archil.putFile = put;
+});
+
+test('a suggestion nobody answered loses its text after 7 days, also while bots are switched off', async (t) => {
+  const w = await start(t, { approved: false });
+  const { rows: [{ id }] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+  await db.query("INSERT INTO profile_facts (user_id, text, fingerprint, created_at) VALUES ($1, 'I am tall', 'x', now() - interval '8 days')", [id]);
+  await w.work();
+  const left = async () => (await db.query('SELECT status, text FROM profile_facts WHERE user_id = $1', [id])).rows;
+  await until(async () => (await left())[0].status !== 'pending', 'it expired');
+  assert.deepEqual(await left(), [{ status: 'expired', text: null }]);
 });
 
 test('two quick messages to one bot run one after the other, in order, also with several workers; another bot needn\'t wait', async (t) => {

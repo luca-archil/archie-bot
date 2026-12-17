@@ -2,6 +2,8 @@
 
 import due from './due.js';
 import limits from './limits.js';
+import outbox from './outbox.js';
 
+// outbox before due: a run it holds back shouldn't use up a slot for background runs.
 /** @type {import('@archie/core').CreateStep[]} */
-export const STEPS = [limits, due];
+export const STEPS = [limits, outbox, due];
