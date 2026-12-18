@@ -11,7 +11,7 @@ import { createHostingGuard } from '../archil-guard.js';
 import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
 import { HostingRefusal, REASONS, describeFailure } from '../hosting-reason.js';
-import { authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
+import { GATE_PASSED_IMAGE_ID, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
 
 const FIXTURE = {
   mode: 'test', deployment: 'rehearsal24', region: 'aws-us-west-2', keeper: true,
@@ -155,6 +155,42 @@ test('the settings and plan keep operator and runtime credentials separate and r
   assert.doesNotMatch(JSON.stringify(plan), /fake-operator|fake-runtime|fake-pull/);
   assert.throws(() => confirmHostingPlan(plan, hostingPlan({ ...args, cfg: { ...FIXTURE, keeper: false } }).fingerprint), /confirmed fingerprint/);
   confirmHostingPlan(plan, plan.fingerprint);
+});
+
+test('live settings carry the gate-passed sandbox image and their own record seal (pre-live 5)', async () => {
+  const sealKey = randomBytes(32).toString('base64');
+  const images = { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID };
+  const live = { ...FIXTURE, mode: 'live', deployment: 'live', sealKey, env: images };
+  assert.deepEqual(parseHostingSettings(JSON.stringify(live)), live);
+  assert.deepEqual(serviceEnv(live), { ...images, ARCHIL_API_KEY: FIXTURE.runtimeApiKey, ARCHIL_REGION: FIXTURE.region }, 'the seal never reaches the service');
+  const other = 'b'.repeat(64);
+  for (const change of [
+    { sealKey: undefined }, { env: {} },
+    { env: { ...images, ARCHIE_SANDBOX_IMAGE_ID: other } }, { env: { ...images, ARCHIE_GATE_PASSED_IMAGE_ID: other } },
+    { env: { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID } },
+    { sealKey: 'short' }, { sealKey: randomBytes(31).toString('base64') }, { sealKey: FIXTURE.apiKey },
+    { env: { ...images, SLACK_BOT_TOKEN: sealKey } },
+    { registryAuth: { username: 'fixture', password: sealKey } },
+  ]) {
+    assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, ...change })), /Invalid private hosting settings/, JSON.stringify(change));
+  }
+  // A test rehearsal may leave the image out (bots off) or pin it, but not to another image.
+  assert.ok(parseHostingSettings(JSON.stringify({ ...FIXTURE, env: images })));
+  assert.throws(() => parseHostingSettings(JSON.stringify({ ...FIXTURE, env: { ...images, ARCHIE_SANDBOX_IMAGE_ID: other } })), /Invalid/);
+
+  // Sealed with its own key: the operator key alone can't forge or read it, and the plan never shows the key.
+  let signed = {};
+  const storage = { async read() { return structuredClone(signed); }, async write(value) { signed = structuredClone(value); } };
+  const record = authenticatedRecord(storage, live);
+  await record.read();
+  await record.write({ marker: 1 });
+  await authenticatedRecord(storage, live).read();
+  await assert.rejects(authenticatedRecord(storage, { ...live, sealKey: randomBytes(32).toString('base64') }).read(), /does not match/);
+  await assert.rejects(authenticatedRecord(storage, { ...live, sealKey: undefined }).read(), /does not match/);
+  const plan = hostingPlan({ action: 'create', cfg: live, state: {}, recordFile: '/private/live.json', revision: 'fixture' });
+  assert.equal(plan.sandboxImage, GATE_PASSED_IMAGE_ID);
+  assert.equal(plan.recordSeal, 'its own secret');
+  assert.ok(!JSON.stringify(plan).includes(sealKey));
 });
 
 const without = (entry, field) => Object.fromEntries(Object.entries(entry).filter(([name]) => name !== field));

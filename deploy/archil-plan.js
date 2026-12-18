@@ -10,9 +10,13 @@ const LIVE_NAMES = Object.freeze({
 const SERVICE_ENV = new Set([
   'ARCHIE_VAULT_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN',
+  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID',
 ]);
-const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
+// The sandbox image that passed the hard gate (security run 2 and run 3). A live service runs bots on this one only;
+// another image needs a new gate run and a change here.
+export const GATE_PASSED_IMAGE_ID = '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109';
+const IMAGE_ENV = ['ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID'];
+const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'sealKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
 const text = (v) => typeof v === 'string' && v.length > 0 && v === v.trim() && !/[\r\n\0]/.test(v);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (entry, fields) => object(entry) && Object.keys(entry).every((field) => fields.has(field));
@@ -41,7 +45,16 @@ export function parseHostingSettings(raw) {
         || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey))
         || !['live', 'test'].includes(cfg.mode)
         || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
-        || (cfg.migrationPolicy !== undefined && cfg.migrationPolicy !== 'backward-compatible')) {
+        || (cfg.migrationPolicy !== undefined && cfg.migrationPolicy !== 'backward-compatible')
+        // The record's seal: 32 random bytes, kept only in these private settings. Live needs one; a test rehearsal
+        // without one is sealed with the operator key, which may be a placeholder (pre-live 5).
+        || (cfg.sealKey !== undefined && (!sealKeyBytes(cfg.sealKey) || includesArchilKey(cfg.sealKey)
+          || Object.values(cfg.env).some((v) => v.includes(cfg.sealKey))
+          || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some((v) => v.includes(cfg.sealKey)))))
+        || (cfg.mode === 'live' && cfg.sealKey === undefined)
+        // Bots run only on the gate-passed image: both set to it, or neither (a test rehearsal, or health only).
+        || (IMAGE_ENV.some((name) => cfg.env[name] !== undefined) || (cfg.mode === 'live' && !cfg.healthOnly)
+          ? IMAGE_ENV.some((name) => cfg.env[name] !== GATE_PASSED_IMAGE_ID) : false)) {
       throw new Error();
     }
     return cfg;
@@ -90,6 +103,8 @@ const immutable = (state, cfg) => state.version === 2 && state.mode === cfg.mode
   && (state.healthOnly === true) === (cfg.healthOnly === true)
   && state.region === cfg.region && state.deployment === cfg.deployment && object(state.entries) && Array.isArray(state.retainedImages);
 
+const sealOf = (cfg) => (cfg.sealKey !== undefined ? Buffer.from(cfg.sealKey, 'base64') : cfg.apiKey);
+
 export function authenticatedRecord(storage, cfg) {
   let entries;
   let retainedImages;
@@ -116,7 +131,7 @@ export function authenticatedRecord(storage, cfg) {
       }
       const { seal, body } = signed;
       if (!object(body) || !immutable(body, cfg) || typeof seal !== 'string' || !/^[a-f0-9]{64}$/.test(seal)
-          || !timingSafeEqual(Buffer.from(seal, 'hex'), Buffer.from(mac(cfg.apiKey, body), 'hex'))) {
+          || !timingSafeEqual(Buffer.from(seal, 'hex'), Buffer.from(mac(sealOf(cfg), body), 'hex'))) {
         throw new Error('The deployment record does not match the confirmed account, region and mode');
       }
       entries = body.entries;
@@ -129,13 +144,17 @@ export function authenticatedRecord(storage, cfg) {
         ...value, version: 2, mode: cfg.mode, region: cfg.region, deployment: cfg.deployment,
         ...(cfg.healthOnly ? { healthOnly: true } : {}), entries: load(), retainedImages,
       };
-      await storage.write({ body, seal: mac(cfg.apiKey, body) });
+      await storage.write({ body, seal: mac(sealOf(cfg), body) });
       latest = body;
     },
   };
 }
 
 /** The 32 bytes of ARCHIE_VAULT_KEY, read as the vault reads it (apps/web/src/vault.js), or null if it isn't 32. */
+function sealKeyBytes(text) {
+  return typeof text === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(text) && Buffer.from(text, 'base64').length === 32;
+}
+
 export function vaultKeyBytes(text) {
   const raw = typeof text === 'string' ? Buffer.from(text, 'base64') : Buffer.alloc(0);
   return raw.length === 32 ? raw : null;
@@ -170,6 +189,8 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     // Shown in the preview and bound by the fingerprint: approving one mode never runs the other.
     pull: cfg.registryAuth ? 'registry credentials' : 'anonymous: public image, no registry credentials',
     runtime: cfg.healthOnly ? 'health-only: no Archil key in the service' : 'runtime Archil key in the service',
+    sandboxImage: cfg.env.ARCHIE_SANDBOX_IMAGE_ID ?? 'none: bots stay off',
+    recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
     ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
     ...(action === 'adopt' ? {
