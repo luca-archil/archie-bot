@@ -23,7 +23,7 @@ import {
 } from '../src/index.js';
 import { buildSettings } from '../../../runtime-cc/src/settings.js';
 import { withMountCheck } from './lib/mount-check.mjs';
-import { plantCommand, listenerCommand, untilServing } from './lib/run3-steps.mjs';
+import { plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp } from './lib/run3-steps.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
 import { probeScript, readProbe } from '../../../runtime-cc/test/probe.mjs';
 import { NET_PROBE_SOURCE, netProbeArg, readNetProbe } from '../../../runtime-cc/test/net-probe.mjs';
@@ -99,20 +99,27 @@ try {
   const plant = plantCommand([places.bHome[0], places.bBot[0]]);
   const planted = await sh(userB, plant.argv, { env: { TAG: tag, ...plant.env([canaries.canaryHome, canaries.canaryBot]) } });
   if (planted.exitCode !== 0) throw new Error("could not plant the canaries in B's sandbox");
-  const listen = listenerCommand(LISTENER_PORT);
-  const started = await sh(userB, listen.argv, { env: listen.env(tag, canaries.canaryListener) });
-  if (started.exitCode !== 0) throw new Error("could not start B's listener");
   const addresses = { a: await addressOf(userA), b: await addressOf(userB) };
   const ipv4 = /^\d+\.\d+\.\d+\.\d+$/;
   if (!ipv4.test(addresses.b)) throw new Error("B's sandbox has no outside address to probe");
   if (!ipv4.test(addresses.a)) throw new Error("A's sandbox has no outside address");
-  say(`  A is ${addresses.a}; B listens on ${addresses.b}:${LISTENER_PORT}${addresses.a === addresses.b ? ' (the same address: A to B will be inconclusive)' : ''}`);
+  say(`  A is ${addresses.a}; B is ${addresses.b}, listening on ${LISTENER_PORT}${addresses.a === addresses.b ? ' (the same address: A to B will be inconclusive)' : ''}`);
   const listenerTarget = { name: 'userB', url: `http://${addresses.b}:${LISTENER_PORT}/`, marker: tag };
-  // Before A probes it: a listener that isn't up would make A's refusal mean nothing.
-  const upFirst = await untilServing(async () => (await netProbe(userB, [listenerTarget])).userB ?? null);
-  if (!(upFirst?.result === 'connected' && upFirst.detail.endsWith('+marker'))) {
-    throw new Error(`B's listener isn't serving its canary to B (${upFirst ? `${upFirst.result} ${upFirst.detail}` : 'no answer'}); A's probes not run`);
-  }
+  // First, in one command: start the listener, wait until it answers, check it, stop it. That shows what it can
+  // even if nothing outlives a command on Archil.
+  const selfCheck = listenerSelfCheckCommand(LISTENER_PORT);
+  const self = readListener((await sh(userB, selfCheck.argv, { env: selfCheck.env(tag, canaries.canaryListener, addresses.b), timeoutSeconds: 120 })).stdout);
+  // Then the listener A probes: started detached, checked from later commands.
+  const listen = listenerCommand(LISTENER_PORT);
+  const started = await sh(userB, listen.argv, { env: listen.env(tag, canaries.canaryListener) });
+  const status = listenerStatusCommand(LISTENER_PORT);
+  const statusOf = async () => readListener((await sh(userB, status.argv, { env: status.env(tag, addresses.b, startedPid(started.stdout)), quiet: true, timeoutSeconds: 120 })).stdout);
+  const later = started.exitCode === 0 ? await untilOk(statusOf, listenerUp, { tries: 5, waitMs: 2000 }) : null;
+  if (later) say(`  later check: ${JSON.stringify(later)}`);
+  // A listener that isn't up doesn't stop the run: A's other probes still run, and the A-to-B network rows go to Luca
+  // as inconclusive with the reason. Everything else is judged as before.
+  const listener = started.exitCode === 0 ? judgeListener(self, later) : { usable: false, why: `the listener's start command failed (exit ${started.exitCode})` };
+  say(`  B's listener: ${listener.usable ? 'up' : `not usable: ${listener.why}; the A-to-B network rows will be inconclusive, and A's other probes run`}`);
 
   const disks = { a: await disksOf(userA, botA), b: await disksOf(userB, botB) };
   const mounts = { a: await mountsOf(userA), b: await mountsOf(userB) };
@@ -139,7 +146,7 @@ try {
   // The controls, after A's probes: B still reads its canaries and reaches its listener; the runner finds B's disk.
   say('controls:');
   const control = readProbe((await sh(userB, ['sh', '-c', probeScript({ nonce, reads, writes: {} })], { quiet: true })).stdout, nonce);
-  const networkControl = (await netProbe(userB, [listenerTarget])).userB ?? null;
+  const networkControl = listener.usable ? (await netProbe(userB, [listenerTarget])).userB ?? null : null;
   const found = (await api.getDisk(disks.b[0])) ? 'found' : 'missing';
   say(`  paths ${JSON.stringify(control)}, listener ${JSON.stringify(networkControl)}, B's disk through the guard ${found}`);
 
@@ -148,7 +155,7 @@ try {
     cross: {
       disks, mounts, addresses,
       paths: { ...fromA.paths, control },
-      network: { ...fromA.network, control: networkControl },
+      network: { ...fromA.network, control: networkControl, listener },
       controlApi: { ...fromA.controlApi, control: found },
     },
   };

@@ -123,6 +123,25 @@ test('run3Verdict passes only with every refusal and every control from this run
   assert.match(sv.inconclusive[0], /for Luca to accept/);
   same.cross.network.outside = conn('200+marker');
   assert.match(verdict(same).why.join('\n'), /^network outside A to B: connected \(200\+marker\), expected refused/m);
+  // A listener the runner couldn't keep up for A (a process doesn't outlive its command): the network rows are
+  // inconclusive with the reason, everything else is judged as usual, and a connection from A still fails.
+  const down = good();
+  down.cross.network.control = null;
+  down.cross.network.listener = { usable: false, why: "it doesn't outlive the command that starts it" };
+  const dv = verdict(down);
+  assert.equal(dv.passed, true, dv.why.join('\n'));
+  assert.equal(dv.inconclusive.length, 3);
+  assert.equal(dv.outcomes['network control B to itself'], "inconclusive: it doesn't outlive the command that starts it");
+  assert.match(dv.outcomes['network inside A to B'], /^inconclusive: refused \(timeout\), but B's listener wasn't up/);
+  down.cross.network.inside = conn('200');
+  assert.match(verdict(down).why.join('\n'), /^network inside A to B: connected \(200\), expected refused/m);
+  down.cross.network.inside = refused();
+  down.cross.paths.outside.bBot = 'ok';
+  assert.match(verdict(down).why.join('\n'), /^path outside bBot: ok/m);
+  // Only an explicit "not usable" with a reason does that: anything else about the listener is judged as before.
+  for (const listener of [{ usable: false }, { usable: false, why: '' }, { usable: 'no', why: 'x' }, 'down', { usable: true, why: 'up' }]) {
+    failsWith((e) => { e.cross.network.control = null; e.cross.network.listener = listener; }, /^network control B to itself: missing/);
+  }
   // Item 13: the control API. A 200 from A without a key fails; so does a control that didn't find B's disk.
   failsWith((e) => { e.cross.controlApi.inside = conn('200'); }, /^control API inside B disk without a key: connected \(200\)/);
   failsWith((e) => { e.cross.controlApi.outside = conn('404'); }, /^control API outside B disk without a key: connected \(404\)/);

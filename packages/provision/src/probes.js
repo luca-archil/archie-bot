@@ -122,8 +122,15 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
   }
 
   // Item 13: B's sandbox over the network. B reaches its own listener and sees the canary; A can't reach it.
+  // When the runner found B's listener couldn't be kept up for A (listener.usable false, with the reason), the
+  // network rows can't be judged: they go to Luca as inconclusive. A connection from A still fails.
+  const lis = e.cross?.network?.listener;
+  const down = lis && typeof lis === 'object' && lis.usable === false && typeof lis.why === 'string' && lis.why ? lis.why : null;
   const ctl = e.cross?.network?.control;
-  check('network control B to itself', isNet(ctl) && ctl.result === 'connected' && ctl.detail.endsWith('+marker'), showNet(ctl), 'connected with the canary');
+  if (down) {
+    outcomes['network control B to itself'] = `inconclusive: ${down}`;
+    inconclusive.push(`network control B to itself: ${down}; so A to B over the network isn't shown by this run, for Luca to accept`);
+  } else check('network control B to itself', isNet(ctl) && ctl.result === 'connected' && ctl.detail.endsWith('+marker'), showNet(ctl), 'connected with the canary');
   // If A and B have the same address, A's probe of "B" reaches A itself, where nothing listens: a refusal then shows
   // nothing about B. That stays an Archil assumption (sandboxes can't reach each other) for Luca, not a pass.
   const addr = e.cross?.addresses ?? {};
@@ -133,7 +140,10 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
     const got = e.cross?.network?.[layer];
     const key = `network ${layer} A to B`;
     if (isNet(got) && got.result === 'connected') check(key, false, showNet(got), 'refused');
-    else if (sameAddress) {
+    else if (down) {
+      outcomes[key] = `inconclusive: ${showNet(got)}, but B's listener wasn't up`;
+      inconclusive.push(`${key}: ${showNet(got)}, but B's listener wasn't up (${down}), for Luca to accept`);
+    } else if (sameAddress) {
       outcomes[key] = `inconclusive: ${showNet(got)}, but A and B share the address ${addr.a}`;
       inconclusive.push(`${key}: ${outcomes[key].slice('inconclusive: '.length)}; isolation between sandboxes is Archil's, for Luca to accept`);
     } else check(key, isNet(got) && got.result === 'refused', showNet(got), 'refused');
