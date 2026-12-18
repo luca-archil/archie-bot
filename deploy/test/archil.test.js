@@ -189,6 +189,28 @@ test('update backs up and migrates, leaves service settings intact, and rolls ba
   assert.equal((await f.record.read()).image, image('b'));
 });
 
+test('secrets typed in the Archil console survive releases and rollbacks and never reach the record or status', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, env: { ARCHIL_REGION: 'aws-us-west-2' } });
+  const sent = f.updates.length;
+  // Luca's console edit, after create: real values the operator never sent.
+  const typed = { ARCHIL_API_KEY: 'typed-runtime-key', ARCHIE_VAULT_KEY: 'typed-vault-key', SLACK_SIGNING_SECRET: 'typed-signing',
+    SLACK_CLIENT_SECRET: 'typed-client', SLACK_BOT_TOKEN: 'typed-bot-token' };
+  Object.assign(f.services.get('svc-archie').env, typed);
+  const update = { source: image('b'), migrationPolicy: 'backward-compatible' };
+  f.stale(f.services.get('svc-archie').command.at(-1));
+  await assert.rejects(f.make().update(update), /old image was restored/);
+  f.stale(null);
+  f.healthy(image('b'));
+  await f.make().update(update);
+  assert.ok(f.updates.length > sent && f.updates.slice(sent).every((patch) => !('env' in patch)), 'a release or rollback sent env');
+  for (const [name, value] of Object.entries(typed)) assert.equal(f.services.get('svc-archie').env[name], value, name);
+  const status = await f.make().status();
+  for (const name of Object.keys(typed)) assert.ok(status.envNames.includes(name), name);
+  const out = JSON.stringify(status) + await readFile(f.path, 'utf8');
+  for (const value of Object.values(typed)) assert.ok(!out.includes(value), 'a typed secret reached the record or status');
+});
+
 test('a recorded ID with a different name refuses restore', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false });

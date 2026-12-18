@@ -16,6 +16,13 @@ const SERVICE_ENV = new Set([
 // (unchanged since 77cfef8); live create waits for run 3. Bots run on this image only; another needs a new gate run.
 export const GATE_PASSED_IMAGE_ID = '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109';
 const IMAGE_ENV = ['ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID'];
+// Live secrets never pass through the operator: Spindle sends keys only as a header, so in a request body they would
+// be placeholders. Luca types these into the service's environment in the Archil console after create; releases send
+// no env, so they stay (notes/plan/secrets-handoff.md).
+export const CONSOLE_SECRETS = Object.freeze(['ARCHIL_API_KEY', 'ARCHIE_VAULT_KEY', 'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET',
+  'SLACK_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN']);
+/** True when the service's secrets are typed in the Archil console, not carried in these settings: live with bots. */
+export const consoleHeld = (cfg) => cfg.mode === 'live' && !cfg.healthOnly;
 const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'sealKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
 const text = (v) => typeof v === 'string' && v.length > 0 && v === v.trim() && !/[\r\n\0]/.test(v);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -25,14 +32,16 @@ export function parseHostingSettings(raw) {
   try {
     const cfg = JSON.parse(raw);
     if (!only(cfg, FIELDS) || !text(cfg.apiKey)) throw new Error();
-    // Health only: the service gets no Archil key at all, so there is no runtime key to name.
+    // Health only: the service gets no Archil key at all, so there is no runtime key to name. Live: it's typed in the
+    // console, never carried here.
     if (cfg.healthOnly !== undefined && cfg.healthOnly !== true) throw new Error();
-    if (cfg.healthOnly ? cfg.runtimeApiKey !== undefined : !text(cfg.runtimeApiKey)) throw new Error();
+    if (cfg.healthOnly || consoleHeld(cfg) ? cfg.runtimeApiKey !== undefined : !text(cfg.runtimeApiKey)) throw new Error();
+    if (consoleHeld(cfg) && object(cfg.env) && CONSOLE_SECRETS.some((name) => name in cfg.env)) throw new Error();
     // No chat credentials, invitations or vault key either: the service only proves it starts and answers.
     if (cfg.healthOnly && (!object(cfg.env) || Object.keys(cfg.env).length > 0)) throw new Error();
     // The control plane accepts the bearer key with or without this prefix.
     const operatorKey = cfg.apiKey.replace(/^key-/, '');
-    const runtimeKey = cfg.healthOnly ? null : cfg.runtimeApiKey.replace(/^key-/, '');
+    const runtimeKey = cfg.runtimeApiKey === undefined ? null : cfg.runtimeApiKey.replace(/^key-/, '');
     const includesArchilKey = (value) => value.includes(operatorKey) || (runtimeKey !== null && value.includes(runtimeKey));
     if (!operatorKey || runtimeKey === '' || operatorKey === runtimeKey
         || cfg.region !== 'aws-us-west-2' || typeof cfg.keeper !== 'boolean'
@@ -64,9 +73,14 @@ export function parseHostingSettings(raw) {
   }
 }
 
-/** What the app service gets from the settings: a health-only service gets no Archil variable at all. */
+/**
+ * What the app service gets from the settings: a health-only service gets no Archil variable at all, and a live one
+ * gets no secret (they're typed in the console, CONSOLE_SECRETS).
+ */
 export function serviceEnv(cfg) {
-  return cfg.healthOnly ? { ...cfg.env } : { ...cfg.env, ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIL_REGION: cfg.region };
+  if (cfg.healthOnly) return { ...cfg.env };
+  if (consoleHeld(cfg)) return { ...cfg.env, ARCHIL_REGION: cfg.region };
+  return { ...cfg.env, ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIL_REGION: cfg.region };
 }
 
 /** True when an environment holds no Archil variable and no value containing the operator key. */
@@ -189,7 +203,8 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     release: revision, record: resolve(recordFile), source: cfg.source, keeper: cfg.keeper,
     // Shown in the preview and bound by the fingerprint: approving one mode never runs the other.
     pull: cfg.registryAuth ? 'registry credentials' : 'anonymous: public image, no registry credentials',
-    runtime: cfg.healthOnly ? 'health-only: no Archil key in the service' : 'runtime Archil key in the service',
+    runtime: cfg.healthOnly ? 'health-only: no Archil key in the service'
+      : consoleHeld(cfg) ? 'none sent: Luca types the runtime key and secrets in the Archil console' : 'runtime Archil key in the service',
     sandboxImage: cfg.env.ARCHIE_SANDBOX_IMAGE_ID ?? 'none: bots stay off',
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
