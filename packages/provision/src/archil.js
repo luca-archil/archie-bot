@@ -27,7 +27,7 @@
 // SandboxInfo: { id, name, status, labels, mounts: [{ diskId, path, readOnly }] }
 
 import { saidNo, sending } from './locks.js';
-import { shellQuote, fileWriteCommand } from './shell.js';
+import { shellQuote, fileWriteCommand, START_WITHIN_S } from './shell.js';
 
 /**
  * Check that the user's lock is still ours right before every request that changes something, the SDK's own resends
@@ -105,8 +105,17 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
       }
     },
     async putFile(id, key, text, { uid, gid, mode } = {}) {
-      const command = fileWriteCommand(key, text, { uid, gid, mode });
-      const r = await (await client.disks.get(id)).exec(command);
+      const startBy = Math.floor(Date.now() / 1000) + START_WITHIN_S;
+      const command = fileWriteCommand(key, text, { uid, gid, mode, startBy });
+      let r;
+      // Any failure from here on can leave the exec still waiting or running (the SDK reports one still running
+      // after its own wait as a 409). It can't change anything after startBy + RUN_LIMIT_S, so marking the change
+      // unclear keeps the user's lock for the grace period, which is longer than that.
+      try { r = await (await client.disks.get(id)).exec(command); } catch (err) {
+        const change = sending.getStore();
+        if (change) change.unclear = true;
+        throw err;
+      }
       if (r.exitCode !== 0) throw new Error(`writing ${key} on disk ${id} exited ${r.exitCode}: ${String(r.stderr).slice(0, 300)}`);
     },
     async createSandbox(spec) {

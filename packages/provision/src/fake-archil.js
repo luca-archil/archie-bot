@@ -90,7 +90,7 @@ export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }), onTerm
     },
     async putFile(id, key, text, attrs) {
       calls.push(['putFile', id, key, attrs]);
-      fileWriteCommand(key, text, attrs); // the real one's checks
+      fileWriteCommand(key, text, { ...attrs, startBy: 0 }); // the real one's checks
       const d = disks.get(id);
       if (!d) throw err(404, 'not_found', `disk ${id} not found`);
       (d.files ??= new Map()).set(key, text);

@@ -49,7 +49,9 @@ async function world(t, { intercept, cleanupOnly, run3 = false } = {}) {
   const image = () => api.buildImage({ dockerfile, contextDir });
   return { up, hook, others, theirs, stopped, plan, names, before, journal, journalFile, guard, api, writes, image, dockerfile, contextDir, dir };
 }
-const PROFILE_WRITE = fileWriteCommand('profile/index.md', '- name: Sam\n', { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 });
+const soon = () => Math.floor(Date.now() / 1000) + 30;
+const profileWrite = (more = {}) => fileWriteCommand('profile/index.md', '- name: Sam\n', { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600, startBy: soon(), ...more });
+const startByOf = (command) => Number(/-le (\d+) \]/.exec(command)?.[1]);
 const raw = (guard, method, p, body) => fetch(guard.url + p, { method, body: body === undefined ? undefined : JSON.stringify(body) });
 
 test('guard: a full provision, remount, pause and stop touches only what it created, and the key stays in the guard', async (t) => {
@@ -82,7 +84,7 @@ test('guard: a full provision, remount, pause and stop touches only what it crea
     assert.equal(r.auth, 'Bearer real-key');
   }
   const put = w.up.requests.filter((r) => r.path.endsWith('/exec'));
-  assert.deepEqual(put.map((r) => r.body), [{ command: fileWriteCommand('profile/index.md', '- name: Sam\n', { uid: 1001, gid: 1001, mode: 0o600 }) }], 'one exec, the profile write');
+  assert.deepEqual(put.map((r) => r.body), [{ command: fileWriteCommand('profile/index.md', '- name: Sam\n', { uid: 1001, gid: 1001, mode: 0o600, startBy: startByOf(put[0]?.body?.command) }) }], 'one exec, the profile write');
   assert.ok(w.up.fake.calls.some(([op, , key, attrs]) => op === 'putFile' && key === 'profile/index.md' && attrs.mode === 0o600));
   const after = await inventory({ target: w.up.url, apiKey: 'real-key' });
   assert.equal(after.disks.length, 9, 'all pages');
@@ -221,7 +223,7 @@ for (const [kind, { path: route, status, idField, id }] of Object.entries({
       const n = w.writes().length;
       const start = { mounts: [{ disk_id: ours.id, path: '/a', read_only: false }] };
       for (const [method, p, body] of [
-        ['DELETE', `/api/disks/${id}`], ['DELETE', `/api/sandboxes/${id}`], ['POST', `/api/disks/${id}/exec`, { command: PROFILE_WRITE }],
+        ['DELETE', `/api/disks/${id}`], ['DELETE', `/api/sandboxes/${id}`], ['POST', `/api/disks/${id}/exec`, { command: profileWrite() }],
         ['POST', `/api/sandboxes/${id}/stop`], ['POST', `/api/sandboxes/${id}/pause`], ['POST', `/api/sandboxes/${id}/resume`],
         ['POST', `/api/sandboxes/${id}/connections`], ['POST', `/api/sandboxes/${id}/start`, start],
         ['POST', '/api/sandboxes', { name: w.names.sandboxes[1], image_id: id, mounts: [], network }],
@@ -278,7 +280,7 @@ test('guard: names outside the plan, extra settings and account-wide calls have 
     ['PUT', `/api/sandboxes/${w.theirs.id}/network`, {}], ['POST', `/api/sandboxes/${w.theirs.id}/fork`, {}],
     ['DELETE', '/api/disks'], ['DELETE', '/api/sandboxes'], ['DELETE', `/api/disks/${disk}?force=true`],
     ['DELETE', `/api/disks/${disk}/../${w.others[0].id}`], ['DELETE', `/api/disks/${disk}%2F..%2F${w.others[0].id}`],
-    ['POST', `/api/disks/${disk}/../${w.others[0].id}/exec`, { command: PROFILE_WRITE }], ['POST', `/api/disks/${w.others[0].id}/exec`, { command: PROFILE_WRITE }],
+    ['POST', `/api/disks/${disk}/../${w.others[0].id}/exec`, { command: profileWrite() }], ['POST', `/api/disks/${w.others[0].id}/exec`, { command: profileWrite() }],
     ['GET', '/api/exec/x1'], ['PUT', `/s3/${disk}/profile/index.md`, {}], ['PUT', '/upload', {}], ['PATCH', `/api/disks/${disk}`, {}],
   ]) assert.equal((await raw(w.guard, method, p, body)).status, 403, `${method} ${p}`);
   assert.deepEqual(w.writes().slice(n), []);
@@ -291,13 +293,17 @@ test('guard: on its own profile disk, exec runs only the exact small profile wri
   const disk = (await w.api.createDisk({ name: w.names.disks[1] })).id; // the gate's profile disk
   const n = w.writes().length;
   const attrs = { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 };
+  const PROFILE_WRITE = profileWrite();
+  const now = Math.floor(Date.now() / 1000);
   for (const body of [
     {}, { command: 'true' }, { command: PROFILE_WRITE, baseImage: 'evil:latest' }, { command: PROFILE_WRITE, network: {} },
     { command: `${PROFILE_WRITE}\ncat /mnt/archil/profile/index.md` }, { command: `true; ${PROFILE_WRITE}` },
-    { command: fileWriteCommand('profile/other.md', 'x', attrs) }, { command: fileWriteCommand('AGENTS.md', 'x', attrs) },
-    { command: fileWriteCommand('profile/index.md', 'x', { ...attrs, mode: 0o644 }) },
-    { command: fileWriteCommand('profile/index.md', 'x', { ...attrs, uid: 0 }) },
-    { command: fileWriteCommand('profile/index.md', 'x'.repeat(1025), attrs) },
+    { command: fileWriteCommand('profile/other.md', 'x', { ...attrs, startBy: soon() }) }, { command: fileWriteCommand('AGENTS.md', 'x', { ...attrs, startBy: soon() }) },
+    { command: fileWriteCommand('profile/index.md', 'x', { ...attrs, mode: 0o644, startBy: soon() }) },
+    { command: fileWriteCommand('profile/index.md', 'x', { ...attrs, uid: 0, startBy: soon() }) },
+    { command: fileWriteCommand('profile/index.md', 'x'.repeat(1025), { ...attrs, startBy: soon() }) },
+    { command: profileWrite({ startBy: now - 5 }) }, { command: profileWrite({ startBy: now + 3600 }) },
+    { command: PROFILE_WRITE.replace(/^if [^\n]*\n/, '') },
     { command: PROFILE_WRITE.replace('base64 -d', 'base64 -d -i') },
   ]) assert.equal((await raw(w.guard, 'POST', `/api/disks/${disk}/exec`, body)).status, 403, JSON.stringify(body).slice(0, 120));
   assert.deepEqual(w.writes().slice(n), []);
@@ -308,16 +314,18 @@ test('guard: on its own profile disk, exec runs only the exact small profile wri
   assert.deepEqual(w.up.requests.at(-1).rawBody.toString(), JSON.stringify({ command: PROFILE_WRITE }));
   const m = w.writes().length;
   await w.api.putFile(disk, 'profile/index.md', '- name: Sam\n', attrs);
+  assert.equal(w.up.requests.at(-1).search, '', 'no query on the exec');
   assert.equal(w.up.fake.disks.get(disk).files.get('profile/index.md'), '- name: Sam\n');
   assert.deepEqual(w.writes().slice(m), [`POST /api/disks/${disk}/exec`]);
   await assert.rejects(w.api.putFile(disk, 'profile/index.md', 'y'.repeat(2000), attrs), /guard: only the write of the small test profile/);
   // A write Archil is still running answers 202 with an id; only that id may then be read.
   later = true;
-  assert.equal((await raw(w.guard, 'POST', `/api/disks/${disk}/exec`, { command: PROFILE_WRITE })).status, 202);
+  assert.equal((await raw(w.guard, 'POST', `/api/disks/${disk}/exec?wait=60`, { command: profileWrite() })).status, 202);
+  assert.equal(w.up.requests.at(-1).search, '', 'wait is not sent on with the exec');
   assert.equal((await raw(w.guard, 'GET', '/api/exec/x-other')).status, 403);
   assert.notEqual((await raw(w.guard, 'GET', '/api/exec/x-ours?wait=1')).status, 403);
   assert.equal((await raw(w.guard, 'GET', '/api/exec/x-ours?user=root')).status, 403);
-  assert.deepEqual(w.guard.refused.filter((r) => !/small test profile|not started in this run|query|is not allowed/.test(r)), []);
+  assert.deepEqual(w.guard.refused.filter((r) => !/small test profile|start within a few seconds|not started in this run|query|is not allowed/.test(r)), []);
 });
 
 test('guard: an image that already exists is never adopted, rebuilt twice or used (Reviewer repro 1)', async (t) => {
@@ -477,6 +485,11 @@ test('guard: one build request in a run, however slow the build: repeats are ans
   const { imageId, status } = await w.image();
   assert.equal(status, 'ready');
   assert.ok(w.journal.entries.filter((e) => e.op === 'call' && e.path === '/api/images').length >= 2, 'the SDK did repeat its request');
+  // Pre-live row 15: the journal shows one build sent, and every repeat as answered by a read, not sent.
+  const calls = w.journal.entries.filter((e) => e.op === 'call' && e.path === '/api/images');
+  assert.equal(calls.filter((e) => e.sent !== false).length, 1, 'one build request sent to Archil');
+  assert.ok(calls.slice(1).every((e) => e.answeredBy === 'read' && e.sent === false), JSON.stringify(calls));
+  assert.ok(!('answeredBy' in calls[0]));
   assert.equal(builds(w).length, 1);
   const { body } = builds(w)[0];
   for (let i = 0; i < 3; i++) assert.equal((await raw(w.guard, 'POST', '/api/images', body)).status, 202);
@@ -771,7 +784,7 @@ test('guard: our sandbox is not started, resumed or entered if it mounts or is n
   await refusedAll(/could not be checked/);
   live.name = w.names.sandboxes[0];
   for (const b of [undefined, {}, { mounts: [] }]) assert.match((await (await raw(w.guard, 'POST', `/api/sandboxes/${s.id}/start`, b)).json()).error, /must list its mounts/);
-  assert.match((await (await raw(w.guard, 'POST', `/api/disks/${disk.id}/exec`, { command: PROFILE_WRITE })).json()).error, /not a profile disk/);
+  assert.match((await (await raw(w.guard, 'POST', `/api/disks/${disk.id}/exec`, { command: profileWrite() })).json()).error, /not a profile disk/);
   assert.deepEqual(w.writes().slice(n), []);
 });
 
@@ -1245,8 +1258,8 @@ test('guard, run 3: one build, both users, one seed for B, runs on both sandboxe
 
   const aProfile = (await store.getUser(userA)).profileDiskId;
   const bProfile = (await store.getUser(userB)).profileDiskId;
-  assert.equal((await raw(w.guard, 'POST', `/api/disks/${bProfile}/exec`, { command: PROFILE_WRITE })).status, 403, 'only one seed, no retry');
-  assert.equal((await raw(w.guard, 'POST', `/api/disks/${aProfile}/exec`, { command: PROFILE_WRITE })).status, 403, "A's profile is not written");
+  assert.equal((await raw(w.guard, 'POST', `/api/disks/${bProfile}/exec`, { command: profileWrite() })).status, 403, 'only one seed, no retry');
+  assert.equal((await raw(w.guard, 'POST', `/api/disks/${aProfile}/exec`, { command: profileWrite() })).status, 403, "A's profile is not written");
   const n = w.up.requests.length;
   await assert.rejects(w.image(), /guard:/, 'one build per run');
   for (const [m, p] of [['DELETE', `/api/disks/${bHome}`], ['DELETE', `/api/sandboxes/${(await store.getUser(userA)).sandboxId}`]]) {
