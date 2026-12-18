@@ -43,6 +43,8 @@ export function liveSecretProblem(secrets, cfg) {
     if (typeof value !== 'string') return name;
     if (name === 'ARCHIE_VAULT_KEY' ? !sealKeyBytes(value) : !SECRET_SHAPES[name].test(value)) return name;
   }
+  // In Spindle the operator key here is a placeholder, so this only catches a pasted placeholder (or, run elsewhere,
+  // the operator key itself). It can't prove the runtime key is a separate key: Luca makes a new one for archie.
   const operatorKey = cfg.apiKey.replace(/^key-/, '');
   if (secrets.ARCHIL_API_KEY.replace(/^key-/, '') === operatorKey) return 'ARCHIL_API_KEY';
   const values = Object.values(secrets);

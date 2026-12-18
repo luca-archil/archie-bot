@@ -225,7 +225,13 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       ...(cfg.keeper ? { ARCHIE_KEEPER_URL: `https://${(await service('keeper')).hostname}` } : {}), ARCHIE_WATCH_PEOPLE: '',
       ...secrets,
     };
-    await parent.services.update(app.id, { imageId: app.imageId, command: app.command, env });
+    // Archil's answer to a refused update may echo the request, secrets included: only its status and code go on.
+    try {
+      await parent.services.update(app.id, { imageId: app.imageId, command: app.command, env });
+    } catch (error) {
+      const cause = { status: Number.isInteger(error?.status) ? error.status : undefined, code: typeof error?.code === 'string' ? error.code : undefined };
+      throw new HostingRefusal('SECRETS_UPDATE', { cause }, 'Archil did not accept the secrets update');
+    }
   }
 
   const deployment = Object.freeze({

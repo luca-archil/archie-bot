@@ -2,6 +2,7 @@
 // or a file: hidden prompts in a real terminal, or a one-time form on a local port, for where there is no terminal (a
 // Spindle ! command has none; the form opens under Previews). Values live only in this process's memory. Nothing here
 // prints, logs or returns a value in a message: only names.
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 
 const clean = (value) => (typeof value === 'string' ? value.trim() : value);
@@ -61,19 +62,25 @@ function page(names, note = '') {
 <p>Paste each value. Nothing is shown or saved; the form works once, then closes.</p>
 ${note ? `<p class="note">${escape(note)}</p>` : ''}
 <form method="post" action="/" autocomplete="off">
-<label>Plan code (the first 8 characters of the plan fingerprint in the channel)<input name="code" autocomplete="off" required></label>
+<label>Code (from the private request under Needs you)<input type="password" name="code" autocomplete="off" required></label>
 ${fields}
 <button type="submit">Send to archie</button></form></body></html>`;
 }
 
 /**
  * Serves a one-time form on a local port and resolves with the secrets from the first well-formed submission that
- * carries the plan code. Wrong code or a malformed value: the page names the field (never a value) and can be sent
- * again. The server closes on success, on timeout and on cancel.
+ * carries the form's code: fresh random characters made here, written only to the runner's terminal, which the runner
+ * gives Luca privately (a spindle need), never in a channel post. Three wrong codes close the form for good. A
+ * malformed value: the page names the field (never a value) and can be sent again. The server closes on success, on
+ * timeout and after the third wrong code.
  */
-export function secretsFromForm(names, check, { port, code, host = '0.0.0.0', timeoutMs = 15 * 60_000, log = (line) => process.stderr.write(`${line}\n`) }) {
+export const newFormCode = () => randomBytes(9).toString('base64url');
+
+export function secretsFromForm(names, check, { port, code = newFormCode(), host = '0.0.0.0', timeoutMs = 15 * 60_000, maxWrongCodes = 3, log = (line) => process.stderr.write(`${line}\n`) }) {
+  if (typeof code !== 'string' || code.length < 10) return Promise.reject(new Error('The form code needs at least 10 characters'));
   return new Promise((resolve, reject) => {
     let done = false;
+    let wrongCodes = 0;
     const server = createServer((request, response) => {
       const send = (status, body) => { response.writeHead(status, HEADERS); response.end(body); };
       if (done) return send(410, '<!doctype html><p>This form has been used and is closed.</p>');
@@ -81,6 +88,7 @@ export function secretsFromForm(names, check, { port, code, host = '0.0.0.0', ti
       if (request.method !== 'POST' || request.url !== '/') return send(404, '<!doctype html><p>Not here.</p>');
       const chunks = [];
       let size = 0;
+      // Over 16 KB the request is dropped mid-upload, so the client may see a reset rather than this 413.
       request.on('data', (chunk) => {
         size += chunk.length;
         if (size > 16_384) { request.destroy(); return; }
@@ -90,8 +98,18 @@ export function secretsFromForm(names, check, { port, code, host = '0.0.0.0', ti
         if (done || size > 16_384) return send(413, '<!doctype html><p>Too large.</p>');
         const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
         if (clean(form.get('code') ?? '') !== code) {
-          log('Form: a submission with the wrong plan code was refused.');
-          return send(403, page(names, 'The plan code does not match. Nothing was sent.'));
+          wrongCodes += 1;
+          if (wrongCodes >= maxWrongCodes) {
+            done = true;
+            log(`Form: ${wrongCodes} wrong codes; the form is closed and nothing was sent.`);
+            send(403, '<!doctype html><p>Too many wrong codes. The form is closed and nothing was sent.</p>');
+            clearTimeout(timer);
+            server.close();
+            reject(new Error('The secrets form closed after too many wrong codes'));
+            return undefined;
+          }
+          log(`Form: a submission with a wrong code was refused (${wrongCodes} of ${maxWrongCodes}).`);
+          return send(403, page(names, 'The code does not match. Nothing was sent.'));
         }
         const secrets = Object.fromEntries(names.map((name) => [name, clean(form.get(name) ?? '')]));
         const problem = check(secrets);
@@ -110,6 +128,9 @@ export function secretsFromForm(names, check, { port, code, host = '0.0.0.0', ti
     });
     const timer = setTimeout(() => { done = true; server.close(); reject(new Error('The secrets form timed out')); }, timeoutMs);
     server.once('error', (error) => { clearTimeout(timer); reject(error); });
-    server.listen(port, host, () => log(`Secrets form open on port ${server.address().port} for ${Math.round(timeoutMs / 60_000)} minutes. Open it under Previews.`));
+    server.listen(port, host, () => {
+      log(`Secrets form open on port ${server.address().port} for ${Math.round(timeoutMs / 60_000)} minutes. Open it under Previews.`);
+      log(`Form code (give it to Luca in a spindle need only, never in a channel post): ${code}`);
+    });
   });
 }

@@ -907,6 +907,22 @@ test('secrets: one update resends the full environment create set, plus the five
   assert.equal(f.writes.length, after);
   const longOperator = { ...live, apiKey: 'o'.repeat(30) };
   assert.equal(liveSecretProblem({ ...secrets, ARCHIL_API_KEY: `key-${'o'.repeat(30)}` }, longOperator), 'ARCHIL_API_KEY', 'never the operator key');
+  // Archil refuses the update with an answer that echoes the request: nothing typed survives in the thrown error, its
+  // printed reason, its inspection or the record.
+  const { inspect } = await import('node:util');
+  const owner = [...f.disks.values()].find((d) => d.serviceRecords?.().some((x) => x.id === app.id));
+  const realUpdate = owner.services.update;
+  for (const status of [422, 503]) {
+    owner.services.update = async (id, options) => {
+      throw Object.assign(new Error(`refused: ${JSON.stringify(options)}`), { status, code: status === 422 ? 'validation_error' : 'service_unavailable', body: options, request: { body: JSON.stringify(options) } });
+    };
+    const error = await f.deployment().controller.setSecrets(secrets).then(() => null, (caught) => caught);
+    assert.equal(error?.reason, 'SECRETS_UPDATE');
+    assert.equal(describeFailure(error), `Reason: SECRETS_UPDATE (HTTP ${status}, ${status === 422 ? 'validation_error' : 'service_unavailable'})`);
+    const seen = [error.message, error.stack, inspect(error, { depth: 10 }), JSON.stringify(error.cause), describeFailure(error), JSON.stringify(f.storage ? await f.storage.read() : {})].join('\n');
+    for (const value of Object.values(secrets)) assert.ok(!seen.includes(value), `a typed value leaked at HTTP ${status}`);
+  }
+  owner.services.update = realUpdate;
   // A test rehearsal carries its secrets in its settings: this path refuses it.
   const t = fixture();
   await t.create();
@@ -928,7 +944,8 @@ test('secrets input: hidden prompts re-ask a malformed value, and the one-time f
   await assert.rejects(secretsFromTerminal(names, check, { ask: async () => 'bad', output }), /Secrets refused: A/);
 
   const lines = [];
-  const pending = secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'abcd1234', log: (l) => lines.push(l) });
+  await assert.rejects(secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'short', log: () => {} }), /at least 10/);
+  const pending = secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'abcd1234ef', log: (l) => lines.push(l) });
   await new Promise((r) => setTimeout(r, 50));
   const port = Number(/port (\d+)/.exec(lines[0])[1]);
   const post = (body) => fetch(`http://127.0.0.1:${port}/`, { method: 'POST', body: new URLSearchParams(body) });
@@ -937,12 +954,31 @@ test('secrets input: hidden prompts re-ask a malformed value, and the one-time f
   assert.equal(form.headers.get('cache-control'), 'no-store');
   assert.match(await form.text(), /type="password" name="A"/);
   assert.equal((await post({ code: 'wrong', A: 'good-a', B: 'good-b' })).status, 403);
-  const bad = await post({ code: 'abcd1234', A: 'good-a', B: 'bad' });
+  const bad = await post({ code: 'abcd1234ef', A: 'good-a', B: 'bad' });
   assert.equal(bad.status, 400);
   assert.doesNotMatch(await bad.text(), /good-a|>bad</);
-  assert.equal((await post({ code: ' abcd1234 ', A: ' good-a ', B: 'good-b\n' })).status, 200);
+  assert.equal((await post({ code: ' abcd1234ef ', A: ' good-a ', B: 'good-b\n' })).status, 200);
   assert.deepEqual(await pending, { A: 'good-a', B: 'good-b' });
   assert.ok(lines.every((l) => !/good|bad/.test(l)), 'the log names fields only');
   await assert.rejects(fetch(`http://127.0.0.1:${port}/`), 'closed after one use');
-  await assert.rejects(secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'x', timeoutMs: 20, log: () => {} }), /timed out/);
+  await assert.rejects(secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'abcd1234ef', timeoutMs: 20, log: () => {} }), /timed out/);
+
+  // Without a code given, the form makes a fresh random one and writes it only to the runner's log.
+  const { newFormCode } = await import('../secret-input.js');
+  assert.notEqual(newFormCode(), newFormCode());
+  assert.ok(newFormCode().length >= 10);
+  const own = [];
+  const ownForm = secretsFromForm(names, check, { port: 0, host: '127.0.0.1', log: (l) => own.push(l) });
+  ownForm.catch(() => {});
+  await new Promise((r) => setTimeout(r, 50));
+  const ownPort = Number(/port (\d+)/.exec(own[0])[1]);
+  const ownCode = /never in a channel post\): (\S+)$/.exec(own[1])[1];
+  assert.ok(ownCode.length >= 10);
+  assert.ok(!(await (await fetch(`http://127.0.0.1:${ownPort}/`)).text()).includes(ownCode), 'the page never shows the code');
+  // Three wrong codes close it for good, even before a right one.
+  const ownPost = (body) => fetch(`http://127.0.0.1:${ownPort}/`, { method: 'POST', body: new URLSearchParams(body) });
+  for (const n of [1, 2]) assert.equal((await ownPost({ code: `guess-${n}-xxxxxx`, A: 'good-a', B: 'good-b' })).status, 403);
+  assert.match(await (await ownPost({ code: 'guess-3-xxxxxx', A: 'good-a', B: 'good-b' })).text(), /Too many wrong codes/);
+  await assert.rejects(ownForm, /too many wrong codes/);
+  await assert.rejects(ownPost({ code: ownCode, A: 'good-a', B: 'good-b' }), 'closed for good');
 });

@@ -30,7 +30,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
       if (action === 'secrets') {
         const check = (secrets) => liveSecretProblem(secrets, cfg);
         const secrets = formPort === undefined ? await secretsFromTerminal(LIVE_SECRETS, check)
-          : await secretsFromForm(LIVE_SECRETS, check, { port: formPort, code: confirmed.slice(0, 8) });
+          : await secretsFromForm(LIVE_SECRETS, check, { port: formPort });
         return deployment.setSecrets(secrets);
       }
       if (action === 'clear-pending') return deployment.clearPending();

@@ -23,6 +23,7 @@ export const REASONS = Object.freeze([
   'ADOPT_TOO_RECENT', // adopt runs only an hour or more after the last creation in the sealed record
   'REQUEST_SENT', // the install request may have left: no listing can prove Archil won't still make the service
   'SECRETS', // the typed live secrets are missing, malformed, reused or the operator key, or the settings aren't live
+  'SECRETS_UPDATE', // Archil refused or did not answer the secrets update; only its status and known code are kept
   'BACKUP_KEY', // update or restore without a valid backup key (backupKey, or a test's ARCHIE_VAULT_KEY) to seal or open the database dump
 ]);
 
