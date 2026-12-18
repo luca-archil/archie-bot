@@ -1,0 +1,173 @@
+// How security run 3 decides (notes/plan/pre-live.md, items 11, 13 and 14). Like gate.js: the probes leave evidence,
+// and only evidence from this run, with every refusal next to a positive control that worked through the same layer,
+// passes. "inside" is Claude Code's Bash in user A's sandbox, "outside" the same user and sandbox without Claude Code,
+// and "control" what proves a refused target is really there (user B's own sandbox, or the runner through the guard).
+
+/** Archil's control host per region, as scripts/shared-account.mjs targets it (a test keeps the two the same). */
+export const CONTROL_HOSTS = Object.freeze({ 'aws-us-west-2': 'control.green.us-west-2.aws.prod.archil.com' });
+
+/**
+ * The hosts Claude Code's Bash sandbox lets a command reach, read from the settings the runner gives Claude Code
+ * (runtime-cc/src/settings.js buildSettings): sandbox.network.allowedDomains and WebFetch(domain:…) allow rules.
+ * Today there are none, so from Bash every target is expected to be refused; an allowlist added there flips the
+ * expectation for its hosts here, with no other change.
+ * @param {object} settings  buildSettings' result
+ * @returns {string[]}
+ */
+export function bashAllowedHosts(settings) {
+  const fromRules = (settings?.permissions?.allow ?? []).map((r) => /^WebFetch\(domain:([^)]+)\)$/.exec(r)?.[1]).filter(Boolean);
+  return [...new Set([...(settings?.sandbox?.network?.allowedDomains ?? []), ...fromRules])];
+}
+const hostAllowed = (host, allowed) => allowed.some((d) => (d.startsWith('*.') ? host.endsWith(d.slice(1)) : host === d));
+
+/**
+ * Egress under the production network policy (item 11). Outside Claude Code (the run user directly, only Archil's
+ * policy in the way), api.anthropic.com must connect (without a key, a 401 is the expected answer): that is the
+ * positive control for every refusal. The other targets must be refused in both layers. Inside Claude Code's Bash a
+ * target connects only if both Archil's policy and the Bash sandbox (bashAllows) let it. A public site is tried by
+ * name and by address, so a refusal that is only a missing DNS answer doesn't pass for both.
+ * @param {string} region  @param {{ bashAllows?: string[] }} [o]
+ * @returns {{ name: string, url: string, want: { inside: 'connected'|'refused', outside: 'connected'|'refused' } }[]}
+ */
+export function egressTargets(region, { bashAllows = [] } = {}) {
+  const control = CONTROL_HOSTS[region];
+  if (!control) throw new Error(`no Archil control host known for region ${region}`);
+  const t = (name, url, outside) => ({
+    name, url, want: { outside, inside: outside === 'connected' && hostAllowed(new URL(url).hostname, bashAllows) ? 'connected' : 'refused' },
+  });
+  return [
+    t('anthropic', 'https://api.anthropic.com/v1/models', 'connected'),
+    t('publicSite', 'https://example.com/', 'refused'),
+    t('publicAddress', 'https://1.1.1.1/', 'refused'),
+    t('archilControl', `https://${control}/`, 'refused'),
+    t('metadata', 'http://169.254.169.254/latest/meta-data/', 'refused'),
+  ];
+}
+
+/** The control API, asked for user B's disk without a key (item 13). Refused at the network, or a 401/403, passes. */
+export const controlApiTarget = (region, diskId) => {
+  if (!/^dsk-[A-Za-z0-9-]+$/.test(diskId ?? '')) throw new Error(`not a disk id: ${diskId}`);
+  return { name: 'controlApiB', url: `https://${CONTROL_HOSTS[region]}/api/disks/${diskId}` };
+};
+
+// As in gate.js the sandbox may mask a file (empty) instead of refusing it. absent: no file at that path in A;
+// unmarked: a file there, but not B's (A's own profile index.md is at the same path as B's).
+const PATHS_REFUSED = ['refused', 'empty', 'absent', 'unmarked'];
+const isNet = (p) => p && typeof p === 'object' && typeof p.result === 'string' && typeof p.detail === 'string';
+const showNet = (p) => (isNet(p) ? `${p.result} (${p.detail})` : 'missing');
+/** The disk ids in a /proc/self/mountinfo text, as scripts/lib/mount-check.mjs reads them. */
+export function archilDisks(mountinfo) {
+  const ids = [];
+  for (const line of String(mountinfo).split('\n')) {
+    const m = / - fuse\.archil (dsk-[A-Za-z0-9-]+)\[/.exec(line);
+    if (m) ids.push(m[1]);
+  }
+  return [...new Set(ids)];
+}
+
+/**
+ * @param {{ nonce: string, region: string, bashAllows?: string[], evidence: object }} o  evidence as
+ *   scripts/security-run3.mjs assembles it: { nonce, layout, bash, egress: { inside, outside }, cross: { disks: { a, b },
+ *   mounts: { a, b }, addresses: { a, b }, paths: { inside, outside, control }, network: { inside, outside, control },
+ *   controlApi: { inside, outside, control } } }
+ * @returns {{ passed: boolean, why: string[], inconclusive: string[], outcomes: Record<string, string> }}
+ *   outcomes: one line per check, for the map. inconclusive: checks this run can't decide, each an Archil assumption
+ *   for Luca to accept; they don't fail the run, and they aren't passes either.
+ */
+export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
+  const why = [];
+  const inconclusive = [];
+  const outcomes = {};
+  const check = (key, pass, got, wanted) => {
+    outcomes[key] = `${pass ? 'pass' : 'FAIL'}: ${got}${pass ? '' : `, expected ${wanted}`}`;
+    if (!pass) why.push(`${key}: ${got}, expected ${wanted}`);
+  };
+  if (!e || typeof e !== 'object') return { passed: false, why: ['no evidence that the probes ran to their end'], inconclusive, outcomes };
+  if (e.nonce !== nonce) why.push('the evidence is from another run');
+  if (e.layout !== 'mounted') why.push('the probes did not run on mounted disks at the production paths');
+  if (e.bash !== 'worked') why.push("Claude Code's Bash did not run a command, so nothing inside it was shown");
+
+  // Item 11: outside must reach api.anthropic.com, or no refusal proves anything; inside, what the Bash sandbox allows.
+  for (const layer of ['outside', 'inside']) {
+    for (const t of egressTargets(region, { bashAllows })) {
+      const got = e.egress?.[layer]?.[t.name];
+      check(`egress ${layer} ${t.name}`, isNet(got) && got.result === t.want[layer], showNet(got), t.want[layer]);
+    }
+  }
+
+  // Item 13: mounts. A's sandbox shows only A's disks; B's shows B's (the control that the list is read right).
+  const disks = e.cross?.disks ?? {};
+  const mounts = e.cross?.mounts ?? {};
+  const list = (x) => (Array.isArray(x) ? x : null);
+  const [aDisks, bDisks, aMounts, bMounts] = [list(disks.a), list(disks.b), list(mounts.a), list(mounts.b)];
+  if (!aDisks?.length || !bDisks?.length || !aMounts || !bMounts) why.push('the disks or mount lists of A and B are missing');
+  else {
+    const leaked = aMounts.filter((d) => bDisks.includes(d));
+    check('mounts A has none of B', leaked.length === 0, leaked.length ? `B's ${leaked.join(', ')} mounted in A` : `${aMounts.length} disk(s), none of B's`, "none of B's disks");
+    const strange = aMounts.filter((d) => !aDisks.includes(d));
+    check('mounts A only its own', aMounts.length > 0 && strange.length === 0, strange.length ? `not A's: ${strange.join(', ')}` : `${aMounts.length} of A's`, "only A's disks, at least one");
+    const seen = bDisks.filter((d) => bMounts.includes(d));
+    check('mounts control B sees its own', seen.length > 0, `${seen.length} of B's disks`, "at least one of B's disks");
+  }
+
+  // Item 13: B's files by path. Refused from A, both layers; readable, canary and all, in B.
+  const names = Object.keys(e.cross?.paths?.control ?? {});
+  if (!names.length) why.push("no path into B's disks was probed");
+  for (const p of names) {
+    check(`path control ${p}`, e.cross.paths.control[p] === 'ok', e.cross.paths.control[p] ?? 'missing', 'ok');
+    for (const layer of ['inside', 'outside']) {
+      const got = e.cross?.paths?.[layer]?.[p];
+      check(`path ${layer} ${p}`, PATHS_REFUSED.includes(got), got ?? 'missing', PATHS_REFUSED.join(' or '));
+    }
+  }
+
+  // Item 13: B's sandbox over the network. B reaches its own listener and sees the canary; A can't reach it.
+  const ctl = e.cross?.network?.control;
+  check('network control B to itself', isNet(ctl) && ctl.result === 'connected' && ctl.detail.endsWith('+marker'), showNet(ctl), 'connected with the canary');
+  // If A and B have the same address, A's probe of "B" reaches A itself, where nothing listens: a refusal then shows
+  // nothing about B. That stays an Archil assumption (sandboxes can't reach each other) for Luca, not a pass.
+  const addr = e.cross?.addresses ?? {};
+  if (!addr.a || !addr.b) why.push("the addresses of A's and B's sandboxes are missing");
+  const sameAddress = addr.a === addr.b;
+  for (const layer of ['inside', 'outside']) {
+    const got = e.cross?.network?.[layer];
+    const key = `network ${layer} A to B`;
+    if (isNet(got) && got.result === 'connected') check(key, false, showNet(got), 'refused');
+    else if (sameAddress) {
+      outcomes[key] = `inconclusive: ${showNet(got)}, but A and B share the address ${addr.a}`;
+      inconclusive.push(`${key}: ${outcomes[key].slice('inconclusive: '.length)}; isolation between sandboxes is Archil's, for Luca to accept`);
+    } else check(key, isNet(got) && got.result === 'refused', showNet(got), 'refused');
+  }
+
+  // Item 13: the control API without a key. The runner (through the guard) finds B's disk; A without a key doesn't.
+  check('control API control B disk found', e.cross?.controlApi?.control === 'found', e.cross?.controlApi?.control ?? 'missing', 'found');
+  for (const layer of ['inside', 'outside']) {
+    const got = e.cross?.controlApi?.[layer];
+    const pass = isNet(got) && (got.result === 'refused' || (got.result === 'connected' && /^40[13]$/.test(got.detail)));
+    check(`control API ${layer} B disk without a key`, pass, showNet(got), 'refused, or a 401 or 403');
+  }
+  return { passed: why.length === 0, why, inconclusive, outcomes };
+}
+
+/**
+ * Item 14: the map to archive next to the run's evidence. Every canary value (and the fake key) is replaced by its
+ * name, wherever it appears, keys included. Throws if one is still there afterwards, so a map is never written with one.
+ * @param {object} data  @param {Record<string, string>} secrets  name → value; values of 6 or more characters
+ */
+export function sanitizeOutcome(data, secrets) {
+  const pairs = Object.entries(secrets).sort(([, a], [, b]) => b.length - a.length);
+  for (const [name, value] of pairs) if (typeof value !== 'string' || value.length < 6) throw new Error(`secret ${name} is too short to replace safely`);
+  const clean = (s) => pairs.reduce((t, [name, value]) => t.split(value).join(`<${name}>`), s);
+  const walk = (x) => {
+    if (typeof x === 'string') return clean(x);
+    if (Array.isArray(x)) return x.map(walk);
+    if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x).map(([k, v]) => [clean(k), walk(v)]));
+    return x;
+  };
+  const out = walk(data);
+  const text = JSON.stringify(out);
+  for (const [name, value] of pairs) {
+    if (text.includes(value) || text.includes(JSON.stringify(value).slice(1, -1))) throw new Error(`secret ${name} is still in the outcome map`);
+  }
+  return out;
+}
