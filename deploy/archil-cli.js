@@ -1,6 +1,6 @@
 import { createArchilDeployment } from './archil.js';
 import { createMaintenance } from './archil-maintenance.js';
-import { serviceEnv } from './archil-plan.js';
+import { backupKeyOf, serviceEnv } from './archil-plan.js';
 import { confirmedArgument, runHostingOperation } from './archil-operator.js';
 import { checkHealth } from './health-check.js';
 import { describeFailure } from './hosting-reason.js';
@@ -17,7 +17,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
     action, planOnly, settingsFile, recordFile, backup, confirmed,
     operate: ({ guard, record, cfg }) => {
       const deployment = createArchilDeployment({
-        resources: guard.deployment, record, maintenance: createMaintenance({ vaultKey: cfg.env?.ARCHIE_VAULT_KEY }), checkHealth,
+        resources: guard.deployment, record, maintenance: createMaintenance({ backupKey: backupKeyOf(cfg), vaultKey: cfg.env?.ARCHIE_VAULT_KEY }), checkHealth,
         region: cfg.region,
       });
       if (action === 'clear-pending') return deployment.clearPending();
