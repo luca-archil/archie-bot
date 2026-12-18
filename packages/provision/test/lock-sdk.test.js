@@ -116,7 +116,7 @@ test('a file write is checked too, and reads are not', async () => {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const api = await createArchilApi({ apiKey: 'local-fake', region: 'aws-us-west-2', baseUrl: `http://127.0.0.1:${server.address().port}` });
   const check = async () => { throw new Error('not ours'); };
-  await assert.rejects(sending.run({ check }, () => api.putFile('dsk-0000000000000001', 'a.md', 'x', {})), /not ours/);
+  await assert.rejects(sending.run({ check }, () => api.putFile('dsk-0000000000000001', 'a.md', 'x', { uid: 1001, gid: 1001, mode: 0o600 })), /not ours/);
   await assert.rejects(sending.run({ check }, () => api.deleteDisk('dsk-0000000000000001')), /not ours/);
   await assert.rejects(sending.run({ check }, () => api.createDisk({ name: 'x' })), /not ours/);
   assert.ok(asked.length && asked.every((x) => x.startsWith('GET ')), asked.join());

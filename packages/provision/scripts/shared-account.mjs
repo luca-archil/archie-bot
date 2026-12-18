@@ -96,7 +96,7 @@ export function sameAccount(before, now) {
 export async function cleanupRun({ dir, binding, names, journalSha256, target, apiKey, say }) {
   const { before, journal } = loadRun(dir, binding, names, journalSha256);
   if (!sameAccount(before, await inventory({ target, apiKey }))) throw new Error('this key opens a different account than the run used; nothing changed');
-  const guard = await startGuard({ target, s3Target: '', apiKey, journal, plan: names, before, cleanupOnly: true });
+  const guard = await startGuard({ target, apiKey, journal, plan: names, before, cleanupOnly: true });
   try {
     const api = await createArchilApi({ apiKey: 'guarded', region: binding.region, baseUrl: guard.url });
     const open = journal.open();
@@ -168,14 +168,14 @@ const clashes = (inv, names) => [...inv.disks, ...inv.sandboxes].filter((x) => n
  * The run itself: inventory, image, gate, repro, inventory. Everything it does to Archil goes through the guard.
  * @returns {Promise<number>} 0 only if the gate and repro passed and our sandboxes are inactive
  */
-export async function runPlan({ plan, names, binding, dir, tree, target, s3Target, apiKey, say, stdio = 'inherit' }) {
+export async function runPlan({ plan, names, binding, dir, tree, target, apiKey, say, stdio = 'inherit' }) {
   const file = (n) => path.join(dir, n);
   const save = (n, data) => writeFileSync(file(n), JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
   const before = await inventory({ target, apiKey });
   say(`before: ${count(before)}`);
   const journal = startJournal(dir, binding, before);
   if (clashes(before, names).length) throw new Error(`plan names already exist: ${JSON.stringify(clashes(before, names))}`);
-  const guard = await startGuard({ target, s3Target, apiKey, journal, plan: names, before });
+  const guard = await startGuard({ target, apiKey, journal, plan: names, before });
   const summary = { commit: binding.commit, runId: plan.runId, gate: null, repro: null };
   const child = (script, ids, imageId, out, minutes) => new Promise((resolve) => {
     // The child gets no key: only the guard can reach Archil.
@@ -183,7 +183,7 @@ export async function runPlan({ plan, names, binding, dir, tree, target, s3Targe
       stdio,
       env: {
         PATH: process.env.PATH, HOME: process.env.HOME, ARCHIL_API_KEY: 'guarded', ARCHIL_REGION: plan.region,
-        ARCHIE_GUARD_URL: guard.url, ARCHIL_S3_BASE_URL: guard.s3Url, ARCHIE_SANDBOX_IMAGE_ID: imageId, ARCHIE_IDS: ids.join(','),
+        ARCHIE_GUARD_URL: guard.url, ARCHIE_SANDBOX_IMAGE_ID: imageId, ARCHIE_IDS: ids.join(','),
         ...(process.env.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS } : {}),
         NODE_OPTIONS: '--use-system-ca',
       },
@@ -272,7 +272,7 @@ async function main() {
   say(`run folder: ${dir}`);
   const tree = committedTree(git, v.commit);
   try {
-    process.exitCode = await runPlan({ plan, names, binding, dir, tree, target, s3Target: target.replace('//control.', '//s3.'), apiKey, say });
+    process.exitCode = await runPlan({ plan, names, binding, dir, tree, target, apiKey, say });
   } finally { rmSync(tree, { recursive: true, force: true }); }
 }
 
