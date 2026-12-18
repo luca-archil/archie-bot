@@ -9,6 +9,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { createDiskControl } from '../archil-disk-control.js';
 import { CHUNK_BYTES, CLOCK_SLACK_S, RUN_LIMIT_S, START_WITHIN_S, chunkCommand, writeDiskFile } from '../disk-files.js';
+import { createExecFence } from '../exec-fence.js';
+
+const noFence = async () => {};
 
 const me = { uid: process.getuid(), gid: process.getgid() };
 const NAME = '2026-12-18T05-00-00-000Z';
@@ -32,7 +35,7 @@ function disk(t) {
 test('a file bigger than one piece arrives whole, in its folder, with mode 600 and nothing left over', async (t) => {
   const d = disk(t);
   const dump = randomBytes(CHUNK_BYTES * 2 + 17);
-  await writeDiskFile(d.exec, `${NAME}/database.dump`, dump, { owner: me });
+  await writeDiskFile(d.exec, `${NAME}/database.dump`, dump, { owner: me, fence: noFence });
   assert.equal(d.commands.length, 3, 'one exec per piece');
   assert.ok(d.commands.every((c) => Buffer.byteLength(c) < 100 * 1024), 'each command under Archil\'s 100 KiB cap');
   assert.deepEqual(readFileSync(path.join(d.root, NAME, 'database.dump')), dump);
@@ -40,8 +43,8 @@ test('a file bigger than one piece arrives whole, in its folder, with mode 600 a
   assert.equal(statSync(path.join(d.root, NAME, 'database.dump')).mode & 0o777, 0o600);
   assert.deepEqual(d.leftovers(), []);
   // An empty file and a top-level key, replaced.
-  await writeDiskFile(d.exec, 'keys.json', Buffer.from('{"a":1}'), { owner: me });
-  await writeDiskFile(d.exec, 'keys.json', Buffer.alloc(0), { owner: me });
+  await writeDiskFile(d.exec, 'keys.json', Buffer.from('{"a":1}'), { owner: me, fence: noFence });
+  await writeDiskFile(d.exec, 'keys.json', Buffer.alloc(0), { owner: me, fence: noFence });
   assert.equal(readFileSync(path.join(d.root, 'keys.json'), 'utf8'), '');
   assert.deepEqual(d.leftovers(), []);
 });
@@ -55,7 +58,7 @@ test('a write follows no link, writes into no folder, and leaves the old file wh
   })) {
     const d = disk(t);
     plant(d);
-    await assert.rejects(writeDiskFile(d.exec, `${NAME}/vault.json`, Buffer.from('sealed'), { owner: me }), /exited 3: archie: /, what);
+    await assert.rejects(writeDiskFile(d.exec, `${NAME}/vault.json`, Buffer.from('sealed'), { owner: me, fence: noFence }), /exited 3: archie: /, what);
     assert.deepEqual(readdirSync(d.outside), ['secret'], what);
     assert.equal(readFileSync(path.join(d.outside, 'secret'), 'utf8'), 'keep', what);
     assert.deepEqual(d.leftovers(), [], `${what}: staging removed`);
@@ -66,18 +69,18 @@ test('a write follows no link, writes into no folder, and leaves the old file wh
   writeFileSync(path.join(d.root, 'keys.json'), 'old');
   let n = 0;
   const lossy = (command) => d.exec(n++ === 0 ? command.replace(/printf %s '[^']*'/, "printf %s ''") : command);
-  await assert.rejects(writeDiskFile(lossy, 'keys.json', randomBytes(CHUNK_BYTES + 1), { owner: me }), /wrong size/);
+  await assert.rejects(writeDiskFile(lossy, 'keys.json', randomBytes(CHUNK_BYTES + 1), { owner: me, fence: noFence }), /wrong size/);
   assert.equal(readFileSync(path.join(d.root, 'keys.json'), 'utf8'), 'old');
   assert.deepEqual(d.leftovers(), []);
 });
 
 test('only plain keys, owners and staging names make a command', async () => {
   for (const key of ['../x', 'a/b/c', '/abs', 'a/..', '.hidden', 'x y', '']) {
-    await assert.rejects(writeDiskFile(assert.fail, key, Buffer.from('x'), { owner: me }), /bad file key/, key);
+    await assert.rejects(writeDiskFile(assert.fail, key, Buffer.from('x'), { owner: me, fence: noFence }), /bad file key/, key);
   }
   await assert.rejects(writeDiskFile(assert.fail, 'keys.json', Buffer.from('x'), { owner: { uid: -1, gid: 0 } }), /bad uid/);
-  assert.throws(() => chunkCommand({ owner: me, startBy: 1, stage: '../x', chunk: Buffer.from('x'), first: true }), /staging/);
-  assert.throws(() => chunkCommand({ owner: me, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true }), /start-by/);
+  assert.throws(() => chunkCommand({ owner: me, fence: noFence, startBy: 1, stage: '../x', chunk: Buffer.from('x'), first: true }), /staging/);
+  assert.throws(() => chunkCommand({ owner: me, fence: noFence, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true }), /start-by/);
   const c = chunkCommand({ owner: { uid: 1000, gid: 1000 }, startBy: 1766000000, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true });
   assert.match(c, /^if \[ "\$\(date \+%s\)" -gt 1766000000 \]; then echo 'archie: too late to start' >&2; exit 4; fi\nif \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]; then as=; else as='setpriv --reuid=1000 --regid=1000 --clear-groups --'; fi\nexec timeout -s KILL \d+ \$as sh -s <<'ARCHIE'\n/);
 });
@@ -117,7 +120,7 @@ test('the control host: exec waits through a 202, and files are read without S3'
 
 test('a piece that starts too late does nothing', async (t) => {
   const d = disk(t);
-  const late = chunkCommand({ owner: me, startBy: Math.floor(Date.now() / 1000) - 1, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true });
+  const late = chunkCommand({ owner: me, fence: noFence, startBy: Math.floor(Date.now() / 1000) - 1, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true });
   const r = await d.exec(late);
   assert.equal(r.exitCode, 4);
   assert.match(r.stderr, /too late to start/);
@@ -137,7 +140,7 @@ test('a piece with no clear answer: the write waits until it can no longer run, 
     return d.exec(command);
   };
   const sleep = async (ms) => { slept.push(ms); clock += ms; };
-  const error = await writeDiskFile(unclear, 'keys.json', randomBytes(CHUNK_BYTES * 2 + 1), { owner: me, now: () => clock, sleep }).catch((e) => e);
+  const error = await writeDiskFile(unclear, 'keys.json', randomBytes(CHUNK_BYTES * 2 + 1), { owner: me, fence: noFence, now: () => clock, sleep }).catch((e) => e);
   assert.match(error.message, /no clear answer.*keys\.json may or may not have been replaced/);
   assert.equal(error.cause.message, 'the poll went away');
   const waited = slept.reduce((a, b) => a + b, 0);
@@ -148,7 +151,7 @@ test('a piece with no clear answer: the write waits until it can no longer run, 
   // A clear refusal is not waited for.
   slept.length = 0;
   writeFileSync(path.join(d.root, 'x'), 'x');
-  await assert.rejects(writeDiskFile(d.exec, 'x/keys.json', Buffer.from('y'), { owner: me, now: () => clock, sleep }), /exited 3/);
+  await assert.rejects(writeDiskFile(d.exec, 'x/keys.json', Buffer.from('y'), { owner: me, fence: noFence, now: () => clock, sleep }), /exited 3/);
   assert.deepEqual(slept, []);
 });
 
@@ -162,4 +165,44 @@ test('a read bigger than any file we write is refused, not buffered', async () =
   const unsized = createDiskControl({ apiKey: 'k', region: 'aws-us-west-2', fetchDisk: async () => new Response(stream, { status: 200 }) });
   await assert.rejects(unsized.readFile(id, 'keys.json'), /too big/);
   assert.ok(sent < 40 * 1024 * 1024);
+});
+
+test('each piece raises the fence to when it will surely have ended, before it leaves', async () => {
+  const events = [];
+  const clock = Math.ceil(Date.now() / 1000) * 1000;
+  const exec = async () => { events.push('exec'); return { exitCode: 0, stdout: '', stderr: '' }; };
+  const fence = async (untilMs) => { events.push(untilMs); };
+  await writeDiskFile(exec, 'keys.json', randomBytes(CHUNK_BYTES + 1), { owner: { uid: 1000, gid: 1000 }, fence, now: () => clock });
+  const until = clock + (START_WITHIN_S + RUN_LIMIT_S + CLOCK_SLACK_S) * 1000;
+  assert.deepEqual(events, [until, 'exec', until, 'exec']);
+  await assert.rejects(writeDiskFile(assert.fail, 'keys.json', Buffer.from('x'), { owner: { uid: 1000, gid: 1000 } }), /needs a fence/);
+  const broken = async () => { throw new Error('disk full'); };
+  await assert.rejects(writeDiskFile(assert.fail, 'keys.json', Buffer.from('x'), { owner: { uid: 1000, gid: 1000 }, fence: broken }), /disk full/);
+});
+
+test('the fence outlives the operator: the next one waits it out, and it never moves back', async (t) => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'archie-fence-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = path.join(folder, 'record.json.fence');
+  let clock = 1_000_000;
+  const waits = [];
+  const sleep = async (ms) => { waits.push(ms); clock += ms; };
+  await createExecFence(file, { now: () => clock, sleep }).waitOut();
+  assert.deepEqual(waits, []);
+  const first = createExecFence(file, { now: () => clock, sleep });
+  await first.hold(clock + 120_000);
+  await first.hold(clock + 5_000);
+  assert.equal(readFileSync(file, 'utf8'), `${1_000_000 + 120_000}\n`);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  // The first operator is gone; a second one, on the same record, waits until no piece can still run.
+  await createExecFence(file, { now: () => clock, sleep }).waitOut();
+  assert.equal(clock, 1_000_000 + 120_000);
+  assert.ok(waits.every((ms) => ms <= 10_000));
+  writeFileSync(file, `${clock + 11 * 60_000}\n`);
+  await assert.rejects(createExecFence(file, { now: () => clock, sleep }).waitOut(), /too far ahead/);
+  writeFileSync(file, 'soon\n');
+  await assert.rejects(createExecFence(file, { now: () => clock, sleep }).waitOut(), /unreadable/);
+  rmSync(file);
+  symlinkSync(path.join(folder, 'elsewhere'), file);
+  await assert.rejects(createExecFence(file, { now: () => clock, sleep }).waitOut(), { code: 'ELOOP' });
 });

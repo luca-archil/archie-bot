@@ -9,13 +9,14 @@ import { join } from 'node:path';
 import { connect, migrateUp } from '@archie/db';
 import { capturePair } from './backup-pair.js';
 import { restorePair } from './restore-pair.js';
+import { vaultKeyBytes } from './archil-plan.js';
 
 const MAGIC = Buffer.from('archie-dump-v1\n');
 const SEALED = 'aes-256-gcm-v1';
 
 function dumpKey(vaultKey) {
-  const raw = typeof vaultKey === 'string' ? Buffer.from(vaultKey, 'base64') : Buffer.alloc(0);
-  if (raw.length !== 32) throw new Error('Backups need ARCHIE_VAULT_KEY (32 bytes as base64) to seal the database dump');
+  const raw = vaultKeyBytes(vaultKey);
+  if (!raw) throw new Error('Backups need ARCHIE_VAULT_KEY (32 bytes as base64) to seal the database dump');
   return Buffer.from(hkdfSync('sha256', raw, Buffer.alloc(0), 'archie backup dump v1', 32));
 }
 

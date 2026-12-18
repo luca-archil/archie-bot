@@ -27,7 +27,7 @@ const step = async (reason, run) => {
   try { return await run(); } catch (error) { throw refusal(reason, error); }
 };
 
-export function createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg }) {
+export function createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg, fence }) {
   const names = hostingNames(cfg);
   const expected = (slot, kind) => {
     const item = record.entries[slot];
@@ -264,7 +264,9 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
           required(slot !== 'data' && permittedKey(key));
           const { id: diskId } = await disk(slot);
           required(diskId === id);
-          await writeDiskFile((command) => diskControl.exec(diskId, command), key, value, { owner: DISK_OWNER });
+          await writeDiskFile((command) => diskControl.exec(diskId, command), key, value, {
+            owner: DISK_OWNER, fence: fence && ((untilMs) => fence.hold(untilMs)),
+          });
         },
       };
     },

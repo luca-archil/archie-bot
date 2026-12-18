@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { HostingRefusal } from './hosting-reason.js';
 
 const LIVE_NAMES = Object.freeze({
   data: 'archie-data', backups: 'archie-backups', keeperDisk: 'archie-keeper', database: 'archie-db',
@@ -134,6 +135,12 @@ export function authenticatedRecord(storage, cfg) {
   };
 }
 
+/** The 32 bytes of ARCHIE_VAULT_KEY, read as the vault reads it (apps/web/src/vault.js), or null if it isn't 32. */
+export function vaultKeyBytes(text) {
+  const raw = typeof text === 'string' ? Buffer.from(text, 'base64') : Buffer.alloc(0);
+  return raw.length === 32 ? raw : null;
+}
+
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
   if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt'].includes(action)) throw new Error('Unknown hosting action');
   if (action === 'adopt' && (!['app', 'keeper'].includes(state.pending) || 'install' in state || 'installSent' in state)) {
@@ -146,6 +153,12 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   }
   if (action === 'restore' && !/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(backup ?? '')) {
     throw new Error('Use a completed timestamped backup name');
+  }
+  // Update backs up and restore opens a backup, both with a key from ARCHIE_VAULT_KEY (archil-maintenance.js).
+  // Checked here, before anything is made, so neither can build an image or a disk and only then find it missing.
+  // A health-only setup holds no ARCHIE_VAULT_KEY, so it can't update or restore: it is rebuilt instead.
+  if (['update', 'restore'].includes(action) && !vaultKeyBytes(cfg.env?.ARCHIE_VAULT_KEY)) {
+    throw new HostingRefusal('BACKUP_KEY', {}, 'Update and restore need ARCHIE_VAULT_KEY (32 bytes as base64) in the settings');
   }
   const names = hostingNames(cfg);
   const recorded = Object.entries(state.entries ?? {}).map(([slot, item]) => [slot, item.kind, item.name, item.id, item.createdAt]);

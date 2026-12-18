@@ -105,9 +105,11 @@ export function dropStageCommand({ owner, startBy, stage }) {
  * folder is removed if possible; the key is only ever replaced whole. If a piece got no clear answer (exec threw),
  * this waits until it can no longer run before it cleans up and throws, and says the file may have been replaced.
  */
-export async function writeDiskFile(exec, key, value, { owner, mode = 0o600, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) }) {
+export async function writeDiskFile(exec, key, value, { owner, fence, mode = 0o600, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) }) {
   splitKey(key);
   checkOwner(owner);
+  // fence(untilMs) durably records, before a piece leaves, when it will surely have ended (exec-fence.js).
+  if (typeof fence !== 'function') throw new TypeError('A write through exec needs a fence');
   const bytes = Buffer.from(value);
   if (bytes.length > MAX_FILE_BYTES) {
     throw new RangeError(`${key} is ${bytes.length} bytes; a write through exec takes at most ${MAX_FILE_BYTES}`);
@@ -118,9 +120,11 @@ export async function writeDiskFile(exec, key, value, { owner, mode = 0o600, now
   let unsureUntil = 0; // ms: by then no piece without a clear answer can still be running
   const run = async (make) => {
     const startBy = Math.floor(now() / 1000) + START_WITHIN_S;
+    const endsBy = (startBy + RUN_LIMIT_S + CLOCK_SLACK_S) * 1000;
+    await fence(endsBy);
     let r;
     try { r = await exec(make(startBy)); } catch (error) {
-      unsureUntil = Math.max(unsureUntil, (startBy + RUN_LIMIT_S + CLOCK_SLACK_S) * 1000);
+      unsureUntil = Math.max(unsureUntil, endsBy);
       throw error;
     }
     if (r?.exitCode !== 0) throw new Error(`writing ${key} exited ${r?.exitCode}: ${String(r?.stderr ?? '').slice(0, 300)}`);
