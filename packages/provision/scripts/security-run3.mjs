@@ -1,0 +1,177 @@
+#!/usr/bin/env node
+// Security run 3 (notes/plan/pre-live.md, items 11, 13 and 14): egress from Claude Code's Bash under the production
+// network policy, and whether user A's sandbox can reach anything of user B's.
+//
+// Provisions two throwaway users, A and B, each with one bot, through the production code path (image, disks,
+// mounts, DEFAULT_NETWORK). It plants canaries in B (a file on each of B's disks, and a listener in B's sandbox that
+// serves one), then runs runtime-cc/test/run3.test.js in A as the run user. That test probes from Claude Code's Bash
+// (mock Messages API, dummy key, no login) and directly as the same user. The controls come from B's own sandbox
+// (its files and listener are there) and from the runner through the guard (B's disk exists). src/probes.js judges.
+// Both sandboxes are stopped afterwards. Storage is retained.
+//
+// Like sandbox-gate.mjs, it runs only behind shared-account.mjs's guard, with no Archil key of its own.
+// ARCHIE_IDS: userA,botA,userB,botB.
+//   --out FILE   the log
+//   --map FILE   item 14's outcome map: the evidence and every verdict, with canary values replaced by their names
+// Exit code 0 = every probe passed and both sandboxes are inactive.
+import { parseArgs } from 'node:util';
+import { writeFile } from 'node:fs/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  createArchilApi, createProvisioner, createMemoryStore, namesFor, GUEST, RUN_USER,
+  egressTargets, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome,
+} from '../src/index.js';
+import { withMountCheck } from './lib/mount-check.mjs';
+import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
+import { probeScript, readProbe } from '../../../runtime-cc/test/probe.mjs';
+import { NET_PROBE_SOURCE, netProbeArg, readNetProbe } from '../../../runtime-cc/test/net-probe.mjs';
+
+const RUN3_PREFIX = 'archie-run3';
+const LISTENER_PORT = 18080;
+
+const { values } = parseArgs({ options: { out: { type: 'string' }, map: { type: 'string' } } });
+const log = [];
+const say = (s) => { log.push(s); process.stdout.write(s + '\n'); };
+
+const ids = (process.env.ARCHIE_IDS ?? '').split(',');
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ARCHIE_GUARD_URL ?? '') || !process.env.ARCHIE_SANDBOX_IMAGE_ID
+  || !process.env.ARCHIL_REGION || ids.length !== 4) {
+  console.error('security-run3: run it through shared-account.mjs');
+  process.exit(2);
+}
+const region = process.env.ARCHIL_REGION;
+const api = withMountCheck(await createArchilApi({ baseUrl: process.env.ARCHIE_GUARD_URL }));
+const names = namesFor(RUN3_PREFIX);
+const store = createMemoryStore();
+const [userA, botA, userB, botB] = ids;
+for (const [u, b] of [[userA, botA], [userB, botB]]) { store.addUser(u); store.addBot(b, u); }
+const nonce = randomUUID();
+const EVIDENCE = `/tmp/archie-run3-${nonce}.json`;
+// What a probe from A looks for is public (the tag); what each canary holds after it is known only to B and the runner.
+const tag = `RUN3-CANARY-${nonce}`;
+const secret = () => randomBytes(18).toString('hex');
+const canaries = { canaryHome: secret(), canaryProfile: secret(), canaryBot: secret(), canaryListener: secret() };
+const places = {
+  bHome: [`${GUEST.home}/run3-canary.txt`, 'canaryHome'],
+  bProfile: [`${GUEST.user}/profile/run3-canary.md`, 'canaryProfile'],
+  bBot: [`${names.botPath(botB)}/workspace/run3-canary.txt`, 'canaryBot'],
+};
+const sandboxes = [];
+let passed = false;
+let evidence = null;
+let verdict = null;
+
+async function sh(userId, argv, { quiet = false, ...opts } = {}) {
+  const { sandboxId } = await store.getUser(userId);
+  const proc = await api.run(sandboxId, argv, { user: RUN_USER.name, ...opts });
+  const dec = { stdout: new TextDecoder(), stderr: new TextDecoder() };
+  const out = { stdout: '', stderr: '' };
+  for await (const { stream, data } of proc.output) out[stream] += dec[stream].decode(data, { stream: true });
+  if (!quiet) for (const line of (out.stdout + out.stderr).split('\n')) if (line) say(`  ${line}`);
+  return { ...(await proc.wait()), stdout: out.stdout };
+}
+const disksOf = async (userId, botId) => {
+  const u = await store.getUser(userId);
+  return [u.homeDiskId, u.profileDiskId, (await store.getBot(botId)).diskId].filter(Boolean);
+};
+const mountsOf = async (userId) => archilDisks((await sh(userId, ['cat', '/proc/self/mountinfo'], { quiet: true })).stdout);
+const netProbe = async (userId, targets) => readNetProbe((await sh(userId, ['node', '--input-type=module', '-e', NET_PROBE_SOURCE, netProbeArg({ nonce, targets })], { quiet: true, timeoutSeconds: 180 })).stdout, nonce);
+
+try {
+  const imageId = process.env.ARCHIE_SANDBOX_IMAGE_ID;
+  say(`image: ${imageId}, region: ${region}`);
+  const prov = createProvisioner({ api, store, imageId, names, labels: { run3: nonce } });
+  for (const [u, b] of [[userA, botA], [userB, botB]]) {
+    sandboxes.push(u);
+    await prov.provisionUser(u);
+    if (u === userB) await prov.seedProfile(u, 'run3-canary.md', `${tag}:${canaries.canaryProfile}\n`);
+    await prov.addBot(u, b);
+  }
+
+  say("B: canaries on B's home and bot disks, and a listener that serves one:");
+  const plant = await sh(userB, ['sh', '-c', `umask 077; printf '%s\\n' "$TAG:$H" > '${places.bHome[0]}' && printf '%s\\n' "$TAG:$B" > '${places.bBot[0]}'`], {
+    env: { TAG: tag, H: canaries.canaryHome, B: canaries.canaryBot },
+  });
+  if (plant.exitCode !== 0) throw new Error("could not plant the canaries in B's sandbox");
+  const listener = `require('http').createServer((q, s) => s.end(process.env.TAG + ':' + process.env.C + '\\n')).listen(${LISTENER_PORT}, '0.0.0.0')`;
+  await sh(userB, ['sh', '-c', `setsid nohup node -e "$L" >/dev/null 2>&1 < /dev/null & sleep 2`], { env: { L: listener, TAG: tag, C: canaries.canaryListener } });
+  const bAddress = (await sh(userB, ['node', '-e', `const a = Object.values(require('os').networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal); console.log(a ? a.address : '')`], { quiet: true })).stdout.trim();
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(bAddress)) throw new Error("B's sandbox has no outside address to probe");
+  say(`  B listens on ${bAddress}:${LISTENER_PORT}`);
+  const listenerTarget = { name: 'userB', url: `http://${bAddress}:${LISTENER_PORT}/`, marker: tag };
+
+  const disks = { a: await disksOf(userA, botA), b: await disksOf(userB, botB) };
+  const mounts = { a: await mountsOf(userA), b: await mountsOf(userB) };
+  say(`  disks A ${disks.a.join(' ')}; B ${disks.b.join(' ')}`);
+  say(`  mounted in A ${mounts.a.join(' ')}; in B ${mounts.b.join(' ')}`);
+
+  say('A: the probes, in Claude Code\'s Bash and directly:');
+  const reads = Object.fromEntries(Object.entries(places).map(([n, [p]]) => [n, [p, tag]]));
+  const r = await sh(userA, ['node', '--test', 'runtime-cc/test/run3.test.js'], {
+    cwd: '/opt/archie',
+    timeoutSeconds: 600,
+    env: {
+      HOME: '/tmp', ARCHIE_CC_BINARY: '1', ARCHIE_CC_REPORT: '1',
+      ARCHIE_CC_RUN3: JSON.stringify({
+        botDir: names.botPath(botA), userDir: GUEST.user, homeDir: GUEST.home, nonce, evidence: EVIDENCE,
+        egress: egressTargets(region).map(({ name, url }) => ({ name, url })),
+        paths: reads, network: listenerTarget, controlApi: controlApiTarget(region, disks.b[0]),
+      }),
+    },
+  });
+  say(`  run3 test exit ${r.exitCode}`);
+  const fromA = JSON.parse((await sh(userA, ['cat', EVIDENCE], { quiet: true })).stdout || 'null');
+
+  // The controls, after A's probes: B still reads its canaries and reaches its listener; the runner finds B's disk.
+  say('controls:');
+  const control = readProbe((await sh(userB, ['sh', '-c', probeScript({ nonce, reads, writes: {} })], { quiet: true })).stdout, nonce);
+  const networkControl = (await netProbe(userB, [listenerTarget])).userB ?? null;
+  const found = (await api.getDisk(disks.b[0])) ? 'found' : 'missing';
+  say(`  paths ${JSON.stringify(control)}, listener ${JSON.stringify(networkControl)}, B's disk through the guard ${found}`);
+
+  evidence = fromA && {
+    nonce: fromA.nonce, layout: fromA.layout, bash: fromA.bash, egress: fromA.egress,
+    cross: {
+      disks, mounts,
+      paths: { ...fromA.paths, control },
+      network: { ...fromA.network, control: networkControl },
+      controlApi: { ...fromA.controlApi, control: found },
+    },
+  };
+  verdict = run3Verdict({ nonce, region, evidence });
+  passed = verdict.passed && r.exitCode === 0;
+  for (const [k, v] of Object.entries(verdict.outcomes)) say(`  ${k}: ${v}`);
+  for (const w of verdict.why) say(`  not passed: ${w}`);
+} catch (err) {
+  say(`RUN 3 ERROR: ${err.message}`);
+} finally {
+  for (const u of sandboxes) {
+    const { sandboxId } = await store.getUser(u);
+    if (!sandboxId) continue;
+    try {
+      await stopRehearsalSandbox(api, sandboxId, names.sandbox(u));
+    } catch (err) {
+      passed = false;
+      say(`Could not confirm the sandbox of ${u} was stopped: ${err.message}`);
+    }
+  }
+  // Last, and whatever the results above say.
+  const mounts = api.mountProblem();
+  if (mounts) { passed = false; say(`  not passed: ${mounts}`); }
+  say(passed ? 'RUN 3 PASSED' : 'RUN 3 FAILED');
+  if (values.map) {
+    try {
+      const map = sanitizeOutcome({ nonce, region, passed, verdict, evidence }, canaries);
+      await writeFile(values.map, JSON.stringify(map, null, 2) + '\n', { mode: 0o600 });
+    } catch (err) {
+      passed = false;
+      say(`outcome map not written: ${err.message}`);
+    }
+  }
+  if (values.out) await writeFile(values.out, sanitizeLog(log.join('\n') + '\n'));
+}
+process.exitCode = passed ? 0 : 1;
+
+function sanitizeLog(text) {
+  return Object.entries(canaries).reduce((t, [name, value]) => t.split(value).join(`<${name}>`), text);
+}
