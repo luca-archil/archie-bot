@@ -34,6 +34,7 @@ import { gunzipSync } from 'node:zlib';
 import { DEFAULT_NETWORK, RUN_USER, START_WITHIN_S, fileWriteCommand } from '../../src/index.js';
 
 const DISK_KEYS = new Set(['name', 'rootAttrs']);
+// No env, secrets or tokens: a sandbox create carries none of ours, which matters most for run 3's open control C.
 const SANDBOX_KEYS = new Set(['name', 'vcpu_count', 'mem_size_mib', 'image_id', 'max_ttl_seconds', 'idle_ttl_seconds',
   'on_timeout', 'network', 'mounts', 'labels']);
 const IMAGE_KEYS = new Set(['dockerfile', 'context']);

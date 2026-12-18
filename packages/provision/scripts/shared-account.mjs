@@ -227,6 +227,8 @@ const MAY_BE_INCONCLUSIVE = /^network (inside|outside) A to B$/;
 /** C's rows: needed whenever C is planned; inconclusive allowed only when Archil refused C for the account's plan. */
 const C_ROW = /^egress control C /;
 const C_REFUSED = 'HTTP 403 sandbox_network_plan_required';
+// Exact on purpose: any other answer (the code in another field, another status) is a general halt and a failed run,
+// never a pass. Don't loosen it. Archil documents this code in compute/sandboxes/firewall.md (Free plan, HTTP 403).
 /** Archil refused C, with exactly that answer, and nothing else about C is in the journal. */
 function controlRefused(journal, names) {
   if (!names.controlSandbox) return false;
