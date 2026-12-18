@@ -23,6 +23,7 @@ import {
 } from '../src/index.js';
 import { buildSettings } from '../../../runtime-cc/src/settings.js';
 import { withMountCheck } from './lib/mount-check.mjs';
+import { plantCommand, listenerCommand, untilServing } from './lib/run3-steps.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
 import { probeScript, readProbe } from '../../../runtime-cc/test/probe.mjs';
 import { NET_PROBE_SOURCE, netProbeArg, readNetProbe } from '../../../runtime-cc/test/net-probe.mjs';
@@ -94,12 +95,13 @@ try {
   }
 
   say("B: canaries on B's home and bot disks, and a listener that serves one:");
-  const plant = await sh(userB, ['sh', '-c', `umask 077; printf '%s\\n' "$TAG:$H" > '${places.bHome[0]}' && printf '%s\\n' "$TAG:$B" > '${places.bBot[0]}'`], {
-    env: { TAG: tag, H: canaries.canaryHome, B: canaries.canaryBot },
-  });
-  if (plant.exitCode !== 0) throw new Error("could not plant the canaries in B's sandbox");
-  const listener = `require('http').createServer((q, s) => s.end(process.env.TAG + ':' + process.env.C + '\\n')).listen(${LISTENER_PORT}, '0.0.0.0')`;
-  await sh(userB, ['sh', '-c', `setsid nohup node -e "$L" >/dev/null 2>&1 < /dev/null & sleep 2`], { env: { L: listener, TAG: tag, C: canaries.canaryListener } });
+  // B's bot disk is brand new: its workspace/ doesn't exist yet, so the command makes it, as the run user.
+  const plant = plantCommand([places.bHome[0], places.bBot[0]]);
+  const planted = await sh(userB, plant.argv, { env: { TAG: tag, ...plant.env([canaries.canaryHome, canaries.canaryBot]) } });
+  if (planted.exitCode !== 0) throw new Error("could not plant the canaries in B's sandbox");
+  const listen = listenerCommand(LISTENER_PORT);
+  const started = await sh(userB, listen.argv, { env: listen.env(tag, canaries.canaryListener) });
+  if (started.exitCode !== 0) throw new Error("could not start B's listener");
   const addresses = { a: await addressOf(userA), b: await addressOf(userB) };
   const ipv4 = /^\d+\.\d+\.\d+\.\d+$/;
   if (!ipv4.test(addresses.b)) throw new Error("B's sandbox has no outside address to probe");
@@ -107,7 +109,7 @@ try {
   say(`  A is ${addresses.a}; B listens on ${addresses.b}:${LISTENER_PORT}${addresses.a === addresses.b ? ' (the same address: A to B will be inconclusive)' : ''}`);
   const listenerTarget = { name: 'userB', url: `http://${addresses.b}:${LISTENER_PORT}/`, marker: tag };
   // Before A probes it: a listener that isn't up would make A's refusal mean nothing.
-  const upFirst = (await netProbe(userB, [listenerTarget])).userB ?? null;
+  const upFirst = await untilServing(async () => (await netProbe(userB, [listenerTarget])).userB ?? null);
   if (!(upFirst?.result === 'connected' && upFirst.detail.endsWith('+marker'))) {
     throw new Error(`B's listener isn't serving its canary to B (${upFirst ? `${upFirst.result} ${upFirst.detail}` : 'no answer'}); A's probes not run`);
   }
