@@ -12,8 +12,8 @@ const SERVICE_ENV = new Set([
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
   'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID',
 ]);
-// The sandbox image that passed the hard gate (security run 2 and run 3). A live service runs bots on this one only;
-// another image needs a new gate run and a change here.
+// The sandbox image that passed the hard gate in security run 2. Run 3 covers the same runtime-cc and sandbox files
+// (unchanged since 77cfef8); live create waits for run 3. Bots run on this image only; another needs a new gate run.
 export const GATE_PASSED_IMAGE_ID = '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109';
 const IMAGE_ENV = ['ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID'];
 const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'sealKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
@@ -150,11 +150,12 @@ export function authenticatedRecord(storage, cfg) {
   };
 }
 
-/** The 32 bytes of ARCHIE_VAULT_KEY, read as the vault reads it (apps/web/src/vault.js), or null if it isn't 32. */
+/** A record seal key: exactly 32 bytes, in canonical base64. */
 function sealKeyBytes(text) {
   return typeof text === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(text) && Buffer.from(text, 'base64').length === 32;
 }
 
+/** The 32 bytes of ARCHIE_VAULT_KEY, read as the vault reads it (apps/web/src/vault.js), or null if it isn't 32. */
 export function vaultKeyBytes(text) {
   const raw = typeof text === 'string' ? Buffer.from(text, 'base64') : Buffer.alloc(0);
   return raw.length === 32 ? raw : null;
