@@ -857,3 +857,128 @@ test('live updates and restores need the settings\' own backup key, since ARCHIE
   }
   assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, backupKey, env: { ...images, SLACK_APP_ID: `A${backupKey}` } })), /Invalid/);
 });
+
+test('secrets: one update resends the full environment create set, plus the five typed secrets, on the running revision', async () => {
+  const { LIVE_SECRETS, liveSecretProblem } = await import('../archil-plan.js');
+  const sealKey = randomBytes(32).toString('base64');
+  const images = { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID };
+  const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey,
+    env: { ...images, ARCHIE_ALLOWED_PEOPLE: 'slack:U0FIXTURE', SLACK_APP_ID: 'A0FIXTURE' } };
+  const f = fixture(live);
+  const before = { ...f.cfg, env: serviceEnv(f.cfg) };
+  // Before create: nothing is configured, so neither the plan nor the deployment will send secrets.
+  assert.throws(() => hostingPlan({ action: 'secrets', cfg: live, state: {}, recordFile: '/private/live.json', revision: 'fixture' }), /configured live service/);
+  const { origin } = await f.deployment().controller.create(before);
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  const created = structuredClone({ env: app.env, imageId: app.imageId, command: app.command });
+  const secrets = {
+    ARCHIL_API_KEY: `key-${'r'.repeat(40)}`, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64'),
+    SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16), SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture',
+  };
+  assert.deepEqual(Object.keys(secrets).sort(), [...LIVE_SECRETS].sort());
+  assert.equal(liveSecretProblem(secrets, live), null);
+
+  const plan = hostingPlan({ action: 'secrets', cfg: live, state: await f.record.read(), recordFile: '/private/live.json', revision: 'fixture' });
+  assert.match(plan.secrets, /hidden prompts/);
+  assert.ok(!JSON.stringify(plan).includes(sealKey));
+
+  const writes = f.writes.length;
+  const result = await f.deployment().controller.setSecrets(secrets);
+  assert.deepEqual(result, { origin, set: [...LIVE_SECRETS].sort() });
+  assert.deepEqual(f.writes.slice(writes), [['update:service', app.id]], 'one update of the recorded app, nothing else');
+  assert.deepEqual(app.env, { ...created.env, ...secrets }, 'every variable create set is resent unchanged');
+  assert.ok(app.env.DATABASE_URL && app.env.ARCHIE_WEB_URL === origin && app.env.ARCHIE_KEEPER_URL && app.env.ARCHIE_WATCH_PEOPLE === '');
+  assert.equal(app.imageId, created.imageId);
+  assert.deepEqual(app.command, created.command);
+
+  // Anything missing, malformed, reused, extra or the operator key is refused by name, and nothing is sent.
+  const after = f.writes.length;
+  for (const [change, name] of [
+    [{ ARCHIL_API_KEY: undefined }, 'SECRET_NAMES'], [{ EXTRA: 'x' }, 'SECRET_NAMES'],
+    [{ ARCHIL_API_KEY: 'short' }, 'ARCHIL_API_KEY'],
+    [{ ARCHIE_VAULT_KEY: randomBytes(16).toString('base64') }, 'ARCHIE_VAULT_KEY'], [{ ARCHIE_VAULT_KEY: sealKey }, 'SECRET_REUSED'],
+    [{ SLACK_BOT_TOKEN: 'xoxp-1234-5678-fixture' }, 'SLACK_BOT_TOKEN'], [{ SLACK_SIGNING_SECRET: 'has space in it 1234' }, 'SLACK_SIGNING_SECRET'],
+    [{ SLACK_CLIENT_SECRET: secrets.SLACK_SIGNING_SECRET }, 'SECRET_REUSED'],
+  ]) {
+    const typed = Object.fromEntries(Object.entries({ ...secrets, ...change }).filter(([, v]) => v !== undefined));
+    assert.equal(liveSecretProblem(typed, live), name, JSON.stringify(Object.keys(change)));
+    await assert.rejects(f.deployment().guard.deployment.setAppSecrets(typed), (error) => error.reason === 'SECRETS');
+  }
+  assert.equal(f.writes.length, after);
+  const longOperator = { ...live, apiKey: 'o'.repeat(30) };
+  assert.equal(liveSecretProblem({ ...secrets, ARCHIL_API_KEY: `key-${'o'.repeat(30)}` }, longOperator), 'ARCHIL_API_KEY', 'never the operator key');
+  // Archil refuses the update with an answer that echoes the request: nothing typed survives in the thrown error, its
+  // printed reason, its inspection or the record.
+  const { inspect } = await import('node:util');
+  const owner = [...f.disks.values()].find((d) => d.serviceRecords?.().some((x) => x.id === app.id));
+  const realUpdate = owner.services.update;
+  for (const status of [422, 503]) {
+    owner.services.update = async (id, options) => {
+      throw Object.assign(new Error(`refused: ${JSON.stringify(options)}`), { status, code: status === 422 ? 'validation_error' : 'service_unavailable', body: options, request: { body: JSON.stringify(options) } });
+    };
+    const error = await f.deployment().controller.setSecrets(secrets).then(() => null, (caught) => caught);
+    assert.equal(error?.reason, 'SECRETS_UPDATE');
+    assert.equal(describeFailure(error), `Reason: SECRETS_UPDATE (HTTP ${status}, ${status === 422 ? 'validation_error' : 'service_unavailable'})`);
+    const seen = [error.message, error.stack, inspect(error, { depth: 10 }), JSON.stringify(error.cause), describeFailure(error), JSON.stringify(f.storage ? await f.storage.read() : {})].join('\n');
+    for (const value of Object.values(secrets)) assert.ok(!seen.includes(value), `a typed value leaked at HTTP ${status}`);
+  }
+  owner.services.update = realUpdate;
+  // A test rehearsal carries its secrets in its settings: this path refuses it.
+  const t = fixture();
+  await t.create();
+  await assert.rejects(t.deployment().guard.deployment.setAppSecrets(secrets), (error) => error.reason === 'SECRETS');
+  const testState = await t.record.read();
+  assert.throws(() => hostingPlan({ action: 'secrets', cfg: FIXTURE, state: testState, recordFile: '/private/t.json', revision: 'fixture' }), /configured live service/);
+});
+
+test('secrets input: hidden prompts re-ask a malformed value, and the one-time form needs the plan code and closes after use', async () => {
+  const { secretsFromForm, secretsFromTerminal } = await import('../secret-input.js');
+  const names = ['A', 'B'];
+  const check = (s) => (s.A === 'good-a' ? (s.B === 'good-b' ? null : 'B') : 'A');
+  const answers = ['good-a', 'bad', 'good-b'];
+  const asked = [];
+  const output = { text: '', write(t) { this.text += t; } };
+  assert.deepEqual(await secretsFromTerminal(names, check, { ask: async (n) => { asked.push(n); return answers.shift(); }, output }), { A: 'good-a', B: 'good-b' });
+  assert.deepEqual(asked, ['A', 'B', 'B']);
+  assert.doesNotMatch(output.text, /good|bad/, 'only names are written');
+  await assert.rejects(secretsFromTerminal(names, check, { ask: async () => 'bad', output }), /Secrets refused: A/);
+
+  const lines = [];
+  await assert.rejects(secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'short', log: () => {} }), /at least 10/);
+  const pending = secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'abcd1234ef', log: (l) => lines.push(l) });
+  await new Promise((r) => setTimeout(r, 50));
+  const port = Number(/port (\d+)/.exec(lines[0])[1]);
+  const post = (body) => fetch(`http://127.0.0.1:${port}/`, { method: 'POST', body: new URLSearchParams(body) });
+  const form = await fetch(`http://127.0.0.1:${port}/`);
+  assert.equal(form.status, 200);
+  assert.equal(form.headers.get('cache-control'), 'no-store');
+  assert.match(await form.text(), /type="password" name="A"/);
+  assert.equal((await post({ code: 'wrong', A: 'good-a', B: 'good-b' })).status, 403);
+  const bad = await post({ code: 'abcd1234ef', A: 'good-a', B: 'bad' });
+  assert.equal(bad.status, 400);
+  assert.doesNotMatch(await bad.text(), /good-a|>bad</);
+  assert.equal((await post({ code: ' abcd1234ef ', A: ' good-a ', B: 'good-b\n' })).status, 200);
+  assert.deepEqual(await pending, { A: 'good-a', B: 'good-b' });
+  assert.ok(lines.every((l) => !/good|bad/.test(l)), 'the log names fields only');
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/`), 'closed after one use');
+  await assert.rejects(secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'abcd1234ef', timeoutMs: 20, log: () => {} }), /timed out/);
+
+  // Without a code given, the form makes a fresh random one and writes it only to the runner's log.
+  const { newFormCode } = await import('../secret-input.js');
+  assert.notEqual(newFormCode(), newFormCode());
+  assert.ok(newFormCode().length >= 10);
+  const own = [];
+  const ownForm = secretsFromForm(names, check, { port: 0, host: '127.0.0.1', log: (l) => own.push(l) });
+  ownForm.catch(() => {});
+  await new Promise((r) => setTimeout(r, 50));
+  const ownPort = Number(/port (\d+)/.exec(own[0])[1]);
+  const ownCode = /never in a channel post\): (\S+)$/.exec(own[1])[1];
+  assert.ok(ownCode.length >= 10);
+  assert.ok(!(await (await fetch(`http://127.0.0.1:${ownPort}/`)).text()).includes(ownCode), 'the page never shows the code');
+  // Three wrong codes close it for good, even before a right one.
+  const ownPost = (body) => fetch(`http://127.0.0.1:${ownPort}/`, { method: 'POST', body: new URLSearchParams(body) });
+  for (const n of [1, 2]) assert.equal((await ownPost({ code: `guess-${n}-xxxxxx`, A: 'good-a', B: 'good-b' })).status, 403);
+  assert.match(await (await ownPost({ code: 'guess-3-xxxxxx', A: 'good-a', B: 'good-b' })).text(), /Too many wrong codes/);
+  await assert.rejects(ownForm, /too many wrong codes/);
+  await assert.rejects(ownPost({ code: ownCode, A: 'good-a', B: 'good-b' }), 'closed for good');
+});
