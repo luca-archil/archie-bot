@@ -14,8 +14,10 @@
 //     journal.jsonl (fsync) before the SDK sees them. Never by name or list.
 //   - A create that is refused or finds something existing: no more creates ("refused").
 //   - A create or image build with no clear answer: no more writes of any kind ("unclear").
-//   - Pinned image (run 3): with `image` set, no build or upload has a route, and every sandbox must name that one
-//     image, read as ready just before. It is read, never changed.
+//   - Mounts: when the plan lists them, each disk goes only into its own sandbox, at its own path, read-only as
+//     planned. Checked on what is asked for (create, start) and on what Archil reports before code runs.
+//   - Reads: one disk or sandbox, by an id this run created. No lists, no one else's ids (the operator's own
+//     inventory and name checks don't go through here).
 //   - Serverless exec: only on a profile disk this run created, and only the exact command fileWriteCommand
 //     (src/shell.js) makes to write profile/index.md (owner RUN_USER, mode 600, at most 1 KiB). That is how the
 //     operator writes the test profile from outside the sandbox, on the control host the key reaches.
@@ -123,15 +125,15 @@ export function openJournal(file, { fresh = false } = {}) {
  * @param {string} o.target    Archil control plane base URL
  * @param {string} o.apiKey
  * @param {ReturnType<typeof openJournal>} o.journal
- * @param {{ disks: string[], profileDisks: string[], sandboxes: string[] }} o.plan   the exact names that may be created
+ * @param {{ disks: string[], profileDisks: string[], sandboxes: string[],
+ *   mounts?: Record<string, Record<string, { path: string, readOnly: boolean }>> }} o.plan
+ *   the exact names that may be created, and, per sandbox name, the disks it may mount
  * @param {{ disks: {id: string}[], sandboxes: {id: string}[] }} o.before   the inventory taken before the run
  * @param {boolean} [o.cleanupOnly]   no creates, starts or exec
- * @param {string|null} [o.image]     a pinned, already built image: no builds, and every sandbox uses this one
  * @param {number} [o.execLimit]      how many profile writes may be sent in this run
  * @param {number} [o.timeoutMs]
  */
-export async function startGuard({ target, apiKey, journal, plan, before, cleanupOnly = false, image: pinned = null, execLimit = Infinity, timeoutMs = 300_000 }) {
-  if (pinned !== null && !ID_RE.image.test(pinned)) throw new TypeError('the pinned image must be an image id');
+export async function startGuard({ target, apiKey, journal, plan, before, cleanupOnly = false, execLimit = Infinity, timeoutMs = 300_000 }) {
   let execsLeft = execLimit;
   let halted = cleanupOnly ? { level: 'refused', why: 'cleanup only' } : null;
   const execs = new Set(); // ids of profile writes still running when Archil answered
@@ -181,16 +183,22 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
     for (const m of s.mounts) {
       if (!isObject(m) || typeof m.disk_id !== 'string') refuse(`sandbox ${id} could not be checked before use: malformed mount`);
       mine('disk', m.disk_id);
+      if (m.subdirectory !== undefined && m.subdirectory !== null && m.subdirectory !== '') refuse(`sandbox ${id} mounts part of disk ${m.disk_id}`);
+      fits(s.name, m);
     }
     return JSON.stringify(s.mounts.map(canonical).sort());
   };
-  const checkMounts = (mounts) => {
-    for (const m of mounts ?? []) { onlyKeys(m, MOUNT_KEYS, 'mount'); mine('disk', m.disk_id); }
+  /** A disk goes only into the sandbox the plan gives it, at that path, read-only if planned so. */
+  const fits = (sandboxName, m) => {
+    if (!plan.mounts) return;
+    const disk = journal.nameOf('disk', m.disk_id);
+    const want = plan.mounts[sandboxName]?.[disk];
+    if (!want) refuse(`disk ${m.disk_id} (${disk}) is not planned for sandbox ${sandboxName}`);
+    if (m.path !== want.path || (m.read_only === true) !== want.readOnly) refuse(`disk ${m.disk_id} (${disk}) must be at ${want.path}${want.readOnly ? ', read-only' : ''}`);
   };
-  /** The image a sandbox may use: the pinned one if there is one, else only the one this run built. */
-  const ourImage = (id) => {
-    if (pinned === null) return mine('image', id);
-    if (id !== pinned) refuse(`image ${id} is not the pinned image`);
+  const checkMounts = (mounts, sandboxName) => {
+    if (mounts !== undefined && !Array.isArray(mounts)) refuse('mounts: not a list');
+    for (const m of mounts ?? []) { onlyKeys(m, MOUNT_KEYS, 'mount'); mine('disk', m.disk_id); fits(sandboxName, m); }
   };
   const canWrite = () => { if (halted?.level === 'unclear') refuse(`stopped: ${halted.why}`); };
   const canCreate = () => { if (halted) refuse(`stopped: ${halted.why}`); };
@@ -200,7 +208,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
    * sense, stops every write. A failed build stops every create. A server error is only passed on.
    */
   async function readImage(id) {
-    ourImage(id);
+    mine('image', id);
     const res = await call('GET', `${target}/api/images/${id}`);
     const text = await res.text();
     if (res.status === 429 || res.status >= 500) return { status: res.status, text, image: null };
@@ -209,7 +217,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       : !isObject(image) ? 'no image in the answer'
         : image.image_id !== id ? `it names image ${image.image_id}`
           : !IMAGE_STATES.includes(image.status) ? `status ${image.status}`
-            : pinned === null && image.source !== source ? `source ${image.source}` : null;
+            : image.source !== source ? `source ${image.source}` : null;
     if (wrong) {
       halt('unclear', `image ${id}: ${wrong}`);
       refuse(`image ${id}: ${wrong}`);
@@ -286,7 +294,13 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
     const upstream = `${target}${p}${url.search}`;
     let m;
 
-    if (req.method === 'GET' && /^\/api\/(disks|sandboxes)(\/[A-Za-z0-9-]+)?$/.test(p)) return pass(upstream);
+    if ((m = /^GET \/api\/(disks|sandboxes)\/([A-Za-z0-9-]+)$/.exec(at))) {
+      if (url.search) refuse(`query is not allowed on ${at}`);
+      const kind = m[1] === 'disks' ? 'disk' : 'sandbox';
+      if (!journal.has(kind, m[2])) refuse(`${kind} ${m[2]} was not created by this run; not read`);
+      return pass(upstream);
+    }
+    if (req.method === 'GET' && /^\/api\/(disks|sandboxes)\/?$/.test(p)) refuse('lists are not read through the guard');
     if ((m = /^GET \/api\/images\/([0-9a-f]{64})$/.exec(at)) && !url.search) return readImage(m[1]);
     for (const [k] of url.searchParams) if (k !== 'wait') refuse(`query "${k}" is not allowed on ${at}`);
 
@@ -306,8 +320,8 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       onlyKeys(body, SANDBOX_KEYS, 'sandbox');
       if (!plan.sandboxes.includes(body.name)) refuse(`sandbox name ${body.name} is not in the plan`);
       if (!body.image_id) refuse("a sandbox must name this run's image"); // else Archil uses its default image
-      ourImage(body.image_id);
-      checkMounts(body.mounts);
+      mine('image', body.image_id);
+      checkMounts(body.mounts, body.name);
       if (!isDeepStrictEqual(body.network, JSON.parse(JSON.stringify(DEFAULT_NETWORK)))) refuse('sandbox network policy is not the production one');
       const { image } = await readImage(body.image_id);
       if (image?.status !== 'ready') refuse(`image ${body.image_id} is not ready`);
@@ -317,7 +331,6 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       return create({ kind: 'sandbox', name: body.name, url: upstream, body, created: 202,
         idOf: (d) => (d.name === body.name ? d.sandbox_id : null) });
     }
-    if (pinned !== null && (at === 'POST /api/images' || at === 'POST /api/images/contexts' || at === 'PUT /upload')) refuse('this run uses the pinned image: no builds');
     if (at === 'POST /api/images') {
       canCreate();
       const body = json();
@@ -423,7 +436,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       if (raw.length) {
         const body = json();
         onlyKeys(body, new Set(m[2] === 'start' ? ['mounts'] : []), m[2]);
-        checkMounts(body.mounts);
+        checkMounts(body.mounts, journal.nameOf('sandbox', m[1]));
         if (m[2] === 'start' && !body.mounts?.length) refuse('a start must list its mounts');
       } else if (m[2] === 'start') refuse('a start must list its mounts');
       let mounted;

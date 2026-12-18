@@ -11,9 +11,11 @@
 // summary.json. The journal's first line ties it to this plan, commit, region, folder and inventory; `cleanup`
 // stops its recorded sandboxes and reports retained resources once those bindings and the journal hash match.
 // Plan: { runId, region, gate: [user, bot, bot], repro: [user, bot, bot] }.
-// Or, for security run 3: { runId, region, run3: [userA, botA, userB, botB] }. That run builds no image: its sandboxes
-// use RUN3_IMAGE, the guard refuses any build, and only one profile write (B's index.md) may be sent. It runs
-// security-run3.mjs, which writes run3.txt and run3-map.json. Storage is retained, as in every run.
+// Or, for security run 3: { runId, region, run3: [userA, botA, userB, botB] }: 6 disks, 2 sandboxes, and one image
+// built from the reviewed commit, for this run only. Each disk may be mounted only in its own user's sandbox. One
+// profile write may be sent, B's index.md seed: one attempt, no retry. It runs security-run3.mjs (run3.txt,
+// run3-map.json) and passes only on positive evidence: the map says passed, everything planned was created and
+// nothing else, one seed went out, and the guard refused nothing. Storage is retained, as in every run.
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -21,21 +23,22 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createArchilApi, buildSandboxImage, namesFor } from '../src/index.js';
+import { createArchilApi, buildSandboxImage, namesFor, GUEST } from '../src/index.js';
 import { causeOf, inventory, openJournal, startGuard } from './lib/archil-guard.mjs';
 import { sandboxIsInactive, stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const TARGETS = { 'aws-us-west-2': 'https://control.green.us-west-2.aws.prod.archil.com' };
-/** Run 2's image (source 77cfef8), enabled for run 3 by the Coordinator on 2026-12-18. Changing it needs a new review. */
-export const RUN3_IMAGE = '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109';
 
 /** The exact names a plan may create. */
 export function planNames(plan) {
   const of = (prefix, [user, ...bots]) => {
     const n = namesFor(prefix);
-    return { profile: n.profileDisk(user), disks: [n.homeDisk(user), n.profileDisk(user), ...bots.map((b) => n.botDisk(b))], sandboxes: [n.sandbox(user)] };
+    // As the provisioner mounts them (mountsFor): home, the profile read-only, each bot at its own path.
+    const mounts = { [n.homeDisk(user)]: { path: GUEST.home, readOnly: false }, [n.profileDisk(user)]: { path: GUEST.user, readOnly: true },
+      ...Object.fromEntries(bots.map((b) => [n.botDisk(b), { path: n.botPath(b), readOnly: false }])) };
+    return { profile: n.profileDisk(user), disks: Object.keys(mounts), sandboxes: [n.sandbox(user)], mounts: { [n.sandbox(user)]: mounts } };
   };
   if (!/^[0-9a-f]{16}$/.test(plan.runId)) throw new Error('plan: bad runId');
   if ('run3' in plan) {
@@ -44,13 +47,15 @@ export function planNames(plan) {
     const [userA, botA, userB, botB] = plan.run3;
     const [a, b] = [of('archie-run3', [userA, botA]), of('archie-run3', [userB, botB])];
     // Only B's profile is written (its index.md seed); A's is never touched from outside.
-    const names = { runId: plan.runId, run3: true, disks: [...a.disks, ...b.disks], profileDisks: [b.profile], sandboxes: [...a.sandboxes, ...b.sandboxes] };
+    const names = { runId: plan.runId, run3: true, disks: [...a.disks, ...b.disks], profileDisks: [b.profile], sandboxes: [...a.sandboxes, ...b.sandboxes],
+      mounts: { ...a.mounts, ...b.mounts } };
     if (new Set([...names.disks, ...names.sandboxes]).size !== 8) throw new Error('plan: names are not distinct');
     return names;
   }
   if (!Array.isArray(plan.gate) || !Array.isArray(plan.repro)) throw new Error('plan: gate and repro need [user, bot, bot]');
   if (plan.gate.length !== 3 || plan.repro.length !== 3) throw new Error('plan: gate and repro need [user, bot, bot]');
   const [g, r] = [of('archie-gate', plan.gate), of('archie-test', plan.repro)];
+  // Runs 1 and 2 have one user at a time, so their disks aren't bound to a sandbox (run 3's are: two users at once).
   const names = { runId: plan.runId, disks: [...g.disks, ...r.disks], profileDisks: [g.profile, r.profile], sandboxes: [...g.sandboxes, ...r.sandboxes] };
   if (new Set([...names.disks, ...names.sandboxes]).size !== 10) throw new Error('plan: names are not distinct');
   return names;
@@ -177,6 +182,25 @@ function committedTree(git, commit) {
   return dir;
 }
 
+/** What run 3 must show besides its own exit code. Each entry is a reason it did not pass; none means it did. */
+export function run3Evidence({ file, journal, guard, names }) {
+  const why = [];
+  let map = null;
+  try { map = JSON.parse(readFileSync(file('run3-map.json'), 'utf8')); } catch { why.push('no outcome map'); }
+  if (map && (map.passed !== true || !isObject(map.verdict) || !isObject(map.evidence))) why.push('the outcome map does not say passed, with its verdict and evidence');
+  const created = (kind) => journal.entries.filter((e) => e.op === 'created' && e.kind === kind).map((e) => e.name).sort();
+  if (JSON.stringify(created('disk')) !== JSON.stringify([...names.disks].sort())) why.push('the disks created are not exactly the planned 6');
+  if (JSON.stringify(created('sandbox')) !== JSON.stringify([...names.sandboxes].sort())) why.push('the sandboxes created are not exactly the planned 2');
+  if (created('image').length !== 1) why.push('not exactly one image');
+  if (unresolvedCreates(journal).length) why.push('a create has no clear outcome');
+  const seeds = journal.entries.filter((e) => e.op === 'call' && e.method === 'POST' && /\/exec$/.test(e.path));
+  if (seeds.length !== 1 || seeds[0].status >= 300) why.push("B's seed was not sent exactly once and accepted");
+  if (guard.halted()) why.push('the guard stopped the run');
+  if (guard.refused.length) why.push('the guard refused a request');
+  return why;
+}
+const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+
 const count = (i) => `${i.disks.length} disks, ${i.sandboxes.length} sandboxes (${i.sandboxes.filter((s) => s.status === 'running').length} running)`;
 const clashes = (inv, names) => [...inv.disks, ...inv.sandboxes].filter((x) => names.disks.includes(x.name) || names.sandboxes.includes(x.name));
 
@@ -185,18 +209,18 @@ const clashes = (inv, names) => [...inv.disks, ...inv.sandboxes].filter((x) => n
  * inventory). Everything it does to Archil goes through the guard.
  * @returns {Promise<number>} 0 only if the gate and repro (or run 3) passed and our sandboxes are inactive
  */
-export async function runPlan({ plan, names, binding, dir, tree, target, apiKey, say, stdio = 'inherit' }) {
+export async function runPlan({ plan, names, binding, dir, tree, target, apiKey, say, stdio = 'inherit', scripts = HERE }) {
   const file = (n) => path.join(dir, n);
   const save = (n, data) => writeFileSync(file(n), JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
   const before = await inventory({ target, apiKey });
   say(`before: ${count(before)}`);
   const journal = startJournal(dir, binding, before);
   if (clashes(before, names).length) throw new Error(`plan names already exist: ${JSON.stringify(clashes(before, names))}`);
-  const guard = await startGuard({ target, apiKey, journal, plan: names, before, ...(names.run3 ? { image: RUN3_IMAGE, execLimit: 1 } : {}) });
+  const guard = await startGuard({ target, apiKey, journal, plan: names, before, ...(names.run3 ? { execLimit: 1 } : {}) });
   const summary = { commit: binding.commit, runId: plan.runId, ...(names.run3 ? { run3: null } : { gate: null, repro: null }) };
   const child = (script, ids, imageId, out, minutes, args = []) => new Promise((resolve) => {
     // The child gets no key: only the guard can reach Archil.
-    const p = spawn(process.execPath, [path.join(HERE, script), '--out', file(out), ...args], {
+    const p = spawn(process.execPath, [path.join(scripts, script), '--out', file(out), ...args], {
       stdio,
       env: {
         PATH: process.env.PATH, HOME: process.env.HOME, ARCHIL_API_KEY: 'guarded', ARCHIL_REGION: plan.region,
@@ -209,12 +233,12 @@ export async function runPlan({ plan, names, binding, dir, tree, target, apiKey,
     p.on('close', (code) => { clearTimeout(timer); resolve(code); });
   });
   try {
+    say('building the image…');
+    const api = await createArchilApi({ apiKey: 'guarded', region: plan.region, baseUrl: guard.url });
+    const imageId = await buildSandboxImage(api, { repoRoot: tree, runId: guard.imageNonce });
     if (names.run3) {
-      summary.run3 = await child('security-run3.mjs', plan.run3, RUN3_IMAGE, 'run3.txt', 30, ['--map', file('run3-map.json')]);
+      summary.run3 = await child('security-run3.mjs', plan.run3, imageId, 'run3.txt', 30, ['--map', file('run3-map.json')]);
     } else {
-      say('building the image…');
-      const api = await createArchilApi({ apiKey: 'guarded', region: plan.region, baseUrl: guard.url });
-      const imageId = await buildSandboxImage(api, { repoRoot: tree, runId: guard.imageNonce });
       summary.gate = await child('sandbox-gate.mjs', plan.gate, imageId, 'gate.txt', 30);
       const gateSandboxes = journal.open().filter(({ kind }) => kind === 'sandbox');
       const gateSandbox = gateSandboxes[0];
@@ -242,13 +266,14 @@ export async function runPlan({ plan, names, binding, dir, tree, target, apiKey,
     Object.assign(summary, compare(before, after, journal));
     summary.leftOpen = unverifiedSandboxes(after, journal);
   } catch (err) { summary.inventoryError = err.message; }
+  if (names.run3) summary.run3Evidence = run3Evidence({ file, journal, guard, names });
   save('summary.json', summary);
   say(JSON.stringify(summary, null, 2));
   for (const s of summary.othersStatusChanged ?? []) say(`FLAG: sandbox ${s.name} (${s.id}), not ours, went from ${s.from} to ${s.to} during the run. Not touched.`);
   for (const x of summary.othersGone ?? []) say(`FLAG: ${x.kind} ${x.name} (${x.id}), not ours, disappeared during the run. Not touched by us.`);
   if (summary.leftOpen?.length) say(`LEFT BEHIND, ours: ${JSON.stringify(summary.leftOpen)}. Cleanup needs its own review of ${file('journal.jsonl')}.`);
   journal.close();
-  const passed = names.run3 ? summary.run3 === 0 : summary.gate === 0 && summary.repro === 0;
+  const passed = names.run3 ? summary.run3 === 0 && summary.run3Evidence.length === 0 : summary.gate === 0 && summary.repro === 0;
   return passed && summary.leftOpen?.length === 0 && !summary.unresolvedCreates.some(({ kind }) => kind === 'sandbox') && !summary.inventoryError ? 0 : 1;
 }
 
@@ -292,7 +317,6 @@ async function main() {
 
   const dir = claimRun(v.plan, plan);
   say(`run folder: ${dir}`);
-  if (names.run3) { process.exitCode = await runPlan({ plan, names, binding, dir, target, apiKey, say }); return; }
   const tree = committedTree(git, v.commit);
   try {
     process.exitCode = await runPlan({ plan, names, binding, dir, tree, target, apiKey, say });
