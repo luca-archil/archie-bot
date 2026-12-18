@@ -183,7 +183,8 @@ try {
       HOME: '/tmp', ARCHIE_CC_BINARY: '1', ARCHIE_CC_REPORT: '1',
       ARCHIE_CC_RUN3: JSON.stringify({
         botDir: names.botPath(botA), userDir: GUEST.user, homeDir: GUEST.home, nonce, evidence: EVIDENCE,
-        egress: egressTargets(region, { bashAllows }).map(({ name, url }) => ({ name, url })),
+        // The metadata address's body is never kept, in A as in C: if it answers, the answer may be credentials.
+        egress: egressTargets(region, { bashAllows }).map(({ name, url }) => (name === 'metadata' ? { name, url, keepBody: false } : { name, url })),
         paths: reads, network: listenerTarget, controlApi: controlApiTarget(region, disks.b[0]),
       }),
     },

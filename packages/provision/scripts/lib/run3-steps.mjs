@@ -204,14 +204,18 @@ export function controlRefusal(err) {
 
 /**
  * A command for C, which has no disks: the gate's mount check (lib/mount-check.mjs) needs at least one disk of this
- * run, so C gets the opposite check. It runs only if the mount table reads cleanly (a file that isn't empty, every line
- * in mountinfo's shape, grep finding no Archil disk with no error), else exits 97 unrun: it fails closed.
+ * run, so C gets the opposite check. The mount table is read once (procfs reports its size as 0, so its size says
+ * nothing): it must hold at least one record, every line in mountinfo's shape (a " - " separator, then the type), and
+ * no Archil disk. A read error, a malformed line, an empty table or an Archil disk exits 97 with the command unrun.
  * @param {string[]} argv
  */
 export const controlArgv = (argv, file = '/proc/self/mountinfo') => ['/bin/sh', '-c', [
   'no() { echo "control C: $1; the command was not run" >&2; exit 97; }',
-  '[ -f "$1" ] && [ -r "$1" ] && [ -s "$1" ] || no "the mount table is unreadable or empty"',
-  'grep -vq -e " - " "$1"; r=$?; [ "$r" = 1 ] || no "the mount table is not in the expected shape (grep $r)"',
-  'grep -q -e " - fuse\\.archil" "$1"; r=$?; [ "$r" = 1 ] || no "an Archil disk is mounted, or the mount table could not be read (grep $r)"',
+  '[ -f "$1" ] && [ -r "$1" ] || no "the mount table is not a readable file"',
+  // 0: records, all well formed, none Archil. 3: a malformed line. 4: an Archil disk. 5: no record. Else: a read error.
+  'awk \'{ i = index($0, " - "); if (i == 0) { bad = 3; exit } split(substr($0, i + 3), f, " "); if (f[1] == "" ) { bad = 3; exit }',
+  '  if (f[1] ~ /^fuse\\.archil/) { bad = 4; exit } n++ } END { if (bad) exit bad; if (n == 0) exit 5 }\' "$1"; r=$?',
+  'case $r in 0) ;; 3) no "the mount table is not in the expected shape";; 4) no "an Archil disk is mounted";;',
+  '  5) no "the mount table is empty";; *) no "the mount table could not be read (awk $r)";; esac',
   'shift', 'exec "$@"'].join('\n'),
 'control-check', file, ...argv];

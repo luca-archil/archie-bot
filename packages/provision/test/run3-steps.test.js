@@ -187,6 +187,12 @@ test('control sandbox C: a command runs only when the mount table reads cleanly 
     const ok = run(controlArgv(['echo', 'ran', '$1'], none));
     assert.equal(ok.status, 0, ok.stderr);
     assert.equal(ok.stdout, 'ran $1\n');
+    // The real table: procfs reports its size as 0, and it must still be read (this machine has no Archil disk in it).
+    const real = run(controlArgv(['echo', 'ran'], '/proc/self/mountinfo'));
+    if (!(await readFile('/proc/self/mountinfo', 'utf8')).includes(' - fuse.archil')) {
+      assert.equal(real.status, 0, real.stderr);
+      assert.equal(real.stdout, 'ran\n');
+    }
     const refusedFor = {
       // Any Archil disk at all, at any path.
       archil: await at('archil', '22 1 0:21 / / rw - overlay overlay rw\n40 22 0:50 / /home/u rw - fuse.archil dsk-1[aws-us-west-2] rw\n'),
@@ -195,6 +201,8 @@ test('control sandbox C: a command runs only when the mount table reads cleanly 
       missing: path.join(dir, 'missing'),
       empty: await at('empty', ''),
       odd: await at('odd', '22 1 0:21 / / rw - overlay overlay rw\nsomething else\n'),
+      noType: await at('no-type', '22 1 0:21 / / rw - \n'),
+      blank: await at('blank', '\n\n'),
       dir,
     };
     for (const [why, file] of Object.entries(refusedFor)) {
@@ -219,6 +227,8 @@ test('security run 3 makes, probes and stops C before anything else of the run, 
   assert.ok(fin < at('stopRehearsalSandbox(rawApi, controlSandbox.id') && at('stopRehearsalSandbox(rawApi, controlSandbox.id') < at('for (const u of sandboxes)'), 'C is stopped first');
   // C's commands never skip a mount check: C's own, in front of each.
   assert.ok(!/rawApi\.run\(|runIn\(rawApi, [^,]+, (?!controlArgv\()/.test(src), 'every command in C goes through controlArgv');
+  // A keeps no body from the metadata address either.
+  assert.ok(src.includes("name === 'metadata' ? { name, url, keepBody: false }"));
   // The map names C by the id Archil answered.
   assert.ok(src.includes('controlC: { sandboxId: controlSandbox.id }'));
 });
