@@ -90,7 +90,8 @@ export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500, graceMs = 120_
       await pause();
     }
     const lost = new AbortController();
-    const gone = () => { if (!lost.signal.aborted) lost.abort(new Error("lost the lock on this user's sandbox")); return lost.signal.reason; };
+    // why: what was seen, so a lost lock can be told apart later: refused by the database, or no answer in time.
+    const gone = (why) => { if (!lost.signal.aborted) lost.abort(new Error("lost the lock on this user's sandbox", why && { cause: why })); return lost.signal.reason; };
     let over = false;
     let acting = 0; // changes being made now
     let timer;
@@ -109,7 +110,7 @@ export function createPgLocks(db, { ttlMs = 60_000, pollMs = 500, graceMs = 120_
         new Promise((r) => { setTimeout(r, Math.max(0, giveUpAt() - Date.now())).unref?.(); }),
       ]);
       if (over) return;
-      if (no || Date.now() >= giveUpAt()) gone();
+      if (no || Date.now() >= giveUpAt()) gone(no ? 'the database no longer had it' : `no answer within ${Math.round(ttlMs * 0.8)} ms of the last one`);
       else timer = setTimeout(beat, Math.min(ttlMs / 4, giveUpAt() - Date.now()));
     };
     timer = setTimeout(beat, ttlMs / 4);
