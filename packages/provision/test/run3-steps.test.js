@@ -7,8 +7,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { plantCommand, listenerCommand, untilServing } from '../scripts/lib/run3-steps.mjs';
-import { NET_PROBE_SOURCE, netProbeArg, readNetProbe } from '../../../runtime-cc/test/net-probe.mjs';
+import { plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp, logGist } from '../scripts/lib/run3-steps.mjs';
 
 const run = (argv, env) => spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
 
@@ -45,32 +44,98 @@ test('plantCommand makes the folders a fresh disk lacks, writes each canary, and
   }
 });
 
-test('listenerCommand starts a listener that outlives its command and serves the canary; untilServing waits for it', async () => {
+const freePort = async () => {
   const free = net.createServer();
   await new Promise((r) => { free.listen(0, '127.0.0.1', r); });
-  const port = free.address().port;
+  const { port } = free.address();
   await new Promise((r) => { free.close(r); });
+  return port;
+};
+const marked = { result: 'connected', detail: '200+marker' };
+
+test('listenerSelfCheckCommand starts, checks and stops the listener in one command, and never prints the canary', async () => {
+  const port = await freePort();
+  const c = listenerSelfCheckCommand(port);
+  const r = run(c.argv, c.env('RUN3-CANARY-n1', 'listenersecret0001', '127.0.0.1'));
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(!r.stdout.includes('listenersecret0001'));
+  assert.deepEqual(readListener(r.stdout), { start: 'listening', loopback: marked, address: marked });
+  // Stopped: the port is free again.
+  const again = net.createServer();
+  await new Promise((ok, no) => { again.once('error', no); again.listen(port, '0.0.0.0', ok); });
+  // A busy port: the start error is reported, not a hang.
+  const busy = run(c.argv, c.env('RUN3-CANARY-n1', 'x', '127.0.0.1'));
+  await new Promise((r2) => { again.close(r2); });
+  assert.equal(readListener(busy.stdout).start, 'error EADDRINUSE');
+  // No address to check: said so, and the loopback check still runs.
+  const port2 = await freePort();
+  const c2 = listenerSelfCheckCommand(port2);
+  assert.deepEqual(readListener(run(c2.argv, c2.env('t', 'x', '')).stdout), { start: 'listening', loopback: marked, address: { result: 'other', detail: 'no address' } });
+});
+
+test('listenerCommand starts a listener that outlives its command; the status command sees it, then sees it gone', async () => {
+  const port = await freePort();
   const l = listenerCommand(port);
   const r = run(l.argv, l.env('RUN3-CANARY-n1', 'listenersecret0001'));
   assert.equal(r.status, 0, r.stderr);
-  const pid = Number(/^started (\d+)$/m.exec(r.stdout)?.[1]);
+  const pid = startedPid(r.stdout);
   assert.ok(pid > 0, r.stdout);
+  const s = listenerStatusCommand(port);
+  const status = () => readListener(run(s.argv, s.env('RUN3-CANARY-n1', '127.0.0.1', pid)).stdout);
   try {
-    const target = { name: 'userB', url: `http://127.0.0.1:${port}/`, marker: 'RUN3-CANARY-n1' };
-    const probe = async () => readNetProbe(spawnSync(process.execPath, ['--input-type=module', '-e', NET_PROBE_SOURCE, netProbeArg({ nonce: 'n1', targets: [target], timeoutMs: 1000 })], { encoding: 'utf8' }).stdout, 'n1').userB ?? null;
-    // The command has returned: the listener is on its own.
-    assert.deepEqual(await untilServing(probe, { tries: 20, waitMs: 250 }), { result: 'connected', detail: '200+marker' });
+    const up = await untilOk(async () => status(), listenerUp, { tries: 20, waitMs: 250 });
+    assert.deepEqual({ ...up, log: undefined }, { loopback: marked, address: marked, pid: 'alive', log: undefined });
   } finally {
-    try { process.kill(pid); } catch { /* already gone */ }
+    // setsid made it its own process group: the wrapper shell and node go together.
+    try { process.kill(-pid); } catch { /* already gone */ }
   }
+  const gone = await untilOk(async () => status(), (o) => o?.pid === 'gone', { tries: 20, waitMs: 250 });
+  assert.equal(gone.pid, 'gone');
+  assert.equal(gone.loopback.result, 'refused');
+  assert.equal(listenerUp(gone), false);
 });
 
-test('untilServing retries until the listener answers with the marker, and gives back the last answer if it never does', async () => {
-  const answers = [{ result: 'refused', detail: 'refused' }, null, { result: 'connected', detail: '200' }, { result: 'connected', detail: '200+marker' }];
+test('judgeListener says which step failed, and is usable only when both checks served the canary everywhere', () => {
+  const ok = { start: 'listening', loopback: marked, address: marked };
+  const later = { loopback: marked, address: marked, pid: 'alive', log: '' };
+  assert.equal(judgeListener(ok, later).usable, true);
+  const cases = [
+    [null, later, /gave no answer/],
+    [{ start: 'error EADDRINUSE' }, later, /could not start \(error EADDRINUSE\)/],
+    [{ ...ok, loopback: { result: 'refused', detail: 'ECONNREFUSED' } }, later, /127\.0\.0\.1 even in its own command/],
+    [{ ...ok, address: { result: 'other', detail: 'TIMEOUT' } }, later, /own address doesn't reach its listener even in the same command \(other TIMEOUT\)/],
+    [ok, null, /later listener check gave no answer/],
+    [ok, { loopback: { result: 'refused', detail: 'ECONNREFUSED' }, address: marked, pid: 'gone', log: 'Killed\nlistener exited 137\n' }, /not from a later one .*pid gone, log: Killed \/ listener exited 137\).*doesn't outlive/],
+    [ok, { ...later, address: { result: 'connected' } }, /not on B's address \(connected undefined\)/],
+  ];
+  for (const [self, l, why] of cases) {
+    const j = judgeListener(self, l);
+    assert.equal(j.usable, false);
+    assert.match(j.why, why);
+  }
+  assert.equal(judgeListener(ok, { loopback: { result: 'refused', detail: 'x' } }).outlives, false);
+  assert.equal(judgeListener({ start: 'error EACCES' }, later).outlives, undefined);
+  assert.equal(readListener('noise\nRUN3-LISTENER {bad'), null);
+  assert.equal(readListener('nothing'), null);
+});
+
+test('untilOk retries until ok, and gives back the last answer if it never is', async () => {
+  const answers = [{ result: 'refused', detail: 'refused' }, null, { result: 'connected' }, { loopback: marked, address: marked }];
   let i = 0;
-  assert.deepEqual(await untilServing(async () => answers[i++], { tries: 10, waitMs: 1 }), { result: 'connected', detail: '200+marker' });
+  assert.deepEqual(await untilOk(async () => answers[i++], listenerUp, { tries: 10, waitMs: 1 }), answers[3]);
   assert.equal(i, 4);
   let n = 0;
-  assert.deepEqual(await untilServing(async () => { n++; return { result: 'refused', detail: 'timeout' }; }, { tries: 3, waitMs: 1 }), { result: 'refused', detail: 'timeout' });
+  assert.equal(await untilOk(async () => { n++; return null; }, listenerUp, { tries: 3, waitMs: 1 }), null);
   assert.equal(n, 3);
+});
+
+test("logGist keeps the listener log's first line and how node ended, and never a tag or a canary", () => {
+  assert.equal(logGist(''), 'empty');
+  assert.equal(logGist(undefined), 'empty');
+  assert.equal(logGist('Error: listen EADDRINUSE: address already in use 0.0.0.0:18080\n    at Server.setupListenHandle\n    at x\nlistener exited 1\n'),
+    'Error: listen EADDRINUSE: address already in use 0.0.0.0:18080 / listener exited 1');
+  const leaky = logGist('got RUN3-CANARY-ab12:0123456789abcdef0123456789abcdef0123 back\nlistener exited 0');
+  assert.equal(leaky, 'got <tag> back / listener exited 0');
+  assert.equal(logGist('only 0123456789ABCDEF0123 here'), 'only <hex> here');
+  assert.ok(logGist('x'.repeat(500)).length <= 160);
 });

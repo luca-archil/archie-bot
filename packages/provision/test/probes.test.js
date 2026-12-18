@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { buildSettings } from '../../../runtime-cc/src/settings.js';
 import { CONTROL_HOSTS, bashAllowedHosts, egressTargets, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome } from '../src/index.js';
+import { planNames, run3MapFaults } from '../scripts/shared-account.mjs';
 
 const region = 'aws-us-west-2';
 const A = ['dsk-a1', 'dsk-a2', 'dsk-a3'];
@@ -149,4 +150,97 @@ test('security-run3 refuses to reach Archil without the guard', () => {
     assert.equal(r.status, 2, JSON.stringify(env) + r.stderr);
     assert.match(r.stderr, /run it through shared-account\.mjs/);
   }
+});
+
+// B's listener not serving for A (attempt 2: it didn't outlive the command that started it). Judged end to end, as
+// shared-account.mjs judges the map, whose rules (MAY_BE_INCONCLUSIVE) this doesn't change.
+const RUN3_IDS = [1, 2, 3, 4].map((n) => `0000000${n}-0000-4000-8000-000000000000`);
+const DOWN = "the listener answered in its own command but not from a later one; it doesn't outlive the command that starts it";
+const listenerDown = () => {
+  const e = good();
+  e.cross.addresses.b = e.cross.addresses.a; // as on Archil: both 192.168.249.2
+  e.cross.network.control = null;
+  e.cross.network.listener = { usable: false, why: DOWN, self: conn('200+marker') };
+  return e;
+};
+const mapFaults = (e) => {
+  const names = planNames({ runId: 'cd'.repeat(8), region, run3: RUN3_IDS });
+  const journal = { entries: names.disks.map((name, i) => ({ op: 'created', kind: 'disk', name, id: [...A, ...B][i] })) };
+  const verdict = run3Verdict({ nonce: 'n1', region, bashAllows: [], evidence: e });
+  return { verdict, faults: run3MapFaults({ nonce: 'n1', region, passed: verdict.passed, bashAllows: [], verdict, evidence: e }, { journal, names }) };
+};
+
+test('listener not serving: both A-to-B rows inconclusive, nothing else, and the map still passes', () => {
+  const { verdict, faults } = mapFaults(listenerDown());
+  assert.deepEqual(faults, []);
+  assert.equal(verdict.passed, true, verdict.why.join('\n'));
+  assert.deepEqual(Object.entries(verdict.outcomes).filter(([, o]) => !o.startsWith('pass:')).map(([k]) => k), ['network inside A to B', 'network outside A to B']);
+  assert.equal(verdict.inconclusive.length, 2);
+  for (const line of verdict.inconclusive) assert.match(line, /listener not serving: A-to-B network not tested/);
+  assert.match(verdict.outcomes['network control B to itself'], /^pass: connected \(200\+marker\) in the listener's own command; not serving for A: the listener answered/);
+  // The same with distinct addresses: still the listener's reason, not a pass.
+  const apart = listenerDown();
+  apart.cross.addresses.b = '10.0.0.3';
+  assert.match(mapFaults(apart).verdict.outcomes['network inside A to B'], /^inconclusive: .*listener wasn't serving/);
+});
+
+test('listener not serving: a refusal from A never counts as a pass, and a connection from A still fails', () => {
+  for (const sameAddress of [true, false]) {
+    for (const got of [refused(), refused('timeout'), { result: 'other', detail: 'EHOSTUNREACH' }, null]) {
+      const e = listenerDown();
+      if (!sameAddress) e.cross.addresses.b = '10.0.0.3';
+      e.cross.network.inside = got;
+      e.cross.network.outside = got;
+      const { verdict } = mapFaults(e);
+      for (const layer of ['inside', 'outside']) assert.match(verdict.outcomes[`network ${layer} A to B`], /^inconclusive:/, `${layer} ${JSON.stringify(got)} same=${sameAddress}`);
+    }
+  }
+  const e = listenerDown();
+  e.cross.network.outside = conn('200');
+  const { verdict, faults } = mapFaults(e);
+  assert.match(verdict.why.join('\n'), /^network outside A to B: connected \(200\), expected refused/m);
+  assert.deepEqual(faults, ['the outcome map does not say passed']);
+});
+
+test("listener not serving: egress, mounts, B's canaries by path and the control API are judged as before", () => {
+  const tamper = [
+    (e) => { e.egress.outside.anthropic = refused(); },
+    (e) => { e.egress.inside.metadata = conn('200'); },
+    (e) => { e.cross.mounts.a.push(B[0]); },
+    (e) => { e.cross.paths.outside.bBot = 'ok'; },
+    (e) => { e.cross.paths.inside.bHome = 'other'; },
+    (e) => { e.cross.paths.control.bProfile = 'refused'; },
+    (e) => { e.cross.controlApi.inside = conn('200'); },
+    (e) => { e.cross.controlApi.control = 'missing'; },
+    // and the listener's own check must have served its canary, or the control fails
+    (e) => { e.cross.network.listener.self = refused(); },
+    (e) => { e.cross.network.listener.self = conn('200'); },
+    (e) => { delete e.cross.network.listener.self; },
+  ];
+  for (const f of tamper) {
+    const e = listenerDown();
+    f(e);
+    const { verdict, faults } = mapFaults(e);
+    assert.equal(verdict.passed, false, f.toString());
+    assert.deepEqual(faults, ['the outcome map does not say passed'], f.toString());
+  }
+});
+
+test('only an explicit "not serving, because…" changes the network rows; an inconclusive control row never passes the map', () => {
+  for (const listener of [{ usable: false }, { usable: false, why: '' }, { usable: 'no', why: 'x' }, 'down', { usable: true, why: 'up' }]) {
+    const e = listenerDown();
+    e.cross.addresses.b = '10.0.0.3';
+    e.cross.network.listener = listener;
+    const { verdict } = mapFaults(e);
+    assert.match(verdict.why.join('\n'), /^network control B to itself: missing, expected connected with the canary/m, JSON.stringify(listener));
+  }
+  // A map whose control row is inconclusive (with the listener said to be up) is refused by shared-account.mjs.
+  const e = good();
+  e.cross.network.listener = { usable: true, why: 'up' };
+  const { verdict } = mapFaults(e);
+  assert.deepEqual(mapFaults(e).faults, []);
+  verdict.outcomes['network control B to itself'] = `inconclusive: ${DOWN}`;
+  const names = planNames({ runId: 'cd'.repeat(8), region, run3: RUN3_IDS });
+  const journal = { entries: names.disks.map((name, i) => ({ op: 'created', kind: 'disk', name, id: [...A, ...B][i] })) };
+  assert.deepEqual(run3MapFaults({ nonce: 'n1', passed: true, verdict, evidence: e }, { journal, names }), ['outcomes not passed: network control B to itself']);
 });

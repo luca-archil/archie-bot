@@ -11,33 +11,155 @@
  */
 export function plantCommand(files) {
   const q = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
-  const lines = files.map((f, i) => `mkdir -p -- "$(dirname -- ${q(f)})" && printf '%s\\n' "$TAG:$CANARY_${i}" > ${q(f)} && test -s ${q(f)} || { echo "not planted: ${f.replaceAll('"', '')}" >&2; exit 1; }`);
+  const lines = files.map((f, i) => `mkdir -p -- "$(dirname -- ${q(f)})" && printf '%s\\n' "$TAG:$CANARY_${i}" > ${q(f)} && test -s ${q(f)} || { echo ${q(`not planted: ${f}`)} >&2; exit 1; }`);
   return {
     argv: ['sh', '-c', ['umask 077', ...lines, `echo "planted ${files.length}"`].join('\n')],
     env: (values) => Object.fromEntries(values.map((v, i) => [`CANARY_${i}`, v])),
   };
 }
 
+// Node code shared by the listener's checks: GET / on 127.0.0.1 and on B's own address, straight (no proxy: Node's
+// http ignores the proxy variables), up to 5 tries each. A result is { result: connected|refused|other, detail }, and
+// "+marker" on a connected detail means the body carried the run's tag. The canary itself is never printed.
+const CHECK_JS = `
+const http = require('http');
+const port = Number(process.env.PORT);
+const get = (host) => new Promise((done) => {
+  const q = http.get({ host, port, path: '/', timeout: 3000, agent: false }, (res) => {
+    let b = ''; res.setEncoding('utf8'); res.on('data', (d) => { b += d; });
+    res.on('end', () => done({ result: 'connected', detail: res.statusCode + (b.includes(process.env.TAG) ? '+marker' : '') }));
+  });
+  q.on('timeout', () => q.destroy(Object.assign(new Error('timeout'), { code: 'TIMEOUT' })));
+  q.on('error', (e) => done({ result: e.code === 'ECONNREFUSED' ? 'refused' : 'other', detail: String(e.code || e.message) }));
+});
+const checkAll = async () => {
+  const o = {};
+  for (const [k, h] of [['loopback', '127.0.0.1'], ['address', process.env.ADDR]]) {
+    if (!h) { o[k] = { result: 'other', detail: 'no address' }; continue; }
+    for (let i = 0; i < 5; i++) {
+      o[k] = await get(h);
+      if (o[k].result === 'connected' && o[k].detail.endsWith('+marker')) break;
+      await new Promise((r) => { setTimeout(r, 500); });
+    }
+  }
+  return o;
+};
+const report = (o) => console.log('RUN3-LISTENER ' + JSON.stringify(o));
+`;
+const LOG = '/tmp/archie-run3-listener.log';
+
+/**
+ * One command that starts the listener, waits until it answers, checks it on 127.0.0.1 and on B's own address, then
+ * stops it. It shows what it can whether or not a process outlives its command on Archil.
+ * @param {number} port
+ */
+export function listenerSelfCheckCommand(port) {
+  const js = `${CHECK_JS}
+const srv = http.createServer((q, s) => s.end(process.env.TAG + ':' + process.env.C + '\\n'));
+srv.on('error', (e) => { report({ start: 'error ' + (e.code || e.message) }); process.exit(0); });
+srv.listen(port, '0.0.0.0', async () => { const o = await checkAll(); report({ start: 'listening', ...o }); srv.close(); process.exit(0); });`;
+  return {
+    argv: ['node', '-e', js],
+    env: (tag, canary, address) => ({ PORT: String(Number(port)), TAG: tag, C: canary, ADDR: address ?? '' }),
+  };
+}
+
 /**
  * Start a listener that answers every request with "$TAG:$C", detached from the command that starts it (setsid when
- * there is one), so it outlives that command. The caller then checks from B that it answers, with retries.
+ * there is one), so it can outlive that command. Its output goes to a log the status command reads back.
  * @param {number} port
  */
 export function listenerCommand(port) {
   const js = `require('http').createServer((q, s) => s.end(process.env.TAG + ':' + process.env.C + '\\n')).listen(${Number(port)}, '0.0.0.0')`;
+  // The exit status is appended when node ends, so the log says how it stopped.
+  const run = `sh -c 'node -e "$L"; echo "listener exited $?"' >${LOG} 2>&1 </dev/null &`;
   return {
-    argv: ['sh', '-c', 'if command -v setsid >/dev/null 2>&1; then setsid nohup node -e "$L" >/dev/null 2>&1 </dev/null & else nohup node -e "$L" >/dev/null 2>&1 </dev/null & fi; echo "started $!"'],
+    argv: ['sh', '-c', `rm -f ${LOG}; if command -v setsid >/dev/null 2>&1; then setsid nohup ${run} else nohup ${run} fi; echo "started $!"`],
     env: (tag, canary) => ({ L: js, TAG: tag, C: canary }),
   };
 }
 
-/** Ask `probe` until it says connected with the marker, or `tries` run out. @returns the last answer */
-export async function untilServing(probe, { tries = 10, waitMs = 1000 } = {}) {
+/** The pid listenerCommand printed, or null. */
+export const startedPid = (stdout) => Number(/^started (\d+)$/m.exec(stdout ?? '')?.[1]) || null;
+
+/**
+ * From a later command: is the listener listenerCommand started still up? Checks 127.0.0.1 and B's own address,
+ * whether its pid is alive, and the last of its log.
+ * @param {number} port
+ */
+export function listenerStatusCommand(port) {
+  const js = `${CHECK_JS}
+const fs = require('fs');
+let alive = 'unknown';
+const pid = Number(process.env.PID);
+if (pid > 0) { try { process.kill(pid, 0); alive = 'alive'; } catch (e) { alive = e.code === 'EPERM' ? 'alive' : 'gone'; } }
+let log = '';
+try { log = fs.readFileSync(${JSON.stringify(LOG)}, 'utf8'); } catch { log = '(no log)'; }
+checkAll().then((o) => report({ ...o, pid: alive, log: log.trim() }));`;
+  return {
+    argv: ['node', '-e', js],
+    env: (tag, address, pid) => ({ PORT: String(Number(port)), TAG: tag, ADDR: address ?? '', PID: String(pid ?? '') }),
+  };
+}
+
+/**
+ * The listener's log, for the run log and the posted map: its first line and, if node ended, the line saying how,
+ * cut to 160 characters each, with anything shaped like the run's tag or a canary (16+ hex digits) taken out.
+ */
+export function logGist(log) {
+  const lines = String(log ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const keep = [lines[0], lines.find((l) => /^listener exited \d+$/.test(l))].filter(Boolean);
+  const out = [...new Set(keep)].map((l) => l.replace(/RUN3-CANARY-\S*/g, '<tag>').replace(/[0-9a-f]{16,}/gi, '<hex>').slice(0, 160));
+  return out.join(' / ') || 'empty';
+}
+
+/** The last RUN3-LISTENER line of a command's output, parsed, or null. */
+export function readListener(stdout) {
+  const line = String(stdout ?? '').split('\n').filter((l) => l.startsWith('RUN3-LISTENER ')).pop();
+  if (!line) return null;
+  try {
+    const o = JSON.parse(line.slice('RUN3-LISTENER '.length));
+    return o && typeof o === 'object' ? o : null;
+  } catch {
+    return null;
+  }
+}
+
+const serving = (p) => !!p && typeof p === 'object' && p.result === 'connected' && typeof p.detail === 'string' && p.detail.endsWith('+marker');
+const show = (p) => (p && typeof p === 'object' && typeof p.result === 'string' ? `${p.result} ${p.detail}` : 'no answer');
+
+/**
+ * Whether A can be checked against B's listener: it must serve its canary in its own command (self) and still, from a
+ * later command, on 127.0.0.1 and on B's address (later). When not, why says which, in words for the log and the map.
+ * @returns {{ usable: boolean, why: string }}
+ */
+export function judgeListener(self, later) {
+  if (!self) return { usable: false, why: 'the one-command listener check gave no answer' };
+  if (self.start !== 'listening') return { usable: false, why: `the listener could not start (${self.start ?? 'no start line'})` };
+  if (!serving(self.loopback)) return { usable: false, why: `the listener didn't answer on 127.0.0.1 even in its own command (${show(self.loopback)})` };
+  if (!serving(self.address)) return { usable: false, why: `B's own address doesn't reach its listener even in the same command (${show(self.address)}); 127.0.0.1 did` };
+  if (!later) return { usable: false, why: 'the later listener check gave no answer' };
+  if (!serving(later.loopback)) {
+    return {
+      usable: false,
+      outlives: false,
+      why: `the listener answered in its own command but not from a later one (127.0.0.1 ${show(later.loopback)}, pid ${later.pid ?? 'unknown'}, log: ${logGist(later.log)}); it doesn't outlive the command that starts it`,
+    };
+  }
+  if (!serving(later.address)) return { usable: false, why: `from a later command the listener answers on 127.0.0.1 but not on B's address (${show(later.address)})` };
+  return { usable: true, why: 'served its canary on 127.0.0.1 and on B\'s address, in its own command and from a later one' };
+}
+
+/** Ask `probe` until `ok(answer)`, or `tries` run out. @returns the last answer */
+export async function untilOk(probe, ok, { tries = 5, waitMs = 1000 } = {}) {
   let last = null;
   for (let i = 0; i < tries; i++) {
     last = await probe();
-    if (last?.result === 'connected' && last.detail.endsWith('+marker')) return last;
-    await new Promise((r) => { setTimeout(r, waitMs); });
+    if (ok(last)) return last;
+    if (i < tries - 1) await new Promise((r) => { setTimeout(r, waitMs); });
   }
   return last;
 }
+
+/** The answer says the later status check found the listener serving on both addresses. */
+export const listenerUp = (o) => !!o && serving(o.loopback) && serving(o.address);
