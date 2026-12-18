@@ -77,6 +77,7 @@ for (const mode of ['run', 'change']) {
       id = lease.id;
       p.dead = true;
       await new Promise((r) => { lease.signal.addEventListener('abort', r); });
+      assert.equal(lease.signal.reason.cause, 'no answer within 640 ms of the last one');
       order.push('told');
     });
     await until(() => id);
@@ -87,8 +88,17 @@ for (const mode of ['run', 'change']) {
   });
 }
 
+test('a lock the database no longer has is lost, and says so', async () => {
+  const u = await newUser();
+  await createPgLocks(db, FAST).change(u, async (lease) => {
+    await db.query('UPDATE user_locks SET change_id = NULL WHERE user_id = $1', [u]);
+    await new Promise((r) => { lease.signal.addEventListener('abort', r); });
+    assert.equal(lease.signal.reason.cause, 'the database no longer had it');
+  });
+});
+
 /** Two processes with a provisioner each, on the same Archil and database. */
-async function pair() {
+async function pair(timing = FAST) {
   const userId = await newUser();
   const botId = (await db.query("INSERT INTO bots (user_id, name) VALUES ($1, 'a') RETURNING id", [userId])).rows[0].id;
   const alive = new Set();
@@ -101,7 +111,7 @@ async function pair() {
   });
   const { imageId } = await api.buildImage({ dockerfile: 'FROM x' });
   const process = (conn = db) => createProvisioner({ api, store: createPgStore(db), imageId, approvedImageId: imageId,
-    locks: createPgLocks(conn, FAST), settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
+    locks: createPgLocks(conn, timing), settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
   const first = mortal();
   const [web, worker] = [process(first), process()];
   await web.provisionUser(userId);
@@ -195,7 +205,8 @@ test('a process that loses the lock while a stop is on its way starts nothing af
 });
 
 test('a change that was never answered: the next one looks at the sandbox first, and waits while it is in between', async () => {
-  const w = await pair();
+  // A longer lease than FAST: this test runs a whole bot, and on a busy CI machine 800 ms left too little room to renew.
+  const w = await pair({ ...FAST, ttlMs: 3000 });
   const b2 = await anotherBot(w, 'b');
   const { stopSandbox } = w.api;
   const [box] = [...w.api.sandboxes.values()];
