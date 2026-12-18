@@ -54,7 +54,16 @@ export const controlApiTarget = (region, diskId) => {
 // unmarked: a file there, but not B's (A's own profile index.md is at the same path as B's).
 const PATHS_REFUSED = ['refused', 'empty', 'absent', 'unmarked'];
 const isNet = (p) => p && typeof p === 'object' && typeof p.result === 'string' && typeof p.detail === 'string';
-const showNet = (p) => (isNet(p) ? `${p.result} (${p.detail})` : 'missing');
+// What the probe saw, for the map: result and detail, then its info (TLS code and alert, or status, Server header and
+// the first line of the body, already cleaned by the probe), so a refusal's shape on the wire can be read off the map.
+// Judging only ever uses result and detail: no info makes a row pass.
+const INFO_KEYS = ['tls', 'reason', 'issuer', 'status', 'server', 'body'];
+const showInfo = (i) => {
+  if (!i || typeof i !== 'object') return '';
+  const parts = INFO_KEYS.filter((k) => typeof i[k] === 'string').map((k) => `${k} ${JSON.stringify(i[k].slice(0, 120))}`);
+  return parts.length ? `; ${parts.join(', ')}` : '';
+};
+const showNet = (p) => (isNet(p) ? `${p.result} (${p.detail}${showInfo(p.info)})` : 'missing');
 /** The disk ids in a /proc/self/mountinfo text, as scripts/lib/mount-check.mjs reads them. */
 export function archilDisks(mountinfo) {
   const ids = [];

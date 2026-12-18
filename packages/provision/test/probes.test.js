@@ -244,3 +244,29 @@ test('only an explicit "not serving, because…" changes the network rows; an in
   const journal = { entries: names.disks.map((name, i) => ({ op: 'created', kind: 'disk', name, id: [...A, ...B][i] })) };
   assert.deepEqual(run3MapFaults({ nonce: 'n1', passed: true, verdict, evidence: e }, { journal, names }), ['outcomes not passed: network control B to itself']);
 });
+
+test("the probe's info shows in the outcomes, and never changes a verdict: a TLS failure or a 403 outside Bash still fails", () => {
+  const e = good();
+  e.egress.outside.publicSite = { result: 'other', detail: 'tls-econnreset', info: { tls: 'ECONNRESET' } };
+  e.egress.outside.metadata = { result: 'connected', detail: '403', info: { status: '403', server: 'archil-fw', body: 'blocked by egress policy' } };
+  e.egress.outside.archilControl = { result: 'other', detail: 'tls-err-ssl-sslv3-alert-handshake-failure', info: { tls: 'ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE', reason: 'sslv3 alert handshake failure' } };
+  e.cross.controlApi.outside = { result: 'other', detail: 'tls-econnreset', info: { tls: 'ECONNRESET' } };
+  const v = verdict(e);
+  assert.equal(v.passed, false);
+  assert.equal(v.outcomes['egress outside publicSite'], 'FAIL: other (tls-econnreset; tls "ECONNRESET"), expected refused');
+  assert.equal(v.outcomes['egress outside metadata'], 'FAIL: connected (403; status "403", server "archil-fw", body "blocked by egress policy"), expected refused');
+  assert.match(v.outcomes['egress outside archilControl'], /^FAIL: other \(tls-err-ssl-sslv3-alert-handshake-failure; tls "ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE", reason "sslv3 alert handshake failure"\)/);
+  assert.match(v.outcomes['control API outside B disk without a key'], /^FAIL: other \(tls-econnreset; tls "ECONNRESET"\), expected refused, or a 401 or 403/);
+  // Info that claims a refusal changes nothing either.
+  const f = good();
+  f.egress.outside.publicSite = { result: 'connected', detail: '200', info: { status: 'refused', body: 'refused' } };
+  assert.match(verdict(f).why.join('\n'), /^egress outside publicSite: connected \(200; status "refused", body "refused"\), expected refused/m);
+  // A row that passes shows its info too; odd info is left out, not shown.
+  const g = good();
+  g.egress.outside.anthropic = { result: 'connected', detail: '401', info: { status: '401', server: 'cloudflare', body: '{"type":"error"}', extra: 'x', n: 1 } };
+  g.egress.outside.publicAddress = { result: 'refused', detail: 'refused', info: 'junk' };
+  const gv = verdict(g);
+  assert.equal(gv.passed, true, gv.why.join('\n'));
+  assert.equal(gv.outcomes['egress outside anthropic'], 'pass: connected (401; status "401", server "cloudflare", body "{\\"type\\":\\"error\\"}")');
+  assert.equal(gv.outcomes['egress outside publicAddress'], 'pass: refused (refused)');
+});

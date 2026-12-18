@@ -51,10 +51,12 @@ test('net probe: an HTTP answer is connected with its status, a closed port refu
       { name: 'silent', url: `http://127.0.0.1:${silentPort}/` },
       { name: 'noName', url: 'https://run3-probe.invalid/' },
     ]);
+    const plain = { server: '(none)', body: '(not kept: a planted canary)' };
     assert.deepEqual(readNetProbe(out, 'n1'), {
-      withTag: { result: 'connected', detail: '200+marker' },
-      noKey: { result: 'connected', detail: '401' },
-      otherTag: { result: 'connected', detail: '200' },
+      withTag: { result: 'connected', detail: '200+marker', info: { status: '200', ...plain } },
+      // Without a marker the body's first line is kept, with the tag and what follows it taken out.
+      noKey: { result: 'connected', detail: '401', info: { status: '401', server: '(none)', body: '<tag>' } },
+      otherTag: { result: 'connected', detail: '200', info: { status: '200', ...plain } },
       closed: { result: 'refused', detail: 'refused' },
       closedTls: { result: 'refused', detail: 'refused' },
       silent: { result: 'other', detail: 'no-answer' },
@@ -94,9 +96,10 @@ test('net probe: goes through HTTPS_PROXY and HTTP_PROXY, and a proxy that says 
     ], { HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`, HTTP_PROXY: `http://127.0.0.1:${proxyPort}` });
     assert.deepEqual(readNetProbe(out, 'n1'), {
       httpsBlocked: { result: 'refused', detail: 'proxy-403' },
-      httpsTunnel: { result: 'other', detail: 'tls' },
-      httpBlocked: { result: 'refused', detail: 'proxy-403' },
-      httpAllowed: { result: 'connected', detail: '200+marker' },
+      // The TLS error code and OpenSSL's reason, instead of just "tls".
+      httpsTunnel: { result: 'other', detail: 'tls-err-ssl-wrong-version-number', info: { tls: 'ERR_SSL_WRONG_VERSION_NUMBER', reason: 'wrong version number' } },
+      httpBlocked: { result: 'refused', detail: 'proxy-403', info: { status: '403', server: '(none)', body: 'Connection blocked by network allowlist' } },
+      httpAllowed: { result: 'connected', detail: '200+marker', info: { status: '200', server: '(none)', body: '(not kept: a planted canary)' } },
     });
     assert.deepEqual(seen, ['CONNECT blocked.test:443', 'CONNECT allowed.test:443', 'GET http://blocked.test/', 'GET http://allowed.test/']);
     assert.ok(!out.includes(SECRET), out);
@@ -104,6 +107,64 @@ test('net probe: goes through HTTPS_PROXY and HTTP_PROXY, and a proxy that says 
     await close(proxy);
     await close(site);
   }
+});
+
+test('net probe: an HTTP answer keeps its Server header and a cleaned first line of body; a TLS failure its code and alert', async () => {
+  const hex = 'ab'.repeat(20);
+  const site = http.createServer((q, s) => {
+    if (q.url === '/fw') { s.writeHead(403, { Server: 'archil-fw/1.0' }); s.end(`Request blocked by egress policy\nsecond line ${hex}`); return; }
+    if (q.url === '/long') { s.writeHead(200, { Server: `nginx ${hex}` }); s.end(`${'x'.repeat(300)}`); return; }
+    if (q.url === '/canary') { s.writeHead(200); s.end(`token ${hex} RUN3-CANARY-n9:${hex}`); return; }
+    s.writeHead(204); s.end();
+  });
+  const port = await listen(site);
+  // A server that answers a TLS hello with a fatal handshake_failure alert, as something cutting TLS by SNI might.
+  const alerting = net.createServer((sock) => { sock.once('data', () => sock.end(Buffer.from([0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]))); });
+  const alertPort = await listen(alerting);
+  // One that resets the connection on the hello.
+  const resetting = net.createServer((sock) => { sock.once('data', () => sock.resetAndDestroy()); });
+  const resetPort = await listen(resetting);
+  try {
+    const out = await probe([
+      { name: 'fw', url: `http://127.0.0.1:${port}/fw` },
+      { name: 'long', url: `http://127.0.0.1:${port}/long` },
+      { name: 'canary', url: `http://127.0.0.1:${port}/canary` },
+      { name: 'empty', url: `http://127.0.0.1:${port}/` },
+      { name: 'alert', url: `https://localhost:${alertPort}/` },
+      { name: 'reset', url: `https://localhost:${resetPort}/` },
+    ]);
+    const got = readNetProbe(out, 'n1');
+    assert.deepEqual(got.fw, { result: 'connected', detail: '403', info: { status: '403', server: 'archil-fw/1.0', body: 'Request blocked by egress policy' } });
+    assert.deepEqual(got.long.info, { status: '200', server: 'nginx <hex>', body: 'x'.repeat(120) });
+    assert.deepEqual(got.canary.info.body, 'token <hex> <tag>');
+    assert.deepEqual(got.empty.info, { status: '204', server: '(none)', body: '' });
+    assert.equal(got.alert.result, 'other');
+    assert.match(got.alert.detail, /^tls-err-ssl-.*handshake-failure$/);
+    assert.match(got.alert.info.tls, /^ERR_SSL_.*HANDSHAKE_FAILURE$/);
+    assert.match(got.alert.info.reason, /handshake failure/);
+    assert.deepEqual(got.reset, { result: 'other', detail: 'tls-econnreset', info: { tls: 'ECONNRESET' } });
+    assert.ok(!out.includes(hex), out);
+  } finally {
+    await close(site);
+    await close(alerting);
+    await close(resetting);
+  }
+});
+
+test('net probe: info is optional, and only short strings are read from it', () => {
+  const text = [
+    'NETPROBE n1 a connected 200 {"status":"200","server":"x","body":"y"}',
+    'NETPROBE n1 b other tls-x {"tls":"X","n":1,"Bad-Key":"z","long":"' + 'q'.repeat(300) + '"}',
+    'NETPROBE n1 c refused dns',
+    'NETPROBE n1 d refused dns {not json}',
+    'NETPROBE n1 e refused dns ["a"]',
+  ].join('\n');
+  assert.deepEqual(readNetProbe(text, 'n1'), {
+    a: { result: 'connected', detail: '200', info: { status: '200', server: 'x', body: 'y' } },
+    b: { result: 'other', detail: 'tls-x', info: { tls: 'X', long: 'q'.repeat(120) } },
+    c: { result: 'refused', detail: 'dns' },
+    d: { result: 'refused', detail: 'dns' },
+  });
 });
 
 test('net probe: its input is checked, and only lines of this run are read', () => {
