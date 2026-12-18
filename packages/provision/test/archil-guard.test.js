@@ -5,14 +5,14 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createArchilApi, createProvisioner, createMemoryStore, fileWriteCommand, namesFor, GUEST, RUN_USER, DEFAULT_NETWORK, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from '../src/index.js';
 import { REPO_ROOT } from '../src/image.js';
 import { causeOf, fileInArchive, imageSource, inventory, openJournal, startGuard } from '../scripts/lib/archil-guard.mjs';
-import { claimRun, cleanupRun, compare, loadRun, planNames, runPlan, startJournal, run3Evidence } from '../scripts/shared-account.mjs';
+import { claimRun, cleanupRun, compare, loadRun, planNames, runPlan, startJournal, run3Evidence, run3MapFaults, RUN3_OUTCOMES } from '../scripts/shared-account.mjs';
 import { checkedArgv, uncheckedArgv, MOUNTS_REFUSED } from '../scripts/lib/mount-check.mjs';
 import { startFakeArchil } from './fake-archil-http.mjs';
 
@@ -1305,9 +1305,17 @@ test('guard: a read names one disk or sandbox this run created; no lists, no one
   assert.equal((await raw(w.guard, 'GET', `/api/disks/${ours}`)).status, 200, 'control');
 });
 
+/** A map as QA's harness writes it when every probe passed (canary values already replaced by their names). */
+function goodMap(nonce, a, b) {
+  const outcomes = Object.fromEntries([...RUN3_OUTCOMES, 'egress inside api.anthropic.com', 'egress outside api.anthropic.com'].map((k) => [k, 'pass: ok']));
+  return { nonce, region: 'aws-us-west-2', passed: true, bashAllows: [], verdict: { passed: true, why: [], inconclusive: [], outcomes },
+    evidence: { nonce, layout: 'mounted', bash: 'worked', cross: { disks: { a, b } } } };
+}
+
 /** A stand-in for QA's security-run3.mjs: the same calls through the guard, and the map it writes. */
-const RUN3_STANDIN = (src, { passed = true, seeds = 1 } = {}) => `
+const RUN3_STANDIN = (src, { passed = true, seeds = 1, map: tamper = '' } = {}) => `
 import { writeFileSync } from 'node:fs';
+import { RUN3_OUTCOMES } from ${JSON.stringify(new URL('../scripts/shared-account.mjs', import.meta.url).href)};
 import { createArchilApi, createProvisioner, createMemoryStore, namesFor } from ${JSON.stringify(src)};
 const [userA, botA, userB, botB] = process.env.ARCHIE_IDS.split(',');
 const out = process.argv[process.argv.indexOf('--out') + 1], map = process.argv[process.argv.indexOf('--map') + 1];
@@ -1324,7 +1332,12 @@ for (const u of [userA, userB]) await (await api.run((await store.getUser(u)).sa
 await api.getDisk((await store.getUser(userB)).homeDiskId);
 for (const u of [userA, userB]) await api.stopSandbox((await store.getUser(u)).sandboxId);
 writeFileSync(out, 'RUN 3 ${passed ? 'PASSED' : 'FAILED'}\\n');
-writeFileSync(map, JSON.stringify({ passed: ${passed}, verdict: {}, evidence: {} }));
+const disksOf = async (u, b) => { const x = await store.getUser(u); return [x.homeDiskId, x.profileDiskId, (await store.getBot(b)).diskId]; };
+const m = goodMap('n-1', await disksOf(userA, botA), await disksOf(userB, botB));
+m.passed = ${passed};
+${tamper}
+writeFileSync(map, JSON.stringify(m));
+${goodMap}
 process.exitCode = ${passed ? 0 : 1};
 `;
 
@@ -1361,13 +1374,52 @@ test('rehearsal, run 3: fails when the map does not say passed, the harness is m
   const failed = await rehearse3(t, { passed: false });
   assert.equal(failed.code, 1);
   assert.match(failed.summary.run3Evidence.join('\n'), /does not say passed/);
-  const missing = await rehearse3(t, null);
-  assert.equal(missing.code, 1);
-  assert.match(missing.summary.run3Evidence.join('\n'), /no outcome map/);
+  for (const [tamper, why] of [
+    ['m.verdict = null;', /verdict did not pass/],
+    ['m.verdict.outcomes = {};', /outcomes missing/],
+    ["m.verdict.outcomes['path inside bProfile'] = 'FAIL: read';", /not passed: path inside bProfile/],
+    ['m.evidence = {};', /not from the run/],
+    ['m.evidence.cross.disks.b = m.evidence.cross.disks.b.slice(0, 2);', /disks for B/],
+    ['m.evidence.cross.disks.a = m.evidence.cross.disks.b;', /disks for A/],
+    ['Object.keys(m).forEach((k) => delete m[k]); m.passed = null;', /does not say passed/],
+  ]) {
+    const r = await rehearse3(t, { map: tamper });
+    assert.equal(r.summary.run3, 0, 'the harness itself exited 0');
+    assert.equal(r.code, 1, tamper);
+    assert.match(r.summary.run3Evidence.join('\n'), why, tamper);
+  }
   const twice = await rehearse3(t, { seeds: 2 });
   assert.equal(twice.summary.run3, 0, 'the harness itself said it passed');
   assert.equal(twice.code, 1);
   assert.match(twice.summary.run3Evidence.join('\n'), /refused a request/);
+});
+
+test('rehearsal, run 3: without the harness nothing is read, built or written', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'archie-run3-'));
+  const up = await startFakeArchil({ pageSize: 50 });
+  t.after(async () => { await up.close(); await rm(root, { recursive: true, force: true }); });
+  const plan = { runId: 'ef'.repeat(8), region: 'aws-us-west-2', run3: [randomUUID(), randomUUID(), randomUUID(), randomUUID()] };
+  await mkdir(path.join(root, 'run'));
+  await assert.rejects(runPlan({ plan, names: planNames(plan), binding: {}, dir: path.join(root, 'run'), tree: REPO_ROOT, target: up.url, apiKey: 'real-key',
+    say: () => {}, stdio: 'ignore', scripts: root }), /not in this commit/);
+  assert.equal(up.requests.length, 0);
+  assert.deepEqual(await readdir(path.join(root, 'run')), []);
+});
+
+test('run 3 map: null, empty or unrelated evidence is no evidence', () => {
+  const names = planNames({ runId: 'ab'.repeat(8), region: 'aws-us-west-2', run3: [randomUUID(), randomUUID(), randomUUID(), randomUUID()] });
+  const journal = { entries: names.disks.map((name, i) => ({ op: 'created', kind: 'disk', name, id: `dsk-${i}` })) };
+  const ids = names.disks.map((_, i) => `dsk-${i}`);
+  const map = () => goodMap('n', ids.slice(0, 3), ids.slice(3));
+  assert.deepEqual(run3MapFaults(map(), { journal, names }), []);
+  for (const bad of [null, undefined, 'passed', [], {}, { passed: 'true' }]) assert.deepEqual(run3MapFaults(bad, { journal, names }), ['the outcome map does not say passed'], String(bad));
+  const tamper = (f) => { const m = map(); f(m); return run3MapFaults(m, { journal, names }).join('\n'); };
+  assert.match(tamper((m) => { m.verdict.why = ['x']; }), /verdict did not pass/);
+  assert.match(tamper((m) => { m.verdict.outcomes['network inside A to B'] = 'inconclusive: same address'; }), /^$/, 'A to B may be inconclusive');
+  assert.match(tamper((m) => { m.verdict.outcomes['mounts A has none of B'] = 'inconclusive: x'; }), /not passed: mounts A has none of B/);
+  assert.match(tamper((m) => { delete m.verdict.outcomes['egress outside api.anthropic.com']; }), /missing: egress outside/);
+  assert.match(tamper((m) => { m.evidence.nonce = 'other'; }), /not from the run/);
+  assert.match(tamper((m) => { m.evidence.layout = 'copied'; }), /mounted disks/);
 });
 
 test('run 3 evidence: every planned create, one image, one accepted seed, nothing unresolved, a clean guard', () => {

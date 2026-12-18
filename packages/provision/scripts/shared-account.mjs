@@ -19,7 +19,7 @@
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -185,9 +185,13 @@ function committedTree(git, commit) {
 /** What run 3 must show besides its own exit code. Each entry is a reason it did not pass; none means it did. */
 export function run3Evidence({ file, journal, guard, names }) {
   const why = [];
-  let map = null;
-  try { map = JSON.parse(readFileSync(file('run3-map.json'), 'utf8')); } catch { why.push('no outcome map'); }
-  if (map && (map.passed !== true || !isObject(map.verdict) || !isObject(map.evidence))) why.push('the outcome map does not say passed, with its verdict and evidence');
+  let text = null;
+  try { text = readFileSync(file('run3-map.json'), 'utf8'); } catch { why.push('no outcome map'); }
+  if (text !== null) {
+    let map;
+    try { map = JSON.parse(text); } catch { map = undefined; }
+    why.push(...run3MapFaults(map, { journal, names }));
+  }
   const created = (kind) => journal.entries.filter((e) => e.op === 'created' && e.kind === kind).map((e) => e.name).sort();
   if (JSON.stringify(created('disk')) !== JSON.stringify([...names.disks].sort())) why.push('the disks created are not exactly the planned 6');
   if (JSON.stringify(created('sandbox')) !== JSON.stringify([...names.sandboxes].sort())) why.push('the sandboxes created are not exactly the planned 2');
@@ -201,6 +205,47 @@ export function run3Evidence({ file, journal, guard, names }) {
 }
 const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 
+/** The probes whose outcome run 3 needs; each must be "pass", except A reaching B over the network may be inconclusive. */
+export const RUN3_OUTCOMES = [
+  'mounts A has none of B', 'mounts A only its own', 'mounts control B sees its own', 'network control B to itself',
+  'network inside A to B', 'network outside A to B', 'control API control B disk found',
+  'control API inside B disk without a key', 'control API outside B disk without a key',
+  ...['bHome', 'bProfile', 'bBot'].flatMap((p) => ['control', 'inside', 'outside'].map((l) => `path ${l} ${p}`)),
+];
+const MAY_BE_INCONCLUSIVE = /^network (inside|outside) A to B$/;
+
+/**
+ * Why the harness's outcome map is not positive evidence for this run: it must say passed, with a verdict that passed
+ * every probe above and some egress probes, and evidence of the disks this run recorded for A and B (B's seeded
+ * profile among them), mounted, from the same run as the map.
+ */
+export function run3MapFaults(map, { journal, names }) {
+  if (!isObject(map) || map.passed !== true) return ['the outcome map does not say passed'];
+  const why = [];
+  const { verdict: v, evidence: e } = map;
+  if (!isObject(v) || v.passed !== true || !Array.isArray(v.why) || v.why.length || !isObject(v.outcomes)) why.push('the verdict did not pass, or has no outcomes');
+  else {
+    const outcomes = Object.entries(v.outcomes);
+    const ok = (k, o) => typeof o === 'string' && (o.startsWith('pass:') || (MAY_BE_INCONCLUSIVE.test(k) && o.startsWith('inconclusive:')));
+    const bad = outcomes.filter(([k, o]) => !ok(k, o)).map(([k]) => k);
+    const missing = RUN3_OUTCOMES.filter((k) => !(k in v.outcomes));
+    for (const layer of ['inside', 'outside']) if (!outcomes.some(([k]) => k.startsWith(`egress ${layer} `))) missing.push(`egress ${layer}`);
+    if (bad.length) why.push(`outcomes not passed: ${bad.join(', ')}`);
+    if (missing.length) why.push(`outcomes missing: ${missing.join(', ')}`);
+  }
+  if (!isObject(e) || typeof map.nonce !== 'string' || !map.nonce || e.nonce !== map.nonce) why.push('the evidence is not from the run that wrote the map');
+  else {
+    if (e.layout !== 'mounted' || e.bash !== 'worked') why.push('the evidence was not taken on mounted disks with Bash working');
+    const id = new Map(journal.entries.filter((x) => x.op === 'created' && x.kind === 'disk').map((x) => [x.name, x.id]));
+    const want = { a: names.disks.slice(0, 3).map((n) => id.get(n)), b: names.disks.slice(3).map((n) => id.get(n)) };
+    for (const u of ['a', 'b']) {
+      const got = e.cross?.disks?.[u];
+      if (!Array.isArray(got) || JSON.stringify([...got].sort()) !== JSON.stringify([...want[u]].sort())) why.push(`the evidence's disks for ${u.toUpperCase()} are not the ones recorded for ${u.toUpperCase()}`);
+    }
+  }
+  return why;
+}
+
 const count = (i) => `${i.disks.length} disks, ${i.sandboxes.length} sandboxes (${i.sandboxes.filter((s) => s.status === 'running').length} running)`;
 const clashes = (inv, names) => [...inv.disks, ...inv.sandboxes].filter((x) => names.disks.includes(x.name) || names.sandboxes.includes(x.name));
 
@@ -211,6 +256,7 @@ const clashes = (inv, names) => [...inv.disks, ...inv.sandboxes].filter((x) => n
  */
 export async function runPlan({ plan, names, binding, dir, tree, target, apiKey, say, stdio = 'inherit', scripts = HERE }) {
   const file = (n) => path.join(dir, n);
+  if (names.run3 && !existsSync(path.join(scripts, 'security-run3.mjs'))) throw new Error('security-run3.mjs is not in this commit');
   const save = (n, data) => writeFileSync(file(n), JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
   const before = await inventory({ target, apiKey });
   say(`before: ${count(before)}`);
@@ -315,6 +361,10 @@ async function main() {
     return;
   }
 
+  // Run 3's harness must be in the reviewed commit (HEAD, clean) before the run folder is claimed or anything is built.
+  if (names.run3 && spawnSync('git', ['-C', path.resolve(HERE, '../../..'), 'cat-file', '-e', `${v.commit}:packages/provision/scripts/security-run3.mjs`]).status !== 0) {
+    stop('security-run3.mjs is not in the reviewed commit');
+  }
   const dir = claimRun(v.plan, plan);
   say(`run folder: ${dir}`);
   const tree = committedTree(git, v.commit);
