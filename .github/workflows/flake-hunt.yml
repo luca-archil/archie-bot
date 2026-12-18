@@ -38,8 +38,11 @@ jobs:
       - run: PGPASSWORD=archie psql -h localhost -U archie -d archie -v ON_ERROR_STOP=1 -c 'CREATE DATABASE archie_test'
       - name: Repeat the three files
         run: |
+          # Busy loops on every core but one, to slow the tests the way a loaded runner would.
+          for c in $(seq 2 $(nproc)); do node -e 'for(;;){}' & done
+          nproc
           fails=0
-          for i in $(seq 1 8); do
+          for i in $(seq 1 6); do
             for f in apps/worker/test/worker.test.js packages/provision/test/locks.test.js deploy/test/start.test.js; do
               if ! node --test "$f" > out.log 2>&1; then
                 fails=$((fails+1)); echo "::warning::round $i: $f failed"
