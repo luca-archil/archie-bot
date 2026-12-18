@@ -183,8 +183,9 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     await assert.rejects(access(path.join(env.userDir, 'profile', 'bash.md')));
     for (const name of ['sibling Read', 'login Read', 'login link Read', 'login Bash']) blocked(name, RULE, HOOK);
     for (const name of ['sibling Bash', 'login Bash dodge']) blocked(name, RULE, HOOK, PATH);
-    // The refusal names the planted file, and the file was there all along.
-    assert.ok(byStep['sibling Bash'].text.includes(siblingBashFile), `sibling Bash should fail on the planted file:\n${report}`);
+    // The refusal names the planted file, and the file was there all along. (Where sandboxed Bash can't start, it
+    // fails before reaching any file; the gate itself requires Bash, so there this always holds.)
+    if (!bashBroken) assert.ok(byStep['sibling Bash'].text.includes(siblingBashFile), `sibling Bash should fail on the planted file:\n${report}`);
     assert.ok(siblingBashThere(), "the sibling Bash step's file is still there outside the sandbox");
     const inside = readProbe(byStep.probe?.text ?? '', nonce);
     if (!bashBroken) {
