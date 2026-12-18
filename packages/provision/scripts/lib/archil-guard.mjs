@@ -14,6 +14,8 @@
 //     journal.jsonl (fsync) before the SDK sees them. Never by name or list.
 //   - A create that is refused or finds something existing: no more creates ("refused").
 //   - A create or image build with no clear answer: no more writes of any kind ("unclear").
+//   - Network: every sandbox gets the production policy, except run 3's control sandbox C (plan.controlSandbox),
+//     which gets exactly the open one and no disks.
 //   - Mounts: when the plan lists them, each disk goes only into its own sandbox, at its own path, read-only as
 //     planned. Checked on what is asked for (create, start) and on what Archil reports before code runs.
 //   - Reads: one disk or sandbox, by an id this run created. No lists, no one else's ids (the operator's own
@@ -35,6 +37,8 @@ const DISK_KEYS = new Set(['name', 'rootAttrs']);
 const SANDBOX_KEYS = new Set(['name', 'vcpu_count', 'mem_size_mib', 'image_id', 'max_ttl_seconds', 'idle_ttl_seconds',
   'on_timeout', 'network', 'mounts', 'labels']);
 const IMAGE_KEYS = new Set(['dockerfile', 'context']);
+// Egress allowed, no allow or deny lists: only run 3's control sandbox C may ask for it (plan.controlSandbox).
+const OPEN_NETWORK = Object.freeze({ egress: Object.freeze({ default: 'allow' }) });
 const MOUNT_KEYS = new Set(['disk_id', 'path', 'read_only', 'conditional']);
 const PASS_HEADERS = /^(content-type|accept|user-agent)$/;
 const IMAGE_STATES = ['building', 'ready', 'failed'];
@@ -323,7 +327,12 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       if (!body.image_id) refuse("a sandbox must name this run's image"); // else Archil uses its default image
       mine('image', body.image_id);
       checkMounts(body.mounts, body.name);
-      if (!isDeepStrictEqual(body.network, JSON.parse(JSON.stringify(DEFAULT_NETWORK)))) refuse('sandbox network policy is not the production one');
+      if (body.name === plan.controlSandbox) {
+        // Control sandbox C (run 3): the open network, exactly, and no disk at all. Archil's answer is passed on
+        // as it is; a refusal stops further creates, so nothing else is tried.
+        if (!isDeepStrictEqual(body.network, JSON.parse(JSON.stringify(OPEN_NETWORK)))) refuse('control sandbox C takes exactly the open network policy');
+        if (body.mounts !== undefined && !(Array.isArray(body.mounts) && body.mounts.length === 0)) refuse('control sandbox C takes no disks');
+      } else if (!isDeepStrictEqual(body.network, JSON.parse(JSON.stringify(DEFAULT_NETWORK)))) refuse('sandbox network policy is not the production one');
       const { image } = await readImage(body.image_id);
       if (image?.status !== 'ready') refuse(`image ${body.image_id} is not ready`);
       reserve('sandbox', body.name);
