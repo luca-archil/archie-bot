@@ -14,14 +14,17 @@
 //     journal.jsonl (fsync) before the SDK sees them. Never by name or list.
 //   - A create that is refused or finds something existing: no more creates ("refused").
 //   - A create or image build with no clear answer: no more writes of any kind ("unclear").
+//   - Serverless exec: only on a profile disk this run created, and only the exact command fileWriteCommand
+//     (src/shell.js) makes to write profile/index.md (owner RUN_USER, mode 600, at most 1 KiB). That is how the
+//     operator writes the test profile from outside the sandbox, on the control host the key reaches.
 //   - Everything else (tokens, API keys, network policy of an existing sandbox, ports, shares, branches, disk
-//     users, allowed IPs, serverless exec, forks, billing...) has no route here at all.
+//     users, allowed IPs, any other exec, forks, billing...) has no route here at all.
 import { createServer } from 'node:http';
 import { openSync, writeSync, fsyncSync, closeSync, readFileSync, existsSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomBytes } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import { DEFAULT_NETWORK } from '../../src/index.js';
+import { DEFAULT_NETWORK, RUN_USER, fileWriteCommand } from '../../src/index.js';
 
 const DISK_KEYS = new Set(['name', 'rootAttrs']);
 const SANDBOX_KEYS = new Set(['name', 'vcpu_count', 'mem_size_mib', 'image_id', 'max_ttl_seconds', 'idle_ttl_seconds',
@@ -29,7 +32,6 @@ const SANDBOX_KEYS = new Set(['name', 'vcpu_count', 'mem_size_mib', 'image_id', 
 const IMAGE_KEYS = new Set(['dockerfile', 'context']);
 const MOUNT_KEYS = new Set(['disk_id', 'path', 'read_only', 'conditional']);
 const PASS_HEADERS = /^(content-type|accept|user-agent)$/;
-const FILE_HEADERS = /^(content-type|user-agent|x-archil-(uid|gid|mode))$/;
 const IMAGE_STATES = ['building', 'ready', 'failed'];
 const CLOCK_SKEW_MS = 120_000;
 const ID_RE = { disk: /^dsk-[0-9a-f]{16}$/, sandbox: /^[A-Za-z0-9-]{8,64}$/, image: /^[0-9a-f]{64}$/ };
@@ -117,7 +119,6 @@ export function openJournal(file, { fresh = false } = {}) {
 /**
  * @param {object} o
  * @param {string} o.target    Archil control plane base URL
- * @param {string} o.s3Target  Archil S3 base URL (one PUT of the test profile file)
  * @param {string} o.apiKey
  * @param {ReturnType<typeof openJournal>} o.journal
  * @param {{ disks: string[], profileDisks: string[], sandboxes: string[] }} o.plan   the exact names that may be created
@@ -125,8 +126,9 @@ export function openJournal(file, { fresh = false } = {}) {
  * @param {boolean} [o.cleanupOnly]   no creates, starts or exec
  * @param {number} [o.timeoutMs]
  */
-export async function startGuard({ target, s3Target, apiKey, journal, plan, before, cleanupOnly = false, timeoutMs = 300_000 }) {
+export async function startGuard({ target, apiKey, journal, plan, before, cleanupOnly = false, timeoutMs = 300_000 }) {
   let halted = cleanupOnly ? { level: 'refused', why: 'cleanup only' } : null;
+  const execs = new Set(); // ids of profile writes still running when Archil answered
   const halt = (level, why) => {
     if (halted?.level !== 'unclear') halted = { level, why };
     journal.add({ op: 'halt', level, why });
@@ -352,7 +354,7 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       const given = isObject(data) ? data.upload_headers ?? {} : null;
       const shaped = isObject(data) && data.present === false && typeof data.upload_url === 'string' && isObject(given) && Object.values(given).every((v) => typeof v === 'string');
       const dest = shaped && URL.canParse(data.upload_url) ? new URL(data.upload_url) : null;
-      const control = new Set([new URL(target).host, s3Target && new URL(s3Target).host]);
+      const control = new Set([new URL(target).host, new URL(target.replace('//control.', '//s3.')).host]);
       const testing = new URL(target).protocol === 'http:';
       if (r.status >= 300 || !dest || (!testing && (dest.protocol !== 'https:' || control.has(dest.host)))) {
         halt('unclear', `build context answered HTTP ${r.status} without a usable upload address`);
@@ -379,12 +381,26 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
       else context.done = true;
       return { status: r.status, text: said };
     }
-    if ((m = /^PUT \/s3\/(dsk-[A-Za-z0-9]+)\/profile\/index\.md$/.exec(at))) {
+    if ((m = /^POST \/api\/disks\/(dsk-[A-Za-z0-9]+)\/exec$/.exec(at))) {
       canCreate();
       mine('disk', m[1]);
       if (!plan.profileDisks.includes(journal.nameOf('disk', m[1]))) refuse(`disk ${m[1]} is not a profile disk`);
-      if (raw.length > 1024) refuse('the test profile is small; this is not it');
-      return pass(`${s3Target}${p.slice('/s3'.length)}`, { headers: Object.fromEntries(Object.entries(req.headers).filter(([k]) => FILE_HEADERS.test(k))) });
+      const body = json();
+      onlyKeys(body, new Set(['command']), 'exec');
+      const b64 = typeof body.command === 'string' ? /^printf %s '([A-Za-z0-9+/=]*)' \| base64 -d > /m.exec(body.command)?.[1] : undefined;
+      const text = Buffer.from(b64 ?? '', 'base64');
+      if (b64 === undefined || text.length > 1024) refuse('only the write of the small test profile may run on a disk');
+      if (body.command !== fileWriteCommand('profile/index.md', text.toString('utf8'), { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 })) {
+        refuse('only the write of the small test profile may run on a disk');
+      }
+      const r = await pass(upstream);
+      const id = dataOf(r.text)?.execId;
+      if (r.status === 202 && typeof id === 'string') execs.add(id);
+      return r;
+    }
+    if ((m = /^GET \/api\/exec\/([A-Za-z0-9_-]+)$/.exec(at))) {
+      if (!execs.has(m[1])) refuse(`exec ${m[1]} was not started in this run`);
+      return pass(upstream);
     }
     if ((m = /^POST \/api\/sandboxes\/([A-Za-z0-9-]+)\/(connections|start|stop|pause|resume)$/.exec(at))) {
       canWrite();
@@ -447,7 +463,6 @@ export async function startGuard({ target, s3Target, apiKey, journal, plan, befo
   const base = `http://127.0.0.1:${server.address().port}`;
   return {
     url: base,
-    s3Url: `${base}/s3`,
     /** Put this in the Dockerfile and the build context. */
     imageNonce,
     refused,

@@ -76,7 +76,17 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null, on
       tokens.set(token, m[1]);
       return ok({ endpoint: url.replace('http:', 'ws:') + '/connect', token });
     }
-    if ((m = /^\/(dsk-[^/]+)\/(.+)$/.exec(path)) && method === 'PUT') { await fake.putFile(m[1], m[2], 'x'); return ok({}); }
+    // Serverless exec on a disk: only the file write the client sends (fileWriteCommand), read back from its command.
+    if ((m = /^\/api\/disks\/([^/]+)\/exec$/.exec(path)) && method === 'POST') {
+      const c = String(body?.command);
+      const key = /\nmv -f '[^']+' '([^']+)'$/.exec(c)?.[1];
+      const b64 = /\nprintf %s '([A-Za-z0-9+/=]*)' \| base64 -d > /.exec(c)?.[1];
+      const [, uid, gid] = /\nchown (\d+):(\d+) /.exec(c) ?? [];
+      const mode = /\nchmod ([0-7]+) /.exec(c)?.[1];
+      if (!key || b64 === undefined || !uid || !mode) return ok({ exitCode: 127, stdout: '', stderr: 'not a file write', timing: { totalMs: 1, queueMs: 0, executeMs: 1 } });
+      await fake.putFile(m[1], key, Buffer.from(b64, 'base64').toString('utf8'), { uid: Number(uid), gid: Number(gid), mode: parseInt(mode, 8) });
+      return ok({ exitCode: 0, stdout: '', stderr: '', timing: { totalMs: 1, queueMs: 0, executeMs: 1 } });
+    }
     return { status: 404, json: { success: false, error: `no route ${method} ${path}` } };
   }
   const server = createServer(async (req, res) => {

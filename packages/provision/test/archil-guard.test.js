@@ -9,7 +9,7 @@ import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createArchilApi, createProvisioner, createMemoryStore, namesFor, DEFAULT_NETWORK, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from '../src/index.js';
+import { createArchilApi, createProvisioner, createMemoryStore, fileWriteCommand, namesFor, RUN_USER, DEFAULT_NETWORK, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from '../src/index.js';
 import { REPO_ROOT } from '../src/image.js';
 import { causeOf, fileInArchive, imageSource, inventory, openJournal, startGuard } from '../scripts/lib/archil-guard.mjs';
 import { claimRun, cleanupRun, compare, loadRun, planNames, runPlan, startJournal } from '../scripts/shared-account.mjs';
@@ -32,13 +32,11 @@ async function world(t, { intercept, cleanupOnly } = {}) {
   const before = await inventory({ target: up.url, apiKey: 'real-key' });
   const journalFile = path.join(dir, 'journal.jsonl');
   const journal = openJournal(journalFile);
-  const guard = await startGuard({ target: up.url, s3Target: up.url, apiKey: 'real-key', journal, plan: names, before, cleanupOnly });
-  process.env.ARCHIL_S3_BASE_URL = guard.s3Url;
+  const guard = await startGuard({ target: up.url, apiKey: 'real-key', journal, plan: names, before, cleanupOnly });
   const api = await createArchilApi({ apiKey: 'guarded', region: plan.region, baseUrl: guard.url });
   up.requests.length = 0;
   up.fake.calls.length = 0;
   t.after(async () => {
-    delete process.env.ARCHIL_S3_BASE_URL;
     await guard.close(); await up.close(); journal.close();
     await rm(dir, { recursive: true, force: true });
   });
@@ -50,6 +48,7 @@ async function world(t, { intercept, cleanupOnly } = {}) {
   const image = () => api.buildImage({ dockerfile, contextDir });
   return { up, hook, others, theirs, stopped, plan, names, before, journal, journalFile, guard, api, writes, image, dockerfile, contextDir, dir };
 }
+const PROFILE_WRITE = fileWriteCommand('profile/index.md', '- name: Sam\n', { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 });
 const raw = (guard, method, p, body) => fetch(guard.url + p, { method, body: body === undefined ? undefined : JSON.stringify(body) });
 
 test('guard: a full provision, remount, pause and stop touches only what it created, and the key stays in the guard', async (t) => {
@@ -81,8 +80,9 @@ test('guard: a full provision, remount, pause and stop touches only what it crea
     assert.ok(id ? ours.has(id) : ['/api/disks', '/api/sandboxes', '/api/images', '/api/images/contexts'].includes(r.path), `${r.method} ${r.path}`);
     assert.equal(r.auth, 'Bearer real-key');
   }
-  const put = w.up.requests.find((r) => r.path.endsWith('/profile/index.md'));
-  assert.deepEqual([put.headers['x-archil-uid'], put.headers['x-archil-gid'], put.headers['x-archil-mode']], ['1001', '1001', '600']);
+  const put = w.up.requests.filter((r) => r.path.endsWith('/exec'));
+  assert.deepEqual(put.map((r) => r.body), [{ command: fileWriteCommand('profile/index.md', '- name: Sam\n', { uid: 1001, gid: 1001, mode: 0o600 }) }], 'one exec, the profile write');
+  assert.ok(w.up.fake.calls.some(([op, , key, attrs]) => op === 'putFile' && key === 'profile/index.md' && attrs.mode === 0o600));
   const after = await inventory({ target: w.up.url, apiKey: 'real-key' });
   assert.equal(after.disks.length, 9, 'all pages');
   const diff = compare(w.before, after, w.journal);
@@ -99,7 +99,7 @@ test('guard: every change, exec, pause and delete of something that already exis
   const n = w.writes().length;
   for (const [what, op] of Object.entries({
     deleteDisk: () => w.api.deleteDisk(disk),
-    putFile: () => w.api.putFile(disk, 'profile/index.md', 'x'),
+    putFile: () => w.api.putFile(disk, 'profile/index.md', 'x', { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 }),
     deleteSandbox: () => w.api.deleteSandbox(w.stopped.id),
     stop: () => w.api.stopSandbox(s),
     pause: () => w.api.pauseSandbox(s),
@@ -220,7 +220,7 @@ for (const [kind, { path: route, status, idField, id }] of Object.entries({
       const n = w.writes().length;
       const start = { mounts: [{ disk_id: ours.id, path: '/a', read_only: false }] };
       for (const [method, p, body] of [
-        ['DELETE', `/api/disks/${id}`], ['DELETE', `/api/sandboxes/${id}`], ['PUT', `/s3/${id}/profile/index.md`, {}],
+        ['DELETE', `/api/disks/${id}`], ['DELETE', `/api/sandboxes/${id}`], ['POST', `/api/disks/${id}/exec`, { command: PROFILE_WRITE }],
         ['POST', `/api/sandboxes/${id}/stop`], ['POST', `/api/sandboxes/${id}/pause`], ['POST', `/api/sandboxes/${id}/resume`],
         ['POST', `/api/sandboxes/${id}/connections`], ['POST', `/api/sandboxes/${id}/start`, start],
         ['POST', '/api/sandboxes', { name: w.names.sandboxes[1], image_id: id, mounts: [], network }],
@@ -230,7 +230,7 @@ for (const [kind, { path: route, status, idField, id }] of Object.entries({
       assert.deepEqual(w.writes().slice(n), [], what);
 
       // The id isn't authorised on its own account either, in a later guard that isn't halted.
-      const later = await startGuard({ target: w.up.url, s3Target: w.up.url, apiKey: 'real-key', journal: w.journal, plan: w.names, before: w.before });
+      const later = await startGuard({ target: w.up.url, apiKey: 'real-key', journal: w.journal, plan: w.names, before: w.before });
       t.after(() => later.close());
       for (const [method, p] of [['DELETE', `/api/disks/${id}`], ['DELETE', `/api/sandboxes/${id}`], ['POST', `/api/sandboxes/${id}/stop`]]) {
         assert.match((await (await raw(later, method, p)).json()).error, /was not created by this run/, `${what}: ${method} ${p}`);
@@ -277,9 +277,41 @@ test('guard: names outside the plan, extra settings and account-wide calls have 
     ['PUT', `/api/sandboxes/${w.theirs.id}/network`, {}], ['POST', `/api/sandboxes/${w.theirs.id}/fork`, {}],
     ['DELETE', '/api/disks'], ['DELETE', '/api/sandboxes'], ['DELETE', `/api/disks/${disk}?force=true`],
     ['DELETE', `/api/disks/${disk}/../${w.others[0].id}`], ['DELETE', `/api/disks/${disk}%2F..%2F${w.others[0].id}`],
-    ['PUT', `/s3/${disk}/../${w.others[0].id}/profile/index.md`, {}], ['PUT', '/upload', {}], ['PATCH', `/api/disks/${disk}`, {}],
+    ['POST', `/api/disks/${disk}/../${w.others[0].id}/exec`, { command: PROFILE_WRITE }], ['POST', `/api/disks/${w.others[0].id}/exec`, { command: PROFILE_WRITE }],
+    ['GET', '/api/exec/x1'], ['PUT', `/s3/${disk}/profile/index.md`, {}], ['PUT', '/upload', {}], ['PATCH', `/api/disks/${disk}`, {}],
   ]) assert.equal((await raw(w.guard, method, p, body)).status, 403, `${method} ${p}`);
   assert.deepEqual(w.writes().slice(n), []);
+});
+
+test('guard: on its own profile disk, exec runs only the exact small profile write, and is polled only by its own id', async (t) => {
+  let later = false;
+  const w = await world(t, { intercept: (r) => (later && r.method === 'POST' && r.path.endsWith('/exec')
+    ? { status: 202, json: { success: true, data: { execId: 'x-ours', status: 'running' } } } : null) });
+  const disk = (await w.api.createDisk({ name: w.names.disks[1] })).id; // the gate's profile disk
+  const n = w.writes().length;
+  const attrs = { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 };
+  for (const body of [
+    {}, { command: 'true' }, { command: PROFILE_WRITE, baseImage: 'evil:latest' }, { command: PROFILE_WRITE, network: {} },
+    { command: `${PROFILE_WRITE}\ncat /mnt/archil/profile/index.md` }, { command: `true; ${PROFILE_WRITE}` },
+    { command: fileWriteCommand('profile/other.md', 'x', attrs) }, { command: fileWriteCommand('AGENTS.md', 'x', attrs) },
+    { command: fileWriteCommand('profile/index.md', 'x', { ...attrs, mode: 0o644 }) },
+    { command: fileWriteCommand('profile/index.md', 'x', { ...attrs, uid: 0 }) },
+    { command: fileWriteCommand('profile/index.md', 'x'.repeat(1025), attrs) },
+    { command: PROFILE_WRITE.replace('base64 -d', 'base64 -d -i') },
+  ]) assert.equal((await raw(w.guard, 'POST', `/api/disks/${disk}/exec`, body)).status, 403, JSON.stringify(body).slice(0, 120));
+  assert.deepEqual(w.writes().slice(n), []);
+
+  await w.api.putFile(disk, 'profile/index.md', '- name: Sam\n', attrs);
+  assert.equal(w.up.fake.disks.get(disk).files.get('profile/index.md'), '- name: Sam\n');
+  assert.deepEqual(w.writes().slice(n), [`POST /api/disks/${disk}/exec`]);
+  await assert.rejects(w.api.putFile(disk, 'profile/index.md', 'y'.repeat(2000), attrs), /guard: only the write of the small test profile/);
+  // A write Archil is still running answers 202 with an id; only that id may then be read.
+  later = true;
+  assert.equal((await raw(w.guard, 'POST', `/api/disks/${disk}/exec`, { command: PROFILE_WRITE })).status, 202);
+  assert.equal((await raw(w.guard, 'GET', '/api/exec/x-other')).status, 403);
+  assert.notEqual((await raw(w.guard, 'GET', '/api/exec/x-ours?wait=1')).status, 403);
+  assert.equal((await raw(w.guard, 'GET', '/api/exec/x-ours?user=root')).status, 403);
+  assert.deepEqual(w.guard.refused.filter((r) => !/small test profile|not started in this run|query|is not allowed/.test(r)), []);
 });
 
 test('guard: an image that already exists is never adopted, rebuilt twice or used (Reviewer repro 1)', async (t) => {
@@ -659,7 +691,7 @@ test('guard: the one build request is used up at once: two together send one, an
     w.hook.fn = null;
     for (let i = 0; i < 2; i++) assert.equal((await raw(w.guard, 'POST', '/api/images', body)).status, 403);
     // Not even by a new guard on the same journal, with nothing in memory.
-    const again = await startGuard({ target: w.up.url, s3Target: w.up.url, apiKey: 'real-key', journal: w.journal, plan: w.names, before: w.before });
+    const again = await startGuard({ target: w.up.url, apiKey: 'real-key', journal: w.journal, plan: w.names, before: w.before });
     t.after(() => again.close());
     assert.equal((await raw(again, 'POST', '/api/images', body)).status, 403);
     assert.equal(builds(w).length, 1);
@@ -733,7 +765,7 @@ test('guard: our sandbox is not started, resumed or entered if it mounts or is n
   await refusedAll(/could not be checked/);
   live.name = w.names.sandboxes[0];
   for (const b of [undefined, {}, { mounts: [] }]) assert.match((await (await raw(w.guard, 'POST', `/api/sandboxes/${s.id}/start`, b)).json()).error, /must list its mounts/);
-  assert.match((await (await raw(w.guard, 'PUT', `/s3/${disk.id}/profile/index.md`, {})).json()).error, /not a profile disk/);
+  assert.match((await (await raw(w.guard, 'POST', `/api/disks/${disk.id}/exec`, { command: PROFILE_WRITE })).json()).error, /not a profile disk/);
   assert.deepEqual(w.writes().slice(n), []);
 });
 
@@ -797,7 +829,7 @@ async function diedMidRun(t) {
   const run = path.join(w.dir, 'run-x');
   await mkdir(run);
   const journal = startJournal(run, bound(), w.before);
-  const guard = await startGuard({ target: w.up.url, s3Target: w.up.url, apiKey: 'real-key', journal, plan: w.names, before: w.before });
+  const guard = await startGuard({ target: w.up.url, apiKey: 'real-key', journal, plan: w.names, before: w.before });
   t.after(() => guard.close());
   await writeFile(path.join(w.contextDir, 'archie-run'), guard.imageNonce);
   const api = await createArchilApi({ apiKey: 'guarded', region: w.plan.region, baseUrl: guard.url });
@@ -831,7 +863,7 @@ test('cleanup stops only what this run made, checks every name first, and can cr
   assert.ok(diff.oursLeft.some((e) => e.kind === 'sandbox' && e.status === 'stopped'));
   assert.equal(diff.oursLeft.filter((e) => e.kind === 'disk').length, 2);
   assert.ok(!w.writes().some((x) => x.startsWith('DELETE ')));
-  const guard = await startGuard({ target: w.up.url, s3Target: '', apiKey: 'real-key', journal, plan: w.names, before: w.before, cleanupOnly: true });
+  const guard = await startGuard({ target: w.up.url, apiKey: 'real-key', journal, plan: w.names, before: w.before, cleanupOnly: true });
   t.after(() => guard.close());
   const api = await createArchilApi({ apiKey: 'guarded', region: 'aws-us-west-2', baseUrl: guard.url });
   await assert.rejects(api.createDisk({ name: w.names.disks[3] }), /cleanup only/);
@@ -978,7 +1010,7 @@ async function rehearse(t, { intercept, guest } = {}) {
   const dir = claimRun(planFile, plan);
   const said = [];
   const code = await runPlan({ plan, names: planNames(plan), binding: { planSha256: 'p', commit: 'c', region: plan.region, runId: plan.runId }, dir,
-    tree: REPO_ROOT, target: up.url, s3Target: up.url, apiKey: 'real-key', say: (x) => said.push(x), stdio: 'ignore' });
+    tree: REPO_ROOT, target: up.url, apiKey: 'real-key', say: (x) => said.push(x), stdio: 'ignore' });
   const read = (f) => readFile(path.join(dir, f), 'utf8');
   const summary = JSON.parse(await read('summary.json'));
   const journal = (await read('journal.jsonl')).trim().split('\n').map((l) => JSON.parse(l));

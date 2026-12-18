@@ -9,6 +9,7 @@
 //   - processes run only in a running sandbox (409 otherwise).
 // Every call is recorded in `calls`, so tests can check what was sent (e.g. where the home disk went).
 import { randomUUID, randomBytes } from 'node:crypto';
+import { fileWriteCommand } from './shell.js';
 
 export class FakeArchilError extends Error {
   constructor(status, code, message) {
@@ -89,6 +90,7 @@ export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }), onTerm
     },
     async putFile(id, key, text, attrs) {
       calls.push(['putFile', id, key, attrs]);
+      fileWriteCommand(key, text, attrs); // the real one's checks
       const d = disks.get(id);
       if (!d) throw err(404, 'not_found', `disk ${id} not found`);
       (d.files ??= new Map()).set(key, text);

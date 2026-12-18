@@ -1,16 +1,17 @@
 // The narrow slice of Archil that provisioning uses, over the official `disk` SDK. Everything else in this
 // package talks to this shape only, so tests and the dry-run repro use src/fake-archil.js instead.
 //
-// Deliberately missing: listing disks (we never pick a target by listing; see provisioner.js), serverless
-// exec on a disk (it would mount a disk outside the user's sandbox, and must never be used on a home disk),
-// and disk tokens (Archil mounts disks into sandboxes itself). putFile is for the profile disk and a new bot's
-// AGENTS.md; the provisioner never calls it with a home disk.
+// Deliberately missing: listing disks (we never pick a target by listing; see provisioner.js), any serverless
+// exec on a disk other than putFile's one fixed command (it mounts the disk outside the user's sandbox, and must
+// never be used on a home disk), and disk tokens (Archil mounts disks into sandboxes itself). putFile is for the
+// profile disk and a new bot's AGENTS.md; the provisioner never calls it with a home disk. It goes through exec on
+// the control host, not Archil's S3 endpoint: an API key that is sent only to control.* (as Spindle's is) works.
 //
 // ArchilApi:
 //   createDisk({ name, rootAttrs })            → { id, name }
 //   getDisk(id)                                → { id, name } | null when it doesn't exist
 //   deleteDisk(id)                             → true, or false when it didn't exist
-//   putFile(id, key, text, { uid, gid, mode }) → writes one file on a disk without mounting it
+//   putFile(id, key, text, { uid, gid, mode }) → writes one file on a disk outside the user's sandbox (exec)
 //   createSandbox(spec)                        → SandboxInfo  (spec: name, imageId, vcpuCount, memSizeMiB, mounts,
 //                                                labels, idleTtlSeconds, maxTtlSeconds, network)
 //   getSandbox(id)                             → SandboxInfo | null
@@ -26,7 +27,7 @@
 // SandboxInfo: { id, name, status, labels, mounts: [{ diskId, path, readOnly }] }
 
 import { saidNo, sending } from './locks.js';
-import { shellQuote } from './shell.js';
+import { shellQuote, fileWriteCommand } from './shell.js';
 
 /**
  * Check that the user's lock is still ours right before every request that changes something, the SDK's own resends
@@ -104,7 +105,9 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
       }
     },
     async putFile(id, key, text, { uid, gid, mode } = {}) {
-      await (await client.disks.get(id)).putObject(key, text, { uid, gid, mode, contentType: 'text/plain' });
+      const command = fileWriteCommand(key, text, { uid, gid, mode });
+      const r = await (await client.disks.get(id)).exec(command);
+      if (r.exitCode !== 0) throw new Error(`writing ${key} on disk ${id} exited ${r.exitCode}: ${String(r.stderr).slice(0, 300)}`);
     },
     async createSandbox(spec) {
       // Not waiting in the create call: if the start fails or the wait breaks, the caller still gets the id.
