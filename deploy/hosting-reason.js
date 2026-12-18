@@ -22,6 +22,7 @@ export const REASONS = Object.freeze([
   'SERVICE_EXISTS', // the pending service exists on the owner disk, so the marker stays
   'ADOPT_TOO_RECENT', // adopt runs only an hour or more after the last creation in the sealed record
   'REQUEST_SENT', // the install request may have left: no listing can prove Archil won't still make the service
+  'SECRETS', // the typed live secrets are missing, malformed, reused or the operator key, or the settings aren't live
   'BACKUP_KEY', // update or restore without a valid backup key (backupKey, or a test's ARCHIE_VAULT_KEY) to seal or open the database dump
 ]);
 

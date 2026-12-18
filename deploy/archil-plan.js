@@ -16,11 +16,39 @@ const SERVICE_ENV = new Set([
 // (unchanged since 77cfef8); live create waits for run 3. Bots run on this image only; another needs a new gate run.
 export const GATE_PASSED_IMAGE_ID = '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109';
 const IMAGE_ENV = ['ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID'];
-// Live secrets never pass through the operator: Spindle sends keys only as a header, so in a request body they would
-// be placeholders. Luca types these into the service's environment in the Archil console after create; releases send
-// no env, so they stay (notes/plan/secrets-handoff.md).
+// Live secrets never come from the settings: Spindle sends keys only as a header, so in a request body they would be
+// placeholders. Luca types them after create, at the secrets command's hidden prompts or one-time form (the Archil
+// console has no env editor); releases send no env, so they stay (notes/plan/live-secrets-without-console.md).
 export const CONSOLE_SECRETS = Object.freeze(['ARCHIL_API_KEY', 'ARCHIE_VAULT_KEY', 'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET',
   'SLACK_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN']);
+// The secrets a live Slack archie needs, typed by Luca at the secrets command's hidden prompts (the console has no env
+// editor). Discord stays off until its own handoff. Never in the settings, the record, the plan or any output.
+export const LIVE_SECRETS = Object.freeze(['ARCHIL_API_KEY', 'ARCHIE_VAULT_KEY', 'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET',
+  'SLACK_BOT_TOKEN']);
+const SECRET_SHAPES = {
+  ARCHIL_API_KEY: /^(key-)?[A-Za-z0-9_-]{20,200}$/,
+  ARCHIE_VAULT_KEY: null, // 32 bytes as canonical base64, checked below
+  SLACK_SIGNING_SECRET: /^[A-Za-z0-9]{16,128}$/,
+  SLACK_CLIENT_SECRET: /^[A-Za-z0-9]{16,128}$/,
+  SLACK_BOT_TOKEN: /^xoxb-[A-Za-z0-9-]{10,250}$/,
+};
+/**
+ * The name of the first typed secret that is missing or malformed, or null. Only a name is returned, never a value.
+ * The runtime key must not be the operator key, and no two secrets, nor the seal or backup key, may be the same.
+ */
+export function liveSecretProblem(secrets, cfg) {
+  if (!object(secrets) || Object.keys(secrets).length !== LIVE_SECRETS.length) return 'SECRET_NAMES';
+  for (const name of LIVE_SECRETS) {
+    const value = secrets[name];
+    if (typeof value !== 'string') return name;
+    if (name === 'ARCHIE_VAULT_KEY' ? !sealKeyBytes(value) : !SECRET_SHAPES[name].test(value)) return name;
+  }
+  const operatorKey = cfg.apiKey.replace(/^key-/, '');
+  if (secrets.ARCHIL_API_KEY.replace(/^key-/, '') === operatorKey) return 'ARCHIL_API_KEY';
+  const values = Object.values(secrets);
+  if (new Set(values).size !== values.length || values.some((v) => v === cfg.sealKey || v === cfg.backupKey)) return 'SECRET_REUSED';
+  return null;
+}
 /** True when the service's secrets are typed in the Archil console, not carried in these settings: live with bots. */
 export const consoleHeld = (cfg) => cfg.mode === 'live' && !cfg.healthOnly;
 const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
@@ -190,7 +218,10 @@ export function backupKeyOf(cfg) {
 }
 
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
-  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt'].includes(action)) throw new Error('Unknown hosting action');
+  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets'].includes(action)) throw new Error('Unknown hosting action');
+  if (action === 'secrets' && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
+    throw new Error('Secrets go only to a configured live service with no update in progress');
+  }
   if (action === 'adopt' && (!['app', 'keeper'].includes(state.pending) || 'install' in state || 'installSent' in state)) {
     throw new Error('Adopt only takes a pending service marker from a record that predates the install mark');
   }
@@ -224,6 +255,9 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
     ...(['update', 'restore'].includes(action) ? { backupSeal: cfg.backupKey !== undefined ? 'its own backup key' : 'ARCHIE_VAULT_KEY (test only)' } : {}),
+    ...(action === 'secrets' ? {
+      secrets: `set ${LIVE_SECRETS.join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
+    } : {}),
     ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
     ...(action === 'adopt' ? {
       adopt: `keep this record and every recorded ID; remove the pending ${state.pending} marker only if each recorded resource reads back by ID, name and creation time, no planned name is in use elsewhere, and recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; creates and deletes nothing on Archil`,

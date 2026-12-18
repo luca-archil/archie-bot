@@ -184,6 +184,19 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     await record.write(value);
   }
 
+  // Luca's typed secrets (archil-cli.js secrets): one guarded update of the running revision, then its health check.
+  async function setSecrets(secrets) {
+    const value = await state();
+    if (!value.configured || value.replacementImage) throw new Error('Secrets go only to a configured service with no update in progress');
+    await resources.preflight({ checkNames: false });
+    const app = await getService(value, 'app');
+    if (app.imageId !== value.image) throw new Error('Running image does not match deployment record');
+    const origin = endpoint(app);
+    await resources.setAppSecrets(secrets);
+    if (await ready(value, 'app', value.image, 'start', 'app') !== origin) throw new Error('Service address changed');
+    return { origin, set: Object.keys(secrets).sort() };
+  }
+
   async function status() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
@@ -258,5 +271,5 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { adopted: evidence };
   }
 
-  return { create, update, status, restore, clearPending, adoptPending };
+  return { create, update, status, restore, clearPending, adoptPending, setSecrets };
 }

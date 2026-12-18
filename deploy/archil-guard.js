@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { CONSOLE_SECRETS, consoleHeld, hostingNames, keyless } from './archil-plan.js';
+import { CONSOLE_SECRETS, consoleHeld, hostingNames, keyless, liveSecretProblem, serviceEnv } from './archil-plan.js';
 import { HostingRefusal, refusal } from './hosting-reason.js';
 import { DISK_OWNER, writeDiskFile } from './disk-files.js';
 
@@ -208,6 +208,26 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     await parent.services.update(app.id, options);
   }
 
+  // Live secrets, typed by Luca (deploy/archil-cli.js secrets). Archil doesn't say whether an env update replaces the
+  // service's environment or merges into it, and reads never return env, so this one update resends everything create
+  // set, rebuilt here from the settings and fresh reads (never from the caller), plus the secrets, with the running
+  // image and command: right either way, and nothing else changes.
+  async function setAppSecrets(secrets) {
+    required(consoleHeld(cfg) && liveSecretProblem(secrets, cfg) === null, 'SECRETS');
+    const parent = await disk('data');
+    const app = await service('app');
+    await verifyImage(app.imageId);
+    required(launchCommand(app.command, 'start') && typeof app.hostname === 'string' && /^[a-z0-9.-]+$/i.test(app.hostname));
+    const databaseUrl = await step('DATABASE_CHECK', async () => (await database('database')).connectionString);
+    required(typeof databaseUrl === 'string' && databaseUrl.length > 0, 'DATABASE_CHECK');
+    const env = {
+      ...serviceEnv(cfg), DATABASE_URL: databaseUrl, ...HEALTH_FILES, ARCHIE_WEB_URL: `https://${app.hostname}`,
+      ...(cfg.keeper ? { ARCHIE_KEEPER_URL: `https://${(await service('keeper')).hostname}` } : {}), ARCHIE_WATCH_PEOPLE: '',
+      ...secrets,
+    };
+    await parent.services.update(app.id, { imageId: app.imageId, command: app.command, env });
+  }
+
   const deployment = Object.freeze({
     preflight,
     buildImage,
@@ -219,6 +239,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     installService,
     pendingServiceAbsent,
     updateApp,
+    setAppSecrets,
     // Before any service exists, a recorded image of an older source runs nowhere. It stays recorded as retained
     // (images are never deleted) and the image slot is free for an import of the confirmed source.
     retireUnusedImage() {
