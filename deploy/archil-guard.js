@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { hostingNames, keyless } from './archil-plan.js';
+import { CONSOLE_SECRETS, consoleHeld, hostingNames, keyless } from './archil-plan.js';
 import { HostingRefusal, refusal } from './hosting-reason.js';
 import { DISK_OWNER, writeDiskFile } from './disk-files.js';
 
@@ -201,7 +201,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       required((cfg.healthOnly
         ? !await healthEnv(options.env, ['ARCHIE_WEB_URL', 'ARCHIE_WATCH_PEOPLE', 'ARCHIE_KEEPER_URL'])
           && options.env.ARCHIE_WATCH_PEOPLE === ''
-        : ARCHIL_API_KEY === cfg.runtimeApiKey)
+        : consoleHeld(cfg) ? !CONSOLE_SECRETS.some((name) => name in options.env) : ARCHIL_API_KEY === cfg.runtimeApiKey)
         && options.env.ARCHIE_WEB_URL === `https://${app.hostname}`);
       if (ARCHIE_KEEPER_URL) required(ARCHIE_KEEPER_URL === `https://${(await service('keeper')).hostname}`);
     }

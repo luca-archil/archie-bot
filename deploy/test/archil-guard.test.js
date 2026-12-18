@@ -11,7 +11,7 @@ import { createHostingGuard } from '../archil-guard.js';
 import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
 import { HostingRefusal, REASONS, describeFailure } from '../hosting-reason.js';
-import { GATE_PASSED_IMAGE_ID, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
+import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
 
 const FIXTURE = {
   mode: 'test', deployment: 'rehearsal24', region: 'aws-us-west-2', keeper: true,
@@ -160,9 +160,14 @@ test('the settings and plan keep operator and runtime credentials separate and r
 test('live settings carry the gate-passed sandbox image and their own record seal (pre-live 5)', async () => {
   const sealKey = randomBytes(32).toString('base64');
   const images = { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID };
-  const live = { ...FIXTURE, mode: 'live', deployment: 'live', sealKey, env: images };
+  const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey, env: images };
   assert.deepEqual(parseHostingSettings(JSON.stringify(live)), live);
-  assert.deepEqual(serviceEnv(live), { ...images, ARCHIL_API_KEY: FIXTURE.runtimeApiKey, ARCHIL_REGION: FIXTURE.region }, 'the seal never reaches the service');
+  assert.deepEqual(serviceEnv(live), { ...images, ARCHIL_REGION: FIXTURE.region }, 'no secret and no seal reach the service from here');
+  // Live secrets are typed in the Archil console: settings that carry any of them, or a runtime key, are refused.
+  for (const name of CONSOLE_SECRETS) {
+    assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, env: { ...images, [name]: 'stand-in' } })), /Invalid/, name);
+  }
+  assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, runtimeApiKey: FIXTURE.runtimeApiKey })), /Invalid/);
   const other = 'b'.repeat(64);
   for (const change of [
     { sealKey: undefined }, { env: {} },

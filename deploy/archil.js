@@ -188,7 +188,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
     const app = value.app ? await getService(value, 'app') : null;
-    return { recorded: value, ...(app ? { origin: endpoint(app), serviceStatus: app.status } : {}) };
+    // Env NAMES only, never values: once Luca types secrets in the Archil console, a read of the service may return them.
+    const envNames = app && app.env && typeof app.env === 'object' ? Object.keys(app.env).sort() : undefined;
+    return { recorded: value, ...(app ? { origin: endpoint(app), serviceStatus: app.status, ...(envNames ? { envNames } : {}) } : {}) };
   }
 
   async function restore(backup) {

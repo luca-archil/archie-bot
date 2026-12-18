@@ -35,8 +35,10 @@ const STOP_MS = 27_000; // the worker takes up to 25 s to finish what it is doin
 export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
   const port = Number(env.PORT || 8080);
   const origin = env.ARCHIE_WEB_URL || `http://localhost:${port}`;
+  // Live, the key is typed in the Archil console after create: until then the service starts and answers, with bots
+  // off (the gateway and worker stay closed without the key; packages/core config archil.ready).
   if (env.ARCHIE_SANDBOX_IMAGE_ID?.trim() && env.ARCHIE_SANDBOX_IMAGE_ID.trim() === env.ARCHIE_GATE_PASSED_IMAGE_ID?.trim() && !env.ARCHIL_API_KEY?.trim()) {
-    throw new Error('Bot execution requires ARCHIL_API_KEY');
+    log('bots off: no ARCHIL_API_KEY');
   }
   const stopPeer = env.ARCHIE_KEEPER_URL && startPeerChecks({ url: env.ARCHIE_KEEPER_URL, log });
   const saveLog = diskLogs(env.ARCHIE_LOG_DIR, log);

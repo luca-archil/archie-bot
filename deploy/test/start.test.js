@@ -244,8 +244,14 @@ test('a service that goes unhealthy after startup exits for replacement', async 
   assert.ok(s.lines.some((line) => line.includes('unhealthy for too long')));
 });
 
-test('launcher requires the Archil key for the configured bot image and retains seven days of logs', async (t) => {
-  assert.throws(() => start({ env: { ARCHIE_SANDBOX_IMAGE_ID: 'stand-in', ARCHIE_GATE_PASSED_IMAGE_ID: 'stand-in' } }), /requires ARCHIL_API_KEY/);
+test('without the Archil key the gate image still starts, healthy, with bots off (the key is typed in the console)', async (t) => {
+  const s = await run(t, { ARCHIE_SANDBOX_IMAGE_ID: 'stand-in', ARCHIE_GATE_PASSED_IMAGE_ID: 'stand-in' });
+  await s.ready();
+  assert.equal(await s.health(), 200);
+  assert.ok(s.lines.includes('bots off: no ARCHIL_API_KEY'));
+});
+
+test('launcher retains seven days of logs', async (t) => {
   const folder = await mkdtemp(path.join(os.tmpdir(), 'archie-start-logs-'));
   t.after(() => rm(folder, { recursive: true, force: true }));
   await writeFile(path.join(folder, '2000-01-01.log'), 'old');
