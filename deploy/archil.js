@@ -238,7 +238,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (!['app', 'keeper'].includes(slot) || value[slot] || value.pendingIdentity || 'install' in value || 'installSent' in value) {
       throw new HostingRefusal('PENDING_SLOT');
     }
-    // The install request left after the last recorded creation; a listing taken soon after it proves little.
+    // Only a floor: the install request left at some time after the last recorded creation, and on a resumed run
+    // that can be much later. The approvers give the actual time of the run that sent it (see the plan).
     const last = Math.max(...Object.values(record.entries).map((item) => Date.parse(item.createdAt)));
     if (!(Date.now() - last >= 60 * 60_000)) throw new HostingRefusal('ADOPT_TOO_RECENT');
     await resources.preflight();

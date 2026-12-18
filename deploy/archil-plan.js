@@ -162,7 +162,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     ...(action === 'adopt' ? {
       adopt: `keep this record and every recorded ID; remove the pending ${state.pending} marker only if each recorded resource reads back by ID, name and creation time, no planned name is in use elsewhere, and recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; creates and deletes nothing on Archil`,
       retainedImages: (state.retainedImages ?? []).map((item) => item.id),
-      installRequest: 'unknown: the record predates the install mark; approvers compare with an inventory taken well after the failed run',
+      installRequest: 'unknown: the record predates the install mark; the code waits only an hour after the last recorded creation, so approvers state when the run that sent the request ran and confirm the inventory was taken well after it',
     } : {}),
     ...(action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: 'not sent: the guard refused before the request' } : {}),
   };
