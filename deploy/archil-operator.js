@@ -59,7 +59,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       if (planOnly) return;
       confirmHostingPlan(plan, confirmed);
       const pendingImage = action === 'create' ? 'image' : action === 'update' ? 'replacementImage' : null;
-      if (action === 'clear-pending' ? !['app', 'keeper'].includes(state.pending)
+      if (['clear-pending', 'adopt'].includes(action) ? !['app', 'keeper'].includes(state.pending)
         : state.pending && (state.pending !== pendingImage || !state.entries?.[state.pending])) {
         throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier create needs reconciliation');
       }

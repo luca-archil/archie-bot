@@ -684,3 +684,68 @@ test('a keeper install with wrong settings is refused before any read', async ()
   assert.equal(await refusedWith(guard.deployment.installService('keeper', options)), 'INSTALL_SETTINGS');
   assert.equal(reads, 0);
 });
+
+// The stuck rehearsal record: Archil refused the app install, and the record predates the install mark.
+const legacyStuck = async () => {
+  const f = fixture(HEALTH_ONLY);
+  await assert.rejects(installingWith(f, appOnly(() => {
+    const services = f.disks.get(f.record.entries.data.id).services;
+    const install = services.install;
+    services.install = () => { services.install = install; throw archilAnswer(400, 'bad_request'); };
+  })).create({ ...f.cfg, env: {} }));
+  const { install, ...legacy } = await f.record.read();
+  assert.equal(install.sent, true);
+  await f.record.write(legacy);
+  return { f, legacy: await f.record.read() };
+};
+const adoptPlan = (f, state) => hostingPlan({ action: 'adopt', cfg: f.cfg, state, recordFile: 'r.json', revision: 'r' });
+
+test('adopt keeps an older stuck record and every recorded ID, drops only the pending marker, and changes nothing on Archil', async () => {
+  const { f, legacy } = await legacyStuck();
+  assert.equal(await refusedWith(f.deployment().controller.clearPending()), 'REQUEST_SENT');
+  const plan = adoptPlan(f, legacy);
+  assert.match(plan.adopt, new RegExp(`recorded disk ${legacy.entries.data.id} lists no service named ${f.names.app}; creates and deletes nothing`));
+  assert.deepEqual(plan.recorded.map(([slot]) => slot).sort(), ['backups', 'data', 'database', 'image']);
+  assert.match(plan.installRequest, /^unknown/);
+  assert.notEqual(plan.fingerprint, hostingPlan({ action: 'create', cfg: f.cfg, state: legacy, recordFile: 'r.json', revision: 'r' }).fingerprint);
+
+  const writes = f.writes.length;
+  const { adopted } = await f.deployment().controller.adoptPending();
+  assert.equal(f.writes.length, writes);
+  const after = await f.record.read();
+  assert.deepEqual([after.pending, after.entries, after.retainedImages], [undefined, legacy.entries, legacy.retainedImages]);
+  assert.deepEqual(after.adoptedPending, [adopted]);
+  assert.deepEqual(adopted.verified, Object.entries(legacy.entries).map(([slot, item]) => [slot, item.id]));
+  assert.deepEqual([adopted.diskId, adopted.plannedName, adopted.servicesOnDisk], [legacy.entries.data.id, f.names.app, 0]);
+  assert.equal(await refusedWith(f.deployment().controller.adoptPending()), 'PENDING_SLOT');
+  assert.throws(() => adoptPlan(f, after), /predates the install mark/);
+
+  await f.deployment().controller.create({ ...f.cfg, env: {} });
+  assert.ok([...f.services.values()].some(({ name, imageId }) => name === f.names.app && imageId === legacy.entries.image.id));
+  // The resume makes the app first, reuses every recorded disk, database and image, and deletes nothing.
+  const resumed = f.writes.slice(writes).map(([kind]) => kind);
+  assert.equal(resumed[0], 'create:service');
+  assert.ok(!resumed.some((kind) => kind.startsWith('delete:') || ['create:image', 'create:database'].includes(kind)));
+  assert.deepEqual(Object.fromEntries(Object.entries((await f.record.read()).entries).filter(([slot]) => slot in legacy.entries)), legacy.entries);
+});
+
+test('adopt refuses when a planned service exists, a recorded resource no longer matches, or the record has an install mark', async () => {
+  {
+    const { f, legacy } = await legacyStuck();
+    const data = f.disks.get(legacy.entries.data.id);
+    const made = await data.services.install({ name: f.names.app });
+    assert.ok(['SERVICE_NAME_IN_USE', 'SERVICE_EXISTS'].includes(await refusedWith(f.deployment().controller.adoptPending())));
+    await data.services.delete(made.id);
+    f.disks.get(legacy.entries.backups.id).name = 'someone-elses';
+    assert.equal(await refusedWith(f.deployment().controller.adoptPending()), 'RECORD_MISMATCH');
+    assert.deepEqual(await f.record.read(), legacy);
+  }
+  const f = fixture(HEALTH_ONLY);
+  const sent = await refusedBeforeRequest(f);
+  assert.throws(() => adoptPlan(f, sent), /predates the install mark/);
+  assert.equal(await refusedWith(f.deployment().controller.adoptPending()), 'PENDING_SLOT');
+  await f.record.write({ ...sent, install: { slot: 'app', sent: true, at: new Date(0).toISOString() } });
+  assert.equal(await refusedWith(f.deployment().controller.adoptPending()), 'PENDING_SLOT');
+  await f.record.write({ ...sent, install: undefined, installSent: { slot: 'app', at: new Date(0).toISOString() } });
+  assert.equal(await refusedWith(f.deployment().controller.adoptPending()), 'PENDING_SLOT');
+});

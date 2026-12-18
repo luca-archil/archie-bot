@@ -135,7 +135,10 @@ export function authenticatedRecord(storage, cfg) {
 }
 
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
-  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending'].includes(action)) throw new Error('Unknown hosting action');
+  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt'].includes(action)) throw new Error('Unknown hosting action');
+  if (action === 'adopt' && (!['app', 'keeper'].includes(state.pending) || 'install' in state || 'installSent' in state)) {
+    throw new Error('Adopt only takes a pending service marker from a record that predates the install mark');
+  }
   if (action === 'cleanup' && cfg.mode !== 'test') throw new Error('Cleanup only accepts a test rehearsal');
   if (action === 'clear-pending' && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
   if (action === 'clear-pending' && !(state.install?.slot === state.pending && state.install.sent === false && !state.installSent)) {
@@ -156,6 +159,11 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     runtime: cfg.healthOnly ? 'health-only: no Archil key in the service' : 'runtime Archil key in the service',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
     ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
+    ...(action === 'adopt' ? {
+      adopt: `keep this record and every recorded ID; remove the pending ${state.pending} marker only if each recorded resource reads back by ID, name and creation time, no planned name is in use elsewhere, and recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; creates and deletes nothing on Archil`,
+      retainedImages: (state.retainedImages ?? []).map((item) => item.id),
+      installRequest: 'unknown: the record predates the install mark; approvers compare with an inventory taken well after the failed run',
+    } : {}),
     ...(action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: 'not sent: the guard refused before the request' } : {}),
   };
   // Bind to all settings, including credentials and the exact journal. Only

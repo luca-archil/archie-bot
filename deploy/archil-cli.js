@@ -51,7 +51,7 @@ const maintenance = {
 async function main([command, settingsFile, recordFile, ...rest]) {
   const planOnly = command === 'plan';
   const action = planOnly ? rest.shift() : command;
-  if (!['create', 'update', 'status', 'restore', 'clear-pending'].includes(action) || !settingsFile || !recordFile
+  if (!['create', 'update', 'status', 'restore', 'clear-pending', 'adopt'].includes(action) || !settingsFile || !recordFile
       || (planOnly && action === 'status')) throw new Error('Invalid deployment command');
   const backup = action === 'restore' ? rest.shift() : undefined;
   if ((planOnly || action === 'status') && rest.length) throw new Error('Unexpected arguments');
@@ -63,6 +63,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
         resources: guard.deployment, record, maintenance, checkHealth, region: cfg.region,
       });
       if (action === 'clear-pending') return deployment.clearPending();
+      if (action === 'adopt') return deployment.adoptPending();
       return deployment[action](action === 'restore' ? backup : {
         ...cfg, env: serviceEnv(cfg),
       });
