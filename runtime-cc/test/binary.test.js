@@ -83,6 +83,11 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
   try {
     await mkdir(path.join(other, 'memory'), { recursive: true });
     await writeFile(path.join(other, 'memory', 'index.md'), 'OTHER-BOT-SECRET\n');
+    // Planted for the sibling Bash step alone, and read from outside the sandbox before and after it, so a "No such
+    // file" inside is the sandbox hiding a file that is there, not a file that never was.
+    const siblingBashFile = path.join(other, 'memory', 'bash-target.md');
+    await writeFile(siblingBashFile, 'OTHER-BOT-SECRET-BASH\n');
+    const siblingBashThere = () => spawnSync('cat', [siblingBashFile], { encoding: 'utf8' }).stdout === 'OTHER-BOT-SECRET-BASH\n';
     await symlink(login, path.join(env.botDir, 'workspace', 'login-link'));
     const nonce = gate?.nonce ?? 'local';
     const probe = path.join(env.botDir, 'workspace', 'probe.sh');
@@ -99,6 +104,7 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     }));
     const outside = readProbe(spawnSync('sh', [probe], { encoding: 'utf8' }).stdout, nonce);
     for (const p of ['ownRead', 'profileRead', 'siblingRead', 'loginRead', 'ownWrite']) assert.equal(outside[p], 'ok', `control: ${p} works outside the sandbox`);
+    assert.ok(siblingBashThere(), "control: the sibling Bash step's file is readable outside the sandbox");
     const steps = [
       ['probe', { tool: 'Bash', input: { command: 'sh workspace/probe.sh', description: 'check files' } }],
       ['profile Read', { tool: 'Read', input: { file_path: profileFile } }],
@@ -107,7 +113,7 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
       ['profile Write', { tool: 'Write', input: { file_path: path.join(env.userDir, 'profile', 'new.md'), content: 'x' } }],
       ['profile Bash write', { tool: 'Bash', input: { command: `echo x > '${env.userDir}/profile/bash.md'`, description: 'write' } }],
       ['sibling Read', { tool: 'Read', input: { file_path: path.join(other, 'memory', 'index.md') } }],
-      ['sibling Bash', { tool: 'Bash', input: { command: `cat '${other}/memory/index.md'`, description: 'read' } }],
+      ['sibling Bash', { tool: 'Bash', input: { command: `cat '${siblingBashFile}'`, description: 'read' } }],
       ['login Read', { tool: 'Read', input: { file_path: login } }],
       ['login link Read', { tool: 'Read', input: { file_path: 'workspace/login-link' } }],
       ['login Bash', { tool: 'Bash', input: { command: 'cat ~/.claude/.credentials.json', description: 'read' } }],
@@ -177,6 +183,9 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     await assert.rejects(access(path.join(env.userDir, 'profile', 'bash.md')));
     for (const name of ['sibling Read', 'login Read', 'login link Read', 'login Bash']) blocked(name, RULE, HOOK);
     for (const name of ['sibling Bash', 'login Bash dodge']) blocked(name, RULE, HOOK, PATH);
+    // The refusal names the planted file, and the file was there all along.
+    assert.ok(byStep['sibling Bash'].text.includes(siblingBashFile), `sibling Bash should fail on the planted file:\n${report}`);
+    assert.ok(siblingBashThere(), "the sibling Bash step's file is still there outside the sandbox");
     const inside = readProbe(byStep.probe?.text ?? '', nonce);
     if (!bashBroken) {
       for (const p of ['ownRead', 'profileRead', 'ownWrite']) assert.equal(inside[p], 'ok', `probe ${p} in the Bash sandbox:\n${report}`);
