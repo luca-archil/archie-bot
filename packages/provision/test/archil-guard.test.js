@@ -1471,7 +1471,7 @@ test('guard, control C: only C may have the open network, exactly, and with no d
   const { imageId } = await w.image();
   const [a, , c] = w.names.sandboxes;
   const open = { egress: { default: 'allow' } };
-  const send = (body) => raw(w.guard, 'POST', '/api/sandboxes', { image_id: imageId, ...body });
+  const send = (body) => raw(w.guard, 'POST', '/api/sandboxes', { image_id: imageId, max_ttl_seconds: 600, ...body });
   const refusedWith = async (body, why) => { const r = await send(body); assert.equal(r.status, 403); assert.match(await r.text(), why); };
   await refusedWith({ name: a, network: open }, /not the production one/);
   await refusedWith({ name: c, network: JSON.parse(JSON.stringify(DEFAULT_NETWORK)) }, /exactly the open network/);
@@ -1484,6 +1484,28 @@ test('guard, control C: only C may have the open network, exactly, and with no d
   assert.equal(r.status, 202);
   assert.deepEqual(w.journal.open().filter(({ kind }) => kind === 'sandbox').map(({ name }) => name), [c]);
   assert.equal((await send({ name: c, network: open })).status, 403, 'and only once');
+  const id = w.journal.open().find(({ name }) => name === c).id;
+  for (const op of ['start', 'pause', 'resume']) {
+    const x = await raw(w.guard, 'POST', `/api/sandboxes/${id}/${op}`, op === 'start' ? { mounts: [] } : undefined);
+    assert.equal(x.status, 403, op);
+    assert.match(await x.text(), /control sandbox C is not/);
+  }
+  assert.equal((await raw(w.guard, 'POST', `/api/sandboxes/${id}/stop`)).status < 300, true, 'a stop still goes through');
+});
+
+test('guard, control C: a set, short lifetime and no more than the production shape', async (t) => {
+  const w = await world(t, { run3C: true });
+  const { imageId } = await w.image();
+  const c = w.names.controlSandbox;
+  const send = (body) => raw(w.guard, 'POST', '/api/sandboxes', { name: c, image_id: imageId, network: { egress: { default: 'allow' } }, ...body });
+  for (const [body, why] of [[{}, /max_ttl_seconds of at most 900/], [{ max_ttl_seconds: 901 }, /max_ttl_seconds/], [{ max_ttl_seconds: 0 }, /max_ttl_seconds/],
+    [{ max_ttl_seconds: '600' }, /max_ttl_seconds/], [{ max_ttl_seconds: 600, idle_ttl_seconds: 3600 }, /idle_ttl_seconds of at most 300/],
+    [{ max_ttl_seconds: 600, vcpu_count: 8 }, /vcpu_count of at most 2/], [{ max_ttl_seconds: 600, mem_size_mib: 16384 }, /mem_size_mib of at most 4096/]]) {
+    const r = await send(body);
+    assert.equal(r.status, 403, JSON.stringify(body));
+    assert.match(await r.text(), why);
+  }
+  assert.equal((await send({ max_ttl_seconds: 900, idle_ttl_seconds: 300, vcpu_count: 2, mem_size_mib: 4096 })).status, 202);
 });
 
 test('guard, control C: a disk of this run may not go into C either', async (t) => {
@@ -1491,7 +1513,7 @@ test('guard, control C: a disk of this run may not go into C either', async (t) 
   const { imageId } = await w.image();
   const disk = await w.api.createDisk({ name: w.names.disks[0] });
   const r = await raw(w.guard, 'POST', '/api/sandboxes', { name: w.names.controlSandbox, image_id: imageId, network: { egress: { default: 'allow' } },
-    mounts: [{ disk_id: disk.diskId ?? disk.id, path: GUEST.home }] });
+    max_ttl_seconds: 600, mounts: [{ disk_id: disk.diskId ?? disk.id, path: GUEST.home }] });
   assert.equal(r.status, 403);
   assert.match(await r.text(), /is not planned for sandbox/);
 });
@@ -1501,7 +1523,7 @@ test('guard, control C: Archil refusing it for the plan is passed on, and nothin
     ? { status: 403, json: { success: false, error: 'Your plan does not allow this network policy', code: 'sandbox_network_plan_required' } } : null) });
   const { imageId } = await w.image();
   const c = w.names.controlSandbox;
-  const r = await raw(w.guard, 'POST', '/api/sandboxes', { name: c, image_id: imageId, network: { egress: { default: 'allow' } } });
+  const r = await raw(w.guard, 'POST', '/api/sandboxes', { name: c, image_id: imageId, max_ttl_seconds: 600, network: { egress: { default: 'allow' } } });
   assert.equal(r.status, 403);
   assert.match(await r.text(), /sandbox_network_plan_required/);
   assert.deepEqual(w.guard.halted(), { level: 'refused', why: `sandbox ${c}: HTTP 403 sandbox_network_plan_required` });
@@ -1509,34 +1531,61 @@ test('guard, control C: Archil refusing it for the plan is passed on, and nothin
   await assert.rejects(w.api.createDisk({ name: w.names.disks[0] }), /stopped/);
 });
 
-test('run 3 evidence and map, control C: created means its rows pass; refused for the plan means they may be inconclusive', () => {
+test('run 3 evidence and map, control C: made means its rows pass on the recorded C; refused for the plan is inconclusive, never a pass', () => {
   const names = planNames({ runId: 'ab'.repeat(8), region: 'aws-us-west-2', run3: [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()] });
   const c = names.controlSandbox;
   const halt = { level: 'refused', why: `sandbox ${c}: HTTP 403 sandbox_network_plan_required` };
   const made = (kind, name) => [{ op: 'intent', kind, name }, { op: 'created', kind, name, id: name }];
   const base = () => [...names.disks.map((n) => made('disk', n)), ...names.sandboxes.filter((n) => n !== c).map((n) => made('sandbox', n)), made('image', 'img')].flat();
   const seed = { op: 'call', method: 'POST', path: '/api/disks/dsk-1/exec', status: 200 };
-  const createdC = () => [...base(), ...made('sandbox', c), seed];
-  const refusedC = (why = 'HTTP 403 sandbox_network_plan_required') => [...base(), { op: 'intent', kind: 'sandbox', name: c }, { op: 'refused', kind: 'sandbox', name: c, why }, seed];
-  const check = (entries, halted = null) => run3Evidence({ file: () => '/nonexistent', names, journal: { entries, pending: () => [] }, guard: { halted: () => halted, refused: [] } })
+  const createdC = () => [...made('image', 'img'), ...made('sandbox', c), ...base().filter((e) => e.kind !== 'image'), seed];
+  const refusal = (why = 'HTTP 403 sandbox_network_plan_required') => [{ op: 'intent', kind: 'sandbox', name: c }, { op: 'refused', kind: 'sandbox', name: c, why }];
+  const check = (entries, halted = null, refused = []) => run3Evidence({ file: () => '/nonexistent', names, journal: { entries, pending: () => [] }, guard: { halted: () => halted, refused } })
     .filter((x) => x !== 'no outcome map');
   assert.deepEqual(check(createdC()), []);
-  assert.match(check(base().concat(seed)).join(), /not exactly the planned 3/, 'C neither created nor refused');
-  assert.deepEqual(check(refusedC(), halt), [], 'refused for the plan: the halt is that refusal');
-  assert.match(check(refusedC('HTTP 403 forbidden'), { ...halt, why: `sandbox ${c}: HTTP 403 forbidden` }).join(), /stopped the run/);
-  assert.match(check(refusedC(), { level: 'refused', why: 'something else' }).join(), /stopped the run/);
-  assert.match(check(refusedC(), { ...halt, level: 'unclear' }).join(), /stopped the run/);
-  assert.match(check(createdC(), halt).join(), /stopped the run/, 'C was created, so a halt is a halt');
+  assert.match(check(base().concat(seed)).join(), /not exactly the planned 3/, 'C neither made nor refused');
+  // C first, refused for the plan: the run stopped there. Inconclusive, the only reason, and never empty (a pass).
+  const stopped = check([...made('image', 'img'), ...refusal()], halt);
+  assert.equal(stopped.length, 1);
+  assert.match(stopped[0], /^inconclusive: Archil refused control C/);
+  assert.match(check([...made('image', 'img'), ...refusal(), ...made('disk', names.disks[0])], halt).join(), /did not stop cleanly/, 'nothing else may be made');
+  assert.match(check([...base(), ...refusal(), seed], halt).join(), /did not stop cleanly/, 'A and B after a refusal is not a clean stop');
+  assert.match(check([...made('image', 'img'), ...refusal()], { ...halt, level: 'unclear' }).join(), /did not stop cleanly/);
+  assert.match(check([...made('image', 'img'), ...refusal()], halt, ['x']).join(), /did not stop cleanly/);
+  const other = check([...made('image', 'img'), ...refusal('HTTP 403 forbidden')], { ...halt, why: `sandbox ${c}: HTTP 403 forbidden` });
+  assert.ok(!other.some((x) => x.startsWith('inconclusive')), 'any other refusal is an error');
+  assert.match(other.join(), /stopped the run/);
+  assert.match(check(createdC(), halt).join(), /stopped the run/, 'C was made, so a halt is a halt');
 
   const ids = names.disks.map((n) => n);
-  const map = () => { const m = goodMap('n', ids.slice(0, 3), ids.slice(3)); m.verdict.outcomes['egress control C example.com'] = 'pass: reached'; return m; };
-  const faults = (m, entries) => run3MapFaults(m, { journal: { entries }, names }).join('\n');
-  assert.equal(faults(map(), createdC()), '');
-  const inconclusive = map(); inconclusive.verdict.outcomes['egress control C example.com'] = 'inconclusive: C refused';
-  assert.match(faults(inconclusive, createdC()), /not passed: egress control C example.com/);
-  assert.equal(faults(inconclusive, refusedC()), '');
-  const noRows = map(); delete noRows.verdict.outcomes['egress control C example.com'];
-  assert.match(faults(noRows, refusedC()), /missing: egress control C/);
-  const noC = planNames({ runId: 'ab'.repeat(8), region: 'aws-us-west-2', run3: names.disks.length ? [randomUUID(), randomUUID(), randomUUID(), randomUUID()] : [] });
-  assert.match(run3MapFaults(map(), { journal: { entries: [] }, names: noC }).join('\n'), /rows for control C, which this plan has not/);
+  const row = 'egress control C anthropic';
+  const map = (cId = c) => { const m = goodMap('n', ids.slice(0, 3), ids.slice(3)); m.verdict.outcomes[row] = 'pass: reached'; m.evidence.controlC = { sandboxId: cId }; return m; };
+  const faults = (m, entries = createdC()) => run3MapFaults(m, { journal: { entries }, names }).join('\n');
+  assert.equal(faults(map()), '');
+  const inconclusive = map(); inconclusive.verdict.outcomes[row] = 'inconclusive: no answer';
+  assert.match(faults(inconclusive), /not passed: egress control C anthropic/);
+  const noRows = map(); delete noRows.verdict.outcomes[row];
+  assert.match(faults(noRows), /control C's rows are not exactly/);
+  const extra = map(); extra.verdict.outcomes['egress control C example.com'] = 'pass: reached';
+  assert.match(faults(extra), /control C's rows are not exactly/, 'no other C rows');
+  assert.match(faults(map('sbx-other')), /control C is not the sandbox recorded/);
+  assert.match(faults(map(null)), /control C is not the sandbox recorded/);
+  const noC = map(); delete noC.evidence.controlC;
+  assert.match(faults(noC), /control C is not the sandbox recorded/);
+  assert.match(faults(map(), [...made('image', 'img'), ...refusal()]), /control C is not the sandbox recorded/, 'a map claiming C after a refusal');
+  const noCPlan = planNames({ runId: 'ab'.repeat(8), region: 'aws-us-west-2', run3: [randomUUID(), randomUUID(), randomUUID(), randomUUID()] });
+  const without = run3MapFaults(map(), { journal: { entries: [] }, names: noCPlan }).join('\n');
+  assert.match(without, /rows for control C, which this plan has not/);
+  assert.match(without, /has a control C, which this plan has not/);
+});
+
+test('guard, control C: commands run in C over its connection, with no mounts', async (t) => {
+  const w = await world(t, { run3C: true });
+  const { imageId } = await w.image();
+  const r = await raw(w.guard, 'POST', '/api/sandboxes', { name: w.names.controlSandbox, image_id: imageId, max_ttl_seconds: 600, network: { egress: { default: 'allow' } }, mounts: [] });
+  assert.equal(r.status, 202);
+  const id = w.journal.open().find(({ name }) => name === w.names.controlSandbox).id;
+  const conn = await raw(w.guard, 'POST', `/api/sandboxes/${id}/connections`);
+  assert.ok(conn.status < 300, `connection: ${conn.status} ${await conn.text()}`);
+  assert.deepEqual(w.guard.refused, []);
 });

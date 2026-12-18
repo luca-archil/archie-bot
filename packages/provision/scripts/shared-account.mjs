@@ -191,6 +191,16 @@ function committedTree(git, commit) {
 
 /** What run 3 must show besides its own exit code. Each entry is a reason it did not pass; none means it did. */
 export function run3Evidence({ file, journal, guard, names }) {
+  // C is made first. If Archil refused it for the account's plan, the run stopped there: that is inconclusive, never a
+  // pass, and is the one case where nothing of A or B is expected. Anything else made, or any other stop, is a fault.
+  if (controlRefused(journal, names)) {
+    const made = journal.entries.filter((e) => e.op === 'created' && e.kind !== 'image');
+    const halt = guard.halted();
+    const clean = !made.length && !unresolvedCreates(journal).length && !guard.refused.length
+      && halt?.level === 'refused' && halt.why === `sandbox ${names.controlSandbox}: ${C_REFUSED}`;
+    return [clean ? `inconclusive: Archil refused control C for the account's plan (${C_REFUSED}); nothing else was made`
+      : `control C was refused for the account's plan, but the run did not stop cleanly there`];
+  }
   const why = [];
   let text = null;
   try { text = readFileSync(file('run3-map.json'), 'utf8'); } catch { why.push('no outcome map'); }
@@ -201,16 +211,12 @@ export function run3Evidence({ file, journal, guard, names }) {
   }
   const created = (kind) => journal.entries.filter((e) => e.op === 'created' && e.kind === kind).map((e) => e.name).sort();
   if (JSON.stringify(created('disk')) !== JSON.stringify([...names.disks].sort())) why.push('the disks created are not exactly the planned 6');
-  // C may be missing only because Archil refused it for the account's plan (C_REFUSED); then that refusal is the halt.
-  const cRefused = controlRefused(journal, names);
-  const sandboxesWanted = names.sandboxes.filter((n) => !(cRefused && n === names.controlSandbox));
-  if (JSON.stringify(created('sandbox')) !== JSON.stringify([...sandboxesWanted].sort())) why.push(`the sandboxes created are not exactly the planned ${sandboxesWanted.length}`);
+  if (JSON.stringify(created('sandbox')) !== JSON.stringify([...names.sandboxes].sort())) why.push(`the sandboxes created are not exactly the planned ${names.sandboxes.length}`);
   if (created('image').length !== 1) why.push('not exactly one image');
   if (unresolvedCreates(journal).length) why.push('a create has no clear outcome');
   const seeds = journal.entries.filter((e) => e.op === 'call' && e.method === 'POST' && /\/exec$/.test(e.path));
   if (seeds.length !== 1 || seeds[0].status >= 300) why.push("B's seed was not sent exactly once and accepted");
-  const halt = guard.halted();
-  if (halt && !(cRefused && halt.level === 'refused' && halt.why === `sandbox ${names.controlSandbox}: ${C_REFUSED}`)) why.push('the guard stopped the run');
+  if (guard.halted()) why.push('the guard stopped the run');
   if (guard.refused.length) why.push('the guard refused a request');
   return why;
 }
@@ -224,8 +230,9 @@ export const RUN3_OUTCOMES = [
   ...['bHome', 'bProfile', 'bBot'].flatMap((p) => ['control', 'inside', 'outside'].map((l) => `path ${l} ${p}`)),
 ];
 const MAY_BE_INCONCLUSIVE = /^network (inside|outside) A to B$/;
-/** C's rows: needed whenever C is planned; inconclusive allowed only when Archil refused C for the account's plan. */
+/** C's rows: exactly these, each passed, whenever C was made; none without C. */
 const C_ROW = /^egress control C /;
+export const RUN3_C_OUTCOMES = ['egress control C anthropic'];
 const C_REFUSED = 'HTTP 403 sandbox_network_plan_required';
 // Exact on purpose: any other answer (the code in another field, another status) is a general halt and a failed run,
 // never a pass. Don't loosen it. Archil documents this code in compute/sandboxes/firewall.md (Free plan, HTTP 403).
@@ -248,13 +255,14 @@ export function run3MapFaults(map, { journal, names }) {
   if (!isObject(v) || v.passed !== true || !Array.isArray(v.why) || v.why.length || !isObject(v.outcomes)) why.push('the verdict did not pass, or has no outcomes');
   else {
     const outcomes = Object.entries(v.outcomes);
-    const cRefused = controlRefused(journal, names);
-    const mayBe = (k) => MAY_BE_INCONCLUSIVE.test(k) || (cRefused && C_ROW.test(k));
-    const ok = (k, o) => typeof o === 'string' && (o.startsWith('pass:') || (mayBe(k) && o.startsWith('inconclusive:')));
+    const ok = (k, o) => typeof o === 'string' && (o.startsWith('pass:') || (MAY_BE_INCONCLUSIVE.test(k) && o.startsWith('inconclusive:')));
     const bad = outcomes.filter(([k, o]) => !ok(k, o)).map(([k]) => k);
     const missing = RUN3_OUTCOMES.filter((k) => !(k in v.outcomes));
     for (const layer of ['inside', 'outside']) if (!outcomes.some(([k]) => k.startsWith(`egress ${layer} `))) missing.push(`egress ${layer}`);
-    if (names.controlSandbox && !outcomes.some(([k]) => C_ROW.test(k))) missing.push('egress control C');
+    if (names.controlSandbox) {
+      const got = outcomes.map(([k]) => k).filter((k) => C_ROW.test(k)).sort();
+      if (JSON.stringify(got) !== JSON.stringify([...RUN3_C_OUTCOMES].sort())) why.push(`control C's rows are not exactly: ${RUN3_C_OUTCOMES.join(', ')}`);
+    }
     if (!names.controlSandbox && outcomes.some(([k]) => C_ROW.test(k))) why.push('the map has rows for control C, which this plan has not');
     if (bad.length) why.push(`outcomes not passed: ${bad.join(', ')}`);
     if (missing.length) why.push(`outcomes missing: ${missing.join(', ')}`);
@@ -264,6 +272,11 @@ export function run3MapFaults(map, { journal, names }) {
     if (e.layout !== 'mounted' || e.bash !== 'worked') why.push('the evidence was not taken on mounted disks with Bash working');
     const id = new Map(journal.entries.filter((x) => x.op === 'created' && x.kind === 'disk').map((x) => [x.name, x.id]));
     const want = { a: names.disks.slice(0, 3).map((n) => id.get(n)), b: names.disks.slice(3).map((n) => id.get(n)) };
+    // C's rows must come from the C this run created: the harness names its sandbox id.
+    if (names.controlSandbox) {
+      const cId = journal.entries.find((x) => x.op === 'created' && x.kind === 'sandbox' && x.name === names.controlSandbox)?.id;
+      if (!cId || !isObject(e.controlC) || e.controlC.sandboxId !== cId) why.push("the evidence's control C is not the sandbox recorded for C");
+    } else if (e.controlC !== undefined) why.push('the evidence has a control C, which this plan has not');
     for (const u of ['a', 'b']) {
       const got = e.cross?.disks?.[u];
       if (!Array.isArray(got) || JSON.stringify([...got].sort()) !== JSON.stringify([...want[u]].sort())) why.push(`the evidence's disks for ${u.toUpperCase()} are not the ones recorded for ${u.toUpperCase()}`);
