@@ -3,6 +3,7 @@ import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { HostingRefusal } from './hosting-reason.js';
+import { DISK_OWNER } from './disk-files.js';
 
 
 const dataPath = '/mnt/archil';
@@ -72,7 +73,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   const getDisk = (value, key) => resources.getDisk(key, value[key]);
   const getDatabase = (value, key = 'database') => resources.getDatabase(key, value[key]);
   const getService = (value, key) => resources.getService(key, value[key]);
-  const newDisk = async (key) => (await resources.createDisk(key, { uid: 1000, gid: 1000, mode: 0o700 })).id;
+  const newDisk = async (key) => (await resources.createDisk(key, { ...DISK_OWNER, mode: 0o700 })).id;
   const newDatabase = async (key) => (await resources.createDatabase(key)).id;
   async function ready(value, key, image, entry, phase) {
     const build = revision(image, phase);
@@ -197,6 +198,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (value.restoreComplete === backup) return { diskId: value.restoreDisk, databaseId: value.restoreDatabase };
     if (value.restoreFrom && value.restoreFrom !== backup) throw new Error('Use a separate record to restore another backup');
     const backups = await getDisk(value, 'backups');
+    await maintenance.checkBackup({ backups, backup }); // a wrong key or an incomplete backup, before anything is made
     value.restoreFrom = backup;
     await allocate(value, 'restoreDisk', () => newDisk('restoreDisk'));
     await allocate(value, 'restoreDatabase', () => newDatabase('restoreDatabase'));

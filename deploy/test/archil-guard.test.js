@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -66,8 +67,6 @@ function fixture(overrides = {}) {
       async delete(id) { remove('service', attached, id); services.delete(id); },
     };
     diskInfo.delete = async () => remove('disk', disks, diskInfo.id);
-    diskInfo.getObject = async () => Buffer.from('{}');
-    diskInfo.putObject = async () => { writes.push(['put:disk', diskInfo.id]); };
     return diskInfo;
   }
 
@@ -80,9 +79,22 @@ function fixture(overrides = {}) {
     async list() { return [...disks.values()]; },
     async get(id) { return read(disks, id); },
   } };
+  const fenced = [];
+  const fence = { async hold(untilMs) { fenced.push(untilMs); } };
   const diskControl = {
     // Stands in for Archil's own list, read apart from the SDK's.
     async listServices(id) { return read(disks, id).serviceRecords().map((item) => ({ id: item.id, name: item.name })); },
+    // Files go through the control host, never S3: a read, and one exec per piece of a write (one for these).
+    async readFile(id) { read(disks, id); return Buffer.from('{}'); },
+    async exec(id, command) {
+      read(disks, id);
+      assert.ok(fenced.length > 0, 'the fence is raised before a piece leaves');
+      const clock = `archie-clock ${Math.floor(Date.now() / 1000)}\n`;
+      if (command === 'echo "archie-clock $(date +%s)"') return { exitCode: 0, stdout: clock, stderr: '' };
+      assert.match(command, /^now=\$\(date \+%s\); echo "archie-clock \$now"\nif \[ "\$now" -gt \d+ \]; then .*\nif \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]/);
+      writes.push(['put:disk', id]);
+      return { exitCode: 0, stdout: clock, stderr: '' };
+    },
     async create({ name }) {
       if (refuseDiskCreate) throw new Error('Archil did not confirm a newly created disk');
       return attach(create('disk', disks, { name })).id;
@@ -105,10 +117,10 @@ function fixture(overrides = {}) {
     async get(id) { return read(images, id); },
   };
   const deployment = (next = cfg, journal = record, controllerRecord = journal) => {
-    const guard = createHostingGuard({ archil, postgres, diskControl, imageControl, record: journal, cfg: next });
+    const guard = createHostingGuard({ archil, postgres, diskControl, imageControl, record: journal, cfg: next, fence });
     const controller = createArchilDeployment({
       resources: guard.deployment, record: controllerRecord, region: next.region, checkHealth: async () => true,
-      maintenance: { async migrate() {}, async backup() {}, async restore() {} },
+      maintenance: { async migrate() {}, async backup() {}, async checkBackup() {}, async restore() {} },
     });
     return { guard, controller };
   };
@@ -499,7 +511,7 @@ function installingWith(f, before, cfg = f.cfg, journal = f.record) {
     return guard.deployment.installService(slot, (await before(slot, options)) ?? options);
   } };
   return createArchilDeployment({ resources, record: journal, region: cfg.region, checkHealth: async () => true,
-    maintenance: { async migrate() {}, async backup() {}, async restore() {} } });
+    maintenance: { async migrate() {}, async backup() {}, async checkBackup() {}, async restore() {} } });
 }
 const archilAnswer = (status, code) => Object.assign(
   new Error('install refused: disk dsk-0000feed at svc-postgres-x.example.com, key fake-operator-key'), { status, code });
@@ -760,4 +772,18 @@ test('adopt refuses when a planned service exists, a recorded resource no longer
   assert.equal(await refusedWith(f.deployment().controller.adoptPending()), 'PENDING_SLOT');
   await f.record.write({ ...sent, install: undefined, installSent: { slot: 'app', at: new Date(0).toISOString() } });
   assert.equal(await refusedWith(f.deployment().controller.adoptPending()), 'PENDING_SLOT');
+});
+
+test('update and restore are refused before anything is made when ARCHIE_VAULT_KEY is missing or not 32 bytes', () => {
+  const key = randomBytes(32).toString('base64');
+  const base = { cfg: FIXTURE, state: {}, recordFile: '/private/test.json', revision: 'fixture' };
+  for (const [action, backup] of [['update'], ['restore', '2026-12-18T05-20-41-000Z']]) {
+    for (const env of [{}, { ARCHIE_VAULT_KEY: 'fake-vault' }, { ARCHIE_VAULT_KEY: randomBytes(16).toString('base64') }]) {
+      assert.throws(() => hostingPlan({ ...base, action, backup, cfg: { ...FIXTURE, env } }), (error) => error.reason === 'BACKUP_KEY', action);
+    }
+    // Health-only holds no variables at all, so it can never update or restore: it is rebuilt.
+    assert.throws(() => hostingPlan({ ...base, action, backup, cfg: HEALTH_ONLY }), (error) => error.reason === 'BACKUP_KEY');
+    assert.equal(hostingPlan({ ...base, action, backup, cfg: { ...FIXTURE, env: { ARCHIE_VAULT_KEY: key } } }).action, action);
+  }
+  assert.equal(hostingPlan({ ...base, action: 'create', cfg: HEALTH_ONLY }).action, 'create');
 });

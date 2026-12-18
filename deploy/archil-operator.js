@@ -11,6 +11,7 @@ import { createImageControl } from './archil-image-control.js';
 import { createHostingGuard } from './archil-guard.js';
 import { deploymentRecord } from './archil.js';
 import { HostingRefusal } from './hosting-reason.js';
+import { createExecFence } from './exec-fence.js';
 
 function flock(fd) {
   return new Promise((resolve, reject) => {
@@ -52,6 +53,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
   const lock = await open(`${recordFile}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   try {
     await flock(lock.fd);
+    const fence = createExecFence(`${recordFile}.fence`);
     const state = await record.read();
     if (action !== 'status') {
       const plan = hostingPlan({ action, cfg, state, recordFile, revision, backup });
@@ -59,6 +61,8 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       if (planOnly) return;
       confirmHostingPlan(plan, confirmed);
       const pendingImage = action === 'create' ? 'image' : action === 'update' ? 'replacementImage' : null;
+      // An earlier operator may have died with a write piece still running: let it end before anything is sent.
+      await fence.waitOut();
       if (['clear-pending', 'adopt'].includes(action) ? !['app', 'keeper'].includes(state.pending)
         : state.pending && (state.pending !== pendingImage || !state.entries?.[state.pending])) {
         throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier create needs reconciliation');
@@ -67,10 +71,9 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
     const archil = new Archil({
       region: cfg.region, apiKey: cfg.apiKey, timeout: 30,
       baseUrl: 'https://control.green.us-west-2.aws.prod.archil.com',
-      s3BaseUrl: 'https://s3.green.us-west-2.aws.prod.archil.com',
     });
     const guard = createHostingGuard({
-      archil, postgres: postgres(archil), diskControl: createDiskControl(cfg), imageControl: createImageControl(cfg), record, cfg,
+      archil, postgres: postgres(archil), diskControl: createDiskControl(cfg), imageControl: createImageControl(cfg), record, cfg, fence,
     });
     return await operate({ guard, record, cfg, state });
   } finally { await lock.close(); }

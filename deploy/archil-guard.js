@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { hostingNames, keyless } from './archil-plan.js';
 import { HostingRefusal, refusal } from './hosting-reason.js';
+import { DISK_OWNER, writeDiskFile } from './disk-files.js';
 
 const DISKS = ['data', 'backups', 'keeperDisk', 'restoreDisk'];
 const DATABASES = ['database', 'restoreDatabase'];
@@ -26,7 +27,7 @@ const step = async (reason, run) => {
   try { return await run(); } catch (error) { throw refusal(reason, error); }
 };
 
-export function createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg }) {
+export function createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg, fence }) {
   const names = hostingNames(cfg);
   const expected = (slot, kind) => {
     const item = record.entries[slot];
@@ -254,10 +255,18 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
         : slot === 'backups' && BACKUP_MEMBER.test(key);
       return {
         id: item.id, name: item.name,
-        async getObject(key) { required(permittedKey(key)); return (await disk(slot)).getObject(key); },
+        // Through the control host (files API, exec), never S3: see disk-files.js.
+        async getObject(key) {
+          required(permittedKey(key));
+          return diskControl.readFile((await disk(slot)).id, key);
+        },
         async putObject(key, value) {
           required(slot !== 'data' && permittedKey(key));
-          await (await disk(slot)).putObject(key, value);
+          const { id: diskId } = await disk(slot);
+          required(diskId === id);
+          await writeDiskFile((command) => diskControl.exec(diskId, command), key, value, {
+            owner: DISK_OWNER, fence: fence && ((untilMs) => fence.hold(untilMs)),
+          });
         },
       };
     },
