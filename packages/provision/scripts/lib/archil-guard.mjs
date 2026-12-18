@@ -15,7 +15,8 @@
 //   - A create that is refused or finds something existing: no more creates ("refused").
 //   - A create or image build with no clear answer: no more writes of any kind ("unclear").
 //   - Serverless exec: only on a profile disk this run created, and only the exact command fileWriteCommand
-//     (src/shell.js) makes to write profile/index.md (owner RUN_USER, mode 600, at most 1 KiB). That is how the
+//     (src/shell.js) makes to write profile/index.md (as RUN_USER, mode 600, at most 1 KiB, due to start within
+//     START_WITHIN_S), forwarded as checked JSON with no query. That is how the
 //     operator writes the test profile from outside the sandbox, on the control host the key reaches.
 //   - Everything else (tokens, API keys, network policy of an existing sandbox, ports, shares, branches, disk
 //     users, allowed IPs, any other exec, forks, billing...) has no route here at all.
@@ -24,7 +25,7 @@ import { openSync, writeSync, fsyncSync, closeSync, readFileSync, existsSync } f
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomBytes } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import { DEFAULT_NETWORK, RUN_USER, fileWriteCommand } from '../../src/index.js';
+import { DEFAULT_NETWORK, RUN_USER, START_WITHIN_S, fileWriteCommand } from '../../src/index.js';
 
 const DISK_KEYS = new Set(['name', 'rootAttrs']);
 const SANDBOX_KEYS = new Set(['name', 'vcpu_count', 'mem_size_mib', 'image_id', 'max_ttl_seconds', 'idle_ttl_seconds',
@@ -390,10 +391,15 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       const b64 = typeof body.command === 'string' ? /^printf %s '([A-Za-z0-9+/=]*)' \| base64 -d > /m.exec(body.command)?.[1] : undefined;
       const text = Buffer.from(b64 ?? '', 'base64');
       if (b64 === undefined || text.length > 1024) refuse('only the write of the small test profile may run on a disk');
-      if (body.command !== fileWriteCommand('profile/index.md', text.toString('utf8'), { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 })) {
+      // It must have to start soon: built just now, it can't change the disk after startBy + RUN_LIMIT_S.
+      const startBy = Number(/^if \[ "\$\(date \+%s\)" -gt (\d{1,12}) \]/.exec(body.command)?.[1]);
+      const ahead = startBy - Math.floor(Date.now() / 1000);
+      if (!(ahead >= 0 && ahead <= START_WITHIN_S + 5)) refuse('a disk write must start within a few seconds');
+      if (body.command !== fileWriteCommand('profile/index.md', text.toString('utf8'), { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600, startBy })) {
         refuse('only the write of the small test profile may run on a disk');
       }
-      const r = await pass(upstream, { body: JSON.stringify({ command: body.command }) }); // only what was checked
+      // Only what was checked, and no query: wait belongs on the status request.
+      const r = await pass(`${target}${p}`, { body: JSON.stringify({ command: body.command }) });
       const id = dataOf(r.text)?.execId;
       if (r.status === 202 && typeof id === 'string') execs.add(id);
       return r;

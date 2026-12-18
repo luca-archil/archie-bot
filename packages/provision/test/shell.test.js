@@ -13,8 +13,8 @@ function disk(t) {
   const outside = mkdtempSync(path.join(tmpdir(), 'archie-outside-'));
   writeFileSync(path.join(outside, 'secret'), 'keep');
   t.after(() => { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); });
-  const run = (key, text, mode = 0o600) => {
-    const command = fileWriteCommand(key, text, { ...me, mode });
+  const run = (key, text, mode = 0o600, { startBy = Math.floor(Date.now() / 1000) + 30, owner = me } = {}) => {
+    const command = fileWriteCommand(key, text, { ...owner, mode, startBy });
     assert.ok(command.includes('\ncd -P /mnt/archil\n'));
     return spawnSync('sh', ['-c', command.replace('\ncd -P /mnt/archil\n', `\ncd -P '${root}'\n`)], { encoding: 'utf8' });
   };
@@ -55,4 +55,17 @@ test('the write command follows no link and writes into no folder', (t) => {
     if (what === 'file is a folder') assert.deepEqual(readdirSync(path.join(d.root, 'profile/index.md')), [], what);
     if (lstatSync(path.join(d.root, 'profile')).isDirectory()) assert.ok(readdirSync(path.join(d.root, 'profile')).every((n) => !n.startsWith('.archie-')), what);
   }
+});
+
+test('the write command does nothing once it is too late to start, or as anyone but the owner it cannot become', (t) => {
+  const late = disk(t);
+  const r = late.run('profile/index.md', 'late\n', 0o600, { startBy: Math.floor(Date.now() / 1000) - 1 });
+  assert.equal(r.status, 4, r.stderr);
+  assert.match(r.stderr, /^archie: too late/);
+  assert.deepEqual(readdirSync(late.root), []);
+  if (me.uid === 0) return; // root can become anyone
+  const other = disk(t);
+  const o = other.run('profile/index.md', 'x\n', 0o600, { owner: { uid: me.uid + 1, gid: me.gid } });
+  assert.notEqual(o.status, 0, 'cannot switch user, so it must not write');
+  assert.deepEqual(readdirSync(other.root), []);
 });

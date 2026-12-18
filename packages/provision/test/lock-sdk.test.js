@@ -123,6 +123,28 @@ test('a file write is checked too, and reads are not', async () => {
   server.closeAllConnections(); server.close();
 });
 
+test('a file write whose end was not seen keeps the lock: Archil may still run it', async () => {
+  const { sending } = await import('../src/locks.js');
+  let end = 'failed';
+  const server = http.createServer((req, res) => {
+    const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.method === 'POST' && req.url.startsWith('/api/disks/')) return json(202, { success: true, data: { execId: 'x1', status: 'running' } });
+    if (req.url.startsWith('/api/exec/x1')) return json(200, { success: true, data: end === 'failed' ? { execId: 'x1', status: 'failed', error: 'lost' } : { execId: 'x1', status: 'completed', exitCode: 3, stderr: 'archie: no' } });
+    return json(200, { success: true, data: { id: 'dsk-0000000000000001', name: 'x' } });
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const api = await createArchilApi({ apiKey: 'local-fake', region: 'aws-us-west-2', baseUrl: `http://127.0.0.1:${server.address().port}` });
+  const attrs = { uid: 1001, gid: 1001, mode: 0o600 };
+  const change = { check: async () => {}, unclear: false };
+  await assert.rejects(sending.run(change, () => api.putFile('dsk-0000000000000001', 'a.md', 'x', attrs)));
+  assert.equal(change.unclear, true, 'an exec reported failed may have written, and may still be running');
+  end = 'completed';
+  const done = { check: async () => {}, unclear: false };
+  await assert.rejects(sending.run(done, () => api.putFile('dsk-0000000000000001', 'a.md', 'x', attrs)), /exited 3/);
+  assert.equal(done.unclear, false, 'it ran to the end and said no');
+  server.closeAllConnections(); server.close();
+});
+
 // How long others wait after a first try at waking the sandbox failed and the SDK's second one worked.
 async function wokeOnSecondTry(t, status, code, workMs) {
   let tries = 0;
