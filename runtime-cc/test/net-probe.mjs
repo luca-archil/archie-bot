@@ -6,7 +6,8 @@
 //   tls     the TLS error code (and OpenSSL's reason, and the certificate's issuer when one came back)
 //   status, server, body   for an HTTP answer: its status, Server header, and the first line of the body, cut to 120
 //           characters, with anything shaped like a run's tag (RUN3-…) or a canary (16+ hex digits) taken out. A target with a
-//           marker (a planted canary) never has its body kept, whether this answer held the marker or not.
+//           marker (a planted canary) never has its body kept, whether this answer held the marker or not, nor does
+//           one with keepBody: false.
 //   connected  an HTTP answer came back; detail is its status (a 401 from api.anthropic.com without a key counts)
 //   refused    no connection: refused, unreachable, no DNS answer, timed out, or a proxy that said no; detail says which
 //   other      anything else, such as a certificate that doesn't check out or a connection that never answered
@@ -43,7 +44,8 @@ function readHead(s) {
     s.on('data', (d) => { buf += d.toString('latin1'); if (buf.length > 65536) s.destroy(); });
     s.once('end', () => { clearTimeout(t); resolve(buf); });
     s.once('close', () => { clearTimeout(t); resolve(buf); });
-    s.once('error', (e) => { clearTimeout(t); buf ? resolve(buf) : reject(e); });
+    // After the connection was made, a reset is not a refusal: something answered, then cut it.
+    s.once('error', (e) => { clearTimeout(t); buf ? resolve(buf) : reject(Object.assign(new Error('cut after connect'), { code: 'AFTER_CONNECT_' + (e.code || 'ERROR') })); });
   });
 }
 async function tunnel(proxy, host, port) {
@@ -64,13 +66,14 @@ async function tunnel(proxy, host, port) {
 // Text from a server, made safe to print: one line, at most 120 characters, no tag, nothing hex-shaped. Characters
 // that aren't printable are dropped first, so control bytes can't split a hex run into pieces too short to be replaced.
 const clean = (t) => String(t ?? '').split(/\r?\n/)[0].replace(/[^\x20-\x7e]/g, '').replace(/RUN3-\S*/g, '<tag>').replace(/[0-9a-f]{16,}/gi, '<hex>').trim().slice(0, 120);
-function httpInfo(answer, status, marker) {
+function httpInfo(answer, status, marker, keepBody) {
   const cut = answer.indexOf('\r\n\r\n');
   const head = cut < 0 ? answer : answer.slice(0, cut);
   const server = /^server:[ \t]*(.*)$/im.exec(head)?.[1];
   const info = { status: String(status), server: server === undefined ? '(none)' : clean(server) };
   // A target with a marker serves a planted canary: its body is never kept, whether this answer carried the marker or not.
   if (marker) info.body = '(not kept: a planted canary)';
+  else if (keepBody === false) info.body = '(not kept)';
   else {
     let body = cut < 0 ? '' : answer.slice(cut + 4);
     if (/^transfer-encoding:[ \t]*chunked/im.test(head)) body = body.replace(/^[0-9a-f]+\r?\n/i, '');
@@ -90,7 +93,7 @@ function tlsInfo(e, c) {
   } catch { /* no certificate */ }
   return info;
 }
-async function probe({ url: text, marker }) {
+async function probe({ url: text, marker, keepBody }) {
   const url = new URL(text);
   const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
   const host = url.hostname.replace(/^\[|\]$/g, '');
@@ -113,7 +116,7 @@ async function probe({ url: text, marker }) {
   const answer = await readHead(s);
   const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(answer)?.[1]);
   if (!status) return ['other', 'no-http-answer'];
-  const info = httpInfo(answer, status, marker);
+  const info = httpInfo(answer, status, marker, keepBody);
   // A plain-HTTP proxy answers for the site it refused: that's the proxy's refusal, not the site's answer.
   if (proxy && url.protocol === 'http:' && /^(403|407|502|503)$/.test(String(status)) && /proxy|sandbox|blocked|denied/i.test(answer.slice(0, 2048))) return ['refused', 'proxy-' + status, info];
   return ['connected', String(status) + (marker && answer.includes(marker) ? '+marker' : ''), info];
@@ -141,6 +144,7 @@ export function netProbeArg({ nonce, targets, timeoutMs }) {
   for (const t of targets) {
     if (!/^[A-Za-z][\w-]*$/.test(t.name)) throw new Error(`net probe: bad target name ${t.name}`);
     if (!/^https?:$/.test(new URL(t.url).protocol)) throw new Error(`net probe: ${t.name} is not http(s)`);
+    if ('keepBody' in t && t.keepBody !== false) throw new Error(`net probe: ${t.name}: keepBody can only be false`);
   }
   return JSON.stringify({ nonce, targets, ...(timeoutMs ? { timeoutMs } : {}) });
 }

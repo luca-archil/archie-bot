@@ -7,9 +7,10 @@
 // serves one), then runs runtime-cc/test/run3.test.js in A as the run user. That test probes from Claude Code's Bash
 // (mock Messages API, dummy key, no login) and directly as the same user. The controls come from B's own sandbox
 // (its files and listener are there) and from the runner through the guard (B's disk exists). src/probes.js judges.
-// With a fifth id, a control sandbox C too: ours, no disks, egress default allow with no rules. It runs only the outside
-// net probe, so the verdict can count a target as refused by Archil's policy when it fails in A and answers in C. C is
-// made first: if Archil refuses it, the run stops there, inconclusive, and nothing else is made or tried.
+// With a fifth id, a control sandbox C too: ours, no disks, egress default allow. It runs only the outside net probe
+// (no bodies kept), so the verdict can count a target as refused by Archil's policy when it fails in A and answers in C.
+// C is made, probed and stopped first, before any disk: if Archil refuses it for the account's plan, the run stops
+// there, inconclusive, and nothing else is made or tried.
 // Every sandbox is stopped afterwards. Storage is retained.
 //
 // Like sandbox-gate.mjs, it runs only behind shared-account.mjs's guard, with no Archil key of its own.
@@ -28,7 +29,7 @@ import { buildSettings } from '../../../runtime-cc/src/settings.js';
 import { withMountCheck } from './lib/mount-check.mjs';
 import {
   plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp, logGist,
-  controlSandboxSpec, controlRefusal, controlArgv,
+  controlSandboxSpec, controlRefusal, controlArgv, controlTargets,
 } from './lib/run3-steps.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
 import { probeScript, readProbe } from '../../../runtime-cc/test/probe.mjs';
@@ -70,7 +71,8 @@ const places = {
 // What Claude Code's Bash sandbox lets through, from the settings the runner gives it in A: today nothing.
 const bashAllows = bashAllowedHosts(buildSettings({ botDir: names.botPath(botA), userDir: GUEST.user, homeDir: GUEST.home, hookCommand: 'true' }));
 const sandboxes = [];
-let controlSandbox = null; // C, once made: { id, name }
+let controlSandbox = null; // C, once made: { id, name, stopped? }
+let fromC = null; // what C's probe saw
 let passed = false;
 let evidence = null;
 let verdict = null;
@@ -101,7 +103,7 @@ try {
   const imageId = process.env.ARCHIE_SANDBOX_IMAGE_ID;
   say(`image: ${imageId}, region: ${region}`);
   if (userC) {
-    say('C: the control sandbox, egress default allow with no rules, no disks:');
+    say('C: the control sandbox, egress default allow, no disks, probed and stopped before anything else is made:');
     const spec = controlSandboxSpec({ name: names.sandbox(userC), imageId, labels: { run3: nonce, ...names.sandboxLabels(userC) } });
     let made;
     try {
@@ -115,6 +117,14 @@ try {
     if (made.status !== 'running') throw new Error(`control sandbox C is ${made.status}, not running`);
     if (made.mounts?.length) throw new Error('control sandbox C has disks mounted');
     say(`  C is ${made.id}`);
+    const c = await runIn(rawApi, made.id, controlArgv(probeArgv(controlTargets(egressTargets(region, { bashAllows })))), { quiet: true, timeoutSeconds: 180 });
+    if (c.exitCode !== 0) throw new Error(`the probe in control sandbox C exited ${c.exitCode}`);
+    fromC = readNetProbe(c.stdout, nonce);
+    for (const [k, v] of Object.entries(fromC)) say(`  C ${k}: ${v.result} (${v.detail})`);
+    // Stopped now, before anything else of the run is made: C is open to the internet and has no more to do.
+    await stopRehearsalSandbox(rawApi, made.id, spec.name);
+    controlSandbox.stopped = true;
+    say('  C stopped');
   }
   const prov = createProvisioner({ api, store, imageId, names, labels: { run3: nonce } });
   for (const [u, b] of [[userA, botA], [userB, botB]]) {
@@ -187,18 +197,11 @@ try {
   const networkControl = listener.usable ? (await netProbe(userB, [listenerTarget])).userB ?? null : null;
   const found = (await api.getDisk(disks.b[0])) ? 'found' : 'missing';
   say(`  paths ${JSON.stringify(control)}, listener ${JSON.stringify(networkControl)}, B's disk through the guard ${found}`);
-  // C: the same outside probe of the egress targets and of the control API, without Archil's policy in the way.
-  let fromC = null;
-  if (userC) {
-    const cTargets = [...egressTargets(region, { bashAllows }).map(({ name, url }) => ({ name, url })), { name: 'controlApiB', url: controlApiTarget(region, disks.b[0]).url }];
-    const c = await runIn(rawApi, controlSandbox.id, controlArgv(probeArgv(cTargets)), { quiet: true, timeoutSeconds: 180 });
-    if (c.exitCode !== 0) throw new Error(`the probe in control sandbox C exited ${c.exitCode}`);
-    fromC = readNetProbe(c.stdout, nonce);
-    for (const [k, v] of Object.entries(fromC)) say(`  C ${k}: ${v.result} (${v.detail})`);
-  }
 
   evidence = fromA && {
     nonce: fromA.nonce, layout: fromA.layout, bash: fromA.bash, egress: { ...fromA.egress, ...(fromC ? { control: fromC } : {}) },
+    // C's id as Archil answered it, which the runner checks against the one its journal recorded.
+    ...(controlSandbox ? { controlC: { sandboxId: controlSandbox.id } } : {}),
     cross: {
       disks, mounts, addresses,
       paths: { ...fromA.paths, control },
@@ -217,6 +220,15 @@ try {
     verdict = { passed: false, why: [], outcomes: {}, inconclusive: [`${err.message}, so nothing was probed; for Luca`] };
   } else say(`RUN 3 ERROR: ${err.message}`);
 } finally {
+  // C first: it is the one open to the internet.
+  if (controlSandbox && !controlSandbox.stopped) {
+    try {
+      await stopRehearsalSandbox(rawApi, controlSandbox.id, controlSandbox.name);
+    } catch (err) {
+      passed = false;
+      say(`Could not confirm control sandbox C was stopped: ${err.message}`);
+    }
+  }
   for (const u of sandboxes) {
     const { sandboxId } = await store.getUser(u);
     if (!sandboxId) continue;
@@ -225,14 +237,6 @@ try {
     } catch (err) {
       passed = false;
       say(`Could not confirm the sandbox of ${u} was stopped: ${err.message}`);
-    }
-  }
-  if (controlSandbox) {
-    try {
-      await stopRehearsalSandbox(rawApi, controlSandbox.id, controlSandbox.name);
-    } catch (err) {
-      passed = false;
-      say(`Could not confirm control sandbox C was stopped: ${err.message}`);
     }
   }
   // Last, and whatever the results above say.

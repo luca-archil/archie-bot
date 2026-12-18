@@ -126,6 +126,9 @@ test('net probe: an HTTP answer keeps its Server header and a cleaned first line
   // One that resets the connection on the hello.
   const resetting = net.createServer((sock) => { sock.once('data', () => sock.resetAndDestroy()); });
   const resetPort = await listen(resetting);
+  // One that takes the HTTP request, then resets: it was reached, so that is no refusal.
+  const cutting = net.createServer((sock) => { sock.once('data', () => sock.resetAndDestroy()); });
+  const cutPort = await listen(cutting);
   try {
     const out = await probe([
       { name: 'fw', url: `http://127.0.0.1:${port}/fw` },
@@ -135,6 +138,8 @@ test('net probe: an HTTP answer keeps its Server header and a cleaned first line
       { name: 'empty', url: `http://127.0.0.1:${port}/` },
       { name: 'alert', url: `https://localhost:${alertPort}/` },
       { name: 'reset', url: `https://localhost:${resetPort}/` },
+      { name: 'cut', url: `http://127.0.0.1:${cutPort}/` },
+      { name: 'quiet', url: `http://127.0.0.1:${port}/fw`, keepBody: false },
     ]);
     const got = readNetProbe(out, 'n1');
     assert.deepEqual(got.fw, { result: 'connected', detail: '403', info: { status: '403', server: 'archil-fw/1.0', body: 'Request blocked by egress policy' } });
@@ -147,11 +152,15 @@ test('net probe: an HTTP answer keeps its Server header and a cleaned first line
     assert.match(got.alert.info.tls, /^ERR_SSL_.*HANDSHAKE_FAILURE$/);
     assert.match(got.alert.info.reason, /handshake failure/);
     assert.deepEqual(got.reset, { result: 'other', detail: 'tls-econnreset', info: { tls: 'ECONNRESET' } });
+    assert.deepEqual(got.cut, { result: 'other', detail: 'after-connect-econnreset' });
+    assert.deepEqual(got.quiet, { result: 'connected', detail: '403', info: { status: '403', server: 'archil-fw/1.0', body: '(not kept)' } });
+    assert.ok(!out.includes('second line'), out);
     assert.ok(!out.includes(hex), out);
   } finally {
     await close(site);
     await close(alerting);
     await close(resetting);
+    await close(cutting);
   }
 });
 
@@ -173,6 +182,10 @@ test('net probe: info is optional, and only short strings are read from it', () 
 
 test('net probe: its input is checked, and only lines of this run are read', () => {
   assert.throws(() => netProbeArg({ nonce: 'n', targets: [{ name: 'a b', url: 'http://x/' }] }), /bad target name/);
+  for (const keepBody of [true, 'false', 0, null]) {
+    assert.throws(() => netProbeArg({ nonce: 'n', targets: [{ name: 'a', url: 'http://x/', keepBody }] }), /keepBody can only be false/);
+  }
+  assert.doesNotThrow(() => netProbeArg({ nonce: 'n', targets: [{ name: 'a', url: 'http://x/', keepBody: false }] }));
   assert.throws(() => netProbeArg({ nonce: 'n', targets: [{ name: 'f', url: 'file:///etc/passwd' }] }), /not http/);
   const text = 'NETPROBE old a connected 200\nNETPROBE n1 b refused dns\nNETPROBE n1 c maybe 1\nsomething else\n';
   assert.deepEqual(readNetProbe(text, 'n1'), { b: { result: 'refused', detail: 'dns' } });

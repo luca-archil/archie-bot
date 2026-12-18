@@ -164,43 +164,54 @@ export async function untilOk(probe, ok, { tries = 5, waitMs = 1000 } = {}) {
 /** The answer says the later status check found the listener serving on both addresses. */
 export const listenerUp = (o) => !!o && serving(o.loopback) && serving(o.address);
 
-// Control sandbox C: ours, made for this run only, with no disks and egress default allow with no rules. It runs only
-// the outside net probe, so the verdict can tell Archil's policy refusing a target (it fails in A, answers in C) from a
-// target that is simply down. The guard (shared-account.mjs) allows this network for C alone.
-export const CONTROL_NETWORK = Object.freeze({ egress: Object.freeze({ default: 'allow', rules: Object.freeze([]) }) });
+// Control sandbox C: ours, made for this run only and before anything else of it but the image, with no disks and
+// egress default allow. It runs only the outside net probe, keeping no response bodies, and is stopped right after, so
+// the verdict can tell Archil's policy refusing a target (it fails in A, answers in C) from a target that is down. The
+// guard (shared-account.mjs) allows this network, and these limits, for C alone. Archil's egress schema has no rules
+// field: default, allow, deny and drain_on_pause, so default allow with no lists is just { default: 'allow' }.
+export const CONTROL_NETWORK = Object.freeze({ egress: Object.freeze({ default: 'allow' }) });
+export const CONTROL_MAX_TTL_S = 900;
 
 /**
  * @param {{ name: string, imageId: string, labels: Record<string, string> }} o
- * @returns {object} the createSandbox spec: no mounts, the default shape, CONTROL_NETWORK
+ * @returns {object} the createSandbox spec: no mounts, the default shape, at most 15 minutes, stopped on timeout
  */
 export function controlSandboxSpec({ name, imageId, labels }) {
   if (!name || !imageId) throw new Error('control sandbox: name and image needed');
   return {
-    name, imageId, vcpuCount: 2, memSizeMiB: 4096, idleTtlSeconds: 300, onTimeout: 'pause', labels,
-    network: { egress: { default: CONTROL_NETWORK.egress.default, rules: [] } },
+    name, imageId, vcpuCount: 2, memSizeMiB: 4096, idleTtlSeconds: 300, maxTtlSeconds: CONTROL_MAX_TTL_S, onTimeout: 'stop', labels,
+    network: { egress: { default: CONTROL_NETWORK.egress.default } },
   };
 }
 
 /**
- * Why Archil refused to make C, when it did: a 4xx answer (such as 403 sandbox_network_plan_required, when the plan
- * doesn't allow a default-allow network). The run then reports inconclusive and stops: no other network is tried.
- * Anything else (no answer, a 5xx) is an error like any other, and fails the run. So is the guard saying no (its 403
- * with code archie_guard, or "guard:" in the message): that is our own check, not Archil, and never inconclusive.
+ * What C probes: the outside egress targets, none of their bodies kept. Not the control API for B's disk: C makes no
+ * request about anything of ours. That row uses C's answer from the same host (archilControl) instead.
+ * @param {{ name: string, url: string, want: { outside: string } }[]} targets  egressTargets(region)
+ */
+export const controlTargets = (targets) => targets.map(({ name, url }) => ({ name, url, keepBody: false }));
+
+/**
+ * Why Archil refused to make C, when it did so for the account's plan: exactly HTTP 403 with code
+ * sandbox_network_plan_required (docs: compute/sandboxes/firewall.md). The run then reports inconclusive and stops: no
+ * other network is tried. Anything else (another 4xx, a 5xx, no answer, the guard's own refusal) is an error.
  * @returns {string|null}
  */
 export function controlRefusal(err) {
-  const status = Number(err?.status);
-  if (!(status >= 400 && status < 500)) return null;
-  if (err?.code === 'archie_guard' || /\bguard:/.test(String(err?.message ?? '')) || /\bguard:/.test(String(err?.error ?? ''))) return null;
-  const code = typeof err?.code === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(err.code) ? ` ${err.code}` : '';
-  return `Archil refused control sandbox C (${status}${code})`;
+  if (Number(err?.status) !== 403 || err?.code !== 'sandbox_network_plan_required') return null;
+  return 'Archil refused control sandbox C for the account\'s plan (403 sandbox_network_plan_required)';
 }
 
 /**
  * A command for C, which has no disks: the gate's mount check (lib/mount-check.mjs) needs at least one disk of this
- * run, so C gets the opposite check. It runs only if no Archil disk at all is mounted, else exits 97 unrun.
+ * run, so C gets the opposite check. It runs only if the mount table reads cleanly (a file that isn't empty, every line
+ * in mountinfo's shape, grep finding no Archil disk with no error), else exits 97 unrun: it fails closed.
  * @param {string[]} argv
  */
-export const controlArgv = (argv, file = '/proc/self/mountinfo') => ['/bin/sh', '-c',
-  'if [ ! -r "$1" ] || grep -q " - fuse\\.archil" "$1"; then echo "control C: an Archil disk is mounted, or the mounts are unreadable; the command was not run" >&2; exit 97; fi\nshift\nexec "$@"',
-  'control-check', file, ...argv];
+export const controlArgv = (argv, file = '/proc/self/mountinfo') => ['/bin/sh', '-c', [
+  'no() { echo "control C: $1; the command was not run" >&2; exit 97; }',
+  '[ -f "$1" ] && [ -r "$1" ] && [ -s "$1" ] || no "the mount table is unreadable or empty"',
+  'grep -vq -e " - " "$1"; r=$?; [ "$r" = 1 ] || no "the mount table is not in the expected shape (grep $r)"',
+  'grep -q -e " - fuse\\.archil" "$1"; r=$?; [ "$r" = 1 ] || no "an Archil disk is mounted, or the mount table could not be read (grep $r)"',
+  'shift', 'exec "$@"'].join('\n'),
+'control-check', file, ...argv];
