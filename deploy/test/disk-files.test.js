@@ -1,0 +1,115 @@
+// Runs disk-files.js's real shell text in a temporary folder standing in for /mnt/archil, as this user, and checks
+// the control-host calls (files API, exec) against a stand-in fetch. No Archil calls.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createDiskControl } from '../archil-disk-control.js';
+import { CHUNK_BYTES, chunkCommand, writeDiskFile } from '../disk-files.js';
+
+const me = { uid: process.getuid(), gid: process.getgid() };
+const NAME = '2026-12-18T05-00-00-000Z';
+
+function disk(t) {
+  const root = mkdtempSync(path.join(tmpdir(), 'archie-hosting-'));
+  const outside = mkdtempSync(path.join(tmpdir(), 'archie-outside-'));
+  writeFileSync(path.join(outside, 'secret'), 'keep');
+  t.after(() => { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); });
+  const commands = [];
+  const exec = async (command) => {
+    commands.push(command);
+    assert.ok(command.includes('\ncd -P /mnt/archil\n'));
+    const r = spawnSync('sh', ['-c', command.replace('\ncd -P /mnt/archil\n', `\ncd -P '${root}'\n`)], { encoding: 'utf8' });
+    return { exitCode: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  const leftovers = () => readdirSync(root).filter((n) => n.startsWith('.archie-'));
+  return { root, outside, exec, commands, leftovers };
+}
+
+test('a file bigger than one piece arrives whole, in its folder, with mode 600 and nothing left over', async (t) => {
+  const d = disk(t);
+  const dump = randomBytes(CHUNK_BYTES * 2 + 17);
+  await writeDiskFile(d.exec, `${NAME}/database.dump`, dump, { owner: me });
+  assert.equal(d.commands.length, 3, 'one exec per piece');
+  assert.ok(d.commands.every((c) => Buffer.byteLength(c) < 100 * 1024), 'each command under Archil\'s 100 KiB cap');
+  assert.deepEqual(readFileSync(path.join(d.root, NAME, 'database.dump')), dump);
+  assert.equal(statSync(path.join(d.root, NAME)).mode & 0o777, 0o700);
+  assert.equal(statSync(path.join(d.root, NAME, 'database.dump')).mode & 0o777, 0o600);
+  assert.deepEqual(d.leftovers(), []);
+  // An empty file and a top-level key, replaced.
+  await writeDiskFile(d.exec, 'keys.json', Buffer.from('{"a":1}'), { owner: me });
+  await writeDiskFile(d.exec, 'keys.json', Buffer.alloc(0), { owner: me });
+  assert.equal(readFileSync(path.join(d.root, 'keys.json'), 'utf8'), '');
+  assert.deepEqual(d.leftovers(), []);
+});
+
+test('a write follows no link, writes into no folder, and leaves the old file when a piece goes wrong', async (t) => {
+  for (const [what, plant] of Object.entries({
+    'folder is a link': (d) => symlinkSync(d.outside, path.join(d.root, NAME)),
+    'folder is a file': (d) => writeFileSync(path.join(d.root, NAME), 'x'),
+    'file is a link': (d) => { mkdirSync(path.join(d.root, NAME)); symlinkSync(path.join(d.outside, 'secret'), path.join(d.root, NAME, 'vault.json')); },
+    'file is a folder': (d) => mkdirSync(path.join(d.root, NAME, 'vault.json'), { recursive: true }),
+  })) {
+    const d = disk(t);
+    plant(d);
+    await assert.rejects(writeDiskFile(d.exec, `${NAME}/vault.json`, Buffer.from('sealed'), { owner: me }), /exited 3: archie: /, what);
+    assert.deepEqual(readdirSync(d.outside), ['secret'], what);
+    assert.equal(readFileSync(path.join(d.outside, 'secret'), 'utf8'), 'keep', what);
+    assert.deepEqual(d.leftovers(), [], `${what}: staging removed`);
+    if (lstatSync(path.join(d.root, NAME)).isDirectory() && what === 'file is a folder') assert.deepEqual(readdirSync(path.join(d.root, NAME, 'vault.json')), []);
+  }
+  // A piece lost on the way: the size check stops it, and the file that was there stays.
+  const d = disk(t);
+  writeFileSync(path.join(d.root, 'keys.json'), 'old');
+  let n = 0;
+  const lossy = (command) => d.exec(n++ === 0 ? command.replace(/printf %s '[^']*'/, "printf %s ''") : command);
+  await assert.rejects(writeDiskFile(lossy, 'keys.json', randomBytes(CHUNK_BYTES + 1), { owner: me }), /wrong size/);
+  assert.equal(readFileSync(path.join(d.root, 'keys.json'), 'utf8'), 'old');
+  assert.deepEqual(d.leftovers(), []);
+});
+
+test('only plain keys, owners and staging names make a command', async () => {
+  for (const key of ['../x', 'a/b/c', '/abs', 'a/..', '.hidden', 'x y', '']) {
+    await assert.rejects(writeDiskFile(assert.fail, key, Buffer.from('x'), { owner: me }), /bad file key/, key);
+  }
+  await assert.rejects(writeDiskFile(assert.fail, 'keys.json', Buffer.from('x'), { owner: { uid: -1, gid: 0 } }), /bad uid/);
+  assert.throws(() => chunkCommand({ owner: me, stage: '../x', chunk: Buffer.from('x'), first: true }), /staging/);
+  const c = chunkCommand({ owner: { uid: 1000, gid: 1000 }, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true });
+  assert.match(c, /^if \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]; then as=; else as='setpriv --reuid=1000 --regid=1000 --clear-groups --'; fi\nexec timeout -s KILL \d+ \$as sh -s <<'ARCHIE'\n/);
+});
+
+test('the control host: exec waits through a 202, and files are read without S3', async () => {
+  const asked = [];
+  const answers = [];
+  const fetchDisk = async (url, init) => {
+    asked.push(`${init.method} ${url.replace('https://control.green.us-west-2.aws.prod.archil.com', '')}`);
+    assert.equal(init.redirect, 'error');
+    const [status, body] = answers.shift();
+    return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+  };
+  const control = createDiskControl({ apiKey: 'k', region: 'aws-us-west-2', fetchDisk });
+  const id = 'dsk-0123456789abcdef';
+  answers.push([200, { success: true, data: { exitCode: 0, stdout: 'ok', stderr: '' } }]);
+  assert.deepEqual(await control.exec(id, 'true'), { exitCode: 0, stdout: 'ok', stderr: '' });
+  answers.push([202, { success: true, data: { execId: 'ex-1', status: 'running' } }],
+    [200, { success: true, data: { status: 'running' } }], [200, { success: true, data: { status: 'completed', exitCode: 3, stderr: 'archie: no' } }]);
+  assert.equal((await control.exec(id, 'true')).exitCode, 3);
+  answers.push([202, { success: true, data: { execId: 'ex-2', status: 'running' } }], [200, { success: true, data: { status: 'failed', error: 'lost' } }]);
+  await assert.rejects(control.exec(id, 'true'), /exec failed/);
+  answers.push([200, 'sealed bytes']);
+  assert.equal((await control.readFile(id, `${NAME}/vault.json`)).toString(), 'sealed bytes');
+  answers.push([404, '{}']);
+  await assert.rejects(control.readFile(id, 'keys.json'), (error) => error.status === 404);
+  answers.push([501, '{}']);
+  await assert.rejects(control.readFile(id, 'keys.json'), (error) => error.status === 501);
+  assert.deepEqual(asked, [
+    `POST /api/disks/${id}/exec`, `POST /api/disks/${id}/exec`, 'GET /api/exec/ex-1?wait=60', 'GET /api/exec/ex-1?wait=60',
+    `POST /api/disks/${id}/exec`, 'GET /api/exec/ex-2?wait=60',
+    `GET /api/disks/${id}/files/${NAME}/vault.json`, `GET /api/disks/${id}/files/keys.json`, `GET /api/disks/${id}/files/keys.json`,
+  ]);
+  await assert.rejects(control.exec('../x', 'true'), /Invalid recorded disk ID/);
+  await assert.rejects(control.readFile(id, '../keys.json'), /Invalid file key/);
+});

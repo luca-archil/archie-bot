@@ -67,7 +67,6 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
     const archil = new Archil({
       region: cfg.region, apiKey: cfg.apiKey, timeout: 30,
       baseUrl: 'https://control.green.us-west-2.aws.prod.archil.com',
-      s3BaseUrl: 'https://s3.green.us-west-2.aws.prod.archil.com',
     });
     const guard = createHostingGuard({
       archil, postgres: postgres(archil), diskControl: createDiskControl(cfg), imageControl: createImageControl(cfg), record, cfg,

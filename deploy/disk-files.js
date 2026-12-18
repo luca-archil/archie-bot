@@ -1,0 +1,119 @@
+// Files on our hosting disks without S3: Spindle's key reaches only Archil's control host, so reads use its files
+// API (archil-disk-control.js readFile) and writes use serverless exec on the disk (exec). A write is sent in pieces
+// of at most CHUNK_BYTES, because Archil caps a command at 100 KiB and base64 adds a third.
+//
+// Every command here is built from fixed text, a checked key and base64, and runs as the disk's owner (never as
+// root: started as anyone else it switches with setpriv, and fails if it can't). It follows no link: the staging
+// folder, the backup's folder and the file itself must be what they claim. The pieces collect in a staging folder
+// with a random name; the last command checks the size and sha256 of the whole, then renames it over the key.
+import { createHash, randomBytes } from 'node:crypto';
+
+/** Who owns our hosting disks' roots (archil.js makes them so) and so every file written on them. */
+export const DISK_OWNER = Object.freeze({ uid: 1000, gid: 1000 });
+export const CHUNK_BYTES = 48 * 1024;
+export const MAX_FILE_BYTES = 32 * 1024 * 1024;
+export const RUN_LIMIT_S = 60;
+const FOLDER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\.[A-Za-z0-9]{1,16})?$/;
+const STAGE = /^\.archie-up-[0-9a-f]{16}$/;
+
+function splitKey(key) {
+  const parts = typeof key === 'string' ? key.split('/') : [];
+  const [folder, name] = parts.length === 2 ? parts : [undefined, parts[0]];
+  if (parts.length > 2 || (folder !== undefined && !FOLDER.test(folder)) || !NAME.test(name ?? '')) {
+    throw new TypeError(`bad file key: ${JSON.stringify(key)}`);
+  }
+  return { folder, name };
+}
+
+function checkOwner({ uid, gid }) {
+  for (const [n, v] of Object.entries({ uid, gid })) if (!Number.isInteger(v) || v < 0 || v > 65535) throw new TypeError(`bad ${n}: ${v}`);
+}
+
+function asOwner({ uid, gid }, lines) {
+  return [
+    `if [ "$(id -u):$(id -g)" = '${uid}:${gid}' ]; then as=; else as='setpriv --reuid=${uid} --regid=${gid} --clear-groups --'; fi`,
+    `exec timeout -s KILL ${RUN_LIMIT_S} $as sh -s <<'ARCHIE'`,
+    'set -euC',
+    'umask 077',
+    'no() { echo "archie: $1" >&2; exit 3; }',
+    'cd -P /mnt/archil',
+    ...lines,
+    'ARCHIE',
+  ].join('\n');
+}
+
+const isFolder = (path, what) => `if [ -L '${path}' ] || [ ! -d '${path}' ]; then no '${what} is not a folder'; fi`;
+
+/**
+ * One piece of a file write. first: makes the staging folder (it must not exist yet). last: { key, size, sha256,
+ * mode } checks the whole and puts it in place.
+ */
+export function chunkCommand({ owner, stage, chunk, first = false, last }) {
+  checkOwner(owner);
+  if (!STAGE.test(stage)) throw new TypeError('bad staging folder');
+  if (!(chunk instanceof Uint8Array) || chunk.length > CHUNK_BYTES) throw new RangeError('bad chunk');
+  const lines = first ? [`mkdir -m 700 '${stage}'`, `: > '${stage}/f'`] : [isFolder(stage, 'the staging folder')];
+  lines.push(
+    `if [ -L '${stage}/f' ] || [ ! -f '${stage}/f' ]; then no 'the staging file is not a regular file'; fi`,
+    `printf %s '${Buffer.from(chunk).toString('base64')}' | base64 -d >> '${stage}/f'`,
+  );
+  if (last) {
+    const { folder, name } = splitKey(last.key);
+    if (!Number.isInteger(last.size) || last.size < 0 || !/^[0-9a-f]{64}$/.test(last.sha256)) throw new TypeError('bad size or hash');
+    if (!Number.isInteger(last.mode) || last.mode < 0 || last.mode > 0o777) throw new TypeError(`bad mode: ${last.mode}`);
+    const target = folder ? `${folder}/${name}` : name;
+    lines.push(
+      `if [ "$(wc -c < '${stage}/f')" != ${last.size} ]; then no 'the file arrived with the wrong size'; fi`,
+      `if [ "$(sha256sum < '${stage}/f' | cut -c1-64)" != ${last.sha256} ]; then no 'the file arrived changed'; fi`,
+      ...(folder ? [
+        `if [ -L '${folder}' ]; then no 'the folder is a link'; fi`,
+        `if [ ! -e '${folder}' ]; then mkdir -m 700 '${folder}'; fi`,
+        isFolder(folder, 'the folder'),
+      ] : []),
+      `if [ -L '${target}' ] || { [ -e '${target}' ] && [ ! -f '${target}' ]; }; then no 'the file is not a regular file'; fi`,
+      `chmod ${last.mode.toString(8)} '${stage}/f'`,
+      `mv -fT '${stage}/f' '${target}'`,
+      `rmdir '${stage}'`,
+    );
+  }
+  return asOwner(owner, lines);
+}
+
+/** Removes a staging folder a failed write left behind. */
+export function dropStageCommand({ owner, stage }) {
+  checkOwner(owner);
+  if (!STAGE.test(stage)) throw new TypeError('bad staging folder');
+  return asOwner(owner, [`if [ -L '${stage}' ]; then no 'the staging folder is a link'; fi`, `rm -rf -- '${stage}'`]);
+}
+
+/**
+ * Writes value at key through exec(command) → { exitCode, stderr }. A failed piece stops the write and its staging
+ * folder is removed if possible; the key is only ever replaced whole.
+ */
+export async function writeDiskFile(exec, key, value, { owner, mode = 0o600 }) {
+  splitKey(key);
+  checkOwner(owner);
+  const bytes = Buffer.from(value);
+  if (bytes.length > MAX_FILE_BYTES) {
+    throw new RangeError(`${key} is ${bytes.length} bytes; a write through exec takes at most ${MAX_FILE_BYTES}`);
+  }
+  const stage = `.archie-up-${randomBytes(8).toString('hex')}`;
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const count = Math.max(1, Math.ceil(bytes.length / CHUNK_BYTES));
+  const run = async (command) => {
+    const r = await exec(command);
+    if (r?.exitCode !== 0) throw new Error(`writing ${key} exited ${r?.exitCode}: ${String(r?.stderr ?? '').slice(0, 300)}`);
+  };
+  try {
+    for (let i = 0; i < count; i++) {
+      await run(chunkCommand({
+        owner, stage, chunk: bytes.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES), first: i === 0,
+        last: i === count - 1 ? { key, size: bytes.length, sha256, mode } : undefined,
+      }));
+    }
+  } catch (error) {
+    await exec(dropStageCommand({ owner, stage })).catch(() => {});
+    throw error;
+  }
+}

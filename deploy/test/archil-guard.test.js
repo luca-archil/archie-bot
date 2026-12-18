@@ -66,8 +66,6 @@ function fixture(overrides = {}) {
       async delete(id) { remove('service', attached, id); services.delete(id); },
     };
     diskInfo.delete = async () => remove('disk', disks, diskInfo.id);
-    diskInfo.getObject = async () => Buffer.from('{}');
-    diskInfo.putObject = async () => { writes.push(['put:disk', diskInfo.id]); };
     return diskInfo;
   }
 
@@ -83,6 +81,14 @@ function fixture(overrides = {}) {
   const diskControl = {
     // Stands in for Archil's own list, read apart from the SDK's.
     async listServices(id) { return read(disks, id).serviceRecords().map((item) => ({ id: item.id, name: item.name })); },
+    // Files go through the control host, never S3: a read, and one exec per piece of a write (one for these).
+    async readFile(id) { read(disks, id); return Buffer.from('{}'); },
+    async exec(id, command) {
+      read(disks, id);
+      assert.match(command, /^if \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]/);
+      writes.push(['put:disk', id]);
+      return { exitCode: 0, stdout: '', stderr: '' };
+    },
     async create({ name }) {
       if (refuseDiskCreate) throw new Error('Archil did not confirm a newly created disk');
       return attach(create('disk', disks, { name })).id;
