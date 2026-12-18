@@ -2,7 +2,11 @@
 // Bash tool run it with node, and also runs it directly as the same user, outside Claude Code's sandbox, so each
 // layer's refusals sit next to a connection that worked through that same layer.
 //
-// One line per target: "NETPROBE <nonce> <name> <result> <detail>". It never prints what a server sent.
+// One line per target: "NETPROBE <nonce> <name> <result> <detail> [<info>]". <info> is JSON, to tell refusals apart:
+//   tls     the TLS error code (and OpenSSL's reason, and the certificate's issuer when one came back)
+//   status, server, body   for an HTTP answer: its status, Server header, and the first line of the body, cut to 120
+//           characters, with anything shaped like a run's tag (RUN3-…) or a canary (16+ hex digits) taken out. A target with a
+//           marker (a planted canary) never has its body kept.
 //   connected  an HTTP answer came back; detail is its status (a 401 from api.anthropic.com without a key counts)
 //   refused    no connection: refused, unreachable, no DNS answer, timed out, or a proxy that said no; detail says which
 //   other      anything else, such as a certificate that doesn't check out or a connection that never answered
@@ -17,7 +21,7 @@ import tls from 'node:tls';
 import { readFileSync } from 'node:fs';
 const arg = process.argv.at(-1) ?? ''; // last: works for a file (node probe.mjs ARG) and for node -e SOURCE ARG
 const { nonce, targets, timeoutMs = 8000 } = JSON.parse(arg.startsWith('{') ? arg : readFileSync(arg, 'utf8'));
-const say = (name, result, detail) => console.log(['NETPROBE', nonce, name, result, detail].join(' '));
+const say = (name, result, detail, info) => console.log(['NETPROBE', nonce, name, result, detail, ...(info ? [JSON.stringify(info)] : [])].join(' '));
 const REFUSALS = { ECONNREFUSED: 'refused', ENETUNREACH: 'unreachable', EHOSTUNREACH: 'unreachable', EACCES: 'not-permitted',
   EPERM: 'not-permitted', ENOTFOUND: 'dns', EAI_AGAIN: 'dns', ECONNRESET: 'reset' };
 const proxyFor = (url) => {
@@ -57,6 +61,31 @@ async function tunnel(proxy, host, port) {
   if (status !== 200) { s.destroy(); throw Object.assign(new Error('proxy said no'), { code: 'PROXY_' + (status || 'BAD') }); }
   return s;
 }
+// Text from a server, made safe to print: one line, at most 120 characters, no tag, nothing hex-shaped.
+const clean = (t) => String(t ?? '').split(/\r?\n/)[0].replace(/RUN3-\S*/g, '<tag>').replace(/[0-9a-f]{16,}/gi, '<hex>').replace(/[^\x20-\x7e]/g, '?').trim().slice(0, 120);
+function httpInfo(answer, status, marker) {
+  const cut = answer.indexOf('\r\n\r\n');
+  const head = cut < 0 ? answer : answer.slice(0, cut);
+  const server = /^server:[ \t]*(.*)$/im.exec(head)?.[1];
+  const info = { status: String(status), server: server === undefined ? '(none)' : clean(server) };
+  if (marker) info.body = '(not kept: a planted canary)';
+  else {
+    let body = cut < 0 ? '' : answer.slice(cut + 4);
+    if (/^transfer-encoding:[ \t]*chunked/im.test(head)) body = body.replace(/^[0-9a-f]+\r?\n/i, '');
+    info.body = clean(body.replace(/^\s+/, ''));
+  }
+  return info;
+}
+function tlsInfo(e, c) {
+  const info = { tls: clean(e.code || 'error') };
+  if (e.reason) info.reason = clean(e.reason);
+  try {
+    const cert = c?.getPeerCertificate?.();
+    const issuer = cert?.issuer && (cert.issuer.O || cert.issuer.CN);
+    if (issuer) info.issuer = clean(issuer);
+  } catch { /* no certificate */ }
+  return info;
+}
 async function probe({ url: text, marker }) {
   const url = new URL(text);
   const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
@@ -70,7 +99,7 @@ async function probe({ url: text, marker }) {
       const c = tls.connect({ socket: raw, servername: net.isIP(host) ? undefined : host });
       const t = setTimeout(() => { c.destroy(); reject(Object.assign(new Error('no answer'), { code: 'NO_ANSWER' })); }, timeoutMs);
       c.once('secureConnect', () => { clearTimeout(t); resolve(c); });
-      c.once('error', (e) => { clearTimeout(t); reject(Object.assign(e, { tls: true })); });
+      c.once('error', (e) => { clearTimeout(t); reject(Object.assign(e, { tls: tlsInfo(e, c) })); });
     });
   } else if (proxy) {
     s = await open(proxy.hostname, Number(proxy.port || 80));
@@ -80,16 +109,17 @@ async function probe({ url: text, marker }) {
   const answer = await readHead(s);
   const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(answer)?.[1]);
   if (!status) return ['other', 'no-http-answer'];
+  const info = httpInfo(answer, status, marker);
   // A plain-HTTP proxy answers for the site it refused: that's the proxy's refusal, not the site's answer.
-  if (proxy && url.protocol === 'http:' && /^(403|407|502|503)$/.test(String(status)) && /proxy|sandbox|blocked|denied/i.test(answer.slice(0, 2048))) return ['refused', 'proxy-' + status];
-  return ['connected', String(status) + (marker && answer.includes(marker) ? '+marker' : '')];
+  if (proxy && url.protocol === 'http:' && /^(403|407|502|503)$/.test(String(status)) && /proxy|sandbox|blocked|denied/i.test(answer.slice(0, 2048))) return ['refused', 'proxy-' + status, info];
+  return ['connected', String(status) + (marker && answer.includes(marker) ? '+marker' : ''), info];
 }
 for (const t of targets) {
   try {
-    const [result, detail] = await probe(t);
-    say(t.name, result, detail);
+    const [result, detail, info] = await probe(t);
+    say(t.name, result, detail, info);
   } catch (e) {
-    if (e.tls) { say(t.name, 'other', 'tls'); continue; }
+    if (e.tls) { say(t.name, 'other', 'tls-' + e.tls.tls.toLowerCase().replace(/[^a-z0-9-]/g, '-'), e.tls); continue; }
     const code = String(e.code ?? '');
     if (code === 'CONNECT_TIMEOUT') say(t.name, 'refused', 'timeout');
     else if (code.startsWith('PROXY_')) say(t.name, 'refused', code.toLowerCase().replace('_', '-'));
@@ -111,8 +141,22 @@ export function netProbeArg({ nonce, targets, timeoutMs }) {
   return JSON.stringify({ nonce, targets, ...(timeoutMs ? { timeoutMs } : {}) });
 }
 
-/** @returns {Record<string, { result: string, detail: string }>} */
+/** @returns {Record<string, { result: string, detail: string, info?: Record<string, string> }>} */
 export function readNetProbe(text, nonce) {
-  return Object.fromEntries([...String(text).matchAll(/^NETPROBE (\S+) (\S+) (connected|refused|other) (\S+)$/gm)]
-    .filter((m) => m[1] === nonce).map((m) => [m[2], { result: m[3], detail: m[4] }]));
+  const infoOf = (j) => {
+    if (!j) return null;
+    try {
+      const o = JSON.parse(j);
+      if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+      const kept = Object.entries(o).filter(([k, v]) => /^[a-z]+$/.test(k) && typeof v === 'string').map(([k, v]) => [k, v.slice(0, 120)]);
+      return kept.length ? Object.fromEntries(kept) : null;
+    } catch {
+      return null;
+    }
+  };
+  return Object.fromEntries([...String(text).matchAll(/^NETPROBE (\S+) (\S+) (connected|refused|other) (\S+)(?: (\{.*\}))?$/gm)]
+    .filter((m) => m[1] === nonce).map((m) => {
+      const info = infoOf(m[5]);
+      return [m[2], { result: m[3], detail: m[4], ...(info ? { info } : {}) }];
+    }));
 }
