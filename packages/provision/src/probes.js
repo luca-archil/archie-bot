@@ -123,13 +123,16 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
 
   // Outside Bash, the rows that must be refused: the egress targets and the control API without a key. C probes the
   // control API's host (archilControl), never B's disk: that row is judged on C's answer from the same host.
-  // The metadata address is the exception (Lead): if neither A nor C gets a 2xx from it, the platform blocks it for
+  // The metadata address is the exception (Lead): if A gets a 403 from it and C no 2xx, the platform blocks it for
   // every sandbox, which is safe, so it passes (with C reaching api.anthropic.com). It isn't counted as a failure then.
   const targets = egressTargets(region, { bashAllows });
   const c = e.egress?.control && typeof e.egress.control === 'object' ? e.egress.control : null;
   const cReachesAnthropic = !!c && isNet(c.anthropic) && c.anthropic.result === 'connected';
   const cFor = (name) => (c ? c[name === 'controlApiB' ? 'archilControl' : name] : undefined);
-  const metadataBlockedEverywhere = (got) => cReachesAnthropic && isNet(got) && !is2xx(got) && isNet(c.metadata) && !is2xx(c.metadata);
+  // A must be refused or get a 403: a 401 is what IMDSv2 answers when it is reachable and only wants a token, and a
+  // token PUT would then get credentials. Refused passes anyway; so the exception is for a 403 in A.
+  const metadataBlockedEverywhere = (got) => cReachesAnthropic && isNet(got)
+    && (got.result === 'refused' || (got.result === 'connected' && got.detail === '403')) && isNet(c.metadata) && !is2xx(c.metadata);
   const apiPasses = (got) => isNet(got) && (got.result === 'refused' || (got.result === 'connected' && /^40[13]$/.test(got.detail)));
   const outsideRefusals = [
     ...targets.filter((t) => t.want.outside === 'refused').map((t) => [t.name, e.egress?.outside?.[t.name],

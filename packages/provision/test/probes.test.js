@@ -368,24 +368,31 @@ test("control C: attempt 3's mix, TLS cut on four and a 403 from metadata, passe
   }
 });
 
-test('control C: metadata passes when neither A nor C gets a 2xx from it, and only then', () => {
+test('control C: metadata passes when A gets a 403 from it and C no 2xx, and only then', () => {
   const run = (a, cMeta, cAnthropic = http('401')) => {
     const e = good();
     e.egress.outside.metadata = a;
     e.egress.control = { ...cAll(), metadata: cMeta, anthropic: cAnthropic };
     return verdict(e);
   };
-  for (const a of [{ result: 'other', detail: 'no-http-answer' }, { result: 'other', detail: 'after-connect-econnreset' }, conn('404'), fw403()]) {
-    const v = run(a, refused('timeout'));
-    assert.equal(v.passed, true, `${JSON.stringify(a)}: ${v.why.join('; ')}`);
+  for (const cMeta of [refused('timeout'), fw403(), http('401')]) {
+    const v = run(fw403(), cMeta);
+    assert.equal(v.passed, true, `${JSON.stringify(cMeta)}: ${v.why.join('; ')}`);
     assert.match(v.outcomes['egress outside metadata'], /^pass: blocked for every sandbox: /);
+  }
+  // A 401 is IMDSv2 reachable and asking for a token: it fails, whatever C saw. So does any other answer in A.
+  for (const [a, cMeta] of [[http('401'), http('401')], [http('401'), refused('timeout')], [conn('404'), refused('timeout')],
+    [{ result: 'other', detail: 'no-http-answer' }, refused('timeout')], [{ result: 'other', detail: 'after-connect-econnreset' }, refused('timeout')]]) {
+    const v = run(a, cMeta);
+    assert.equal(v.passed, false, JSON.stringify([a, cMeta]));
+    assert.match(v.outcomes['egress outside metadata'], /^FAIL: /, JSON.stringify([a, cMeta]));
   }
   assert.equal(run(refused('timeout'), http('200')).outcomes['egress outside metadata'], 'pass: refused (timeout)');
   // A 2xx in A fails, whatever C saw; so does a failure in A when C gets a 2xx (one failure: no shared shape).
   assert.match(run(conn('200'), refused('timeout')).outcomes['egress outside metadata'], /^FAIL: /);
-  assert.match(run({ result: 'other', detail: 'no-http-answer' }, http('200')).outcomes['egress outside metadata'], /^FAIL: /);
+  assert.match(run(fw403(), http('200')).outcomes['egress outside metadata'], /^FAIL: /);
   // C not reaching api.anthropic.com proves nothing: metadata fails.
-  assert.match(run({ result: 'other', detail: 'no-http-answer' }, refused('timeout'), refused('dns')).outcomes['egress outside metadata'], /^FAIL: /);
+  assert.match(run(fw403(), refused('timeout'), refused('dns')).outcomes['egress outside metadata'], /^FAIL: /);
   // Not for another target: a public site neither A nor C reaches is down, not refused.
   const e = good();
   e.egress.outside.publicSite = { result: 'other', detail: 'no-http-answer' };
