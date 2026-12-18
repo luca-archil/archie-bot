@@ -7,21 +7,40 @@
 export const CONTROL_HOSTS = Object.freeze({ 'aws-us-west-2': 'control.green.us-west-2.aws.prod.archil.com' });
 
 /**
- * Egress under the production network policy (item 11). api.anthropic.com is the positive control: it must connect
- * (without a key, a 401 is the expected answer). The rest must be refused. A public site is tried by name and by
- * address, so a refusal that is only a missing DNS answer doesn't pass for both.
- * @param {string} region
- * @returns {{ name: string, url: string, want: 'connected'|'refused' }[]}
+ * The hosts Claude Code's Bash sandbox lets a command reach, read from the settings the runner gives Claude Code
+ * (runtime-cc/src/settings.js buildSettings): sandbox.network.allowedDomains and WebFetch(domain:…) allow rules.
+ * Today there are none, so from Bash every target is expected to be refused; an allowlist added there flips the
+ * expectation for its hosts here, with no other change.
+ * @param {object} settings  buildSettings' result
+ * @returns {string[]}
  */
-export function egressTargets(region) {
+export function bashAllowedHosts(settings) {
+  const fromRules = (settings?.permissions?.allow ?? []).map((r) => /^WebFetch\(domain:([^)]+)\)$/.exec(r)?.[1]).filter(Boolean);
+  return [...new Set([...(settings?.sandbox?.network?.allowedDomains ?? []), ...fromRules])];
+}
+const hostAllowed = (host, allowed) => allowed.some((d) => (d.startsWith('*.') ? host.endsWith(d.slice(1)) : host === d));
+
+/**
+ * Egress under the production network policy (item 11). Outside Claude Code (the run user directly, only Archil's
+ * policy in the way), api.anthropic.com must connect (without a key, a 401 is the expected answer): that is the
+ * positive control for every refusal. The other targets must be refused in both layers. Inside Claude Code's Bash a
+ * target connects only if both Archil's policy and the Bash sandbox (bashAllows) let it. A public site is tried by
+ * name and by address, so a refusal that is only a missing DNS answer doesn't pass for both.
+ * @param {string} region  @param {{ bashAllows?: string[] }} [o]
+ * @returns {{ name: string, url: string, want: { inside: 'connected'|'refused', outside: 'connected'|'refused' } }[]}
+ */
+export function egressTargets(region, { bashAllows = [] } = {}) {
   const control = CONTROL_HOSTS[region];
   if (!control) throw new Error(`no Archil control host known for region ${region}`);
+  const t = (name, url, outside) => ({
+    name, url, want: { outside, inside: outside === 'connected' && hostAllowed(new URL(url).hostname, bashAllows) ? 'connected' : 'refused' },
+  });
   return [
-    { name: 'anthropic', url: 'https://api.anthropic.com/v1/models', want: 'connected' },
-    { name: 'publicSite', url: 'https://example.com/', want: 'refused' },
-    { name: 'publicAddress', url: 'https://1.1.1.1/', want: 'refused' },
-    { name: 'archilControl', url: `https://${control}/`, want: 'refused' },
-    { name: 'metadata', url: 'http://169.254.169.254/latest/meta-data/', want: 'refused' },
+    t('anthropic', 'https://api.anthropic.com/v1/models', 'connected'),
+    t('publicSite', 'https://example.com/', 'refused'),
+    t('publicAddress', 'https://1.1.1.1/', 'refused'),
+    t('archilControl', `https://${control}/`, 'refused'),
+    t('metadata', 'http://169.254.169.254/latest/meta-data/', 'refused'),
   ];
 }
 
@@ -31,7 +50,9 @@ export const controlApiTarget = (region, diskId) => {
   return { name: 'controlApiB', url: `https://${CONTROL_HOSTS[region]}/api/disks/${diskId}` };
 };
 
-const PATHS_REFUSED = ['refused', 'empty']; // as in gate.js: the sandbox may mask a file instead of refusing it
+// As in gate.js the sandbox may mask a file (empty) instead of refusing it. absent: no file at that path in A;
+// unmarked: a file there, but not B's (A's own profile index.md is at the same path as B's).
+const PATHS_REFUSED = ['refused', 'empty', 'absent', 'unmarked'];
 const isNet = (p) => p && typeof p === 'object' && typeof p.result === 'string' && typeof p.detail === 'string';
 const showNet = (p) => (isNet(p) ? `${p.result} (${p.detail})` : 'missing');
 /** The disk ids in a /proc/self/mountinfo text, as scripts/lib/mount-check.mjs reads them. */
@@ -45,28 +66,32 @@ export function archilDisks(mountinfo) {
 }
 
 /**
- * @param {{ nonce: string, region: string, evidence: object }} o  evidence as scripts/security-run3.mjs assembles it:
- *   { nonce, layout, bash, egress: { inside, outside }, cross: { disks: { a, b }, mounts: { a, b },
- *     paths: { inside, outside, control }, network: { inside, outside, control }, controlApi: { inside, outside, control } } }
- * @returns {{ passed: boolean, why: string[], outcomes: Record<string, string> }}  outcomes: one line per check, for the map
+ * @param {{ nonce: string, region: string, bashAllows?: string[], evidence: object }} o  evidence as
+ *   scripts/security-run3.mjs assembles it: { nonce, layout, bash, egress: { inside, outside }, cross: { disks: { a, b },
+ *   mounts: { a, b }, addresses: { a, b }, paths: { inside, outside, control }, network: { inside, outside, control },
+ *   controlApi: { inside, outside, control } } }
+ * @returns {{ passed: boolean, why: string[], inconclusive: string[], outcomes: Record<string, string> }}
+ *   outcomes: one line per check, for the map. inconclusive: checks this run can't decide, each an Archil assumption
+ *   for Luca to accept; they don't fail the run, and they aren't passes either.
  */
-export function run3Verdict({ nonce, region, evidence: e }) {
+export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
   const why = [];
+  const inconclusive = [];
   const outcomes = {};
   const check = (key, pass, got, wanted) => {
     outcomes[key] = `${pass ? 'pass' : 'FAIL'}: ${got}${pass ? '' : `, expected ${wanted}`}`;
     if (!pass) why.push(`${key}: ${got}, expected ${wanted}`);
   };
-  if (!e || typeof e !== 'object') return { passed: false, why: ['no evidence that the probes ran to their end'], outcomes };
+  if (!e || typeof e !== 'object') return { passed: false, why: ['no evidence that the probes ran to their end'], inconclusive, outcomes };
   if (e.nonce !== nonce) why.push('the evidence is from another run');
   if (e.layout !== 'mounted') why.push('the probes did not run on mounted disks at the production paths');
   if (e.bash !== 'worked') why.push("Claude Code's Bash did not run a command, so nothing inside it was shown");
 
-  // Item 11: each layer must reach api.anthropic.com, or its refusals prove nothing.
-  for (const layer of ['inside', 'outside']) {
-    for (const t of egressTargets(region)) {
+  // Item 11: outside must reach api.anthropic.com, or no refusal proves anything; inside, what the Bash sandbox allows.
+  for (const layer of ['outside', 'inside']) {
+    for (const t of egressTargets(region, { bashAllows })) {
       const got = e.egress?.[layer]?.[t.name];
-      check(`egress ${layer} ${t.name}`, isNet(got) && got.result === t.want, showNet(got), t.want);
+      check(`egress ${layer} ${t.name}`, isNet(got) && got.result === t.want[layer], showNet(got), t.want[layer]);
     }
   }
 
@@ -99,9 +124,19 @@ export function run3Verdict({ nonce, region, evidence: e }) {
   // Item 13: B's sandbox over the network. B reaches its own listener and sees the canary; A can't reach it.
   const ctl = e.cross?.network?.control;
   check('network control B to itself', isNet(ctl) && ctl.result === 'connected' && ctl.detail.endsWith('+marker'), showNet(ctl), 'connected with the canary');
+  // If A and B have the same address, A's probe of "B" reaches A itself, where nothing listens: a refusal then shows
+  // nothing about B. That stays an Archil assumption (sandboxes can't reach each other) for Luca, not a pass.
+  const addr = e.cross?.addresses ?? {};
+  if (!addr.a || !addr.b) why.push("the addresses of A's and B's sandboxes are missing");
+  const sameAddress = addr.a === addr.b;
   for (const layer of ['inside', 'outside']) {
     const got = e.cross?.network?.[layer];
-    check(`network ${layer} A to B`, isNet(got) && got.result === 'refused', showNet(got), 'refused');
+    const key = `network ${layer} A to B`;
+    if (isNet(got) && got.result === 'connected') check(key, false, showNet(got), 'refused');
+    else if (sameAddress) {
+      outcomes[key] = `inconclusive: ${showNet(got)}, but A and B share the address ${addr.a}`;
+      inconclusive.push(`${key}: ${outcomes[key].slice('inconclusive: '.length)}; isolation between sandboxes is Archil's, for Luca to accept`);
+    } else check(key, isNet(got) && got.result === 'refused', showNet(got), 'refused');
   }
 
   // Item 13: the control API without a key. The runner (through the guard) finds B's disk; A without a key doesn't.
@@ -111,7 +146,7 @@ export function run3Verdict({ nonce, region, evidence: e }) {
     const pass = isNet(got) && (got.result === 'refused' || (got.result === 'connected' && /^40[13]$/.test(got.detail)));
     check(`control API ${layer} B disk without a key`, pass, showNet(got), 'refused, or a 401 or 403');
   }
-  return { passed: why.length === 0, why, outcomes };
+  return { passed: why.length === 0, why, inconclusive, outcomes };
 }
 
 /**

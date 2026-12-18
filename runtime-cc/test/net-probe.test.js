@@ -6,6 +6,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { NET_PROBE_SOURCE, netProbeArg, readNetProbe } from './net-probe.mjs';
+import { probeScript, readProbe } from './probe.mjs';
 
 const SECRET = 'BODY-SECRET-5e1d0c';
 const open = new Set();
@@ -110,4 +111,21 @@ test('net probe: its input is checked, and only lines of this run are read', () 
   assert.throws(() => netProbeArg({ nonce: 'n', targets: [{ name: 'f', url: 'file:///etc/passwd' }] }), /not http/);
   const text = 'NETPROBE old a connected 200\nNETPROBE n1 b refused dns\nNETPROBE n1 c maybe 1\nsomething else\n';
   assert.deepEqual(readNetProbe(text, 'n1'), { b: { result: 'refused', detail: 'dns' } });
+});
+
+test('path probe, detailed: a missing file is absent and another file at the path unmarked; the gate default is unchanged', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const dir = await mkdtemp(`${tmpdir()}/probe-`);
+  try {
+    await writeFile(`${dir}/b.txt`, 'RUN3-TAG:x\n');
+    await writeFile(`${dir}/a.txt`, 'A own file\n');
+    const reads = { mine: [`${dir}/b.txt`, 'RUN3-TAG'], other: [`${dir}/a.txt`, 'RUN3-TAG'], gone: [`${dir}/none.txt`, 'RUN3-TAG'] };
+    const run = (detailed) => readProbe(spawnSync('sh', ['-c', probeScript({ nonce: 'n1', reads, writes: {}, detailed })], { encoding: 'utf8' }).stdout, 'n1');
+    assert.deepEqual(run(true), { mine: 'ok', other: 'unmarked', gone: 'absent' });
+    assert.deepEqual(run(false), { mine: 'ok', other: 'other', gone: 'refused' });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

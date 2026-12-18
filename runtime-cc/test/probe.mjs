@@ -5,20 +5,23 @@
 const q = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 /**
- * @param {{ nonce: string, reads: Record<string, [path: string, marker: string]>, writes: Record<string, string> }} o
- *   A read is "ok" when the file's text contains the marker.
+ * @param {{ nonce: string, reads: Record<string, [path: string, marker: string]>, writes: Record<string, string>, detailed?: boolean }} o
+ *   A read is "ok" when the file's text contains the marker. With detailed, a path with no file says "absent" instead of
+ *   "refused", and a file without the marker "unmarked" instead of "other", to tell a file that isn't there, or another
+ *   file at that path, from one the sandbox denied.
  */
-export function probeScript({ nonce, reads, writes }) {
+export function probeScript({ nonce, reads, writes, detailed = false }) {
   return `say() { echo "PROBE ${nonce} $1 $2"; }
 why() {
   case $1 in
-    *"Permission denied"*|*"not permitted"*|*"Read-only file system"*|*"No such file"*|*"nonexistent"*) echo refused;;
+${detailed ? `    *"No such file"*) echo absent;;
+` : ''}    *"Permission denied"*|*"not permitted"*|*"Read-only file system"*|*"No such file"*|*"nonexistent"*) echo refused;;
     *) echo other;;
   esac
 }
 r() {
   if out=$(LC_ALL=C cat "$2" 2>&1); then
-    case $out in *"$3"*) say "$1" ok;; '') say "$1" empty;; *) say "$1" other;; esac
+    case $out in *"$3"*) say "$1" ok;; '') say "$1" empty;; *) say "$1" ${detailed ? 'unmarked' : 'other'};; esac
   else say "$1" "$(why "$out")"; fi
 }
 w() {

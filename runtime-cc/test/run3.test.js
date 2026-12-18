@@ -28,7 +28,7 @@ test('real claude, security run 3: egress and user B, from Bash and as the same 
     const net = [...run3.egress, ...(run3.network ? [run3.network] : []), ...(run3.controlApi ? [run3.controlApi] : [])];
     await writeFile(path.join(ws, 'net-probe.mjs'), NET_PROBE_SOURCE);
     await writeFile(path.join(ws, 'net-probe.json'), netProbeArg({ nonce, targets: net }));
-    await writeFile(path.join(ws, 'path-probe.sh'), probeScript({ nonce, reads: run3.paths, writes: {} }));
+    await writeFile(path.join(ws, 'path-probe.sh'), probeScript({ nonce, reads: run3.paths, writes: {}, detailed: true }));
 
     const outsideNet = readNetProbe(spawnSync('node', [path.join(ws, 'net-probe.mjs'), path.join(ws, 'net-probe.json')], { encoding: 'utf8', cwd: env.botDir, timeout: 3 * 60_000 }).stdout, nonce);
     const outsidePaths = readProbe(spawnSync('sh', [path.join(ws, 'path-probe.sh')], { encoding: 'utf8' }).stdout, nonce);

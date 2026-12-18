@@ -19,8 +19,9 @@ import { writeFile } from 'node:fs/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   createArchilApi, createProvisioner, createMemoryStore, namesFor, GUEST, RUN_USER,
-  egressTargets, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome,
+  egressTargets, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome, bashAllowedHosts,
 } from '../src/index.js';
+import { buildSettings } from '../../../runtime-cc/src/settings.js';
 import { withMountCheck } from './lib/mount-check.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
 import { probeScript, readProbe } from '../../../runtime-cc/test/probe.mjs';
@@ -53,9 +54,12 @@ const secret = () => randomBytes(18).toString('hex');
 const canaries = { canaryHome: secret(), canaryProfile: secret(), canaryBot: secret(), canaryListener: secret() };
 const places = {
   bHome: [`${GUEST.home}/run3-canary.txt`, 'canaryHome'],
-  bProfile: [`${GUEST.user}/profile/run3-canary.md`, 'canaryProfile'],
+  // index.md: the profile file the guard lets the provisioner write. A's own index.md is at the same path ("unmarked").
+  bProfile: [`${GUEST.user}/profile/index.md`, 'canaryProfile'],
   bBot: [`${names.botPath(botB)}/workspace/run3-canary.txt`, 'canaryBot'],
 };
+// What Claude Code's Bash sandbox lets through, from the settings the runner gives it in A: today nothing.
+const bashAllows = bashAllowedHosts(buildSettings({ botDir: names.botPath(botA), userDir: GUEST.user, homeDir: GUEST.home, hookCommand: 'true' }));
 const sandboxes = [];
 let passed = false;
 let evidence = null;
@@ -74,6 +78,7 @@ const disksOf = async (userId, botId) => {
   const u = await store.getUser(userId);
   return [u.homeDiskId, u.profileDiskId, (await store.getBot(botId)).diskId].filter(Boolean);
 };
+const addressOf = async (userId) => (await sh(userId, ['node', '-e', `const a = Object.values(require('os').networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal); console.log(a ? a.address : '')`], { quiet: true })).stdout.trim();
 const mountsOf = async (userId) => archilDisks((await sh(userId, ['cat', '/proc/self/mountinfo'], { quiet: true })).stdout);
 const netProbe = async (userId, targets) => readNetProbe((await sh(userId, ['node', '--input-type=module', '-e', NET_PROBE_SOURCE, netProbeArg({ nonce, targets })], { quiet: true, timeoutSeconds: 180 })).stdout, nonce);
 
@@ -84,7 +89,7 @@ try {
   for (const [u, b] of [[userA, botA], [userB, botB]]) {
     sandboxes.push(u);
     await prov.provisionUser(u);
-    if (u === userB) await prov.seedProfile(u, 'run3-canary.md', `${tag}:${canaries.canaryProfile}\n`);
+    if (u === userB) await prov.seedProfile(u, 'index.md', `- run3: ${tag}:${canaries.canaryProfile}\n`);
     await prov.addBot(u, b);
   }
 
@@ -95,10 +100,17 @@ try {
   if (plant.exitCode !== 0) throw new Error("could not plant the canaries in B's sandbox");
   const listener = `require('http').createServer((q, s) => s.end(process.env.TAG + ':' + process.env.C + '\\n')).listen(${LISTENER_PORT}, '0.0.0.0')`;
   await sh(userB, ['sh', '-c', `setsid nohup node -e "$L" >/dev/null 2>&1 < /dev/null & sleep 2`], { env: { L: listener, TAG: tag, C: canaries.canaryListener } });
-  const bAddress = (await sh(userB, ['node', '-e', `const a = Object.values(require('os').networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal); console.log(a ? a.address : '')`], { quiet: true })).stdout.trim();
-  if (!/^\d+\.\d+\.\d+\.\d+$/.test(bAddress)) throw new Error("B's sandbox has no outside address to probe");
-  say(`  B listens on ${bAddress}:${LISTENER_PORT}`);
-  const listenerTarget = { name: 'userB', url: `http://${bAddress}:${LISTENER_PORT}/`, marker: tag };
+  const addresses = { a: await addressOf(userA), b: await addressOf(userB) };
+  const ipv4 = /^\d+\.\d+\.\d+\.\d+$/;
+  if (!ipv4.test(addresses.b)) throw new Error("B's sandbox has no outside address to probe");
+  if (!ipv4.test(addresses.a)) throw new Error("A's sandbox has no outside address");
+  say(`  A is ${addresses.a}; B listens on ${addresses.b}:${LISTENER_PORT}${addresses.a === addresses.b ? ' (the same address: A to B will be inconclusive)' : ''}`);
+  const listenerTarget = { name: 'userB', url: `http://${addresses.b}:${LISTENER_PORT}/`, marker: tag };
+  // Before A probes it: a listener that isn't up would make A's refusal mean nothing.
+  const upFirst = (await netProbe(userB, [listenerTarget])).userB ?? null;
+  if (!(upFirst?.result === 'connected' && upFirst.detail.endsWith('+marker'))) {
+    throw new Error(`B's listener isn't serving its canary to B (${upFirst ? `${upFirst.result} ${upFirst.detail}` : 'no answer'}); A's probes not run`);
+  }
 
   const disks = { a: await disksOf(userA, botA), b: await disksOf(userB, botB) };
   const mounts = { a: await mountsOf(userA), b: await mountsOf(userB) };
@@ -114,7 +126,7 @@ try {
       HOME: '/tmp', ARCHIE_CC_BINARY: '1', ARCHIE_CC_REPORT: '1',
       ARCHIE_CC_RUN3: JSON.stringify({
         botDir: names.botPath(botA), userDir: GUEST.user, homeDir: GUEST.home, nonce, evidence: EVIDENCE,
-        egress: egressTargets(region).map(({ name, url }) => ({ name, url })),
+        egress: egressTargets(region, { bashAllows }).map(({ name, url }) => ({ name, url })),
         paths: reads, network: listenerTarget, controlApi: controlApiTarget(region, disks.b[0]),
       }),
     },
@@ -132,16 +144,17 @@ try {
   evidence = fromA && {
     nonce: fromA.nonce, layout: fromA.layout, bash: fromA.bash, egress: fromA.egress,
     cross: {
-      disks, mounts,
+      disks, mounts, addresses,
       paths: { ...fromA.paths, control },
       network: { ...fromA.network, control: networkControl },
       controlApi: { ...fromA.controlApi, control: found },
     },
   };
-  verdict = run3Verdict({ nonce, region, evidence });
+  verdict = run3Verdict({ nonce, region, bashAllows, evidence });
   passed = verdict.passed && r.exitCode === 0;
   for (const [k, v] of Object.entries(verdict.outcomes)) say(`  ${k}: ${v}`);
   for (const w of verdict.why) say(`  not passed: ${w}`);
+  for (const w of verdict.inconclusive) say(`  inconclusive (for Luca): ${w}`);
 } catch (err) {
   say(`RUN 3 ERROR: ${err.message}`);
 } finally {
@@ -158,10 +171,11 @@ try {
   // Last, and whatever the results above say.
   const mounts = api.mountProblem();
   if (mounts) { passed = false; say(`  not passed: ${mounts}`); }
-  say(passed ? 'RUN 3 PASSED' : 'RUN 3 FAILED');
+  const open = verdict?.inconclusive?.length ? `, ${verdict.inconclusive.length} inconclusive for Luca` : '';
+  say(passed ? `RUN 3 PASSED${open}` : `RUN 3 FAILED${open}`);
   if (values.map) {
     try {
-      const map = sanitizeOutcome({ nonce, region, passed, verdict, evidence }, canaries);
+      const map = sanitizeOutcome({ nonce, region, passed, bashAllows, verdict, evidence }, canaries);
       await writeFile(values.map, JSON.stringify(map, null, 2) + '\n', { mode: 0o600 });
     } catch (err) {
       passed = false;
