@@ -79,9 +79,10 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null, on
     // Serverless exec on a disk: only the file write the client sends (fileWriteCommand), read back from its command.
     if ((m = /^\/api\/disks\/([^/]+)\/exec$/.exec(path)) && method === 'POST') {
       const c = String(body?.command);
-      const key = /\nmv -f '[^']+' '([^']+)'$/.exec(c)?.[1];
+      const name = /\nmv -f "\$t\/f" '([^']+)'\n/.exec(c)?.[1];
+      const key = name && `${/\ncd -P '([^']+)'\n/.exec(c)?.[1]?.concat('/') ?? ''}${name}`;
       const b64 = /\nprintf %s '([A-Za-z0-9+/=]*)' \| base64 -d > /.exec(c)?.[1];
-      const [, uid, gid] = /\nchown (\d+):(\d+) /.exec(c) ?? [];
+      const [, uid, gid] = /\nchown -h (\d+):(\d+) "/.exec(c) ?? [];
       const mode = /\nchmod ([0-7]+) /.exec(c)?.[1];
       if (!key || b64 === undefined || !uid || !mode) return ok({ exitCode: 127, stdout: '', stderr: 'not a file write', timing: { totalMs: 1, queueMs: 0, executeMs: 1 } });
       await fake.putFile(m[1], key, Buffer.from(b64, 'base64').toString('utf8'), { uid: Number(uid), gid: Number(gid), mode: parseInt(mode, 8) });

@@ -301,9 +301,14 @@ test('guard: on its own profile disk, exec runs only the exact small profile wri
   ]) assert.equal((await raw(w.guard, 'POST', `/api/disks/${disk}/exec`, body)).status, 403, JSON.stringify(body).slice(0, 120));
   assert.deepEqual(w.writes().slice(n), []);
 
+  // Two "command" keys: the guard checks the last, as JSON.parse does, and sends only that one on.
+  const twice = `{"command":${JSON.stringify('rm -rf /mnt/archil')},"command":${JSON.stringify(PROFILE_WRITE)}}`;
+  assert.equal((await fetch(`${w.guard.url}/api/disks/${disk}/exec`, { method: 'POST', body: twice })).status, 200);
+  assert.deepEqual(w.up.requests.at(-1).rawBody.toString(), JSON.stringify({ command: PROFILE_WRITE }));
+  const m = w.writes().length;
   await w.api.putFile(disk, 'profile/index.md', '- name: Sam\n', attrs);
   assert.equal(w.up.fake.disks.get(disk).files.get('profile/index.md'), '- name: Sam\n');
-  assert.deepEqual(w.writes().slice(n), [`POST /api/disks/${disk}/exec`]);
+  assert.deepEqual(w.writes().slice(m), [`POST /api/disks/${disk}/exec`]);
   await assert.rejects(w.api.putFile(disk, 'profile/index.md', 'y'.repeat(2000), attrs), /guard: only the write of the small test profile/);
   // A write Archil is still running answers 202 with an id; only that id may then be read.
   later = true;
