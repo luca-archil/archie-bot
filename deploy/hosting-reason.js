@@ -20,6 +20,7 @@ export const REASONS = Object.freeze([
   'INSTALL_RESULT', // Archil's answer to the install does not identify the planned service
   'PENDING_SLOT', // nothing to clear: the record holds no pending service, or it was already recorded
   'SERVICE_EXISTS', // the pending service exists on the owner disk, so the marker stays
+  'ADOPT_TOO_RECENT', // adopt runs only an hour or more after the last creation in the sealed record
   'REQUEST_SENT', // the install request may have left: no listing can prove Archil won't still make the service
 ]);
 

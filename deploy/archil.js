@@ -228,5 +228,31 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { cleared: evidence };
   }
 
-  return { create, update, status, restore, clearPending };
+  // A record from before the install mark cannot say whether its request left, so clear-pending refuses it. Adopt
+  // keeps that record and every ID in it, and drops only the pending marker, on evidence read from Archil: every
+  // recorded resource reads back by ID, name and creation time, no planned name is in use elsewhere, and the owner
+  // disk, read directly, lists no service with the planned name. Nothing is created or deleted on Archil.
+  async function adoptPending() {
+    const value = await record.read();
+    const slot = value.pending;
+    if (!['app', 'keeper'].includes(slot) || value[slot] || value.pendingIdentity || 'install' in value || 'installSent' in value) {
+      throw new HostingRefusal('PENDING_SLOT');
+    }
+    // Only a floor: the install request left at some time after the last recorded creation, and on a resumed run
+    // that can be much later. The approvers give the actual time of the run that sent it (see the plan).
+    const last = Math.max(...Object.values(record.entries).map((item) => Date.parse(item.createdAt)));
+    if (!(Date.now() - last >= 60 * 60_000)) throw new HostingRefusal('ADOPT_TOO_RECENT');
+    await resources.preflight();
+    const evidence = {
+      ...await resources.pendingServiceAbsent(slot), requestSent: 'unknown: the record predates the install mark',
+      lastRecordedCreation: new Date(last).toISOString(),
+      verified: Object.entries(record.entries).map(([name, item]) => [name, item.id]),
+    };
+    delete value.pending;
+    value.adoptedPending = [...(Array.isArray(value.adoptedPending) ? value.adoptedPending : []), evidence];
+    await record.write(value);
+    return { adopted: evidence };
+  }
+
+  return { create, update, status, restore, clearPending, adoptPending };
 }
