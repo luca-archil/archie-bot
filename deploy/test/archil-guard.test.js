@@ -89,9 +89,11 @@ function fixture(overrides = {}) {
     async exec(id, command) {
       read(disks, id);
       assert.ok(fenced.length > 0, 'the fence is raised before a piece leaves');
-      assert.match(command, /^if \[ "\$\(date \+%s\)" -gt \d+ \]; then .*\nif \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]/);
+      const clock = `archie-clock ${Math.floor(Date.now() / 1000)}\n`;
+      if (command === 'echo "archie-clock $(date +%s)"') return { exitCode: 0, stdout: clock, stderr: '' };
+      assert.match(command, /^now=\$\(date \+%s\); echo "archie-clock \$now"\nif \[ "\$now" -gt \d+ \]; then .*\nif \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]/);
       writes.push(['put:disk', id]);
-      return { exitCode: 0, stdout: '', stderr: '' };
+      return { exitCode: 0, stdout: clock, stderr: '' };
     },
     async create({ name }) {
       if (refuseDiskCreate) throw new Error('Archil did not confirm a newly created disk');
@@ -118,7 +120,7 @@ function fixture(overrides = {}) {
     const guard = createHostingGuard({ archil, postgres, diskControl, imageControl, record: journal, cfg: next, fence });
     const controller = createArchilDeployment({
       resources: guard.deployment, record: controllerRecord, region: next.region, checkHealth: async () => true,
-      maintenance: { async migrate() {}, async backup() {}, async restore() {} },
+      maintenance: { async migrate() {}, async backup() {}, async checkBackup() {}, async restore() {} },
     });
     return { guard, controller };
   };
@@ -509,7 +511,7 @@ function installingWith(f, before, cfg = f.cfg, journal = f.record) {
     return guard.deployment.installService(slot, (await before(slot, options)) ?? options);
   } };
   return createArchilDeployment({ resources, record: journal, region: cfg.region, checkHealth: async () => true,
-    maintenance: { async migrate() {}, async backup() {}, async restore() {} } });
+    maintenance: { async migrate() {}, async backup() {}, async checkBackup() {}, async restore() {} } });
 }
 const archilAnswer = (status, code) => Object.assign(
   new Error('install refused: disk dsk-0000feed at svc-postgres-x.example.com, key fake-operator-key'), { status, code });

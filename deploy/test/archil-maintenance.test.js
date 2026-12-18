@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import test from 'node:test';
-import { createMaintenance, openDump, sealDump } from '../archil-maintenance.js';
+import { createCipheriv, createHmac, hkdfSync } from 'node:crypto';
+import { checkVaultSealedWith, createMaintenance, openDump, sealDump } from '../archil-maintenance.js';
 
 const key = randomBytes(32).toString('base64');
 const NAME = '2026-12-18T05-00-00-000Z';
@@ -22,6 +23,39 @@ test('no backup without a vault key to seal it, and no restore of an unsealed on
   for (const vaultKey of [undefined, '', 'fake-vault', randomBytes(16).toString('base64')]) {
     await assert.rejects(createMaintenance({ vaultKey }).backup({ data: null, backups: null, databaseUrl: 'postgres://x' }), /ARCHIE_VAULT_KEY/);
   }
-  const backups = { async getObject(k) { return Buffer.from(k.endsWith('complete.json') ? JSON.stringify({ vault: false }) : 'PGDMP'); } };
+  const backups = { async getObject(k) { return Buffer.from(k.endsWith('complete.json') ? JSON.stringify({ vault: false, dump: 'aes-256-gcm-v1' }) : 'PGDMP'); } };
   await assert.rejects(createMaintenance({ vaultKey: key }).restore({ data: null, backups, databaseUrl: 'postgres://x', backup: NAME }), /Invalid backup manifest/);
+});
+
+// Seals a vault entry as apps/web/src/vault.js does.
+function vaultWith(vaultKey, entries) {
+  const out = {};
+  for (const [name, value] of Object.entries(entries)) {
+    const iv = randomBytes(12);
+    const c = createCipheriv('aes-256-gcm', Buffer.from(vaultKey, 'base64'), iv).setAAD(Buffer.from(name));
+    out[name] = Buffer.concat([iv, c.update(value, 'utf8'), c.final(), c.getAuthTag()]).toString('base64');
+  }
+  return Buffer.from(JSON.stringify(out));
+}
+
+test('dump and vault must use the same key, and restore tells a wrong key before it makes anything', async () => {
+  const other = randomBytes(32).toString('base64');
+  checkVaultSealedWith(key, null);
+  checkVaultSealedWith(key, vaultWith(key, { 'u1/anthropic': 'sk-fake' }));
+  assert.throws(() => checkVaultSealedWith(key, vaultWith(other, { 'u1/anthropic': 'sk-fake' })), /different ARCHIE_VAULT_KEY/);
+  assert.throws(() => checkVaultSealedWith(key, Buffer.from('not json')), /not valid JSON/);
+  // A backup refuses a vault sealed with another key, before it takes the dump.
+  const data = { async getObject() { return vaultWith(other, { 'u1/anthropic': 'sk-fake' }); } };
+  await assert.rejects(createMaintenance({ vaultKey: key }).backup({ data, backups: null, databaseUrl: 'postgres://127.0.0.1:1/none' }), /different ARCHIE_VAULT_KEY/);
+  // checkBackup: the manifest's key check, made as a backup makes it.
+  const check = (vaultKey, name) => createHmac('sha256', Buffer.from(hkdfSync('sha256', Buffer.from(vaultKey, 'base64'), Buffer.alloc(0), 'archie backup dump v1', 32)))
+    .update(`archie backup key check v1\n${name}`).digest('hex');
+  const files = (manifest, vault) => ({ async getObject(k) { return k.endsWith('complete.json') ? Buffer.from(JSON.stringify(manifest)) : vault; } });
+  const ok = { vault: true, dump: 'aes-256-gcm-v1', keyCheck: check(key, NAME) };
+  const m = createMaintenance({ vaultKey: key });
+  await m.checkBackup({ backups: files(ok, vaultWith(key, { a: 'b' })), backup: NAME });
+  await assert.rejects(createMaintenance({ vaultKey: other }).checkBackup({ backups: files(ok, vaultWith(key, { a: 'b' })), backup: NAME }), /different ARCHIE_VAULT_KEY/);
+  await assert.rejects(m.checkBackup({ backups: files({ ...ok, keyCheck: check(key, '2026-12-17T05-00-00-000Z') }, null), backup: NAME }), /different ARCHIE_VAULT_KEY/);
+  await assert.rejects(m.checkBackup({ backups: files(ok, vaultWith(other, { a: 'b' })), backup: NAME }), /different ARCHIE_VAULT_KEY/);
+  await assert.rejects(m.checkBackup({ backups: files({ vault: false, dump: 'aes-256-gcm-v1' }, null), backup: NAME }), /Invalid backup manifest/);
 });

@@ -11,6 +11,9 @@
 // refuses to start after its start-by time (Unix seconds, at most START_WITHIN_S ahead), and is killed RUN_LIMIT_S
 // after it starts. When a piece gets no clear answer, writeDiskFile waits until that piece can no longer be running
 // (plus CLOCK_SLACK_S for clocks that differ) before it cleans up or says it failed.
+//
+// Those bounds count on the exec VM's clock agreeing with ours. So a write first asks a VM the time, every piece
+// says the time it started, and the write stops if any answer is more than MAX_SKEW_S off: well inside CLOCK_SLACK_S.
 import { createHash, randomBytes } from 'node:crypto';
 
 /** Who owns our hosting disks' roots (archil.js makes them so) and so every file written on them. */
@@ -20,6 +23,7 @@ export const MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const RUN_LIMIT_S = 60;
 export const START_WITHIN_S = 30;
 export const CLOCK_SLACK_S = 30;
+export const MAX_SKEW_S = 10;
 const FOLDER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\.[A-Za-z0-9]{1,16})?$/;
 const STAGE = /^\.archie-up-[0-9a-f]{16}$/;
@@ -44,7 +48,8 @@ function checkStartBy(startBy) {
 function asOwner({ uid, gid }, startBy, lines) {
   checkStartBy(startBy);
   return [
-    `if [ "$(date +%s)" -gt ${startBy} ]; then echo 'archie: too late to start' >&2; exit 4; fi`,
+    'now=$(date +%s); echo "archie-clock $now"',
+    `if [ "$now" -gt ${startBy} ]; then echo 'archie: too late to start' >&2; exit 4; fi`,
     `if [ "$(id -u):$(id -g)" = '${uid}:${gid}' ]; then as=; else as='setpriv --reuid=${uid} --regid=${gid} --clear-groups --'; fi`,
     `exec timeout -s KILL ${RUN_LIMIT_S} $as sh -s <<'ARCHIE'`,
     'set -euC',
@@ -88,6 +93,8 @@ export function chunkCommand({ owner, startBy, stage, chunk, first = false, last
       `chmod ${last.mode.toString(8)} '${stage}/f'`,
       `mv -fT '${stage}/f' '${target}'`,
       `rmdir '${stage}'`,
+      // On disk before the answer comes back, so the answer means the file is there.
+      'sync -f . 2>/dev/null || sync',
     );
   }
   return asOwner(owner, startBy, lines);
@@ -118,17 +125,32 @@ export async function writeDiskFile(exec, key, value, { owner, fence, mode = 0o6
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const count = Math.max(1, Math.ceil(bytes.length / CHUNK_BYTES));
   let unsureUntil = 0; // ms: by then no piece without a clear answer can still be running
+  // The VM's time, from an answer that says it, must fall between our send and our receipt, give or take MAX_SKEW_S.
+  const checkClock = (r, sentAt) => {
+    const said = /^archie-clock (\d{1,12})$/m.exec(String(r?.stdout ?? ''));
+    if (!said) throw new Error(`writing ${key}: the exec answer did not say its clock`);
+    const at = Number(said[1]) * 1000;
+    if (at < sentAt - (MAX_SKEW_S + 1) * 1000 || at > now() + MAX_SKEW_S * 1000) {
+      throw new Error(`writing ${key}: the exec VM's clock is more than ${MAX_SKEW_S} s from ours, so its time bounds can't be trusted`);
+    }
+  };
   const run = async (make) => {
     const startBy = Math.floor(now() / 1000) + START_WITHIN_S;
     const endsBy = (startBy + RUN_LIMIT_S + CLOCK_SLACK_S) * 1000;
     await fence(endsBy);
+    const sentAt = now();
     let r;
     try { r = await exec(make(startBy)); } catch (error) {
       unsureUntil = Math.max(unsureUntil, endsBy);
       throw error;
     }
+    if (r?.exitCode !== 4) checkClock(r, sentAt);
     if (r?.exitCode !== 0) throw new Error(`writing ${key} exited ${r?.exitCode}: ${String(r?.stderr ?? '').slice(0, 300)}`);
   };
+  {
+    const sentAt = now();
+    checkClock(await exec('echo "archie-clock $(date +%s)"'), sentAt); // writes nothing
+  }
   const waitOut = async () => { while (now() < unsureUntil) await sleep(Math.min(unsureUntil - now(), 10_000)); };
   try {
     for (let i = 0; i < count; i++) {

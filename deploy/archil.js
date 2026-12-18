@@ -198,6 +198,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (value.restoreComplete === backup) return { diskId: value.restoreDisk, databaseId: value.restoreDatabase };
     if (value.restoreFrom && value.restoreFrom !== backup) throw new Error('Use a separate record to restore another backup');
     const backups = await getDisk(value, 'backups');
+    await maintenance.checkBackup({ backups, backup }); // a wrong key or an incomplete backup, before anything is made
     value.restoreFrom = backup;
     await allocate(value, 'restoreDisk', () => newDisk('restoreDisk'));
     await allocate(value, 'restoreDatabase', () => newDatabase('restoreDatabase'));

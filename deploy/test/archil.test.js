@@ -59,6 +59,10 @@ async function fixture(t) {
   const maintenance = {
     async backup() { calls.push('backup'); },
     async migrate() { calls.push('migrate'); },
+    async checkBackup({ backups, backup }) {
+      assert.equal(backups.name, 'archie-backups');
+      if (backup === WRONG_KEY) throw new Error('This backup was sealed with a different ARCHIE_VAULT_KEY');
+    },
     async restore({ data, databaseUrl, backup }) {
       assert.equal(data.name, 'archie-restore-data');
       assert.equal(databaseUrl, 'postgresql://stand-in/fixture');
@@ -192,6 +196,17 @@ test('a recorded ID with a different name refuses restore', async (t) => {
   await assert.rejects(f.make().restore('2026-12-16T12-00-00-000Z'), /does not match archie-backups/);
 });
 
+
+const WRONG_KEY = '2026-12-15T12-00-00-000Z';
+
+test('restore checks the backup opens with our key before it makes anything', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a') });
+  const before = f.calls.length;
+  await assert.rejects(f.make().restore(WRONG_KEY), /different ARCHIE_VAULT_KEY/);
+  assert.deepEqual(f.calls.slice(before), []);
+  assert.equal((await f.record.read()).restoreFrom, undefined);
+});
 
 test('restore prepares and reuses dedicated empty resources with no services running there', async (t) => {
   const f = await fixture(t);

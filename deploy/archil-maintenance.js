@@ -3,7 +3,7 @@
 // ARCHIE_VAULT_KEY and bound to the backup's name). vault.json is the vault file as it is, already sealed.
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, migrateUp } from '@archie/db';
@@ -38,6 +38,24 @@ export function openDump(vaultKey, name, sealed) {
   return Buffer.concat([decipher.update(bytes.subarray(MAGIC.length + 12, bytes.length - 16)), decipher.final()]);
 }
 
+// complete.json carries this, so restore can tell a wrong ARCHIE_VAULT_KEY before it makes anything.
+const keyCheck = (vaultKey, name) => createHmac('sha256', dumpKey(vaultKey)).update(`archie backup key check v1\n${name}`).digest('hex');
+
+/** Throws unless every entry of the vault file opens with vaultKey (the same sealing as apps/web/src/vault.js). */
+export function checkVaultSealedWith(vaultKey, vault) {
+  if (!vault) return;
+  const secret = vaultKeyBytes(vaultKey);
+  let entries;
+  try { entries = Object.entries(JSON.parse(Buffer.from(vault).toString('utf8'))); } catch { throw new Error('The vault file is not valid JSON'); }
+  for (const [name, sealed] of entries) {
+    try {
+      const b = Buffer.from(sealed, 'base64');
+      const d = createDecipheriv('aes-256-gcm', secret, b.subarray(0, 12)).setAAD(Buffer.from(name)).setAuthTag(b.subarray(-16));
+      d.update(b.subarray(12, -16)); d.final();
+    } catch { throw new Error('The vault file is sealed with a different ARCHIE_VAULT_KEY than the settings hold'); }
+  }
+}
+
 async function optionalObject(disk, key) {
   try { return await disk.getObject(key); }
   catch (error) { if (error.status === 404) return null; throw error; }
@@ -46,31 +64,43 @@ const archiveName = () => new Date().toISOString().replace(/[:.]/g, '-');
 
 /** @param {{ vaultKey?: string }} o  vaultKey: ARCHIE_VAULT_KEY from the settings */
 export function createMaintenance({ vaultKey }) {
+  /** Before restore makes anything: the backup is complete and was sealed with this ARCHIE_VAULT_KEY. */
+  async function checkBackup({ backups, backup }) {
+    const marker = JSON.parse(Buffer.from(await backups.getObject(`${backup}/complete.json`)));
+    if (typeof marker.vault !== 'boolean' || marker.dump !== SEALED || typeof marker.keyCheck !== 'string') throw new Error('Invalid backup manifest');
+    const want = Buffer.from(keyCheck(vaultKey, backup), 'hex');
+    const got = Buffer.from(marker.keyCheck, 'hex');
+    if (got.length !== want.length || !timingSafeEqual(got, want)) throw new Error('This backup was sealed with a different ARCHIE_VAULT_KEY');
+    const vault = marker.vault ? await backups.getObject(`${backup}/vault.json`) : null;
+    checkVaultSealedWith(vaultKey, vault);
+    return { vault };
+  }
   return {
     async backup({ data, backups, databaseUrl }) {
       dumpKey(vaultKey); // refuse before taking a dump that couldn't be sealed
+      checkVaultSealedWith(vaultKey, await optionalObject(data, 'keys.json')); // or one whose vault opens with another key
       const folder = await mkdtemp(join(tmpdir(), 'archie-update-'));
       try {
         const name = archiveName();
         const dump = join(folder, 'database.dump');
         const vault = await capturePair({
-          databaseUrl, readVault: () => optionalObject(data, 'keys.json'),
+          // Dump and vault must open with the same key: refuse a vault sealed with another one.
+          databaseUrl, readVault: async () => { const v = await optionalObject(data, 'keys.json'); checkVaultSealedWith(vaultKey, v); return v; },
           output: () => createWriteStream(dump, { mode: 0o600, flags: 'wx' }),
         });
         await backups.putObject(`${name}/database.dump`, sealDump(vaultKey, name, await readFile(dump)));
         if (vault) await backups.putObject(`${name}/vault.json`, vault);
-        await backups.putObject(`${name}/complete.json`, Buffer.from(JSON.stringify({ vault: !!vault, dump: SEALED })));
+        await backups.putObject(`${name}/complete.json`, Buffer.from(JSON.stringify({ vault: !!vault, dump: SEALED, keyCheck: keyCheck(vaultKey, name) })));
       } finally { await rm(folder, { recursive: true, force: true }); }
     },
     async migrate(databaseUrl) {
       const db = await connect(databaseUrl);
       try { await migrateUp(db); } finally { await db.close(); }
     },
+    checkBackup,
     async restore({ data, backups, databaseUrl, backup }) {
-      const marker = JSON.parse(Buffer.from(await backups.getObject(`${backup}/complete.json`)));
-      if (typeof marker.vault !== 'boolean' || marker.dump !== SEALED) throw new Error('Invalid backup manifest');
+      const { vault } = await checkBackup({ backups, backup });
       const dump = openDump(vaultKey, backup, await backups.getObject(`${backup}/database.dump`));
-      const vault = marker.vault ? await backups.getObject(`${backup}/vault.json`) : null;
       await restorePair({
         databaseUrl, backup, dump, vault, readVault: () => optionalObject(data, 'keys.json'),
         writeVault: (value) => data.putObject('keys.json', value),
