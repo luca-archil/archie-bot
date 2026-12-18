@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { buildSettings } from '../../../runtime-cc/src/settings.js';
 import { CONTROL_HOSTS, bashAllowedHosts, egressTargets, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome } from '../src/index.js';
-import { planNames, run3MapFaults } from '../scripts/shared-account.mjs';
+import { planNames, run3MapFaults, RUN3_C_OUTCOMES } from '../scripts/shared-account.mjs';
 
 const region = 'aws-us-west-2';
 const A = ['dsk-a1', 'dsk-a2', 'dsk-a3'];
@@ -454,12 +454,11 @@ test('control C: changes nothing inside Bash, nor the rows that must connect; it
 
 test("control C: a run that passes this way passes the runner's map check, its C row included", () => {
   const ids = [1, 2, 3, 4, 5].map((n) => `0000000${n}-0000-4000-8000-000000000000`);
-  // A plan with C (a fifth id) comes with Builder's guard change (shared-account.mjs); before it, plans have four.
-  let names;
-  try { names = planNames({ runId: '0123456789abcdef', run3: ids }); } catch { names = planNames({ runId: '0123456789abcdef', run3: ids.slice(0, 4) }); }
+  const names = planNames({ runId: '0123456789abcdef', run3: ids });
+  assert.ok(names.controlSandbox);
   let n = 0;
   const journal = { entries: [...names.disks.map((name) => ({ op: 'created', kind: 'disk', name, id: `dsk-${++n}` })),
-    ...(names.controlSandbox ? [{ op: 'created', kind: 'sandbox', name: names.controlSandbox, id: 'sbx-c' }] : [])] };
+    { op: 'created', kind: 'sandbox', name: names.controlSandbox, id: 'sbx-c' }] };
   const e = firewalled();
   e.controlC = { sandboxId: 'sbx-c' };
   e.cross.disks = { a: ['dsk-1', 'dsk-2', 'dsk-3'], b: ['dsk-4', 'dsk-5', 'dsk-6'] };
@@ -467,6 +466,9 @@ test("control C: a run that passes this way passes the runner's map check, its C
   const v = verdict(e);
   assert.equal(v.passed, true, v.why.join('\n'));
   assert.deepEqual(run3MapFaults({ passed: true, nonce: 'n1', verdict: v, evidence: e }, { journal, names }), []);
+  // C's rows are exactly the runner's, and C is the sandbox the journal recorded.
+  assert.deepEqual(Object.keys(v.outcomes).filter((k) => /^egress control C /.test(k)), RUN3_C_OUTCOMES);
+  assert.match(run3MapFaults({ passed: true, nonce: 'n1', verdict: v, evidence: { ...e, controlC: { sandboxId: 'sbx-other' } } }, { journal, names }).join('\n'), /control C is not the sandbox recorded/);
   // And one that doesn't, doesn't.
   e.egress.control.metadata = http('200');
   e.egress.outside.metadata = fw403();
