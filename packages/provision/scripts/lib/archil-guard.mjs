@@ -340,7 +340,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       // The SDK repeats the request while a build runs and after an interrupted one. Never sent: answered by a read.
       if (digest !== imageBody || !ours) refuse('only one image build per run');
       const { status, text } = await readImage(ours.id);
-      return { status: status === 200 ? 202 : status, text };
+      return { status: status === 200 ? 202 : status, text, answeredByRead: true };
     }
     if (at === 'POST /api/images/contexts') {
       canCreate();
@@ -455,7 +455,8 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       const chunks = [];
       for await (const c of req) chunks.push(c);
       const r = await handle(req, Buffer.concat(chunks));
-      if (req.method !== 'GET') journal.add({ op: 'call', method: req.method, path, status: r.status });
+      // A repeated build is answered by reading our image: nothing was sent to Archil, and the journal says so.
+      if (req.method !== 'GET') journal.add({ op: 'call', method: req.method, path, status: r.status, ...(r.answeredByRead ? { answeredBy: 'read', sent: false } : {}) });
       reply(r.status, r.text, r.type ?? undefined);
     } catch (err) {
       const why = err instanceof Refuse ? err.message : `no answer from Archil: ${causeOf(err)}`;

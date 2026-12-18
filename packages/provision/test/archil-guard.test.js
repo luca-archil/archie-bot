@@ -484,6 +484,11 @@ test('guard: one build request in a run, however slow the build: repeats are ans
   const { imageId, status } = await w.image();
   assert.equal(status, 'ready');
   assert.ok(w.journal.entries.filter((e) => e.op === 'call' && e.path === '/api/images').length >= 2, 'the SDK did repeat its request');
+  // Pre-live row 15: the journal shows one build sent, and every repeat as answered by a read, not sent.
+  const calls = w.journal.entries.filter((e) => e.op === 'call' && e.path === '/api/images');
+  assert.equal(calls.filter((e) => e.sent !== false).length, 1, 'one build request sent to Archil');
+  assert.ok(calls.slice(1).every((e) => e.answeredBy === 'read' && e.sent === false), JSON.stringify(calls));
+  assert.ok(!('answeredBy' in calls[0]));
   assert.equal(builds(w).length, 1);
   const { body } = builds(w)[0];
   for (let i = 0; i < 3; i++) assert.equal((await raw(w.guard, 'POST', '/api/images', body)).status, 202);
