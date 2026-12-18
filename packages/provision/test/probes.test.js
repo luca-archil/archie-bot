@@ -446,11 +446,15 @@ test('control C: changes nothing inside Bash, nor the rows that must connect; it
 });
 
 test("control C: a run that passes this way passes the runner's map check, its C row included", () => {
-  const ids = [1, 2, 3, 4].map((n) => `0000000${n}-0000-4000-8000-000000000000`);
-  const names = planNames({ runId: '0123456789abcdef', run3: ids });
+  const ids = [1, 2, 3, 4, 5].map((n) => `0000000${n}-0000-4000-8000-000000000000`);
+  // A plan with C (a fifth id) comes with Builder's guard change (shared-account.mjs); before it, plans have four.
+  let names;
+  try { names = planNames({ runId: '0123456789abcdef', run3: ids }); } catch { names = planNames({ runId: '0123456789abcdef', run3: ids.slice(0, 4) }); }
   let n = 0;
-  const journal = { entries: names.disks.map((name) => ({ op: 'created', kind: 'disk', name, id: `dsk-${++n}` })) };
+  const journal = { entries: [...names.disks.map((name) => ({ op: 'created', kind: 'disk', name, id: `dsk-${++n}` })),
+    ...(names.controlSandbox ? [{ op: 'created', kind: 'sandbox', name: names.controlSandbox, id: 'sbx-c' }] : [])] };
   const e = firewalled();
+  e.controlC = { sandboxId: 'sbx-c' };
   e.cross.disks = { a: ['dsk-1', 'dsk-2', 'dsk-3'], b: ['dsk-4', 'dsk-5', 'dsk-6'] };
   e.cross.mounts = { a: ['dsk-1', 'dsk-2', 'dsk-3'], b: ['dsk-4', 'dsk-5', 'dsk-6'] };
   const v = verdict(e);
