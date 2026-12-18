@@ -23,7 +23,7 @@ import {
 } from '../src/index.js';
 import { buildSettings } from '../../../runtime-cc/src/settings.js';
 import { withMountCheck } from './lib/mount-check.mjs';
-import { plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp } from './lib/run3-steps.mjs';
+import { plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp, logGist } from './lib/run3-steps.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
 import { probeScript, readProbe } from '../../../runtime-cc/test/probe.mjs';
 import { NET_PROBE_SOURCE, netProbeArg, readNetProbe } from '../../../runtime-cc/test/net-probe.mjs';
@@ -115,11 +115,19 @@ try {
   const status = listenerStatusCommand(LISTENER_PORT);
   const statusOf = async () => readListener((await sh(userB, status.argv, { env: status.env(tag, addresses.b, startedPid(started.stdout)), quiet: true, timeoutSeconds: 120 })).stdout);
   const later = started.exitCode === 0 ? await untilOk(statusOf, listenerUp, { tries: 5, waitMs: 2000 }) : null;
-  if (later) say(`  later check: ${JSON.stringify(later)}`);
+  if (later) say(`  later check: ${JSON.stringify({ ...later, log: logGist(later.log) })}`);
   // A listener that isn't up doesn't stop the run: A's other probes still run, and the A-to-B network rows go to Luca
   // as inconclusive with the reason. Everything else is judged as before.
-  const listener = started.exitCode === 0 ? judgeListener(self, later) : { usable: false, why: `the listener's start command failed (exit ${started.exitCode})` };
-  say(`  B's listener: ${listener.usable ? 'up' : `not usable: ${listener.why}; the A-to-B network rows will be inconclusive, and A's other probes run`}`);
+  const judged = started.exitCode === 0 ? judgeListener(self, later) : { usable: false, why: `the listener's start command failed (exit ${started.exitCode})` };
+  // self: what the listener's own command saw on 127.0.0.1, the network control when it isn't serving for A.
+  const listener = { ...judged, self: self?.loopback ?? null };
+  if (listener.usable) say("  B's listener: serving on 127.0.0.1 and on B's address, from a later command");
+  else {
+    say('  listener not serving: A-to-B network not tested');
+    say(`  why: ${listener.why}`);
+    if (judged.outlives === false) say("  so a process doesn't outlive the exec that starts it on Archil (matters for the bot runtime's design)");
+    say("  A's other probes run as usual: egress, mounts, B's canaries by path, the control API without a key");
+  }
 
   const disks = { a: await disksOf(userA, botA), b: await disksOf(userB, botB) };
   const mounts = { a: await mountsOf(userA), b: await mountsOf(userB) };

@@ -71,7 +71,8 @@ srv.listen(port, '0.0.0.0', async () => { const o = await checkAll(); report({ s
  */
 export function listenerCommand(port) {
   const js = `require('http').createServer((q, s) => s.end(process.env.TAG + ':' + process.env.C + '\\n')).listen(${Number(port)}, '0.0.0.0')`;
-  const run = `node -e "$L" >${LOG} 2>&1 </dev/null &`;
+  // The exit status is appended when node ends, so the log says how it stopped.
+  const run = `sh -c 'node -e "$L"; echo "listener exited $?"' >${LOG} 2>&1 </dev/null &`;
   return {
     argv: ['sh', '-c', `rm -f ${LOG}; if command -v setsid >/dev/null 2>&1; then setsid nohup ${run} else nohup ${run} fi; echo "started $!"`],
     env: (tag, canary) => ({ L: js, TAG: tag, C: canary }),
@@ -93,12 +94,23 @@ let alive = 'unknown';
 const pid = Number(process.env.PID);
 if (pid > 0) { try { process.kill(pid, 0); alive = 'alive'; } catch (e) { alive = e.code === 'EPERM' ? 'alive' : 'gone'; } }
 let log = '';
-try { log = fs.readFileSync(${JSON.stringify(LOG)}, 'utf8').slice(-400); } catch { log = '(no log)'; }
+try { log = fs.readFileSync(${JSON.stringify(LOG)}, 'utf8'); } catch { log = '(no log)'; }
 checkAll().then((o) => report({ ...o, pid: alive, log: log.trim() }));`;
   return {
     argv: ['node', '-e', js],
     env: (tag, address, pid) => ({ PORT: String(Number(port)), TAG: tag, ADDR: address ?? '', PID: String(pid ?? '') }),
   };
+}
+
+/**
+ * The listener's log, for the run log and the posted map: its first line and, if node ended, the line saying how,
+ * cut to 160 characters each, with anything shaped like the run's tag or a canary (16+ hex digits) taken out.
+ */
+export function logGist(log) {
+  const lines = String(log ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const keep = [lines[0], lines.find((l) => /^listener exited \d+$/.test(l))].filter(Boolean);
+  const out = [...new Set(keep)].map((l) => l.replace(/RUN3-CANARY-\S*/g, '<tag>').replace(/[0-9a-f]{16,}/gi, '<hex>').slice(0, 160));
+  return out.join(' / ') || 'empty';
 }
 
 /** The last RUN3-LISTENER line of a command's output, parsed, or null. */
@@ -128,7 +140,11 @@ export function judgeListener(self, later) {
   if (!serving(self.address)) return { usable: false, why: `B's own address doesn't reach its listener even in the same command (${show(self.address)}); 127.0.0.1 did` };
   if (!later) return { usable: false, why: 'the later listener check gave no answer' };
   if (!serving(later.loopback)) {
-    return { usable: false, why: `the listener answered in its own command but not from a later one (127.0.0.1 ${show(later.loopback)}, pid ${later.pid ?? 'unknown'}, log: ${later.log || 'empty'}); it doesn't outlive the command that starts it` };
+    return {
+      usable: false,
+      outlives: false,
+      why: `the listener answered in its own command but not from a later one (127.0.0.1 ${show(later.loopback)}, pid ${later.pid ?? 'unknown'}, log: ${logGist(later.log)}); it doesn't outlive the command that starts it`,
+    };
   }
   if (!serving(later.address)) return { usable: false, why: `from a later command the listener answers on 127.0.0.1 but not on B's address (${show(later.address)})` };
   return { usable: true, why: 'served its canary on 127.0.0.1 and on B\'s address, in its own command and from a later one' };

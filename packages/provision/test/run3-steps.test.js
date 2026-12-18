@@ -7,7 +7,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp } from '../scripts/lib/run3-steps.mjs';
+import { plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp, logGist } from '../scripts/lib/run3-steps.mjs';
 
 const run = (argv, env) => spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
 
@@ -86,7 +86,8 @@ test('listenerCommand starts a listener that outlives its command; the status co
     const up = await untilOk(async () => status(), listenerUp, { tries: 20, waitMs: 250 });
     assert.deepEqual({ ...up, log: undefined }, { loopback: marked, address: marked, pid: 'alive', log: undefined });
   } finally {
-    try { process.kill(pid); } catch { /* already gone */ }
+    // setsid made it its own process group: the wrapper shell and node go together.
+    try { process.kill(-pid); } catch { /* already gone */ }
   }
   const gone = await untilOk(async () => status(), (o) => o?.pid === 'gone', { tries: 20, waitMs: 250 });
   assert.equal(gone.pid, 'gone');
@@ -104,7 +105,7 @@ test('judgeListener says which step failed, and is usable only when both checks 
     [{ ...ok, loopback: { result: 'refused', detail: 'ECONNREFUSED' } }, later, /127\.0\.0\.1 even in its own command/],
     [{ ...ok, address: { result: 'other', detail: 'TIMEOUT' } }, later, /own address doesn't reach its listener even in the same command \(other TIMEOUT\)/],
     [ok, null, /later listener check gave no answer/],
-    [ok, { loopback: { result: 'refused', detail: 'ECONNREFUSED' }, address: marked, pid: 'gone', log: 'Killed' }, /not from a later one .*pid gone, log: Killed.*doesn't outlive/],
+    [ok, { loopback: { result: 'refused', detail: 'ECONNREFUSED' }, address: marked, pid: 'gone', log: 'Killed\nlistener exited 137\n' }, /not from a later one .*pid gone, log: Killed \/ listener exited 137\).*doesn't outlive/],
     [ok, { ...later, address: { result: 'connected' } }, /not on B's address \(connected undefined\)/],
   ];
   for (const [self, l, why] of cases) {
@@ -112,6 +113,8 @@ test('judgeListener says which step failed, and is usable only when both checks 
     assert.equal(j.usable, false);
     assert.match(j.why, why);
   }
+  assert.equal(judgeListener(ok, { loopback: { result: 'refused', detail: 'x' } }).outlives, false);
+  assert.equal(judgeListener({ start: 'error EACCES' }, later).outlives, undefined);
   assert.equal(readListener('noise\nRUN3-LISTENER {bad'), null);
   assert.equal(readListener('nothing'), null);
 });
@@ -124,4 +127,15 @@ test('untilOk retries until ok, and gives back the last answer if it never is', 
   let n = 0;
   assert.equal(await untilOk(async () => { n++; return null; }, listenerUp, { tries: 3, waitMs: 1 }), null);
   assert.equal(n, 3);
+});
+
+test("logGist keeps the listener log's first line and how node ended, and never a tag or a canary", () => {
+  assert.equal(logGist(''), 'empty');
+  assert.equal(logGist(undefined), 'empty');
+  assert.equal(logGist('Error: listen EADDRINUSE: address already in use 0.0.0.0:18080\n    at Server.setupListenHandle\n    at x\nlistener exited 1\n'),
+    'Error: listen EADDRINUSE: address already in use 0.0.0.0:18080 / listener exited 1');
+  const leaky = logGist('got RUN3-CANARY-ab12:0123456789abcdef0123456789abcdef0123 back\nlistener exited 0');
+  assert.equal(leaky, 'got <tag> back / listener exited 0');
+  assert.equal(logGist('only 0123456789ABCDEF0123 here'), 'only <hex> here');
+  assert.ok(logGist('x'.repeat(500)).length <= 160);
 });
