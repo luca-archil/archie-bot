@@ -14,6 +14,10 @@
 //     journal.jsonl (fsync) before the SDK sees them. Never by name or list.
 //   - A create that is refused or finds something existing: no more creates ("refused").
 //   - A create or image build with no clear answer: no more writes of any kind ("unclear").
+//   - Mounts: when the plan lists them, each disk goes only into its own sandbox, at its own path, read-only as
+//     planned. Checked on what is asked for (create, start) and on what Archil reports before code runs.
+//   - Reads: one disk or sandbox, by an id this run created. No lists, no one else's ids (the operator's own
+//     inventory and name checks don't go through here).
 //   - Serverless exec: only on a profile disk this run created, and only the exact command fileWriteCommand
 //     (src/shell.js) makes to write profile/index.md (as RUN_USER, mode 600, at most 1 KiB, due to start within
 //     START_WITHIN_S), forwarded as checked JSON with no query. That is how the
@@ -122,12 +126,16 @@ export function openJournal(file, { fresh = false } = {}) {
  * @param {string} o.target    Archil control plane base URL
  * @param {string} o.apiKey
  * @param {ReturnType<typeof openJournal>} o.journal
- * @param {{ disks: string[], profileDisks: string[], sandboxes: string[] }} o.plan   the exact names that may be created
+ * @param {{ disks: string[], profileDisks: string[], sandboxes: string[],
+ *   mounts?: Record<string, Record<string, { path: string, readOnly: boolean }>> }} o.plan
+ *   the exact names that may be created, and, per sandbox name, the disks it may mount
  * @param {{ disks: {id: string}[], sandboxes: {id: string}[] }} o.before   the inventory taken before the run
  * @param {boolean} [o.cleanupOnly]   no creates, starts or exec
+ * @param {number} [o.execLimit]      how many profile writes may be sent in this run
  * @param {number} [o.timeoutMs]
  */
-export async function startGuard({ target, apiKey, journal, plan, before, cleanupOnly = false, timeoutMs = 300_000 }) {
+export async function startGuard({ target, apiKey, journal, plan, before, cleanupOnly = false, execLimit = Infinity, timeoutMs = 300_000 }) {
+  let execsLeft = execLimit;
   let halted = cleanupOnly ? { level: 'refused', why: 'cleanup only' } : null;
   const execs = new Set(); // ids of profile writes still running when Archil answered
   const halt = (level, why) => {
@@ -176,11 +184,22 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
     for (const m of s.mounts) {
       if (!isObject(m) || typeof m.disk_id !== 'string') refuse(`sandbox ${id} could not be checked before use: malformed mount`);
       mine('disk', m.disk_id);
+      if (m.subdirectory !== undefined && m.subdirectory !== null && m.subdirectory !== '') refuse(`sandbox ${id} mounts part of disk ${m.disk_id}`);
+      fits(s.name, m);
     }
     return JSON.stringify(s.mounts.map(canonical).sort());
   };
-  const checkMounts = (mounts) => {
-    for (const m of mounts ?? []) { onlyKeys(m, MOUNT_KEYS, 'mount'); mine('disk', m.disk_id); }
+  /** A disk goes only into the sandbox the plan gives it, at that path, read-only if planned so. */
+  const fits = (sandboxName, m) => {
+    if (!plan.mounts) return;
+    const disk = journal.nameOf('disk', m.disk_id);
+    const want = plan.mounts[sandboxName]?.[disk];
+    if (!want) refuse(`disk ${m.disk_id} (${disk}) is not planned for sandbox ${sandboxName}`);
+    if (m.path !== want.path || (m.read_only === true) !== want.readOnly) refuse(`disk ${m.disk_id} (${disk}) must be at ${want.path}${want.readOnly ? ', read-only' : ''}`);
+  };
+  const checkMounts = (mounts, sandboxName) => {
+    if (mounts !== undefined && !Array.isArray(mounts)) refuse('mounts: not a list');
+    for (const m of mounts ?? []) { onlyKeys(m, MOUNT_KEYS, 'mount'); mine('disk', m.disk_id); fits(sandboxName, m); }
   };
   const canWrite = () => { if (halted?.level === 'unclear') refuse(`stopped: ${halted.why}`); };
   const canCreate = () => { if (halted) refuse(`stopped: ${halted.why}`); };
@@ -276,7 +295,13 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
     const upstream = `${target}${p}${url.search}`;
     let m;
 
-    if (req.method === 'GET' && /^\/api\/(disks|sandboxes)(\/[A-Za-z0-9-]+)?$/.test(p)) return pass(upstream);
+    if ((m = /^GET \/api\/(disks|sandboxes)\/([A-Za-z0-9-]+)$/.exec(at))) {
+      if (url.search) refuse(`query is not allowed on ${at}`);
+      const kind = m[1] === 'disks' ? 'disk' : 'sandbox';
+      if (!journal.has(kind, m[2])) refuse(`${kind} ${m[2]} was not created by this run; not read`);
+      return pass(upstream);
+    }
+    if (req.method === 'GET' && /^\/api\/(disks|sandboxes)\/?$/.test(p)) refuse('lists are not read through the guard');
     if ((m = /^GET \/api\/images\/([0-9a-f]{64})$/.exec(at)) && !url.search) return readImage(m[1]);
     for (const [k] of url.searchParams) if (k !== 'wait') refuse(`query "${k}" is not allowed on ${at}`);
 
@@ -297,7 +322,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       if (!plan.sandboxes.includes(body.name)) refuse(`sandbox name ${body.name} is not in the plan`);
       if (!body.image_id) refuse("a sandbox must name this run's image"); // else Archil uses its default image
       mine('image', body.image_id);
-      checkMounts(body.mounts);
+      checkMounts(body.mounts, body.name);
       if (!isDeepStrictEqual(body.network, JSON.parse(JSON.stringify(DEFAULT_NETWORK)))) refuse('sandbox network policy is not the production one');
       const { image } = await readImage(body.image_id);
       if (image?.status !== 'ready') refuse(`image ${body.image_id} is not ready`);
@@ -398,6 +423,8 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       if (body.command !== fileWriteCommand('profile/index.md', text.toString('utf8'), { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600, startBy })) {
         refuse('only the write of the small test profile may run on a disk');
       }
+      if (execsLeft <= 0) refuse(`only ${execLimit} profile write(s) in this run`);
+      execsLeft -= 1; // used up before anything is sent, and never given back
       // Only what was checked, and no query: wait belongs on the status request.
       const r = await pass(`${target}${p}`, { body: JSON.stringify({ command: body.command }) });
       const id = dataOf(r.text)?.execId;
@@ -415,7 +442,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       if (raw.length) {
         const body = json();
         onlyKeys(body, new Set(m[2] === 'start' ? ['mounts'] : []), m[2]);
-        checkMounts(body.mounts);
+        checkMounts(body.mounts, journal.nameOf('sandbox', m[1]));
         if (m[2] === 'start' && !body.mounts?.length) refuse('a start must list its mounts');
       } else if (m[2] === 'start') refuse('a start must list its mounts');
       let mounted;
