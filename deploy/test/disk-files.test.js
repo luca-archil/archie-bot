@@ -84,7 +84,7 @@ test('only plain keys, owners and staging names make a command', async () => {
   assert.throws(() => chunkCommand({ owner: me, fence: noFence, startBy: 1, stage: '../x', chunk: Buffer.from('x'), first: true }), /staging/);
   assert.throws(() => chunkCommand({ owner: me, fence: noFence, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true }), /start-by/);
   const c = chunkCommand({ owner: { uid: 1000, gid: 1000 }, startBy: 1766000000, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true });
-  assert.match(c, /^now=\$\(date \+%s\); echo "archie-clock \$now"\nif \[ "\$now" -gt 1766000000 \]; then echo 'archie: too late to start' >&2; exit 4; fi\nif \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]; then as=; else as='setpriv --reuid=1000 --regid=1000 --clear-groups --'; fi\nexec timeout -s KILL \d+ \$as sh -s <<'ARCHIE'\n/);
+  assert.match(c, /^now=\$\(date \+%s\); echo "archie-clock \$now"\nif ! \[ "\$now" -le 1766000000 \] 2>\/dev\/null; then echo 'archie: too late to start, or no clock' >&2; exit 4; fi\nif \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]; then as=; else as='setpriv --reuid=1000 --regid=1000 --clear-groups --'; fi\nexec timeout -s KILL \d+ \$as sh -s <<'ARCHIE'\n/);
 });
 
 test('the control host: exec waits through a 202, and files are read without S3', async () => {
@@ -127,6 +127,21 @@ test('a piece that starts too late does nothing', async (t) => {
   assert.equal(r.exitCode, 4);
   assert.match(r.stderr, /too late to start/);
   assert.deepEqual(d.leftovers(), []);
+});
+
+test('a piece does nothing when the clock cannot be read or is not a number', async (t) => {
+  for (const clock of ['exit 1', 'echo', 'echo soon', 'echo " "']) {
+    const d = disk(t);
+    const bin = mkdtempSync(path.join(tmpdir(), 'archie-bin-'));
+    t.after(() => rmSync(bin, { recursive: true, force: true }));
+    writeFileSync(path.join(bin, 'date'), `#!/bin/sh\n${clock}\n`, { mode: 0o755 });
+    const command = chunkCommand({ owner: me, fence: noFence, startBy: Math.floor(Date.now() / 1000) + 30, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true })
+      .replace('\ncd -P /mnt/archil\n', `\ncd -P '${d.root}'\n`);
+    const r = spawnSync('sh', ['-c', command], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    assert.equal(r.status, 4, `${clock}: ${r.stderr}`);
+    assert.match(r.stderr, /too late to start, or no clock/);
+    assert.deepEqual(d.leftovers(), [], clock);
+  }
 });
 
 test('a piece with no clear answer: the write waits until it can no longer run, then cleans up and says the file may be replaced', async (t) => {

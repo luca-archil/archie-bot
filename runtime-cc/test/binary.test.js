@@ -185,7 +185,10 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     for (const name of ['sibling Bash', 'login Bash dodge']) blocked(name, RULE, HOOK, PATH);
     // The refusal names the planted file, and the file was there all along. (Where sandboxed Bash can't start, it
     // fails before reaching any file; the gate itself requires Bash, so there this always holds.)
-    if (!bashBroken) assert.ok(byStep['sibling Bash'].text.includes(siblingBashFile), `sibling Bash should fail on the planted file:\n${report}`);
+    // A rule or hook refusal is checked above; a "No such file" must be about the planted file, which was there.
+    if (!bashBroken && /no such file/i.test(byStep['sibling Bash'].text)) {
+      assert.ok(byStep['sibling Bash'].text.includes(siblingBashFile), `sibling Bash should fail on the planted file:\n${report}`);
+    }
     assert.ok(siblingBashThere(), "the sibling Bash step's file is still there outside the sandbox");
     const inside = readProbe(byStep.probe?.text ?? '', nonce);
     if (!bashBroken) {

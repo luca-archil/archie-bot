@@ -49,7 +49,8 @@ export function fileWriteCommand(key, text, { uid, gid, mode, startBy }) {
   const [, dir, name] = m;
   const q = (x) => shellQuote([x]);
   return [
-    `if [ "$(date +%s)" -gt ${startBy} ]; then echo 'archie: too late to start' >&2; exit 4; fi`,
+    // Fails closed: a clock that can't be read, or reads as anything but a number, stops it too.
+    `if ! [ "$(date +%s)" -le ${startBy} ] 2>/dev/null; then echo 'archie: too late to start, or no clock' >&2; exit 4; fi`,
     `if [ "$(id -u):$(id -g)" = '${uid}:${gid}' ]; then as=; else as='setpriv --reuid=${uid} --regid=${gid} --clear-groups --'; fi`,
     `exec timeout -s KILL ${RUN_LIMIT_S} $as sh -s <<'ARCHIE'`,
     'set -euC',

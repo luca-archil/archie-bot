@@ -392,7 +392,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       const text = Buffer.from(b64 ?? '', 'base64');
       if (b64 === undefined || text.length > 1024) refuse('only the write of the small test profile may run on a disk');
       // It must have to start soon: built just now, it can't change the disk after startBy + RUN_LIMIT_S.
-      const startBy = Number(/^if \[ "\$\(date \+%s\)" -gt (\d{1,12}) \]/.exec(body.command)?.[1]);
+      const startBy = Number(/^if ! \[ "\$\(date \+%s\)" -le (\d{1,12}) \]/.exec(body.command)?.[1]);
       const ahead = startBy - Math.floor(Date.now() / 1000);
       if (!(ahead >= 0 && ahead <= START_WITHIN_S + 5)) refuse('a disk write must start within a few seconds');
       if (body.command !== fileWriteCommand('profile/index.md', text.toString('utf8'), { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600, startBy })) {

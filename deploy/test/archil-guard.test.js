@@ -91,7 +91,7 @@ function fixture(overrides = {}) {
       assert.ok(fenced.length > 0, 'the fence is raised before a piece leaves');
       const clock = `archie-clock ${Math.floor(Date.now() / 1000)}\n`;
       if (command === 'echo "archie-clock $(date +%s)"') return { exitCode: 0, stdout: clock, stderr: '' };
-      assert.match(command, /^now=\$\(date \+%s\); echo "archie-clock \$now"\nif \[ "\$now" -gt \d+ \]; then .*\nif \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]/);
+      assert.match(command, /^now=\$\(date \+%s\); echo "archie-clock \$now"\nif ! \[ "\$now" -le \d+ \] 2>\/dev\/null; then .*\nif \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]/);
       writes.push(['put:disk', id]);
       return { exitCode: 0, stdout: clock, stderr: '' };
     },

@@ -49,7 +49,7 @@ function asOwner({ uid, gid }, startBy, lines) {
   checkStartBy(startBy);
   return [
     'now=$(date +%s); echo "archie-clock $now"',
-    `if [ "$now" -gt ${startBy} ]; then echo 'archie: too late to start' >&2; exit 4; fi`,
+    `if ! [ "$now" -le ${startBy} ] 2>/dev/null; then echo 'archie: too late to start, or no clock' >&2; exit 4; fi`,
     `if [ "$(id -u):$(id -g)" = '${uid}:${gid}' ]; then as=; else as='setpriv --reuid=${uid} --regid=${gid} --clear-groups --'; fi`,
     `exec timeout -s KILL ${RUN_LIMIT_S} $as sh -s <<'ARCHIE'`,
     'set -euC',

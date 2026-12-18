@@ -50,7 +50,7 @@ async function world(t, { intercept, cleanupOnly } = {}) {
 }
 const soon = () => Math.floor(Date.now() / 1000) + 30;
 const profileWrite = (more = {}) => fileWriteCommand('profile/index.md', '- name: Sam\n', { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600, startBy: soon(), ...more });
-const startByOf = (command) => Number(/-gt (\d+) \]/.exec(command)?.[1]);
+const startByOf = (command) => Number(/-le (\d+) \]/.exec(command)?.[1]);
 const raw = (guard, method, p, body) => fetch(guard.url + p, { method, body: body === undefined ? undefined : JSON.stringify(body) });
 
 test('guard: a full provision, remount, pause and stop touches only what it created, and the key stays in the guard', async (t) => {
@@ -302,7 +302,7 @@ test('guard: on its own profile disk, exec runs only the exact small profile wri
     { command: fileWriteCommand('profile/index.md', 'x', { ...attrs, uid: 0, startBy: soon() }) },
     { command: fileWriteCommand('profile/index.md', 'x'.repeat(1025), { ...attrs, startBy: soon() }) },
     { command: profileWrite({ startBy: now - 5 }) }, { command: profileWrite({ startBy: now + 3600 }) },
-    { command: PROFILE_WRITE.replace(/^if \[[^\n]*\n/, '') },
+    { command: PROFILE_WRITE.replace(/^if [^\n]*\n/, '') },
     { command: PROFILE_WRITE.replace('base64 -d', 'base64 -d -i') },
   ]) assert.equal((await raw(w.guard, 'POST', `/api/disks/${disk}/exec`, body)).status, 403, JSON.stringify(body).slice(0, 120));
   assert.deepEqual(w.writes().slice(n), []);

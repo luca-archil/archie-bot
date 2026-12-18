@@ -69,3 +69,18 @@ test('the write command does nothing once it is too late to start, or as anyone 
   assert.notEqual(o.status, 0, 'cannot switch user, so it must not write');
   assert.deepEqual(readdirSync(other.root), []);
 });
+
+test('the write command does nothing when the clock cannot be read or is not a number', (t) => {
+  for (const clock of ['exit 1', 'echo', 'echo soon', 'echo 1e3', 'echo " "']) {
+    const d = disk(t);
+    const bin = mkdtempSync(path.join(tmpdir(), 'archie-bin-'));
+    t.after(() => rmSync(bin, { recursive: true, force: true }));
+    writeFileSync(path.join(bin, 'date'), `#!/bin/sh\n${clock}\n`, { mode: 0o755 });
+    const command = fileWriteCommand('profile/index.md', 'x\n', { ...me, mode: 0o600, startBy: Math.floor(Date.now() / 1000) + 30 })
+      .replace('\ncd -P /mnt/archil\n', `\ncd -P '${d.root}'\n`);
+    const r = spawnSync('sh', ['-c', command], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    assert.equal(r.status, 4, `${clock}: ${r.stderr}`);
+    assert.match(r.stderr, /too late to start, or no clock/);
+    assert.deepEqual(readdirSync(d.root), [], clock);
+  }
+});
