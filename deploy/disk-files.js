@@ -6,6 +6,11 @@
 // root: started as anyone else it switches with setpriv, and fails if it can't). It follows no link: the staging
 // folder, the backup's folder and the file itself must be what they claim. The pieces collect in a staging folder
 // with a random name; the last command checks the size and sha256 of the whole, then renames it over the key.
+//
+// Every command is also bounded in time, so none can outlive the operator's lock on the deployment record: it
+// refuses to start after its start-by time (Unix seconds, at most START_WITHIN_S ahead), and is killed RUN_LIMIT_S
+// after it starts. When a piece gets no clear answer, writeDiskFile waits until that piece can no longer be running
+// (plus CLOCK_SLACK_S for clocks that differ) before it cleans up or says it failed.
 import { createHash, randomBytes } from 'node:crypto';
 
 /** Who owns our hosting disks' roots (archil.js makes them so) and so every file written on them. */
@@ -13,6 +18,8 @@ export const DISK_OWNER = Object.freeze({ uid: 1000, gid: 1000 });
 export const CHUNK_BYTES = 48 * 1024;
 export const MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const RUN_LIMIT_S = 60;
+export const START_WITHIN_S = 30;
+export const CLOCK_SLACK_S = 30;
 const FOLDER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\.[A-Za-z0-9]{1,16})?$/;
 const STAGE = /^\.archie-up-[0-9a-f]{16}$/;
@@ -30,8 +37,14 @@ function checkOwner({ uid, gid }) {
   for (const [n, v] of Object.entries({ uid, gid })) if (!Number.isInteger(v) || v < 0 || v > 65535) throw new TypeError(`bad ${n}: ${v}`);
 }
 
-function asOwner({ uid, gid }, lines) {
+function checkStartBy(startBy) {
+  if (!Number.isSafeInteger(startBy) || startBy < 0) throw new TypeError(`bad start-by time: ${startBy}`);
+}
+
+function asOwner({ uid, gid }, startBy, lines) {
+  checkStartBy(startBy);
   return [
+    `if [ "$(date +%s)" -gt ${startBy} ]; then echo 'archie: too late to start' >&2; exit 4; fi`,
     `if [ "$(id -u):$(id -g)" = '${uid}:${gid}' ]; then as=; else as='setpriv --reuid=${uid} --regid=${gid} --clear-groups --'; fi`,
     `exec timeout -s KILL ${RUN_LIMIT_S} $as sh -s <<'ARCHIE'`,
     'set -euC',
@@ -49,7 +62,7 @@ const isFolder = (path, what) => `if [ -L '${path}' ] || [ ! -d '${path}' ]; the
  * One piece of a file write. first: makes the staging folder (it must not exist yet). last: { key, size, sha256,
  * mode } checks the whole and puts it in place.
  */
-export function chunkCommand({ owner, stage, chunk, first = false, last }) {
+export function chunkCommand({ owner, startBy, stage, chunk, first = false, last }) {
   checkOwner(owner);
   if (!STAGE.test(stage)) throw new TypeError('bad staging folder');
   if (!(chunk instanceof Uint8Array) || chunk.length > CHUNK_BYTES) throw new RangeError('bad chunk');
@@ -77,21 +90,22 @@ export function chunkCommand({ owner, stage, chunk, first = false, last }) {
       `rmdir '${stage}'`,
     );
   }
-  return asOwner(owner, lines);
+  return asOwner(owner, startBy, lines);
 }
 
 /** Removes a staging folder a failed write left behind. */
-export function dropStageCommand({ owner, stage }) {
+export function dropStageCommand({ owner, startBy, stage }) {
   checkOwner(owner);
   if (!STAGE.test(stage)) throw new TypeError('bad staging folder');
-  return asOwner(owner, [`if [ -L '${stage}' ]; then no 'the staging folder is a link'; fi`, `rm -rf -- '${stage}'`]);
+  return asOwner(owner, startBy, [`if [ -L '${stage}' ]; then no 'the staging folder is a link'; fi`, `rm -rf -- '${stage}'`]);
 }
 
 /**
  * Writes value at key through exec(command) → { exitCode, stderr }. A failed piece stops the write and its staging
- * folder is removed if possible; the key is only ever replaced whole.
+ * folder is removed if possible; the key is only ever replaced whole. If a piece got no clear answer (exec threw),
+ * this waits until it can no longer run before it cleans up and throws, and says the file may have been replaced.
  */
-export async function writeDiskFile(exec, key, value, { owner, mode = 0o600 }) {
+export async function writeDiskFile(exec, key, value, { owner, mode = 0o600, now = Date.now, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) }) {
   splitKey(key);
   checkOwner(owner);
   const bytes = Buffer.from(value);
@@ -101,19 +115,31 @@ export async function writeDiskFile(exec, key, value, { owner, mode = 0o600 }) {
   const stage = `.archie-up-${randomBytes(8).toString('hex')}`;
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const count = Math.max(1, Math.ceil(bytes.length / CHUNK_BYTES));
-  const run = async (command) => {
-    const r = await exec(command);
+  let unsureUntil = 0; // ms: by then no piece without a clear answer can still be running
+  const run = async (make) => {
+    const startBy = Math.floor(now() / 1000) + START_WITHIN_S;
+    let r;
+    try { r = await exec(make(startBy)); } catch (error) {
+      unsureUntil = Math.max(unsureUntil, (startBy + RUN_LIMIT_S + CLOCK_SLACK_S) * 1000);
+      throw error;
+    }
     if (r?.exitCode !== 0) throw new Error(`writing ${key} exited ${r?.exitCode}: ${String(r?.stderr ?? '').slice(0, 300)}`);
   };
+  const waitOut = async () => { while (now() < unsureUntil) await sleep(Math.min(unsureUntil - now(), 10_000)); };
   try {
     for (let i = 0; i < count; i++) {
-      await run(chunkCommand({
-        owner, stage, chunk: bytes.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES), first: i === 0,
+      await run((startBy) => chunkCommand({
+        owner, startBy, stage, chunk: bytes.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES), first: i === 0,
         last: i === count - 1 ? { key, size: bytes.length, sha256, mode } : undefined,
       }));
     }
   } catch (error) {
-    await exec(dropStageCommand({ owner, stage })).catch(() => {});
-    throw error;
+    const unsure = unsureUntil > 0;
+    await waitOut();
+    await run((startBy) => dropStageCommand({ owner, startBy, stage })).catch(() => {});
+    await waitOut();
+    if (!unsure) throw error;
+    throw new Error(`writing ${key}: Archil gave no clear answer for a piece; waited until none could still run. `
+      + `${key} may or may not have been replaced`, { cause: error });
   }
 }

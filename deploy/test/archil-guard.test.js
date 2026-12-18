@@ -85,7 +85,7 @@ function fixture(overrides = {}) {
     async readFile(id) { read(disks, id); return Buffer.from('{}'); },
     async exec(id, command) {
       read(disks, id);
-      assert.match(command, /^if \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]/);
+      assert.match(command, /^if \[ "\$\(date \+%s\)" -gt \d+ \]; then .*\nif \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]/);
       writes.push(['put:disk', id]);
       return { exitCode: 0, stdout: '', stderr: '' };
     },

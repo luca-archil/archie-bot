@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createDiskControl } from '../archil-disk-control.js';
-import { CHUNK_BYTES, chunkCommand, writeDiskFile } from '../disk-files.js';
+import { CHUNK_BYTES, CLOCK_SLACK_S, RUN_LIMIT_S, START_WITHIN_S, chunkCommand, writeDiskFile } from '../disk-files.js';
 
 const me = { uid: process.getuid(), gid: process.getgid() };
 const NAME = '2026-12-18T05-00-00-000Z';
@@ -76,9 +76,10 @@ test('only plain keys, owners and staging names make a command', async () => {
     await assert.rejects(writeDiskFile(assert.fail, key, Buffer.from('x'), { owner: me }), /bad file key/, key);
   }
   await assert.rejects(writeDiskFile(assert.fail, 'keys.json', Buffer.from('x'), { owner: { uid: -1, gid: 0 } }), /bad uid/);
-  assert.throws(() => chunkCommand({ owner: me, stage: '../x', chunk: Buffer.from('x'), first: true }), /staging/);
-  const c = chunkCommand({ owner: { uid: 1000, gid: 1000 }, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true });
-  assert.match(c, /^if \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]; then as=; else as='setpriv --reuid=1000 --regid=1000 --clear-groups --'; fi\nexec timeout -s KILL \d+ \$as sh -s <<'ARCHIE'\n/);
+  assert.throws(() => chunkCommand({ owner: me, startBy: 1, stage: '../x', chunk: Buffer.from('x'), first: true }), /staging/);
+  assert.throws(() => chunkCommand({ owner: me, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true }), /start-by/);
+  const c = chunkCommand({ owner: { uid: 1000, gid: 1000 }, startBy: 1766000000, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true });
+  assert.match(c, /^if \[ "\$\(date \+%s\)" -gt 1766000000 \]; then echo 'archie: too late to start' >&2; exit 4; fi\nif \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]; then as=; else as='setpriv --reuid=1000 --regid=1000 --clear-groups --'; fi\nexec timeout -s KILL \d+ \$as sh -s <<'ARCHIE'\n/);
 });
 
 test('the control host: exec waits through a 202, and files are read without S3', async () => {
@@ -112,4 +113,53 @@ test('the control host: exec waits through a 202, and files are read without S3'
   ]);
   await assert.rejects(control.exec('../x', 'true'), /Invalid recorded disk ID/);
   await assert.rejects(control.readFile(id, '../keys.json'), /Invalid file key/);
+});
+
+test('a piece that starts too late does nothing', async (t) => {
+  const d = disk(t);
+  const late = chunkCommand({ owner: me, startBy: Math.floor(Date.now() / 1000) - 1, stage: '.archie-up-0123456789abcdef', chunk: Buffer.from('x'), first: true });
+  const r = await d.exec(late);
+  assert.equal(r.exitCode, 4);
+  assert.match(r.stderr, /too late to start/);
+  assert.deepEqual(d.leftovers(), []);
+});
+
+test('a piece with no clear answer: the write waits until it can no longer run, then cleans up and says the file may be replaced', async (t) => {
+  const d = disk(t);
+  writeFileSync(path.join(d.root, 'keys.json'), 'old');
+  let clock = Math.ceil(Date.now() / 1000) * 1000; // real time, since the shell checks start-by times; whole seconds
+  const slept = [];
+  const order = [];
+  let n = 0;
+  const unclear = async (command) => {
+    order.push(command.includes("rm -rf -- '") ? 'drop' : 'piece');
+    if (n++ === 1) { await d.exec(command); throw new Error('the poll went away'); } // it ran, but we never heard
+    return d.exec(command);
+  };
+  const sleep = async (ms) => { slept.push(ms); clock += ms; };
+  const error = await writeDiskFile(unclear, 'keys.json', randomBytes(CHUNK_BYTES * 2 + 1), { owner: me, now: () => clock, sleep }).catch((e) => e);
+  assert.match(error.message, /no clear answer.*keys\.json may or may not have been replaced/);
+  assert.equal(error.cause.message, 'the poll went away');
+  const waited = slept.reduce((a, b) => a + b, 0);
+  assert.equal(waited, (START_WITHIN_S + RUN_LIMIT_S + CLOCK_SLACK_S) * 1000, 'until the unclear piece is past its start-by time and its run limit');
+  assert.deepEqual(order, ['piece', 'piece', 'drop'], 'no further piece; the clean-up only after the wait');
+  assert.equal(readFileSync(path.join(d.root, 'keys.json'), 'utf8'), 'old');
+  assert.deepEqual(d.leftovers(), []);
+  // A clear refusal is not waited for.
+  slept.length = 0;
+  writeFileSync(path.join(d.root, 'x'), 'x');
+  await assert.rejects(writeDiskFile(d.exec, 'x/keys.json', Buffer.from('y'), { owner: me, now: () => clock, sleep }), /exited 3/);
+  assert.deepEqual(slept, []);
+});
+
+test('a read bigger than any file we write is refused, not buffered', async () => {
+  const id = 'dsk-0123456789abcdef';
+  const big = 33 * 1024 * 1024 + 1;
+  const sized = createDiskControl({ apiKey: 'k', region: 'aws-us-west-2', fetchDisk: async () => new Response('x', { status: 200, headers: { 'content-length': String(big) } }) });
+  await assert.rejects(sized.readFile(id, 'keys.json'), /too big/);
+  let sent = 0;
+  const stream = new ReadableStream({ pull(c) { if (sent >= big) c.close(); else { sent += 1024 * 1024; c.enqueue(new Uint8Array(1024 * 1024)); } } });
+  const unsized = createDiskControl({ apiKey: 'k', region: 'aws-us-west-2', fetchDisk: async () => new Response(stream, { status: 200 }) });
+  await assert.rejects(unsized.readFile(id, 'keys.json'), /too big/);
+  assert.ok(sent < 40 * 1024 * 1024);
 });
