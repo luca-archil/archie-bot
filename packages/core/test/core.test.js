@@ -66,3 +66,10 @@ test('loadConfig: five machines at once unless told otherwise, and nothing that 
   assert.equal(loadConfig({ ARCHIE_MAX_MACHINES: '12' }).archil.maxMachines, 12);
   for (const v of ['0', '-1', '2.5', 'many', '1e3', '99999']) assert.throws(() => loadConfig({ ARCHIE_MAX_MACHINES: v }), /ARCHIE_MAX_MACHINES/, v);
 });
+
+test('profile writes are off unless ARCHIE_PROFILE_WRITES is on', () => {
+  assert.equal(loadConfig({}).profileWrites, false);
+  assert.equal(loadConfig({ ARCHIE_PROFILE_WRITES: 'off' }).profileWrites, false);
+  assert.equal(loadConfig({ ARCHIE_PROFILE_WRITES: 'on' }).profileWrites, true);
+  assert.throws(() => loadConfig({ ARCHIE_PROFILE_WRITES: 'yes' }), /ARCHIE_PROFILE_WRITES must be on or off/);
+});

@@ -7,7 +7,11 @@ const HOLD_MS = 30_000;
 const HELD = "I haven't started: something you asked archie to forget isn't off your machine yet. Send this again in a few minutes.";
 
 /** @type {import('@archie/core').CreateStep} */
-export default function createOutboxStep({ db, surfaces, provisioner, log, allowed }) {
+/**
+ * profileWrites off (the default): suggestions are still put on record and people can still save and forget them, but
+ * no card is sent and nothing is written to the profile disk.
+ */
+export default function createOutboxStep({ db, surfaces, provisioner, log, allowed, profileWrites = false }) {
   const store = createMemoryStore(db);
   const writing = new Map(); // user → the write going on
   let asking = null;
@@ -56,6 +60,7 @@ export default function createOutboxStep({ db, surfaces, provisioner, log, allow
       }
     },
     async tick() {
+      if (!profileWrites) return;
       // Neither is waited for: runs would have to wait too.
       asking ??= ask().catch((err) => log('suggestions not read', { error: err.name })).finally(() => { asking = null; });
       for (const userId of await store.behind()) write(userId);
@@ -68,14 +73,15 @@ export default function createOutboxStep({ db, surfaces, provisioner, log, allow
       let shows = true;
       try {
         await writing.get(run.user_id); // may have read the facts before the last change
-        if ((await store.behind(run.user_id)).length) await write(run.user_id);
-        shows = await store.showsRemoved(run.user_id);
+        if (profileWrites && (await store.behind(run.user_id)).length) await write(run.user_id);
+        // Off: a disk never written can't show a removed fact. One written while they were on still may, so it holds.
+        shows = await store.showsRemoved(run.user_id) && (profileWrites || await store.everWritten(run.user_id));
       } catch (err) { log('profile not checked', { run: run.id, error: err.name }); }
       if (!shows) return null;
       return run.reply_to ? { reply: HELD } : { notBefore: new Date(Date.now() + HOLD_MS) };
     },
     /** Something may have been forgotten since, while the chat service or the machine took its time. */
-    ready: async (run) => !await store.showsRemoved(run.user_id),
+    ready: async (run) => !await store.showsRemoved(run.user_id) || (!profileWrites && !await store.everWritten(run.user_id)),
     async afterRun(run, result) {
       // From inside the machine: any shape is possible. Whose it is comes from the run.
       const said = Array.isArray(result.suggestions) ? result.suggestions.slice(0, LIMITS.perRun) : [];
