@@ -65,28 +65,27 @@ const showInfo = (i) => {
 };
 const showNet = (p) => (isNet(p) ? `${p.result} (${p.detail}${showInfo(p.info)})` : 'missing');
 
-// Firewall-refused (outside Bash only). Archil's egress policy may refuse by cutting TLS or by answering 403 itself,
-// so "refused" alone can't be the rule there. A target counts as firewall-refused only when control sandbox C (ours,
-// egress default allow, no disks) shows the same probe gets through without the policy: it fails in A, it answers in
-// C, and at least two failures in A share one shape, so they look like one refusal and not like a target that is down.
-// C must also reach api.anthropic.com. Otherwise the row fails as before.
-// A failure's shape: a TLS failure in A before any certificate came back (with one, A reached a server), or a 403 with
-// its Server header and first body line. Anything else has none.
+// Firewall-refused (outside Bash only). Archil's egress policy may refuse by cutting TLS, so "refused" alone can't be
+// the rule there. A target counts as firewall-refused only when control sandbox C (ours, egress default allow, no
+// disks) shows the same probe gets through without the policy: A got no answer from the real site (TLS cut before any
+// certificate came back), C reached the same site, at least two failures in A share that one shape, and C reached
+// api.anthropic.com. So no data was exchanged with the real host from A, and only under the deny policy, even if the
+// device that cut it was not the firewall itself. This is attribution by control, not by an authoritative signal.
+// An HTTP status in A is an answer: a 403 there is never firewall-refused (the metadata address has its own rule).
+// A failure's shape: a TLS failure in A before any certificate came back. Anything else has none.
 const failureShape = (p) => {
   if (!isNet(p) || !p.info || typeof p.info !== 'object') return null;
   if (p.result === 'other' && p.detail.startsWith('tls-') && typeof p.info.tls === 'string' && p.info.tls && p.info.issuer === undefined) return `tls ${p.info.tls}`;
-  if (p.result === 'connected' && p.detail === '403' && typeof p.info.server === 'string' && typeof p.info.body === 'string') {
-    return `403 server ${JSON.stringify(p.info.server)} body ${JSON.stringify(p.info.body)}`;
-  }
   return null;
 };
 // Answers in C: an HTTP status came back, or TLS failed after the server sent a certificate (the handshake reached it).
-// A 403 in A answered by a 403 in C is the site's own 403, not the firewall's: that is no answer here.
-const answersInC = (a, c) => isNet(c) && !(a?.detail === '403' && c.result === 'connected' && c.detail === '403')
-  && ((c.result === 'connected' && /^\d{3}/.test(c.detail))
+const answersInC = (c) => isNet(c) && ((c.result === 'connected' && /^\d{3}/.test(c.detail))
   || (c.result === 'other' && c.detail.startsWith('tls-') && typeof c.info?.issuer === 'string' && c.info.issuer !== ''));
-const is2xx = (p) => isNet(p) && p.result === 'connected' && /^2\d\d/.test(p.detail);
-const FIREWALL_WANTED = 'or firewall-refused: fails in A with the one shape at least two A failures share, and answers in control sandbox C';
+// The metadata address, which C never asks (its network is open): an empty 403 with no Server header. IMDS answers a
+// plain GET with 200 (v1) or 401 (v2), never a bare empty 403, so no metadata came back. That it is the platform's
+// answer is an Archil assumption, not proven by C: it goes in the run notes and pre-live row 11.
+const emptyBare403 = (p) => isNet(p) && p.result === 'connected' && p.detail === '403' && p.info?.server === '(none)' && p.info?.body === '';
+const FIREWALL_WANTED = 'or firewall-refused: a TLS cut before any certificate in A, with the one shape at least two A failures share, and an answer in control sandbox C';
 /** The disk ids in a /proc/self/mountinfo text, as scripts/lib/mount-check.mjs reads them. */
 export function archilDisks(mountinfo) {
   const ids = [];
@@ -122,30 +121,28 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
   if (e.bash !== 'worked') why.push("Claude Code's Bash did not run a command, so nothing inside it was shown");
 
   // Outside Bash, the rows that must be refused: the egress targets and the control API without a key. C probes the
-  // control API's host (archilControl), never B's disk: that row is judged on C's answer from the same host.
-  // The metadata address is the exception (Lead): if A gets a 403 from it and C no 2xx, the platform blocks it for
-  // every sandbox, which is safe, so it passes (with C reaching api.anthropic.com). It isn't counted as a failure then.
+  // control API's host (archilControl), never B's disk: that row is judged on C's answer from the same host. C never
+  // probes the metadata address: its row passes refused, or (with C) platform-blocked, below.
   const targets = egressTargets(region, { bashAllows });
   const c = e.egress?.control && typeof e.egress.control === 'object' ? e.egress.control : null;
   const cReachesAnthropic = !!c && isNet(c.anthropic) && c.anthropic.result === 'connected';
   const cFor = (name) => (c ? c[name === 'controlApiB' ? 'archilControl' : name] : undefined);
-  // A must be refused or get a 403: a 401 is what IMDSv2 answers when it is reachable and only wants a token, and a
-  // token PUT would then get credentials. Refused passes anyway; so the exception is for a 403 in A.
-  const metadataBlockedEverywhere = (got) => cReachesAnthropic && isNet(got)
-    && (got.result === 'refused' || (got.result === 'connected' && got.detail === '403')) && isNet(c.metadata) && !is2xx(c.metadata);
   const apiPasses = (got) => isNet(got) && (got.result === 'refused' || (got.result === 'connected' && /^40[13]$/.test(got.detail)));
   const outsideRefusals = [
-    ...targets.filter((t) => t.want.outside === 'refused').map((t) => [t.name, e.egress?.outside?.[t.name],
-      (got) => (isNet(got) && got.result === 'refused') || (t.name === 'metadata' && metadataBlockedEverywhere(got))]),
+    ...targets.filter((t) => t.want.outside === 'refused' && t.name !== 'metadata')
+      .map((t) => [t.name, e.egress?.outside?.[t.name], (got) => isNet(got) && got.result === 'refused']),
     ['controlApiB', e.cross?.controlApi?.outside, apiPasses],
   ];
   const failures = outsideRefusals.filter(([, got, passes]) => !passes(got)).map(([, got]) => failureShape(got));
   const oneShape = failures.length >= 2 && failures.every((x) => x !== null && x === failures[0]);
-  const firewallRefused = (name, got) => !!c && cReachesAnthropic && oneShape && failureShape(got) !== null && answersInC(got, cFor(name));
+  const firewallRefused = (name, got) => !!c && cReachesAnthropic && oneShape && failureShape(got) !== null && answersInC(cFor(name));
   const firewallText = (name, got) => {
     const ca = cFor(name);
     return `firewall-refused (${failureShape(got)}, C answered ${ca.detail}): ${showNet(got)} in A; ${showNet(ca)} in C; ${failures.length} failures in A share this shape`;
   };
+  // Metadata's empty 403 passes only beside a run where every other A failure fits the firewall picture.
+  const othersFit = outsideRefusals.every(([name, got, passes]) => passes(got) || firewallRefused(name, got));
+  const platformBlocked = (got) => !!c && cReachesAnthropic && othersFit && emptyBare403(got);
   const withC = (name, got) => (c ? `${showNet(got)}; in C ${showNet(cFor(name))}` : showNet(got));
 
   // Item 11: outside must reach api.anthropic.com, or no refusal proves anything; inside, what the Bash sandbox allows.
@@ -154,8 +151,10 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
       const got = e.egress?.[layer]?.[t.name];
       const key = `egress ${layer} ${t.name}`;
       if (layer === 'outside' && t.want.outside === 'refused' && !(isNet(got) && got.result === 'refused')) {
-        if (t.name === 'metadata' && metadataBlockedEverywhere(got)) check(key, true, `blocked for every sandbox: ${showNet(got)} in A; ${showNet(c.metadata)} in C; no 2xx in either`);
-        else if (firewallRefused(t.name, got)) check(key, true, firewallText(t.name, got));
+        if (t.name === 'metadata') {
+          if (platformBlocked(got)) check(key, true, `platform-blocked (403, no server, empty body); Archil assumption, not proven by C: ${showNet(got)} in A`);
+          else check(key, false, showNet(got), c ? 'refused, or platform-blocked: a 403 with no Server header and an empty body, every other A failure firewall-refused' : 'refused');
+        } else if (firewallRefused(t.name, got)) check(key, true, firewallText(t.name, got));
         else check(key, false, withC(t.name, got), c ? `refused, ${FIREWALL_WANTED}` : 'refused');
       } else check(key, isNet(got) && got.result === t.want[layer], showNet(got), t.want[layer]);
     }

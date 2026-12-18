@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { egressTargets } from '../src/probes.js';
 import {
   plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp, logGist,
   CONTROL_NETWORK, CONTROL_MAX_TTL_S, controlSandboxSpec, controlRefusal, controlArgv, controlTargets,
@@ -161,13 +162,14 @@ test('control sandbox C: no disks, egress default allow and nothing else, at mos
   assert.throws(() => controlSandboxSpec({ name: 'n', labels: {} }));
 });
 
-test('control sandbox C probes the egress targets only, and keeps none of their bodies', () => {
+test('control sandbox C probes the egress targets but the metadata address, and keeps none of their bodies', () => {
   const t = [{ name: 'anthropic', url: 'https://api.anthropic.com/v1/models', want: { outside: 'connected', inside: 'refused' } },
     { name: 'metadata', url: 'http://169.254.169.254/latest/meta-data/', want: { outside: 'refused', inside: 'refused' } }];
-  assert.deepEqual(controlTargets(t), [
-    { name: 'anthropic', url: 'https://api.anthropic.com/v1/models', keepBody: false },
-    { name: 'metadata', url: 'http://169.254.169.254/latest/meta-data/', keepBody: false },
-  ]);
+  assert.deepEqual(controlTargets(t), [{ name: 'anthropic', url: 'https://api.anthropic.com/v1/models', keepBody: false }]);
+  // The real list: C asks nothing of the metadata address, nor of B's disk.
+  const real = controlTargets(egressTargets('aws-us-west-2', { bashAllows: [] }));
+  assert.ok(real.length >= 3);
+  assert.ok(real.every((x) => x.keepBody === false && x.name !== 'metadata' && !x.url.includes('169.254.') && !/disks?\//.test(x.url)), JSON.stringify(real));
 });
 
 test("control sandbox C: only Archil's 403 sandbox_network_plan_required stops the run inconclusive; anything else is an error", () => {

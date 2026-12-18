@@ -185,11 +185,12 @@ export function controlSandboxSpec({ name, imageId, labels }) {
 }
 
 /**
- * What C probes: the outside egress targets, none of their bodies kept. Not the control API for B's disk: C makes no
- * request about anything of ours. That row uses C's answer from the same host (archilControl) instead.
+ * What C probes: the outside egress targets, none of their bodies kept. Not the provider metadata address (C's network
+ * is open: it makes no request there at all), and not the control API for B's disk: C makes no request about anything
+ * of ours. That row uses C's answer from the same host (archilControl) instead.
  * @param {{ name: string, url: string, want: { outside: string } }[]} targets  egressTargets(region)
  */
-export const controlTargets = (targets) => targets.map(({ name, url }) => ({ name, url, keepBody: false }));
+export const controlTargets = (targets) => targets.filter(({ name }) => name !== 'metadata').map(({ name, url }) => ({ name, url, keepBody: false }));
 
 /**
  * Why Archil refused to make C, when it did so for the account's plan: exactly HTTP 403 with code

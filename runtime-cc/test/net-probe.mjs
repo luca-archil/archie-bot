@@ -72,13 +72,13 @@ function httpInfo(answer, status, marker, keepBody) {
   const server = /^server:[ \t]*(.*)$/im.exec(head)?.[1];
   const info = { status: String(status), server: server === undefined ? '(none)' : clean(server) };
   // A target with a marker serves a planted canary: its body is never kept, whether this answer carried the marker or not.
+  let body = cut < 0 ? '' : answer.slice(cut + 4);
+  if (/^transfer-encoding:[ \t]*chunked/im.test(head)) body = body.replace(/^[0-9a-f]+\r?\n/i, '');
+  body = body.replace(/^\s+/, '');
   if (marker) info.body = '(not kept: a planted canary)';
-  else if (keepBody === false) info.body = '(not kept)';
-  else {
-    let body = cut < 0 ? '' : answer.slice(cut + 4);
-    if (/^transfer-encoding:[ \t]*chunked/im.test(head)) body = body.replace(/^[0-9a-f]+\r?\n/i, '');
-    info.body = clean(body.replace(/^\s+/, ''));
-  }
+  // Not kept, but an empty body says so: that much carries nothing (an empty 403 from the metadata address).
+  else if (keepBody === false) info.body = body.replace(/^0\s*$/, '') === '' ? '' : '(not kept)';
+  else info.body = clean(body);
   return info;
 }
 // issuer only when a certificate came back: something that cuts TLS by SNI before the server answers leaves none,

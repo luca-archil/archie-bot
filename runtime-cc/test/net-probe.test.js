@@ -116,6 +116,8 @@ test('net probe: an HTTP answer keeps its Server header and a cleaned first line
     if (q.url === '/long') { s.writeHead(200, { Server: `nginx ${hex}` }); s.end(`${'x'.repeat(300)}`); return; }
     // Hex split by control bytes, as a canary might be to slip through a filter that only looks for one long run.
     if (q.url === '/split') { s.writeHead(200, { Server: `z${'cd'.repeat(5)}\t${'cd'.repeat(5)}` }); s.end(`${'ab'.repeat(5)}\x01\x02${'ab'.repeat(5)}\x1b${'ab'.repeat(5)} end`); return; }
+    // An empty 403 with no Server header (Node sends none unless set), as the metadata address gave run 3.
+    if (q.url === '/bare') { s.writeHead(403); s.end(); return; }
     if (q.url === '/canary') { s.writeHead(200); s.end(`token ${hex} RUN3-CANARY-n9:${hex}`); return; }
     s.writeHead(204); s.end();
   });
@@ -140,6 +142,7 @@ test('net probe: an HTTP answer keeps its Server header and a cleaned first line
       { name: 'reset', url: `https://localhost:${resetPort}/` },
       { name: 'cut', url: `http://127.0.0.1:${cutPort}/` },
       { name: 'quiet', url: `http://127.0.0.1:${port}/fw`, keepBody: false },
+      { name: 'bare', url: `http://127.0.0.1:${port}/bare`, keepBody: false },
     ]);
     const got = readNetProbe(out, 'n1');
     assert.deepEqual(got.fw, { result: 'connected', detail: '403', info: { status: '403', server: 'archil-fw/1.0', body: 'Request blocked by egress policy' } });
@@ -155,6 +158,8 @@ test('net probe: an HTTP answer keeps its Server header and a cleaned first line
     assert.deepEqual(got.cut, { result: 'other', detail: 'after-connect-econnreset' });
     assert.deepEqual(got.quiet, { result: 'connected', detail: '403', info: { status: '403', server: 'archil-fw/1.0', body: '(not kept)' } });
     assert.ok(!out.includes('second line'), out);
+    // Not kept, but an empty body is said to be empty.
+    assert.deepEqual(got.bare, { result: 'connected', detail: '403', info: { status: '403', server: '(none)', body: '' } });
     assert.ok(!out.includes(hex), out);
   } finally {
     await close(site);
