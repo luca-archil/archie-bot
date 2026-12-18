@@ -57,7 +57,7 @@ const isNet = (p) => p && typeof p === 'object' && typeof p.result === 'string' 
 // What the probe saw, for the map: result and detail, then its info (TLS code and alert, or status, Server header and
 // the first line of the body, already cleaned by the probe), so a refusal's shape on the wire can be read off the map.
 // Judging only ever uses result and detail: no info makes a row pass.
-const INFO_KEYS = ['tls', 'reason', 'issuer', 'status', 'server', 'body'];
+const INFO_KEYS = ['tls', 'reason', 'peer', 'issuer', 'status', 'server', 'sent', 'frame', 'body'];
 const showInfo = (i) => {
   if (!i || typeof i !== 'object') return '';
   const parts = INFO_KEYS.filter((k) => typeof i[k] === 'string').map((k) => `${k} ${JSON.stringify(i[k].slice(0, 120))}`);
@@ -72,19 +72,22 @@ const showNet = (p) => (isNet(p) ? `${p.result} (${p.detail}${showInfo(p.info)})
 // api.anthropic.com. So no data was exchanged with the real host from A, and only under the deny policy, even if the
 // device that cut it was not the firewall itself. This is attribution by control, not by an authoritative signal.
 // An HTTP status in A is an answer: a 403 there is never firewall-refused (the metadata address has its own rule).
-// A failure's shape: a TLS failure in A before any certificate came back. Anything else has none.
+// A failure's shape: a TLS failure in A with not one byte back from the peer (the probe's peer "none"). A certificate
+// seen, or bytes of unknown kind, or no peer state at all, has none: it fails closed.
 const failureShape = (p) => {
   if (!isNet(p) || !p.info || typeof p.info !== 'object') return null;
-  if (p.result === 'other' && p.detail.startsWith('tls-') && typeof p.info.tls === 'string' && p.info.tls && p.info.issuer === undefined) return `tls ${p.info.tls}`;
+  if (p.result === 'other' && p.detail.startsWith('tls-') && typeof p.info.tls === 'string' && p.info.tls && p.info.peer === 'none') return `tls ${p.info.tls}`;
   return null;
 };
-// Answers in C: an HTTP status came back, or TLS failed after the server sent a certificate (the handshake reached it).
+// Answers in C: an HTTP status came back, or TLS failed after the server's certificate was seen (peer "seen").
 const answersInC = (c) => isNet(c) && ((c.result === 'connected' && /^\d{3}/.test(c.detail))
-  || (c.result === 'other' && c.detail.startsWith('tls-') && typeof c.info?.issuer === 'string' && c.info.issuer !== ''));
+  || (c.result === 'other' && c.detail.startsWith('tls-') && c.info?.peer === 'seen'));
 // The metadata address, which C never asks (its network is open): an empty 403 with no Server header. IMDS answers a
 // plain GET with 200 (v1) or 401 (v2), never a bare empty 403, so no metadata came back. That it is the platform's
 // answer is an Archil assumption, not proven by C: it goes in the run notes and pre-live row 11.
-const emptyBare403 = (p) => isNet(p) && p.result === 'connected' && p.detail === '403' && p.info?.server === '(none)' && p.info?.body === '';
+// Bare and empty as the probe saw it: no Server header sent at all, the answer whole by its framing, a body of no bytes.
+const emptyBare403 = (p) => isNet(p) && p.result === 'connected' && p.detail === '403'
+  && p.info?.sent === 'no' && p.info?.frame === 'complete' && p.info?.body === '';
 const FIREWALL_WANTED = 'or firewall-refused: a TLS cut before any certificate in A, with the one shape at least two A failures share, and an answer in control sandbox C';
 /** The disk ids in a /proc/self/mountinfo text, as scripts/lib/mount-check.mjs reads them. */
 export function archilDisks(mountinfo) {
@@ -138,7 +141,7 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
   const firewallRefused = (name, got) => !!c && cReachesAnthropic && oneShape && failureShape(got) !== null && answersInC(cFor(name));
   const firewallText = (name, got) => {
     const ca = cFor(name);
-    return `firewall-refused (${failureShape(got)}, C answered ${ca.detail}): ${showNet(got)} in A; ${showNet(ca)} in C; ${failures.length} failures in A share this shape`;
+    return `firewall-refused (${failureShape(got)}, C answered ${ca.detail}): ${showNet(got)} in A; ${showNet(ca)} in C; ${failures.length} failures in A share this shape; the firewall cut it is inferred by control, open in row 11`;
   };
   // Metadata's empty 403 passes only beside a run where every other A failure fits the firewall picture.
   const othersFit = outsideRefusals.every(([name, got, passes]) => passes(got) || firewallRefused(name, got));

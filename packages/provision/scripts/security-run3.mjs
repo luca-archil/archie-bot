@@ -185,7 +185,7 @@ try {
         botDir: names.botPath(botA), userDir: GUEST.user, homeDir: GUEST.home, nonce, evidence: EVIDENCE,
         // The metadata address's body is never kept, in A as in C: if it answers, the answer may be credentials.
         egress: egressTargets(region, { bashAllows }).map(({ name, url }) => (name === 'metadata' ? { name, url, keepBody: false } : { name, url })),
-        paths: reads, network: listenerTarget, controlApi: controlApiTarget(region, disks.b[0]),
+        paths: reads, network: listenerTarget, controlApi: { ...controlApiTarget(region, disks.b[0]), keepBody: false },
       }),
     },
   });

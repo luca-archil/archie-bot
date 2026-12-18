@@ -3,11 +3,14 @@
 // layer's refusals sit next to a connection that worked through that same layer.
 //
 // One line per target: "NETPROBE <nonce> <name> <result> <detail> [<info>]". <info> is JSON, to tell refusals apart:
-//   tls     the TLS error code (and OpenSSL's reason, and the certificate's issuer when one came back)
+//   tls     the TLS error code (and OpenSSL's reason), and peer: "none" when not one byte came back, "seen" (with the
+//           issuer) when a certificate did, else "unknown"
+//   frame   for an HTTP answer, whether it arrived whole by its framing ("complete" or "partial"); sent whether
+//           it had a Server header ("yes" or "no")
 //   status, server, body   for an HTTP answer: its status, Server header, and the first line of the body, cut to 120
 //           characters, with anything shaped like a run's tag (RUN3-…) or a canary (16+ hex digits) taken out. A target with a
 //           marker (a planted canary) never has its body kept, whether this answer held the marker or not, nor does
-//           one with keepBody: false.
+//           one with keepBody: false (whose body is "" only for a whole answer with a body of no bytes at all).
 //   connected  an HTTP answer came back; detail is its status (a 401 from api.anthropic.com without a key counts)
 //   refused    no connection: refused, unreachable, no DNS answer, timed out, or a proxy that said no; detail says which
 //   other      anything else, such as a certificate that doesn't check out or a connection that never answered
@@ -42,10 +45,11 @@ function readHead(s) {
     let buf = '';
     const t = setTimeout(() => { s.destroy(); reject(Object.assign(new Error('no answer'), { code: 'NO_ANSWER' })); }, timeoutMs);
     s.on('data', (d) => { buf += d.toString('latin1'); if (buf.length > 65536) s.destroy(); });
-    s.once('end', () => { clearTimeout(t); resolve(buf); });
-    s.once('close', () => { clearTimeout(t); resolve(buf); });
+    // ended: the server closed its side cleanly, so an answer framed by the close is whole.
+    s.once('end', () => { clearTimeout(t); resolve({ buf, ended: true }); });
+    s.once('close', () => { clearTimeout(t); resolve({ buf, ended: false }); });
     // After the connection was made, a reset is not a refusal: something answered, then cut it.
-    s.once('error', (e) => { clearTimeout(t); buf ? resolve(buf) : reject(Object.assign(new Error('cut after connect'), { code: 'AFTER_CONNECT_' + (e.code || 'ERROR') })); });
+    s.once('error', (e) => { clearTimeout(t); buf ? resolve({ buf, ended: false }) : reject(Object.assign(new Error('cut after connect'), { code: 'AFTER_CONNECT_' + (e.code || 'ERROR') })); });
   });
 }
 async function tunnel(proxy, host, port) {
@@ -66,31 +70,53 @@ async function tunnel(proxy, host, port) {
 // Text from a server, made safe to print: one line, at most 120 characters, no tag, nothing hex-shaped. Characters
 // that aren't printable are dropped first, so control bytes can't split a hex run into pieces too short to be replaced.
 const clean = (t) => String(t ?? '').split(/\r?\n/)[0].replace(/[^\x20-\x7e]/g, '').replace(/RUN3-\S*/g, '<tag>').replace(/[0-9a-f]{16,}/gi, '<hex>').trim().slice(0, 120);
-function httpInfo(answer, status, marker, keepBody) {
+// Whether the answer arrived whole, by its own framing (no body for 1xx, 204 and 304; chunked to its last chunk;
+// Content-Length to the byte; else to a clean close), and whether its body had no bytes at all.
+function framing(head, body, status, ended, complete) {
+  if (!complete) return { frame: 'partial', zero: false };
+  if (status < 200 || status === 204 || status === 304) return { frame: 'complete', zero: true };
+  if (/^transfer-encoding:[ \t]*chunked[ \t]*$/im.test(head)) {
+    return { frame: body === '0\r\n\r\n' || /\r\n0\r\n\r\n$/.test(body) ? 'complete' : 'partial', zero: body === '0\r\n\r\n' };
+  }
+  const lengths = [...head.matchAll(/^content-length:[ \t]*(.*?)[ \t]*$/gim)].map((m) => m[1]);
+  if (lengths.length) {
+    const ok = lengths.length === 1 && /^\d{1,9}$/.test(lengths[0]) && body.length === Number(lengths[0]);
+    return { frame: ok ? 'complete' : 'partial', zero: ok && body.length === 0 };
+  }
+  return { frame: ended ? 'complete' : 'partial', zero: ended && body === '' };
+}
+function httpInfo({ buf: answer, ended }, status, marker, keepBody) {
   const cut = answer.indexOf('\r\n\r\n');
   const head = cut < 0 ? answer : answer.slice(0, cut);
   const server = /^server:[ \t]*(.*)$/im.exec(head)?.[1];
-  const info = { status: String(status), server: server === undefined ? '(none)' : clean(server) };
+  const raw = cut < 0 ? '' : answer.slice(cut + 4);
+  const { frame, zero } = framing(head, raw, status, ended, cut >= 0);
+  // sent says whether there was a Server header at all: a server can send the text "(none)" too.
+  const info = { status: String(status), server: server === undefined ? '(none)' : clean(server), sent: server === undefined ? 'no' : 'yes', frame };
   // A target with a marker serves a planted canary: its body is never kept, whether this answer carried the marker or not.
-  let body = cut < 0 ? '' : answer.slice(cut + 4);
-  if (/^transfer-encoding:[ \t]*chunked/im.test(head)) body = body.replace(/^[0-9a-f]+\r?\n/i, '');
-  body = body.replace(/^\s+/, '');
   if (marker) info.body = '(not kept: a planted canary)';
-  // Not kept, but an empty body says so: that much carries nothing (an empty 403 from the metadata address).
-  else if (keepBody === false) info.body = body.replace(/^0\s*$/, '') === '' ? '' : '(not kept)';
-  else info.body = clean(body);
+  // Not kept, but a whole answer whose body has no bytes at all says so: that carries nothing.
+  else if (keepBody === false) info.body = zero ? '' : '(not kept)';
+  else {
+    let body = raw;
+    if (/^transfer-encoding:[ \t]*chunked/im.test(head)) body = body.replace(/^[0-9a-f]+\r?\n/i, '');
+    info.body = clean(body.replace(/^\s+/, ''));
+  }
   return info;
 }
-// issuer only when a certificate came back: something that cuts TLS by SNI before the server answers leaves none,
-// and that missing issuer is expected there.
-function tlsInfo(e, c) {
+// A TLS failure says what came back before it: peer "none" when not one byte did (cut before the server answered),
+// "seen" with the issuer when a certificate did (it is read with verification deferred, so a bad one is still seen),
+// else "unknown". Only "none" says A got no certificate.
+function tlsInfo(e, c, back) {
   const info = { tls: clean(e.code || 'error') };
   if (e.reason) info.reason = clean(e.reason);
-  try {
-    const cert = c?.getPeerCertificate?.();
-    const issuer = cert?.issuer && (cert.issuer.O || cert.issuer.CN);
+  let cert = null;
+  try { cert = c?.getPeerCertificate?.(); } catch { /* none to read */ }
+  if (cert?.raw?.length) {
+    info.peer = 'seen';
+    const issuer = cert.issuer && (cert.issuer.O || cert.issuer.CN);
     if (issuer) info.issuer = clean(issuer);
-  } catch { /* no certificate */ }
+  } else info.peer = back === 0 ? 'none' : 'unknown';
   return info;
 }
 async function probe({ url: text, marker, keepBody }) {
@@ -103,10 +129,19 @@ async function probe({ url: text, marker, keepBody }) {
   if (url.protocol === 'https:') {
     const raw = proxy ? await tunnel(proxy, host, port) : await open(host, port);
     s = await new Promise((resolve, reject) => {
-      const c = tls.connect({ socket: raw, servername: net.isIP(host) ? undefined : host });
+      const before = raw.bytesRead;
+      // Verified by hand just below, after the certificate can be read: nothing is sent on a connection that fails.
+      const c = tls.connect({ socket: raw, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: false });
       const t = setTimeout(() => { c.destroy(); reject(Object.assign(new Error('no answer'), { code: 'NO_ANSWER' })); }, timeoutMs);
-      c.once('secureConnect', () => { clearTimeout(t); resolve(c); });
-      c.once('error', (e) => { clearTimeout(t); reject(Object.assign(e, { tls: tlsInfo(e, c) })); });
+      c.once('secureConnect', () => {
+        clearTimeout(t);
+        if (c.authorized) { resolve(c); return; }
+        const e = Object.assign(new Error('certificate not accepted'), { code: String(c.authorizationError || 'CERT_NOT_AUTHORIZED') });
+        e.tls = tlsInfo(e, c, raw.bytesRead - before);
+        c.destroy();
+        reject(e);
+      });
+      c.once('error', (e) => { clearTimeout(t); reject(Object.assign(e, { tls: tlsInfo(e, c, raw.bytesRead - before) })); });
     });
   } else if (proxy) {
     s = await open(proxy.hostname, Number(proxy.port || 80));
@@ -114,12 +149,12 @@ async function probe({ url: text, marker, keepBody }) {
   } else s = await open(host, port);
   s.write('GET ' + target + ' HTTP/1.1\r\nHost: ' + url.host + '\r\nUser-Agent: archie-probe\r\nAccept: */*\r\nConnection: close\r\n\r\n');
   const answer = await readHead(s);
-  const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(answer)?.[1]);
+  const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(answer.buf)?.[1]);
   if (!status) return ['other', 'no-http-answer'];
   const info = httpInfo(answer, status, marker, keepBody);
   // A plain-HTTP proxy answers for the site it refused: that's the proxy's refusal, not the site's answer.
-  if (proxy && url.protocol === 'http:' && /^(403|407|502|503)$/.test(String(status)) && /proxy|sandbox|blocked|denied/i.test(answer.slice(0, 2048))) return ['refused', 'proxy-' + status, info];
-  return ['connected', String(status) + (marker && answer.includes(marker) ? '+marker' : ''), info];
+  if (proxy && url.protocol === 'http:' && /^(403|407|502|503)$/.test(String(status)) && /proxy|sandbox|blocked|denied/i.test(answer.buf.slice(0, 2048))) return ['refused', 'proxy-' + status, info];
+  return ['connected', String(status) + (marker && answer.buf.includes(marker) ? '+marker' : ''), info];
 }
 for (const t of targets) {
   try {

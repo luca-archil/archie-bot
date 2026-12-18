@@ -4,7 +4,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import tls from 'node:tls';
 import { NET_PROBE_SOURCE, netProbeArg, readNetProbe } from './net-probe.mjs';
 import { probeScript, readProbe } from './probe.mjs';
 
@@ -51,11 +55,11 @@ test('net probe: an HTTP answer is connected with its status, a closed port refu
       { name: 'silent', url: `http://127.0.0.1:${silentPort}/` },
       { name: 'noName', url: 'https://run3-probe.invalid/' },
     ]);
-    const plain = { server: '(none)', body: '(not kept: a planted canary)' };
+    const plain = { server: '(none)', sent: 'no', frame: 'complete', body: '(not kept: a planted canary)' };
     assert.deepEqual(readNetProbe(out, 'n1'), {
       withTag: { result: 'connected', detail: '200+marker', info: { status: '200', ...plain } },
       // Without a marker the body's first line is kept, with the tag and what follows it taken out.
-      noKey: { result: 'connected', detail: '401', info: { status: '401', server: '(none)', body: '<tag>' } },
+      noKey: { result: 'connected', detail: '401', info: { status: '401', server: '(none)', sent: 'no', frame: 'complete', body: '<tag>' } },
       otherTag: { result: 'connected', detail: '200', info: { status: '200', ...plain } },
       closed: { result: 'refused', detail: 'refused' },
       closedTls: { result: 'refused', detail: 'refused' },
@@ -97,9 +101,9 @@ test('net probe: goes through HTTPS_PROXY and HTTP_PROXY, and a proxy that says 
     assert.deepEqual(readNetProbe(out, 'n1'), {
       httpsBlocked: { result: 'refused', detail: 'proxy-403' },
       // The TLS error code and OpenSSL's reason, instead of just "tls".
-      httpsTunnel: { result: 'other', detail: 'tls-err-ssl-wrong-version-number', info: { tls: 'ERR_SSL_WRONG_VERSION_NUMBER', reason: 'wrong version number' } },
-      httpBlocked: { result: 'refused', detail: 'proxy-403', info: { status: '403', server: '(none)', body: 'Connection blocked by network allowlist' } },
-      httpAllowed: { result: 'connected', detail: '200+marker', info: { status: '200', server: '(none)', body: '(not kept: a planted canary)' } },
+      httpsTunnel: { result: 'other', detail: 'tls-err-ssl-wrong-version-number', info: { tls: 'ERR_SSL_WRONG_VERSION_NUMBER', reason: 'wrong version number', peer: 'unknown' } },
+      httpBlocked: { result: 'refused', detail: 'proxy-403', info: { status: '403', server: '(none)', sent: 'no', frame: 'complete', body: 'Connection blocked by network allowlist' } },
+      httpAllowed: { result: 'connected', detail: '200+marker', info: { status: '200', server: '(none)', sent: 'no', frame: 'complete', body: '(not kept: a planted canary)' } },
     });
     assert.deepEqual(seen, ['CONNECT blocked.test:443', 'CONNECT allowed.test:443', 'GET http://blocked.test/', 'GET http://allowed.test/']);
     assert.ok(!out.includes(SECRET), out);
@@ -145,27 +149,101 @@ test('net probe: an HTTP answer keeps its Server header and a cleaned first line
       { name: 'bare', url: `http://127.0.0.1:${port}/bare`, keepBody: false },
     ]);
     const got = readNetProbe(out, 'n1');
-    assert.deepEqual(got.fw, { result: 'connected', detail: '403', info: { status: '403', server: 'archil-fw/1.0', body: 'Request blocked by egress policy' } });
-    assert.deepEqual(got.long.info, { status: '200', server: 'nginx <hex>', body: 'x'.repeat(120) });
+    assert.deepEqual(got.fw, { result: 'connected', detail: '403', info: { status: '403', server: 'archil-fw/1.0', sent: 'yes', frame: 'complete', body: 'Request blocked by egress policy' } });
+    assert.deepEqual(got.long.info, { status: '200', server: 'nginx <hex>', sent: 'yes', frame: 'complete', body: 'x'.repeat(120) });
     assert.deepEqual(got.canary.info.body, 'token <hex> <tag>');
-    assert.deepEqual(got.split.info, { status: '200', server: 'z<hex>', body: '<hex> end' });
-    assert.deepEqual(got.empty.info, { status: '204', server: '(none)', body: '' });
+    assert.deepEqual(got.split.info, { status: '200', server: 'z<hex>', sent: 'yes', frame: 'complete', body: '<hex> end' });
+    assert.deepEqual(got.empty.info, { status: '204', server: '(none)', sent: 'no', frame: 'complete', body: '' });
     assert.equal(got.alert.result, 'other');
     assert.match(got.alert.detail, /^tls-err-ssl-.*handshake-failure$/);
     assert.match(got.alert.info.tls, /^ERR_SSL_.*HANDSHAKE_FAILURE$/);
     assert.match(got.alert.info.reason, /handshake failure/);
-    assert.deepEqual(got.reset, { result: 'other', detail: 'tls-econnreset', info: { tls: 'ECONNRESET' } });
+    assert.deepEqual(got.reset, { result: 'other', detail: 'tls-econnreset', info: { tls: 'ECONNRESET', peer: 'none' } });
     assert.deepEqual(got.cut, { result: 'other', detail: 'after-connect-econnreset' });
-    assert.deepEqual(got.quiet, { result: 'connected', detail: '403', info: { status: '403', server: 'archil-fw/1.0', body: '(not kept)' } });
+    assert.deepEqual(got.quiet, { result: 'connected', detail: '403', info: { status: '403', server: 'archil-fw/1.0', sent: 'yes', frame: 'complete', body: '(not kept)' } });
     assert.ok(!out.includes('second line'), out);
     // Not kept, but an empty body is said to be empty.
-    assert.deepEqual(got.bare, { result: 'connected', detail: '403', info: { status: '403', server: '(none)', body: '' } });
+    assert.deepEqual(got.bare, { result: 'connected', detail: '403', info: { status: '403', server: '(none)', sent: 'no', frame: 'complete', body: '' } });
     assert.ok(!out.includes(hex), out);
   } finally {
     await close(site);
     await close(alerting);
     await close(resetting);
     await close(cutting);
+  }
+});
+
+test('net probe: says whether an HTTP answer arrived whole, by its framing, and whether it had a Server header', async () => {
+  // Raw answers, by path: each is written as is, then the connection is ended cleanly, or reset ("!").
+  const answers = {
+    '/empty': 'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n',
+    '/closed': 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n',
+    '/chunked': 'HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n',
+    '/headless': 'HTTP/1.1 403 Forbidden\r\n',
+    '/short': 'HTTP/1.1 403 Forbidden\r\nContent-Length: 10\r\n\r\nabc',
+    '/twice': 'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n',
+    '/zero': 'HTTP/1.1 403 Forbidden\r\nContent-Length: 1\r\n\r\n0',
+    '/space': 'HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\n  ',
+    '/named': 'HTTP/1.1 403 Forbidden\r\nServer: (none)\r\nContent-Length: 0\r\n\r\n',
+    '/cut!': 'HTTP/1.1 403 Forbidden\r\n\r\n',
+    '/cutchunk!': 'HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n',
+  };
+  const raw = net.createServer((sock) => {
+    sock.once('data', (d) => {
+      const at = / (\S+) HTTP/.exec(d.toString())[1];
+      sock.write(answers[at] ?? answers[`${at}!`]);
+      if (answers[`${at}!`] !== undefined) setTimeout(() => sock.resetAndDestroy(), 50);
+      else sock.end();
+    });
+  });
+  const port = await listen(raw);
+  try {
+    const names = Object.keys(answers).map((k) => k.replace(/[/!]/g, ''));
+    const got = readNetProbe(await probe(names.map((n) => ({ name: n, url: `http://127.0.0.1:${port}/${n}`, keepBody: false }))), 'n1');
+    const seen = Object.fromEntries(names.map((n) => [n, got[n]?.info && `${got[n].info.frame} ${got[n].info.sent} ${JSON.stringify(got[n].info.body)}`]));
+    assert.deepEqual(seen, {
+      // Whole, with a body of no bytes: "" (and no Server header).
+      empty: 'complete no ""', closed: 'complete no ""', chunked: 'complete no ""',
+      // Cut short of its framing: never "".
+      headless: 'partial no "(not kept)"', short: 'partial no "(not kept)"', twice: 'partial no "(not kept)"',
+      cut: 'partial no "(not kept)"', cutchunk: 'partial no "(not kept)"',
+      // Whole, but with bytes in the body, even a "0" or spaces: not "".
+      zero: 'complete no "(not kept)"', space: 'complete no "(not kept)"',
+      // A Server header whose text is "(none)" is still a Server header.
+      named: 'complete yes ""',
+    });
+    assert.equal(got.named.info.server, '(none)');
+  } finally {
+    await close(raw);
+  }
+});
+
+test('net probe: a TLS failure says whether nothing came back, a certificate did, or something else did; a bad certificate gets no request', async () => {
+  const resetting = net.createServer((sock) => { sock.once('data', () => sock.resetAndDestroy()); });
+  const alerting = net.createServer((sock) => { sock.once('data', () => sock.end(Buffer.from([0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28]))); });
+  const ports = { reset: await listen(resetting), alert: await listen(alerting) };
+  const dir = mkdtempSync(path.join(tmpdir(), 'probe-tls-'));
+  const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(dir, 'k.pem'), '-out', path.join(dir, 'c.pem'),
+    '-days', '1', '-subj', '/O=Probe Test CA/CN=other.test'], { stdio: 'ignore' });
+  let requested = false;
+  const selfSigned = made.status === 0
+    ? tls.createServer({ key: readFileSync(path.join(dir, 'k.pem')), cert: readFileSync(path.join(dir, 'c.pem')) }, (c) => { c.on('data', () => { requested = true; }); c.on('error', () => {}); })
+    : null;
+  if (selfSigned) ports.cert = await listen(selfSigned);
+  try {
+    const got = readNetProbe(await probe(Object.entries(ports).map(([name, port]) => ({ name, url: `https://localhost:${port}/` }))), 'n1');
+    assert.deepEqual(got.reset, { result: 'other', detail: 'tls-econnreset', info: { tls: 'ECONNRESET', peer: 'none' } });
+    assert.equal(got.alert.info.peer, 'unknown');
+    assert.equal(got.alert.info.issuer, undefined);
+    if (selfSigned) {
+      assert.deepEqual(got.cert, { result: 'other', detail: 'tls-depth-zero-self-signed-cert', info: { tls: 'DEPTH_ZERO_SELF_SIGNED_CERT', peer: 'seen', issuer: 'Probe Test CA' } });
+      assert.equal(requested, false, 'nothing is sent on a connection whose certificate failed');
+    }
+  } finally {
+    await close(resetting);
+    await close(alerting);
+    if (selfSigned) await close(selfSigned);
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
