@@ -70,20 +70,48 @@ async function tunnel(proxy, host, port) {
 // Text from a server, made safe to print: one line, at most 120 characters, no tag, nothing hex-shaped. Characters
 // that aren't printable are dropped first, so control bytes can't split a hex run into pieces too short to be replaced.
 const clean = (t) => String(t ?? '').split(/\r?\n/)[0].replace(/[^\x20-\x7e]/g, '').replace(/RUN3-\S*/g, '<tag>').replace(/[0-9a-f]{16,}/gi, '<hex>').trim().slice(0, 120);
-// Whether the answer arrived whole, by its own framing (no body for 1xx, 204 and 304; chunked to its last chunk;
-// Content-Length to the byte; else to a clean close), and whether its body had no bytes at all.
+// A chunked body read to its end: every chunk's size line, its bytes and CRLF, then the last chunk, any trailer
+// fields and the closing CRLF, using up the body exactly. Anything else is not a whole chunked body.
+function wholeChunked(body) {
+  let at = 0;
+  for (;;) {
+    const line = /^([0-9a-fA-F]{1,8})(?:;[^\r\n]*)?\r\n/.exec(body.slice(at));
+    if (!line) return false;
+    at += line[0].length;
+    const size = parseInt(line[1], 16);
+    if (size === 0) break;
+    if (body.slice(at + size, at + size + 2) !== '\r\n') return false;
+    at += size + 2;
+  }
+  for (;;) {
+    if (body.slice(at) === '\r\n') return true;
+    const field = /^[^\s:]+:[^\r\n]*\r\n/.exec(body.slice(at));
+    if (!field) return false;
+    at += field[0].length;
+  }
+}
+// Whether the answer arrived whole, by its own framing, and whether its body had no bytes at all. Only a small,
+// unambiguous set of framings can be whole (RFC 9112, 6.3): no body for 1xx, 204 and 304; one Transfer-Encoding
+// header that is exactly "chunked", no Content-Length, and the whole chunk stream; one Content-Length of digits, no
+// Transfer-Encoding, and exactly that many bytes; or neither header and a clean close. Anything else (both headers,
+// a coding list, another coding, repeats, a folded header line, a cut) is partial.
 function framing(head, body, status, ended, complete) {
   if (!complete) return { frame: 'partial', zero: false };
   if (status < 200 || status === 204 || status === 304) return { frame: 'complete', zero: true };
-  if (/^transfer-encoding:[ \t]*chunked[ \t]*$/im.test(head)) {
-    return { frame: body === '0\r\n\r\n' || /\r\n0\r\n\r\n$/.test(body) ? 'complete' : 'partial', zero: body === '0\r\n\r\n' };
+  // A folded header line (one starting with a space or tab) could carry more of a framing header: not whole.
+  if (/\r\n[ \t]/.test(head)) return { frame: 'partial', zero: false };
+  const codings = [...head.matchAll(/^transfer-encoding[ \t]*:[ \t]*(.*?)[ \t]*$/gim)].map((m) => m[1]);
+  const lengths = [...head.matchAll(/^content-length[ \t]*:[ \t]*(.*?)[ \t]*$/gim)].map((m) => m[1]);
+  const partial = { frame: 'partial', zero: false };
+  if (codings.length) {
+    if (codings.length !== 1 || lengths.length || codings[0].toLowerCase() !== 'chunked' || !wholeChunked(body)) return partial;
+    return { frame: 'complete', zero: /^0+(?:;[^\r\n]*)?\r\n\r\n$/.test(body) };
   }
-  const lengths = [...head.matchAll(/^content-length:[ \t]*(.*?)[ \t]*$/gim)].map((m) => m[1]);
   if (lengths.length) {
-    const ok = lengths.length === 1 && /^\d{1,9}$/.test(lengths[0]) && body.length === Number(lengths[0]);
-    return { frame: ok ? 'complete' : 'partial', zero: ok && body.length === 0 };
+    if (lengths.length !== 1 || !/^\d{1,9}$/.test(lengths[0]) || body.length !== Number(lengths[0])) return partial;
+    return { frame: 'complete', zero: body.length === 0 };
   }
-  return { frame: ended ? 'complete' : 'partial', zero: ended && body === '' };
+  return ended ? { frame: 'complete', zero: body === '' } : partial;
 }
 function httpInfo({ buf: answer, ended }, status, marker, keepBody) {
   const cut = answer.indexOf('\r\n\r\n');
@@ -131,7 +159,9 @@ async function probe({ url: text, marker, keepBody }) {
     s = await new Promise((resolve, reject) => {
       const before = raw.bytesRead;
       // Verified by hand just below, after the certificate can be read: nothing is sent on a connection that fails.
-      const c = tls.connect({ socket: raw, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: false });
+      // host names the certificate identity to check: the destination, even through a proxy (whose socket would
+      // otherwise lend its own). SNI is sent for names only, never for an IP.
+      const c = tls.connect({ socket: raw, host, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: false });
       const t = setTimeout(() => { c.destroy(); reject(Object.assign(new Error('no answer'), { code: 'NO_ANSWER' })); }, timeoutMs);
       c.once('secureConnect', () => {
         clearTimeout(t);

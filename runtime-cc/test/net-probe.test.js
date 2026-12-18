@@ -187,6 +187,17 @@ test('net probe: says whether an HTTP answer arrived whole, by its framing, and 
     '/named': 'HTTP/1.1 403 Forbidden\r\nServer: (none)\r\nContent-Length: 0\r\n\r\n',
     '/cut!': 'HTTP/1.1 403 Forbidden\r\n\r\n',
     '/cutchunk!': 'HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n',
+    // Red Team, round 4: framings that conflict, or that are not the plain ones this probe reads, are never whole.
+    '/both': 'HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n0\r\n\r\n',
+    '/codings': 'HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: gzip, chunked\r\n\r\n',
+    '/twocodings': 'HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n',
+    '/identity': 'HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: identity\r\n\r\n',
+    '/nolast': 'HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n',
+    '/suffix': 'HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n0\r\n\r\n',
+    '/folded': 'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n 5\r\n\r\n',
+    // Whole chunked bodies, read to their last chunk: with bytes in, or a trailer field, they are not "".
+    '/chunks': 'HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n',
+    '/trailer': 'HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-A: b\r\n\r\n',
   };
   const raw = net.createServer((sock) => {
     sock.once('data', (d) => {
@@ -211,6 +222,10 @@ test('net probe: says whether an HTTP answer arrived whole, by its framing, and 
       zero: 'complete no "(not kept)"', space: 'complete no "(not kept)"',
       // A Server header whose text is "(none)" is still a Server header.
       named: 'complete yes ""',
+      both: 'partial no "(not kept)"', codings: 'partial no "(not kept)"', twocodings: 'partial no "(not kept)"',
+      identity: 'partial no "(not kept)"', nolast: 'partial no "(not kept)"', suffix: 'partial no "(not kept)"',
+      folded: 'partial no "(not kept)"',
+      chunks: 'complete no "(not kept)"', trailer: 'complete no "(not kept)"',
     });
     assert.equal(got.named.info.server, '(none)');
   } finally {
