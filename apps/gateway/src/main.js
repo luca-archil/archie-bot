@@ -31,8 +31,7 @@ server.listen(config.gateway.port, config.host, () => {
   if (config.missing.length) console.log(`not configured yet: ${config.missing.join(', ')}`);
   if (!surfaces.slack) console.log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID, SLACK_SIGNING_SECRET and SLACK_BOT_TOKEN');
   if (!surfaces.discord) console.log('Discord is off: set DISCORD_APP_ID, DISCORD_PUBLIC_KEY and DISCORD_BOT_TOKEN');
-  if (any && !config.archil.hasKey) console.log("archie isn't open yet: ARCHIL_API_KEY is not set");
-  else if (any && !config.archil.ready) console.log("archie isn't open yet: there is no sandbox image that has passed the step 4 gate");
+  if (any && !config.archil.ready) console.log(`archie isn't open yet: ${closedBecause(config.archil)}`);
   if (any && !config.allowed.length) console.log('nobody can use archie: list people in ARCHIE_ALLOWED_PEOPLE, like slack:U0123ABC');
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
@@ -40,3 +39,13 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
   const closed = new Promise((r) => { server.close(r); });
   Promise.allSettled([closed, ...stops.map((stop) => stop())]).then(() => process.exit(0));
 });
+
+/** Every reason bots are off, so the log names exactly what is still missing. */
+function closedBecause(archil) {
+  const why = [];
+  if (!archil.hasKey) why.push('ARCHIL_API_KEY is not set');
+  if (!archil.region) why.push('ARCHIL_REGION is not set');
+  if (!archil.imageId) why.push('ARCHIE_SANDBOX_IMAGE_ID is not set');
+  else if (archil.imageId !== archil.gatePassedImageId) why.push('ARCHIE_SANDBOX_IMAGE_ID is not the image that passed the step 4 gate (ARCHIE_GATE_PASSED_IMAGE_ID)');
+  return why.join('; ');
+}
