@@ -686,7 +686,7 @@ test('a keeper install with wrong settings is refused before any read', async ()
 });
 
 // The stuck rehearsal record: Archil refused the app install, and the record predates the install mark.
-const legacyStuck = async () => {
+const legacyStuck = async ({ recent = false } = {}) => {
   const f = fixture(HEALTH_ONLY);
   await assert.rejects(installingWith(f, appOnly(() => {
     const services = f.disks.get(f.record.entries.data.id).services;
@@ -695,6 +695,12 @@ const legacyStuck = async () => {
   })).create({ ...f.cfg, env: {} }));
   const { install, ...legacy } = await f.record.read();
   assert.equal(install.sent, true);
+  // The stand-ins' creation times are long past; a recent run carries the last creation at about now.
+  if (recent) {
+    const now = new Date().toISOString();
+    legacy.entries.image.createdAt = now;
+    f.images.get(legacy.entries.image.id).createdAt = now;
+  }
   await f.record.write(legacy);
   return { f, legacy: await f.record.read() };
 };
@@ -729,7 +735,13 @@ test('adopt keeps an older stuck record and every recorded ID, drops only the pe
   assert.deepEqual(Object.fromEntries(Object.entries((await f.record.read()).entries).filter(([slot]) => slot in legacy.entries)), legacy.entries);
 });
 
-test('adopt refuses when a planned service exists, a recorded resource no longer matches, or the record has an install mark', async () => {
+test('adopt refuses when a planned service exists, a recorded resource no longer matches, is too recent, or the record has an install mark', async () => {
+  {
+    const { f, legacy } = await legacyStuck({ recent: true });
+    const writes = f.writes.length;
+    assert.equal(await refusedWith(f.deployment().controller.adoptPending()), 'ADOPT_TOO_RECENT');
+    assert.deepEqual([await f.record.read(), f.writes.length], [legacy, writes]);
+  }
   {
     const { f, legacy } = await legacyStuck();
     const data = f.disks.get(legacy.entries.data.id);

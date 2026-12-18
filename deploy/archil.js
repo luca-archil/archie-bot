@@ -238,9 +238,13 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (!['app', 'keeper'].includes(slot) || value[slot] || value.pendingIdentity || 'install' in value || 'installSent' in value) {
       throw new HostingRefusal('PENDING_SLOT');
     }
+    // The install request left after the last recorded creation; a listing taken soon after it proves little.
+    const last = Math.max(...Object.values(record.entries).map((item) => Date.parse(item.createdAt)));
+    if (!(Date.now() - last >= 60 * 60_000)) throw new HostingRefusal('ADOPT_TOO_RECENT');
     await resources.preflight();
     const evidence = {
       ...await resources.pendingServiceAbsent(slot), requestSent: 'unknown: the record predates the install mark',
+      lastRecordedCreation: new Date(last).toISOString(),
       verified: Object.entries(record.entries).map(([name, item]) => [name, item.id]),
     };
     delete value.pending;
