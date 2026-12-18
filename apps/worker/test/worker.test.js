@@ -131,7 +131,7 @@ test('an event Slack sends again makes one run and one answer', async (t) => {
 test('a fact forgotten while the first message is on its way to Slack is not there when the bot starts; if it can\'t be removed, the bot doesn\'t start', async (t) => {
   const seen = [];
   let disk;
-  const w = await start(t, { bot: async () => { seen.push(w.archil.disks.get(disk).files.get('profile/index.md')); } });
+  const w = await start(t, { worker: { profileWrites: true }, bot: async () => { seen.push(w.archil.disks.get(disk).files.get('profile/index.md')); } });
   const { who, id } = await w.person('notes');
   ({ rows: [{ profile_disk_id: disk }] } = await db.query('SELECT profile_disk_id FROM users WHERE id = $1', [id]));
   const store = createMemoryStore(db);

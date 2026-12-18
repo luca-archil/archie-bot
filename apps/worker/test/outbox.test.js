@@ -16,7 +16,7 @@ const rows = async (sql, params) => (await db.query(sql, params)).rows;
 const until = async (ok) => { for (let i = 0; i < 300; i++) { const v = await ok(); if (v) return v; await new Promise((r) => { setTimeout(r, 10); }); } throw new Error('never happened'); };
 let n = 0;
 
-async function start({ allowed = () => true } = {}) {
+async function start({ allowed = () => true, profileWrites = true } = {}) {
   await rows('DELETE FROM users');
   const api = createFakeArchil({});
   const { imageId } = await api.buildImage({ dockerfile: 'FROM node:22-bookworm\n' });
@@ -25,7 +25,7 @@ async function start({ allowed = () => true } = {}) {
   const logged = [];
   const chat = { broken: false };
   const slack = { name: 'slack', card: async (to, text, buttons, o) => { await chat.wait?.(); if (chat.wait) await o.check(); if (chat.broken) throw new Error('down'); cards.push({ to, text, buttons }); return { channelId: 'D', messageId: '1' }; } };
-  const step = createOutboxStep({ db, surfaces: { slack }, provisioner, allowed, log: (e, f) => logged.push(`${e} ${JSON.stringify(f)}`) });
+  const step = createOutboxStep({ db, surfaces: { slack }, provisioner, allowed, profileWrites, log: (e, f) => logged.push(`${e} ${JSON.stringify(f)}`) });
   async function person() {
     const who = `U${++n}`;
     const [{ id: user }] = await rows('INSERT INTO users DEFAULT VALUES RETURNING id');
@@ -65,6 +65,38 @@ test('a suggestion reaches only its own person, privately; saved, it is on their
   await w.step.tick();
   await until(() => /Nothing saved/.test(sam.shown()));
   assert.doesNotMatch(w.logged.join('\n'), /vegetarian/);
+});
+
+test('profile writes off (the default): suggestions are recorded, but no card is sent and nothing is written; a forget holds a run back only if the disk was ever written', async () => {
+  const w = await start({ profileWrites: false });
+  const sam = await w.person();
+  await w.step.afterRun(sam.run, { suggestions: ['I am vegetarian'] });
+  await w.step.tick();
+  await new Promise((r) => { setTimeout(r, 50); });
+  assert.equal(w.cards.length, 0, 'no card');
+  const [{ id }] = (await w.store.list(sam.user)).suggestions;
+  await w.store.decide(sam.user, id, true); // saved from the web page or a command
+  assert.equal(await w.step.beforeRun(sam.run), null, 'the run starts');
+  await w.step.tick();
+  await w.store.forget(sam.user, 'I am vegetarian');
+  assert.equal(await w.step.beforeRun(sam.run), null, 'a disk never written can\'t show it, so the run still starts');
+  assert.equal(await w.step.ready(sam.run), true);
+  assert.equal(sam.shown(), undefined);
+  assert.deepEqual(w.api.calls.filter((c) => c[0] === 'putFile'), [], 'nothing written');
+  assert.equal(createOutboxStep({ db, surfaces: {}, provisioner: w.provisioner, allowed: () => true, log() {} }).name, 'outbox');
+
+  // Written while they were on, then turned off: a fact forgotten since may still be on the disk, so runs wait.
+  const on = await start();
+  const kim = await on.person();
+  await on.step.afterRun(kim.run, { suggestions: ['I like tea'] });
+  await on.store.decide(kim.user, (await on.store.list(kim.user)).suggestions[0].id, true);
+  await on.step.beforeRun(kim.run);
+  assert.match(kim.shown(), /I like tea/);
+  const off = createOutboxStep({ db, surfaces: {}, provisioner: on.provisioner, allowed: () => true, log() {} });
+  await on.store.forget(kim.user, 'I like tea');
+  assert.ok(await off.beforeRun(kim.run), 'held');
+  assert.equal(await off.ready(kim.run), false);
+  assert.match(kim.shown(), /I like tea/, 'and not written while off');
 });
 
 test('any shape of suggestions is survived; three per run at most; a refusal is logged without its text', async () => {

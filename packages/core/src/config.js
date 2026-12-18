@@ -38,6 +38,9 @@ export function loadConfig(env = process.env) {
     watchPeople: str('ARCHIE_WATCH_PEOPLE') === 'all' ? null : people(str('ARCHIE_WATCH_PEOPLE'), 'ARCHIE_WATCH_PEOPLE'),
     // Who of them may connect their own tools. No 'all': a tool that repeats the key it was sent shows it to the bot.
     toolsPeople: people(str('ARCHIE_TOOLS_PEOPLE'), 'ARCHIE_TOOLS_PEOPLE'),
+    // Whether saved facts are written to people's profile disks, and suggestion cards sent. Off unless 'on': the write
+    // still trusts the machine's clock (pre-live row 17), so it stays off until that check lands.
+    profileWrites: onOff('ARCHIE_PROFILE_WRITES', str('ARCHIE_PROFILE_WRITES')),
     runtime: { model: str('ARCHIE_MODEL') ?? 'claude-opus-5-5', effort: effort(str('ARCHIE_EFFORT')) },
   };
   const { archil } = config;
@@ -61,6 +64,12 @@ function wholeNumber(name, value, fallback) {
   if (value === null) return fallback;
   if (!/^[1-9]\d{0,3}$/.test(value)) throw new Error(`${name} must be a whole number from 1 to 9999, got ${value}`);
   return Number(value);
+}
+
+function onOff(name, value) {
+  if (value === null || value === 'off') return false;
+  if (value === 'on') return true;
+  throw new Error(`${name} must be on or off, got ${value}`);
 }
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];

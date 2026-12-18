@@ -118,6 +118,10 @@ export function createMemoryStore(db) {
       return (await rows(`SELECT 1 FROM profiles p JOIN users u ON u.id = p.user_id
         WHERE p.user_id = $1 AND p.written_rev < p.removed_rev AND u.profile_disk_id IS NOT NULL`, [userId])).length > 0;
     },
+    /** Has anything ever been written to the person's profile disk? */
+    async everWritten(userId) {
+      return (await rows('SELECT 1 FROM profiles WHERE user_id = $1 AND written_rev > 0', [userId])).length > 0;
+    },
     /** What the disk should show, and which revision that is, read together. */
     async profile(userId) {
       const [p] = await rows(`SELECT rev::text AS rev, coalesce((SELECT jsonb_agg(text ORDER BY decided_at, id) FROM profile_facts
