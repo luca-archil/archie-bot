@@ -20,10 +20,11 @@ export const MAX_FILE_BYTES = 64 * 1024;
 /**
  * The one command that writes a file on a disk through Archil's serverless exec (`POST /api/disks/{id}/exec`, on
  * the control host), for trusted code outside the user's sandbox. The exec mounts only that disk, at /mnt/archil.
- * The text goes in as base64, so nothing in it reaches the shell. It is written to a new temporary file (noclobber,
- * so a file planted there is never written through), given its owner and mode, then renamed over the key, which
- * replaces a link rather than following it. A missing folder is made with the same owner and mode 700.
- * key: "NAME.md" or "folder/NAME.md". The guard rebuilds this exact string to check an exec it lets through.
+ * The text goes in as base64, so nothing in it reaches the shell. Nothing is followed through a link: the folder
+ * must be a real folder (made with mode 700 and the owner when missing), and the key must be missing or a regular
+ * file; anything else stops the command (exit 3) before it writes. The text is written into a new folder with a
+ * random name (mktemp -d, mode 700, owned by the exec's user), given its owner and mode there, then renamed over
+ * the key. key: "NAME.md" or "folder/NAME.md". The guard rebuilds this exact string to check an exec it passes on.
  */
 export function fileWriteCommand(key, text, { uid, gid, mode }) {
   const m = FILE_KEY.exec(key);
@@ -35,16 +36,23 @@ export function fileWriteCommand(key, text, { uid, gid, mode }) {
   if (!Number.isInteger(mode) || mode < 0 || mode > 0o777) throw new TypeError(`bad mode: ${mode}`);
   const [, dir, name] = m;
   const owner = `${uid}:${gid}`;
-  const tmp = shellQuote([`${dir ? `${dir}/` : ''}.${name}.archie-tmp`]);
-  const at = shellQuote([key]);
+  const q = (x) => shellQuote([x]);
   return [
     'set -euC',
-    'cd /mnt/archil',
-    ...(dir ? [`if [ ! -d ${shellQuote([dir])} ]; then mkdir -m 700 ${shellQuote([dir])}; chown ${owner} ${shellQuote([dir])}; fi`] : []),
-    `rm -f ${tmp}`,
-    `printf %s ${shellQuote([bytes.toString('base64')])} | base64 -d > ${tmp}`,
-    `chown ${owner} ${tmp}`,
-    `chmod ${mode.toString(8)} ${tmp}`,
-    `mv -f ${tmp} ${at}`,
+    'no() { echo "archie: $1" >&2; exit 3; }',
+    'cd -P /mnt/archil',
+    ...(dir ? [
+      `if [ -L ${q(dir)} ]; then no 'the folder is a link'; fi`,
+      `if [ ! -e ${q(dir)} ]; then mkdir -m 700 ${q(dir)}; chown -h ${owner} ${q(dir)}; fi`,
+      `if [ -L ${q(dir)} ] || [ ! -d ${q(dir)} ]; then no 'the folder is not a folder'; fi`,
+      `cd -P ${q(dir)}`,
+    ] : []),
+    `if [ -L ${q(name)} ] || { [ -e ${q(name)} ] && [ ! -f ${q(name)} ]; }; then no 'the file is not a regular file'; fi`,
+    't=$(mktemp -d .archie-XXXXXXXXXX)',
+    `printf %s ${q(bytes.toString('base64'))} | base64 -d > "$t/f"`,
+    `chown -h ${owner} "$t/f"`,
+    `chmod ${mode.toString(8)} "$t/f"`,
+    `mv -f "$t/f" ${q(name)}`,
+    'rmdir "$t"',
   ].join('\n');
 }

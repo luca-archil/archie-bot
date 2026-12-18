@@ -393,7 +393,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       if (body.command !== fileWriteCommand('profile/index.md', text.toString('utf8'), { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 })) {
         refuse('only the write of the small test profile may run on a disk');
       }
-      const r = await pass(upstream);
+      const r = await pass(upstream, { body: JSON.stringify({ command: body.command }) }); // only what was checked
       const id = dataOf(r.text)?.execId;
       if (r.status === 202 && typeof id === 'string') execs.add(id);
       return r;
