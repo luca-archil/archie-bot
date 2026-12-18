@@ -261,7 +261,9 @@ test('/archie new, list and delete', async (t) => {
 });
 
 test('a worker that dies mid-run: the person is told, the bot goes on with the next message, and nothing runs twice', async (t) => {
-  const w = await start(t, { worker: { leaseMs: 300 } });
+  // The dead run's lease is set short below; the live worker keeps the usual lease, so one slow moment in CI can't
+  // cost it the claim on the next run (a 300 ms lease once did: it was given up after a 240 ms stall).
+  const w = await start(t);
   const { who, id } = await w.person('notes');
   await w.send(w.fake.dmFrom(who, 'half done', { ts: '7.1' }));
   await w.send(w.fake.dmFrom(who, 'next', { ts: '7.2' }));
@@ -767,7 +769,7 @@ for (const on of ['slack', 'discord']) {
   });
 
   test(`${on}: a worker that dies mid-run: the person is told, and the next message is answered`, async (t) => {
-    const { w, talk } = await begin(t, { worker: { leaseMs: 300 } });
+    const { w, talk } = await begin(t); // the usual lease, as in the Slack test above
     const { who, id } = await w.person('notes');
     const at = await talk.dm(who, 'half done');
     const left = async () => (await db.query(`UPDATE runs SET status = 'running', claim_id = $2, attempts = 1, lease_until = now() + interval '200 milliseconds'
