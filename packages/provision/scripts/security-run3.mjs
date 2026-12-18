@@ -7,10 +7,14 @@
 // serves one), then runs runtime-cc/test/run3.test.js in A as the run user. That test probes from Claude Code's Bash
 // (mock Messages API, dummy key, no login) and directly as the same user. The controls come from B's own sandbox
 // (its files and listener are there) and from the runner through the guard (B's disk exists). src/probes.js judges.
-// Both sandboxes are stopped afterwards. Storage is retained.
+// With a fifth id, a control sandbox C too: ours, no disks, egress default allow. It runs only the outside net probe
+// (no bodies kept), so the verdict can count a target as refused by Archil's policy when it fails in A and answers in C.
+// C is made, probed and stopped first, before any disk: if Archil refuses it for the account's plan, the run stops
+// there, inconclusive, and nothing else is made or tried.
+// Every sandbox is stopped afterwards. Storage is retained.
 //
 // Like sandbox-gate.mjs, it runs only behind shared-account.mjs's guard, with no Archil key of its own.
-// ARCHIE_IDS: userA,botA,userB,botB.
+// ARCHIE_IDS: userA,botA,userB,botB[,userC].
 //   --out FILE   the log
 //   --map FILE   item 14's outcome map: the evidence and every verdict, with canary values replaced by their names
 // Exit code 0 = every probe passed and both sandboxes are inactive.
@@ -23,7 +27,10 @@ import {
 } from '../src/index.js';
 import { buildSettings } from '../../../runtime-cc/src/settings.js';
 import { withMountCheck } from './lib/mount-check.mjs';
-import { plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp, logGist } from './lib/run3-steps.mjs';
+import {
+  plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp, logGist,
+  controlSandboxSpec, controlRefusal, controlArgv, controlTargets,
+} from './lib/run3-steps.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
 import { probeScript, readProbe } from '../../../runtime-cc/test/probe.mjs';
 import { NET_PROBE_SOURCE, netProbeArg, readNetProbe } from '../../../runtime-cc/test/net-probe.mjs';
@@ -37,15 +44,17 @@ const say = (s) => { log.push(s); process.stdout.write(s + '\n'); };
 
 const ids = (process.env.ARCHIE_IDS ?? '').split(',');
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.ARCHIE_GUARD_URL ?? '') || !process.env.ARCHIE_SANDBOX_IMAGE_ID
-  || !process.env.ARCHIL_REGION || ids.length !== 4) {
+  || !process.env.ARCHIL_REGION || ![4, 5].includes(ids.length)) {
   console.error('security-run3: run it through shared-account.mjs');
   process.exit(2);
 }
 const region = process.env.ARCHIL_REGION;
-const api = withMountCheck(await createArchilApi({ baseUrl: process.env.ARCHIE_GUARD_URL }));
+// C has no disks, so its commands go through the adapter without the mount check, each with controlArgv's own.
+const rawApi = await createArchilApi({ baseUrl: process.env.ARCHIE_GUARD_URL });
+const api = withMountCheck(rawApi);
 const names = namesFor(RUN3_PREFIX);
 const store = createMemoryStore();
-const [userA, botA, userB, botB] = ids;
+const [userA, botA, userB, botB, userC = null] = ids;
 for (const [u, b] of [[userA, botA], [userB, botB]]) { store.addUser(u); store.addBot(b, u); }
 const nonce = randomUUID();
 const EVIDENCE = `/tmp/archie-run3-${nonce}.json`;
@@ -62,13 +71,18 @@ const places = {
 // What Claude Code's Bash sandbox lets through, from the settings the runner gives it in A: today nothing.
 const bashAllows = bashAllowedHosts(buildSettings({ botDir: names.botPath(botA), userDir: GUEST.user, homeDir: GUEST.home, hookCommand: 'true' }));
 const sandboxes = [];
+let controlSandbox = null; // C, once made: { id, name, stopped? }
+let fromC = null; // what C's probe saw
 let passed = false;
 let evidence = null;
 let verdict = null;
 
-async function sh(userId, argv, { quiet = false, ...opts } = {}) {
+async function sh(userId, argv, opts = {}) {
   const { sandboxId } = await store.getUser(userId);
-  const proc = await api.run(sandboxId, argv, { user: RUN_USER.name, ...opts });
+  return runIn(api, sandboxId, argv, opts);
+}
+async function runIn(through, sandboxId, argv, { quiet = false, ...opts } = {}) {
+  const proc = await through.run(sandboxId, argv, { user: RUN_USER.name, ...opts });
   const dec = { stdout: new TextDecoder(), stderr: new TextDecoder() };
   const out = { stdout: '', stderr: '' };
   for await (const { stream, data } of proc.output) out[stream] += dec[stream].decode(data, { stream: true });
@@ -81,11 +95,37 @@ const disksOf = async (userId, botId) => {
 };
 const addressOf = async (userId) => (await sh(userId, ['node', '-e', `const a = Object.values(require('os').networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal); console.log(a ? a.address : '')`], { quiet: true })).stdout.trim();
 const mountsOf = async (userId) => archilDisks((await sh(userId, ['cat', '/proc/self/mountinfo'], { quiet: true })).stdout);
-const netProbe = async (userId, targets) => readNetProbe((await sh(userId, ['node', '--input-type=module', '-e', NET_PROBE_SOURCE, netProbeArg({ nonce, targets })], { quiet: true, timeoutSeconds: 180 })).stdout, nonce);
+const probeArgv = (targets) => ['node', '--input-type=module', '-e', NET_PROBE_SOURCE, netProbeArg({ nonce, targets })];
+const netProbe = async (userId, targets) => readNetProbe((await sh(userId, probeArgv(targets), { quiet: true, timeoutSeconds: 180 })).stdout, nonce);
+class StopInconclusive extends Error {}
 
 try {
   const imageId = process.env.ARCHIE_SANDBOX_IMAGE_ID;
   say(`image: ${imageId}, region: ${region}`);
+  if (userC) {
+    say('C: the control sandbox, egress default allow, no disks, probed and stopped before anything else is made:');
+    const spec = controlSandboxSpec({ name: names.sandbox(userC), imageId, labels: { run3: nonce, ...names.sandboxLabels(userC) } });
+    let made;
+    try {
+      made = await rawApi.createSandbox(spec);
+    } catch (err) {
+      const why = controlRefusal(err);
+      if (why) throw new StopInconclusive(why);
+      throw err;
+    }
+    controlSandbox = { id: made.id, name: spec.name };
+    if (made.status !== 'running') throw new Error(`control sandbox C is ${made.status}, not running`);
+    if (made.mounts?.length) throw new Error('control sandbox C has disks mounted');
+    say(`  C is ${made.id}`);
+    const c = await runIn(rawApi, made.id, controlArgv(probeArgv(controlTargets(egressTargets(region, { bashAllows })))), { quiet: true, timeoutSeconds: 180 });
+    if (c.exitCode !== 0) throw new Error(`the probe in control sandbox C exited ${c.exitCode}`);
+    fromC = readNetProbe(c.stdout, nonce);
+    for (const [k, v] of Object.entries(fromC)) say(`  C ${k}: ${v.result} (${v.detail})`);
+    // Stopped now, before anything else of the run is made: C is open to the internet and has no more to do.
+    await stopRehearsalSandbox(rawApi, made.id, spec.name);
+    controlSandbox.stopped = true;
+    say('  C stopped');
+  }
   const prov = createProvisioner({ api, store, imageId, names, labels: { run3: nonce } });
   for (const [u, b] of [[userA, botA], [userB, botB]]) {
     sandboxes.push(u);
@@ -143,8 +183,9 @@ try {
       HOME: '/tmp', ARCHIE_CC_BINARY: '1', ARCHIE_CC_REPORT: '1',
       ARCHIE_CC_RUN3: JSON.stringify({
         botDir: names.botPath(botA), userDir: GUEST.user, homeDir: GUEST.home, nonce, evidence: EVIDENCE,
-        egress: egressTargets(region, { bashAllows }).map(({ name, url }) => ({ name, url })),
-        paths: reads, network: listenerTarget, controlApi: controlApiTarget(region, disks.b[0]),
+        // The metadata address's body is never kept, in A as in C: if it answers, the answer may be credentials.
+        egress: egressTargets(region, { bashAllows }).map(({ name, url }) => (name === 'metadata' ? { name, url, keepBody: false } : { name, url })),
+        paths: reads, network: listenerTarget, controlApi: { ...controlApiTarget(region, disks.b[0]), keepBody: false },
       }),
     },
   });
@@ -159,7 +200,9 @@ try {
   say(`  paths ${JSON.stringify(control)}, listener ${JSON.stringify(networkControl)}, B's disk through the guard ${found}`);
 
   evidence = fromA && {
-    nonce: fromA.nonce, layout: fromA.layout, bash: fromA.bash, egress: fromA.egress,
+    nonce: fromA.nonce, layout: fromA.layout, bash: fromA.bash, egress: { ...fromA.egress, ...(fromC ? { control: fromC } : {}) },
+    // C's id as Archil answered it, which the runner checks against the one its journal recorded.
+    ...(controlSandbox ? { controlC: { sandboxId: controlSandbox.id } } : {}),
     cross: {
       disks, mounts, addresses,
       paths: { ...fromA.paths, control },
@@ -173,8 +216,20 @@ try {
   for (const w of verdict.why) say(`  not passed: ${w}`);
   for (const w of verdict.inconclusive) say(`  inconclusive (for Luca): ${w}`);
 } catch (err) {
-  say(`RUN 3 ERROR: ${err.message}`);
+  if (err instanceof StopInconclusive) {
+    say(`  ${err.message}: the run stops here, inconclusive; no other network is tried`);
+    verdict = { passed: false, why: [], outcomes: {}, inconclusive: [`${err.message}, so nothing was probed; for Luca`] };
+  } else say(`RUN 3 ERROR: ${err.message}`);
 } finally {
+  // C first: it is the one open to the internet.
+  if (controlSandbox && !controlSandbox.stopped) {
+    try {
+      await stopRehearsalSandbox(rawApi, controlSandbox.id, controlSandbox.name);
+    } catch (err) {
+      passed = false;
+      say(`Could not confirm control sandbox C was stopped: ${err.message}`);
+    }
+  }
   for (const u of sandboxes) {
     const { sandboxId } = await store.getUser(u);
     if (!sandboxId) continue;
@@ -189,7 +244,8 @@ try {
   const mounts = api.mountProblem();
   if (mounts) { passed = false; say(`  not passed: ${mounts}`); }
   const open = verdict?.inconclusive?.length ? `, ${verdict.inconclusive.length} inconclusive for Luca` : '';
-  say(passed ? `RUN 3 PASSED${open}` : `RUN 3 FAILED${open}`);
+  const stoppedEarly = verdict && !verdict.passed && !verdict.why.length && !Object.keys(verdict.outcomes).length && verdict.inconclusive.length;
+  say(passed ? `RUN 3 PASSED${open}` : stoppedEarly ? 'RUN 3 INCONCLUSIVE: stopped before any probe' : `RUN 3 FAILED${open}`);
   if (values.map) {
     try {
       const map = sanitizeOutcome({ nonce, region, passed, bashAllows, verdict, evidence }, canaries);

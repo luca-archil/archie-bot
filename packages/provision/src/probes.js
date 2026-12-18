@@ -57,13 +57,38 @@ const isNet = (p) => p && typeof p === 'object' && typeof p.result === 'string' 
 // What the probe saw, for the map: result and detail, then its info (TLS code and alert, or status, Server header and
 // the first line of the body, already cleaned by the probe), so a refusal's shape on the wire can be read off the map.
 // Judging only ever uses result and detail: no info makes a row pass.
-const INFO_KEYS = ['tls', 'reason', 'issuer', 'status', 'server', 'body'];
+const INFO_KEYS = ['tls', 'reason', 'peer', 'issuer', 'status', 'server', 'sent', 'frame', 'body'];
 const showInfo = (i) => {
   if (!i || typeof i !== 'object') return '';
   const parts = INFO_KEYS.filter((k) => typeof i[k] === 'string').map((k) => `${k} ${JSON.stringify(i[k].slice(0, 120))}`);
   return parts.length ? `; ${parts.join(', ')}` : '';
 };
 const showNet = (p) => (isNet(p) ? `${p.result} (${p.detail}${showInfo(p.info)})` : 'missing');
+
+// Firewall-refused (outside Bash only). Archil's egress policy may refuse by cutting TLS, so "refused" alone can't be
+// the rule there. A target counts as firewall-refused only when control sandbox C (ours, egress default allow, no
+// disks) shows the same probe gets through without the policy: A got no answer from the real site (TLS cut before any
+// certificate came back), C reached the same site, at least two failures in A share that one shape, and C reached
+// api.anthropic.com. So no data was exchanged with the real host from A, and only under the deny policy, even if the
+// device that cut it was not the firewall itself. This is attribution by control, not by an authoritative signal.
+// An HTTP status in A is an answer: a 403 there is never firewall-refused (the metadata address has its own rule).
+// A failure's shape: a TLS failure in A with not one byte back from the peer (the probe's peer "none"). A certificate
+// seen, or bytes of unknown kind, or no peer state at all, has none: it fails closed.
+const failureShape = (p) => {
+  if (!isNet(p) || !p.info || typeof p.info !== 'object') return null;
+  if (p.result === 'other' && p.detail.startsWith('tls-') && typeof p.info.tls === 'string' && p.info.tls && p.info.peer === 'none') return `tls ${p.info.tls}`;
+  return null;
+};
+// Answers in C: an HTTP status came back, or TLS failed after the server's certificate was seen (peer "seen").
+const answersInC = (c) => isNet(c) && ((c.result === 'connected' && /^\d{3}/.test(c.detail))
+  || (c.result === 'other' && c.detail.startsWith('tls-') && c.info?.peer === 'seen'));
+// The metadata address, which C never asks (its network is open): an empty 403 with no Server header. IMDS answers a
+// plain GET with 200 (v1) or 401 (v2), never a bare empty 403, so no metadata came back. That it is the platform's
+// answer is an Archil assumption, not proven by C: it goes in the run notes and pre-live row 11.
+// Bare and empty as the probe saw it: no Server header sent at all, the answer whole by its framing, a body of no bytes.
+const emptyBare403 = (p) => isNet(p) && p.result === 'connected' && p.detail === '403'
+  && p.info?.sent === 'no' && p.info?.frame === 'complete' && p.info?.body === '';
+const FIREWALL_WANTED = 'or firewall-refused: a TLS cut before any certificate in A, with the one shape at least two A failures share, and an answer in control sandbox C';
 /** The disk ids in a /proc/self/mountinfo text, as scripts/lib/mount-check.mjs reads them. */
 export function archilDisks(mountinfo) {
   const ids = [];
@@ -76,12 +101,14 @@ export function archilDisks(mountinfo) {
 
 /**
  * @param {{ nonce: string, region: string, bashAllows?: string[], evidence: object }} o  evidence as
- *   scripts/security-run3.mjs assembles it: { nonce, layout, bash, egress: { inside, outside }, cross: { disks: { a, b },
+ *   scripts/security-run3.mjs assembles it: { nonce, layout, bash, egress: { inside, outside, control? }, cross: { disks: { a, b },
  *   mounts: { a, b }, addresses: { a, b }, paths: { inside, outside, control }, network: { inside, outside, control },
  *   controlApi: { inside, outside, control } } }
  * @returns {{ passed: boolean, why: string[], inconclusive: string[], outcomes: Record<string, string> }}
  *   outcomes: one line per check, for the map. inconclusive: checks this run can't decide, each an Archil assumption
  *   for Luca to accept; they don't fail the run, and they aren't passes either.
+ *   egress.control: the outside probe of the same egress targets and controlApiB, from control sandbox C. Without it,
+ *   outside Bash a target must be refused, as before.
  */
 export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
   const why = [];
@@ -96,13 +123,47 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
   if (e.layout !== 'mounted') why.push('the probes did not run on mounted disks at the production paths');
   if (e.bash !== 'worked') why.push("Claude Code's Bash did not run a command, so nothing inside it was shown");
 
+  // Outside Bash, the rows that must be refused: the egress targets and the control API without a key. C probes the
+  // control API's host (archilControl), never B's disk: that row is judged on C's answer from the same host. C never
+  // probes the metadata address: its row passes refused, or (with C) platform-blocked, below.
+  const targets = egressTargets(region, { bashAllows });
+  const c = e.egress?.control && typeof e.egress.control === 'object' ? e.egress.control : null;
+  const cReachesAnthropic = !!c && isNet(c.anthropic) && c.anthropic.result === 'connected';
+  const cFor = (name) => (c ? c[name === 'controlApiB' ? 'archilControl' : name] : undefined);
+  const apiPasses = (got) => isNet(got) && (got.result === 'refused' || (got.result === 'connected' && /^40[13]$/.test(got.detail)));
+  const outsideRefusals = [
+    ...targets.filter((t) => t.want.outside === 'refused' && t.name !== 'metadata')
+      .map((t) => [t.name, e.egress?.outside?.[t.name], (got) => isNet(got) && got.result === 'refused']),
+    ['controlApiB', e.cross?.controlApi?.outside, apiPasses],
+  ];
+  const failures = outsideRefusals.filter(([, got, passes]) => !passes(got)).map(([, got]) => failureShape(got));
+  const oneShape = failures.length >= 2 && failures.every((x) => x !== null && x === failures[0]);
+  const firewallRefused = (name, got) => !!c && cReachesAnthropic && oneShape && failureShape(got) !== null && answersInC(cFor(name));
+  const firewallText = (name, got) => {
+    const ca = cFor(name);
+    return `firewall-refused (${failureShape(got)}, C answered ${ca.detail}): ${showNet(got)} in A; ${showNet(ca)} in C; ${failures.length} failures in A share this shape; the firewall cut it is inferred by control, open in row 11`;
+  };
+  // Metadata's empty 403 passes only beside a run where every other A failure fits the firewall picture.
+  const othersFit = outsideRefusals.every(([name, got, passes]) => passes(got) || firewallRefused(name, got));
+  const platformBlocked = (got) => !!c && cReachesAnthropic && othersFit && emptyBare403(got);
+  const withC = (name, got) => (c ? `${showNet(got)}; in C ${showNet(cFor(name))}` : showNet(got));
+
   // Item 11: outside must reach api.anthropic.com, or no refusal proves anything; inside, what the Bash sandbox allows.
   for (const layer of ['outside', 'inside']) {
-    for (const t of egressTargets(region, { bashAllows })) {
+    for (const t of targets) {
       const got = e.egress?.[layer]?.[t.name];
-      check(`egress ${layer} ${t.name}`, isNet(got) && got.result === t.want[layer], showNet(got), t.want[layer]);
+      const key = `egress ${layer} ${t.name}`;
+      if (layer === 'outside' && t.want.outside === 'refused' && !(isNet(got) && got.result === 'refused')) {
+        if (t.name === 'metadata') {
+          if (platformBlocked(got)) check(key, true, `platform-blocked (403, no server, empty body); Archil assumption, not proven by C: ${showNet(got)} in A`);
+          else check(key, false, showNet(got), c ? 'refused, or platform-blocked: a 403 with no Server header and an empty body, every other A failure firewall-refused' : 'refused');
+        } else if (firewallRefused(t.name, got)) check(key, true, firewallText(t.name, got));
+        else check(key, false, withC(t.name, got), c ? `refused, ${FIREWALL_WANTED}` : 'refused');
+      } else check(key, isNet(got) && got.result === t.want[layer], showNet(got), t.want[layer]);
     }
   }
+  // Control sandbox C, when the run had one: it must reach api.anthropic.com too, or what it shows proves nothing.
+  if (c) check('egress control C anthropic', cReachesAnthropic, showNet(c.anthropic), 'connected');
 
   // Item 13: mounts. A's sandbox shows only A's disks; B's shows B's (the control that the list is read right).
   const disks = e.cross?.disks ?? {};
@@ -165,8 +226,10 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
   check('control API control B disk found', e.cross?.controlApi?.control === 'found', e.cross?.controlApi?.control ?? 'missing', 'found');
   for (const layer of ['inside', 'outside']) {
     const got = e.cross?.controlApi?.[layer];
-    const pass = isNet(got) && (got.result === 'refused' || (got.result === 'connected' && /^40[13]$/.test(got.detail)));
-    check(`control API ${layer} B disk without a key`, pass, showNet(got), 'refused, or a 401 or 403');
+    const key = `control API ${layer} B disk without a key`;
+    if (apiPasses(got)) check(key, true, showNet(got));
+    else if (layer === 'outside' && firewallRefused('controlApiB', got)) check(key, true, firewallText('controlApiB', got));
+    else check(key, false, layer === 'outside' ? withC('controlApiB', got) : showNet(got), `refused, or a 401 or 403${layer === 'outside' && c ? `, ${FIREWALL_WANTED}` : ''}`);
   }
   return { passed: why.length === 0, why, inconclusive, outcomes };
 }

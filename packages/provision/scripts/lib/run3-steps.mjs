@@ -163,3 +163,60 @@ export async function untilOk(probe, ok, { tries = 5, waitMs = 1000 } = {}) {
 
 /** The answer says the later status check found the listener serving on both addresses. */
 export const listenerUp = (o) => !!o && serving(o.loopback) && serving(o.address);
+
+// Control sandbox C: ours, made for this run only and before anything else of it but the image, with no disks and
+// egress default allow. It runs only the outside net probe, keeping no response bodies, and is stopped right after, so
+// the verdict can tell Archil's policy refusing a target (it fails in A, answers in C) from a target that is down. The
+// guard (shared-account.mjs) allows this network, and these limits, for C alone. Archil's egress schema has no rules
+// field: default, allow, deny and drain_on_pause, so default allow with no lists is just { default: 'allow' }.
+export const CONTROL_NETWORK = Object.freeze({ egress: Object.freeze({ default: 'allow' }) });
+export const CONTROL_MAX_TTL_S = 900;
+
+/**
+ * @param {{ name: string, imageId: string, labels: Record<string, string> }} o
+ * @returns {object} the createSandbox spec: no mounts, the default shape, at most 15 minutes, stopped on timeout
+ */
+export function controlSandboxSpec({ name, imageId, labels }) {
+  if (!name || !imageId) throw new Error('control sandbox: name and image needed');
+  return {
+    name, imageId, vcpuCount: 2, memSizeMiB: 4096, idleTtlSeconds: 300, maxTtlSeconds: CONTROL_MAX_TTL_S, onTimeout: 'stop', labels,
+    network: { egress: { default: CONTROL_NETWORK.egress.default } },
+  };
+}
+
+/**
+ * What C probes: the outside egress targets, none of their bodies kept. Not the provider metadata address (C's network
+ * is open: it makes no request there at all), and not the control API for B's disk: C makes no request about anything
+ * of ours. That row uses C's answer from the same host (archilControl) instead.
+ * @param {{ name: string, url: string, want: { outside: string } }[]} targets  egressTargets(region)
+ */
+export const controlTargets = (targets) => targets.filter(({ name }) => name !== 'metadata').map(({ name, url }) => ({ name, url, keepBody: false }));
+
+/**
+ * Why Archil refused to make C, when it did so for the account's plan: exactly HTTP 403 with code
+ * sandbox_network_plan_required (docs: compute/sandboxes/firewall.md). The run then reports inconclusive and stops: no
+ * other network is tried. Anything else (another 4xx, a 5xx, no answer, the guard's own refusal) is an error.
+ * @returns {string|null}
+ */
+export function controlRefusal(err) {
+  if (Number(err?.status) !== 403 || err?.code !== 'sandbox_network_plan_required') return null;
+  return 'Archil refused control sandbox C for the account\'s plan (403 sandbox_network_plan_required)';
+}
+
+/**
+ * A command for C, which has no disks: the gate's mount check (lib/mount-check.mjs) needs at least one disk of this
+ * run, so C gets the opposite check. The mount table is read once (procfs reports its size as 0, so its size says
+ * nothing): it must hold at least one record, every line in mountinfo's shape (a " - " separator, then the type), and
+ * no Archil disk. A read error, a malformed line, an empty table or an Archil disk exits 97 with the command unrun.
+ * @param {string[]} argv
+ */
+export const controlArgv = (argv, file = '/proc/self/mountinfo') => ['/bin/sh', '-c', [
+  'no() { echo "control C: $1; the command was not run" >&2; exit 97; }',
+  '[ -f "$1" ] && [ -r "$1" ] || no "the mount table is not a readable file"',
+  // 0: records, all well formed, none Archil. 3: a malformed line. 4: an Archil disk. 5: no record. Else: a read error.
+  'awk \'{ i = index($0, " - "); if (i == 0) { bad = 3; exit } split(substr($0, i + 3), f, " "); if (f[1] == "" ) { bad = 3; exit }',
+  '  if (f[1] ~ /^fuse\\.archil/) { bad = 4; exit } n++ } END { if (bad) exit bad; if (n == 0) exit 5 }\' "$1"; r=$?',
+  'case $r in 0) ;; 3) no "the mount table is not in the expected shape";; 4) no "an Archil disk is mounted";;',
+  '  5) no "the mount table is empty";; *) no "the mount table could not be read (awk $r)";; esac',
+  'shift', 'exec "$@"'].join('\n'),
+'control-check', file, ...argv];

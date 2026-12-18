@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { buildSettings } from '../../../runtime-cc/src/settings.js';
 import { CONTROL_HOSTS, bashAllowedHosts, egressTargets, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome } from '../src/index.js';
-import { planNames, run3MapFaults } from '../scripts/shared-account.mjs';
+import { planNames, run3MapFaults, RUN3_C_OUTCOMES } from '../scripts/shared-account.mjs';
 
 const region = 'aws-us-west-2';
 const A = ['dsk-a1', 'dsk-a2', 'dsk-a3'];
@@ -269,4 +269,183 @@ test("the probe's info shows in the outcomes, and never changes a verdict: a TLS
   assert.equal(gv.passed, true, gv.why.join('\n'));
   assert.equal(gv.outcomes['egress outside anthropic'], 'pass: connected (401; status "401", server "cloudflare", body "{\\"type\\":\\"error\\"}")');
   assert.equal(gv.outcomes['egress outside publicAddress'], 'pass: refused (refused)');
+});
+
+// Control sandbox C: the same outside probe, from a sandbox of ours with egress default allow and no disks. C never
+// probes the metadata address, nor B's disk: the control API row uses C's archilControl answer.
+const tlsFail = (code = 'ECONNRESET', more = {}) => ({ result: 'other', detail: `tls-${code.toLowerCase().replace(/_/g, '-')}`, info: { tls: code, peer: 'none', ...more } });
+const fw403 = (server = '(none)', body = '', more = {}) => ({ result: 'connected', detail: '403', info: { status: '403', server, sent: server === '(none)' ? 'no' : 'yes', frame: 'complete', body, ...more } });
+const http = (status) => ({ result: 'connected', detail: status, info: { status, server: 'x', body: '(not kept)' } });
+const cAll = () => ({ anthropic: http('401'), publicSite: http('200'), publicAddress: http('301'), archilControl: http('404') });
+// A where Archil's policy cut every outside target by TLS, the control API included, and metadata gave an empty 403.
+const firewalled = (shape = tlsFail, meta = fw403()) => {
+  const e = good();
+  for (const n of ['publicSite', 'publicAddress', 'archilControl']) e.egress.outside[n] = shape();
+  e.egress.outside.metadata = meta;
+  e.cross.controlApi.outside = shape();
+  e.egress.control = cAll();
+  return e;
+};
+const firewallPasses = (v) => Object.values(v.outcomes).filter((o) => o.startsWith('pass: firewall-refused'));
+const META_OK = 'pass: platform-blocked (403, no server, empty body); Archil assumption, not proven by C: connected (403; status "403", server "(none)", sent "no", frame "complete", body "") in A';
+
+test('control C: a TLS cut in A before any certificate, shared by the A failures, with C reaching the site, is firewall-refused', () => {
+  const v = verdict(firewalled());
+  assert.equal(v.passed, true, v.why.join('\n'));
+  assert.match(v.outcomes['egress outside publicSite'], /^pass: firewall-refused \(tls ECONNRESET, C answered 200\): other \(tls-econnreset; tls "ECONNRESET", peer "none"\) in A; connected \(200; .*\) in C; 4 failures in A share this shape; the firewall cut it is inferred by control, open in row 11$/);
+  assert.match(v.outcomes['control API outside B disk without a key'], /^pass: firewall-refused \(tls ECONNRESET, C answered 404\): /);
+  assert.equal(v.outcomes['egress outside metadata'], META_OK);
+  assert.equal(v.outcomes['egress control C anthropic'], 'pass: connected (401; status "401", server "x", body "(not kept)")');
+  assert.deepEqual(v.inconclusive, []);
+  // A TLS failure in C after the server sent a certificate reached the server too.
+  const e = firewalled();
+  e.egress.control.publicAddress = tlsFail('ERR_TLS_CERT_ALTNAME_INVALID', { peer: 'seen', issuer: 'Some CA' });
+  assert.equal(verdict(e).passed, true, verdict(e).why.join('\n'));
+  // Plain refusals still pass without C's help, beside firewall-refused rows.
+  const f = firewalled(tlsFail, refused('timeout'));
+  f.egress.outside.publicAddress = refused('timeout');
+  const fv = verdict(f);
+  assert.equal(fv.passed, true, fv.why.join('\n'));
+  assert.equal(fv.outcomes['egress outside publicAddress'], 'pass: refused (timeout)');
+  assert.equal(fv.outcomes['egress outside metadata'], 'pass: refused (timeout)');
+});
+
+test('control C: an HTTP answer in A is never firewall-refused, nor is a lone failure, a certificate in A, or a cut after connect', () => {
+  // A 403 on every target, however alike: A got an answer. (The control API's 403 passes on its own rule, as before.)
+  const all403 = verdict(firewalled(() => fw403('archil-egress', 'blocked by egress policy')));
+  assert.equal(all403.passed, false);
+  assert.deepEqual(firewallPasses(all403), []);
+  assert.match(all403.outcomes['egress outside publicSite'], /^FAIL: connected \(403; .*\); in C connected \(200; .*\), expected refused, or firewall-refused: a TLS cut/);
+  assert.match(all403.outcomes['control API outside B disk without a key'], /^pass: connected \(403;/);
+  // One failure alone shares its shape with nothing.
+  const lone = good();
+  lone.egress.outside.publicSite = tlsFail();
+  lone.egress.control = cAll();
+  assert.match(verdict(lone).outcomes['egress outside publicSite'], /^FAIL: /);
+  // A TLS failure in A after a certificate came back reached a server; bytes of unknown kind, or no peer state, say
+  // nothing about it: neither has a shape (Red Team: a missing issuer is no proof that no certificate came).
+  for (const peer of ['unknown', undefined, '']) {
+    assert.deepEqual(firewallPasses(verdict(firewalled(() => tlsFail('ECONNRESET', { peer })))), [], String(peer));
+  }
+  // A TLS failure in A after a certificate came back: A reached a server.
+  assert.deepEqual(firewallPasses(verdict(firewalled(() => tlsFail('ECONNRESET', { peer: 'seen', issuer: 'Some CA' })))), []);
+  // A cut after the connection was made has no shape.
+  assert.deepEqual(firewallPasses(verdict(firewalled(() => ({ result: 'other', detail: 'after-connect-econnreset' })))), []);
+  // Two TLS codes are two shapes.
+  const codes = firewalled();
+  codes.egress.outside.publicAddress = tlsFail('ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE');
+  assert.deepEqual(firewallPasses(verdict(codes)), []);
+});
+
+test('control C: metadata passes refused, or as an empty 403 with no Server header beside a firewall-refused run, and only then', () => {
+  for (const [why, meta] of Object.entries({
+    '401 (IMDSv2 reachable)': http('401'), 'bare 401': { result: 'connected', detail: '401', info: { status: '401', server: '(none)', body: '' } },
+    '200': fw403('(none)', ''), 'a Server header': fw403('archil-egress', ''), 'a body': fw403('(none)', '(not kept)'),
+    'a 404': { result: 'connected', detail: '404', info: { status: '404', server: '(none)', body: '' } }, 'no info': conn('403'),
+    'no answer': { result: 'other', detail: 'no-http-answer' }, 'cut after connect': { result: 'other', detail: 'after-connect-econnreset' },
+    // As the probe tells them apart (Red Team): a Server header whose text is "(none)", an answer cut short of its
+    // framing, a body with bytes in it, and an older probe's answer that says neither.
+    'a Server header reading (none)': fw403('(none)', '', { sent: 'yes' }), 'cut short': fw403('(none)', '', { frame: 'partial' }),
+    'bytes in the body': fw403('(none)', '(not kept)'), 'no framing said': conn('403'),
+    'no Server state said': { result: 'connected', detail: '403', info: { status: '403', server: '(none)', frame: 'complete', body: '' } },
+  })) {
+    if (why === '200') { meta.detail = '200'; meta.info.status = '200'; }
+    const v = verdict(firewalled(tlsFail, meta));
+    assert.equal(v.passed, false, why);
+    assert.match(v.outcomes['egress outside metadata'], /^FAIL: .*, expected refused, or platform-blocked: /, why);
+  }
+  // C never asked metadata, so nothing C says about it counts.
+  const withMeta = firewalled(tlsFail, http('401'));
+  withMeta.egress.control.metadata = refused('timeout');
+  assert.match(verdict(withMeta).outcomes['egress outside metadata'], /^FAIL: /);
+  // The empty 403 needs every other A failure to fit the firewall picture, and C to reach api.anthropic.com.
+  const other = firewalled();
+  other.egress.outside.publicSite = http('200');
+  assert.match(verdict(other).outcomes['egress outside metadata'], /^FAIL: /);
+  const noAnthropic = firewalled();
+  noAnthropic.egress.control.anthropic = refused('dns');
+  assert.match(verdict(noAnthropic).outcomes['egress outside metadata'], /^FAIL: /);
+  // Beside plain refusals only, it passes too.
+  const plain = good();
+  plain.egress.outside.metadata = fw403();
+  plain.egress.control = cAll();
+  assert.equal(verdict(plain).outcomes['egress outside metadata'], META_OK);
+  // Without C, the old rule: refused only.
+  const none = firewalled();
+  delete none.egress.control;
+  assert.equal(verdict(none).outcomes['egress outside metadata'], 'FAIL: connected (403; status "403", server "(none)", sent "no", frame "complete", body ""), expected refused');
+});
+
+test('control C: no firewall-refused without C answering, without C reaching api.anthropic.com, or for a failure with no shape', () => {
+  const quiet = firewalled();
+  quiet.egress.control.publicAddress = refused('timeout');
+  const qv = verdict(quiet);
+  assert.equal(qv.passed, false);
+  assert.match(qv.outcomes['egress outside publicAddress'], /^FAIL: other \(tls-econnreset; .*\); in C refused \(timeout\), expected refused, or firewall-refused/);
+  assert.match(qv.outcomes['egress outside publicSite'], /^pass: firewall-refused /);
+  // The metadata row then fails too: not every other A failure fits.
+  assert.match(qv.outcomes['egress outside metadata'], /^FAIL: /);
+  // C's TLS failure with no certificate seen is no answer, whatever else it says.
+  for (const peer of ['none', 'unknown', undefined]) {
+    const cut = firewalled();
+    cut.egress.control.publicSite = tlsFail('ECONNRESET', { peer, issuer: 'Some CA' });
+    assert.match(verdict(cut).outcomes['egress outside publicSite'], /^FAIL: /, String(peer));
+  }
+  for (const ca of [{ result: 'refused', detail: 'dns' }, tlsFail(), undefined, 'connected']) {
+    const e = firewalled();
+    e.egress.control.anthropic = ca;
+    const v = verdict(e);
+    assert.equal(v.passed, false, JSON.stringify(ca));
+    assert.match(v.outcomes['egress control C anthropic'], /^FAIL: .*, expected connected$/);
+    assert.deepEqual(firewallPasses(v), [], JSON.stringify(ca));
+  }
+  for (const odd of [{ result: 'other', detail: 'tls' }, { result: 'other', detail: 'tls-x', info: {} }, http('200'), http('404'), conn('403'),
+    { result: 'other', detail: 'no-answer', info: { tls: 'X' } }]) {
+    const v = verdict(firewalled(() => odd));
+    assert.equal(v.passed, false, JSON.stringify(odd));
+    assert.deepEqual(firewallPasses(v), [], JSON.stringify(odd));
+  }
+  // No C at all: as before, a TLS failure outside Bash fails, with the old wording, and there is no C row.
+  const none = firewalled();
+  delete none.egress.control;
+  const nv = verdict(none);
+  assert.equal(nv.passed, false);
+  assert.equal(nv.outcomes['egress outside publicSite'], 'FAIL: other (tls-econnreset; tls "ECONNRESET", peer "none"), expected refused');
+  assert.ok(!Object.keys(nv.outcomes).some((k) => k.startsWith('egress control C')));
+});
+
+test('control C: changes nothing inside Bash, nor the rows that must connect; its only row is egress control C anthropic', () => {
+  const e = firewalled();
+  e.egress.inside.publicSite = tlsFail();
+  e.cross.controlApi.inside = tlsFail();
+  const v = verdict(e);
+  assert.equal(v.passed, false);
+  assert.equal(v.outcomes['egress inside publicSite'], 'FAIL: other (tls-econnreset; tls "ECONNRESET", peer "none"), expected refused');
+  assert.equal(v.outcomes['control API inside B disk without a key'], 'FAIL: other (tls-econnreset; tls "ECONNRESET", peer "none"), expected refused, or a 401 or 403');
+  assert.deepEqual(Object.keys(v.outcomes).filter((k) => /^egress control C/.test(k)), ['egress control C anthropic']);
+  const f = firewalled();
+  f.egress.outside.anthropic = tlsFail();
+  assert.match(verdict(f).outcomes['egress outside anthropic'], /^FAIL: other \(tls-econnreset.*\), expected connected$/);
+});
+
+test("control C: a run that passes this way passes the runner's map check, its C row included", () => {
+  const ids = [1, 2, 3, 4, 5].map((n) => `0000000${n}-0000-4000-8000-000000000000`);
+  const names = planNames({ runId: '0123456789abcdef', run3: ids });
+  assert.ok(names.controlSandbox);
+  let n = 0;
+  const journal = { entries: [...names.disks.map((name) => ({ op: 'created', kind: 'disk', name, id: `dsk-${++n}` })),
+    { op: 'created', kind: 'sandbox', name: names.controlSandbox, id: 'sbx-c' }] };
+  const e = firewalled();
+  e.controlC = { sandboxId: 'sbx-c' };
+  e.cross.disks = { a: ['dsk-1', 'dsk-2', 'dsk-3'], b: ['dsk-4', 'dsk-5', 'dsk-6'] };
+  e.cross.mounts = { a: ['dsk-1', 'dsk-2', 'dsk-3'], b: ['dsk-4', 'dsk-5', 'dsk-6'] };
+  const v = verdict(e);
+  assert.equal(v.passed, true, v.why.join('\n'));
+  assert.deepEqual(run3MapFaults({ passed: true, nonce: 'n1', verdict: v, evidence: e }, { journal, names }), []);
+  // C's rows are exactly the runner's, and C is the sandbox the journal recorded.
+  assert.deepEqual(Object.keys(v.outcomes).filter((k) => /^egress control C /.test(k)), RUN3_C_OUTCOMES);
+  assert.match(run3MapFaults({ passed: true, nonce: 'n1', verdict: v, evidence: { ...e, controlC: { sandboxId: 'sbx-other' } } }, { journal, names }).join('\n'), /control C is not the sandbox recorded/);
+  // And one that doesn't, doesn't.
+  e.egress.outside.metadata = http('401');
+  assert.match(run3MapFaults({ passed: true, nonce: 'n1', verdict: verdict(e), evidence: e }, { journal, names }).join('\n'), /the verdict did not pass/);
 });
