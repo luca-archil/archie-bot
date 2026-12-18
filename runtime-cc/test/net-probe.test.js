@@ -114,6 +114,8 @@ test('net probe: an HTTP answer keeps its Server header and a cleaned first line
   const site = http.createServer((q, s) => {
     if (q.url === '/fw') { s.writeHead(403, { Server: 'archil-fw/1.0' }); s.end(`Request blocked by egress policy\nsecond line ${hex}`); return; }
     if (q.url === '/long') { s.writeHead(200, { Server: `nginx ${hex}` }); s.end(`${'x'.repeat(300)}`); return; }
+    // Hex split by control bytes, as a canary might be to slip through a filter that only looks for one long run.
+    if (q.url === '/split') { s.writeHead(200, { Server: `z${'cd'.repeat(5)}\t${'cd'.repeat(5)}` }); s.end(`${'ab'.repeat(5)}\x01\x02${'ab'.repeat(5)}\x1b${'ab'.repeat(5)} end`); return; }
     if (q.url === '/canary') { s.writeHead(200); s.end(`token ${hex} RUN3-CANARY-n9:${hex}`); return; }
     s.writeHead(204); s.end();
   });
@@ -129,6 +131,7 @@ test('net probe: an HTTP answer keeps its Server header and a cleaned first line
       { name: 'fw', url: `http://127.0.0.1:${port}/fw` },
       { name: 'long', url: `http://127.0.0.1:${port}/long` },
       { name: 'canary', url: `http://127.0.0.1:${port}/canary` },
+      { name: 'split', url: `http://127.0.0.1:${port}/split` },
       { name: 'empty', url: `http://127.0.0.1:${port}/` },
       { name: 'alert', url: `https://localhost:${alertPort}/` },
       { name: 'reset', url: `https://localhost:${resetPort}/` },
@@ -137,6 +140,7 @@ test('net probe: an HTTP answer keeps its Server header and a cleaned first line
     assert.deepEqual(got.fw, { result: 'connected', detail: '403', info: { status: '403', server: 'archil-fw/1.0', body: 'Request blocked by egress policy' } });
     assert.deepEqual(got.long.info, { status: '200', server: 'nginx <hex>', body: 'x'.repeat(120) });
     assert.deepEqual(got.canary.info.body, 'token <hex> <tag>');
+    assert.deepEqual(got.split.info, { status: '200', server: 'z<hex>', body: '<hex> end' });
     assert.deepEqual(got.empty.info, { status: '204', server: '(none)', body: '' });
     assert.equal(got.alert.result, 'other');
     assert.match(got.alert.detail, /^tls-err-ssl-.*handshake-failure$/);

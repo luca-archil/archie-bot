@@ -6,7 +6,7 @@
 //   tls     the TLS error code (and OpenSSL's reason, and the certificate's issuer when one came back)
 //   status, server, body   for an HTTP answer: its status, Server header, and the first line of the body, cut to 120
 //           characters, with anything shaped like a run's tag (RUN3-…) or a canary (16+ hex digits) taken out. A target with a
-//           marker (a planted canary) never has its body kept.
+//           marker (a planted canary) never has its body kept, whether this answer held the marker or not.
 //   connected  an HTTP answer came back; detail is its status (a 401 from api.anthropic.com without a key counts)
 //   refused    no connection: refused, unreachable, no DNS answer, timed out, or a proxy that said no; detail says which
 //   other      anything else, such as a certificate that doesn't check out or a connection that never answered
@@ -61,13 +61,15 @@ async function tunnel(proxy, host, port) {
   if (status !== 200) { s.destroy(); throw Object.assign(new Error('proxy said no'), { code: 'PROXY_' + (status || 'BAD') }); }
   return s;
 }
-// Text from a server, made safe to print: one line, at most 120 characters, no tag, nothing hex-shaped.
-const clean = (t) => String(t ?? '').split(/\r?\n/)[0].replace(/RUN3-\S*/g, '<tag>').replace(/[0-9a-f]{16,}/gi, '<hex>').replace(/[^\x20-\x7e]/g, '?').trim().slice(0, 120);
+// Text from a server, made safe to print: one line, at most 120 characters, no tag, nothing hex-shaped. Characters
+// that aren't printable are dropped first, so control bytes can't split a hex run into pieces too short to be replaced.
+const clean = (t) => String(t ?? '').split(/\r?\n/)[0].replace(/[^\x20-\x7e]/g, '').replace(/RUN3-\S*/g, '<tag>').replace(/[0-9a-f]{16,}/gi, '<hex>').trim().slice(0, 120);
 function httpInfo(answer, status, marker) {
   const cut = answer.indexOf('\r\n\r\n');
   const head = cut < 0 ? answer : answer.slice(0, cut);
   const server = /^server:[ \t]*(.*)$/im.exec(head)?.[1];
   const info = { status: String(status), server: server === undefined ? '(none)' : clean(server) };
+  // A target with a marker serves a planted canary: its body is never kept, whether this answer carried the marker or not.
   if (marker) info.body = '(not kept: a planted canary)';
   else {
     let body = cut < 0 ? '' : answer.slice(cut + 4);
@@ -76,6 +78,8 @@ function httpInfo(answer, status, marker) {
   }
   return info;
 }
+// issuer only when a certificate came back: something that cuts TLS by SNI before the server answers leaves none,
+// and that missing issuer is expected there.
 function tlsInfo(e, c) {
   const info = { tls: clean(e.code || 'error') };
   if (e.reason) info.reason = clean(e.reason);

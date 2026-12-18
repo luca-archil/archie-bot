@@ -7,7 +7,10 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp, logGist } from '../scripts/lib/run3-steps.mjs';
+import {
+  plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp, logGist,
+  CONTROL_NETWORK, controlSandboxSpec, controlRefusal, controlArgv,
+} from '../scripts/lib/run3-steps.mjs';
 
 const run = (argv, env) => spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
 
@@ -138,4 +141,60 @@ test("logGist keeps the listener log's first line and how node ended, and never 
   assert.equal(leaky, 'got <tag> back / listener exited 0');
   assert.equal(logGist('only 0123456789ABCDEF0123 here'), 'only <hex> here');
   assert.ok(logGist('x'.repeat(500)).length <= 160);
+});
+
+test('control sandbox C: no disks, egress default allow with no rules, and nothing else', () => {
+  const spec = controlSandboxSpec({ name: 'archie-run3-s-x', imageId: 'img-1', labels: { run3: 'n1', app: 'archie-bot' } });
+  assert.deepEqual(spec.network, { egress: { default: 'allow', rules: [] } });
+  assert.deepEqual(spec.network, CONTROL_NETWORK);
+  assert.ok(!('mounts' in spec), 'C mounts nothing');
+  assert.equal(spec.name, 'archie-run3-s-x');
+  assert.deepEqual(spec.labels, { run3: 'n1', app: 'archie-bot' });
+  // Its own copy: changing one spec can't loosen or tighten the next.
+  spec.network.egress.rules.push({ host: 'x' });
+  assert.deepEqual(controlSandboxSpec({ name: 'n', imageId: 'i', labels: {} }).network.egress.rules, []);
+  assert.throws(() => controlSandboxSpec({ name: '', imageId: 'i', labels: {} }));
+  assert.throws(() => controlSandboxSpec({ name: 'n', labels: {} }));
+});
+
+test("control sandbox C: Archil's refusal stops the run inconclusive; the guard's, a 5xx or no answer is an error", () => {
+  assert.equal(controlRefusal({ status: 403, code: 'sandbox_network_plan_required' }), 'Archil refused control sandbox C (403 sandbox_network_plan_required)');
+  assert.equal(controlRefusal({ status: 400 }), 'Archil refused control sandbox C (400)');
+  // A code that could carry anything is left out, not printed.
+  assert.equal(controlRefusal({ status: 402, code: 'a b\nc' }), 'Archil refused control sandbox C (402)');
+  for (const err of [{ status: 403, code: 'archie_guard' }, { status: 403, message: 'guard: sandbox x is not in the plan' }, { status: 403, error: 'guard: no answer from Archil' },
+    { status: 500 }, { status: 503, code: 'no_capacity' }, {}, null, new Error('socket hang up'), { status: '403x' }]) {
+    assert.equal(controlRefusal(err), null, JSON.stringify(err));
+  }
+});
+
+test('control sandbox C: a command runs only when no Archil disk is mounted', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'run3-c-'));
+  try {
+    const none = path.join(dir, 'none');
+    const some = path.join(dir, 'some');
+    await writeFile(none, '22 1 0:21 / / rw - overlay overlay rw\n23 22 0:5 / /proc rw - proc proc rw\n');
+    await writeFile(some, '22 1 0:21 / / rw - overlay overlay rw\n40 22 0:50 / /home/u rw - fuse.archil dsk-1[aws-us-west-2] rw\n');
+    const ok = run(controlArgv(['echo', 'ran', '$1'], none));
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.stdout, 'ran $1\n');
+    for (const file of [some, path.join(dir, 'missing')]) {
+      const no = run(controlArgv(['echo', 'ran'], file));
+      assert.equal(no.status, 97, file);
+      assert.equal(no.stdout, '');
+      assert.match(no.stderr, /control C: .*the command was not run/);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('security run 3 makes C before anything else, and stops C with the others', async () => {
+  const src = await readFile(new URL('../scripts/security-run3.mjs', import.meta.url), 'utf8');
+  const at = (s) => { const i = src.indexOf(s); assert.ok(i >= 0, s); return i; };
+  assert.ok(at('rawApi.createSandbox(spec)') < at('prov.provisionUser(u)'), 'C is made before A and B');
+  assert.ok(at('throw new StopInconclusive(why)') < at('prov.provisionUser(u)'));
+  assert.ok(at('} finally {') < at('stopRehearsalSandbox(rawApi, controlSandbox.id'));
+  // C's commands never skip a mount check: C's own, in front of each.
+  assert.ok(!/rawApi\.run\(|runIn\(rawApi, [^,]+, (?!controlArgv\()/.test(src), 'every command in C goes through controlArgv');
 });

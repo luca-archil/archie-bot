@@ -163,3 +163,44 @@ export async function untilOk(probe, ok, { tries = 5, waitMs = 1000 } = {}) {
 
 /** The answer says the later status check found the listener serving on both addresses. */
 export const listenerUp = (o) => !!o && serving(o.loopback) && serving(o.address);
+
+// Control sandbox C: ours, made for this run only, with no disks and egress default allow with no rules. It runs only
+// the outside net probe, so the verdict can tell Archil's policy refusing a target (it fails in A, answers in C) from a
+// target that is simply down. The guard (shared-account.mjs) allows this network for C alone.
+export const CONTROL_NETWORK = Object.freeze({ egress: Object.freeze({ default: 'allow', rules: Object.freeze([]) }) });
+
+/**
+ * @param {{ name: string, imageId: string, labels: Record<string, string> }} o
+ * @returns {object} the createSandbox spec: no mounts, the default shape, CONTROL_NETWORK
+ */
+export function controlSandboxSpec({ name, imageId, labels }) {
+  if (!name || !imageId) throw new Error('control sandbox: name and image needed');
+  return {
+    name, imageId, vcpuCount: 2, memSizeMiB: 4096, idleTtlSeconds: 300, onTimeout: 'pause', labels,
+    network: { egress: { default: CONTROL_NETWORK.egress.default, rules: [] } },
+  };
+}
+
+/**
+ * Why Archil refused to make C, when it did: a 4xx answer (such as 403 sandbox_network_plan_required, when the plan
+ * doesn't allow a default-allow network). The run then reports inconclusive and stops: no other network is tried.
+ * Anything else (no answer, a 5xx) is an error like any other, and fails the run. So is the guard saying no (its 403
+ * with code archie_guard, or "guard:" in the message): that is our own check, not Archil, and never inconclusive.
+ * @returns {string|null}
+ */
+export function controlRefusal(err) {
+  const status = Number(err?.status);
+  if (!(status >= 400 && status < 500)) return null;
+  if (err?.code === 'archie_guard' || /\bguard:/.test(String(err?.message ?? '')) || /\bguard:/.test(String(err?.error ?? ''))) return null;
+  const code = typeof err?.code === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(err.code) ? ` ${err.code}` : '';
+  return `Archil refused control sandbox C (${status}${code})`;
+}
+
+/**
+ * A command for C, which has no disks: the gate's mount check (lib/mount-check.mjs) needs at least one disk of this
+ * run, so C gets the opposite check. It runs only if no Archil disk at all is mounted, else exits 97 unrun.
+ * @param {string[]} argv
+ */
+export const controlArgv = (argv, file = '/proc/self/mountinfo') => ['/bin/sh', '-c',
+  'if [ ! -r "$1" ] || grep -q " - fuse\\.archil" "$1"; then echo "control C: an Archil disk is mounted, or the mounts are unreadable; the command was not run" >&2; exit 97; fi\nshift\nexec "$@"',
+  'control-check', file, ...argv];
