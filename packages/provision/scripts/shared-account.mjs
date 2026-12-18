@@ -11,6 +11,9 @@
 // summary.json. The journal's first line ties it to this plan, commit, region, folder and inventory; `cleanup`
 // stops its recorded sandboxes and reports retained resources once those bindings and the journal hash match.
 // Plan: { runId, region, gate: [user, bot, bot], repro: [user, bot, bot] }.
+// Or, for security run 3: { runId, region, run3: [userA, botA, userB, botB] }. That run builds no image: its sandboxes
+// use RUN3_IMAGE, the guard refuses any build, and only one profile write (B's index.md) may be sent. It runs
+// security-run3.mjs, which writes run3.txt and run3-map.json. Storage is retained, as in every run.
 import { parseArgs } from 'node:util';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -25,6 +28,8 @@ import { sandboxIsInactive, stopRehearsalSandbox } from './lib/stop-rehearsal-sa
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const TARGETS = { 'aws-us-west-2': 'https://control.green.us-west-2.aws.prod.archil.com' };
+/** Run 2's image (source 77cfef8), enabled for run 3 by the Coordinator on 2026-12-18. Changing it needs a new review. */
+export const RUN3_IMAGE = '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109';
 
 /** The exact names a plan may create. */
 export function planNames(plan) {
@@ -33,6 +38,17 @@ export function planNames(plan) {
     return { profile: n.profileDisk(user), disks: [n.homeDisk(user), n.profileDisk(user), ...bots.map((b) => n.botDisk(b))], sandboxes: [n.sandbox(user)] };
   };
   if (!/^[0-9a-f]{16}$/.test(plan.runId)) throw new Error('plan: bad runId');
+  if ('run3' in plan) {
+    if ('gate' in plan || 'repro' in plan) throw new Error('plan: run3 takes no gate or repro');
+    if (!Array.isArray(plan.run3) || plan.run3.length !== 4) throw new Error('plan: run3 needs [userA, botA, userB, botB]');
+    const [userA, botA, userB, botB] = plan.run3;
+    const [a, b] = [of('archie-run3', [userA, botA]), of('archie-run3', [userB, botB])];
+    // Only B's profile is written (its index.md seed); A's is never touched from outside.
+    const names = { runId: plan.runId, run3: true, disks: [...a.disks, ...b.disks], profileDisks: [b.profile], sandboxes: [...a.sandboxes, ...b.sandboxes] };
+    if (new Set([...names.disks, ...names.sandboxes]).size !== 8) throw new Error('plan: names are not distinct');
+    return names;
+  }
+  if (!Array.isArray(plan.gate) || !Array.isArray(plan.repro)) throw new Error('plan: gate and repro need [user, bot, bot]');
   if (plan.gate.length !== 3 || plan.repro.length !== 3) throw new Error('plan: gate and repro need [user, bot, bot]');
   const [g, r] = [of('archie-gate', plan.gate), of('archie-test', plan.repro)];
   const names = { runId: plan.runId, disks: [...g.disks, ...r.disks], profileDisks: [g.profile, r.profile], sandboxes: [...g.sandboxes, ...r.sandboxes] };
@@ -165,8 +181,9 @@ const count = (i) => `${i.disks.length} disks, ${i.sandboxes.length} sandboxes (
 const clashes = (inv, names) => [...inv.disks, ...inv.sandboxes].filter((x) => names.disks.includes(x.name) || names.sandboxes.includes(x.name));
 
 /**
- * The run itself: inventory, image, gate, repro, inventory. Everything it does to Archil goes through the guard.
- * @returns {Promise<number>} 0 only if the gate and repro passed and our sandboxes are inactive
+ * The run itself: inventory, image, gate, repro, inventory (run 3: inventory, security-run3.mjs on the pinned image,
+ * inventory). Everything it does to Archil goes through the guard.
+ * @returns {Promise<number>} 0 only if the gate and repro (or run 3) passed and our sandboxes are inactive
  */
 export async function runPlan({ plan, names, binding, dir, tree, target, apiKey, say, stdio = 'inherit' }) {
   const file = (n) => path.join(dir, n);
@@ -175,11 +192,11 @@ export async function runPlan({ plan, names, binding, dir, tree, target, apiKey,
   say(`before: ${count(before)}`);
   const journal = startJournal(dir, binding, before);
   if (clashes(before, names).length) throw new Error(`plan names already exist: ${JSON.stringify(clashes(before, names))}`);
-  const guard = await startGuard({ target, apiKey, journal, plan: names, before });
-  const summary = { commit: binding.commit, runId: plan.runId, gate: null, repro: null };
-  const child = (script, ids, imageId, out, minutes) => new Promise((resolve) => {
+  const guard = await startGuard({ target, apiKey, journal, plan: names, before, ...(names.run3 ? { image: RUN3_IMAGE, execLimit: 1 } : {}) });
+  const summary = { commit: binding.commit, runId: plan.runId, ...(names.run3 ? { run3: null } : { gate: null, repro: null }) };
+  const child = (script, ids, imageId, out, minutes, args = []) => new Promise((resolve) => {
     // The child gets no key: only the guard can reach Archil.
-    const p = spawn(process.execPath, [path.join(HERE, script), '--out', file(out)], {
+    const p = spawn(process.execPath, [path.join(HERE, script), '--out', file(out), ...args], {
       stdio,
       env: {
         PATH: process.env.PATH, HOME: process.env.HOME, ARCHIL_API_KEY: 'guarded', ARCHIL_REGION: plan.region,
@@ -192,17 +209,21 @@ export async function runPlan({ plan, names, binding, dir, tree, target, apiKey,
     p.on('close', (code) => { clearTimeout(timer); resolve(code); });
   });
   try {
-    say('building the image…');
-    const api = await createArchilApi({ apiKey: 'guarded', region: plan.region, baseUrl: guard.url });
-    const imageId = await buildSandboxImage(api, { repoRoot: tree, runId: guard.imageNonce });
-    summary.gate = await child('sandbox-gate.mjs', plan.gate, imageId, 'gate.txt', 30);
-    const gateSandboxes = journal.open().filter(({ kind }) => kind === 'sandbox');
-    const gateSandbox = gateSandboxes[0];
-    const gateStopped = summary.gate === 0 && !guard.halted() && gateSandboxes.length === 1
-      && sandboxIsInactive(await api.getSandbox(gateSandbox.id), gateSandbox);
-    if (gateStopped) {
-      summary.repro = await child('provision-repro.mjs', plan.repro, imageId, 'repro.json', 30);
-    } else say('repro skipped: the gate did not pass cleanly');
+    if (names.run3) {
+      summary.run3 = await child('security-run3.mjs', plan.run3, RUN3_IMAGE, 'run3.txt', 30, ['--map', file('run3-map.json')]);
+    } else {
+      say('building the image…');
+      const api = await createArchilApi({ apiKey: 'guarded', region: plan.region, baseUrl: guard.url });
+      const imageId = await buildSandboxImage(api, { repoRoot: tree, runId: guard.imageNonce });
+      summary.gate = await child('sandbox-gate.mjs', plan.gate, imageId, 'gate.txt', 30);
+      const gateSandboxes = journal.open().filter(({ kind }) => kind === 'sandbox');
+      const gateSandbox = gateSandboxes[0];
+      const gateStopped = summary.gate === 0 && !guard.halted() && gateSandboxes.length === 1
+        && sandboxIsInactive(await api.getSandbox(gateSandbox.id), gateSandbox);
+      if (gateStopped) {
+        summary.repro = await child('provision-repro.mjs', plan.repro, imageId, 'repro.json', 30);
+      } else say('repro skipped: the gate did not pass cleanly');
+    }
   } catch (err) {
     summary.error = err.message;
     summary.errorCause = causeOf(err);
@@ -227,7 +248,8 @@ export async function runPlan({ plan, names, binding, dir, tree, target, apiKey,
   for (const x of summary.othersGone ?? []) say(`FLAG: ${x.kind} ${x.name} (${x.id}), not ours, disappeared during the run. Not touched by us.`);
   if (summary.leftOpen?.length) say(`LEFT BEHIND, ours: ${JSON.stringify(summary.leftOpen)}. Cleanup needs its own review of ${file('journal.jsonl')}.`);
   journal.close();
-  return summary.gate === 0 && summary.repro === 0 && summary.leftOpen?.length === 0 && !summary.unresolvedCreates.some(({ kind }) => kind === 'sandbox') && !summary.inventoryError ? 0 : 1;
+  const passed = names.run3 ? summary.run3 === 0 : summary.gate === 0 && summary.repro === 0;
+  return passed && summary.leftOpen?.length === 0 && !summary.unresolvedCreates.some(({ kind }) => kind === 'sandbox') && !summary.inventoryError ? 0 : 1;
 }
 
 async function main() {
@@ -270,6 +292,7 @@ async function main() {
 
   const dir = claimRun(v.plan, plan);
   say(`run folder: ${dir}`);
+  if (names.run3) { process.exitCode = await runPlan({ plan, names, binding, dir, target, apiKey, say }); return; }
   const tree = committedTree(git, v.commit);
   try {
     process.exitCode = await runPlan({ plan, names, binding, dir, tree, target, apiKey, say });

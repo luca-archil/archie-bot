@@ -12,13 +12,13 @@ import path from 'node:path';
 import { createArchilApi, createProvisioner, createMemoryStore, fileWriteCommand, namesFor, RUN_USER, DEFAULT_NETWORK, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from '../src/index.js';
 import { REPO_ROOT } from '../src/image.js';
 import { causeOf, fileInArchive, imageSource, inventory, openJournal, startGuard } from '../scripts/lib/archil-guard.mjs';
-import { claimRun, cleanupRun, compare, loadRun, planNames, runPlan, startJournal } from '../scripts/shared-account.mjs';
+import { claimRun, cleanupRun, compare, loadRun, planNames, runPlan, startJournal, RUN3_IMAGE } from '../scripts/shared-account.mjs';
 import { checkedArgv, uncheckedArgv, MOUNTS_REFUSED } from '../scripts/lib/mount-check.mjs';
 import { startFakeArchil } from './fake-archil-http.mjs';
 
 const SETTLE = { settle: { waitMs: 40, retryMs: 10, callMs: 20 } };
 
-async function world(t, { intercept, cleanupOnly } = {}) {
+async function world(t, { intercept, cleanupOnly, run3 = false } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'archie-guard-'));
   const hook = { fn: intercept };
   const up = await startFakeArchil({ intercept: (r) => hook.fn?.(r) });
@@ -27,12 +27,15 @@ async function world(t, { intercept, cleanupOnly } = {}) {
   const theirs = await up.fake.createSandbox({ name: 'tenant-app', mounts: [{ diskId: others[0].id, path: '/data' }] });
   const stopped = await up.fake.createSandbox({ name: 'tenant-old', mounts: [] });
   await up.fake.stopSandbox(stopped.id);
-  const plan = { runId: 'ab'.repeat(8), region: 'aws-us-west-2', gate: [randomUUID(), randomUUID(), randomUUID()], repro: [randomUUID(), randomUUID(), randomUUID()] };
+  const plan = run3 ? { runId: 'ab'.repeat(8), region: 'aws-us-west-2', run3: [randomUUID(), randomUUID(), randomUUID(), randomUUID()] }
+    : { runId: 'ab'.repeat(8), region: 'aws-us-west-2', gate: [randomUUID(), randomUUID(), randomUUID()], repro: [randomUUID(), randomUUID(), randomUUID()] };
   const names = planNames(plan);
+  // Run 3's image was built in an earlier run; it is already there and ready.
+  const pinned = run3 ? (await (await fetch(`${up.url}/api/images`, { method: 'POST', body: JSON.stringify({ dockerfile: 'FROM run2\n', context: 'sha256:run2' }) })).json()).data.image_id : null;
   const before = await inventory({ target: up.url, apiKey: 'real-key' });
   const journalFile = path.join(dir, 'journal.jsonl');
   const journal = openJournal(journalFile);
-  const guard = await startGuard({ target: up.url, apiKey: 'real-key', journal, plan: names, before, cleanupOnly });
+  const guard = await startGuard({ target: up.url, apiKey: 'real-key', journal, plan: names, before, cleanupOnly, ...(run3 ? { image: pinned, execLimit: 1 } : {}) });
   const api = await createArchilApi({ apiKey: 'guarded', region: plan.region, baseUrl: guard.url });
   up.requests.length = 0;
   up.fake.calls.length = 0;
@@ -46,7 +49,7 @@ async function world(t, { intercept, cleanupOnly } = {}) {
   await writeFile(path.join(contextDir, 'archie-run'), guard.imageNonce);
   const dockerfile = `FROM x\nLABEL archie.run=${guard.imageNonce}\n`;
   const image = () => api.buildImage({ dockerfile, contextDir });
-  return { up, hook, others, theirs, stopped, plan, names, before, journal, journalFile, guard, api, writes, image, dockerfile, contextDir, dir };
+  return { up, hook, others, theirs, stopped, plan, names, before, journal, journalFile, guard, api, writes, image, dockerfile, contextDir, dir, pinned };
 }
 const PROFILE_WRITE = fileWriteCommand('profile/index.md', '- name: Sam\n', { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 });
 const raw = (guard, method, p, body) => fetch(guard.url + p, { method, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -1192,4 +1195,103 @@ test('lists from Archil are checked before use: the inventory and the name looku
   w.hook.fn = ({ method, path: p }) => (method === 'GET' && p === '/api/disks' ? { status: 200, json: { data: [] } } : null);
   await assert.rejects(w.api.createDisk({ name: w.names.disks[0] }), /could not check whether/);
   assert.deepEqual(w.writes(), []);
+});
+
+test('run 3 plan: two users of one bot each make 6 disks and 2 sandboxes, and only B\'s profile may be written', () => {
+  const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const [userA, botA, userB, botB] = ids;
+  const names = planNames({ runId: 'ab'.repeat(8), region: 'aws-us-west-2', run3: ids });
+  assert.deepEqual(names.disks, [`archie-run3-h-${userA}`, `archie-run3-u-${userA}`, `archie-run3-b-${botA}`, `archie-run3-h-${userB}`, `archie-run3-u-${userB}`, `archie-run3-b-${botB}`]);
+  assert.deepEqual(names.sandboxes, [`archie-run3-s-${userA}`, `archie-run3-s-${userB}`]);
+  assert.deepEqual(names.profileDisks, [`archie-run3-u-${userB}`]);
+  assert.equal(names.run3, true);
+  assert.match(RUN3_IMAGE, /^1881511b[0-9a-f]{56}$/);
+  const bad = (plan, why) => assert.throws(() => planNames({ runId: 'ab'.repeat(8), region: 'aws-us-west-2', ...plan }), why);
+  bad({ run3: ids.slice(0, 3) }, /run3 needs/);
+  bad({ run3: [...ids, randomUUID()] }, /run3 needs/);
+  bad({ run3: 'x' }, /run3 needs/);
+  bad({ run3: [userA, botA, userA, botB] }, /not distinct/);
+  bad({ run3: ids, gate: [randomUUID(), randomUUID(), randomUUID()] }, /takes no gate or repro/);
+  bad({ run3: ids, repro: [randomUUID(), randomUUID(), randomUUID()] }, /takes no gate or repro/);
+  bad({}, /gate and repro need/);
+});
+
+test('guard, run 3: both users on the pinned image, one seed for B, runs on both sandboxes, the control read of B\'s disk; no build', async (t) => {
+  const w = await world(t, { run3: true });
+  const [userA, botA, userB, botB] = w.plan.run3;
+  const snapshot = JSON.stringify([w.others.map((d) => w.up.fake.disks.get(d.id)), w.up.fake.sandboxes.get(w.theirs.id)]);
+  const store = createMemoryStore();
+  for (const [u, b] of [[userA, botA], [userB, botB]]) { store.addUser(u); store.addBot(b, u); }
+  const prov = createProvisioner({ api: w.api, store, imageId: w.pinned, names: namesFor('archie-run3'), ...SETTLE });
+  for (const [u, b] of [[userA, botA], [userB, botB]]) {
+    await prov.provisionUser(u);
+    if (u === userB) await prov.seedProfile(u, 'index.md', '- name: B\n');
+    await prov.addBot(u, b);
+  }
+  for (const u of [userA, userB]) {
+    const proc = await w.api.run((await store.getUser(u)).sandboxId, ['true']);
+    assert.equal((await proc.wait()).exitCode, 0, `a run in ${u}'s sandbox`);
+  }
+  const bHome = (await store.getUser(userB)).homeDiskId;
+  assert.equal((await w.api.getDisk(bHome))?.name, `archie-run3-h-${userB}`, "the control: B's disk, read through the guard");
+  assert.deepEqual(w.guard.refused, []);
+
+  // Nothing else gets through: a second seed, a write to A's profile, a build, another image, a delete.
+  const aProfile = (await store.getUser(userA)).profileDiskId;
+  const bProfile = (await store.getUser(userB)).profileDiskId;
+  assert.equal((await raw(w.guard, 'POST', `/api/disks/${bProfile}/exec`, { command: PROFILE_WRITE })).status, 403, 'only one seed');
+  assert.equal((await raw(w.guard, 'POST', `/api/disks/${aProfile}/exec`, { command: PROFILE_WRITE })).status, 403, "A's profile is not written");
+  const n = w.up.requests.length;
+  await assert.rejects(w.image(), /guard: this run uses the pinned image/);
+  for (const [m, p, body] of [['POST', '/api/images', { dockerfile: 'FROM x\n', context: 'sha256:x' }], ['POST', '/api/images/contexts', { sha256: 'a'.repeat(64), size_bytes: 1 }], ['PUT', '/upload', {}],
+    ['GET', `/api/images/${'a'.repeat(64)}`], ['DELETE', `/api/disks/${bHome}`], ['DELETE', `/api/sandboxes/${(await store.getUser(userA)).sandboxId}`]]) {
+    assert.equal((await raw(w.guard, m, p, body)).status, 403, `${m} ${p}`);
+  }
+  assert.equal(w.up.requests.length, n, 'none of those reached Archil');
+  for (const u of [userA, userB]) await w.api.stopSandbox((await store.getUser(u)).sandboxId);
+
+  const created = w.journal.entries.filter((e) => e.op === 'created');
+  assert.deepEqual(created.map((e) => e.name).sort(), [...w.names.disks, ...w.names.sandboxes].sort(), '6 disks and 2 sandboxes, no image');
+  for (const r of w.up.requests.filter((x) => x.method === 'POST' && x.path === '/api/sandboxes')) assert.equal(r.body.image_id, w.pinned);
+  assert.deepEqual(w.up.requests.filter((r) => r.path.endsWith('/exec')).map((r) => r.path), [`/api/disks/${bProfile}/exec`], "one exec, B's seed");
+  assert.equal(JSON.stringify([w.others.map((d) => w.up.fake.disks.get(d.id)), w.up.fake.sandboxes.get(w.theirs.id)]), snapshot, 'neighbours are unchanged');
+});
+
+test('guard, run 3: a sandbox must name the pinned image, read as ready just before', async (t) => {
+  const w = await world(t, { run3: true });
+  const theirs = (await w.up.fake.buildImage({ dockerfile: 'FROM theirs' })).imageId;
+  const base = { name: w.names.sandboxes[0], mounts: [], network: DEFAULT_NETWORK };
+  for (const extra of [{}, { image_id: theirs }, { image_id: 'a'.repeat(64) }, { image_id: w.pinned.toUpperCase() }]) {
+    assert.equal((await raw(w.guard, 'POST', '/api/sandboxes', { ...base, ...extra })).status, 403, JSON.stringify(extra));
+  }
+  const image = [...w.up.images.values()][0];
+  w.hook.fn = (x) => (isImageRead(x) ? { status: 200, json: { success: true, data: { ...image, status: 'building' } } } : null);
+  assert.equal((await raw(w.guard, 'POST', '/api/sandboxes', { ...base, image_id: w.pinned })).status, 403, 'not ready');
+  w.hook.fn = (x) => (isImageRead(x) ? { status: 200, json: { success: true, data: { ...image, image_id: theirs } } } : null);
+  assert.equal((await raw(w.guard, 'POST', '/api/sandboxes', { ...base, image_id: w.pinned })).status, 403, 'an answer about another image');
+  assert.ok(!w.writes().includes('POST /api/sandboxes'));
+  assert.ok(w.guard.halted(), 'and that answer stops the run');
+});
+
+test('guard: a pinned image must be an image id', async () => {
+  const journal = { add() {}, entries: [] };
+  await assert.rejects(startGuard({ target: 'http://127.0.0.1:9', apiKey: 'k', journal, plan: { disks: [], profileDisks: [], sandboxes: [] }, before: { disks: [], sandboxes: [] }, image: 'latest' }), /must be an image id/);
+});
+
+test('rehearsal, run 3: no image is built, and the run fails unless security-run3.mjs passes', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'archie-run3-'));
+  const up = await startFakeArchil({ pageSize: 50 });
+  t.after(async () => { await up.close(); await rm(root, { recursive: true, force: true }); });
+  await up.fake.createDisk({ name: 'tenant' });
+  const plan = { runId: 'ef'.repeat(8), region: 'aws-us-west-2', run3: [randomUUID(), randomUUID(), randomUUID(), randomUUID()] };
+  const planFile = path.join(root, 'plan.json');
+  await writeFile(planFile, JSON.stringify(plan));
+  const dir = claimRun(planFile, plan);
+  const code = await runPlan({ plan, names: planNames(plan), binding: { planSha256: 'p', commit: 'c', region: plan.region, runId: plan.runId }, dir,
+    target: up.url, apiKey: 'real-key', say: () => {}, stdio: 'ignore' });
+  const summary = JSON.parse(await readFile(path.join(dir, 'summary.json'), 'utf8'));
+  assert.ok(!('gate' in summary) && !('repro' in summary) && 'run3' in summary);
+  if (summary.run3 !== 0) assert.equal(code, 1);
+  assert.deepEqual(summary.images, []);
+  assert.ok(!up.requests.some((r) => r.path.startsWith('/api/images')), 'no build, no context');
 });

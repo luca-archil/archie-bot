@@ -14,6 +14,8 @@
 //     journal.jsonl (fsync) before the SDK sees them. Never by name or list.
 //   - A create that is refused or finds something existing: no more creates ("refused").
 //   - A create or image build with no clear answer: no more writes of any kind ("unclear").
+//   - Pinned image (run 3): with `image` set, no build or upload has a route, and every sandbox must name that one
+//     image, read as ready just before. It is read, never changed.
 //   - Serverless exec: only on a profile disk this run created, and only the exact command fileWriteCommand
 //     (src/shell.js) makes to write profile/index.md (owner RUN_USER, mode 600, at most 1 KiB). That is how the
 //     operator writes the test profile from outside the sandbox, on the control host the key reaches.
@@ -124,9 +126,13 @@ export function openJournal(file, { fresh = false } = {}) {
  * @param {{ disks: string[], profileDisks: string[], sandboxes: string[] }} o.plan   the exact names that may be created
  * @param {{ disks: {id: string}[], sandboxes: {id: string}[] }} o.before   the inventory taken before the run
  * @param {boolean} [o.cleanupOnly]   no creates, starts or exec
+ * @param {string|null} [o.image]     a pinned, already built image: no builds, and every sandbox uses this one
+ * @param {number} [o.execLimit]      how many profile writes may be sent in this run
  * @param {number} [o.timeoutMs]
  */
-export async function startGuard({ target, apiKey, journal, plan, before, cleanupOnly = false, timeoutMs = 300_000 }) {
+export async function startGuard({ target, apiKey, journal, plan, before, cleanupOnly = false, image: pinned = null, execLimit = Infinity, timeoutMs = 300_000 }) {
+  if (pinned !== null && !ID_RE.image.test(pinned)) throw new TypeError('the pinned image must be an image id');
+  let execsLeft = execLimit;
   let halted = cleanupOnly ? { level: 'refused', why: 'cleanup only' } : null;
   const execs = new Set(); // ids of profile writes still running when Archil answered
   const halt = (level, why) => {
@@ -181,6 +187,11 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
   const checkMounts = (mounts) => {
     for (const m of mounts ?? []) { onlyKeys(m, MOUNT_KEYS, 'mount'); mine('disk', m.disk_id); }
   };
+  /** The image a sandbox may use: the pinned one if there is one, else only the one this run built. */
+  const ourImage = (id) => {
+    if (pinned === null) return mine('image', id);
+    if (id !== pinned) refuse(`image ${id} is not the pinned image`);
+  };
   const canWrite = () => { if (halted?.level === 'unclear') refuse(`stopped: ${halted.why}`); };
   const canCreate = () => { if (halted) refuse(`stopped: ${halted.why}`); };
 
@@ -189,7 +200,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
    * sense, stops every write. A failed build stops every create. A server error is only passed on.
    */
   async function readImage(id) {
-    mine('image', id);
+    ourImage(id);
     const res = await call('GET', `${target}/api/images/${id}`);
     const text = await res.text();
     if (res.status === 429 || res.status >= 500) return { status: res.status, text, image: null };
@@ -198,7 +209,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       : !isObject(image) ? 'no image in the answer'
         : image.image_id !== id ? `it names image ${image.image_id}`
           : !IMAGE_STATES.includes(image.status) ? `status ${image.status}`
-            : image.source !== source ? `source ${image.source}` : null;
+            : pinned === null && image.source !== source ? `source ${image.source}` : null;
     if (wrong) {
       halt('unclear', `image ${id}: ${wrong}`);
       refuse(`image ${id}: ${wrong}`);
@@ -295,7 +306,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       onlyKeys(body, SANDBOX_KEYS, 'sandbox');
       if (!plan.sandboxes.includes(body.name)) refuse(`sandbox name ${body.name} is not in the plan`);
       if (!body.image_id) refuse("a sandbox must name this run's image"); // else Archil uses its default image
-      mine('image', body.image_id);
+      ourImage(body.image_id);
       checkMounts(body.mounts);
       if (!isDeepStrictEqual(body.network, JSON.parse(JSON.stringify(DEFAULT_NETWORK)))) refuse('sandbox network policy is not the production one');
       const { image } = await readImage(body.image_id);
@@ -306,6 +317,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       return create({ kind: 'sandbox', name: body.name, url: upstream, body, created: 202,
         idOf: (d) => (d.name === body.name ? d.sandbox_id : null) });
     }
+    if (pinned !== null && (at === 'POST /api/images' || at === 'POST /api/images/contexts' || at === 'PUT /upload')) refuse('this run uses the pinned image: no builds');
     if (at === 'POST /api/images') {
       canCreate();
       const body = json();
@@ -393,6 +405,8 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       if (body.command !== fileWriteCommand('profile/index.md', text.toString('utf8'), { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 })) {
         refuse('only the write of the small test profile may run on a disk');
       }
+      if (execsLeft <= 0) refuse(`only ${execLimit} profile write(s) in this run`);
+      execsLeft -= 1; // used up before anything is sent, and never given back
       const r = await pass(upstream, { body: JSON.stringify({ command: body.command }) }); // only what was checked
       const id = dataOf(r.text)?.execId;
       if (r.status === 202 && typeof id === 'string') execs.add(id);
