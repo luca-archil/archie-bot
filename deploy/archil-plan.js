@@ -23,7 +23,7 @@ export const CONSOLE_SECRETS = Object.freeze(['ARCHIL_API_KEY', 'ARCHIE_VAULT_KE
   'SLACK_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN']);
 /** True when the service's secrets are typed in the Archil console, not carried in these settings: live with bots. */
 export const consoleHeld = (cfg) => cfg.mode === 'live' && !cfg.healthOnly;
-const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'sealKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
+const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
 const text = (v) => typeof v === 'string' && v.length > 0 && v === v.trim() && !/[\r\n\0]/.test(v);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (entry, fields) => object(entry) && Object.keys(entry).every((field) => fields.has(field));
@@ -61,6 +61,11 @@ export function parseHostingSettings(raw) {
           || Object.values(cfg.env).some((v) => v.includes(cfg.sealKey))
           || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some((v) => v.includes(cfg.sealKey)))))
         || (cfg.mode === 'live' && cfg.sealKey === undefined)
+        // The backup key seals database dumps (archil-maintenance.js). Live keeps ARCHIE_VAULT_KEY only in the Archil
+        // console, so its releases need this one: 32 random bytes, kept only in these private settings (pre-live 19).
+        || (cfg.backupKey !== undefined && (!sealKeyBytes(cfg.backupKey) || cfg.backupKey === cfg.sealKey || includesArchilKey(cfg.backupKey)
+          || Object.values(cfg.env).some((v) => v.includes(cfg.backupKey))
+          || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some((v) => v.includes(cfg.backupKey)))))
         // Bots run only on the gate-passed image: both set to it, or neither (a test rehearsal, or health only).
         || (IMAGE_ENV.some((name) => cfg.env[name] !== undefined) || (cfg.mode === 'live' && !cfg.healthOnly)
           ? IMAGE_ENV.some((name) => cfg.env[name] !== GATE_PASSED_IMAGE_ID) : false)) {
@@ -175,6 +180,15 @@ export function vaultKeyBytes(text) {
   return raw.length === 32 ? raw : null;
 }
 
+/**
+ * The key that seals and opens database dumps: backupKey when set. Live holds ARCHIE_VAULT_KEY only in the Archil
+ * console, so it needs backupKey; a test rehearsal may still use the ARCHIE_VAULT_KEY from its settings.
+ */
+export function backupKeyOf(cfg) {
+  if (cfg.backupKey !== undefined) return cfg.backupKey;
+  return !consoleHeld(cfg) && vaultKeyBytes(cfg.env?.ARCHIE_VAULT_KEY) ? cfg.env.ARCHIE_VAULT_KEY : null;
+}
+
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
   if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt'].includes(action)) throw new Error('Unknown hosting action');
   if (action === 'adopt' && (!['app', 'keeper'].includes(state.pending) || 'install' in state || 'installSent' in state)) {
@@ -188,11 +202,12 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   if (action === 'restore' && !/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(backup ?? '')) {
     throw new Error('Use a completed timestamped backup name');
   }
-  // Update backs up and restore opens a backup, both with a key from ARCHIE_VAULT_KEY (archil-maintenance.js).
-  // Checked here, before anything is made, so neither can build an image or a disk and only then find it missing.
-  // A health-only setup holds no ARCHIE_VAULT_KEY, so it can't update or restore: it is rebuilt instead.
-  if (['update', 'restore'].includes(action) && !vaultKeyBytes(cfg.env?.ARCHIE_VAULT_KEY)) {
-    throw new HostingRefusal('BACKUP_KEY', {}, 'Update and restore need ARCHIE_VAULT_KEY (32 bytes as base64) in the settings');
+  // Update backs up and restore opens a backup, both with the backup key (archil-maintenance.js): backupKey, or for a
+  // test rehearsal without one, ARCHIE_VAULT_KEY. Checked here, before anything is made, so neither can build an image
+  // or a disk and only then find it missing. A health-only setup holds neither, so it can't update or restore: it is rebuilt.
+  if (['update', 'restore'].includes(action) && !backupKeyOf(cfg)) {
+    throw new HostingRefusal('BACKUP_KEY', {}, consoleHeld(cfg) ? 'Update and restore need backupKey (32 bytes as base64) in the settings'
+      : 'Update and restore need backupKey or ARCHIE_VAULT_KEY (32 bytes as base64) in the settings');
   }
   const names = hostingNames(cfg);
   const recorded = Object.entries(state.entries ?? {}).map(([slot, item]) => [slot, item.kind, item.name, item.id, item.createdAt]);
@@ -208,6 +223,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     sandboxImage: cfg.env.ARCHIE_SANDBOX_IMAGE_ID ?? 'none: bots stay off',
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
+    ...(['update', 'restore'].includes(action) ? { backupSeal: cfg.backupKey !== undefined ? 'its own backup key' : 'ARCHIE_VAULT_KEY (test only)' } : {}),
     ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
     ...(action === 'adopt' ? {
       adopt: `keep this record and every recorded ID; remove the pending ${state.pending} marker only if each recorded resource reads back by ID, name and creation time, no planned name is in use elsewhere, and recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; creates and deletes nothing on Archil`,

@@ -828,3 +828,32 @@ test('update and restore are refused before anything is made when ARCHIE_VAULT_K
   }
   assert.equal(hostingPlan({ ...base, action: 'create', cfg: HEALTH_ONLY }).action, 'create');
 });
+
+test('live updates and restores need the settings\' own backup key, since ARCHIE_VAULT_KEY is only in the console (pre-live 19)', () => {
+  const sealKey = randomBytes(32).toString('base64');
+  const backupKey = randomBytes(32).toString('base64');
+  const images = { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID };
+  const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey, env: images };
+  const base = { state: {}, recordFile: '/private/test.json', revision: 'fixture' };
+  // Create needs none: the key blocks the first release, not create.
+  assert.equal(hostingPlan({ ...base, action: 'create', cfg: parseHostingSettings(JSON.stringify(live)) }).action, 'create');
+  assert.equal('backupSeal' in hostingPlan({ ...base, action: 'create', cfg: live }), false);
+  for (const [action, backup] of [['update'], ['restore', '2026-12-18T05-20-41-000Z']]) {
+    assert.throws(() => hostingPlan({ ...base, action, backup, cfg: live }), (error) => error.reason === 'BACKUP_KEY' && /backupKey/.test(error.message), action);
+    const cfg = parseHostingSettings(JSON.stringify({ ...live, backupKey }));
+    assert.equal(hostingPlan({ ...base, action, backup, cfg }).backupSeal, 'its own backup key');
+    assert.doesNotMatch(JSON.stringify(hostingPlan({ ...base, action, backup, cfg })), new RegExp(backupKey.replace(/[+/=]/g, '.')));
+    // A test rehearsal keeps using its ARCHIE_VAULT_KEY, or its own backup key when it has one.
+    const vaultKey = randomBytes(32).toString('base64');
+    assert.equal(hostingPlan({ ...base, action, backup, cfg: { ...FIXTURE, env: { ARCHIE_VAULT_KEY: vaultKey } } }).backupSeal, 'ARCHIE_VAULT_KEY (test only)');
+    assert.equal(hostingPlan({ ...base, action, backup, cfg: { ...FIXTURE, backupKey } }).backupSeal, 'its own backup key');
+  }
+  // The fingerprint binds the key: a plan approved with one never runs with another.
+  const plan = (k) => hostingPlan({ ...base, action: 'update', cfg: { ...live, backupKey: k } }).fingerprint;
+  assert.notEqual(plan(backupKey), plan(randomBytes(32).toString('base64')));
+  // 32 random bytes in canonical base64, distinct from the seal and not inside any other setting.
+  for (const bad of [randomBytes(16).toString('base64'), backupKey.slice(0, -1), `${backupKey} `, sealKey, FIXTURE.apiKey, 7]) {
+    assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, backupKey: bad })), /Invalid/, String(bad));
+  }
+  assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, backupKey, env: { ...images, SLACK_APP_ID: `A${backupKey}` } })), /Invalid/);
+});

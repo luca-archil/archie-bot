@@ -61,7 +61,7 @@ async function fixture(t) {
     async migrate() { calls.push('migrate'); },
     async checkBackup({ backups, backup }) {
       assert.equal(backups.name, 'archie-backups');
-      if (backup === WRONG_KEY) throw new Error('This backup was sealed with a different ARCHIE_VAULT_KEY');
+      if (backup === WRONG_KEY) throw new Error('This backup was sealed with a different backup key');
     },
     async restore({ data, databaseUrl, backup }) {
       assert.equal(data.name, 'archie-restore-data');
@@ -225,7 +225,7 @@ test('restore checks the backup opens with our key before it makes anything', as
   const f = await fixture(t);
   await f.make().create({ source: image('a') });
   const before = f.calls.length;
-  await assert.rejects(f.make().restore(WRONG_KEY), /different ARCHIE_VAULT_KEY/);
+  await assert.rejects(f.make().restore(WRONG_KEY), /different backup key/);
   assert.deepEqual(f.calls.slice(before), []);
   assert.equal((await f.record.read()).restoreFrom, undefined);
 });
