@@ -50,10 +50,20 @@ test('dump and vault must use the same key, and restore tells a wrong key before
   // checkBackup: the manifest's key check, made as a backup makes it.
   const check = (vaultKey, name) => createHmac('sha256', Buffer.from(hkdfSync('sha256', Buffer.from(vaultKey, 'base64'), Buffer.alloc(0), 'archie backup dump v1', 32)))
     .update(`archie backup key check v1\n${name}`).digest('hex');
-  const files = (manifest, vault) => ({ async getObject(k) { return k.endsWith('complete.json') ? Buffer.from(JSON.stringify(manifest)) : vault; } });
+  let dump = sealDump(key, NAME, Buffer.from('PGDMP'));
+  const files = (manifest, vault) => ({ async getObject(k) {
+    if (k.endsWith('complete.json')) return Buffer.from(JSON.stringify(manifest));
+    return k.endsWith('database.dump') ? dump : vault;
+  } });
   const ok = { vault: true, dump: 'aes-256-gcm-v1', keyCheck: check(key, NAME) };
   const m = createMaintenance({ vaultKey: key });
-  await m.checkBackup({ backups: files(ok, vaultWith(key, { a: 'b' })), backup: NAME });
+  assert.deepEqual((await m.checkBackup({ backups: files(ok, vaultWith(key, { a: 'b' })), backup: NAME })).dump, Buffer.from('PGDMP'));
+  // An intact manifest over a dump sealed with another key, or one changed after sealing, is refused too.
+  dump = sealDump(other, NAME, Buffer.from('PGDMP'));
+  await assert.rejects(m.checkBackup({ backups: files(ok, null), backup: NAME }));
+  dump = sealDump(key, NAME, Buffer.from('PGDMP')); dump[dump.length - 20] ^= 1;
+  await assert.rejects(m.checkBackup({ backups: files(ok, null), backup: NAME }));
+  dump = sealDump(key, NAME, Buffer.from('PGDMP'));
   await assert.rejects(createMaintenance({ vaultKey: other }).checkBackup({ backups: files(ok, vaultWith(key, { a: 'b' })), backup: NAME }), /different ARCHIE_VAULT_KEY/);
   await assert.rejects(m.checkBackup({ backups: files({ ...ok, keyCheck: check(key, '2026-12-17T05-00-00-000Z') }, null), backup: NAME }), /different ARCHIE_VAULT_KEY/);
   await assert.rejects(m.checkBackup({ backups: files(ok, vaultWith(other, { a: 'b' })), backup: NAME }), /different ARCHIE_VAULT_KEY/);

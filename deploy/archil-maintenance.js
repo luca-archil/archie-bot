@@ -64,7 +64,7 @@ const archiveName = () => new Date().toISOString().replace(/[:.]/g, '-');
 
 /** @param {{ vaultKey?: string }} o  vaultKey: ARCHIE_VAULT_KEY from the settings */
 export function createMaintenance({ vaultKey }) {
-  /** Before restore makes anything: the backup is complete and was sealed with this ARCHIE_VAULT_KEY. */
+  /** Before restore makes anything: the backup is complete, and its vault and dump open with this ARCHIE_VAULT_KEY. */
   async function checkBackup({ backups, backup }) {
     const marker = JSON.parse(Buffer.from(await backups.getObject(`${backup}/complete.json`)));
     if (typeof marker.vault !== 'boolean' || marker.dump !== SEALED || typeof marker.keyCheck !== 'string') throw new Error('Invalid backup manifest');
@@ -73,7 +73,9 @@ export function createMaintenance({ vaultKey }) {
     if (got.length !== want.length || !timingSafeEqual(got, want)) throw new Error('This backup was sealed with a different ARCHIE_VAULT_KEY');
     const vault = marker.vault ? await backups.getObject(`${backup}/vault.json`) : null;
     checkVaultSealedWith(vaultKey, vault);
-    return { vault };
+    // The dump itself must open too (GCM checks every byte), not only the manifest's key check.
+    const dump = openDump(vaultKey, backup, await backups.getObject(`${backup}/database.dump`));
+    return { vault, dump };
   }
   return {
     async backup({ data, backups, databaseUrl }) {
@@ -99,8 +101,7 @@ export function createMaintenance({ vaultKey }) {
     },
     checkBackup,
     async restore({ data, backups, databaseUrl, backup }) {
-      const { vault } = await checkBackup({ backups, backup });
-      const dump = openDump(vaultKey, backup, await backups.getObject(`${backup}/database.dump`));
+      const { vault, dump } = await checkBackup({ backups, backup });
       await restorePair({
         databaseUrl, backup, dump, vault, readVault: () => optionalObject(data, 'keys.json'),
         writeVault: (value) => data.putObject('keys.json', value),
