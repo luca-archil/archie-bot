@@ -1,0 +1,122 @@
+// The backup the service takes of itself before it migrates (deploy/pre-migration-backup.js), with stand-ins for the
+// database and the capture: no Postgres here. The last test starts deploy/release.js for real against a refused port.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { failureCode, preMigrationBackup, preMigrationFolder, preMigrationMarkerKey, PRE_MIGRATION_WORST_CASE_MS } from '../pre-migration-backup.js';
+import { HEALTH_WINDOW_MS } from '../health-check.js';
+import { MIGRATION_WORST_CASE_MS } from '../migrate-on-start.js';
+
+const release = (c) => c.repeat(64);
+const MIGRATIONS = [{ version: '0001' }, { version: '0002' }, { version: '0003' }];
+
+async function fixture(t, { applied = ['0001', '0002'], vault = '{"k":"sealed"}', capture } = {}) {
+  const dataPath = await mkdtemp(join(tmpdir(), 'archie-pre-'));
+  t.after(() => rm(dataPath, { recursive: true, force: true }));
+  const vaultPath = join(dataPath, 'keys.json');
+  if (vault !== null) await writeFile(vaultPath, vault);
+  const calls = [];
+  const run = (over = {}) => preMigrationBackup({
+    databaseUrl: 'postgres://archie:pw-secret@db.example.com:5432/archie?sslmode=verify-full', dataPath, vaultPath,
+    release: release('a'), log: () => {},
+    connect: async () => { calls.push('connect'); return { close: async () => { calls.push('close'); } }; },
+    appliedVersions: async () => applied,
+    listMigrations: async () => MIGRATIONS,
+    capture: capture ?? (async ({ readVault, output }) => {
+      calls.push('capture');
+      const v = await readVault();
+      await new Promise((resolve, reject) => output().on('error', reject).end('PGDMP-stand-in', resolve));
+      return v;
+    }),
+    ...over,
+  });
+  return { dataPath, vaultPath, calls, run, backups: join(dataPath, 'backups') };
+}
+
+test('pending migrations: the dump, the vault and the marker land on the data disk, private to the service', async (t) => {
+  const f = await fixture(t);
+  const marker = await f.run();
+  assert.deepEqual(marker.pending, ['0003']);
+  assert.equal(marker.dump, true);
+  assert.equal(marker.vault, true);
+  assert.equal(marker.dumpBytes, 'PGDMP-stand-in'.length);
+  assert.equal(marker.release, release('a'));
+  const folder = join(f.backups, preMigrationFolder(release('a')));
+  assert.deepEqual((await readdir(folder)).sort(), ['complete.json', 'database.dump', 'vault.json']);
+  assert.equal(await readFile(join(folder, 'vault.json'), 'utf8'), '{"k":"sealed"}');
+  assert.deepEqual(JSON.parse(await readFile(join(folder, 'complete.json'), 'utf8')), marker);
+  assert.equal((await stat(f.backups)).mode & 0o777, 0o700);
+  for (const name of ['complete.json', 'database.dump', 'vault.json']) assert.equal((await stat(join(folder, name))).mode & 0o777, 0o600, name);
+  assert.equal(preMigrationMarkerKey(release('a')), `backups/${preMigrationFolder(release('a'))}/complete.json`);
+  assert.deepEqual(f.calls, ['connect', 'close', 'capture']);
+  // A restart of the same release finds its marker and takes nothing again.
+  f.calls.length = 0;
+  assert.deepEqual(await f.run(), marker);
+  assert.deepEqual(f.calls, []);
+});
+
+test('nothing pending, or a new database: no dump, but a marker that says why', async (t) => {
+  for (const applied of [['0001', '0002', '0003'], []]) {
+    const f = await fixture(t, { applied });
+    const marker = await f.run();
+    assert.equal(marker.dump, false);
+    assert.equal(marker.dumpBytes, 0);
+    assert.deepEqual(marker.pending, applied.length ? [] : ['0001', '0002', '0003']);
+    assert.ok(!f.calls.includes('capture'));
+    assert.deepEqual(await readdir(join(f.backups, preMigrationFolder(release('a')))), ['complete.json']);
+  }
+});
+
+test('a failed backup leaves no marker and no staging folder, and says only a code', async (t) => {
+  const failure = Object.assign(new Error('could not connect to postgres://archie:pw-secret@db.example.com'), { reason: 'PG_DUMP' });
+  const f = await fixture(t, { capture: async () => { throw failure; } });
+  await assert.rejects(f.run(), (error) => error === failure);
+  assert.deepEqual(await readdir(f.backups), []);
+  assert.equal(failureCode(failure), 'PG_DUMP');
+  assert.equal(failureCode(Object.assign(new Error('x'), { code: 'ECONNREFUSED' })), 'ECONNREFUSED');
+  assert.equal(failureCode(new Error('postgres://archie:pw-secret@host')), 'ERROR');
+  assert.equal(failureCode({ code: 'postgres://archie:pw-secret@host' }), 'ERROR');
+});
+
+test('the backup is bounded: a capture that never ends fails in time and the staging folder goes', async (t) => {
+  let aborted = false;
+  const f = await fixture(t, { capture: ({ signal }) => new Promise(() => { signal.addEventListener('abort', () => { aborted = true; }); }) });
+  await assert.rejects(f.run({ limits: { connectTimeoutMs: 50, checkTimeoutMs: 50, backupTimeoutMs: 50, keep: 2 } }), { code: 'TIMEOUT' });
+  assert.ok(aborted, 'pg_dump was not told to stop');
+  assert.deepEqual(await readdir(f.backups), []);
+  const g = await fixture(t);
+  await assert.rejects(g.run({ connect: () => new Promise(() => {}), limits: { connectTimeoutMs: 50, checkTimeoutMs: 50, backupTimeoutMs: 50, keep: 2 } }), { code: 'TIMEOUT' });
+  // ready() waits through the backup's worst case, then the migration's.
+  assert.ok(HEALTH_WINDOW_MS >= PRE_MIGRATION_WORST_CASE_MS + MIGRATION_WORST_CASE_MS);
+});
+
+test('only the newest two backups with a dump, and two without, are kept; leftovers are cleared', async (t) => {
+  const f = await fixture(t);
+  await mkdir(join(f.backups, '.pending-old'), { recursive: true });
+  await mkdir(join(f.backups, 'pre-0000000000000000'), { recursive: true }); // no marker: an interrupted move
+  let now = Date.parse('2026-12-19T06:00:00Z');
+  for (const c of ['1', '2', '3']) await f.run({ release: release(c), clock: () => (now += 1000) });
+  for (const c of ['4', '5', '6']) await preMigrationBackup({ databaseUrl: 'postgres://x', dataPath: f.dataPath, vaultPath: f.vaultPath,
+    release: release(c), clock: () => (now += 1000), log: () => {}, connect: async () => ({ close: async () => {} }),
+    appliedVersions: async () => ['0001', '0002', '0003'], listMigrations: async () => MIGRATIONS });
+  assert.deepEqual((await readdir(f.backups)).sort(),
+    ['2', '3', '5', '6'].map((c) => preMigrationFolder(release(c))).sort());
+});
+
+test('release.js migrates nothing when the backup fails, and prints no connection string', async (t) => {
+  const dataPath = await mkdtemp(join(tmpdir(), 'archie-pre-start-'));
+  t.after(() => rm(dataPath, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL('../release.js', import.meta.url));
+  const env = { PATH: process.env.PATH, DATABASE_URL: 'postgres://archie:pw-secret@127.0.0.1:1/archie', ARCHIE_VAULT_FILE: join(dataPath, 'keys.json') };
+  const result = await promisify(execFile)(process.execPath, [script, 'start', release('e')], { env, timeout: 60_000 })
+    .then(() => ({ code: 0, stderr: '' }), (error) => ({ code: error.code, stderr: String(error.stderr) }));
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /Pre-migration backup failed \(ECONNREFUSED\); nothing was migrated/);
+  assert.doesNotMatch(result.stderr, /pw-secret|127\.0\.0\.1|Database migration failed|schema up to date/);
+  assert.deepEqual(await readdir(join(dataPath, 'backups')).catch(() => []), []);
+});

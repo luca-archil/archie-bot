@@ -3,9 +3,11 @@
 // migration to its worst case, so the window covers that worst case plus a margin for the migration steps and boot.
 import { setTimeout as delay } from 'node:timers/promises';
 import { MIGRATION_WORST_CASE_MS } from './migrate-on-start.js';
+import { PRE_MIGRATION_WORST_CASE_MS } from './pre-migration-backup.js';
 
 export const HEALTH_MARGIN_MS = 90_000;
-export const HEALTH_WINDOW_MS = MIGRATION_WORST_CASE_MS + HEALTH_MARGIN_MS;
+// The pre-migration backup runs first, inside its own bound (deploy/pre-migration-backup.js).
+export const HEALTH_WINDOW_MS = PRE_MIGRATION_WORST_CASE_MS + MIGRATION_WORST_CASE_MS + HEALTH_MARGIN_MS;
 
 export async function checkHealth(origin, build, { fetchHealth = fetch, sleep = delay, now = Date.now, windowMs = HEALTH_WINDOW_MS } = {}) {
   const deadline = now() + windowMs;

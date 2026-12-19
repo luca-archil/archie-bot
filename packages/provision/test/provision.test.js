@@ -306,6 +306,31 @@ test('a disk recorded for the wrong owner or role stops every operation before a
   }
 });
 
+// The hosting data disk holds the pre-migration database dump (deploy/pre-migration-backup.js), unsealed: a record
+// pointing a bot, home or profile slot at it, or at any hosting disk, is refused before any sandbox could mount it.
+test('a hosting disk (data, backups, keeper, live or test) is never mounted into a bot sandbox', async () => {
+  const hosting = ['archie-data', 'archie-backups', 'archie-keeper', 'archie-restore-data', 'archie-test-rehearsal1-data'];
+  for (const name of hosting) for (const role of ['home', 'profile', 'bot']) {
+    const { api, store, userId, botIds, prov } = await setup();
+    await prov.provisionUser(userId);
+    await prov.addBot(userId, botIds[0]);
+    const disk = await api.createDisk({ name });
+    if (role === 'home') await store.updateUser(userId, { homeDiskId: disk.id });
+    if (role === 'profile') await store.updateUser(userId, { profileDiskId: disk.id });
+    if (role === 'bot') await store.updateBot(botIds[0], { diskId: disk.id });
+    const { sandboxId } = await store.getUser(userId);
+    const n = api.calls.length;
+    await assert.rejects(prov.addBot(userId, botIds[1]), OwnershipError, `${name} ${role}`);
+    await assert.rejects(prov.provisionUser(userId), OwnershipError, `${name} ${role}`);
+    api.forceStatus(sandboxId, 'stopped');
+    await assert.rejects(prov.runBot(userId, botIds[0], up), OwnershipError, `${name} ${role}`);
+    await store.updateUser(userId, { sandboxId: null, sandboxImageId: null });
+    await assert.rejects(prov.provisionUser(userId), OwnershipError, `${name} ${role}`);
+    assert.deepEqual(changesSince(api, n), [], `${name} ${role}`);
+    assert.ok(!(await api.listSandboxes?.() ?? []).some((s) => s.mounts.some((m) => m.diskId === disk.id)), `${name} ${role}`);
+  }
+});
+
 test('deletion can be retried when some disks are already gone; a missing disk is never mounted', async () => {
   const { api, store, userId, botIds, prov } = await setup();
   await prov.provisionUser(userId);
