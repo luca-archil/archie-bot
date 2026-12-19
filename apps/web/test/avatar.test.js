@@ -4,7 +4,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
 import { createServer } from 'node:http';
-import { processAvatar, ImageRefused, RUNNING, WAITING } from '../src/avatar.js';
+import { processAvatar, ImageRefused, RUNNING, WAITING, memoryCapBytes, memoryRoom, DECODE_MB } from '../src/avatar.js';
 import { PIXELS_MAX } from '../src/avatar-core.js';
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -105,4 +105,21 @@ test('avatar: the biggest picture allowed, sent as fast as it is let in, stays i
   assert.ok(results.includes('no_room'));
   assert.ok(peak - before < 350 * 1024 * 1024, `rose by ${Math.round((peak - before) / 1048576)} MB`);
   console.log(`# peak memory rise with ${RUNNING} running: ${Math.round((peak - before) / 1048576)} MB`);
+});
+
+test('avatar: a decode starts only when its memory fits inside the service limit', async () => {
+  const mb = 1048576;
+  assert.equal(await processAvatar(good(), { room: () => false }).then(() => 'ok', (e) => e.code), 'no_room');
+  assert.equal(await processAvatar(good(), { room: () => true }).then(() => 'ok', (e) => e.code), 'ok');
+  // 2 GiB: room while this process is small, none once it plus one decode passes 70%.
+  assert.equal(memoryRoom(300 * mb, 2048 * mb), true);
+  assert.equal(memoryRoom(1200 * mb, 2048 * mb), false);
+  assert.equal(memoryRoom(100 * mb, 512 * mb), false, `one decode of ${DECODE_MB} MB doesn't fit in 512 MB`);
+  // The limit comes from the container if it has one, then AVATAR_MEMORY_MB, and is the smallest of what is known.
+  const read = (map) => (f) => { if (f in map) return map[f]; throw new Error('none'); };
+  assert.equal(memoryCapBytes({}, read({})), 1024 * mb, 'nothing known: a cautious 1 GiB');
+  assert.equal(memoryCapBytes({ AVATAR_MEMORY_MB: '1536' }, read({})), 1536 * mb);
+  assert.equal(memoryCapBytes({}, read({ '/sys/fs/cgroup/memory.max': String(2048 * mb) })), 2048 * mb);
+  assert.equal(memoryCapBytes({ AVATAR_MEMORY_MB: '4096' }, read({ '/sys/fs/cgroup/memory.max': String(2048 * mb) })), 2048 * mb);
+  assert.equal(memoryCapBytes({}, read({ '/sys/fs/cgroup/memory.max': 'max\n' })), 1024 * mb, '"max" means no limit');
 });

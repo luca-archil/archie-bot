@@ -1,5 +1,6 @@
 // archie web end to end on fakes: the real server, database, provisioner and vault; a fake Slack/Discord and a fake
 // Archil whose terminal plays `claude auth login`.
+import './avatar-env.js';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { crc32 } from 'node:zlib';
