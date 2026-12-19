@@ -55,7 +55,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
     await flock(lock.fd);
     const fence = createExecFence(`${recordFile}.fence`);
     const state = await record.read();
-    if (action !== 'status') {
+    if (!['status', 'diagnose'].includes(action)) {
       const plan = hostingPlan({ action, cfg, state, recordFile, revision, backup });
       console.log(JSON.stringify(plan, null, 2));
       if (planOnly) return;

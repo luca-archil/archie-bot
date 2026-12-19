@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { failureCode, preMigrationBackup, preMigrationFolder, preMigrationMarkerKey, PRE_MIGRATION_WORST_CASE_MS } from '../pre-migration-backup.js';
+import { failureCode, preMigrationBackup, preMigrationFailedKey, preMigrationFolder, preMigrationMarkerKey, PRE_MIGRATION_WORST_CASE_MS,
+  recordStartFailure } from '../pre-migration-backup.js';
 import { HEALTH_WINDOW_MS } from '../health-check.js';
 import { MIGRATION_WORST_CASE_MS } from '../migrate-on-start.js';
 
@@ -130,5 +131,26 @@ test('release.js migrates nothing when the backup fails, and prints no connectio
   assert.notEqual(result.code, 0);
   assert.match(result.stderr, /Pre-migration backup failed \(ECONNREFUSED\); nothing was migrated/);
   assert.doesNotMatch(result.stderr, /pw-secret|127\.0\.0\.1|Database migration failed|schema up to date/);
-  assert.deepEqual(await readdir(join(dataPath, 'backups')).catch(() => []), []);
+  // Only failed.json, for the operator's diagnose: the step and a code, never the address.
+  assert.deepEqual(await readdir(join(dataPath, 'backups', preMigrationFolder(release('e')))), ['failed.json']);
+  const failed = JSON.parse(await readFile(join(dataPath, preMigrationFailedKey(release('e'))), 'utf8'));
+  assert.deepEqual({ ...failed, at: undefined }, { release: release('e'), step: 'backup', reason: 'ECONNREFUSED', detail: 'ECONNREFUSED', at: undefined });
+  assert.doesNotMatch(JSON.stringify(failed), /pw-secret|127\.0\.0\.1/);
+});
+
+test('failed.json keeps a pg_dump refusal\'s class, stays private, and a later backup for the release replaces it', async (t) => {
+  const f = await fixture(t);
+  const { dataPath } = f;
+  const refusal = Object.assign(new Error('pg_dump: error: aborting because of server version mismatch, host db.internal pw-secret'),
+    { toolName: 'pg_dump', toolExit: 1, toolClass: 'version-mismatch' });
+  const failed = await recordStartFailure({ dataPath, release: release('f'), step: 'backup', error: refusal, clock: () => 0 });
+  assert.deepEqual(failed, { release: release('f'), step: 'backup', reason: 'ERROR', detail: 'pg_dump exit 1, version-mismatch', at: '1970-01-01T00:00:00.000Z' });
+  const file = join(dataPath, preMigrationFailedKey(release('f')));
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.equal((await stat(join(dataPath, 'backups', preMigrationFolder(release('f'))))).mode & 0o777, 0o700);
+  assert.doesNotMatch(await readFile(file, 'utf8'), /pw-secret|db\.internal|server version/);
+  await assert.rejects(recordStartFailure({ dataPath, release: release('f'), step: 'other', error: refusal }), /Unknown start step/);
+  // A restart that gets through replaces the folder: the marker, and no stale failure.
+  await f.run({ release: release('f') });
+  assert.deepEqual((await readdir(join(dataPath, 'backups', preMigrationFolder(release('f'))))).sort(), ['complete.json', 'database.dump', 'vault.json']);
 });

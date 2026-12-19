@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { checkPreMigrationMarker, createArchilDeployment, deploymentRecord } from '../archil.js';
 import { preMigrationMarkerKey } from '../pre-migration-backup.js';
 import { psqlEnv } from '../pg-tools.js';
+import { HostingRefusal, describeFailure } from '../hosting-reason.js';
 
 const image = (digit) => `ghcr.io/example/archie@sha256:${digit.repeat(64)}`;
 
@@ -22,6 +23,7 @@ async function fixture(t) {
   const markers = new Map();
   let markerMode = 'backed-up';
   let failCreate = false;
+  let failSwitch = false;
   let healthyImage;
   let staleRelease;
   let failRestoreRecord = false;
@@ -87,7 +89,10 @@ async function fixture(t) {
     installService(slot, options) {
       return disks.get(slot === 'app' ? 'disk-archie-data' : 'disk-archie-keeper').services.install({ ...options, name: names[slot] });
     },
-    updateApp: (options) => disks.get('disk-archie-data').services.update('svc-archie', options),
+    updateApp: (options) => {
+      if (failSwitch) { failSwitch = false; return Promise.reject(Object.assign(new Error('stand-in refusal'), { status: 409, code: 'conflict' })); }
+      return disks.get('disk-archie-data').services.update('svc-archie', options);
+    },
     async getDisk(slot, id) {
       const disk = verified(await archil.disks.get(id), slot, id);
       if (slot !== 'data') return disk;
@@ -122,7 +127,7 @@ async function fixture(t) {
       if (ok && markerMode !== 'none' && !markers.has(preMigrationMarkerKey(expectedRelease))) {
         const pending = markerMode === 'nothing-pending' ? [] : ['0042'];
         const dump = markerMode === 'backed-up';
-        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false }));
+        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: markerMode === 'other-release' ? 'd'.repeat(64) : expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false }));
       }
       return ok;
     },
@@ -136,7 +141,7 @@ async function fixture(t) {
     calls.length = 0;
   }
   return { make, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
-    healthy: (id) => { healthyImage = id; }, markers, marker: (mode) => { markerMode = mode; }, failRestoreRecord: () => { failRestoreRecord = true; } };
+    healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, marker: (mode) => { markerMode = mode; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
 test('creation resumes from recorded IDs and keeps keeper settings and the record free of secrets', async (t) => {
@@ -225,6 +230,30 @@ test('update reads only the new release\'s marker and rolls back when migrations
       assert.equal(f.services.get('svc-archie').imageId, image('a'), mode);
     }
     assert.deepEqual(f.calls.filter((c) => c.startsWith('read:')), ['read:complete.json'], mode);
+  }
+});
+
+test('a rolled-back update names the step it stopped at, with only a code and Archil\'s status', async (t) => {
+  const cases = [
+    ['switch', 'UPDATE_APP', 'Reason: UPDATE_APP (HTTP 409, conflict)'],
+    ['unhealthy', 'READY_TIMEOUT', 'Reason: READY_TIMEOUT'],
+    ['none', 'MARKER_MISSING', 'Reason: MARKER_MISSING (HTTP 404)'],
+    ['other-release', 'MARKER_INVALID', 'Reason: MARKER_INVALID'],
+    ['pending-no-dump', 'MARKER_NO_DUMP', 'Reason: MARKER_NO_DUMP'],
+  ];
+  for (const [mode, reason, line] of cases) {
+    const f = await fixture(t);
+    await f.make().create({ source: image('a'), keeper: false });
+    if (mode === 'switch') f.failSwitch();
+    else if (mode === 'unhealthy') f.healthy(image('a'));
+    else f.marker(mode);
+    const error = await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' }).catch((e) => e);
+    assert.ok(error instanceof HostingRefusal, mode);
+    assert.equal(error.reason, reason, mode);
+    assert.match(error.message, /old image was restored/, mode);
+    assert.equal(describeFailure(error), line, mode);
+    assert.equal((await f.record.read()).image, image('a'), mode);
+    assert.equal(f.services.get('svc-archie').imageId, image('a'), mode);
   }
 });
 
