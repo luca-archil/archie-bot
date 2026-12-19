@@ -48,7 +48,7 @@ export async function fakeClaude(env, name) {
   const q = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
   await writeFile(bin, `#!/bin/sh\nexec ${q(process.execPath)} ${q(FAKE)} ${q(path.join(FIXTURES, `${name}.jsonl`))} ${q(argsOut)} "$@"\n`);
   await chmod(bin, 0o755);
-  return { bin, args: async () => JSON.parse(await readFile(argsOut, 'utf8')) };
+  return { bin, argsFile: argsOut, args: async () => JSON.parse(await readFile(argsOut, 'utf8')) };
 }
 
 /** Run one event through the runner with the fake claude replaying `fixture`. */
