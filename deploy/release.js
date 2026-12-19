@@ -8,6 +8,7 @@ if (entry === 'start') {
   const save = diskLogs(process.env.ARCHIE_LOG_DIR, (line) => console.error(line));
   const log = (line) => { console.log(line); save?.(`${new Date().toISOString()} ${line}\n`); };
   const said = new WeakSet();
+  let start;
   log(`start: release ${release.slice(0, 16)} starting`);
   try {
     const { connect, migrateUp, appliedVersions, listMigrations } = await import('@archie/db');
@@ -41,12 +42,12 @@ if (entry === 'start') {
     } catch (error) {
       throw await stopped('migrate', error, 'Migration on start failed');
     }
+    ({ start } = await import('./start.js'));
   } catch (error) {
     // Anything else that stops a start before the service runs: a module that will not load, a missing setting.
     if (!said.has(error)) log(`start: stopped before serving (${/^[A-Z][A-Z0-9_]{1,40}$/.test(String(error?.code)) ? error.code : 'ERROR'})`);
     throw error;
   }
-  const { start } = await import('./start.js');
   const service = start();
   service.server.prependListener('request', (req, res) => {
     if (req.url === '/healthz') res.setHeader('x-archie-release', release);

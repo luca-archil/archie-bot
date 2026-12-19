@@ -35,6 +35,8 @@ jobs:
           docker run --rm --network "$network" -e DATABASE_URL archie-host:check npm run migrate
           docker run --rm archie-host:check sh -ec 'flock --version; pg_dump --version'
           # The image's own pg_dump, as the image's user, against this server over TLS: what the pre-migration backup runs.
+          # require only because this test server's certificate is self-signed; live runs verify-full with
+          # sslrootcert=system (deploy/pg-tools.js psqlEnv).
           docker run --rm --network "$network" -e DATABASE_URL archie-host:check sh -ec 'test "$(id -un)" = node; PGSSLMODE=require pg_dump --schema-only --no-password -d "$DATABASE_URL" >/dev/null'
           # The live start command (archil.js), with a data disk the image's user owns at the live path: the start step
           # (pre-migration check, backup folder, migrate) runs before the service, and its day log says how it went.
