@@ -28,12 +28,19 @@ export function bigPng(bytes = 1_048_577) {
   for (let i = 0; i < noise.length; i += 1) noise[i] = (i * 2654435761) >>> 24;
   return Buffer.concat([png({ extra: [chunk('prVt', noise)] })]);
 }
-/** A small JPEG: a baseline header with the sizes in it, and EXIF and a trailing script. Decoders that accept it must drop both. */
-export function jpeg({ width = 32, height = 24, exif = 'GPS 52.0 4.3', trailing = '<script>alert(1)</script>' } = {}) {
-  const sof = Buffer.alloc(19); sof.writeUInt16BE(17, 0); sof[2] = 8; sof.writeUInt16BE(height, 3); sof.writeUInt16BE(width, 5); sof[7] = 3;
-  sof.set([1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1], 8);
+/** A real 40 x 20 JPEG (made with ImageMagick), kept here so no tool is needed. */
+const BASE_JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAUACgDASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAQG/8QAFxABAQEBAAAAAAAAAAAAAAAAABMBEv/EABYBAQEBAAAAAAAAAAAAAAAAAAAGBP/EABkRAAIDAQAAAAAAAAAAAAAAAAABEhVhUf/aAAwDAQACEQMRAD8AzVSqKpVuqMKe00tqVRVKlRgtNLaiKoVGC00l6060FvFcI+THWnWgRXBJjrQCK4JM/9k=', 'base64');
+/** A real JPEG with an EXIF segment after its first bytes and `trailing` after its end. Decoders that take it must drop both. */
+export function jpeg({ exif = 'GPS 52.0 4.3', trailing = '' } = {}) {
   const app1 = Buffer.concat([Buffer.from([0xff, 0xe1, 0, 0]), Buffer.from(`Exif\0\0${exif}`)]); app1.writeUInt16BE(app1.length - 2, 2);
-  return Buffer.concat([Buffer.from([0xff, 0xd8]), app1, Buffer.from([0xff, 0xc0]), sof, Buffer.from([0xff, 0xd9]), Buffer.from(trailing)]);
+  return Buffer.concat([BASE_JPEG.subarray(0, 2), app1, BASE_JPEG.subarray(2), Buffer.from(trailing)]);
+}
+/** The same JPEG whose header says another size: what a decoder must not believe or allocate for. */
+export function jpegClaiming(width, height) {
+  const b = Buffer.from(BASE_JPEG);
+  const at = b.indexOf(Buffer.from([0xff, 0xc0]));
+  b.writeUInt16BE(height, at + 5); b.writeUInt16BE(width, at + 7);
+  return b;
 }
 export const svg = () => Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><script>fetch("https://evil.example/")</script><rect width="64" height="64"/></svg>');
 export const gif = () => Buffer.from('GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;', 'binary');
