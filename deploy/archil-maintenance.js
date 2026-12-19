@@ -8,7 +8,8 @@ import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, ti
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, migrateUp } from '@archie/db';
-import { capturePair } from './backup-pair.js';
+import { CONNECT_TIMEOUT_MS, capturePair, step } from './backup-pair.js';
+import { HostingRefusal } from './hosting-reason.js';
 import { restorePair } from './restore-pair.js';
 import { vaultKeyBytes } from './archil-plan.js';
 
@@ -17,7 +18,7 @@ const SEALED = 'aes-256-gcm-v1';
 
 function dumpKey(backupKey) {
   const raw = vaultKeyBytes(backupKey);
-  if (!raw) throw new Error('Backups need a backup key (32 bytes as base64) to seal the database dump');
+  if (!raw) throw new HostingRefusal('BACKUP_KEY', {}, 'Backups need a backup key (32 bytes as base64) to seal the database dump');
   return Buffer.from(hkdfSync('sha256', raw, Buffer.alloc(0), 'archie backup dump v1', 32));
 }
 
@@ -87,7 +88,8 @@ export function createMaintenance({ backupKey, vaultKey }) {
   return {
     async backup({ data, backups, databaseUrl }) {
       dumpKey(backupKey); // refuse before taking a dump that couldn't be sealed
-      checkVault(await optionalObject(data, 'keys.json')); // or one whose vault opens with another key than the settings'
+      // or one whose vault opens with another key than the settings'
+      await step('BACKUP_VAULT_READ', async () => checkVault(await optionalObject(data, 'keys.json')));
       const folder = await mkdtemp(join(tmpdir(), 'archie-update-'));
       try {
         const name = archiveName();
@@ -97,14 +99,16 @@ export function createMaintenance({ backupKey, vaultKey }) {
           databaseUrl, readVault: async () => { const v = await optionalObject(data, 'keys.json'); checkVault(v); return v; },
           output: () => createWriteStream(dump, { mode: 0o600, flags: 'wx' }),
         });
-        await backups.putObject(`${name}/database.dump`, sealDump(backupKey, name, await readFile(dump)));
-        if (vault) await backups.putObject(`${name}/vault.json`, vault);
-        await backups.putObject(`${name}/complete.json`, Buffer.from(JSON.stringify({ vault: !!vault, dump: SEALED, keyCheck: keyCheck(backupKey, name) })));
+        await step('BACKUP_WRITE', async () => {
+          await backups.putObject(`${name}/database.dump`, sealDump(backupKey, name, await readFile(dump)));
+          if (vault) await backups.putObject(`${name}/vault.json`, vault);
+          await backups.putObject(`${name}/complete.json`, Buffer.from(JSON.stringify({ vault: !!vault, dump: SEALED, keyCheck: keyCheck(backupKey, name) })));
+        });
       } finally { await rm(folder, { recursive: true, force: true }); }
     },
     async migrate(databaseUrl) {
-      const db = await connect(databaseUrl);
-      try { await migrateUp(db); } finally { await db.close(); }
+      const db = await step('DB_CONNECT', () => connect(databaseUrl, { connectTimeoutMs: CONNECT_TIMEOUT_MS }));
+      try { await step('MIGRATE', () => migrateUp(db)); } finally { await db.close(); }
     },
     checkBackup,
     async restore({ data, backups, databaseUrl, backup }) {

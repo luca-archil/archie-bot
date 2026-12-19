@@ -12,6 +12,8 @@ export function psqlEnv(databaseUrl) {
   return {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
+    // An unpacked newer client (the release plan's pg_dump 17) needs its own libpq; without this it loads the system one.
+    ...(process.env.LD_LIBRARY_PATH ? { LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH } : {}),
     PGHOST: url.hostname.replace(/^\[|\]$/g, ''),
     PGPORT: url.port || '5432',
     PGUSER: decodeURIComponent(url.username),
@@ -23,21 +25,43 @@ export function psqlEnv(databaseUrl) {
   };
 }
 
+// What a failed tool's stderr says, as one class from a fixed list (hosting-reason.js TOOL_CLASSES). The text itself
+// can hold addresses, names or SQL, so it is only matched here, in memory, and never printed or kept.
+const STDERR_CLASSES = [
+  ['library', /symbol lookup error|undefined symbol|error while loading shared libraries/i],
+  ['version-mismatch', /version mismatch/i],
+  ['root-certificate', /root certificate/i],
+  ['tls', /\bSSL\b|\bTLS\b|certificate/i],
+  ['auth', /authentication failed|pg_hba\.conf|no password supplied/i],
+  ['connect', /could not connect|connection refused|could not translate host name|timeout expired|timed out|network is unreachable|no route to host/i],
+  ['snapshot', /snapshot/i],
+  ['permission', /permission denied|must be owner/i],
+];
+export const stderrClass = (text) => STDERR_CLASSES.find(([, pattern]) => pattern.test(text))?.[0] ?? 'other';
+const STDERR_LIMIT = 16 * 1024;
+
 export async function postgresTool(command, args, databaseUrl, { input, output, signal } = {}) {
   const child = spawn(command, args, {
     env: psqlEnv(databaseUrl),
     signal,
-    stdio: [input ? 'pipe' : 'ignore', output ? 'pipe' : 'ignore', 'ignore'],
+    stdio: [input ? 'pipe' : 'ignore', output ? 'pipe' : 'ignore', 'pipe'],
   });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { if (stderr.length < STDERR_LIMIT) stderr += String(chunk).slice(0, STDERR_LIMIT - stderr.length); });
+  let exit = null;
   const done = new Promise((resolve, reject) => {
     child.once('error', reject);
-    child.once('close', (code) => code === 0 ? resolve() : reject(new Error(`${command} failed (${code})`)));
+    child.once('close', (code) => { exit = code; return code === 0 ? resolve() : reject(new Error(`${command} failed (${code})`)); });
   });
   try {
     await Promise.all([done, input && pipeline(input, child.stdin), output && pipeline(child.stdout, output)]);
   } catch (err) {
     child.kill();
-    // Connection details and SQL diagnostics can contain sensitive data.
-    throw new Error(`${command} did not complete`, { cause: err });
+    // Connection details and SQL diagnostics can contain sensitive data: only the exit code and a class go on.
+    const error = new Error(`${command} did not complete`, { cause: err });
+    error.toolName = command;
+    error.toolExit = Number.isInteger(exit) ? exit : undefined;
+    error.toolClass = err?.code === 'ENOENT' && exit === null ? 'missing' : stderrClass(stderr);
+    throw error;
   }
 }

@@ -25,6 +25,15 @@ export const REASONS = Object.freeze([
   'SECRETS', // the typed live secrets are missing, malformed, reused or the operator key, or the settings aren't live
   'SECRETS_UPDATE', // Archil refused or did not answer the secrets update; only its status and known code are kept
   'BACKUP_KEY', // update or restore without a valid backup key (backupKey, or a test's ARCHIE_VAULT_KEY) to seal or open the database dump
+  // The update's backup and migrate steps, each on its own, so a failure says where it stopped (04984d99).
+  'DB_CONNECT', // the operator's machine could not open a database connection
+  'BACKUP_VAULT_READ', // the vault file could not be read from the data disk, or opens with another key than the settings'
+  'BACKUP_SNAPSHOT', // the read-only snapshot transaction for the dump failed
+  'BACKUP_CREDENTIALS', // an active connection's key is not in the vault file, so the pair would not restore
+  'PG_DUMP', // pg_dump did not complete
+  'BACKUP_VAULT_CHANGED', // the vault file changed while the dump was taken
+  'BACKUP_WRITE', // the sealed dump, vault copy or completion mark could not be written to the backups disk
+  'MIGRATE', // the migrations did not complete
 ]);
 
 // Archil's documented error codes (docs.archil.com API reference) and the usual HTTP ones.
@@ -47,11 +56,45 @@ export function refusal(reason, error) {
   return new HostingRefusal(reason, { cause: error }, typeof error?.message === 'string' ? error.message : undefined);
 }
 
+// Safe details, from fixed lists only: never a message, an address or SQL. Network and TLS errors from Node,
+// a Postgres SQLSTATE, a tool's exit code and the class of its stderr (pg-tools.js), or a label for the few plain
+// errors node-postgres throws while connecting.
+const NODE_CODES = new Set([
+  'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'ENOENT',
+  'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+export const TOOL_NAMES = Object.freeze(['pg_dump', 'pg_restore', 'psql']);
+export const TOOL_CLASSES = Object.freeze(['missing', 'library', 'version-mismatch', 'root-certificate', 'tls', 'auth', 'connect',
+  'snapshot', 'permission', 'other']);
+const CLIENT_MESSAGES = [
+  ['connect-timeout', /connection timeout/i],
+  ['no-tls', /does not support SSL/i],
+  ['terminated', /Connection terminated/i],
+];
+
+/** A short detail from fixed lists for the first error in the cause chain that has one, or null. */
+export function failureDetail(error) {
+  for (let e = error, depth = 0; e && typeof e === 'object' && depth < 8; e = e.cause, depth++) {
+    if (TOOL_NAMES.includes(e.toolName) && TOOL_CLASSES.includes(e.toolClass)) {
+      return `${e.toolName}${Number.isInteger(e.toolExit) ? ` exit ${e.toolExit}` : ''}, ${e.toolClass}`;
+    }
+    if (typeof e.code === 'string' && NODE_CODES.has(e.code)) return e.code;
+    if (typeof e.code === 'string' && /^[0-9A-Z]{5}$/.test(e.code) && typeof e.severity === 'string') return `SQLSTATE ${e.code}`;
+    if (!(e instanceof HostingRefusal) && typeof e.message === 'string') {
+      const label = CLIENT_MESSAGES.find(([, pattern]) => pattern.test(e.message));
+      if (label) return label[0];
+    }
+  }
+  return null;
+}
+
 /** One line for the operator: a code from REASONS, and for an Archil answer its status and known code. */
 export function describeFailure(error) {
   const reason = error instanceof HostingRefusal ? (REASONS.includes(error.reason) ? error.reason : 'RECORD_MISMATCH') : 'UNCODED';
   const answer = error instanceof HostingRefusal ? error.cause : error;
   const status = Number.isInteger(answer?.status) && answer.status >= 400 && answer.status <= 599 ? answer.status : null;
   const code = typeof answer?.code === 'string' && ARCHIL_CODES.has(answer.code.toLowerCase()) ? answer.code.toLowerCase() : null;
-  return `Reason: ${reason}${status ? ` (HTTP ${status}${code ? `, ${code}` : ''})` : ''}`;
+  const detail = status ? null : failureDetail(error);
+  return `Reason: ${reason}${status ? ` (HTTP ${status}${code ? `, ${code}` : ''})` : ''}${detail ? ` (${detail})` : ''}`;
 }
