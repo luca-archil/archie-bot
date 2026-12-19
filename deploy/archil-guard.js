@@ -8,7 +8,8 @@ const DATABASES = ['database', 'restoreDatabase'];
 const IMAGES = ['image', 'replacementImage'];
 const SERVICES = { app: 'data', keeper: 'keeperDisk' };
 const BACKUP_MEMBER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\/(database\.dump|vault\.json|complete\.json)$/;
-const PRE_MIGRATION_MARKER = /^backups\/pre-[a-f0-9]{16}\/complete\.json$/;
+// Reads only, on the data disk: a release's pre-migration marker or start failure, and a day's service log (diagnose).
+const DATA_READS = [/^backups\/pre-[a-f0-9]{16}\/(complete|failed)\.json$/, /^logs\/\d{4}-\d{2}-\d{2}\.log$/];
 const launchCommand = (command, entry) => Array.isArray(command) && command.length === 4
   && command[0] === 'node' && command[1] === 'deploy/release.js' && command[2] === entry
   && typeof command[3] === 'string' && /^[a-f0-9]{64}$/.test(command[3]);
@@ -256,6 +257,11 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       record.retainImage(previous);
       delete record.entries.image;
     },
+    // The images this record made (running, pending and retained), for a read-only diagnose by ID.
+    recordedImages() {
+      return [...record.retainedImages, ...IMAGES.map((slot) => record.entries[slot]).filter(Boolean)]
+        .map(({ id, createdAt }) => ({ id, createdAt }));
+    },
     finishImage(promote) {
       const replacement = expected('replacementImage', 'image');
       const previous = expected('image', 'image');
@@ -279,8 +285,8 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     async getDisk(slot, id) {
       const item = await disk(slot);
       required(item.id === id);
-      // On the data disk, besides the vault file, only a pre-migration backup's marker: never its dump.
-      const permittedKey = (key) => slot === 'data' && PRE_MIGRATION_MARKER.test(key) ? true
+      // On the data disk, besides the vault file, only a release's marker or failure and a day's log: never a dump.
+      const permittedKey = (key) => slot === 'data' && DATA_READS.some((pattern) => pattern.test(key)) ? true
         : slot === 'data' || slot === 'restoreDisk' ? key === 'keys.json'
         : slot === 'backups' && BACKUP_MEMBER.test(key);
       return {

@@ -12,8 +12,10 @@
 // taken; the marker still says so, so the operator can tell "nothing to back up" from "skipped".
 import { createWriteStream } from 'node:fs';
 import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { capturePair } from './backup-pair.js';
+import { failureDetail } from './hosting-reason.js';
 
 export const PRE_MIGRATION_LIMITS = Object.freeze({ connectTimeoutMs: 60_000, checkTimeoutMs: 30_000, backupTimeoutMs: 150_000, keep: 2 });
 // The longest this step can hold up a start before it throws; the health window adds it (deploy/health-check.js).
@@ -29,6 +31,7 @@ export const preMigrationFolder = (release) => {
   return `pre-${release.slice(0, 16)}`;
 };
 export const preMigrationMarkerKey = (release) => `${BACKUPS_FOLDER}/${preMigrationFolder(release)}/complete.json`;
+export const preMigrationFailedKey = (release) => `${BACKUPS_FOLDER}/${preMigrationFolder(release)}/failed.json`;
 
 async function syncPath(path) {
   const handle = await open(path, 'r');
@@ -138,3 +141,26 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
 // Only a code is ever shown: a driver message, or Node printing an error's cause, can repeat the connection string.
 const CODE = /^[A-Z][A-Z0-9_]{1,40}$/;
 export const failureCode = (error) => [error?.reason, error?.code].find((c) => CODE.test(String(c ?? ''))) ?? 'ERROR';
+
+/**
+ * Leaves why a start stopped where the operator can read it (archil.js diagnose): failed.json next to the release's
+ * marker, holding only the step, a code and a detail from fixed lists (hosting-reason.js). Never a message, an address
+ * or SQL. A later backup for the release replaces the folder, and with it this file.
+ */
+export async function recordStartFailure({ dataPath, release, step, error, clock = Date.now }) {
+  if (!['backup', 'migrate'].includes(step)) throw new Error('Unknown start step');
+  const directory = join(dataPath, BACKUPS_FOLDER);
+  const folder = join(directory, preMigrationFolder(release));
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  await chmod(directory, 0o700);
+  await chmod(folder, 0o700);
+  const failed = { release, step, reason: failureCode(error), detail: failureDetail(error), at: new Date(clock()).toISOString() };
+  const staged = join(folder, `.failed-${randomBytes(6).toString('hex')}`);
+  try {
+    await writeFile(staged, JSON.stringify(failed), { flag: 'wx', mode: 0o600 });
+    await syncPath(staged);
+    await rename(staged, join(folder, 'failed.json'));
+  } finally { await rm(staged, { force: true }).catch(() => {}); }
+  await syncPath(folder);
+  return failed;
+}

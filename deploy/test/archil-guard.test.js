@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -642,6 +642,55 @@ test('the resume run as recorded: Archil refusing the install leaves pending app
   assert.equal(after.entries.image.source, next.source);
   assert.equal(after.retainedImages.length, 1);
   assert.ok(![...f.services.values()].some(({ name }) => name === f.names.app));
+});
+
+test('diagnose reads only a recorded image\'s marker, failure and day logs, scrubbed, and changes nothing', async () => {
+  const f = fixture();
+  await f.create();
+  const reads = [];
+  const files = new Map();
+  const guard = createHostingGuard({ archil: { disks: { list: async () => [...f.disks.values()], get: async (id) => f.disks.get(id) } },
+    postgres: { list: async () => [...f.databases.values()], get: async (id) => f.databases.get(id) },
+    record: f.record, cfg: f.cfg, imageControl: f.imageControl, diskControl: {
+      async readFile(id, key) {
+        reads.push([id, key]);
+        if (!files.has(key)) throw Object.assign(new Error('missing'), { status: 404 });
+        return Buffer.from(files.get(key));
+      },
+    } });
+  const controller = createArchilDeployment({ resources: guard.deployment, record: f.record, region: f.cfg.region,
+    checkHealth: async () => true, maintenance: {} });
+  const recorded = await f.record.read();
+  const { id: imageId, createdAt } = recorded.entries.image;
+  const release = createHash('sha256').update(imageId).update(':').update('app').digest('hex');
+  const day = createdAt.slice(0, 10);
+  files.set(`backups/pre-${release.slice(0, 16)}/failed.json`, JSON.stringify({ release, step: 'backup', reason: 'ERROR',
+    detail: 'pg_dump exit 1, version-mismatch', at: '2026-12-19T07:02:00.000Z', extra: 'postgres://u:pw-secret@db:5432/x' }));
+  const log = [...Array.from({ length: 249 }, (_, n) => `line ${n}`), 'connect postgres://archie:pw-secret@db.internal:5432/archie failed xoxb-1-2-3'];
+  files.set(`logs/${day}.log`, `${log.join('\n')}\n`);
+
+  const writes = f.writes.length;
+  const result = await controller.diagnose(imageId);
+  assert.equal(f.writes.length, writes); // reads only: nothing on Archil changed
+  assert.equal(result.release, release);
+  assert.equal(result.marker, null);
+  assert.deepEqual(result.failed, { release: 'this release', step: 'backup', reason: 'ERROR', detail: 'pg_dump exit 1, version-mismatch',
+    at: '2026-12-19T07:02:00.000Z' });
+  const found = result.logs.find((entry) => entry.day === day);
+  assert.equal(found.lines.length, 200);
+  assert.equal(found.lines[0], 'line 50');
+  assert.equal(found.redacted, 1);
+  assert.doesNotMatch(JSON.stringify(result), /pw-secret|db\.internal|xoxb-/);
+  const dataId = recorded.entries.data.id;
+  assert.ok(reads.every(([id, key]) => id === dataId && /^(backups\/pre-[a-f0-9]{16}\/(complete|failed)\.json|logs\/\d{4}-\d{2}-\d{2}\.log)$/.test(key)));
+
+  await assert.rejects(controller.diagnose('f'.repeat(64)), /image recorded for this deployment/);
+  const data = await guard.deployment.getDisk('data', dataId);
+  for (const key of [`backups/pre-${release.slice(0, 16)}/database.dump`, `backups/pre-${release.slice(0, 16)}/vault.json`,
+    'logs/app.log', 'logs/../keys2.json', `logs/${day}.log/x`]) {
+    await assert.rejects(data.getObject(key), /does not match its creation record/, key);
+  }
+  await assert.rejects(data.putObject(`logs/${day}.log`, Buffer.from('x')), /does not match its creation record/);
 });
 
 const refusedBeforeRequest = async (f) => {

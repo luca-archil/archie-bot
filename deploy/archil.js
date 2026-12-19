@@ -3,8 +3,9 @@ import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { HostingRefusal } from './hosting-reason.js';
+import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
-import { preMigrationMarkerKey } from './pre-migration-backup.js';
+import { preMigrationFailedKey, preMigrationMarkerKey } from './pre-migration-backup.js';
 
 
 const dataPath = '/mnt/archil';
@@ -38,11 +39,12 @@ export function checkPreMigrationMarker(bytes, release) {
   const marker = JSON.parse(Buffer.from(bytes).toString('utf8'));
   if (marker?.release !== release || !Array.isArray(marker.pending)) throw new Error('Pre-migration marker is not this release\'s');
   if (marker.pending.length && !(marker.dump === true && Number.isInteger(marker.dumpBytes) && marker.dumpBytes > 0)) {
-    throw new Error('Migrations were pending without a pre-migration backup');
+    throw Object.assign(new Error('Migrations were pending without a pre-migration backup'), { code: 'MARKER_NO_DUMP' });
   }
   return marker;
 }
 
+const safeTime = (at) => typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(at) ? at : null;
 const revision = (id, phase) => createHash('sha256').update(id).update(':').update(phase).digest('hex');
 const command = (entry, build) => ['node', 'deploy/release.js', entry, build];
 const imageRef = (source) => {
@@ -170,21 +172,33 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     // No database connection from here (the operator's outbound path doesn't carry Postgres): the new image backs up
     // and migrates its own database when it starts (pre-migration-backup.js, migrate-on-start.js). Here we only read
     // the backup's marker on the data disk, never the dump.
+    // Each step names itself, so a rollback says where the update stopped; the step code is all the CLI prints.
+    let step = 'UPDATE_APP';
+    let failure;
     try {
       if (app.imageId !== value.replacementImage) await resources.updateApp({
         imageId: value.replacementImage, command: command('start', revision(value.replacementImage, 'app')),
       });
-      if (await ready(value, 'app', value.replacementImage, 'start', 'app') !== origin) throw new Error('Service address changed');
-      checkPreMigrationMarker(await data.getObject(preMigrationMarkerKey(revision(value.replacementImage, 'app'))),
-        revision(value.replacementImage, 'app'));
-    } catch {
+      step = 'READY_TIMEOUT';
+      const address = await ready(value, 'app', value.replacementImage, 'start', 'app');
+      step = 'ADDRESS';
+      if (address !== origin) throw new Error('Service address changed');
+      step = 'MARKER_MISSING';
+      const marker = await data.getObject(preMigrationMarkerKey(revision(value.replacementImage, 'app')));
+      step = 'MARKER_INVALID';
+      checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'));
+    } catch (error) {
+      if (step === 'MARKER_INVALID' && error?.code === 'MARKER_NO_DUMP') step = 'MARKER_NO_DUMP';
+      failure = new HostingRefusal(step, { cause: error }, 'Update failed and the old image was restored');
+    }
+    if (failure) {
       await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app')) });
       if (await ready(value, 'app', value.image, 'start', 'app') !== origin) throw new Error('Rollback service address changed');
       resources.finishImage(false);
       delete value.replacementImage;
       delete value.replacementSource;
       await record.write(value);
-      throw new Error('Update failed and the old image was restored');
+      throw failure;
     }
     value.source = pinned;
     value.image = value.replacementImage;
@@ -298,5 +312,50 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { adopted: evidence };
   }
 
-  return { create, update, status, restore, clearPending, adoptPending, setSecrets };
+  // Read-only: why a release stopped. For an image this record made, it reads that release's pre-migration marker and
+  // start failure (codes only) and the last lines of the service log on the data disk, scrubbed (log-scan.js). Never
+  // the dump or the vault, and nothing is written.
+  async function diagnose(imageId) {
+    const value = await record.read();
+    if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
+    const image = resources.recordedImages().find((item) => item.id === imageId);
+    if (!image) throw new Error('Diagnose takes an image recorded for this deployment');
+    const release = revision(image.id, 'app');
+    const data = await getDisk(value, 'data');
+    const read = async (key) => {
+      try { return Buffer.from(await data.getObject(key)).toString('utf8'); } catch (error) {
+        if (error?.status === 404) return null;
+        throw error;
+      }
+    };
+    const json = (text, pick) => {
+      if (text === null) return null;
+      try { return pick(JSON.parse(text)); } catch { return { unreadable: true }; }
+    };
+    const marker = json(await read(preMigrationMarkerKey(release)), (m) => ({
+      release: m.release === release ? 'this release' : 'another release',
+      pending: Array.isArray(m.pending) ? m.pending.filter((v) => /^[0-9A-Za-z_.-]{1,40}$/.test(String(v))).map(String) : null,
+      dump: m.dump === true, dumpBytes: Number.isInteger(m.dumpBytes) ? m.dumpBytes : null, vault: m.vault === true,
+      createdAt: safeTime(m.createdAt),
+    }));
+    const failed = json(await read(preMigrationFailedKey(release)), (f) => ({
+      release: f.release === release ? 'this release' : 'another release',
+      step: ['backup', 'migrate'].includes(f.step) ? f.step : null,
+      reason: /^[A-Z][A-Z0-9_]{1,40}$/.test(String(f.reason)) ? f.reason : null,
+      detail: typeof f.detail === 'string' && /^[\w ,.-]{1,80}$/.test(f.detail) ? f.detail : null,
+      at: safeTime(f.at),
+    }));
+    // The service writes one log a day (start.js): the day the image was made and the next.
+    const made = Date.parse(image.createdAt);
+    const days = Number.isFinite(made) ? [0, 1].map((n) => new Date(made + n * 86_400_000).toISOString().slice(0, 10))
+      .filter((day) => day <= new Date().toISOString().slice(0, 10)) : [new Date().toISOString().slice(0, 10)];
+    const logs = [];
+    for (const day of days) {
+      const text = await read(`logs/${day}.log`);
+      logs.push(text === null ? { day, found: false } : { day, found: true, ...scrubbedTail(text, 200) });
+    }
+    return { image: image.id, release, marker, failed, logs };
+  }
+
+  return { create, update, status, restore, clearPending, adoptPending, setSecrets, diagnose };
 }

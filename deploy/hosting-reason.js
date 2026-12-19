@@ -34,6 +34,13 @@ export const REASONS = Object.freeze([
   'BACKUP_VAULT_CHANGED', // the vault file changed while the dump was taken
   'BACKUP_WRITE', // the sealed dump, vault copy or completion mark could not be written to the backups disk
   'MIGRATE', // the migrations did not complete
+  // Where an update stopped before it rolled back (release 157db070 failed as UNCODED).
+  'UPDATE_APP', // Archil refused or did not finish switching the app to the new image
+  'READY_TIMEOUT', // the new image never answered its health check within the window
+  'ADDRESS', // the app's address changed during the update
+  'MARKER_MISSING', // the new image's pre-migration marker is not on the data disk
+  'MARKER_INVALID', // the marker belongs to another release or cannot be read as one
+  'MARKER_NO_DUMP', // migrations were pending and the marker shows no dump
 ]);
 
 // Archil's documented error codes (docs.archil.com API reference) and the usual HTTP ones.
