@@ -858,6 +858,43 @@ test('live updates and restores need the settings\' own backup key, since ARCHIE
   assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, backupKey, env: { ...images, SLACK_APP_ID: `A${backupKey}` } })), /Invalid/);
 });
 
+test('tools: ARCHIE_TOOLS_PEOPLE comes only from the settings, only for allowed people, is shown in the plan and resent by secrets', async () => {
+  const { LIVE_SECRETS } = await import('../archil-plan.js');
+  const images = { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID };
+  const base = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64') };
+  const env = (tools, allowed = 'slack:U0LUCA,slack:U0OTHER') => ({ ...images, ARCHIE_ALLOWED_PEOPLE: allowed, SLACK_APP_ID: 'A0FIXTURE',
+    ...(tools === undefined ? {} : { ARCHIE_TOOLS_PEOPLE: tools }) });
+  const parse = (e) => parseHostingSettings(JSON.stringify({ ...base, env: e }));
+  for (const tools of ['slack:U0LUCA', 'slack:U0LUCA,slack:U0OTHER', '']) {
+    assert.equal(parse(env(tools)).env.ARCHIE_TOOLS_PEOPLE, tools);
+  }
+  for (const [tools, allowed] of [['all', undefined], ['*', undefined], ['slack:U0STRANGER', undefined], ['slack:U0LUCA,slack:U0LUCA', undefined],
+    ['slack:U0LUCA,', undefined], [' slack:U0LUCA', undefined], ['slack:U0LUCA slack:U0OTHER', undefined], ['slack:U0LUCA', ''],
+    ['slack:U0LUCA', 'slack:U0OTHER'], ['slack:u0luca', 'slack:u0luca'], ['U0LUCA', 'U0LUCA']]) {
+    assert.throws(() => parse(env(tools, allowed)), /Invalid private hosting settings/, `${tools} / ${allowed}`);
+  }
+  assert.throws(() => parseHostingSettings(JSON.stringify({ ...FIXTURE, healthOnly: true, env: { ARCHIE_TOOLS_PEOPLE: '' } })), /Invalid/);
+
+  const on = { ...base, env: env('slack:U0LUCA') };
+  const f = fixture(on);
+  const plan = (cfg, state = {}) => hostingPlan({ action: 'create', cfg, state, recordFile: '/private/live.json', revision: 'fixture' });
+  assert.deepEqual(plan(on).toolsPeople, ['slack:U0LUCA'], 'approvers see who gets tools');
+  assert.equal('toolsPeople' in plan({ ...base, env: env(undefined) }), false, 'a plan without it keeps its output');
+  assert.deepEqual(plan({ ...base, env: env('') }).toolsPeople, [], 'empty is shown as nobody');
+  assert.notEqual(plan(on).fingerprint, plan({ ...on, env: env('slack:U0LUCA,slack:U0OTHER') }).fingerprint);
+
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  assert.equal(app.env.ARCHIE_TOOLS_PEOPLE, 'slack:U0LUCA');
+  const secrets = {
+    ARCHIL_API_KEY: `key-${'r'.repeat(40)}`, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64'),
+    SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16), SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture',
+  };
+  assert.deepEqual(Object.keys(secrets).sort(), [...LIVE_SECRETS].sort());
+  await f.deployment().controller.setSecrets(secrets);
+  assert.equal(app.env.ARCHIE_TOOLS_PEOPLE, 'slack:U0LUCA', 'the secrets update resends it from the settings');
+});
+
 test('secrets: one update resends the full environment create set, plus the five typed secrets, on the running revision', async () => {
   const { LIVE_SECRETS, liveSecretProblem } = await import('../archil-plan.js');
   const sealKey = randomBytes(32).toString('base64');

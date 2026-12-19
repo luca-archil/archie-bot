@@ -10,8 +10,20 @@ const LIVE_NAMES = Object.freeze({
 const SERVICE_ENV = new Set([
   'ARCHIE_VAULT_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID',
+  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE',
 ]);
+// Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
+// may already use this archie: the plan shows the list, so approving it is approving who gets tools.
+const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
+// Empty means nobody. Turning tools off sets it empty rather than leaving it out: if Archil merges env, a missing name
+// would keep the old list.
+const peopleOf = (value) => (value ? value.split(',') : []);
+function toolsPeopleProblem(env) {
+  if (env.ARCHIE_TOOLS_PEOPLE === undefined) return false;
+  const tools = peopleOf(env.ARCHIE_TOOLS_PEOPLE);
+  const allowed = new Set(peopleOf(env.ARCHIE_ALLOWED_PEOPLE).filter((p) => PERSON.test(p)));
+  return !tools.every((p) => PERSON.test(p) && allowed.has(p)) || new Set(tools).size !== tools.length;
+}
 // The sandbox image that passed the hard gate in security run 2. Run 3 covers the same runtime-cc and sandbox files
 // (unchanged since 77cfef8); live create waits for run 3. Bots run on this image only; another needs a new gate run.
 export const GATE_PASSED_IMAGE_ID = '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109';
@@ -81,6 +93,7 @@ export function parseHostingSettings(raw) {
           || !text(cfg.registryAuth.username) || !text(cfg.registryAuth.password)))
         || !only(cfg.env, SERVICE_ENV) || !Object.values(cfg.env).every((v) => typeof v === 'string'
           && !/[\r\n\0]/.test(v) && !includesArchilKey(v))
+        || toolsPeopleProblem(cfg.env)
         || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey))
         || !['live', 'test'].includes(cfg.mode)
         || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
@@ -254,6 +267,8 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     runtime: cfg.healthOnly ? 'health-only: no Archil key in the service'
       : consoleHeld(cfg) ? 'none sent: Luca types the runtime key and secrets in the Archil console' : 'runtime Archil key in the service',
     sandboxImage: cfg.env.ARCHIE_SANDBOX_IMAGE_ID ?? 'none: bots stay off',
+    // Only when set, so plans without it keep their output.
+    ...(cfg.env.ARCHIE_TOOLS_PEOPLE !== undefined ? { toolsPeople: peopleOf(cfg.env.ARCHIE_TOOLS_PEOPLE) } : {}),
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
     ...(['update', 'restore'].includes(action) ? { backupSeal: cfg.backupKey !== undefined ? 'its own backup key' : 'ARCHIE_VAULT_KEY (test only)' } : {}),
