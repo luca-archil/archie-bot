@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +22,17 @@ const FIXTURE = {
 };
 const CREATED = '2026-12-16T00:00:00.000Z';
 const notFound = () => Object.assign(new Error('not found'), { status: 404 });
+
+// Seals a vault entry as apps/web/src/vault.js does.
+function vaultWith(vaultKey, entries) {
+  const out = {};
+  for (const [name, value] of Object.entries(entries)) {
+    const iv = randomBytes(12);
+    const c = createCipheriv('aes-256-gcm', Buffer.from(vaultKey, 'base64'), iv).setAAD(Buffer.from(name));
+    out[name] = Buffer.concat([iv, c.update(value, 'utf8'), c.final(), c.getAuthTag()]).toString('base64');
+  }
+  return Buffer.from(JSON.stringify(out));
+}
 
 function fixture(overrides = {}) {
   const cfg = { ...FIXTURE, ...overrides };
@@ -79,13 +90,19 @@ function fixture(overrides = {}) {
     async list() { return [...disks.values()]; },
     async get(id) { return read(disks, id); },
   } };
+  const files = new Map(); // what the data disk's files read as: absent means '{}', null means none (404)
   const fenced = [];
   const fence = { async hold(untilMs) { fenced.push(untilMs); } };
   const diskControl = {
     // Stands in for Archil's own list, read apart from the SDK's.
     async listServices(id) { return read(disks, id).serviceRecords().map((item) => ({ id: item.id, name: item.name })); },
     // Files go through the control host, never S3: a read, and one exec per piece of a write (one for these).
-    async readFile(id) { read(disks, id); return Buffer.from('{}'); },
+    async readFile(id, key) {
+      read(disks, id);
+      if (!files.has(key)) return Buffer.from('{}');
+      if (files.get(key) === null) throw Object.assign(new Error('Archil did not return the file (HTTP 404)'), { status: 404 });
+      return files.get(key);
+    },
     async exec(id, command) {
       read(disks, id);
       assert.ok(fenced.length > 0, 'the fence is raised before a piece leaves');
@@ -126,7 +143,7 @@ function fixture(overrides = {}) {
   };
 
   return {
-    cfg, names, disks, databases, images, services, writes, record, storage, imageControl, deployment,
+    cfg, names, disks, databases, images, services, writes, record, storage, imageControl, deployment, files,
     failOn: (write) => { failAt = write; },
     loseImagePoll() { loseImagePoll = true; },
     refuseDiskCreate() { refuseDiskCreate = true; },
@@ -1048,6 +1065,21 @@ test('secrets: one update resends the full environment create set, plus the five
   assert.equal(app.imageId, created.imageId);
   assert.deepEqual(app.command, created.command);
 
+  // A vault file exists and the typed key doesn't open it: refused before any change at Archil.
+  const sealed = vaultWith(secrets.ARCHIE_VAULT_KEY, { 'tool:1:linear': 'token' });
+  f.files.set('keys.json', sealed);
+  const other = { ...secrets, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64') };
+  const writesBefore = f.writes.length;
+  await assert.rejects(f.deployment().controller.setSecrets(other), (error) => error.reason === 'SECRETS' && !error.message.includes(other.ARCHIE_VAULT_KEY));
+  assert.equal(f.writes.length, writesBefore, 'no Archil change');
+  assert.equal(app.env.ARCHIE_VAULT_KEY, secrets.ARCHIE_VAULT_KEY);
+  assert.equal(await f.deployment().controller.readVault(), sealed);
+  await f.deployment().controller.setSecrets(secrets);
+  f.files.set('keys.json', null);
+  assert.equal(await f.deployment().controller.readVault(), null, 'no vault file yet reads as none');
+  await f.deployment().controller.setSecrets(other);
+  assert.equal(app.env.ARCHIE_VAULT_KEY, other.ARCHIE_VAULT_KEY, 'with no vault file, any well-formed key');
+
   // Anything missing, malformed, reused, extra or the operator key is refused by name, and nothing is sent.
   const after = f.writes.length;
   for (const [change, name] of [
@@ -1120,6 +1152,53 @@ test('secrets input: hidden prompts re-ask a malformed value, and the one-time f
   await assert.rejects(fetch(`http://127.0.0.1:${port}/`), 'closed after one use');
   await assert.rejects(secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'abcd1234ef', timeoutMs: 20, log: () => {} }), /timed out/);
 
+  // The page's script sends the form and stays put on a refusal: the answer names the field to type again, never a value.
+  const kept = [];
+  const keptForm = secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'abcd1234ef', makeable: ['A'], log: (l) => kept.push(l) });
+  await new Promise((r) => setTimeout(r, 50));
+  const keptAt = `http://127.0.0.1:${Number(/port (\d+)/.exec(kept[0])[1])}/`;
+  const shown = await fetch(keptAt);
+  const html = await shown.text();
+  const nonce = /script-src 'nonce-([^']+)'/.exec(shown.headers.get('content-security-policy'))[1];
+  assert.match(shown.headers.get('content-security-policy'), /connect-src 'self'/);
+  const script = new RegExp(`<script nonce="${nonce.replace(/[+/=]/g, (c) => `\\${c}`)}">([\\s\\S]*)</script>`).exec(html)?.[1];
+  assert.ok(script, 'the script carries the nonce the policy allows');
+  assert.doesNotThrow(() => new Function(script), 'the script parses');
+  // Run the script against a stand-in page: a refusal empties only the named field; the make button fills in a key.
+  const field = (name, value) => ({ name, value, type: 'password', focused: false, focus() { this.focused = true; } });
+  const inputs = { code: field('code', 'abcd1234ef'), A: field('A', 'typed-a'), B: field('B', 'typed-b') };
+  const handlers = {};
+  const sendButton = { disabled: false };
+  const makeButton = { dataset: { make: 'A' }, addEventListener: (_, fn) => { handlers.make = fn; } };
+  const formEl = { elements: { namedItem: (n) => inputs[n] }, querySelector: () => sendButton, addEventListener: (_, fn) => { handlers.submit = fn; }, remove() { this.removed = true; } };
+  const noteEl = { textContent: '' };
+  const madeNote = { hidden: true };
+  let reply = { field: 'B', note: 'B again' };
+  const doc = { querySelector: () => formEl, querySelectorAll: () => [makeButton], getElementById: (id) => (id === 'note' ? noteEl : madeNote) };
+  new Function('document', 'fetch', 'FormData', 'crypto', 'btoa', script)(doc, async () => ({ json: async () => reply }), function FormData() {}, crypto, btoa);
+  await handlers.submit({ preventDefault() {} });
+  assert.deepEqual([inputs.code.value, inputs.A.value, inputs.B.value, inputs.B.focused, noteEl.textContent, sendButton.disabled], ['abcd1234ef', 'typed-a', '', true, 'B again', false]);
+  handlers.make();
+  assert.match(inputs.A.value, /^[A-Za-z0-9+/]{43}=$/);
+  assert.equal(madeNote.hidden, false);
+  reply = { note: 'Received.', closed: true };
+  await handlers.submit({ preventDefault() {} });
+  assert.ok(formEl.removed, 'a sent form leaves the page');
+  assert.match(html, /data-make="A"/);
+  assert.doesNotMatch(html, /data-make="B"/);
+  const made = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+  assert.match(made, /^[A-Za-z0-9+/]{43}=$/, 'a key made the way the page makes it has the form the vault key check wants');
+  const ask = async (body) => { const r = await fetch(keptAt, { method: 'POST', headers: { accept: 'application/json' }, body: new URLSearchParams(body) }); return [r.status, r.headers.get('content-type'), await r.text()]; };
+  const [wrongStatus, wrongType, wrong] = await ask({ code: 'wrong-code', A: 'good-a', B: 'good-b' });
+  assert.deepEqual([wrongStatus, wrongType, JSON.parse(wrong).field], [403, 'application/json', 'code']);
+  const [badStatus, , badAnswer] = await ask({ code: 'abcd1234ef', A: 'good-a', B: 'bad' });
+  assert.deepEqual([badStatus, JSON.parse(badAnswer).field], [400, 'B']);
+  assert.match(JSON.parse(badAnswer).note, /other entries are still here/);
+  assert.doesNotMatch(wrong + badAnswer, /good|"bad|bad"/, 'no value in an answer');
+  const [okStatus, , okAnswer] = await ask({ code: 'abcd1234ef', A: 'good-a', B: 'good-b' });
+  assert.deepEqual([okStatus, JSON.parse(okAnswer).closed], [200, true]);
+  assert.deepEqual(await keptForm, { A: 'good-a', B: 'good-b' });
+
   // Without a code given, the form makes a fresh random one and writes it only to the runner's log.
   const { newFormCode } = await import('../secret-input.js');
   assert.notEqual(newFormCode(), newFormCode());
@@ -1138,4 +1217,36 @@ test('secrets input: hidden prompts re-ask a malformed value, and the one-time f
   assert.match(await (await ownPost({ code: 'guess-3-xxxxxx', A: 'good-a', B: 'good-b' })).text(), /Too many wrong codes/);
   await assert.rejects(ownForm, /too many wrong codes/);
   await assert.rejects(ownPost({ code: ownCode, A: 'good-a', B: 'good-b' }), 'closed for good');
+});
+
+test('secrets: the vault key rules follow the live vault file: no file offers a new key, a file needs the key that opens it', async () => {
+  const { vaultKeyRules } = await import('../archil-maintenance.js');
+  const { secretsFromForm } = await import('../secret-input.js');
+  const key = randomBytes(32).toString('base64');
+  const wrong = randomBytes(32).toString('base64');
+  const shape = () => null;
+  // (2) No vault file: the button shows, and any well-formed key passes.
+  const fresh = vaultKeyRules(null, shape);
+  assert.deepEqual(fresh.form, { makeable: ['ARCHIE_VAULT_KEY'] });
+  assert.equal(fresh.check({ ARCHIE_VAULT_KEY: wrong }), null);
+  // (1) A vault file and a wrong key: refused by name. (3) The right key passes, with no button.
+  const kept = vaultKeyRules(vaultWith(key, { 'tool:1:linear': 'token', 'tool:1:notion': 'other' }), shape);
+  assert.equal(kept.check({ ARCHIE_VAULT_KEY: wrong }), 'ARCHIE_VAULT_KEY');
+  assert.equal(kept.check({ ARCHIE_VAULT_KEY: undefined }), 'ARCHIE_VAULT_KEY');
+  assert.equal(kept.check({ ARCHIE_VAULT_KEY: key }), null);
+  assert.equal('makeable' in kept.form, false);
+  assert.equal(vaultKeyRules(null, () => 'SLACK_BOT_TOKEN').check({ ARCHIE_VAULT_KEY: key }), 'SLACK_BOT_TOKEN', 'the shape check comes first');
+  // The form with a vault file: the hint, no make button; a wrong key is refused by name and nothing resolves.
+  const lines = [];
+  const pending = secretsFromForm(['ARCHIE_VAULT_KEY'], kept.check, { ...kept.form, port: 0, host: '127.0.0.1', code: 'abcd1234ef', log: (l) => lines.push(l) });
+  await new Promise((r) => setTimeout(r, 50));
+  const at = `http://127.0.0.1:${Number(/port (\d+)/.exec(lines[0])[1])}/`;
+  const html = await (await fetch(at)).text();
+  assert.match(html, /already has a vault key/);
+  assert.doesNotMatch(html, /data-make="/);
+  const post = (k) => fetch(at, { method: 'POST', headers: { accept: 'application/json' }, body: new URLSearchParams({ code: 'abcd1234ef', ARCHIE_VAULT_KEY: k }) });
+  const refused = await post(wrong);
+  assert.deepEqual([refused.status, (await refused.json()).field], [400, 'ARCHIE_VAULT_KEY']);
+  assert.equal((await post(key)).status, 200);
+  assert.deepEqual(await pending, { ARCHIE_VAULT_KEY: key });
 });
