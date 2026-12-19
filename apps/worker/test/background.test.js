@@ -26,6 +26,9 @@ const inserted = async (sql, params) => { await pause(2); return (await one(sql,
 async function start(t, { steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10 } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')");
   await db.query("UPDATE chores SET status = 'failed' WHERE status IN ('queued', 'running')");
+  // An earlier test's wakes stay due. A watch left behind would make this worker's due picker fetch a real page,
+  // and while that fetch is out it picks nothing else: on CI, the resumed one-shot then waited past `until`.
+  await db.query('UPDATE triggers SET enabled = false WHERE enabled');
   const posted = [];
   const put = (how) => async (to, text) => { await sending?.(text); posted.push({ how, to: to.channelId ?? to.externalUserId, text }); return { channelId: to.channelId, messageId: String(posted.length) }; };
   const discord = { name: 'discord', parts: (x) => x.match(/[\s\S]{1,20}/g) ?? [''], reply: put('reply'), post: put('post'), dm: put('dm'), edit: put('edit') };
