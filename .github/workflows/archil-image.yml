@@ -20,7 +20,7 @@ jobs:
           network=archie-image-check
           db=archie-image-db
           app=archie-image-app
-          trap 'docker rm -f "$app" "$db" >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true' EXIT
+          trap 'docker rm -f "$app" "$db" "$db-18" "$db-19" >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true' EXIT
           docker network create "$network"
           # archie connects to a database on another machine only with TLS, so this one has it (the image's self-signed
           # certificate). The URL below names no sslmode: that checks archie's own default, require.
@@ -33,7 +33,19 @@ jobs:
           docker exec "$db" pg_isready -h 127.0.0.1
           export DATABASE_URL="postgresql://postgres:fixture@$db:5432/postgres"
           docker run --rm --network "$network" -e DATABASE_URL archie-host:check npm run migrate
-          docker run --rm archie-host:check sh -ec 'flock --version; pg_dump --version'
+          docker run --rm archie-host:check sh -ec 'flock --version; pg_dump --version; pg_dump --version | grep -q " 19\."'
+          # The image's pg_dump has to back up a server newer than 17 (live refused 17 with "version mismatch"): a custom-format
+          # dump, as the pre-migration backup takes, from an 18 and a 19 server.
+          for major in 18 19; do
+            docker run -d --name "$db-$major" --network "$network" -e POSTGRES_PASSWORD=fixture "public.ecr.aws/docker/library/postgres:$major"
+            for attempt in {1..30}; do
+              if docker exec "$db-$major" pg_isready -h 127.0.0.1 >/dev/null; then break; fi
+              sleep 1
+            done
+            docker run --rm --network "$network" -e PGPASSWORD=fixture archie-host:check \
+              pg_dump --format=custom --no-password -h "$db-$major" -U postgres -d postgres -f /dev/null
+            docker rm -f "$db-$major" >/dev/null
+          done
           docker run -d --name "$app" --network "$network" -e DATABASE_URL -p 127.0.0.1::8080 archie-host:check
           address=$(docker port "$app" 8080/tcp)
           for attempt in {1..30}; do

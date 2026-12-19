@@ -1,8 +1,16 @@
 FROM public.ecr.aws/docker/library/node:22-trixie-slim
 
-# pg_dump can back up a server of the same or an older major version.
+# pg_dump can back up a server of the same or an older major version, and refuses a newer one ("version mismatch":
+# release b3d3f8aa, live is newer than 17). Debian trixie ships only 17, so the client comes from the PostgreSQL
+# project's own apt repository, signed by its key kept in this repo (fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8).
+# 19 is the newest major: it backs up and restores servers from 9.2 through 19.
+COPY deploy/pgdg.asc /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates postgresql-client-17 util-linux \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main' \
+      > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-19 util-linux \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
