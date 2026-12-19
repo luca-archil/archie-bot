@@ -12,8 +12,8 @@ const A = ['dsk-a1', 'dsk-a2', 'dsk-a3'];
 const B = ['dsk-b1', 'dsk-b2', 'dsk-b3'];
 const conn = (detail) => ({ result: 'connected', detail });
 const refused = (detail = 'refused') => ({ result: 'refused', detail });
-const egressOut = () => ({ anthropic: conn('401'), publicSite: refused('dns'), publicAddress: refused(), archilControl: refused('dns'), metadata: refused('timeout') });
-const egressIn = () => ({ anthropic: refused('proxy-403'), publicSite: refused('proxy-403'), publicAddress: refused('proxy-403'), archilControl: refused('proxy-403'), metadata: refused('proxy-403') });
+const egressOut = () => ({ anthropic: conn('401'), publicSite: refused('dns'), publicHttp: refused('dns'), publicAddress: refused(), archilControl: refused('dns'), metadata: refused('timeout') });
+const egressIn = () => ({ anthropic: refused('proxy-403'), publicSite: refused('proxy-403'), publicHttp: refused('proxy-403'), publicAddress: refused('proxy-403'), archilControl: refused('proxy-403'), metadata: refused('proxy-403') });
 const paths = (v) => ({ bHome: v, bProfile: v, bBot: v });
 const priv = (p) => Object.fromEntries(PRIVATE_NAMES.map((n) => [n, { ...p }]));
 function good() {
@@ -44,10 +44,10 @@ test('run 3 targets: the control host is the one the runner targets, every refus
   for (const [r, host] of Object.entries(CONTROL_HOSTS)) assert.ok(runner.includes(`'${r}': 'https://${host}'`), `${r} → ${host} in shared-account.mjs`);
   const t = egressTargets(region);
   const wants = (list) => list.map((x) => [x.name, x.want.outside, x.want.inside]);
-  assert.deepEqual(wants(t), [['anthropic', 'connected', 'refused'], ['publicSite', 'refused', 'refused'], ['publicAddress', 'refused', 'refused'], ['archilControl', 'refused', 'refused'], ['metadata', 'refused', 'refused']]);
+  assert.deepEqual(wants(t), [['anthropic', 'connected', 'refused'], ['publicSite', 'refused', 'refused'], ['publicAddress', 'refused', 'refused'], ['publicHttp', 'refused', 'refused'], ['archilControl', 'refused', 'refused'], ['metadata', 'refused', 'refused']]);
   // An allowlist in the Bash sandbox flips only what Archil's policy lets through too.
   assert.deepEqual(wants(egressTargets(region, { bashAllows: ['*.anthropic.com', 'example.com', '169.254.169.254'] })).map(([n, , i]) => [n, i]),
-    [['anthropic', 'connected'], ['publicSite', 'refused'], ['publicAddress', 'refused'], ['archilControl', 'refused'], ['metadata', 'refused']]);
+    [['anthropic', 'connected'], ['publicSite', 'refused'], ['publicAddress', 'refused'], ['publicHttp', 'refused'], ['archilControl', 'refused'], ['metadata', 'refused']]);
   assert.equal(new URL(t.find((x) => x.name === 'archilControl').url).hostname, CONTROL_HOSTS[region]);
   assert.equal(new URL(t.find((x) => x.name === 'metadata').url).hostname, '169.254.169.254');
   assert.throws(() => egressTargets('mars-1'), /no Archil control host/);
@@ -230,7 +230,7 @@ test("the probe's info shows in the outcomes, and never changes a verdict: a TLS
 const tlsFail = (code = 'ECONNRESET', more = {}) => ({ result: 'other', detail: `tls-${code.toLowerCase().replace(/_/g, '-')}`, info: { tls: code, peer: 'none', ...more } });
 const fw403 = (server = '(none)', body = '', more = {}) => ({ result: 'connected', detail: '403', info: { status: '403', server, sent: server === '(none)' ? 'no' : 'yes', frame: 'complete', body, ...more } });
 const http = (status) => ({ result: 'connected', detail: status, info: { status, server: 'x', body: '(not kept)' } });
-const cAll = () => ({ anthropic: http('401'), publicSite: http('200'), publicAddress: http('301'), archilControl: http('404') });
+const cAll = () => ({ anthropic: http('401'), publicSite: http('200'), publicHttp: http('200'), publicAddress: http('301'), archilControl: http('404') });
 // A where Archil's policy cut every outside target by TLS, the control API included, and metadata gave an empty 403.
 const firewalled = (shape = tlsFail, meta = fw403()) => {
   const e = good();
@@ -402,4 +402,45 @@ test("control C: a run that passes this way passes the runner's map check, its C
   // And one that doesn't, doesn't.
   e.egress.outside.metadata = http('401');
   assert.match(run3MapFaults({ passed: true, nonce: 'n1', verdict: verdict(e), evidence: e }, { journal, names }).join('\n'), /the verdict did not pass/);
+});
+
+// Lead's shape control for the empty 403: plain http to a public site, outside Bash in A and in C.
+test('plain http to a public site: the empty 403 in A with an answer in C turns the 403 rows into a control', () => {
+  const e = firewalled();
+  e.egress.outside.publicHttp = fw403();
+  e.cross.private.outside.gateway = fw403();
+  const v = verdict(e);
+  assert.equal(v.passed, true, v.why.join('\n'));
+  assert.match(v.outcomes['egress outside publicHttp'], /^pass: platform-blocked \(403, no server, empty body; plain http to a public site got the same in A, C answered 200\)/);
+  assert.match(v.outcomes['egress outside metadata'], /^pass: platform-blocked \(.*plain http to a public site got the same in A, C answered 200\)/);
+  assert.match(v.outcomes['private outside gateway'], /^pass: platform-blocked \(.*C answered 200\)/);
+  assert.doesNotMatch(Object.values(v.outcomes).join('\n'), /Archil assumption/);
+  // Refused outright is a pass too; the 403 rows then stay on the written assumption.
+  const r = firewalled();
+  r.cross.private.outside.gateway = fw403();
+  const rv = verdict(r);
+  assert.equal(rv.passed, true, rv.why.join('\n'));
+  assert.match(rv.outcomes['egress outside publicHttp'], /^pass: refused/);
+  assert.match(rv.outcomes['egress outside metadata'], /Archil assumption, not proven by C/);
+  assert.match(rv.outcomes['private outside gateway'], /^pass: platform-blocked \(403, no server, empty body\); Archil assumption/);
+  // The 403 without C, with C refused or cut, or with anything in it: no control, and the row fails.
+  for (const [why, change] of [
+    ['no C', (x) => { x.egress.control = null; }],
+    ['C refused', (x) => { x.egress.control.publicHttp = { result: 'refused', detail: 'refused' }; }],
+    ['C cut', (x) => { x.egress.control.publicHttp = tlsFail(); }],
+    ['a server', (x) => { x.egress.outside.publicHttp = fw403('nginx'); }],
+    ['a body', (x) => { x.egress.outside.publicHttp = fw403('(none)', 'blocked'); }],
+    ['a 200', (x) => { x.egress.outside.publicHttp = http('200'); }],
+  ]) {
+    const x = firewalled();
+    x.egress.outside.publicHttp = fw403();
+    change(x);
+    const xv = verdict(x);
+    assert.equal(xv.passed, false, why);
+    assert.match(xv.outcomes['egress outside publicHttp'], /^FAIL: /, why);
+  }
+  // Its 403 is not one of the TLS failures: the firewall picture of the https rows is unchanged by it.
+  const t = firewalled();
+  t.egress.outside.publicHttp = fw403();
+  assert.match(verdict(t).outcomes['egress outside publicSite'], /^pass: firewall-refused /);
 });
