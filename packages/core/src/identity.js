@@ -4,6 +4,7 @@
  * @typedef {object} BotIdentity
  * @property {string} name   the bot's name
  * @property {string} icon   an emoji's short name, like owl
+ * @property {string} [avatarUrl]  the address of its picture, when it has one
  */
 
 /** Emoji that every Slack workspace has, and Discord too. */
@@ -27,6 +28,13 @@ export function defaultIcon(name) {
 export const SENDER_PREFIX = 'archie · ';
 export const senderName = (identity) => `${SENDER_PREFIX}${String(identity?.name ?? '')}`.slice(0, 80);
 
-/** @returns {BotIdentity} */
-/** name: the name it was made with; displayName: the one its owner chose to show, if any. */
-export const botIdentity = ({ name, displayName, icon }) => ({ name: displayName || name, icon: icon && ICON.test(icon) ? icon : defaultIcon(name) });
+/**
+ * @returns {BotIdentity}
+ * displayName: the name its owner chose to show, if any (then `shown`, so a surface that can't show a name on its own puts it in
+ * the text). avatarId: the id of its picture, which is served at <origin>/avatar/<id>.png; with origin, it comes as avatarUrl.
+ */
+export const botIdentity = ({ name, displayName, icon, avatarId }, origin) => ({
+  name: displayName || name, icon: icon && ICON.test(icon) ? icon : defaultIcon(name),
+  ...(displayName ? { shown: true } : {}),
+  ...(avatarId && origin ? { avatarUrl: `${origin}/avatar/${avatarId}.png` } : {}),
+});

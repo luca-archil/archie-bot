@@ -25,11 +25,12 @@ const PROBLEMS = {
   key_in_use: 'Remove your API key first to sign in with a Claude plan.',
   not_an_api_key: "That's a Claude plan token, not an API key. To use your plan, choose “Sign in with my Claude plan”.",
   bad_key: "That doesn't look like an Anthropic API key. It starts with sk-ant-api.",
-  bad_name: 'Use only lowercase letters, numbers and dashes in the name, starting with a letter or number.',
+  bad_name: 'That name can’t be used. A bot name is lowercase letters, numbers and dashes. A shown name is plain letters, numbers and spaces, not starting with archie, and not like another of your bots’ names.',
   bad_job: 'Describe the job in up to 4,000 characters.',
   too_long: 'One of the texts is too long: a name is up to 40 characters, a greeting 300, a personality 1,000 and instructions 4,000.',
   bad_value: 'That can’t be used. A name or greeting is one line, and instructions can’t be empty.',
-  bad_avatar: 'An avatar is an emoji’s short name, like owl or fox_face.',
+  bad_image: 'That isn’t a picture archie can use. Send a PNG or JPEG, at most 1 MB.',
+  image_too_big: 'That picture is too big: at most 1 MB, and not larger than about 4000 by 4000 pixels.',
   bad_field: 'That can’t be changed.',
   no_such_bot: 'You don’t have that bot any more.',
   name_taken: 'You already have a bot with that name.',
@@ -511,11 +512,10 @@ function typed() {
 /** The persona of a bot as a form in its card: what people see (name, avatar) and how it talks (personality, greeting, instructions). */
 function editBot(card, b) {
   const fields = [
-    ['name', 'Name shown on its messages', b.displayName ?? '', 40, false, b.name],
-    ['avatar', 'Avatar (an emoji’s short name, like owl)', b.icon ?? '', 40, false, 'owl'],
-    ['personality', 'Personality', b.personality ?? '', 1000, true, 'Warm, short and a little funny.'],
-    ['greeting', 'Greeting', b.greeting ?? '', 300, false, 'Hi! What shall we do?'],
-    ['instructions', 'Instructions (its job)', b.job, 4000, true, ''],
+    ['displayName', 'Name shown on its messages', b.displayName ?? '', 40, false, b.name],
+    ['personality', 'Personality', b.personality ?? '', 4000, true, 'Warm, short and a little funny.'],
+    ['greeting', 'Greeting', b.greeting ?? '', 500, false, 'Hi! What shall we do?'],
+    ['instructions', 'Instructions (its job)', b.instructions ?? b.job, 4000, true, ''],
   ];
   const form = Object.assign(document.createElement('form'), { className: 'persona' });
   const inputs = fields.map(([field, label, value, max, long, hint]) => {
@@ -526,16 +526,28 @@ function editBot(card, b) {
     form.append(wrap);
     return [field, input, value];
   });
+  const pictureLabel = Object.assign(document.createElement('label'), { textContent: `Picture (PNG or JPEG, up to 1 MB; ${b.avatar ? 'it has one' : 'none yet'}). Slack shows it; Discord can’t.` });
+  const picture = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/png,image/jpeg' });
+  pictureLabel.append(document.createElement('br'), picture);
+  form.append(pictureLabel);
   const save = Object.assign(document.createElement('button'), { type: 'submit', className: 'small', textContent: 'Save' });
   const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: 'Cancel', onclick: () => { delete $('bots').dataset.drawn; render(); } });
   form.append(save, cancel);
   form.onsubmit = async (e) => {
     e.preventDefault();
     const changes = Object.fromEntries(inputs.filter(([, input, was]) => input.value.trim() !== was.trim()).map(([field, input]) => [field, input.value]));
-    if (!Object.keys(changes).length) { cancel.click(); return; }
+    const file = picture.files[0];
+    if (!Object.keys(changes).length && !file) { cancel.click(); return; }
     save.disabled = true;
     try {
-      await call('/api/bots/edit', { name: b.name, changes });
+      if (Object.keys(changes).length) await call('/api/bots/persona', { bot: b.name, ...changes });
+      if (file) {
+        if (file.size > 1024 * 1024) throw Object.assign(new Error('image_too_big'), { code: 'image_too_big' });
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let text = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        await call('/api/bots/avatar', { bot: b.name, image: btoa(text) });
+      }
       notice(`Saved. ${b.displayName || b.name} uses it from its next message.`, true);
       delete $('bots').dataset.drawn;
       await refresh();
