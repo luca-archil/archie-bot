@@ -20,12 +20,14 @@ const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /**
- * One app in one workspace.
- * @param {{ appId: string, teamId: string, signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
- *   the gateway needs both secrets, the worker only the token
+ * One app in one workspace. archie is never unprompted (rule 6, Luca, Dec 19): it answers where it was spoken to, and
+ * the only people it may start a direct message with are those on ARCHIE_ALLOWED_PEOPLE. It never joins a channel.
+ * @param {{ appId: string, teamId: string, allowed: readonly string[], signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
+ *   allowed: config.allowed, like ['slack:U0123ABC']; the gateway needs both secrets, the worker only the token
  */
-export function createSlack({ appId, teamId, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now }) {
+export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now }) {
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
+  if (!Array.isArray(allowed)) throw new TypeError('Slack needs the list of allowed people');
 
   const responseUrls = new WeakMap();
   const answer = (text) => (text ? { response_type: 'ephemeral', text: escape(text) } : {});
@@ -100,7 +102,11 @@ export function createSlack({ appId, teamId, signingSecret, botToken, fetch = gl
     ];
   }
 
+  /** archie's direct message with someone on the list. Anyone else is never written to first. */
   async function open(externalUserId, o) {
+    if (typeof externalUserId !== 'string' || !/^[A-Z0-9]+$/.test(externalUserId) || !allowed.includes(`slack:${externalUserId}`)) {
+      throw Object.assign(new Error('Slack: archie only starts direct messages with allowed people'), { refused: true });
+    }
     const { channel } = await call('conversations.open', { users: externalUserId }, o);
     await o?.check?.();
     return channel.id;
