@@ -893,6 +893,43 @@ test('cleanup stops only what this run made, checks every name first, and can cr
   }
 });
 
+/** Archil took a sandbox away when its time ran out, as onTimeout 'delete' asks. */
+const timedOut = async (w, id) => { if (w.up.fake.sandboxes.get(id).status === 'running') await w.up.fake.stopSandbox(id); await w.up.fake.deleteSandbox(id); };
+
+test('cleanup and the after-check: control C gone once its time ran out is how it should end; any other sandbox gone is not', async (t) => {
+  const w = await world(t, { run3C: true });
+  const run = path.join(w.dir, 'run-c');
+  await mkdir(run);
+  const journal = startJournal(run, bound(), w.before);
+  const guard = await startGuard({ target: w.up.url, apiKey: 'real-key', journal, plan: w.names, before: w.before });
+  t.after(() => guard.close());
+  await writeFile(path.join(w.contextDir, 'archie-run'), guard.imageNonce);
+  const api = await createArchilApi({ apiKey: 'guarded', region: w.plan.region, baseUrl: guard.url });
+  const { imageId } = await api.buildImage({ dockerfile: `FROM x\nLABEL archie.run=${guard.imageNonce}\n`, contextDir: w.contextDir });
+  const made = await raw(guard, 'POST', '/api/sandboxes', { name: w.names.controlSandbox, image_id: imageId, max_ttl_seconds: 900, on_timeout: 'delete', network: { egress: { default: 'allow' } }, mounts: [] });
+  assert.equal(made.status, 202);
+  const c = journal.open().find(({ name }) => name === w.names.controlSandbox);
+  journal.close();
+  await timedOut(w, c.id);
+  const wrote = w.writes().length;
+  const said = [];
+  const r = await cleanupRun({ dir: run, binding: bound(), names: w.names, journalSha256: await fileSha(path.join(run, 'journal.jsonl')),
+    target: w.up.url, apiKey: 'real-key', say: (x) => said.push(x) });
+  assert.equal(r.code, 0, said.join('\n'));
+  assert.ok(said.some((x) => x.includes(`sandbox ${c.id}: control C, already gone`)), said.join('\n'));
+  assert.ok(!said.some((x) => x.startsWith('sandbox state unresolved')), said.join('\n'));
+  assert.deepEqual(w.writes().slice(wrote), [], 'cleanup changed nothing');
+});
+
+test('cleanup: a sandbox of the run that is not C and is gone stays unresolved', async (t) => {
+  const w = await diedMidRun(t);
+  await timedOut(w, w.user.sandboxId);
+  const said = [];
+  const r = await w.clean({ say: (x) => said.push(x) }).catch((err) => ({ err }));
+  assert.ok(r.err || r.code === 1, 'not a clean end');
+  if (r.err) assert.match(r.err.message, /could not be verified/);
+});
+
 test('cleanup reports unresolved sandbox creates and never adopts a matching name', async (t) => {
   const w = await diedMidRun(t);
   const name = w.names.sandboxes[1];

@@ -144,14 +144,14 @@ test("logGist keeps the listener log's first line and how node ended, and never 
   assert.ok(logGist('x'.repeat(500)).length <= 160);
 });
 
-test('control sandbox C: no disks, egress default allow and nothing else, at most 15 minutes, stopped on timeout', () => {
+test('control sandbox C: no disks, egress default allow and nothing else, at most 15 minutes, deleted on timeout', () => {
   const spec = controlSandboxSpec({ name: 'archie-run3-s-x', imageId: 'img-1', labels: { run3: 'n1', app: 'archie-bot' } });
   // Archil's egress schema has no rules field; the guard allows exactly this body, for C alone.
   assert.deepEqual(spec.network, { egress: { default: 'allow' } });
   assert.deepEqual(spec.network, CONTROL_NETWORK);
   assert.ok(!('mounts' in spec), 'C mounts nothing');
   assert.deepEqual({ ...spec, network: undefined, labels: undefined }, {
-    name: 'archie-run3-s-x', imageId: 'img-1', vcpuCount: 2, memSizeMiB: 4096, idleTtlSeconds: 300, maxTtlSeconds: 900, onTimeout: 'stop', network: undefined, labels: undefined,
+    name: 'archie-run3-s-x', imageId: 'img-1', vcpuCount: 2, memSizeMiB: 4096, idleTtlSeconds: 300, maxTtlSeconds: 900, onTimeout: 'delete', network: undefined, labels: undefined,
   });
   assert.ok(CONTROL_MAX_TTL_S > 0 && CONTROL_MAX_TTL_S <= 900);
   assert.deepEqual(spec.labels, { run3: 'n1', app: 'archie-bot' });
@@ -160,6 +160,28 @@ test('control sandbox C: no disks, egress default allow and nothing else, at mos
   assert.deepEqual(controlSandboxSpec({ name: 'n', imageId: 'i', labels: {} }).network, { egress: { default: 'allow' } });
   assert.throws(() => controlSandboxSpec({ name: '', imageId: 'i', labels: {} }));
   assert.throws(() => controlSandboxSpec({ name: 'n', labels: {} }));
+});
+
+test('every sandbox spec in provisioning and the run scripts asks Archil for an onTimeout it takes: pause or delete', async () => {
+  // Attempt 5 stopped at C's create: onTimeout 'stop' is an HTTP 400 at Archil.
+  assert.equal(controlSandboxSpec({ name: 'n', imageId: 'i', labels: {} }).onTimeout, 'delete');
+  const { readdir } = await import('node:fs/promises');
+  const root = new URL('..', import.meta.url).pathname;
+  const files = [];
+  const walk = async (dir) => {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      if (e.isDirectory() && e.name !== 'node_modules' && e.name !== 'test') await walk(path.join(dir, e.name));
+      else if (/\.m?js$/.test(e.name)) files.push(path.join(dir, e.name));
+    }
+  };
+  await walk(path.join(root, 'src'));
+  await walk(path.join(root, 'scripts'));
+  const found = [];
+  for (const f of files) {
+    for (const [, key, value] of (await readFile(f, 'utf8')).matchAll(/\b(onTimeout|on_timeout)\s*:\s*([^,}\n]+)/g)) found.push([path.relative(root, f), key, value.trim()]);
+  }
+  assert.ok(found.some(([f]) => f === 'src/provisioner.js') && found.some(([f]) => f.endsWith('run3-steps.mjs')), JSON.stringify(found));
+  for (const [f, key, value] of found) assert.match(value, /^'(pause|delete)'$/, `${f}: ${key} ${value}`);
 });
 
 test('control sandbox C probes the egress targets but the metadata address, and keeps none of their bodies', () => {
