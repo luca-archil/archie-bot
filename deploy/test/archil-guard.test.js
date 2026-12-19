@@ -674,11 +674,13 @@ test('clear-pending drops a pending image that never ran, keeps it retained, and
   const f = fixture();
   await f.create();
   const source = (c) => `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${c.repeat(64)}`;
-  // An update that built its replacement and stopped before the switch (the live run of Dec 19: DB_CONNECT).
-  const stopping = (cfg) => createArchilDeployment({ resources: f.deployment(cfg).guard.deployment, record: f.record, region: cfg.region,
-    checkHealth: async () => true, maintenance: { async backup() { throw new Error('stand-in DB_CONNECT'); }, async migrate() {} } });
+  // An update that built its replacement and stopped before the switch (as the live run of Dec 19 did).
+  // The operator stops after building the image and before the switch: every service update fails, the rollback's too.
+  const stopping = (cfg) => createArchilDeployment({
+    resources: { ...f.deployment(cfg).guard.deployment, async updateApp() { throw new Error('stand-in stop'); } },
+    record: f.record, region: cfg.region, checkHealth: async () => true, maintenance: {} });
   const b = { ...f.cfg, source: source('b') };
-  await assert.rejects(stopping(b).update({ ...b, migrationPolicy: 'backward-compatible' }), /stand-in DB_CONNECT/);
+  await assert.rejects(stopping(b).update({ ...b, migrationPolicy: 'backward-compatible' }), /stand-in stop/);
   const pending = await f.record.read();
   const dropped = pending.entries.replacementImage;
   assert.ok(dropped && !pending.pending);
@@ -712,7 +714,7 @@ test('clear-pending drops a pending image that never ran, keeps it retained, and
   assert.deepEqual(after.clearedPending, [cleared]);
   assert.throws(() => clearPlan(f, after), /No pending service/);
   // The next update may choose another source again.
-  await assert.rejects(stopping(c).update({ ...c, migrationPolicy: 'backward-compatible' }), /stand-in DB_CONNECT/);
+  await assert.rejects(stopping(c).update({ ...c, migrationPolicy: 'backward-compatible' }), /stand-in stop/);
 });
 
 test('a marker left by a guard refusal before the request is cleared on the list Archil returns, with the evidence kept', async () => {
