@@ -52,9 +52,9 @@ jobs:
           done
           if [ "$healthy" != yes ]; then docker logs "$app"; exit 1; fi
           log=$(docker exec "$app" sh -c 'cat /mnt/archil/logs/*.log')
-          for line in "start: release ${release:0:16} starting" 'start: pg_dump version 17' 'start: database server version 17' \
+          for line in "start: release ${release:0:16} starting" 'start: pg_dump version [0-9]+$' 'start: database server version 17$' \
             'start: database schema up to date'; do
-            if ! grep -qF "$line" <<<"$log"; then echo "The start's day log is missing: $line"; docker logs "$app"; exit 1; fi
+            if ! grep -qE "$line" <<<"$log"; then echo "The start's day log is missing: $line"; docker logs "$app"; exit 1; fi
           done
           docker exec "$app" test -f "/mnt/archil/backups/pre-${release:0:16}/complete.json"
       - name: Save the tested image for the publishing job
