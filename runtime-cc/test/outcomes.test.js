@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { readdir } from 'node:fs/promises';
-import { makeEnv, runFixture, readJson, readLines } from './helpers.js';
+import { readdir, writeFile } from 'node:fs/promises';
+import { makeEnv, fakeClaude, runFixture, readJson, readLines } from './helpers.js';
 import { classify, createStreamState, REPLIES, runProcess, PROC_LIMITS } from '../src/index.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -126,6 +126,19 @@ test('other errors: error_during_execution, a crash with no result, and a missin
     const missing = (await runFixture(env, 'success', { claudeBin: path.join(env.base, 'no-such-claude') })).result;
     assert.equal(missing.status, 'failed');
     assert.equal(missing.error, 'claude not found or its version is unreadable');
+  }));
+
+test('a cold start that fails `claude --version` once or twice is tried again, and a program that keeps failing is refused', () =>
+  withEnv(async (env) => {
+    const cold = await fakeClaude(env, 'success');
+    await writeFile(`${cold.argsFile}.vfail`, '2');
+    const ok = (await runFixture(env, 'success', { claudeBin: cold.bin, versionRetryMs: 1 })).result;
+    assert.equal(ok.status, 'succeeded');
+    assert.ok((await readLines(path.join(env.botDir, 'runs', ok.runId, 'transcript.jsonl'))).some((l) => l.claudeVersionTries === 3), 'the number of tries is on record');
+    const broken = await fakeClaude(env, 'success');
+    await writeFile(`${broken.argsFile}.vfail`, '9');
+    const bad = (await runFixture(env, 'success', { claudeBin: broken.bin, versionRetryMs: 1 })).result;
+    assert.equal(bad.error, 'claude not found or its version is unreadable');
   }));
 
 test('classify: epoch reset times, other limit wordings, and a login warning is not a failed login', () => {

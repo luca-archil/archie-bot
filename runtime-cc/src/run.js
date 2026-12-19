@@ -20,16 +20,31 @@ export const DEFAULT_LIMITS = Object.freeze({
   maxMs: 10 * 60_000, // wall clock; the process group is killed at the limit
 });
 
+const VERSION_TRIES = 3;
 export const HOOK_PATH = fileURLToPath(new URL('./guard-hook.js', import.meta.url));
 /** `claude --version`, parsed; null if it can't be run or read. */
-async function claudeVersion(bin, env) {
+async function claudeVersionOnce(bin, env, timeoutMs) {
   let out = '';
   try {
-    const proc = await runProcess({ bin, args: ['--version'], cwd: '/', env, timeoutMs: 15_000, onLine: (l) => (out += `${l}\n`) });
+    const proc = await runProcess({ bin, args: ['--version'], cwd: '/', env, timeoutMs, onLine: (l) => (out += `${l}\n`) });
     return proc.exitCode === 0 ? parseVersion(out) : null;
-  } catch {
-    return null;
+  } catch (err) {
+    return err?.code === 'ENOENT' ? 'missing' : null;
   }
+}
+
+/**
+ * The first start of the program in a fresh sandbox can be slow or fail once while its files are still being read in, so
+ * a try that timed out or failed is repeated, longer each time. A program that is not there at all is not waited for.
+ */
+async function claudeVersion(bin, env, pauseMs, onTries) {
+  for (let i = 0; i < VERSION_TRIES; i++) {
+    const v = await claudeVersionOnce(bin, env, 15_000 * (i + 1));
+    if (v === 'missing') return null;
+    if (v) { if (i > 0) onTries?.(i + 1); return v; }
+    if (i < VERSION_TRIES - 1 && pauseMs) await new Promise((r) => setTimeout(r, pauseMs));
+  }
+  return null;
 }
 
 /** Is one of the two folders the other or inside it? */
@@ -56,6 +71,7 @@ const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  * @param {Partial<typeof DEFAULT_LIMITS>} [o.limits]
  * @param {string[]} [o.allow]              tools this bot may use (Claude Code rule syntax)
  * @param {string} [o.claudeBin]
+ * @param {number} [o.versionRetryMs] pause between tries of `claude --version`, which can fail once on a cold start
  * @param {string} [o.guardHook]            the guard hook script (tests point this at a missing file)
  * @param {{ ANTHROPIC_API_KEY?: string, ANTHROPIC_BASE_URL?: string }} [o.apiEnv]
  *        a user's own API key instead of their Claude login (BYO key; a placeholder, the real key is added
@@ -76,6 +92,7 @@ export async function runClaudeCode({
   limits: limitsIn = {},
   allow = DEFAULT_ALLOW,
   claudeBin = 'claude',
+  versionRetryMs = 2000,
   guardHook = HOOK_PATH,
   apiEnv = {},
   onText = () => {},
@@ -167,7 +184,7 @@ export async function runClaudeCode({
       ARCHIE_BOT_DIR: real.botDir, // for the `archie` command
       ...apiEnv,
     };
-    const version = await claudeVersion(claudeBin, childEnv);
+    const version = await claudeVersion(claudeBin, childEnv, versionRetryMs, (tries) => log({ at: now().toISOString(), claudeVersionTries: tries }));
     if (!version || !versionAtLeast(version, MIN_CLAUDE_VERSION)) {
       Object.assign(result, { error: version ? `claude ${version.join('.')} is older than ${MIN_CLAUDE_VERSION}` : 'claude not found or its version is unreadable' });
       return result;

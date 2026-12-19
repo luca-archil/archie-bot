@@ -19,6 +19,11 @@ import path from 'node:path';
 
 const [fixture, argsOut, ...argv] = process.argv.slice(2);
 if (argv[0] === '--version') {
+  // A cold start: `<args file>.vfail` holds how many more times --version fails.
+  try {
+    const n = Number(readFileSync(`${argsOut}.vfail`, 'utf8'));
+    if (n > 0) { writeFileSync(`${argsOut}.vfail`, String(n - 1)); process.exit(1); }
+  } catch { /* none */ }
   // A fixture can pretend to be another version: {"$fake":"version","v":"2.1.200"}
   const line = readFileSync(fixture, 'utf8').split('\n').find((l) => l.includes('"version"'));
   console.log(`${line ? JSON.parse(line).v : '2.1.346'} (Claude Code)`);
