@@ -780,8 +780,10 @@ const TALK = {
   discord: (w) => {
     const send = async (kind, who, text, at) => {
       await until(() => w.fake.connected());
-      const m = w.fake[kind](who, text, at ? { channel_id: at.channel } : {});
-      return at ?? { channel: kind === 'mention' ? m.id : m.channel_id, again: () => w.fake.again(m) };
+      // In a channel the answers are replies in the channel itself; a follow-up replies to one of them, naming the message that began it.
+      const more = !at ? {} : kind === 'mention' ? { referenced_message: { author: { id: w.fake.self }, message_reference: { message_id: at.root } } } : { channel_id: at.channel };
+      const m = w.fake[kind](who, text, more);
+      return at ?? { channel: kind === 'mention' ? m.channel_id : m.channel_id, root: m.id, again: () => w.fake.again(m) };
     };
     return {
       dm: (who, text, at) => send('dmFrom', who, text, at), mention: (who, text, at) => send('mention', who, text, at),
