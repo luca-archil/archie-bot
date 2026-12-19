@@ -200,7 +200,7 @@ try {
   say(`  paths ${JSON.stringify(control)}, listener ${JSON.stringify(networkControl)}, B's disk through the guard ${found}`);
 
   evidence = fromA && {
-    nonce: fromA.nonce, layout: fromA.layout, bash: fromA.bash, egress: { ...fromA.egress, ...(fromC ? { control: fromC } : {}) },
+    nonce: fromA.nonce, layout: fromA.layout, bash: fromA.bash, bashAgain: fromA.bashAgain ?? null, diag: fromA.diag ?? null, egress: { ...fromA.egress, ...(fromC ? { control: fromC } : {}) },
     // C's id as Archil answered it, which the runner checks against the one its journal recorded.
     ...(controlSandbox ? { controlC: { sandboxId: controlSandbox.id } } : {}),
     cross: {
