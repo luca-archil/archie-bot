@@ -10,8 +10,9 @@ import jpeg from 'jpeg-js';
 
 export const AVATAR_BYTES = 1024 * 1024;
 export const AVATAR_SIDE = 512;
-const SIDE_MAX = 4096;
-const PIXELS_MAX = 16_000_000;
+export const SIDE_MAX = 4096;
+/** Most pixels a picture may have: 8 million is about 2800x2800, plenty for a 512 square. A decode holds a few copies of its pixels (inflated rows, RGBA, a resize), so this is what bounds its memory. */
+export const PIXELS_MAX = 8_000_000;
 
 /** Why a picture was refused: 'bad_image' (not a picture we take) or 'image_too_big'. */
 export class ImageRefused extends Error {
@@ -96,7 +97,7 @@ function decode(bytes) {
       return { width: image.width, height: image.height, data: image.data };
     }
     if (bytes.lastIndexOf(Buffer.from([0xff, 0xd9])) < 0) refuse(); // no end of image: cut short
-    const image = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxResolutionInMP: 17, maxMemoryUsageInMB: 200 });
+    const image = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxResolutionInMP: 8, maxMemoryUsageInMB: 100 });
     if (image.width !== size.width || image.height !== size.height) refuse();
     return { width: image.width, height: image.height, data: image.data };
   } catch (error) {

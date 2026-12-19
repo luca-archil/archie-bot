@@ -1,7 +1,8 @@
 /**
  * A bot's picture, the part the web process sees. Making it (reading, decoding, resizing, encoding: see avatar-core.js) is the
  * one costly thing a signed-in person can ask for, so it never runs here: each picture gets its own worker thread with a memory
- * limit and a time limit, and is stopped when either runs out. At most RUNNING at once and WAITING behind them; more than that
+ * limit and a time limit, and is stopped when either runs out. A slot is kept until the worker has really exited, not only until it
+ * was told to stop, so stopped workers can't pile up. At most RUNNING at once and WAITING behind them; more than that
  * is refused ('no_room') at once, so a flood of uploads can't pile up or keep the web process from answering.
  */
 import { Worker } from 'node:worker_threads';
@@ -12,7 +13,9 @@ export { AVATAR_BYTES, AVATAR_SIDE, ImageRefused };
 export const RUNNING = 2;
 export const WAITING = 3;
 export const TIME_MS = 5000;
-const MEMORY_MB = 256;
+// Heap only: the pixel buffers live outside it, and are bounded by PIXELS_MAX instead (8 million pixels is 32 MB as RGBA, and a decode holds
+// at most about four copies), so one decode needs under about 200 MB in all and RUNNING of them under about 400 MB.
+const MEMORY_MB = 128;
 
 let running = 0;
 const waiting = [];
@@ -23,11 +26,13 @@ function work(bytes, timeMs) {
     const worker = new Worker(new URL('./avatar-worker.js', import.meta.url), {
       workerData: bytes, resourceLimits: { maxOldGenerationSizeMb: MEMORY_MB, maxYoungGenerationSizeMb: 32, stackSizeMb: 2 },
     });
-    const finish = (fn, value) => { if (done) return; done = true; clearTimeout(timer); worker.terminate().catch(() => {}); fn(value); };
-    const timer = setTimeout(() => finish(reject, new ImageRefused('image_too_big')), timeMs);
-    worker.once('message', (m) => (m.png ? finish(resolve, Buffer.from(m.png)) : finish(reject, new ImageRefused(m.code))));
-    worker.once('error', () => finish(reject, new ImageRefused('image_too_big'))); // out of memory, or a crash
-    worker.once('exit', () => finish(reject, new ImageRefused('bad_image')));
+    let answer = new ImageRefused('bad_image'); // what to say when the worker ends: set by a message, an error or the clock
+    let ok = null;
+    const timer = setTimeout(() => { answer = new ImageRefused('image_too_big'); worker.terminate().catch(() => {}); }, timeMs);
+    worker.once('message', (m) => { if (m.png) ok = Buffer.from(m.png); else answer = new ImageRefused(m.code); });
+    worker.once('error', () => { answer = new ImageRefused('image_too_big'); }); // out of memory, or a crash
+    // The slot is given back only here, when the thread and its memory are gone.
+    worker.once('exit', () => { clearTimeout(timer); if (done) return; done = true; if (ok) resolve(ok); else reject(answer); });
   });
 }
 

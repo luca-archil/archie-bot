@@ -5,6 +5,7 @@ import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
 import { createServer } from 'node:http';
 import { processAvatar, ImageRefused, RUNNING, WAITING } from '../src/avatar.js';
+import { PIXELS_MAX } from '../src/avatar-core.js';
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const chunk = (type, data) => {
@@ -89,4 +90,19 @@ test('avatar: while pictures are being made, this process still answers at once'
   for (let i = 0; i < 10; i++) { const at = Date.now(); assert.equal(await (await fetch(url)).text(), 'ok'); slowest = Math.max(slowest, Date.now() - at); }
   await Promise.all(busy);
   assert.ok(slowest < 500, `slowest answer ${slowest} ms`);
+});
+
+test('avatar: the biggest picture allowed, sent as fast as it is let in, stays inside a memory bound', async () => {
+  const side = Math.floor(Math.sqrt(PIXELS_MAX));
+  const big = build([header(side, side), chunk('IDAT', deflateSync(rows(side, side))), chunk('IEND', Buffer.alloc(0))]);
+  assert.ok(big.length < 1024 * 1024, `${big.length} bytes`);
+  const before = process.memoryUsage().rss;
+  let peak = before;
+  const watch = setInterval(() => { peak = Math.max(peak, process.memoryUsage().rss); }, 10);
+  const results = await Promise.all(Array.from({ length: RUNNING + WAITING + 2 }, () => processAvatar(big).then(() => 'ok', (e) => e.code)));
+  clearInterval(watch);
+  assert.deepEqual(results.filter((r) => r === 'ok').length + results.filter((r) => r === 'no_room').length, results.length, JSON.stringify(results));
+  assert.ok(results.includes('no_room'));
+  assert.ok(peak - before < 600 * 1024 * 1024, `rose by ${Math.round((peak - before) / 1048576)} MB`);
+  console.log(`# peak memory rise with ${RUNNING} running: ${Math.round((peak - before) / 1048576)} MB`);
 });
