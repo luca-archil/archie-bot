@@ -43,7 +43,7 @@ jobs:
               sleep 1
             done
             docker run --rm --network "$network" -e PGPASSWORD=fixture archie-host:check \
-              pg_dump --format=custom --no-password -h "$db-$major" -U postgres -d postgres -f /dev/null
+              pg_dump --format=custom --no-sync --no-password -h "$db-$major" -U postgres -d postgres -f /dev/null
             docker rm -f "$db-$major" >/dev/null
           done
           docker run -d --name "$app" --network "$network" -e DATABASE_URL -p 127.0.0.1::8080 archie-host:check
