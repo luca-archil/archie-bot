@@ -12,7 +12,7 @@ export function psqlEnv(databaseUrl) {
   return {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
-    // An unpacked newer client (the release plan's pg_dump 17) needs its own libpq; without this it loads the system one.
+    // An unpacked client outside the image's (an operator's own pg_dump) needs its own libpq; without this it loads the system one.
     ...(process.env.LD_LIBRARY_PATH ? { LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH } : {}),
     PGHOST: url.hostname.replace(/^\[|\]$/g, ''),
     PGPORT: url.port || '5432',
