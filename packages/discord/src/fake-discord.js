@@ -100,6 +100,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
     silence(on = true) { silent = on; },
     /** The next `times` greetings get no answer, though heartbeats do. */
     hold(times) { held = times; },
+    /** Every "is typing" sent: { channel, at }. */
+    typing: [],
     connected: () => [...sessions.values()].some((s) => s.ws?.readyState === 1),
     forget() { sessions.clear(); },
     async stop() { fake.cut(); server.close(); await once(server, 'close'); },
@@ -115,6 +117,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       if (path === '/gateway/bot') return answer({ url: fake.url, shards: 1 });
       if (path === '/users/@me/channels') return answer({ id: dmOf(body.recipient_id), type: 1 });
       if (path === `/applications/${appId}/commands`) { commands.set(body.name, body); return answer({ id: '1', ...body }); }
+      const typing = /^\/channels\/(\d+)\/typing$/.exec(path);
+      if (typing) { if (!channels.has(typing[1])) return no(10003, 404); fake.typing.push({ channel: typing[1], at: Date.now() }); return new Response(null, { status: 204 }); }
       const hook = /^\/webhooks\/(\d+)\/(\w+)(\/messages\/@original)?$/.exec(path);
       if (hook) { if (body.content.length > 2000) return no(50035); answers.set(hook[2], body); return answer({ id: '1' }); }
       const [, channel, what, message, threads] = /^\/channels\/(\d+)(?:\/(messages)(?:\/(\d+)(\/threads)?)?)?$/.exec(path) ?? [];

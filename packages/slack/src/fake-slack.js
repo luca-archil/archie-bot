@@ -26,6 +26,9 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
     texts: (channel, thread) => messages.filter((m) => m.channel === channel && (!thread || m.thread === thread)).map((m) => unescape(m.text)),
     /** The next `times` calls are told to slow down. */
     slowDown(times) { busy = times; },
+    /** assistant.threads.setStatus works only when this is true; every status set, cleared ones too: { channel, thread, status }. */
+    statusShown: false,
+    statuses: [],
     event(event, more) {
       return sign(JSON.stringify({ type: 'event_callback', api_app_id: appId, team_id: teamId, event_id: `Ev${randomBytes(6).toString('hex')}`,
         authorizations: [{ team_id: teamId, user_id: botUserId, is_bot: true }], event: { ts: ts(), team: teamId, ...event }, ...more }), 'application/json');
@@ -46,6 +49,12 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
       if (init.headers.authorization !== `Bearer ${botToken}`) return answer({ ok: false, error: 'invalid_auth' });
       if (busy > 0) { busy--; return answer({ ok: false, error: 'ratelimited' }, 429, { 'retry-after': '0' }); }
       if (method === 'auth.test') return answer({ ok: true, team_id: teamId, user_id: botUserId });
+      if (method === 'assistant.threads.setStatus') {
+        // Whether Slack shows it for an app that isn't an agent app is not known: off unless a test turns it on.
+        if (!slack.statusShown) return answer({ ok: false, error: 'not_allowed_token_type' });
+        slack.statuses.push({ channel: body.channel_id, thread: body.thread_ts, status: body.status });
+        return answer({ ok: true });
+      }
       if (method === 'conversations.open') return answer({ ok: true, channel: { id: `D${body.users}` } });
       if (method === 'chat.postMessage' || method === 'chat.postEphemeral') {
         if ((body.username || body.icon_emoji) && !slack.scopes.includes('chat:write.customize')) {

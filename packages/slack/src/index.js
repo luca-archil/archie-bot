@@ -20,7 +20,7 @@ const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /** The Slack methods archie uses: none that joins a channel or lists them. */
-const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test']);
+const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus']);
 /** A conversation id: C for channels, G for private ones and group DMs, D for direct messages. */
 const CONVERSATION = /^[CDG][A-Z0-9]+$/;
 
@@ -78,7 +78,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
   async function call(method, body, { check } = {}) {
     if (!botToken) throw new Error('no Slack bot token');
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
-    if (method !== 'conversations.open' && method !== 'auth.test' && !CONVERSATION.test(body.channel ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
+    if (method !== 'conversations.open' && method !== 'auth.test' && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {
       const res = await fetch(`https://slack.com/api/${method}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
@@ -216,6 +216,16 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       }
     },
     parts: (text) => split(text),
+
+    /**
+     * "is thinking…" under the thread, with assistant.threads.setStatus, which needs only chat:write. A post in
+     * the thread clears it too; stop() clears it when nothing was posted.
+     */
+    async working({ channelId, threadId }) {
+      const set = (status) => call('assistant.threads.setStatus', { channel_id: channelId, thread_ts: threadId, status });
+      await set('is thinking…');
+      return () => set('').then(() => {}, () => {});
+    },
 
     /** Post in a thread. Returns what edit() needs. */
     async reply({ channelId, threadId, as }, text, o) {
