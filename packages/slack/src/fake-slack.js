@@ -28,6 +28,8 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
     slowDown(times) { busy = times; },
     /** assistant.threads.setStatus works only when this is true; every status set, cleared ones too: { channel, thread, status }. */
     statusShown: false,
+    /** What Slack answers when it is not shown: for example invalid_thread_ts, or method_not_supported_for_channel_type. */
+    statusError: 'not_allowed_token_type',
     statuses: [],
     event(event, more) {
       return sign(JSON.stringify({ type: 'event_callback', api_app_id: appId, team_id: teamId, event_id: `Ev${randomBytes(6).toString('hex')}`,
@@ -51,7 +53,7 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
       if (method === 'auth.test') return answer({ ok: true, team_id: teamId, user_id: botUserId });
       if (method === 'assistant.threads.setStatus') {
         // Whether Slack shows it for an app that isn't an agent app is not known: off unless a test turns it on.
-        if (!slack.statusShown) return answer({ ok: false, error: 'not_allowed_token_type' });
+        if (!slack.statusShown) return answer({ ok: false, error: slack.statusError });
         slack.statuses.push({ channel: body.channel_id, thread: body.thread_ts, status: body.status });
         return answer({ ok: true });
       }
