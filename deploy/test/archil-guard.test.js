@@ -670,6 +670,51 @@ test('once the install request has left, the pending marker can never be cleared
   }
 });
 
+test('clear-pending drops a pending image that never ran, keeps it retained, and changes nothing on Archil', async () => {
+  const f = fixture();
+  await f.create();
+  const source = (c) => `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${c.repeat(64)}`;
+  // An update that built its replacement and stopped before the switch (the live run of Dec 19: DB_CONNECT).
+  const stopping = (cfg) => createArchilDeployment({ resources: f.deployment(cfg).guard.deployment, record: f.record, region: cfg.region,
+    checkHealth: async () => true, maintenance: { async backup() { throw new Error('stand-in DB_CONNECT'); }, async migrate() {} } });
+  const b = { ...f.cfg, source: source('b') };
+  await assert.rejects(stopping(b).update({ ...b, migrationPolicy: 'backward-compatible' }), /stand-in DB_CONNECT/);
+  const pending = await f.record.read();
+  const dropped = pending.entries.replacementImage;
+  assert.ok(dropped && !pending.pending);
+  const c = { ...f.cfg, source: source('c') };
+  await assert.rejects(stopping(c).update({ ...c, migrationPolicy: 'backward-compatible' }), /Finish the recorded update/);
+
+  const plan = clearPlan(f, pending);
+  assert.equal(plan.clear, `drop pending image ${dropped.id} (source ${dropped.source}) from the record only if the recorded app service runs recorded image ${pending.entries.image.id}; it stays retained, never deleted; changes nothing on Archil`);
+  assert.equal(plan.installRequest, undefined);
+  assert.notEqual(plan.fingerprint, clearPlan(f, { ...pending, entries: { ...pending.entries, replacementImage: { ...dropped, id: 'img-other' } } }).fingerprint);
+
+  // Refused while the app runs the replacement: then it did run.
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  const running = app.imageId;
+  app.imageId = dropped.id;
+  assert.equal(await refusedWith(f.deployment().controller.clearPending()), 'PENDING_SLOT');
+  assert.deepEqual(await f.record.read(), pending);
+  app.imageId = running;
+
+  const before = f.writes.length;
+  const images = f.images.size;
+  const { cleared } = await f.deployment().controller.clearPending();
+  assert.equal(f.writes.length, before);
+  assert.equal(f.images.size, images);
+  assert.deepEqual(cleared, { droppedImage: dropped.id, source: source('b'), appImage: pending.entries.image.id });
+  const after = await f.record.read();
+  assert.equal(after.entries.replacementImage, undefined);
+  assert.equal(after.replacementSource, undefined);
+  assert.equal(after.entries.image.id, pending.entries.image.id);
+  assert.ok(after.retainedImages.some(({ id }) => id === dropped.id));
+  assert.deepEqual(after.clearedPending, [cleared]);
+  assert.throws(() => clearPlan(f, after), /No pending service/);
+  // The next update may choose another source again.
+  await assert.rejects(stopping(c).update({ ...c, migrationPolicy: 'backward-compatible' }), /stand-in DB_CONNECT/);
+});
+
 test('a marker left by a guard refusal before the request is cleared on the list Archil returns, with the evidence kept', async () => {
   const f = fixture(HEALTH_ONLY);
   const pending = await refusedBeforeRequest(f);

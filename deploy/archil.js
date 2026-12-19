@@ -240,6 +240,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   // owner disk by its recorded ID and finds no service with the planned name. The evidence stays in the record.
   async function clearPending() {
     const value = await record.read();
+    if (!value.pending && value.replacementImage) return dropPendingImage(value);
     const slot = value.pending;
     if (!['app', 'keeper'].includes(slot) || value[slot] || value.pendingIdentity) throw new HostingRefusal('PENDING_SLOT');
     // A request that left may still be carried out later, so no listing clears it. Only the sealed record's own
@@ -250,6 +251,22 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const evidence = { ...await resources.pendingServiceAbsent(slot), requestSent: 'no' };
     delete value.pending;
     delete value.install;
+    value.clearedPending = [...(Array.isArray(value.clearedPending) ? value.clearedPending : []), evidence];
+    await record.write(value);
+    return { cleared: evidence };
+  }
+
+  // An update that built its replacement image and stopped before the switch leaves it recorded, and update then
+  // refuses any other source. When the app still runs the recorded image, the replacement ran nowhere: it moves to
+  // the retained images (never deleted) and the record forgets the update. Nothing on Archil changes.
+  async function dropPendingImage(value) {
+    await resources.preflight({ checkNames: false });
+    const app = await getService(value, 'app');
+    if (app.imageId !== value.image || app.imageId === value.replacementImage) throw new HostingRefusal('PENDING_SLOT');
+    const evidence = { droppedImage: value.replacementImage, source: value.replacementSource ?? null, appImage: app.imageId };
+    resources.finishImage(false);
+    delete value.replacementImage;
+    delete value.replacementSource;
     value.clearedPending = [...(Array.isArray(value.clearedPending) ? value.clearedPending : []), evidence];
     await record.write(value);
     return { cleared: evidence };
