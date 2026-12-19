@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { createServer } from 'node:net';
+import { Socket, createServer } from 'node:net';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { connectRuntime } from '@archie/db';
+import { connect, connectRuntime } from '@archie/db';
 
 function message(type, payload) {
   const prefix = Buffer.alloc(5);
@@ -198,4 +198,17 @@ test('the server ends a migration session\'s lock wait and long statement by its
     await holder.query('SELECT pg_advisory_unlock(4242001)').catch(() => {});
     await Promise.all([holder.close(), limited.close()]);
   }
+});
+
+test('connections keep TCP keepalive on, so an idle one is not quietly dropped on the way', async (t) => {
+  const server = await standIn(t);
+  const calls = [];
+  const original = Socket.prototype.setKeepAlive;
+  Socket.prototype.setKeepAlive = function (...args) { calls.push(args); return original.apply(this, args); };
+  t.after(() => { Socket.prototype.setKeepAlive = original; });
+  const runtime = await connectRuntime(server.url);
+  t.after(() => runtime.close());
+  const session = await connect(server.url);
+  t.after(() => session.close());
+  assert.deepEqual(calls, [[true, 10_000], [true, 10_000]]);
 });
