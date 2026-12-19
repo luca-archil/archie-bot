@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
@@ -23,7 +23,9 @@ before(async () => {
   archil = await startArchil({ base, commandMs: LIMIT });
   const ask = async (method, at, body) => (await (await fetch(archil.url + at, { method, body: typeof body === 'string' ? body : JSON.stringify(body) })).json()).data;
   const { diskId } = await ask('POST', '/api/disks', { name: 'guards-home' });
-  await ask('PUT', `/${diskId}/.claude/.credentials.json`, '{}');
+  // A login on the home disk, written straight to the stand-in's folder: the app's file writes take only profile notes.
+  await mkdir(path.join(archil.folder(diskId), '.claude'), { recursive: true });
+  await writeFile(path.join(archil.folder(diskId), '.claude', '.credentials.json'), '{}');
   box = await ask('POST', '/api/sandboxes', { name: 'guards', image_id: archil.imageId, labels: {}, mounts: [{ disk_id: diskId, path: '/mnt/archil/home' }] });
   await until(() => archil.fake.sandboxes.get(box.sandbox_id).status === 'running', 'the sandbox');
   box.connect = () => ask('POST', `/api/sandboxes/${box.sandbox_id}/connections`, {});
