@@ -60,10 +60,17 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
 
   // Whether this installation granted chat:write.customize, from the x-oauth-scopes header Slack sends with every
   // Web API answer; null until one has come. Without the scope a customized post is refused, and the reply with it,
-  // so a bot's message goes out under its name only once an answer has shown the scope (auth.test asks, once).
+  // so a bot's message goes out under its name only once an answer has shown the scope. auth.test asks once per
+  // adapter, shared by concurrent posts; if it fails or shows no header, posts go out as archie until a later answer's
+  // header says otherwise.
   let customize = null;
-  async function canCustomize() {
-    if (customize === null) await call('auth.test', {}).catch(() => {});
+  let probe = null;
+  async function canCustomize(o) {
+    if (customize === null) {
+      probe ??= call('auth.test', {}).catch(() => {});
+      await probe;
+      await o?.check?.(); // the caller's claim may have gone while we waited
+    }
     return customize === true;
   }
 
@@ -104,7 +111,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
    */
   async function send(channel, thread, text, o, blocks, as) {
     const body = { channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) };
-    if (!as?.name || !await canCustomize()) return call('chat.postMessage', body, o);
+    if (!as?.name || !await canCustomize(o)) return call('chat.postMessage', body, o);
     try {
       return await call('chat.postMessage', { ...body, username: senderName(as), ...(ICON.test(as.icon ?? '') ? { icon_emoji: `:${as.icon}:` } : {}) }, o);
     } catch (error) {

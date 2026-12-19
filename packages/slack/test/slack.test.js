@@ -179,6 +179,33 @@ test('slack: without chat:write.customize bots\' messages go out as archie, and 
   assert.equal(fake.messages.some((x) => x.text === 'g'), false);
 });
 
+test('slack: the scope probe is shared and made once, and a claim lost while it waits stops the post', async () => {
+  const fake = createFakeSlack();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let probes = 0;
+  const fetch = async (url, init) => {
+    if (url.endsWith('/auth.test')) { probes++; await held; return new Response('{"ok":false,"error":"internal_error"}', { status: 500 }); }
+    return fake.fetch(url, init);
+  };
+  const slack = createSlack({ ...fake, fetch });
+  const as = { name: 'n', icon: 'owl' };
+  let lost = false;
+  const posts = [
+    slack.post({ channelId: 'C7', as }, 'kept', { check: () => {} }),
+    slack.post({ channelId: 'C7', as }, 'dropped', { check: () => { if (lost) throw new Error('claim lost'); } }),
+  ];
+  lost = true;
+  release();
+  const [kept, dropped] = await Promise.allSettled(posts);
+  assert.equal(kept.status, 'fulfilled');
+  assert.match(String(dropped.reason), /claim lost/);
+  assert.deepEqual(fake.messages.map((m) => [m.text, m.from]), [['kept', undefined]], 'a failed probe means archie, and nothing for the lost claim');
+  await slack.post({ channelId: 'C7', as }, 'again');
+  assert.equal(probes, 1, 'a failed probe is not repeated');
+  assert.equal(fake.messages.at(-1).from, 'archie · n', 'the post answer\'s header turned customization on');
+});
+
 test('slack: a refusal for another scope, or without saying which, is not retried as archie', async () => {
   const fake = createFakeSlack();
   const answers = [{ ok: false, error: 'missing_scope', needed: 'chat:write.public' }, { ok: false, error: 'missing_scope' }];
