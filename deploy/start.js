@@ -8,10 +8,9 @@
 // - If one stops, the others are stopped too and this exits with an error, so the host starts everything again.
 //   If this itself dies, the three notice and stop.
 import { fork } from 'node:child_process';
-import { appendFileSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
-import { join } from 'node:path';
+import { diskLogs } from './disk-log.js';
 import { fileURLToPath } from 'node:url';
 import { startBackups } from './backup.js';
 import { startPeerChecks } from './keeper.js';
@@ -253,30 +252,6 @@ function unavailable(res, status = 503) {
   if (res.headersSent) { res.destroy(); return; }
   res.writeHead(status, { connection: 'close' });
   res.end();
-}
-
-function diskLogs(folder, log) {
-  if (!folder) return null;
-  let day;
-  let reported = false;
-  return (chunk) => {
-    try {
-      const today = new Date().toISOString().slice(0, 10);
-      if (day !== today) {
-        mkdirSync(folder, { recursive: true, mode: 0o700 });
-        const oldest = new Date(Date.now() - 6 * 86_400_000).toISOString().slice(0, 10);
-        for (const file of readdirSync(folder)) {
-          if (/^\d{4}-\d{2}-\d{2}\.log$/.test(file) && file.slice(0, 10) < oldest) unlinkSync(join(folder, file));
-        }
-        day = today;
-      }
-      if (chunk !== undefined) appendFileSync(join(folder, `${day}.log`), chunk, { mode: 0o600 });
-      reported = false;
-    } catch {
-      if (!reported) log('start: could not save service logs');
-      reported = true;
-    }
-  };
 }
 
 const target = (url) => (/^\/(slack|discord)\//.test(url) ? 'gateway' : 'web');

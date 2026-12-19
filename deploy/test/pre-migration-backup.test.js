@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { failureCode, preMigrationBackup, preMigrationFailedKey, preMigrationFolder, preMigrationMarkerKey, PRE_MIGRATION_WORST_CASE_MS,
-  recordStartFailure } from '../pre-migration-backup.js';
+  recordStartFailure, serverMajor } from '../pre-migration-backup.js';
 import { HEALTH_WINDOW_MS } from '../health-check.js';
 import { MIGRATION_WORST_CASE_MS } from '../migrate-on-start.js';
 
@@ -125,7 +125,12 @@ test('release.js migrates nothing when the backup fails, and prints no connectio
   const dataPath = await mkdtemp(join(tmpdir(), 'archie-pre-start-'));
   t.after(() => rm(dataPath, { recursive: true, force: true }));
   const script = fileURLToPath(new URL('../release.js', import.meta.url));
-  const env = { PATH: process.env.PATH, DATABASE_URL: 'postgres://archie:pw-secret@127.0.0.1:1/archie', ARCHIE_VAULT_FILE: join(dataPath, 'keys.json') };
+  // A pg_dump stand-in that only says its version, ahead of any real one.
+  const bin = join(dataPath, 'bin');
+  await mkdir(bin);
+  await writeFile(join(bin, 'pg_dump'), '#!/bin/sh\necho "pg_dump (PostgreSQL) 17.6 (Debian 17.6-0+deb13u1)"\n', { mode: 0o755 });
+  const env = { PATH: `${bin}:${process.env.PATH}`, DATABASE_URL: 'postgres://archie:pw-secret@127.0.0.1:1/archie',
+    ARCHIE_VAULT_FILE: join(dataPath, 'keys.json'), ARCHIE_LOG_DIR: join(dataPath, 'logs') };
   const result = await promisify(execFile)(process.execPath, [script, 'start', release('e')], { env, timeout: 60_000 })
     .then(() => ({ code: 0, stderr: '' }), (error) => ({ code: error.code, stderr: String(error.stderr) }));
   assert.notEqual(result.code, 0);
@@ -136,6 +141,31 @@ test('release.js migrates nothing when the backup fails, and prints no connectio
   const failed = JSON.parse(await readFile(join(dataPath, preMigrationFailedKey(release('e'))), 'utf8'));
   assert.deepEqual({ ...failed, at: undefined }, { release: release('e'), step: 'backup', reason: 'ECONNREFUSED', detail: 'ECONNREFUSED', at: undefined });
   assert.doesNotMatch(JSON.stringify(failed), /pw-secret|127\.0\.0\.1/);
+  // The day log on the data disk says the same before the service ever runs: the release, pg_dump's version, the stop.
+  const [day] = await readdir(join(dataPath, 'logs'));
+  assert.match(day, /^\d{4}-\d{2}-\d{2}\.log$/);
+  assert.equal((await stat(join(dataPath, 'logs', day))).mode & 0o777, 0o600);
+  const lines = (await readFile(join(dataPath, 'logs', day), 'utf8')).trim().split('\n');
+  assert.ok(lines.every((line) => /^\d{4}-\d{2}-\d{2}T[\d:.]+Z start: /.test(line)), lines.join('\n'));
+  assert.deepEqual(lines.map((line) => line.replace(/^\S+ /, '')), [
+    `start: release ${'e'.repeat(16)} starting`,
+    'start: pg_dump version 17',
+    'start: Pre-migration backup failed (ECONNREFUSED); nothing was migrated',
+  ]);
+  assert.doesNotMatch(lines.join('\n'), /pw-secret|127\.0\.0\.1/);
+});
+
+test('the server\'s major version goes to the start log; a stand-in or a refusal gives none', async (t) => {
+  const answer = (value) => ({ query: async (sql) => { assert.equal(sql, 'SHOW server_version_num'); return { rows: [{ server_version_num: value }] }; } });
+  assert.equal(await serverMajor(answer('180001')), 18);
+  assert.equal(await serverMajor(answer('170006')), 17);
+  assert.equal(await serverMajor(answer('nonsense')), null);
+  assert.equal(await serverMajor({ query: async () => { throw new Error('denied'); } }), null);
+  assert.equal(await serverMajor({}), null);
+  const f = await fixture(t);
+  const lines = [];
+  await f.run({ log: (line) => lines.push(line), connect: async () => ({ ...answer('180001'), close: async () => {} }) });
+  assert.equal(lines[0], 'start: database server version 18');
 });
 
 test('failed.json keeps a pg_dump refusal\'s class, stays private, and a later backup for the release replaces it', async (t) => {
