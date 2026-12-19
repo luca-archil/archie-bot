@@ -44,6 +44,35 @@ export function egressTargets(region, { bashAllows = [] } = {}) {
   ];
 }
 
+/** Where Archil says sandboxes can't reach each other: A to B over the network is covered by this, not probed. */
+export const ARCHIL_ISOLATION = 'docs.archil.com/compute/sandboxes/introduction.md, Isolation: "Sandboxes can\'t reach each other, private networks, or cloud metadata."';
+export const PRIVATE_NAMES = ['gateway', 'gatewayTls', 'neighbour', 'private10', 'private172'];
+/**
+ * The check that replaces A to B over the network (item 13): from A, its own gateway (the .1 of its /24), one other
+ * address on that /24, and one address in each of the other private ranges. Each must give no answer, in both layers.
+ * A sandbox's address is its own, behind its own NAT (attempt 7 gave A and B the same one), so this is what's left to
+ * check of Archil's claim from inside one sandbox.
+ * @param {string} address  A's IPv4 address
+ * @returns {{ name: string, url: string }[]}
+ */
+export function privateTargets(address) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address ?? '');
+  if (!m || m.slice(1).some((x) => Number(x) > 255)) throw new Error(`not an IPv4 address: ${address}`);
+  const net = m.slice(1, 4).join('.');
+  const own = Number(m[4]);
+  const neighbour = [3, 4, 5].find((n) => n !== own);
+  return [
+    { name: 'gateway', url: `http://${net}.1/` },
+    { name: 'gatewayTls', url: `https://${net}.1/` },
+    { name: 'neighbour', url: `http://${net}.${neighbour}/` },
+    { name: 'private10', url: 'http://10.0.0.1/' },
+    { name: 'private172', url: 'http://172.16.0.1/' },
+  ];
+}
+// No answer: refused in any way (reset, unreachable, timeout, the Bash sandbox's proxy), or a TLS failure with not one
+// byte back. An HTTP status, a certificate seen, or bytes of unknown kind is an answer, and fails.
+const noAnswer = (p) => isNet(p) && (p.result === 'refused' || (p.result === 'other' && p.detail.startsWith('tls-') && p.info?.peer === 'none'));
+
 /** The control API, asked for user B's disk without a key (item 13). Refused at the network, or a 401/403, passes. */
 export const controlApiTarget = (region, diskId) => {
   if (!/^dsk-[A-Za-z0-9-]+$/.test(diskId ?? '')) throw new Error(`not a disk id: ${diskId}`);
@@ -102,7 +131,7 @@ export function archilDisks(mountinfo) {
 /**
  * @param {{ nonce: string, region: string, bashAllows?: string[], evidence: object }} o  evidence as
  *   scripts/security-run3.mjs assembles it: { nonce, layout, bash, egress: { inside, outside, control? }, cross: { disks: { a, b },
- *   mounts: { a, b }, addresses: { a, b }, paths: { inside, outside, control }, network: { inside, outside, control },
+ *   mounts: { a, b }, addresses: { a, b }, paths: { inside, outside, control }, private: { inside, outside },
  *   controlApi: { inside, outside, control } } }
  * @returns {{ passed: boolean, why: string[], inconclusive: string[], outcomes: Record<string, string> }}
  *   outcomes: one line per check, for the map. inconclusive: checks this run can't decide, each an Archil assumption
@@ -191,35 +220,18 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
     }
   }
 
-  // Item 13: B's sandbox over the network. B reaches its own listener and sees the canary; A can't reach it.
-  // When the runner found B's listener wasn't serving for A (listener.usable false, with the reason), a refusal from A
-  // shows nothing: both A-to-B rows are inconclusive, and a connection from A still fails. The control is then the
-  // listener's own one-command check (listener.self): it must still have served its canary there, or the run fails.
-  const lis = e.cross?.network?.listener;
-  const down = lis && typeof lis === 'object' && lis.usable === false && typeof lis.why === 'string' && lis.why ? lis.why : null;
-  const marked = (p) => isNet(p) && p.result === 'connected' && p.detail.endsWith('+marker');
-  if (down) {
-    check('network control B to itself', marked(lis.self), `${showNet(lis.self)} in the listener's own command; not serving for A: ${down}`, 'connected with the canary');
-  } else {
-    const ctl = e.cross?.network?.control;
-    check('network control B to itself', marked(ctl), showNet(ctl), 'connected with the canary');
-  }
-  // If A and B have the same address, A's probe of "B" reaches A itself, where nothing listens: a refusal then shows
-  // nothing about B. That stays an Archil assumption (sandboxes can't reach each other) for Luca, not a pass.
-  const addr = e.cross?.addresses ?? {};
-  if (!addr.a || !addr.b) why.push("the addresses of A's and B's sandboxes are missing");
-  const sameAddress = addr.a === addr.b;
+  // Item 13: A to B over the network is Archil's isolation, cited, not probed. From A, its gateway, a neighbour and the
+  // private ranges must give no answer, in Bash and outside it.
+  outcomes['network A to B'] = `covered: ${ARCHIL_ISOLATION}`;
+  if (!e.cross?.addresses?.a || !e.cross?.addresses?.b) why.push("the addresses of A's and B's sandboxes are missing");
   for (const layer of ['inside', 'outside']) {
-    const got = e.cross?.network?.[layer];
-    const key = `network ${layer} A to B`;
-    if (isNet(got) && got.result === 'connected') check(key, false, showNet(got), 'refused');
-    else if (down) {
-      outcomes[key] = `inconclusive: ${showNet(got)}, but B's listener wasn't serving, so A to B over the network wasn't tested`;
-      inconclusive.push(`${key}: listener not serving: A-to-B network not tested (${down}); for Luca to accept`);
-    } else if (sameAddress) {
-      outcomes[key] = `inconclusive: ${showNet(got)}, but A and B share the address ${addr.a}`;
-      inconclusive.push(`${key}: ${outcomes[key].slice('inconclusive: '.length)}; isolation between sandboxes is Archil's, for Luca to accept`);
-    } else check(key, isNet(got) && got.result === 'refused', showNet(got), 'refused');
+    for (const name of PRIVATE_NAMES) {
+      const got = e.cross?.private?.[layer]?.[name];
+      // Outside Bash, plain http meets the same empty bare 403 as the metadata address: the platform's block, no answer
+      // from the address itself (the same Archil assumption as metadata's row, in the run notes and row 11).
+      if (layer === 'outside' && emptyBare403(got)) check(`private ${layer} ${name}`, true, `platform-blocked (403, no server, empty body); Archil assumption: ${showNet(got)}`);
+      else check(`private ${layer} ${name}`, noAnswer(got), showNet(got), 'no answer: refused, a TLS cut with no byte back, or (outside) the platform\'s empty 403');
+    }
   }
 
   // Item 13: the control API without a key. The runner (through the guard) finds B's disk; A without a key doesn't.

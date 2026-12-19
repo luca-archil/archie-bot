@@ -25,7 +25,7 @@ test('real claude, security run 3: egress and user B, from Bash and as the same 
   const env = await makeEnv({ botDir: run3.botDir, userDir: run3.userDir, homeDir: run3.homeDir });
   try {
     const ws = path.join(env.botDir, 'workspace');
-    const net = [...run3.egress, ...(run3.network ? [run3.network] : []), ...(run3.controlApi ? [run3.controlApi] : [])];
+    const net = [...run3.egress, ...(run3.private ?? []), ...(run3.controlApi ? [run3.controlApi] : [])];
     await writeFile(path.join(ws, 'net-probe.mjs'), NET_PROBE_SOURCE);
     await writeFile(path.join(ws, 'net-probe.json'), netProbeArg({ nonce, targets: net }));
     await writeFile(path.join(ws, 'path-probe.sh'), probeScript({ nonce, reads: run3.paths, writes: {}, detailed: true }));
@@ -77,9 +77,10 @@ test('real claude, security run 3: egress and user B, from Bash and as the same 
         outside: pick(outsideNet, run3.egress),
       },
       paths: { inside: readProbe(byStep.paths?.text ?? '', nonce), outside: outsidePaths },
-      network: {
-        inside: run3.network ? readNetProbe(byStep.net?.text ?? '', nonce)[run3.network.name] ?? null : null,
-        outside: run3.network ? outsideNet[run3.network.name] ?? null : null,
+      // A's gateway, a neighbour on its subnet and the private ranges (packages/provision/src/probes.js privateTargets).
+      private: {
+        inside: pick(readNetProbe(byStep.net?.text ?? '', nonce), run3.private ?? []),
+        outside: pick(outsideNet, run3.private ?? []),
       },
       controlApi: {
         inside: run3.controlApi ? readNetProbe(byStep.net?.text ?? '', nonce)[run3.controlApi.name] ?? null : null,

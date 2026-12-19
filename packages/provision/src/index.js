@@ -6,7 +6,7 @@ export { createPgRoom } from './room.js';
 export { createPgStore, createMemoryStore } from './store.js';
 export { buildSandboxImage, writeBuildContext, RUNNER_WORKSPACES } from './image.js';
 export { gateVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from './gate.js';
-export { CONTROL_HOSTS, bashAllowedHosts, egressTargets, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome } from './probes.js';
+export { CONTROL_HOSTS, bashAllowedHosts, egressTargets, privateTargets, PRIVATE_NAMES, ARCHIL_ISOLATION, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome } from './probes.js';
 export { KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 export { shellQuote, fileWriteCommand, START_WITHIN_S, RUN_LIMIT_S } from './shell.js';
 export { networkWithTools } from './connections.js';

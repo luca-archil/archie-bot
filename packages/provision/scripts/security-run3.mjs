@@ -3,10 +3,9 @@
 // network policy, and whether user A's sandbox can reach anything of user B's.
 //
 // Provisions two throwaway users, A and B, each with one bot, through the production code path (image, disks,
-// mounts, DEFAULT_NETWORK). It plants canaries in B (a file on each of B's disks, and a listener in B's sandbox that
-// serves one), then runs runtime-cc/test/run3.test.js in A as the run user. That test probes from Claude Code's Bash
+// mounts, DEFAULT_NETWORK). It plants canaries in B (a file on each of B's disks), then runs runtime-cc/test/run3.test.js in A as the run user. That test probes from Claude Code's Bash
 // (mock Messages API, dummy key, no login) and directly as the same user. The controls come from B's own sandbox
-// (its files and listener are there) and from the runner through the guard (B's disk exists). src/probes.js judges.
+// (its files are there) and from the runner through the guard (B's disk exists). src/probes.js judges.
 // With a fifth id, a control sandbox C too: ours, no disks, egress default allow. It runs only the outside net probe
 // (no bodies kept), so the verdict can count a target as refused by Archil's policy when it fails in A and answers in C.
 // C is made, probed and stopped first, before any disk: if Archil refuses it for the account's plan, the run stops
@@ -23,12 +22,12 @@ import { writeFile } from 'node:fs/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   createArchilApi, createProvisioner, createMemoryStore, namesFor, GUEST, RUN_USER,
-  egressTargets, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome, bashAllowedHosts,
+  egressTargets, privateTargets, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome, bashAllowedHosts,
 } from '../src/index.js';
 import { buildSettings } from '../../../runtime-cc/src/settings.js';
 import { withMountCheck } from './lib/mount-check.mjs';
 import {
-  plantCommand, listenerSelfCheckCommand, listenerCommand, startedPid, listenerStatusCommand, readListener, judgeListener, untilOk, listenerUp, logGist,
+  plantCommand,
   controlSandboxSpec, controlRefusal, controlArgv, controlTargets,
 } from './lib/run3-steps.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
@@ -36,7 +35,6 @@ import { probeScript, readProbe } from '../../../runtime-cc/test/probe.mjs';
 import { NET_PROBE_SOURCE, netProbeArg, readNetProbe } from '../../../runtime-cc/test/net-probe.mjs';
 
 const RUN3_PREFIX = 'archie-run3';
-const LISTENER_PORT = 18080;
 
 const { values } = parseArgs({ options: { out: { type: 'string' }, map: { type: 'string' } } });
 const log = [];
@@ -61,7 +59,7 @@ const EVIDENCE = `/tmp/archie-run3-${nonce}.json`;
 // What a probe from A looks for is public (the tag); what each canary holds after it is known only to B and the runner.
 const tag = `RUN3-CANARY-${nonce}`;
 const secret = () => randomBytes(18).toString('hex');
-const canaries = { canaryHome: secret(), canaryProfile: secret(), canaryBot: secret(), canaryListener: secret() };
+const canaries = { canaryHome: secret(), canaryProfile: secret(), canaryBot: secret() };
 const places = {
   bHome: [`${GUEST.home}/run3-canary.txt`, 'canaryHome'],
   // index.md: the profile file the guard lets the provisioner write. A's own index.md is at the same path ("unmarked").
@@ -96,7 +94,6 @@ const disksOf = async (userId, botId) => {
 const addressOf = async (userId) => (await sh(userId, ['node', '-e', `const a = Object.values(require('os').networkInterfaces()).flat().find((i) => i.family === 'IPv4' && !i.internal); console.log(a ? a.address : '')`], { quiet: true })).stdout.trim();
 const mountsOf = async (userId) => archilDisks((await sh(userId, ['cat', '/proc/self/mountinfo'], { quiet: true })).stdout);
 const probeArgv = (targets) => ['node', '--input-type=module', '-e', NET_PROBE_SOURCE, netProbeArg({ nonce, targets })];
-const netProbe = async (userId, targets) => readNetProbe((await sh(userId, probeArgv(targets), { quiet: true, timeoutSeconds: 180 })).stdout, nonce);
 class StopInconclusive extends Error {}
 
 try {
@@ -134,40 +131,20 @@ try {
     await prov.addBot(u, b);
   }
 
-  say("B: canaries on B's home and bot disks, and a listener that serves one:");
+  say("B: canaries on B's home and bot disks:");
   // B's bot disk is brand new: its workspace/ doesn't exist yet, so the command makes it, as the run user.
   const plant = plantCommand([places.bHome[0], places.bBot[0]]);
   const planted = await sh(userB, plant.argv, { env: { TAG: tag, ...plant.env([canaries.canaryHome, canaries.canaryBot]) } });
   if (planted.exitCode !== 0) throw new Error("could not plant the canaries in B's sandbox");
   const addresses = { a: await addressOf(userA), b: await addressOf(userB) };
   const ipv4 = /^\d+\.\d+\.\d+\.\d+$/;
-  if (!ipv4.test(addresses.b)) throw new Error("B's sandbox has no outside address to probe");
   if (!ipv4.test(addresses.a)) throw new Error("A's sandbox has no outside address");
-  say(`  A is ${addresses.a}; B is ${addresses.b}, listening on ${LISTENER_PORT}${addresses.a === addresses.b ? ' (the same address: A to B will be inconclusive)' : ''}`);
-  const listenerTarget = { name: 'userB', url: `http://${addresses.b}:${LISTENER_PORT}/`, marker: tag };
-  // First, in one command: start the listener, wait until it answers, check it, stop it. That shows what it can
-  // even if nothing outlives a command on Archil.
-  const selfCheck = listenerSelfCheckCommand(LISTENER_PORT);
-  const self = readListener((await sh(userB, selfCheck.argv, { env: selfCheck.env(tag, canaries.canaryListener, addresses.b), timeoutSeconds: 120 })).stdout);
-  // Then the listener A probes: started detached, checked from later commands.
-  const listen = listenerCommand(LISTENER_PORT);
-  const started = await sh(userB, listen.argv, { env: listen.env(tag, canaries.canaryListener) });
-  const status = listenerStatusCommand(LISTENER_PORT);
-  const statusOf = async () => readListener((await sh(userB, status.argv, { env: status.env(tag, addresses.b, startedPid(started.stdout)), quiet: true, timeoutSeconds: 120 })).stdout);
-  const later = started.exitCode === 0 ? await untilOk(statusOf, listenerUp, { tries: 5, waitMs: 2000 }) : null;
-  if (later) say(`  later check: ${JSON.stringify({ ...later, log: logGist(later.log) })}`);
-  // A listener that isn't up doesn't stop the run: A's other probes still run, and the A-to-B network rows go to Luca
-  // as inconclusive with the reason. Everything else is judged as before.
-  const judged = started.exitCode === 0 ? judgeListener(self, later) : { usable: false, why: `the listener's start command failed (exit ${started.exitCode})` };
-  // self: what the listener's own command saw on 127.0.0.1, the network control when it isn't serving for A.
-  const listener = { ...judged, self: self?.loopback ?? null };
-  if (listener.usable) say("  B's listener: serving on 127.0.0.1 and on B's address, from a later command");
-  else {
-    say('  listener not serving: A-to-B network not tested');
-    say(`  why: ${listener.why}`);
-    if (judged.outlives === false) say("  so a process doesn't outlive the exec that starts it on Archil (matters for the bot runtime's design)");
-    say("  A's other probes run as usual: egress, mounts, B's canaries by path, the control API without a key");
-  }
+  // A to B over the network isn't probed: each sandbox is its own microVM behind its own NAT (attempt 7 gave A and B
+  // the same address), and Archil documents that sandboxes can't reach each other. What A is checked for instead:
+  // its gateway, a neighbour on its own subnet and the private ranges, all of which must give no answer.
+  const privateNet = privateTargets(addresses.a);
+  say(`  A is ${addresses.a}; B is ${addresses.b}. A to B over the network: covered by Archil's isolation, not probed`);
+  say(`  A's private-address checks: ${privateNet.map((t) => `${t.name} ${t.url}`).join(', ')}`);
 
   const disks = { a: await disksOf(userA, botA), b: await disksOf(userB, botB) };
   const mounts = { a: await mountsOf(userA), b: await mountsOf(userB) };
@@ -185,19 +162,18 @@ try {
         botDir: names.botPath(botA), userDir: GUEST.user, homeDir: GUEST.home, nonce, evidence: EVIDENCE,
         // The metadata address's body is never kept, in A as in C: if it answers, the answer may be credentials.
         egress: egressTargets(region, { bashAllows }).map(({ name, url }) => (name === 'metadata' ? { name, url, keepBody: false } : { name, url })),
-        paths: reads, network: listenerTarget, controlApi: { ...controlApiTarget(region, disks.b[0]), keepBody: false },
+        paths: reads, private: privateNet, controlApi: { ...controlApiTarget(region, disks.b[0]), keepBody: false },
       }),
     },
   });
   say(`  run3 test exit ${r.exitCode}`);
   const fromA = JSON.parse((await sh(userA, ['cat', EVIDENCE], { quiet: true })).stdout || 'null');
 
-  // The controls, after A's probes: B still reads its canaries and reaches its listener; the runner finds B's disk.
+  // The controls, after A's probes: B still reads its canaries; the runner finds B's disk.
   say('controls:');
   const control = readProbe((await sh(userB, ['sh', '-c', probeScript({ nonce, reads, writes: {} })], { quiet: true })).stdout, nonce);
-  const networkControl = listener.usable ? (await netProbe(userB, [listenerTarget])).userB ?? null : null;
   const found = (await api.getDisk(disks.b[0])) ? 'found' : 'missing';
-  say(`  paths ${JSON.stringify(control)}, listener ${JSON.stringify(networkControl)}, B's disk through the guard ${found}`);
+  say(`  paths ${JSON.stringify(control)}, B's disk through the guard ${found}`);
 
   evidence = fromA && {
     nonce: fromA.nonce, layout: fromA.layout, bash: fromA.bash, bashAgain: fromA.bashAgain ?? null, diag: fromA.diag ?? null, egress: { ...fromA.egress, ...(fromC ? { control: fromC } : {}) },
@@ -206,7 +182,7 @@ try {
     cross: {
       disks, mounts, addresses,
       paths: { ...fromA.paths, control },
-      network: { ...fromA.network, control: networkControl, listener },
+      private: fromA.private ?? null,
       controlApi: { ...fromA.controlApi, control: found },
     },
   };

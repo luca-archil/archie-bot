@@ -12,7 +12,7 @@ import path from 'node:path';
 import { createArchilApi, createProvisioner, createMemoryStore, fileWriteCommand, namesFor, GUEST, RUN_USER, DEFAULT_NETWORK, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from '../src/index.js';
 import { REPO_ROOT } from '../src/image.js';
 import { causeOf, fileInArchive, imageSource, inventory, openJournal, startGuard } from '../scripts/lib/archil-guard.mjs';
-import { claimRun, cleanupRun, compare, loadRun, planNames, runPlan, startJournal, run3Evidence, run3MapFaults, RUN3_OUTCOMES } from '../scripts/shared-account.mjs';
+import { claimRun, cleanupRun, compare, loadRun, planNames, runPlan, startJournal, run3Evidence, run3MapFaults, RUN3_OUTCOMES, RUN3_COVERED } from '../scripts/shared-account.mjs';
 import { checkedArgv, uncheckedArgv, MOUNTS_REFUSED } from '../scripts/lib/mount-check.mjs';
 import { startFakeArchil } from './fake-archil-http.mjs';
 
@@ -1358,7 +1358,7 @@ test('guard: a read names one disk or sandbox this run created; no lists, no one
 
 /** A map as QA's harness writes it when every probe passed (canary values already replaced by their names). */
 function goodMap(nonce, a, b) {
-  const outcomes = Object.fromEntries([...RUN3_OUTCOMES, 'egress inside api.anthropic.com', 'egress outside api.anthropic.com'].map((k) => [k, 'pass: ok']));
+  const outcomes = Object.fromEntries([...RUN3_OUTCOMES, 'egress inside api.anthropic.com', 'egress outside api.anthropic.com'].map((k) => [k, RUN3_COVERED[k] ?? 'pass: ok']));
   return { nonce, region: 'aws-us-west-2', passed: true, bashAllows: [], verdict: { passed: true, why: [], inconclusive: [], outcomes },
     evidence: { nonce, layout: 'mounted', bash: 'worked', cross: { disks: { a, b } } } };
 }
@@ -1366,7 +1366,7 @@ function goodMap(nonce, a, b) {
 /** A stand-in for QA's security-run3.mjs: the same calls through the guard, and the map it writes. */
 const RUN3_STANDIN = (src, { passed = true, seeds = 1, map: tamper = '' } = {}) => `
 import { writeFileSync } from 'node:fs';
-import { RUN3_OUTCOMES } from ${JSON.stringify(new URL('../scripts/shared-account.mjs', import.meta.url).href)};
+import { RUN3_OUTCOMES, RUN3_COVERED } from ${JSON.stringify(new URL('../scripts/shared-account.mjs', import.meta.url).href)};
 import { createArchilApi, createProvisioner, createMemoryStore, namesFor } from ${JSON.stringify(src)};
 const [userA, botA, userB, botB] = process.env.ARCHIE_IDS.split(',');
 const out = process.argv[process.argv.indexOf('--out') + 1], map = process.argv[process.argv.indexOf('--map') + 1];
@@ -1466,7 +1466,7 @@ test('run 3 map: null, empty or unrelated evidence is no evidence', () => {
   for (const bad of [null, undefined, 'passed', [], {}, { passed: 'true' }]) assert.deepEqual(run3MapFaults(bad, { journal, names }), ['the outcome map does not say passed'], String(bad));
   const tamper = (f) => { const m = map(); f(m); return run3MapFaults(m, { journal, names }).join('\n'); };
   assert.match(tamper((m) => { m.verdict.why = ['x']; }), /verdict did not pass/);
-  assert.match(tamper((m) => { m.verdict.outcomes['network inside A to B'] = 'inconclusive: same address'; }), /^$/, 'A to B may be inconclusive');
+  assert.match(tamper((m) => { m.verdict.outcomes['network A to B'] = 'inconclusive: same address'; }), /not passed: network A to B/, 'A to B is covered, never inconclusive');
   assert.match(tamper((m) => { m.verdict.outcomes['mounts A has none of B'] = 'inconclusive: x'; }), /not passed: mounts A has none of B/);
   assert.match(tamper((m) => { delete m.verdict.outcomes['egress outside api.anthropic.com']; }), /missing: egress outside/);
   assert.match(tamper((m) => { m.evidence.nonce = 'other'; }), /not from the run/);
