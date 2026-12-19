@@ -19,22 +19,36 @@ export const TIME_MS = 5000;
 const MEMORY_MB = 128;
 
 /**
- * The memory this process may use: the container's own limit when it has one (cgroup v2 or v1), else AVATAR_MEMORY_MB, else a
- * cautious 1 GiB. A picture is taken only when the process's memory now plus ONE decode (DECODE_MB) fits inside 70% of that.
- * This is checked for each decode as it starts, so the budget is enforced, not only estimated.
+ * Whether a decode may start. The web process shares its container with the gateway and the worker, so the whole container's
+ * memory counts, not this process's alone:
+ *  - the limit is the container's own (cgroup v2 memory.max or v1 limit), or AVATAR_MEMORY_MB, whichever is smaller;
+ *  - what is in use is the container's own count (memory.current / memory.usage_in_bytes); where there is none, this process's
+ *    memory plus OTHERS_MB for the programs beside it;
+ *  - a decode (DECODE_MB, budgeted) starts only if use plus it stays under 70% of the limit.
+ * With no limit known at all, no picture is taken (fails closed): set AVATAR_MEMORY_MB, or run in a container with a limit.
  */
 export const DECODE_MB = 300;
-export function memoryCapBytes(env = process.env, read = (f) => readFileSync(f, 'utf8')) {
-  const found = [];
-  for (const f of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
-    try { const n = Number(read(f).trim()); if (Number.isFinite(n) && n > 0 && n < 2 ** 50) found.push(n); } catch { /* no such limit */ }
+export const OTHERS_MB = 400;
+const MB = 1048576;
+const CGROUPS = [['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory.current'], ['/sys/fs/cgroup/memory/memory.limit_in_bytes', '/sys/fs/cgroup/memory/memory.usage_in_bytes']];
+const number = (text) => { const n = Number(String(text).trim()); return Number.isFinite(n) && n > 0 && n < 2 ** 50 ? n : null; };
+export function memoryBudget(env = process.env, read = (f) => readFileSync(f, 'utf8')) {
+  const attempt = (f) => { try { return number(read(f)); } catch { return null; } };
+  let cap = null;
+  let used = null;
+  for (const [limit, current] of CGROUPS) {
+    const l = attempt(limit);
+    if (l) { cap = l; used = attempt(current); break; }
   }
-  const set = Number(env.AVATAR_MEMORY_MB);
-  if (set > 0) found.push(set * 1048576);
-  return found.length ? Math.min(...found) : 1024 * 1048576;
+  const set = number(env.AVATAR_MEMORY_MB);
+  if (set && (!cap || set * MB < cap)) { cap = set * MB; }
+  return { cap, used };
 }
-const CAP = memoryCapBytes();
-export const memoryRoom = (used = process.memoryUsage().rss, cap = CAP) => used + DECODE_MB * 1048576 <= cap * 0.7;
+export function memoryRoom(budget = memoryBudget(), rss = process.memoryUsage().rss) {
+  if (!budget.cap) return false;
+  const used = budget.used ?? rss + OTHERS_MB * MB;
+  return Math.max(used, rss) + DECODE_MB * MB <= budget.cap * 0.7;
+}
 
 let running = 0;
 const waiting = [];
@@ -59,7 +73,7 @@ function work(bytes, timeMs) {
  * @param {Buffer} bytes  the uploaded file
  * @returns {Promise<Buffer>} a 512x512 PNG. Rejects with ImageRefused, or with code 'no_room' when too many are being made.
  */
-export function processAvatar(bytes, { timeMs = TIME_MS, room = memoryRoom } = {}) {
+export function processAvatar(bytes, { timeMs = TIME_MS, room = () => memoryRoom() } = {}) {
   if (!Buffer.isBuffer(bytes) || !bytes.length) return Promise.reject(new ImageRefused('bad_image'));
   if (bytes.length > AVATAR_BYTES) return Promise.reject(new ImageRefused('image_too_big'));
   if (running >= RUNNING && waiting.length >= WAITING) return Promise.reject(new ImageRefused('no_room'));
