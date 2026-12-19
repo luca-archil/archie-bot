@@ -174,12 +174,14 @@ export const CONTROL_MAX_TTL_S = 900;
 
 /**
  * @param {{ name: string, imageId: string, labels: Record<string, string> }} o
- * @returns {object} the createSandbox spec: no mounts, the default shape, at most 15 minutes, stopped on timeout
+ * @returns {object} the createSandbox spec: no mounts, the default shape, at most 15 minutes, deleted on timeout.
+ *   Archil takes onTimeout 'pause' or 'delete' only; C is the one open sandbox, so when its time is up it is gone, not
+ *   paused and able to come back.
  */
 export function controlSandboxSpec({ name, imageId, labels }) {
   if (!name || !imageId) throw new Error('control sandbox: name and image needed');
   return {
-    name, imageId, vcpuCount: 2, memSizeMiB: 4096, idleTtlSeconds: 300, maxTtlSeconds: CONTROL_MAX_TTL_S, onTimeout: 'stop', labels,
+    name, imageId, vcpuCount: 2, memSizeMiB: 4096, idleTtlSeconds: 300, maxTtlSeconds: CONTROL_MAX_TTL_S, onTimeout: 'delete', labels,
     network: { egress: { default: CONTROL_NETWORK.egress.default } },
   };
 }

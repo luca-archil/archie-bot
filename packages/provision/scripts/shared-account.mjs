@@ -133,6 +133,7 @@ export async function cleanupRun({ dir, binding, names, journalSha256, target, a
       if (x && x.name !== e.name) throw new Error(`${e.kind} ${e.id} is named ${x.name}, expected ${e.name}; nothing changed`);
     }
     for (const e of open.filter((x) => x.kind === 'sandbox')) {
+      if (goneAsAsked(await api.getSandbox(e.id), e, names)) { say(`sandbox ${e.id}: control C, already gone (deleted when its time ran out)`); continue; }
       await stopRehearsalSandbox(api, e.id, e.name);
       say(`sandbox ${e.id}: inactive`);
     }
@@ -145,7 +146,7 @@ export async function cleanupRun({ dir, binding, names, journalSha256, target, a
   say(`ours left: ${JSON.stringify(diff.oursLeft)}`);
   const unresolved = unresolvedCreates(journal);
   if (unresolved.length) say(`unresolved creates left untouched: ${JSON.stringify(unresolved)}`);
-  const unverified = unverifiedSandboxes(after, journal);
+  const unverified = unverifiedSandboxes(after, journal, names);
   if (unverified.length) say(`sandbox state unresolved: ${JSON.stringify(unverified)}`);
   return { before, journal, code: unverified.length || unresolved.some(({ kind }) => kind === 'sandbox') ? 1 : 0 };
 }
@@ -172,10 +173,14 @@ function unresolvedCreates(journal) {
   ];
 }
 
-function unverifiedSandboxes(inventory, journal) {
+/** Control sandbox C asks Archil for onTimeout 'delete': gone once its time is up is how it should end. Only C. */
+const goneAsAsked = (sandbox, entry, names) => sandbox == null && !!names?.controlSandbox && entry.name === names.controlSandbox;
+
+function unverifiedSandboxes(inventory, journal, names) {
   const current = new Map(inventory.sandboxes.map((sandbox) => [sandbox.id, sandbox]));
   return journal.open().filter(({ kind }) => kind === 'sandbox').flatMap((entry) => {
     const sandbox = current.get(entry.id);
+    if (goneAsAsked(sandbox, entry, names)) return [];
     return sandboxIsInactive(sandbox, entry) ? [] : [{ id: entry.id, name: entry.name, status: sandbox?.status ?? 'unverified' }];
   });
 }
@@ -349,7 +354,7 @@ export async function runPlan({ plan, names, binding, dir, tree, target, apiKey,
     save('inventory-after.json', after);
     say(`after: ${count(after)}`);
     Object.assign(summary, compare(before, after, journal));
-    summary.leftOpen = unverifiedSandboxes(after, journal);
+    summary.leftOpen = unverifiedSandboxes(after, journal, names);
   } catch (err) { summary.inventoryError = err.message; }
   if (names.run3) summary.run3Evidence = run3Evidence({ file, journal, guard, names });
   save('summary.json', summary);
