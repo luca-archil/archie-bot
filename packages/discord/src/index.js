@@ -139,16 +139,21 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
       verify(headers, raw);
       let i;
       try { i = JSON.parse(raw.toString('utf8')); } catch { throw new NotFromDiscord('not JSON'); }
-      if (i?.type === 1) return { type: 1 };
+      // A signed test ping that names another application is not ours: refusing it makes Discord's endpoint check fail
+      // when the public key belongs to one application and the id to another, instead of looking healthy.
+      if (i?.type === 1) {
+        if (i.application_id !== undefined && i.application_id !== appId) throw new NotFromDiscord('another application');
+        return { type: 1 };
+      }
       const who = i?.member?.user?.id ?? i?.user?.id;
       if (i?.application_id !== appId || !i.id || !who) return null;
       const from = { surface: 'discord', workspaceId: '', externalUserId: who };
       if (i.type === 2 && i.data?.type === 1 && i.data.name === COMMAND.name) {
-        const said = i.data.options?.find((x) => x.name === 'text')?.value;
+        const said = (Array.isArray(i.data.options) ? i.data.options : []).find((x) => x.name === 'text')?.value;
         return remember({ kind: 'command', dedupeKey: `discord:command:${i.id}`, ...from, text: String(said ?? '').trim().slice(0, TEXT_IN) }, i.token);
       }
       const action = i.data?.custom_id;
-      if (i.type !== 3 || i.data.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
+      if (i.type !== 3 || i.data?.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
       return remember({ kind: 'press', dedupeKey: `discord:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
     },
     /** Only for what we ignore. The rest has three seconds to be answered, so that is done first. */
