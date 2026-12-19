@@ -97,6 +97,9 @@ test('persona: a name and picture show instead of the bot name, fields are check
   assert.equal(personaProblem('displayName', 'x'.repeat(41)), 'too_long');
   assert.equal(personaProblem('displayName', 'Fоx', ['Fox']), 'bad_name', 'Cyrillic o is a look-alike of a bot the person has');
   assert.equal(personaProblem('displayName', 'FOX', ['fox']), 'bad_name');
+  for (const [fake, real] of [['Foχ', 'fox'], ['ΒΕΝ', 'ben'], ['Ηοw', 'how'], ['Ζed', 'zed'], ['Мat', 'mat'], ['Ωω', 'ww'], ['Ѕаm', 'sam']]) {
+    assert.equal(personaProblem('displayName', fake, [real]), 'bad_name', `${fake} passes for ${real}`);
+  }
   assert.equal(personaProblem('displayName', 'Fox', ['otter']), null);
   const bad = [['greeting', 'x'.repeat(501), 'too_long'], ['greeting', 'a\nb', 'bad_value'], ['personality', 'x'.repeat(4001), 'too_long'], ['personality', 'a\u0007b', 'bad_value'],
     ['personality', 'a\u202eb', 'bad_value'], ['instructions', 'x'.repeat(4001), 'too_long'], ['instructions', ' ', 'bad_value'], ['colour', 'red', 'bad_field'], ['avatar', 'owl', 'bad_field'], ['greeting', 5, 'bad_value']];

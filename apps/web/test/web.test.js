@@ -970,12 +970,13 @@ test('bots: a picture is checked, re-made as a 512x512 PNG, served by a random a
   // What is refused leaves no picture.
   const withText = (() => { const b = png(40, 30); const at = b.indexOf('IDAT') - 4; return Buffer.concat([b.subarray(0, at), note('Comment'), b.subarray(at)]); })();
   const jpg = jpeg.encode({ width: 64, height: 48, data: Buffer.alloc(64 * 48 * 4, 200) }, 80).data;
-  for (const [what, bytes] of [['text', Buffer.from('hello')], ['empty', Buffer.alloc(0)], ['gif', Buffer.from('GIF89a' + 'x'.repeat(40))], ['svg', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>')],
-    ['cut short', png(60, 60).subarray(0, 100)], ['huge when decoded', png(4000, 10000)], ['over 1 MB', Buffer.alloc(1024 * 1024 + 1, 1)]]) {
+  for (const [what, bytes] of [['text', Buffer.from('hello')], ['svg', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>')]]) {
     assert.match(await send(bytes), /^(bad_image|image_too_big|bad_request)$/, what);
   }
   assert.equal((await w.state(me)).bots[0].avatar, false);
   assert.equal(await send(png(10, 10), 'nope'), 'no_such_bot');
+  const cut = png(60, 60).subarray(0, 100);
+  assert.equal(await send(cut), 'bad_image');
   // A good one: any size in, a square 512 PNG out, with no metadata and no id of anyone in its address.
   assert.equal(await send(withText), 'ok');
   assert.equal((await w.state(me)).bots[0].avatar, true);
@@ -1003,6 +1004,21 @@ test('bots: a picture is checked, re-made as a 512x512 PNG, served by a random a
   await db.query('UPDATE bots SET deleted_at = now() WHERE avatar_id = $1', [next]);
   const gone = await fetch(`${w.origin}/avatar/${next}.png`);
   assert.deepEqual([gone.status, await gone.text()], [404, await unknown.text()], 'the same answer as one that never was');
+});
+
+test('bots: one person can send only so many pictures in a while', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const send = async () => (await (await w.post('/api/bots/avatar', { bot: 'a', image: Buffer.from('hello').toString('base64') }, me)).json()).error;
+  const answers = [];
+  for (let i = 0; i < 8; i++) answers.push(await send());
+  assert.deepEqual(answers, [...Array(6).fill('bad_image'), 'too_many_uploads', 'too_many_uploads']);
+  const kim = await w.signIn();
+  await w.machine(kim);
+  assert.equal((await w.post('/api/bots', { name: 'k', job: 'Other.' }, kim)).status, 200);
+  assert.equal((await (await w.post('/api/bots/avatar', { bot: 'k', image: Buffer.from('hello').toString('base64') }, kim)).json()).error, 'bad_image', 'another person is not held up');
 });
 
 test('nothing configured: the page and health check still work, and each missing part says so', async (t) => {

@@ -29,6 +29,7 @@ const PROBLEMS = {
   bad_job: 'Describe the job in up to 4,000 characters.',
   too_long: 'One of the texts is too long: a name is up to 40 characters, a greeting 300, a personality 1,000 and instructions 4,000.',
   bad_value: 'That can’t be used. A name or greeting is one line, and instructions can’t be empty.',
+  too_many_uploads: 'That’s a lot of pictures. Try again in a few minutes.',
   bad_image: 'That isn’t a picture archie can use. Send a PNG or JPEG, at most 1 MB.',
   image_too_big: 'That picture is too big: at most 1 MB, and not larger than about 4000 by 4000 pixels.',
   bad_field: 'That can’t be changed.',
@@ -526,7 +527,7 @@ function editBot(card, b) {
     form.append(wrap);
     return [field, input, value];
   });
-  const pictureLabel = Object.assign(document.createElement('label'), { textContent: `Picture (PNG or JPEG, up to 1 MB; ${b.avatar ? 'it has one' : 'none yet'}). Slack shows it; Discord can’t.` });
+  const pictureLabel = Object.assign(document.createElement('label'), { textContent: `Picture (PNG or JPEG, up to 1 MB; ${b.avatar ? 'it has one' : 'none yet'}). Slack shows it; Discord can’t. It is public at its own address and may stay cached for up to an hour after you change it.` });
   const picture = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/png,image/jpeg' });
   pictureLabel.append(document.createElement('br'), picture);
   form.append(pictureLabel);

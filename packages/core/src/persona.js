@@ -16,12 +16,14 @@ const LINE = /^(?:[^\p{C}\p{Z}]| )+$/u;
 /** Text of several lines: control and format characters are refused, line breaks and tabs are fine. */
 const TEXT = /^(?:[^\p{C}]|[\n\t])+$/u;
 /** Letters of other scripts that pass for Latin ones, folded to the Latin letter; enough for a name to be told from another. */
-const LOOKALIKE = new Map(Object.entries({ а: 'a', е: 'e', о: 'o', р: 'p', с: 'c', у: 'y', х: 'x', і: 'i', ј: 'j', ѕ: 's', ԁ: 'd', ԛ: 'q', һ: 'h', ո: 'n', α: 'a', ο: 'o', ν: 'v', ρ: 'p', τ: 't', υ: 'u', ι: 'i', κ: 'k', ε: 'e', в: 'b', м: 'm', н: 'h', т: 't', к: 'k', ӏ: 'l', ɡ: 'g', ǀ: 'l' }));
+const LOOKALIKE = new Map(Object.entries({ а: 'a', е: 'e', о: 'o', р: 'p', с: 'c', у: 'y', х: 'x', і: 'i', ј: 'j', ѕ: 's', ԁ: 'd', ԛ: 'q', һ: 'h', ո: 'n', α: 'a', ο: 'o', ν: 'v', ρ: 'p', τ: 't', υ: 'u', ι: 'i', κ: 'k', ε: 'e', в: 'b', м: 'm', н: 'h', т: 't', к: 'k', ӏ: 'l', ɡ: 'g', ǀ: 'l', χ: 'x', β: 'b', η: 'n', ω: 'w', γ: 'y', ζ: 'z', μ: 'm', ё: 'e', ѵ: 'v', ԝ: 'w', ԍ: 'g', ց: 'g', ս: 'u', ɩ: 'i', ꓲ: 'l' }));
+/** Capital letters that look like a Latin capital; folded before lower-casing, since the small forms look different (Ν and ν). */
+const CAPITALS = new Map(Object.entries({ Α: 'A', Β: 'B', Ε: 'E', Ζ: 'Z', Η: 'H', Ι: 'I', Κ: 'K', Μ: 'M', Ν: 'N', Ο: 'O', Ρ: 'P', Τ: 'T', Υ: 'Y', Χ: 'X', А: 'A', В: 'B', Е: 'E', К: 'K', М: 'M', Н: 'H', О: 'O', Р: 'P', С: 'C', Т: 'T', Х: 'X' }));
 const RESERVED = new Set(['slackbot', 'here', 'channel', 'everyone', 'discord', 'system', 'admin', 'moderator']);
 
 /** A name as a person would read it: lower case, look-alike letters as Latin, everything but letters and digits dropped. */
 export function nameSkeleton(name) {
-  return [...String(name).normalize('NFKC').toLowerCase()].map((c) => LOOKALIKE.get(c) ?? c).join('').replace(/[^\p{L}\p{N}]/gu, '');
+  return [...String(name).normalize('NFKC')].map((c) => CAPITALS.get(c) ?? c).join('').toLowerCase().split('').map((c) => LOOKALIKE.get(c) ?? c).join('').replace(/[^\p{L}\p{N}]/gu, '');
 }
 
 /**

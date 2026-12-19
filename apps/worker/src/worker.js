@@ -422,7 +422,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       } else {
         await claim.check();
         // Nothing new starts for it, and what was waiting is dropped, before its disk goes.
-        await rows('UPDATE bots SET deleted_at = coalesce(deleted_at, now()) WHERE id = $1 AND user_id = $2', [c.args.botId, c.user_id]);
+        await rows('UPDATE bots SET deleted_at = coalesce(deleted_at, now()), avatar_id = NULL, avatar_png = NULL WHERE id = $1 AND user_id = $2', [c.args.botId, c.user_id]);
         const dropped = await rows(`UPDATE runs SET status = 'cancelled', error = 'bot deleted', finished_at = now() WHERE bot_id = $1 AND status = 'queued' RETURNING ${RUN}`, [c.args.botId]);
         for (const run of dropped) await each('afterRun', run, { status: 'cancelled', reason: 'bot deleted' });
         await provisioner.removeBot(c.user_id, c.args.botId, { claim: claim.check });

@@ -361,8 +361,10 @@ test('/archie new, list and delete', async (t) => {
   await idle();
   assert.equal(w.archil.disks.size, disks, 'asked first');
   assert.match(await w.command(who, 'delete nope yes'), /no bot called nope/);
+  await db.query("UPDATE bots SET avatar_id = $2, avatar_png = $3 WHERE user_id = $1 AND name = 'two'", [id, randomBytes(16).toString('hex'), Buffer.from('png')]);
   await w.command(who, 'delete two yes');
   await heard(/two is gone/);
+  assert.deepEqual((await db.query("SELECT avatar_id, avatar_png FROM bots WHERE user_id = $1 AND name = 'two'", [id])).rows, [{ avatar_id: null, avatar_png: null }], 'its picture goes with it');
   assert.equal(w.archil.disks.size, disks - 1);
   assert.equal(await w.command(who, 'list'), 'one: be one\nthree: x');
   const other = await w.person();

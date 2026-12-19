@@ -10,6 +10,11 @@ import { randomBytes } from 'node:crypto';
 import { personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
 import { processAvatar, ImageRefused } from './avatar.js';
 
+// Pictures a person may send: a handful in ten minutes, so one person can't keep the picture workers busy.
+const UPLOAD_WINDOW_MS = 10 * 60_000;
+const UPLOADS_PER_WINDOW = 6;
+const uploads = new Map();
+
 export const MAX_BOTS = 3; // free plan
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/; // as in the bots table
 const JOB_MAX = 4000;
@@ -297,6 +302,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
     setAvatar: (userId, botName, bytes, { claim } = {}) => only(userId, 'avatar', async () => {
       await claim?.();
       const bot = await ownBot(userId, botName);
+      const now = Date.now();
+      const recent = (uploads.get(userId) ?? []).filter((t) => now - t < UPLOAD_WINDOW_MS);
+      if (recent.length >= UPLOADS_PER_WINDOW) throw new Refused('too_many_uploads');
+      uploads.set(userId, [...recent, now]);
       let png;
       try { png = await processAvatar(bytes); } catch (error) {
         if (error instanceof ImageRefused) throw new Refused(error.code);
