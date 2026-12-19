@@ -82,7 +82,7 @@ async function expire(directory, keep) {
  * @returns {Promise<object>} the marker written (or already there for this release)
  */
 export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, release, connect, appliedVersions, listMigrations,
-  capture = capturePair, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, log = console.log }) {
+  capture = capturePair, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, log = console.log }) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   if (!dataPath) throw new Error('ARCHIE_VAULT_FILE is not set: it names the data disk the pre-migration backup goes on');
   const directory = join(dataPath, BACKUPS_FOLDER);
@@ -90,11 +90,12 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
   const existing = await readJson(join(folder, 'complete.json'));
   if (existing?.release === release) { log('start: pre-migration backup already taken for this release'); return existing; }
 
+  let server = null;
   const applied = await bounded(limits.connectTimeoutMs + limits.checkTimeoutMs, 'pre-migration check', async () => {
     const db = await connect(databaseUrl, { connectTimeoutMs: limits.connectTimeoutMs, statementTimeoutMs: limits.checkTimeoutMs });
     try {
       // The server's major version, for the day log: pg_dump refuses a server newer than itself.
-      const server = await serverMajor(db);
+      server = await serverMajor(db);
       if (server) log(`start: database server version ${server}`);
       return await appliedVersions(db);
     } finally { await db.close().catch(() => {}); }
@@ -112,6 +113,11 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
     // pending, which checkPreMigrationMarker (archil.js) would refuse: fine, since update only runs on a deployment
     // that create has already migrated.
     const take = pending.length > 0 && applied.length > 0;
+    // pg_dump refuses a server newer than itself (release b3d3f8aa): say so with both majors, before running it.
+    if (take && Number.isInteger(dumpMajor) && Number.isInteger(server) && dumpMajor < server) {
+      throw Object.assign(new Error('pg_dump is older than the database server'),
+        { reason: 'PG_DUMP', toolName: 'pg_dump', toolClass: 'version-mismatch', clientMajor: dumpMajor, serverMajor: server });
+    }
     if (take) {
       const dump = join(staged, 'database.dump');
       vault = await bounded(limits.backupTimeoutMs, 'pre-migration backup', (signal) => capture({

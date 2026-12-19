@@ -17,7 +17,8 @@ if (entry === 'start') {
     const { migrateOnStart } = await import('./migrate-on-start.js');
     const { toolMajor } = await import('./pg-tools.js');
     const { dirname } = await import('node:path');
-    log(`start: pg_dump version ${await toolMajor('pg_dump').catch((error) => `unknown (${failureCode(error)})`)}`);
+    const dumpMajor = await toolMajor('pg_dump').catch((error) => { log(`start: pg_dump version unknown (${failureCode(error)})`); return null; });
+    if (dumpMajor) log(`start: pg_dump version ${dumpMajor}`);
     // A backup first, inside Archil, when migrations are pending; if it fails, nothing is migrated (pre-migration-backup.js).
     const vaultPath = process.env.ARCHIE_VAULT_FILE;
     const dataPath = vaultPath && dirname(vaultPath);
@@ -33,7 +34,7 @@ if (entry === 'start') {
       return stop;
     };
     try {
-      await preMigrationBackup({ databaseUrl: process.env.DATABASE_URL, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, log });
+      await preMigrationBackup({ databaseUrl: process.env.DATABASE_URL, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, dumpMajor, log });
     } catch (error) {
       throw await stopped('backup', error, 'Pre-migration backup failed');
     }
