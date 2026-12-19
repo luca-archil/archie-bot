@@ -59,10 +59,10 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
       }
       if (method === 'conversations.open') return answer({ ok: true, channel: { id: `D${body.users}` } });
       if (method === 'chat.postMessage' || method === 'chat.postEphemeral') {
-        if ((body.username || body.icon_emoji) && !slack.scopes.includes('chat:write.customize')) {
+        if ((body.username || body.icon_emoji || body.icon_url) && !slack.scopes.includes('chat:write.customize')) {
           return answer({ ok: false, error: 'missing_scope', needed: 'chat:write.customize', provided: slack.scopes.join(',') });
         }
-        const m = { channel: body.channel, ts: ts(), thread: body.thread_ts ?? null, text: body.text, edits: [], ...(body.user ? { only: body.user } : {}), ...(body.blocks ? { blocks: body.blocks } : {}), ...(body.username ? { from: body.username, icon: body.icon_emoji } : {}) };
+        const m = { channel: body.channel, ts: ts(), thread: body.thread_ts ?? null, text: body.text, edits: [], ...(body.user ? { only: body.user } : {}), ...(body.blocks ? { blocks: body.blocks } : {}), ...(body.username ? { from: body.username, icon: body.icon_emoji, iconUrl: body.icon_url } : {}) };
         messages.push(m);
         return answer({ ok: true, ts: m.ts });
       }
