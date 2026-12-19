@@ -134,6 +134,7 @@ test('a cold start that fails `claude --version` once or twice is tried again, a
     await writeFile(`${cold.argsFile}.vfail`, '2');
     const ok = (await runFixture(env, 'success', { claudeBin: cold.bin, versionRetryMs: 1 })).result;
     assert.equal(ok.status, 'succeeded');
+    assert.ok((await readLines(path.join(env.botDir, 'runs', ok.runId, 'transcript.jsonl'))).some((l) => l.claudeVersionTries === 3), 'the number of tries is on record');
     const broken = await fakeClaude(env, 'success');
     await writeFile(`${broken.argsFile}.vfail`, '9');
     const bad = (await runFixture(env, 'success', { claudeBin: broken.bin, versionRetryMs: 1 })).result;

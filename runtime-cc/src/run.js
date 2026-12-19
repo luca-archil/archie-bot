@@ -37,11 +37,11 @@ async function claudeVersionOnce(bin, env, timeoutMs) {
  * The first start of the program in a fresh sandbox can be slow or fail once while its files are still being read in, so
  * a try that timed out or failed is repeated, longer each time. A program that is not there at all is not waited for.
  */
-async function claudeVersion(bin, env, pauseMs) {
+async function claudeVersion(bin, env, pauseMs, onTries) {
   for (let i = 0; i < VERSION_TRIES; i++) {
     const v = await claudeVersionOnce(bin, env, 15_000 * (i + 1));
     if (v === 'missing') return null;
-    if (v) return v;
+    if (v) { if (i > 0) onTries?.(i + 1); return v; }
     if (i < VERSION_TRIES - 1 && pauseMs) await new Promise((r) => setTimeout(r, pauseMs));
   }
   return null;
@@ -184,7 +184,7 @@ export async function runClaudeCode({
       ARCHIE_BOT_DIR: real.botDir, // for the `archie` command
       ...apiEnv,
     };
-    const version = await claudeVersion(claudeBin, childEnv, versionRetryMs);
+    const version = await claudeVersion(claudeBin, childEnv, versionRetryMs, (tries) => log({ at: now().toISOString(), claudeVersionTries: tries }));
     if (!version || !versionAtLeast(version, MIN_CLAUDE_VERSION)) {
       Object.assign(result, { error: version ? `claude ${version.join('.')} is older than ${MIN_CLAUDE_VERSION}` : 'claude not found or its version is unreadable' });
       return result;
