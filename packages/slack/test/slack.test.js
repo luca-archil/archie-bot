@@ -64,6 +64,7 @@ test('slack: a bot\'s words can\'t ping anyone or disguise a link, and a busy Sl
   assert.deepEqual(fake.texts('C1', '1.5'), ['<!channel> <@U1> <https://bad.example|your bank> & co']);
   await slack.edit(sent, 'done');
   assert.deepEqual(fake.texts('C1', '1.5'), ['done']);
+  fake.admit('U9');
   await slack.dm({ externalUserId: 'U9' }, 'hi');
   assert.deepEqual(fake.texts('DU9'), ['hi']);
   const denied = createSlack({ ...fake, botToken: 'wrong-token', fetch: fake.fetch });
@@ -126,4 +127,25 @@ test('split: long replies are cut at words or lines, nothing is lost, characters
   assert.equal(parts.join(' '), words);
   assert.equal(split('😀'.repeat(10), 5).join(''), '😀'.repeat(10));
   assert.ok(split('😀'.repeat(10), 5).every((p) => p.isWellFormed()));
+});
+
+test('slack: archie never starts a direct message with someone who is not on the list (rule 6)', async () => {
+  const fake = createFakeSlack({ allowed: ['slack:ULUCA'], strangers: true });
+  const slack = createSlack({ ...fake, fetch: fake.fetch });
+  for (const who of ['UOTHER', 'ulowercase', 'U1,ULUCA', '', undefined]) {
+    await assert.rejects(slack.dm({ externalUserId: who }, 'hi'), (e) => e.refused === true);
+    await assert.rejects(slack.card({ externalUserId: who }, 'ok?', [{ action: 'yes', label: 'Yes' }]), (e) => e.refused === true);
+  }
+  assert.deepEqual([fake.calls.length, fake.messages.length], [0, 0], 'Slack was not even asked');
+  await slack.dm({ externalUserId: 'ULUCA' }, 'hello Luca');
+  assert.deepEqual(fake.texts('DULUCA'), ['hello Luca']);
+  assert.throws(() => createSlack({ appId: 'A1', teamId: 'T1', botToken: 'x' }), /allowed people/);
+});
+
+test('slack: the manifest asks only for what direct messages need', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const m = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
+  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['chat:write', 'im:history', 'im:write']);
+  assert.deepEqual(m.settings.event_subscriptions.bot_events, ['message.im']);
+  assert.equal(m.features.slash_commands, undefined, 'no command');
 });

@@ -2,7 +2,11 @@
 // Its rules come from Slack's docs. It hasn't been compared with a real workspace.
 import { createHmac, randomBytes } from 'node:crypto';
 
-export function createFakeSlack({ appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
+/**
+ * allowed: who archie may hear and answer, for createSlack({ ...fake }). Unless `strangers`, whoever the fake makes
+ * something for is added to it, as if they were on the list; admit() adds others.
+ */
+export function createFakeSlack({ allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
   const messages = []; // { channel, ts, thread, text, only?, blocks?, edits }
   const calls = [];
   let n = 0;
@@ -12,8 +16,11 @@ export function createFakeSlack({ appId = 'A1', teamId = 'T1', botUserId = 'UBOT
   const sign = (body, type, at = Math.floor(Date.now() / 1000)) => ({
     method: 'POST', body, headers: { 'content-type': type, 'x-slack-request-timestamp': String(at),
       'x-slack-signature': `v0=${createHmac('sha256', signingSecret).update(`v0:${at}:${body}`).digest('hex')}` } });
+  const admit = (...users) => { for (const u of users) if (u && !allowed.includes(`slack:${u}`)) allowed.push(`slack:${u}`); };
+  const known = (user) => { if (!strangers) admit(user); };
   const slack = {
-    appId, teamId, signingSecret, botToken, messages, calls, sign, ts,
+    admit,
+    appId, teamId, allowed, signingSecret, botToken, messages, calls, sign, ts,
     /** Texts posted in a channel (or a person's DM, "D<user>"), as they read now. */
     texts: (channel, thread) => messages.filter((m) => m.channel === channel && (!thread || m.thread === thread)).map((m) => unescape(m.text)),
     /** The next `times` calls are told to slow down. */
@@ -22,13 +29,14 @@ export function createFakeSlack({ appId = 'A1', teamId = 'T1', botUserId = 'UBOT
       return sign(JSON.stringify({ type: 'event_callback', api_app_id: appId, team_id: teamId, event_id: `Ev${randomBytes(6).toString('hex')}`,
         authorizations: [{ team_id: teamId, user_id: botUserId, is_bot: true }], event: { ts: ts(), team: teamId, ...event }, ...more }), 'application/json');
     },
-    dmFrom: (user, text, more) => slack.event({ type: 'message', channel_type: 'im', channel: `D${user}`, user, text, ...more }),
-    mention: (user, text, more) => slack.event({ type: 'app_mention', channel: 'C1', user, text: `<@${botUserId}> ${text}`, ...more }),
-    command: (user, text) => sign(new URLSearchParams({ api_app_id: appId, team_id: teamId, command: '/archie', user_id: user, text, trigger_id: randomBytes(6).toString('hex') }).toString(), 'application/x-www-form-urlencoded'),
+    dmFrom: (user, text, more) => (known(user), slack.event({ type: 'message', channel_type: 'im', channel: `D${user}`, user, text, ...more })),
+    mention: (user, text, more) => (known(user), slack.event({ type: 'app_mention', channel: 'C1', user, text: `<@${botUserId}> ${text}`, ...more })),
+    /** `channel`: where it was typed; archie's direct message with them unless said. */
+    command: (user, text, channel = `D${user}`) => (known(user), sign(new URLSearchParams({ api_app_id: appId, team_id: teamId, command: '/archie', user_id: user, channel_id: channel, text, trigger_id: randomBytes(6).toString('hex') }).toString(), 'application/x-www-form-urlencoded')),
     /** A press of a button. `card`: a message in `messages`. */
-    press: (user, action, card, more) => sign(new URLSearchParams({ payload: JSON.stringify({ type: 'block_actions', api_app_id: appId, team: { id: teamId }, user: { id: user, team_id: teamId },
+    press: (user, action, card, more) => (known(user), sign(new URLSearchParams({ payload: JSON.stringify({ type: 'block_actions', api_app_id: appId, team: { id: teamId }, user: { id: user, team_id: teamId },
       trigger_id: randomBytes(6).toString('hex'), container: { type: 'message', channel_id: card.channel, message_ts: card.ts, ...(card.thread ? { thread_ts: card.thread } : {}) },
-      actions: [{ type: 'button', action_id: action }], ...more }) }).toString(), 'application/x-www-form-urlencoded'),
+      actions: [{ type: 'button', action_id: action }], ...more }) }).toString(), 'application/x-www-form-urlencoded')),
     async fetch(url, init) {
       const method = url.replace('https://slack.com/api/', '');
       const body = JSON.parse(init.body);

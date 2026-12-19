@@ -16,7 +16,7 @@ const { appId, teamId } = config.slack;
 // Each chat service that is set up. A new one is one line here.
 const surfaces = {};
 if (appId && teamId && env.SLACK_SIGNING_SECRET && env.SLACK_BOT_TOKEN) {
-  surfaces.slack = createSlack({ appId, teamId, signingSecret: env.SLACK_SIGNING_SECRET, botToken: env.SLACK_BOT_TOKEN });
+  surfaces.slack = createSlack({ appId, teamId, allowed: config.allowed, signingSecret: env.SLACK_SIGNING_SECRET, botToken: env.SLACK_BOT_TOKEN });
 }
 if (config.discord.appId && config.discord.publicKey && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ ...config.discord, botToken: env.DISCORD_BOT_TOKEN, log });
 const any = Object.keys(surfaces).length > 0;
