@@ -92,7 +92,12 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
 
   const applied = await bounded(limits.connectTimeoutMs + limits.checkTimeoutMs, 'pre-migration check', async () => {
     const db = await connect(databaseUrl, { connectTimeoutMs: limits.connectTimeoutMs, statementTimeoutMs: limits.checkTimeoutMs });
-    try { return await appliedVersions(db); } finally { await db.close().catch(() => {}); }
+    try {
+      // The server's major version, for the day log: pg_dump refuses a server newer than itself.
+      const server = await serverMajor(db);
+      if (server) log(`start: database server version ${server}`);
+      return await appliedVersions(db);
+    } finally { await db.close().catch(() => {}); }
   });
   const done = new Set(applied);
   const pending = (await listMigrations()).map((m) => m.version).filter((v) => !done.has(v));
@@ -140,6 +145,15 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
 
 // Only a code is ever shown: a driver message, or Node printing an error's cause, can repeat the connection string.
 const CODE = /^[A-Z][A-Z0-9_]{1,40}$/;
+/** The server's major version as a number, or null (a stand-in without query, or a refusal). */
+export async function serverMajor(db) {
+  if (typeof db?.query !== 'function') return null;
+  try {
+    const value = Number((await db.query('SHOW server_version_num')).rows?.[0]?.server_version_num);
+    return Number.isInteger(value) && value >= 90000 ? Math.floor(value / 10000) : null;
+  } catch { return null; }
+}
+
 export const failureCode = (error) => [error?.reason, error?.code].find((c) => CODE.test(String(c ?? ''))) ?? 'ERROR';
 
 /**

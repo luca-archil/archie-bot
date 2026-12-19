@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { sslMode as tlsMode } from '@archie/db';
 
@@ -23,6 +23,19 @@ export function psqlEnv(databaseUrl) {
     ...(url.searchParams.has('sslnegotiation') ? { PGSSLNEGOTIATION: url.searchParams.get('sslnegotiation') } : {}),
     ...(rootCert ? { PGSSLROOTCERT: rootCert } : {}),
   };
+}
+
+/** A client tool's major version ("pg_dump (PostgreSQL) 17.6" is 17), for the start's day log; no database involved. */
+export function toolMajor(command, { timeoutMs = 5000 } = {}) {
+  const env = { PATH: process.env.PATH, ...(process.env.LD_LIBRARY_PATH ? { LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH } : {}) };
+  return new Promise((resolve, reject) => {
+    execFile(command, ['--version'], { env, timeout: timeoutMs }, (error, stdout) => {
+      if (error) { reject(error); return; }
+      const major = /\)\s+(\d{1,3})(?:\.\d+)?/.exec(String(stdout))?.[1];
+      if (major) resolve(Number(major));
+      else reject(Object.assign(new Error('Unrecognized version'), { code: 'TOOL_VERSION' }));
+    });
+  });
 }
 
 // What a failed tool's stderr says, as one class from a fixed list (hosting-reason.js TOOL_CLASSES). The text itself

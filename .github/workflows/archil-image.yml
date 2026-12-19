@@ -46,14 +46,29 @@ jobs:
               pg_dump --format=custom --no-sync --no-password -h "$db-$major" -U postgres -d postgres -f /dev/null
             docker rm -f "$db-$major" >/dev/null
           done
-          docker run -d --name "$app" --network "$network" -e DATABASE_URL -p 127.0.0.1::8080 archie-host:check
+          # The image's own pg_dump, as the image's user, against this server over TLS: what the pre-migration backup runs.
+          # require only because this test server's certificate is self-signed; live runs verify-full with
+          # sslrootcert=system (deploy/pg-tools.js psqlEnv).
+          docker run --rm --network "$network" -e DATABASE_URL archie-host:check sh -ec 'test "$(id -un)" = node; PGSSLMODE=require pg_dump --schema-only --no-password -d "$DATABASE_URL" >/dev/null'
+          # The live start command (archil.js), with a data disk the image's user owns at the live path: the start step
+          # (pre-migration check, backup folder, migrate) runs before the service, and its day log says how it went.
+          release=$(printf 'c%.0s' {1..64})
+          docker run -d --name "$app" --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json \
+            -e ARCHIE_LOG_DIR=/mnt/archil/logs --tmpfs /mnt/archil:uid=1000,gid=1000,mode=0700 -p 127.0.0.1::8080 \
+            archie-host:check node deploy/release.js start "$release"
           address=$(docker port "$app" 8080/tcp)
+          healthy=no
           for attempt in {1..30}; do
-            if curl --fail --silent --max-time 2 "http://$address/healthz"; then exit 0; fi
+            if curl --fail --silent --max-time 2 "http://$address/healthz"; then healthy=yes; break; fi
             sleep 1
           done
-          docker logs "$app"
-          exit 1
+          if [ "$healthy" != yes ]; then docker logs "$app"; exit 1; fi
+          log=$(docker exec "$app" sh -c 'cat /mnt/archil/logs/*.log')
+          for line in "start: release ${release:0:16} starting" 'start: pg_dump version [0-9]+$' 'start: database server version 17$' \
+            'start: database schema up to date'; do
+            if ! grep -qE "$line" <<<"$log"; then echo "The start's day log is missing: $line"; docker logs "$app"; exit 1; fi
+          done
+          docker exec "$app" test -f "/mnt/archil/backups/pre-${release:0:16}/complete.json"
       - name: Save the tested image for the publishing job
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: docker save archie-host:check -o archie-host.tar
