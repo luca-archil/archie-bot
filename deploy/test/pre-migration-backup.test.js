@@ -2,7 +2,7 @@
 // database and the capture: no Postgres here. The last test starts deploy/release.js for real against a refused port.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -106,6 +106,18 @@ test('only the newest two backups with a dump, and two without, are kept; leftov
     appliedVersions: async () => ['0001', '0002', '0003'], listMigrations: async () => MIGRATIONS });
   assert.deepEqual((await readdir(f.backups)).sort(),
     ['2', '3', '5', '6'].map((c) => preMigrationFolder(release(c))).sort());
+});
+
+test('a failed tidy-up never fails the start, and the backups folder is made private again', async (t) => {
+  const f = await fixture(t);
+  await mkdir(f.backups, { recursive: true, mode: 0o755 });
+  await chmod(f.backups, 0o755);
+  const logged = [];
+  const marker = await f.run({ log: (line) => logged.push(line), tidy: async () => { throw Object.assign(new Error('postgres://pw-secret'), { code: 'EACCES' }); } });
+  assert.equal(marker.dump, true);
+  assert.ok(logged.includes('start: old pre-migration backups not tidied (EACCES)'), logged.join('\n'));
+  assert.ok(!logged.join('\n').includes('pw-secret'));
+  assert.equal((await stat(f.backups)).mode & 0o777, 0o700);
 });
 
 test('release.js migrates nothing when the backup fails, and prints no connection string', async (t) => {

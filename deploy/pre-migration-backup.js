@@ -11,7 +11,7 @@
 // With nothing pending, or a database with no migrations applied yet (a new deployment: nothing to lose), no dump is
 // taken; the marker still says so, so the operator can tell "nothing to back up" from "skipped".
 import { createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { capturePair } from './backup-pair.js';
 
@@ -79,9 +79,9 @@ async function expire(directory, keep) {
  * @returns {Promise<object>} the marker written (or already there for this release)
  */
 export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, release, connect, appliedVersions, listMigrations,
-  capture = capturePair, clock = Date.now, limits = PRE_MIGRATION_LIMITS, log = console.log }) {
+  capture = capturePair, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, log = console.log }) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
-  if (!dataPath) throw new Error('The data disk path is required');
+  if (!dataPath) throw new Error('ARCHIE_VAULT_FILE is not set: it names the data disk the pre-migration backup goes on');
   const directory = join(dataPath, BACKUPS_FOLDER);
   const folder = join(directory, preMigrationFolder(release));
   const existing = await readJson(join(folder, 'complete.json'));
@@ -95,10 +95,14 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
   const pending = (await listMigrations()).map((m) => m.version).filter((v) => !done.has(v));
 
   await mkdir(directory, { recursive: true, mode: 0o700 });
+  await chmod(directory, 0o700); // mkdir's mode applies only when it creates the folder
   const staged = await mkdtemp(join(directory, '.pending-'));
   try {
     let dumpBytes = 0;
     let vault = null;
+    // A new database (nothing applied yet) has nothing to lose, so no dump. Its marker says dump false with migrations
+    // pending, which checkPreMigrationMarker (archil.js) would refuse: fine, since update only runs on a deployment
+    // that create has already migrated.
     const take = pending.length > 0 && applied.length > 0;
     if (take) {
       const dump = join(staged, 'database.dump');
@@ -122,7 +126,8 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
     await syncPath(directory);
     log(take ? `start: pre-migration backup taken (${pending.length} pending, ${dumpBytes} bytes)`
       : `start: no pre-migration backup needed (${pending.length ? 'new database' : 'nothing pending'})`);
-    await expire(directory, limits.keep);
+    // Tidying never fails a start: the backup is already in place.
+    await tidy(directory, limits.keep).catch((error) => log(`start: old pre-migration backups not tidied (${failureCode(error)})`));
     return marker;
   } catch (error) {
     await rm(staged, { recursive: true, force: true }).catch(() => {});
