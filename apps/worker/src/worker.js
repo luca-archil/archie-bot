@@ -33,6 +33,7 @@ const SAY = {
 const NEW_BOT = {
   name_taken: (n) => `You already have a bot called ${n}.`, too_many_bots: () => 'You have the most bots you can have. Delete one first with /archie delete <name>.',
   no_machine: () => 'You need a machine first. Write to me and I\'ll send you a link.', bad_name: () => 'That name can\'t be used.', bad_job: () => 'Say what the bot should do.',
+  no_such_bot: (n) => `I can't find ${n} any more.`, too_long: () => 'That was too long.', bad_value: () => 'That can\'t be used.', bad_field: () => 'That can\'t be changed.',
 };
 
 /**
@@ -106,7 +107,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home. */
   const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
-    (SELECT jsonb_build_object('name', name, 'icon', icon) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
+    (SELECT jsonb_build_object('name', name, 'displayName', display_name, 'icon', icon, 'avatarId', avatar_id) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
   const post = (to, text, claim) => surfaces[to.surface][to.threadId ? 'reply' : to.channelId ? 'post' : 'dm'](to, text, claim);
 
   async function takeRun() {
@@ -154,7 +155,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   async function runOnce(run, claim, working) {
     // Everything posted for a bot's run, its notices too, shows "archie · <bot name>" and the bot's icon where the
     // surface can (Slack, once the install has chat:write.customize); the prefix keeps it plainly archie's.
-    const to = run.bot ? { ...run.to, as: botIdentity(run.bot) } : run.to;
+    const to = run.bot ? { ...run.to, as: botIdentity(run.bot, origin) } : run.to;
     const asked = !!run.reply_to;
     const surface = surfaces[to.surface];
     if (!surface || !await isInvited(db, run.user_id, allowed)) {
@@ -415,10 +416,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (c.kind === 'new_bot') {
         await onboarding.createBot(c.user_id, c.args, { claim: claim.check, home: { surface: c.tell.surface, workspaceId: c.tell.workspaceId, externalUserId: c.tell.externalUserId } });
         text = `${name} is ready. Write "${name}" and then what you need.`;
+      } else if (c.kind === 'edit_bot') {
+        await onboarding.editBot(c.user_id, name, { [c.args.field]: c.args.value }, { claim: claim.check });
+        text = `Done: ${name}'s ${c.args.field === 'displayName' ? 'name' : c.args.field} is changed.`;
       } else {
         await claim.check();
         // Nothing new starts for it, and what was waiting is dropped, before its disk goes.
-        await rows('UPDATE bots SET deleted_at = coalesce(deleted_at, now()) WHERE id = $1 AND user_id = $2', [c.args.botId, c.user_id]);
+        await rows('UPDATE bots SET deleted_at = coalesce(deleted_at, now()), avatar_id = NULL, avatar_png = NULL WHERE id = $1 AND user_id = $2', [c.args.botId, c.user_id]);
         const dropped = await rows(`UPDATE runs SET status = 'cancelled', error = 'bot deleted', finished_at = now() WHERE bot_id = $1 AND status = 'queued' RETURNING ${RUN}`, [c.args.botId]);
         for (const run of dropped) await each('afterRun', run, { status: 'cancelled', reason: 'bot deleted' });
         await provisioner.removeBot(c.user_id, c.args.botId, { claim: claim.check });
@@ -443,7 +447,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           return;
         }
         status = 'failed';
-        text = c.kind === 'new_bot' ? `I couldn't make ${name}. Try again later with /archie new.` : `I couldn't finish deleting ${name}. It's switched off, but its files may still be there.`;
+        text = c.kind === 'new_bot' ? `I couldn't make ${name}. Try again later with /archie new.` : c.kind === 'edit_bot' ? `I couldn't change ${name}. Try again later with /archie edit.` : `I couldn't finish deleting ${name}. It's switched off, but its files may still be there.`;
       }
     }
     if (!(await rows("UPDATE chores SET status = $3, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [c.id, claim.id, status])).length) return;

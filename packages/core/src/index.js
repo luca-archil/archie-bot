@@ -4,3 +4,5 @@ export { loadConfig, allowList } from './config.js';
 export { stopWithLauncher } from './launched.js';
 export { split } from './text.js';
 export { botIdentity, defaultIcon, ICON, senderName, SENDER_PREFIX } from './identity.js';
+
+export { JOB_MAX, PERSONA_LIMITS, PERSONA_FIELDS, CHAT_FIELDS, personaProblem, personaValue, nameProblem, nameSkeleton, renderAgents } from './persona.js';

@@ -286,7 +286,7 @@ test("an id of something that isn't ours, in any id column: refused before any c
 
   const run = { event: { text: 'hi' } };
   const calls = {
-    provisionUser: (u) => w.prov.provisionUser(u), addBot: (u, b, b2) => w.prov.addBot(u, b2), removeBot: (u, b) => w.prov.removeBot(u, b), seedProfile: (u) => w.prov.seedProfile(u, 'index.md', 'x'), writeProfile: (u) => w.prov.writeProfile(u, async () => 'x'),
+    provisionUser: (u) => w.prov.provisionUser(u), addBot: (u, b, b2) => w.prov.addBot(u, b2), removeBot: (u, b) => w.prov.removeBot(u, b), seedProfile: (u) => w.prov.seedProfile(u, 'index.md', 'x'), writeProfile: (u) => w.prov.writeProfile(u, async () => 'x'), writeAgents: (u, b) => w.prov.writeAgents(u, b, async () => 'x'),
     runBot: (u, b) => w.prov.runBot(u, b, run), settle: (u) => w.prov.settle(u), openLogin: async (u) => (await w.prov.openLogin(u, { cols: 80, rows: 24, onOutput() {} })).done,
     checkClaude: (u) => w.prov.checkClaude(u), tryClaudeKey: (u) => w.prov.tryClaudeKey(u, 'key', async () => true), applyClaudeKey: (u) => w.prov.applyClaudeKey(u), applyTools: (u) => w.prov.applyTools(u),
     pauseUser: (u) => w.prov.pauseUser(u), resumeUser: (u) => w.prov.resumeUser(u), deleteUser: (u) => w.prov.deleteUser(u),
@@ -294,7 +294,7 @@ test("an id of something that isn't ours, in any id column: refused before any c
   assert.deepEqual(Object.keys(calls).toSorted(), Object.entries(w.prov).filter(([k, v]) => typeof v === 'function' && !['mountsFor', 'abandoned'].includes(k)).map(([k]) => k).toSorted(),
     'a new operation belongs in this test');
   // These never use that id for anything, so they go on with what is theirs.
-  const unused = { 'users.home_disk_id': ['seedProfile', 'writeProfile', 'settle', 'pauseUser'], 'users.profile_disk_id': ['settle', 'pauseUser'], 'users.sandbox_id': ['seedProfile', 'writeProfile', 'settle'], 'bots.disk_id': ['seedProfile', 'writeProfile', 'settle', 'pauseUser'], 'run_launches.sandbox_id': ['writeProfile', 'applyTools'] };
+  const unused = { 'users.home_disk_id': ['seedProfile', 'writeProfile', 'writeAgents', 'settle', 'pauseUser'], 'users.profile_disk_id': ['writeAgents', 'settle', 'pauseUser'], 'users.sandbox_id': ['seedProfile', 'writeProfile', 'writeAgents', 'settle'], 'bots.disk_id': ['seedProfile', 'writeProfile', 'settle', 'pauseUser'], 'run_launches.sandbox_id': ['writeProfile', 'writeAgents', 'applyTools'] };
   for (const [table, column, ids] of columns) {
     for (const id of ids) {
       for (const state of ['running', 'paused', 'stopped']) {

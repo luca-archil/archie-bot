@@ -18,6 +18,7 @@ const SESSION = '__Host-archie_session';
 const STATE = '__Host-archie_state';
 const ADDING = '__Host-archie_adding'; // an account that waits for the person's yes: <secret>.<its name>
 const BODY_MAX = 16 * 1024;
+const AVATAR_BODY_MAX = 1536 * 1024; // a 1 MB picture as base64, plus its envelope
 const FRAME_MAX = 16 * 1024;
 const TYPED_MAX = 256 * 1024; // far more than a sign-in needs
 const PRINTED_MAX = 4 * 1024 * 1024;
@@ -83,13 +84,13 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, a
   const sessionOf = (req) => live(cookies(req)[SESSION]);
   const userOf = async (req) => (await sessionOf(req))?.user ?? null;
 
-  async function json(req) {
+  async function json(req, max = BODY_MAX, tooBig = 'bad_request') {
     if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new Refused('bad_request');
     const chunks = [];
     let size = 0;
     for await (const c of req) {
       size += c.length;
-      if (size > BODY_MAX) throw new Refused('bad_request');
+      if (size > max) throw new Refused(tooBig);
       chunks.push(c);
     }
     let body = null;
@@ -159,6 +160,15 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, a
     if (!url) return send(res, 400, { error: 'bad_request' });
     const at = `${req.method} ${url.pathname}`;
     if (at === 'GET /healthz') return send(res, 200, { ok: true, service: 'web' });
+    // A bot's picture, for Slack and Discord to fetch: no sign-in, so it answers with nothing but the image. The name is
+    // random and new with each picture; one that isn't there, and one of a deleted bot, are the same answer.
+    const picture = req.method === 'GET' && /^\/avatar\/([a-f0-9]{32})\.png$/.exec(url.pathname);
+    if (picture) {
+      const { rows: [row] } = await db.query('SELECT avatar_png FROM bots WHERE avatar_id = $1 AND deleted_at IS NULL', [picture[1]]);
+      if (!row) return send(res, 404, { error: 'not_found' });
+      res.writeHead(200, { ...headers, 'content-type': 'image/png', 'content-length': row.avatar_png.length, 'cache-control': 'public, max-age=3600' });
+      return res.end(row.avatar_png);
+    }
     const file = req.method === 'GET' && FILES.get(url.pathname);
     if (file) {
       res.writeHead(200, { ...headers, 'content-type': file.type });
@@ -209,7 +219,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, a
     }
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });
-    return send(res, 200, await run({ id: user }, await json(req), { db, onboarding, connections, origin }));
+    return send(res, 200, await run({ id: user }, at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req), { db, onboarding, connections, origin }));
   }
 
   const server = http.createServer((req, res) => {

@@ -361,8 +361,10 @@ test('/archie new, list and delete', async (t) => {
   await idle();
   assert.equal(w.archil.disks.size, disks, 'asked first');
   assert.match(await w.command(who, 'delete nope yes'), /no bot called nope/);
+  await db.query("UPDATE bots SET avatar_id = $2, avatar_png = $3 WHERE user_id = $1 AND name = 'two'", [id, randomBytes(16).toString('hex'), Buffer.from('png')]);
   await w.command(who, 'delete two yes');
   await heard(/two is gone/);
+  assert.deepEqual((await db.query("SELECT avatar_id, avatar_png FROM bots WHERE user_id = $1 AND name = 'two'", [id])).rows, [{ avatar_id: null, avatar_png: null }], 'its picture goes with it');
   assert.equal(w.archil.disks.size, disks - 1);
   assert.equal(await w.command(who, 'list'), 'one: be one\nthree: x');
   const other = await w.person();
@@ -866,6 +868,52 @@ for (const on of ['slack', 'discord']) {
     await w.command(who, 'delete two yes');
     await heard(/two is gone/);
     assert.equal(await w.command(who, 'list'), 'one: be one');
+  });
+
+  test(`${on}: /archie edit gives a bot a persona, which is written to its AGENTS.md, and clears it again`, async (t) => {
+    const { w, talk } = await begin(t);
+    const { who, id } = await w.person('one');
+    await w.work();
+    const heard = (re) => until(() => talk.alone(who).find((x) => re.test(x)), String(re));
+    const agents = () => [...w.archil.disks.values()].map((d) => d.files?.get('AGENTS.md')).find(Boolean);
+    assert.match(await w.command(who, 'edit nope name Fox'), /Which bot\?/);
+    assert.match(await w.command(who, 'edit one colour red'), /What should change/);
+    assert.match(await w.command(who, 'edit one name'), /What should change/);
+    assert.match(await w.command(who, `edit one greeting "${'x'.repeat(501)}"`), /too long/);
+    assert.match(await w.command(who, 'edit one name "archie boss"'), /can't be used/);
+    assert.match(await w.command(who, 'edit one instructions none'), /Changing one's instructions/, 'none is a text for instructions, which is checked when it is saved');
+    assert.match(await w.command(who, 'edit one name "Fox Moth"'), /Changing one's name/);
+    await heard(/one's name is changed/);
+    assert.equal(agents(), '# Fox Moth\n\nnone\n');
+    await w.command(who, 'edit one instructions "be one"');
+    await w.command(who, 'edit one personality "Dry and brief."');
+    await w.command(who, 'edit one greeting "Hello there."');
+    await heard(/greeting is changed/);
+    assert.match(agents(), /^# Fox Moth\n\n## Personality\n\n.*\n\n> Dry and brief\.\n\n## Greeting\n\n.*\n\n> Hello there\.\n\n## Instructions\n\nbe one\n$/);
+    await w.command(who, 'edit one personality none');
+    await w.command(who, 'edit one greeting none');
+    await until(() => agents() === '# Fox Moth\n\nbe one\n');
+    const [bot] = (await db.query('SELECT display_name, personality, greeting FROM bots WHERE user_id = $1', [id])).rows;
+    assert.deepEqual(bot, { display_name: 'Fox Moth', personality: null, greeting: null });
+  });
+
+  test(`${on}: a bot with a persona answers under its name, and its picture where the surface can show one`, async (t) => {
+    const { w, talk } = await begin(t, { bot: async () => ({ reply: 'hello back' }) });
+    const { who, id } = await w.person('one');
+    await w.work();
+    const avatar = randomBytes(16).toString('hex');
+    await db.query("UPDATE bots SET display_name = 'Fox Moth', avatar_id = $2, avatar_png = $3 WHERE user_id = $1", [id, avatar, Buffer.from('png')]);
+    const at = await talk.dm(who, 'one hi');
+    await until(() => talk.texts(at).some((x) => /hello back/.test(x)), 'the answer');
+    await idle();
+    const said = talk.texts(at);
+    if (on === 'slack') {
+      const mine = w.fake.messages.filter((m) => m.channel === at.channel && m.thread === at.thread && m.from);
+      assert.ok(mine.length);
+      for (const m of mine) assert.deepEqual([m.from, m.icon_url, m.icon], ['archie · Fox Moth', `https://archie.example.com/avatar/${avatar}.png`, undefined]);
+    } else {
+      assert.ok(said.every((x) => /^\*\*Fox Moth:\*\* /.test(x)), `every part starts with the name: ${JSON.stringify(said)}`);
+    }
   });
 
   test(`${on}: a long answer comes in parts, with nothing lost or doubled`, async (t) => {

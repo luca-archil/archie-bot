@@ -1,7 +1,11 @@
 // archie web end to end on fakes: the real server, database, provisioner and vault; a fake Slack/Discord and a fake
 // Archil whose terminal plays `claude auth login`.
+import './avatar-env.js';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { crc32 } from 'node:zlib';
+import { PNG } from 'pngjs';
+import jpeg from 'jpeg-js';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -182,7 +186,7 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
 
   assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
   s = await w.state(me);
-  assert.deepEqual(s.bots, [{ name: 'notes', job: TEMPLATES.notes.job, ready: true }]);
+  assert.deepEqual(s.bots, [{ name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: false, instructions: TEMPLATES.notes.job, ready: true }]);
   assert.deepEqual(s.chats, [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }]);
   // Two chat accounts from the same moment: the page opens the one a new bot's messages go to.
   const { rows: [twin] } = await db.query(`INSERT INTO identities (id, user_id, surface, external_user_id, created_at)
@@ -903,7 +907,7 @@ test('bots: at most three, names are checked, and one that broke off is finished
   const { putFile } = w.archil;
   w.archil.putFile = async () => { throw new Error('storage is down'); };
   assert.equal(await make({ name: 'a', job: 'first' }), 'failed');
-  assert.deepEqual((await w.state(me)).bots, [{ name: 'a', job: 'first', ready: false }]);
+  assert.deepEqual((await w.state(me)).bots, [{ name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: false, instructions: 'first', ready: false }]);
   w.archil.putFile = putFile;
   assert.equal(await make({ name: 'a', job: 'second' }), 'ok');
   assert.equal(await make({ name: 'a', job: 'third' }), 'name_taken');
@@ -911,6 +915,111 @@ test('bots: at most three, names are checked, and one that broke off is finished
   assert.deepEqual(home, { surface: owner.surface, workspaceId: owner.workspace_id, externalUserId: owner.external_user_id }, 'it writes to its owner unless told otherwise');
   assert.deepEqual([...w.archil.disks.values()].filter((d) => d.files?.get('AGENTS.md')).map((d) => d.files.get('AGENTS.md')), ['# a\n\nsecond\n']);
   assert.deepEqual([await make({ name: 'b', template: 'writing' }), await make({ name: 'c', job: 'x' }), await make({ name: 'd', job: 'x' })], ['ok', 'ok', 'too_many_bots']);
+});
+
+test('bots: the page changes a persona, checks every field, and rewrites AGENTS.md from what is saved', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  assert.equal((await w.post('/api/bots', { name: 'b', job: 'Other.' }, me)).status, 200);
+  const edit = async (changes, bot = 'a', who = me) => { const r = await w.post('/api/bots/persona', { bot, ...changes }, who); return r.status === 200 ? 'ok' : (await r.json()).error; };
+  const agents = () => [...w.archil.disks.values()].map((d) => d.files?.get('AGENTS.md')).filter((x) => x?.startsWith('# a') || x?.startsWith('# Fox')).at(0);
+  assert.equal(await edit({ colour: 'red' }), 'bad_field');
+  assert.equal(await edit({}), 'bad_field');
+  assert.equal(await edit({ displayName: 'x'.repeat(41) }), 'too_long');
+  assert.equal(await edit({ displayName: 'two\nlines' }), 'bad_name');
+  assert.equal(await edit({ displayName: '' }), 'bad_name');
+  assert.equal(await edit({ displayName: 'archie' }), 'bad_name');
+  assert.equal(await edit({ displayName: 'B' }), 'bad_name', 'like another of its owner\'s bots');
+  assert.equal(await edit({ instructions: '   ' }), 'bad_value');
+  assert.equal(await edit({ greeting: 5 }), 'bad_value');
+  assert.equal(await edit({ displayName: 'Fox' }, 'nope'), 'no_such_bot');
+  assert.equal(agents(), '# a\n\nKeep lists.\n', 'nothing was written for what was refused');
+  assert.equal(await edit({ displayName: 'Fox', personality: 'Dry.', greeting: 'Hi!', instructions: 'Keep my lists.' }), 'ok');
+  assert.match(agents(), /^# Fox\n\n## Personality\n\n.*\n\n> Dry\.\n\n## Greeting\n\n.*\n\n> Hi!\n\n## Instructions\n\nKeep my lists\.\n$/);
+  assert.deepEqual((await w.state(me)).bots.find((x) => x.name === 'a'), { name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: false, ready: true });
+  // A write that fails leaves what was saved, and saying it again ends the same.
+  const { putFile } = w.archil;
+  w.archil.putFile = async () => { throw new Error('storage is down'); };
+  assert.equal(await edit({ personality: 'Warm.' }), 'failed');
+  w.archil.putFile = putFile;
+  assert.equal(await edit({ personality: 'Warm.' }), 'ok');
+  assert.match(agents(), /> Warm\.\n/);
+  assert.equal(await edit({ personality: '', greeting: '' }), 'ok');
+  assert.equal(agents(), '# Fox\n\nKeep my lists.\n');
+  // Another person's bot is a bot that isn't there; signed out is signed out.
+  const kim = await w.signIn();
+  await w.machine(kim);
+  assert.equal(await edit({ displayName: 'Hijack' }, 'a', kim), 'no_such_bot');
+  assert.equal((await fetch(`${w.origin}/api/bots/persona`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify({ bot: 'a', displayName: 'x' }) })).status, 401);
+});
+
+test('bots: a picture is checked, re-made as a 512x512 PNG, served by a random address and gone with the bot', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const png = (width, height) => {
+    const p = new PNG({ width, height });
+    for (let i = 0; i < p.data.length; i += 4) { p.data[i] = i % 251; p.data[i + 1] = 90; p.data[i + 2] = 180; p.data[i + 3] = 255; }
+    return PNG.sync.write(p);
+  };
+  const send = async (bytes, bot = 'a', who = me) => { const r = await w.post('/api/bots/avatar', { bot, image: Buffer.from(bytes).toString('base64') }, who); return r.status === 200 ? 'ok' : (await r.json()).error; };
+  const chunk = (type, data) => { const body = Buffer.concat([Buffer.from(type), data]); const head = Buffer.alloc(4); head.writeUInt32BE(data.length); const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(body)); return Buffer.concat([head, body, crc]); };
+  const note = (name) => chunk('tEXt', Buffer.from(`${name}\0secret comment`));
+  // What is refused leaves no picture.
+  const withText = (() => { const b = png(40, 30); const at = b.indexOf('IDAT') - 4; return Buffer.concat([b.subarray(0, at), note('Comment'), b.subarray(at)]); })();
+  const jpg = jpeg.encode({ width: 64, height: 48, data: Buffer.alloc(64 * 48 * 4, 200) }, 80).data;
+  for (const [what, bytes] of [['text', Buffer.from('hello')], ['svg', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>')]]) {
+    assert.match(await send(bytes), /^(bad_image|image_too_big|bad_request)$/, what);
+  }
+  assert.equal((await w.state(me)).bots[0].avatar, false);
+  assert.equal(await send(png(10, 10), 'nope'), 'no_such_bot');
+  const cut = png(60, 60).subarray(0, 100);
+  assert.equal(await send(cut), 'bad_image');
+  // A good one: any size in, a square 512 PNG out, with no metadata and no id of anyone in its address.
+  assert.equal(await send(withText), 'ok');
+  assert.equal((await w.state(me)).bots[0].avatar, true);
+  const { rows: [{ avatar_id: id }] } = await db.query('SELECT avatar_id FROM bots WHERE avatar_id IS NOT NULL AND deleted_at IS NULL');
+  assert.match(id, /^[a-f0-9]{32}$/);
+  const got = await fetch(`${w.origin}/avatar/${id}.png`);
+  assert.equal(got.status, 200);
+  assert.equal(got.headers.get('content-type'), 'image/png');
+  assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(got.headers.get('set-cookie'), null);
+  const bytes = Buffer.from(await got.arrayBuffer());
+  const out = PNG.sync.read(bytes);
+  assert.deepEqual([out.width, out.height], [512, 512]);
+  assert.ok(!/tEXt|eXIf|iTXt|zTXt/.test(bytes.toString('latin1')), 'no metadata');
+  assert.deepEqual(bytes.subarray(-12), Buffer.from('0000000049454e44ae426082', 'hex'), 'nothing after the end');
+  assert.equal(await send(jpg), 'ok');
+  const { rows: [{ avatar_id: next }] } = await db.query('SELECT avatar_id FROM bots WHERE avatar_id IS NOT NULL AND deleted_at IS NULL');
+  assert.notEqual(next, id);
+  assert.equal((await fetch(`${w.origin}/avatar/${id}.png`)).status, 404, 'the old address stops working');
+  assert.equal((await fetch(`${w.origin}/avatar/${next}.png`)).status, 200);
+  // Someone else can't put a picture on it; deleting the bot takes the picture.
+  const kim = await w.signIn();
+  assert.equal(await send(png(10, 10), 'a', kim), 'no_such_bot');
+  const unknown = await fetch(`${w.origin}/avatar/${'0'.repeat(32)}.png`);
+  await db.query('UPDATE bots SET deleted_at = now() WHERE avatar_id = $1', [next]);
+  const gone = await fetch(`${w.origin}/avatar/${next}.png`);
+  assert.deepEqual([gone.status, await gone.text()], [404, await unknown.text()], 'the same answer as one that never was');
+});
+
+test('bots: one person can send only so many pictures in a while', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const send = async () => (await (await w.post('/api/bots/avatar', { bot: 'a', image: Buffer.from('hello').toString('base64') }, me)).json()).error;
+  const answers = [];
+  for (let i = 0; i < 8; i++) answers.push(await send());
+  assert.deepEqual(answers, [...Array(6).fill('bad_image'), 'too_many_uploads', 'too_many_uploads']);
+  const kim = await w.signIn();
+  await w.machine(kim);
+  assert.equal((await w.post('/api/bots', { name: 'k', job: 'Other.' }, kim)).status, 200);
+  assert.equal((await (await w.post('/api/bots/avatar', { bot: 'k', image: Buffer.from('hello').toString('base64') }, kim)).json()).error, 'bad_image', 'another person is not held up');
 });
 
 test('nothing configured: the page and health check still work, and each missing part says so', async (t) => {

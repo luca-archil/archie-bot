@@ -33,6 +33,8 @@ const TYPING_MS = 8_000;
 
 /** A link can't hide where it goes: [text](address) is shown as it is written. */
 const plain = (s) => s.replaceAll('](', ']\\(');
+/** Discord shows no sender name or picture for a bot message (one app, one name), so a bot with a persona name starts its text with it. */
+const named = (to, text) => (to?.as?.shown ? `**${String(to.as.name).replace(/[\\*_~`|>[\]]/g, '\\$&')}:** ${text}` : text);
 const parts = (text) => [TEXT_OUT, TEXT_OUT / 2].map((n) => split(text, n)).find((x) => x.every((p) => plain(p).length <= TEXT_OUT));
 /** What fits in one message, for where there can be only one. */
 const fit = (text) => { const [head, ...more] = parts(text); return plain(more.length ? `${parts(text.slice(0, TEXT_OUT / 2 - 1))[0]}…` : head); };
@@ -198,8 +200,8 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
       timer.unref?.();
       return async () => { clearInterval(timer); };
     },
-    reply: (to, text, o) => sendInThread(to, body(plain(text)), o),
-    post: ({ channelId }, text, o) => send(channelId, body(plain(text)), o),
+    reply: (to, text, o) => sendInThread(to, body(plain(named(to, text))), o),
+    post: (to, text, o) => send(to.channelId, body(plain(named(to, text))), o),
     async card({ channelId, threadId, externalUserId }, text, buttons, o) {
       if (!buttons.length || buttons.length > 5 || buttons.some((b) => !b.action || b.action.length > ACTION_MAX)) throw new TypeError(`a card needs 1 to 5 buttons, with ids of at most ${ACTION_MAX} characters`);
       const to = channelId ?? await open(externalUserId, o);

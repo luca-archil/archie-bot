@@ -113,7 +113,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
     const body = { channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) };
     if (!as?.name || !await canCustomize(o)) return call('chat.postMessage', body, o);
     try {
-      return await call('chat.postMessage', { ...body, username: senderName(as), ...(ICON.test(as.icon ?? '') ? { icon_emoji: `:${as.icon}:` } : {}) }, o);
+      return await call('chat.postMessage', { ...body, username: senderName(as), ...(as.avatarUrl ? { icon_url: as.avatarUrl } : ICON.test(as.icon ?? '') ? { icon_emoji: `:${as.icon}:` } : {}) }, o);
     } catch (error) {
       if (!(error.refused && error.needed === 'chat:write.customize')) throw error;
       customize = false;

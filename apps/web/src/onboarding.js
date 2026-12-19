@@ -6,6 +6,14 @@
 
 import { MachineLimitError } from '@archie/provision';
 import { VaultWriteUncertain } from './vault.js';
+import { randomBytes } from 'node:crypto';
+import { personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
+import { processAvatar, ImageRefused } from './avatar.js';
+
+// Pictures a person may send: a handful in ten minutes, so one person can't keep the picture workers busy.
+const UPLOAD_WINDOW_MS = 10 * 60_000;
+const UPLOADS_PER_WINDOW = 6;
+const uploads = new Map();
 
 export const MAX_BOTS = 3; // free plan
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/; // as in the bots table
@@ -53,6 +61,20 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
     }
   }
   const one = async (sql, params) => (await db.query(sql, params)).rows[0];
+  const rows = async (sql, params) => (await db.query(sql, params)).rows;
+  /** One of the person's own, ready bots by its name (or id). Anyone else's, or one that isn't there, is the same refusal. */
+  async function ownBot(userId, which) {
+    if (typeof which !== 'string' || !which) throw new Refused('no_such_bot');
+    const bot = await one(`SELECT id FROM bots WHERE user_id = $1 AND deleted_at IS NULL AND ready_at IS NOT NULL
+      AND (name = $2 OR id::text = $2)`, [userId, which]);
+    if (!bot) throw new Refused('no_such_bot');
+    return bot;
+  }
+  /** AGENTS.md on the bot's disk, from what is saved. */
+  const writeAgents = (userId, botId, claim) => provisioner.writeAgents(userId, botId, async () => {
+    const b = await one('SELECT name, display_name, personality, greeting, job FROM bots WHERE id = $1', [botId]);
+    return renderAgents({ name: b.name, displayName: b.display_name, personality: b.personality, greeting: b.greeting, job: b.job });
+  }, { claim });
   const userRow = (id) => one('SELECT display_name, sandbox_id, sandbox_image_id, claude_auth, claude_signed_in, claude_checked_at FROM users WHERE id = $1', [id]);
   const keyRef = (userId) => `anthropic/${userId}`;
   /**
@@ -121,7 +143,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
-      const { rows } = await db.query('SELECT name, job, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
+      const { rows } = await db.query('SELECT name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
       const { rows: chats } = await db.query('SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id" FROM identities WHERE user_id = $1 ORDER BY created_at, identities.id', [userId]);
       return {
         name: u.display_name,
@@ -252,6 +274,46 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       await dropKey(userId);
     }),
 
+    /**
+     * Change a bot's persona: any of displayName, personality, instructions, greeting. All are checked first and nothing is
+     * saved if one is wrong. Saved in the database, then AGENTS.md on the bot's disk is rewritten from what is saved, so
+     * saying it again after a failure ends the same. bot: its name (or id). Someone else's bot is a bot that isn't there.
+     * Throws Refused: no_such_bot, bad_field, bad_value, bad_name, too_long.
+     */
+    editBot: (userId, botName, changes, { claim } = {}) => only(userId, 'edit', async () => {
+      await claim?.();
+      const entries = Object.entries(changes && typeof changes === 'object' && !Array.isArray(changes) ? changes : {});
+      if (!entries.length) throw new Refused('bad_field');
+      const bot = await ownBot(userId, botName);
+      const others = (await rows('SELECT name, display_name FROM bots WHERE user_id = $1 AND id <> $2 AND deleted_at IS NULL', [userId, bot.id])).flatMap((b) => [b.name, b.display_name].filter(Boolean));
+      for (const [field, value] of entries) {
+        const problem = personaProblem(field, value, others);
+        if (problem) throw new Refused(problem);
+      }
+      const sets = entries.map(([field], i) => `${PERSONA_FIELDS[field]} = $${i + 3}`).join(', ');
+      await db.query(`UPDATE bots SET ${sets} WHERE id = $1 AND user_id = $2`, [bot.id, userId, ...entries.map(([, value]) => personaValue(value))]);
+      await writeAgents(userId, bot.id, claim);
+    }),
+
+    /**
+     * Give a bot a picture: the uploaded bytes (a PNG or JPEG) are checked and re-made as a 512x512 PNG, and kept under a new
+     * random id, so the old address stops working. Throws Refused: no_such_bot, bad_image, image_too_big.
+     */
+    setAvatar: (userId, botName, bytes, { claim } = {}) => only(userId, 'avatar', async () => {
+      await claim?.();
+      const bot = await ownBot(userId, botName);
+      const now = Date.now();
+      const recent = (uploads.get(userId) ?? []).filter((t) => now - t < UPLOAD_WINDOW_MS);
+      if (recent.length >= UPLOADS_PER_WINDOW) throw new Refused('too_many_uploads');
+      uploads.set(userId, [...recent, now]);
+      let png;
+      try { png = await processAvatar(bytes); } catch (error) {
+        if (error instanceof ImageRefused) throw new Refused(error.code);
+        throw error;
+      }
+      await db.query('UPDATE bots SET avatar_png = $3, avatar_id = $4 WHERE id = $1 AND user_id = $2', [bot.id, userId, png, randomBytes(16).toString('hex')]);
+    }),
+
     /** Make a bot from a template or a described job. Calling it again with the name finishes one that broke off. */
     /** home: where it posts when it runs unasked; without it, a private message to the account the person has had longest. */
     createBot: (userId, { name, template, job }, { claim, home = null } = {}) => only(userId, 'bot', async () => {
@@ -270,7 +332,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
           WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home)]);
         if (!bot) throw new Refused('too_many_bots');
       }
-      await provisioner.addBot(userId, bot.id, { agents: `# ${name}\n\n${text}\n`, claim });
+      await provisioner.addBot(userId, bot.id, { agents: renderAgents({ name, job: text }), claim });
       await db.query('UPDATE bots SET ready_at = now() WHERE id = $1', [bot.id]);
     }),
   };
