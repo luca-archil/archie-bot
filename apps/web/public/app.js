@@ -43,9 +43,10 @@ const PROBLEMS = {
   tool_reserved_address: "That address is one archie uses itself, so it can't be a tool.",
   tool_key_in_address: 'Put the key in the key field, not in the name or the address.',
   tool_bad_key: "That doesn't look like a key. It has at least 8 characters and no spaces.",
-  tool_needs_key: 'That tool needs a key. Make one there, then paste it in the key field.',
-  tool_no_issuer: "That tool's sign-in isn't supported yet. If it can give you a key, connect it with that.",
-  tool_no_sign_in: "That tool doesn't let archie sign in. If it can give you a key, connect it with that.",
+  tool_needs_key: 'That tool needs a key or token. Make one in its settings, paste it in the key field below, and press Connect again.',
+  tool_no_issuer: "That tool's sign-in doesn't say where you're coming back from, so archie can't use it safely. If the tool gives you a key or token, paste it in the key field below and press Connect again.",
+  tool_no_sign_in: "That tool lets only apps it has approved in advance sign in, and archie isn't one of them. If the tool gives you a key or token, paste it in the key field below and press Connect again.",
+  tool_not_accepted: "That tool turned archie's sign-in away. If the tool gives you a key or token, paste it in the key field below and press Connect again.",
   tool_no_answer: "That tool didn't answer. Check the address, or try again in a few minutes.",
   tool_not_a_tool: "There is no tool archie can use at that address. Check it in the tool's help pages.",
   tool_name_taken: 'You already have a tool with that name at another address. Pick another name, or disconnect that one first.',
@@ -649,7 +650,7 @@ async function loadTools() {
   let found = { failed: true };
   try {
     const r = await call('/api/connections/list', {});
-    if (Array.isArray(r.tools)) found = { open: r.open === true, list: r.tools };
+    if (Array.isArray(r.tools)) found = { open: r.open === true, list: r.tools, presets: Array.isArray(r.presets) ? r.presets : [] };
   } catch (err) {
     if (err.code === 'not_configured') found = { open: false, list: [], off: true };
   }
@@ -700,6 +701,29 @@ function drawTools() {
   list.forEach((t, i) => { $('tool-list').children[i].children[2].textContent = working && slow === t.name ? SAVING : STATES[t.state] ?? HOW[t.auth] ?? 'Connected.'; });
   for (const i of $('tool-list').querySelectorAll('input')) i.checked = list.some((t) => t.name === i.name && t.bots.includes(i.value));
 }
+/** Well-known tools not connected yet. A pick only fills in the form: connecting stays a press of Connect, after the warnings. */
+function drawPresets() {
+  const { list = [], presets = [] } = tools ?? {};
+  const host = (u) => { try { return new URL(u).hostname; } catch { return null; } };
+  const have = new Set(list.flatMap((t) => [t.name, host(t.url)]));
+  const left = presets.filter((p) => !have.has(p.name) && !have.has(host(p.url)));
+  const now = JSON.stringify(left.map((p) => p.name));
+  show('tool-presets', left.length > 0);
+  if ($('tool-preset-list').dataset.drawn === now) return;
+  $('tool-preset-list').dataset.drawn = now;
+  $('tool-preset-list').replaceChildren(...left.map((p) => Object.assign(document.createElement('button'), {
+    type: 'button', className: 'quiet small', textContent: p.label, onclick: () => pickPreset(p),
+  })));
+}
+function pickPreset(p) {
+  notice();
+  $('tool-name').value = p.name;
+  $('tool-url').value = p.url;
+  $('tool-key').value = '';
+  $('tool-key-where').textContent = p.how === 'key' ? `${p.label} needs a key. ${p.key ?? ''}`.trim() : `You’ll sign in on ${p.label}’s own page. Leave the key empty.`;
+  show('tool-key-where', true);
+  (p.how === 'key' ? $('tool-key') : $('tool-form').querySelector('button:not([type])') ?? $('tool-key')).focus();
+}
 function renderTools() {
   const { open, list, failed, off } = tools ?? {};
   $('tools-text').textContent = !tools ? 'Looking up your tools…'
@@ -711,6 +735,7 @@ function renderTools() {
   show('tools-retry', !!failed);
   if (!failed) show('tool-form', !!open); // what someone is typing stays through a look that failed
   drawTools();
+  drawPresets();
   draw('tools-figure', figures.bots[1 % figures.bots.length].figure);
   return 'mint';
 }
@@ -757,7 +782,7 @@ async function connectTool(tool) {
   let key = false; // what is missing is a key
   await act(async () => {
     const then = changes;
-    const r = await askTools('/api/connections', tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in)$/.test(err.code); throw err; });
+    const r = await askTools('/api/connections', tool).catch((err) => { key = /_(needs_key|bad_key|no_issuer|no_sign_in|not_accepted)$/.test(err.code); throw err; });
     if (then !== changes) return; // someone else is signed in here by now
     if (r.signIn) {
       const to = URL.canParse(r.signIn) ? new URL(r.signIn) : null;
@@ -900,6 +925,7 @@ $('to-home').onclick = home;
 $('to-claude').onclick = toClaude;
 $('to-tools').onclick = toTools;
 $('tools-retry').onclick = () => act(loadTools);
+for (const id of ['tool-name', 'tool-url']) $(id).oninput = () => show('tool-key-where', false); // typed: no longer the pick
 $('tool-form').onsubmit = (e) => {
   e.preventDefault();
   if (working) return;

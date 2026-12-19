@@ -136,7 +136,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       }
       const seen = await signIn.look(url.href);
       if (seen.open) return save(userId, { name, url, auth: 'none' });
-      if (!seen.signIn) throw new ToolError('needs_key', 'That tool needs a key.');
+      if (!seen.signIn) throw new ToolError('needs_key', 'That tool needs a key or token. Make one in its settings and connect it with that.');
       const s = await signIn.start(seen.signIn, { redirectUri });
       for (const [k, p] of pending) if (p.until < now() || p.userId === userId) pending.delete(k);
       pending.set(s.state, { userId, name, url, until: now() + PENDING_MS, ...s.pending });

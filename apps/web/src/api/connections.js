@@ -1,4 +1,4 @@
-import { ToolError } from '@archie/connectors';
+import { PRESETS, ToolError } from '@archie/connectors';
 import { MachineLimitError } from '@archie/provision';
 import { Refused } from '../onboarding.js';
 
@@ -14,7 +14,7 @@ const asked = (work) => async (user, body, { connections, origin }) => {
 
 /** The person's outside tools, and which bots may use them. No answer ever has a key in it. @type {Record<string, import('@archie/core').ApiHandler>} */
 export const connections = {
-  'POST /api/connections/list': asked(async (c, user) => ({ open: await c.open(user), tools: await c.list(user) })),
+  'POST /api/connections/list': asked(async (c, user) => ({ open: await c.open(user), tools: await c.list(user), presets: PRESETS })),
   'POST /api/connections': asked(async (c, user, { name, url, key }, redirectUri) => {
     const r = await c.add(user, { name, url, key }, { redirectUri });
     return r.signIn ? { signIn: r.signIn } : { tool: r };

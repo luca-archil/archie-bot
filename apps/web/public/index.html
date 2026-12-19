@@ -169,6 +169,10 @@
       <form id="tool-form" hidden>
         <h2>Connect a tool</h2>
         <p>A tool is a service your bots can use for you. It needs the address of its MCP server, which the service’s help pages give if it has one.</p>
+        <fieldset id="tool-presets" hidden>
+          <legend>Pick a well-known one to fill in its name and address, or type your own below</legend>
+          <div id="tool-preset-list" class="pick"></div>
+        </fieldset>
         <label for="tool-name">Name</label>
         <input id="tool-name" maxlength="20" pattern="[a-z][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="tool-name-hint">
         <p id="tool-name-hint" class="hint">One short word, like docs. Lowercase letters, numbers and dashes.</p>
@@ -180,10 +184,13 @@
           <li>Disconnecting the tool, or deleting your archie account, doesn’t erase what that company already has. It doesn’t cancel your key or sign-in there either: do that with the company.</li>
           <li>While any bot may use the tool, your key or sign-in is added to everything any of your bots sends to that exact site, not just to the tool’s address.</li>
           <li>Your bots don’t get the key or sign-in itself, but a site that receives it could send it back to them.</li>
+          <li>What the tool answers goes to your bots like anything else they read. Text in it, from the company or from anyone who can write there, can try to steer them, for example into sending your saved things to the tool. Let a bot use only tools you’d trust with what that bot can reach.</li>
         </ul>
+        <p class="hint">Not every tool can be connected. Some let only apps they approved in advance sign in, and offer no key: archie can’t use those. Tools that run only on your own computer, as a desktop app or a local command, can’t be reached from archie either.</p>
         <label for="tool-key">Key, if the tool gives you one</label>
         <input id="tool-key" type="password" autocomplete="off" spellcheck="false" maxlength="4000" aria-describedby="tool-key-hint">
         <p id="tool-key-hint" class="hint">Leave it empty to sign in on the tool’s own page, or if it needs neither.</p>
+        <p id="tool-key-where" class="hint" hidden></p>
         <div class="row"><button>Connect</button></div>
       </form>
     </div>

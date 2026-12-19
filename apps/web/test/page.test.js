@@ -620,3 +620,29 @@ test('after a failed save the problem stays in sight: the focus goes back withou
     assert.equal(page.$('notice').textContent !== '', fails);
   }
 });
+
+test('a preset fills in the form and says how it connects, and one already connected is not offered', async () => {
+  const presets = [{ name: 'linear', label: 'Linear', url: 'https://mcp.linear.app/mcp', how: 'sign_in' },
+    { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', how: 'key', key: 'A personal access token from GitHub settings.' },
+    { name: 'docs2', label: 'Docs', url: 'https://docs.example/other', how: 'sign_in' }];
+  const answers = {};
+  const { page } = await openTools({ tools: [structuredClone(docs)] }, answers);
+  answers.tools = () => ({ body: { open: true, tools: [structuredClone(docs)], presets } });
+  page.$('tools-retry').onclick();
+  await settle();
+  const offered = page.$('tool-preset-list').children;
+  assert.deepEqual(offered.map((b) => b.textContent), ['Linear', 'GitHub'], 'docs.example is connected already');
+  assert.equal(page.$('tool-presets').hidden, false);
+  let asked = 0;
+  answers.change = () => { asked += 1; return {}; };
+  offered[1].onclick();
+  assert.deepEqual([page.$('tool-name').value, page.$('tool-url').value, page.$('tool-key').value], ['github', 'https://api.githubcopilot.com/mcp/', '']);
+  assert.match(page.$('tool-key-where').textContent, /^GitHub needs a key\. A personal access token/);
+  offered[0].onclick();
+  assert.equal(page.$('tool-name').value, 'linear');
+  assert.match(page.$('tool-key-where').textContent, /sign in on Linear’s own page/);
+  await settle();
+  assert.equal(asked, 0, 'a pick connects nothing by itself');
+  page.$('tool-url').oninput();
+  assert.equal(page.$('tool-key-where').hidden, true);
+});

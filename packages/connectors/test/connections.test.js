@@ -140,6 +140,9 @@ test('a sign-in that points somewhere else is refused', async (t) => {
   }
   const w = await setup(t, { register: false });
   await assert.rejects(w.c.add(w.sam.id, NOTES, back), refused('no_sign_in'));
+  // A tool that has registration but turns archie away says so, apart from one that has none, and points to a key.
+  const turned = await setup(t, { refuse: true });
+  await assert.rejects(turned.c.add(turned.sam.id, NOTES, back), (e) => e.code === 'not_accepted' && /403/.test(e.message) && /key or token/.test(e.message));
 });
 
 test('an expiring sign-in is renewed before a run, and the new one is kept', async (t) => {

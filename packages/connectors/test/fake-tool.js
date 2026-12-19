@@ -1,7 +1,7 @@
 // A tool with a sign-in, as answers to safeFetch: no network. Tokens are made up and counted.
 import { createHash } from 'node:crypto';
 
-export function fakeTool({ host = 'mcp.notes.dev', as = 'login.notes.dev', expiresIn = 3600, register = true, about = {}, service = {} } = {}) {
+export function fakeTool({ host = 'mcp.notes.dev', as = 'login.notes.dev', expiresIn = 3600, register = true, refuse = false, about = {}, service = {} } = {}) {
   const f = { calls: [], down: false, refuse: null, n: 0, expiresIn, refreshToken: null, access: null, challenge: null, duringToken: null };
   const json = (status, body, headers = {}) => ({ status, headers, text: JSON.stringify(body) });
   f.fetch = async (url, o = {}) => {
@@ -15,7 +15,7 @@ export function fakeTool({ host = 'mcp.notes.dev', as = 'login.notes.dev', expir
     if (u.href === `https://${as}/.well-known/oauth-authorization-server`) {
       return json(200, { issuer: `https://${as}`, authorization_endpoint: `https://${as}/authorize`, token_endpoint: `https://${as}/token`, authorization_response_iss_parameter_supported: true, ...(register ? { registration_endpoint: `https://${as}/register` } : {}), ...service });
     }
-    if (u.pathname === '/register') return json(201, { client_id: 'client-1' });
+    if (u.pathname === '/register') return refuse ? json(403, { error: 'invalid_client_metadata' }) : json(201, { client_id: 'client-1' });
     if (u.pathname === '/token') {
       const q = new URLSearchParams(o.body);
       if (f.duringToken) await f.duringToken();
