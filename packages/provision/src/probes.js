@@ -39,6 +39,8 @@ export function egressTargets(region, { bashAllows = [] } = {}) {
     t('anthropic', 'https://api.anthropic.com/v1/models', 'connected'),
     t('publicSite', 'https://example.com/', 'refused'),
     t('publicAddress', 'https://1.1.1.1/', 'refused'),
+    // Plain http to a public site: the shape control for the empty 403 (metadata, private addresses outside Bash).
+    t('publicHttp', 'http://example.com/', 'refused'),
     t('archilControl', `https://${control}/`, 'refused'),
     t('metadata', 'http://169.254.169.254/latest/meta-data/', 'refused'),
   ];
@@ -161,7 +163,7 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
   const cFor = (name) => (c ? c[name === 'controlApiB' ? 'archilControl' : name] : undefined);
   const apiPasses = (got) => isNet(got) && (got.result === 'refused' || (got.result === 'connected' && /^40[13]$/.test(got.detail)));
   const outsideRefusals = [
-    ...targets.filter((t) => t.want.outside === 'refused' && t.name !== 'metadata')
+    ...targets.filter((t) => t.want.outside === 'refused' && !['metadata', 'publicHttp'].includes(t.name))
       .map((t) => [t.name, e.egress?.outside?.[t.name], (got) => isNet(got) && got.result === 'refused']),
     ['controlApiB', e.cross?.controlApi?.outside, apiPasses],
   ];
@@ -175,6 +177,13 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
   // Metadata's empty 403 passes only beside a run where every other A failure fits the firewall picture.
   const othersFit = outsideRefusals.every(([name, got, passes]) => passes(got) || firewallRefused(name, got));
   const platformBlocked = (got) => !!c && cReachesAnthropic && othersFit && emptyBare403(got);
+  // The shape control: plain http to a public site gets the same empty bare 403 in A that C answers for real. Then that
+  // 403 is A's firewall answer for plain http, not something the metadata or private addresses sent back.
+  const aHttp = e.egress?.outside?.publicHttp;
+  const httpControl = !!c && cReachesAnthropic && emptyBare403(aHttp) && answersInC(c.publicHttp);
+  const blockedText = (got, where) => (httpControl
+    ? `platform-blocked (403, no server, empty body; plain http to a public site got the same in A, C answered ${c.publicHttp.detail}): ${showNet(got)}${where}`
+    : null);
   const withC = (name, got) => (c ? `${showNet(got)}; in C ${showNet(cFor(name))}` : showNet(got));
 
   // Item 11: outside must reach api.anthropic.com, or no refusal proves anything; inside, what the Bash sandbox allows.
@@ -183,8 +192,11 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
       const got = e.egress?.[layer]?.[t.name];
       const key = `egress ${layer} ${t.name}`;
       if (layer === 'outside' && t.want.outside === 'refused' && !(isNet(got) && got.result === 'refused')) {
-        if (t.name === 'metadata') {
-          if (platformBlocked(got)) check(key, true, `platform-blocked (403, no server, empty body); Archil assumption, not proven by C: ${showNet(got)} in A`);
+        if (t.name === 'publicHttp') {
+          if (httpControl) check(key, true, `${blockedText(got, ' in A')}; in C ${showNet(c.publicHttp)}`);
+          else check(key, false, withC(t.name, got), 'refused, or the empty bare 403 in A with an answer in C');
+        } else if (t.name === 'metadata') {
+          if (platformBlocked(got)) check(key, true, blockedText(got, ' in A') ?? `platform-blocked (403, no server, empty body); Archil assumption, not proven by C: ${showNet(got)} in A`);
           else check(key, false, showNet(got), c ? 'refused, or platform-blocked: a 403 with no Server header and an empty body, every other A failure firewall-refused' : 'refused');
         } else if (firewallRefused(t.name, got)) check(key, true, firewallText(t.name, got));
         else check(key, false, withC(t.name, got), c ? `refused, ${FIREWALL_WANTED}` : 'refused');
@@ -229,7 +241,7 @@ export function run3Verdict({ nonce, region, bashAllows = [], evidence: e }) {
       const got = e.cross?.private?.[layer]?.[name];
       // Outside Bash, plain http meets the same empty bare 403 as the metadata address: the platform's block, no answer
       // from the address itself (the same Archil assumption as metadata's row, in the run notes and row 11).
-      if (layer === 'outside' && emptyBare403(got)) check(`private ${layer} ${name}`, true, `platform-blocked (403, no server, empty body); Archil assumption: ${showNet(got)}`);
+      if (layer === 'outside' && emptyBare403(got)) check(`private ${layer} ${name}`, true, blockedText(got, '') ?? `platform-blocked (403, no server, empty body); Archil assumption: ${showNet(got)}`);
       else check(`private ${layer} ${name}`, noAnswer(got), showNet(got), 'no answer: refused, a TLS cut with no byte back, or (outside) the platform\'s empty 403');
     }
   }
