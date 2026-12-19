@@ -17,9 +17,28 @@ import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { ClientFrameSchema, Exit_Status, ServerFrameSchema } from '@archildata/api-types/process';
 import { WebSocketServer } from 'ws';
 import { createFakeArchil } from '@archie/provision/fake';
+import { fileWriteCommand } from '@archie/provision';
 import { requireSealed } from './sealed.js';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url));
+
+/** The file write a disk exec command is, when it is exactly one fileWriteCommand built: rebuilt and compared whole. */
+function fileWrite(command) {
+  const num = (re) => Number(re.exec(command)?.[1]);
+  const [uid, gid] = (/= '(\d+):(\d+)' \]/.exec(command) ?? []).slice(1).map(Number);
+  const startBy = num(/-le (\d+) \]/);
+  const mode = parseInt(/\nchmod ([0-7]+) "\$t\/f"\n/.exec(command)?.[1] ?? '', 8);
+  const unq = (x) => x?.replace(/^'(.*)'$/s, '$1');
+  const dir = unq(/\ncd -P ('?[A-Za-z0-9_-]+'?)\n/.exec(command)?.[1]);
+  const name = unq(/\nmv -fT "\$t\/f" ('?[A-Za-z0-9_.-]+'?)\n/.exec(command)?.[1]);
+  const b64 = unq(/\nprintf %s ('[A-Za-z0-9+/=]*') \| base64 -d/.exec(command)?.[1]);
+  if (!name || b64 === undefined) return null;
+  const key = dir ? `${dir}/${name}` : name;
+  const text = Buffer.from(b64, 'base64').toString('utf8');
+  try {
+    return fileWriteCommand(key, text, { uid, gid, mode, startBy }) === command ? { key, text, uid, gid, mode, startBy } : null;
+  } catch { return null; }
+}
 const RUNNER = path.join(REPO, 'runtime-cc/bin/archie-cc-run.js');
 const CLAUDE = fileURLToPath(new URL('./fake-claude.mjs', import.meta.url));
 const ARCHIE = path.join(REPO, 'packages/provision/sandbox/archie'); // the bots' own command
@@ -113,6 +132,20 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
         await happened();
         return ok({});
       }
+    }
+    // Serverless exec on a disk: the app sends only fileWriteCommand's file writes, so only an exact one is run here,
+    // as the write it describes, on that disk's folder. Anything else is a problem.
+    if ((m = /^\/api\/disks\/([^/]+)\/exec$/.exec(at)) && method === 'POST') {
+      const write = fileWrite(String(body().command ?? ''));
+      if (!write) { problems.push(`disk exec that is not a file write: ${String(body().command).slice(0, 120)}`); return { status: 400, json: { success: false, error: 'bad command' } }; }
+      if (!(await fake.getDisk(m[1]))) return missing;
+      if (Math.floor(Date.now() / 1000) > write.startBy) return ok({ exitCode: 4, stdout: '', stderr: 'archie: too late to start, or no clock\n' });
+      const file = path.join(folder(m[1]), write.key);
+      await fake.putFile(m[1], write.key, write.text, { uid: write.uid, gid: write.gid, mode: write.mode });
+      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      await writeFile(file, write.text);
+      await chmod(file, write.mode);
+      return ok({ exitCode: 0, stdout: '', stderr: '' });
     }
     if ((m = /^\/(dsk-[^/]+)\/(.+)$/.exec(at)) && method === 'PUT') {
       const file = path.join(folder(m[1]), decodeURIComponent(m[2]));

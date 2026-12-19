@@ -60,6 +60,7 @@ export async function startWorld({ people }) {
     SLACK_APP_ID: slack.appId, SLACK_TEAM_ID: slack.teamId, SLACK_CLIENT_ID: 'slack-client', SLACK_CLIENT_SECRET: secrets.slackClient,
     SLACK_SIGNING_SECRET: secrets.slackSigning, SLACK_BOT_TOKEN: secrets.slackBot,
     DISCORD_APP_ID: discord.appId, DISCORD_CLIENT_SECRET: secrets.discordClient, DISCORD_PUBLIC_KEY: discord.publicKey, DISCORD_BOT_TOKEN: secrets.discordBot,
+    ARCHIE_PROFILE_WRITES: 'on', // the flag that is off until pre-live row 17; the scenarios cover it on
     ARCHIE_WATCH_PEOPLE: 'all', // stand-in page requests run under the normal invite list
     ARCHIE_VAULT_KEY: secrets.vault, ARCHIE_VAULT_FILE: path.join(base, 'vault.json'),
     NODE_OPTIONS: `--import=${PRELOAD}`, E2E_PROVIDERS_URL: providers.url, E2E_ARCHIL_URL: archil.url,

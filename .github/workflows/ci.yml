@@ -60,3 +60,22 @@ jobs:
           ARCHIE_CC_BINARY: '1'
       - name: Migrate CLI smoke check (up, down --all, up) on a clean database
         run: scripts/migrate-smoke.sh
+
+  # The end-to-end story (test/e2e): the app, fake Slack, Discord, Archil and Claude, all in one Linux namespace that
+  # has only loopback. Its own job, next to test, so it adds no time to it. It went red unseen from #50 to #75 because
+  # nothing ran it. --strict: a scenario still WAITING for a piece fails the job too. No database service: with no
+  # TEST_DATABASE_URL it uses its own, inside the namespace.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # run.js enters the namespace with unshare -rn; Ubuntu's AppArmor blocks unprivileged user namespaces by default.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: npm run test:e2e -- --strict

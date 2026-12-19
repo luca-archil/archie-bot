@@ -224,7 +224,9 @@ try {
   // C first: it is the one open to the internet.
   if (controlSandbox && !controlSandbox.stopped) {
     try {
-      await stopRehearsalSandbox(rawApi, controlSandbox.id, controlSandbox.name);
+      // Deleted when its time ran out (onTimeout 'delete'): gone is what C should be. Its id is in the evidence.
+      if (await rawApi.getSandbox(controlSandbox.id) === null) say(`  C (${controlSandbox.id}) is already gone: deleted when its time ran out`);
+      else await stopRehearsalSandbox(rawApi, controlSandbox.id, controlSandbox.name);
     } catch (err) {
       passed = false;
       say(`Could not confirm control sandbox C was stopped: ${err.message}`);

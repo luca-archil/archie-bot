@@ -252,3 +252,12 @@ test('Archil database tools verify the peer using trusted system roots by defaul
   const explicit = psqlEnv('postgresql://fixture@pg.example.test/archie?sslmode=verify-full&sslrootcert=%2Ffixture.pem');
   assert.equal(explicit.PGSSLROOTCERT, '/fixture.pem');
 });
+
+test('Archil database tools never connect unencrypted to another machine', () => {
+  assert.equal(psqlEnv('postgresql://fixture:stand-in-secret@pg.example.test/archie').PGSSLMODE, 'require');
+  for (const mode of ['disable', 'allow', 'prefer']) {
+    assert.throws(() => psqlEnv(`postgresql://fixture:stand-in-secret@pg.example.test/archie?sslmode=${mode}`),
+      (err) => /unencrypted/.test(err.message) && !err.message.includes('stand-in-secret'));
+  }
+  assert.equal(psqlEnv('postgresql://fixture@127.0.0.1/archie').PGSSLMODE, 'prefer');
+});

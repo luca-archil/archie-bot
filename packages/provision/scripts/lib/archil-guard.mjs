@@ -188,14 +188,19 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
   /** The sandbox must mount only disks from this run before the guard lets code execute. */
   const checkLive = async (id) => {
     const s = await readOwnedSandbox(id);
-    if (!Array.isArray(s.mounts)) refuse(`sandbox ${id} could not be checked before use: no mount information`);
-    for (const m of s.mounts) {
+    // Archil leaves mounts out of its read of a sandbox without disks. Taken as none only for control C, by the id this
+    // run recorded creating it with, and only if we asked it to mount nothing. null or anything else still refuses.
+    const bareC = s.mounts === undefined && plan.controlSandbox !== undefined && s.sandbox_id === id && !preexisting.sandbox.has(id)
+      && journal.entries.some((e) => e.op === 'created' && e.kind === 'sandbox' && e.id === id && e.name === plan.controlSandbox && e.noMounts === true);
+    const mounts = bareC ? [] : s.mounts;
+    if (!Array.isArray(mounts)) refuse(`sandbox ${id} could not be checked before use: no mount information`);
+    for (const m of mounts) {
       if (!isObject(m) || typeof m.disk_id !== 'string') refuse(`sandbox ${id} could not be checked before use: malformed mount`);
       mine('disk', m.disk_id);
       if (m.subdirectory !== undefined && m.subdirectory !== null && m.subdirectory !== '') refuse(`sandbox ${id} mounts part of disk ${m.disk_id}`);
       fits(s.name, m);
     }
-    return JSON.stringify(s.mounts.map(canonical).sort());
+    return JSON.stringify(mounts.map(canonical).sort());
   };
   /** A disk goes only into the sandbox the plan gives it, at that path, read-only if planned so. */
   const fits = (sandboxName, m) => {
@@ -236,7 +241,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
   }
 
   /** Forward a create and decide from the real status whether something new now exists. */
-  async function create({ kind, name, url, body, created, idOf, odd = () => null, existed = () => null }) {
+  async function create({ kind, name, url, body, created, idOf, odd = () => null, existed = () => null, record = {} }) {
     const outcome = (op, level, why) => { journal.add({ op, kind, name, why }); halt(level, `${kind} ${name}: ${why}`); };
     journal.add({ op: 'intent', kind, name });
     const sentAt = Date.now();
@@ -270,7 +275,7 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
         const old = existed(data, sentAt);
         if (old) outcome('refused', 'refused', `${old}; not ours`);
         else {
-          journal.add({ op: 'created', kind, id, name });
+          journal.add({ op: 'created', kind, id, name, ...record });
           return { status, text };
         }
       }
@@ -348,7 +353,9 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
       await mustNotExist('sandbox', body.name);
       canCreate();
       return create({ kind: 'sandbox', name: body.name, url: upstream, body, created: 202,
-        idOf: (d) => (d.name === body.name ? d.sandbox_id : null) });
+        idOf: (d) => (d.name === body.name ? d.sandbox_id : null),
+        // What we asked C to mount, so a read of it that leaves the field out can be taken as nothing (checkLive).
+        record: body.name === plan.controlSandbox ? { noMounts: body.mounts === undefined || (Array.isArray(body.mounts) && body.mounts.length === 0) } : {} });
     }
     if (at === 'POST /api/images') {
       canCreate();

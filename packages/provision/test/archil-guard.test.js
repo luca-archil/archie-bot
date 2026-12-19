@@ -893,6 +893,43 @@ test('cleanup stops only what this run made, checks every name first, and can cr
   }
 });
 
+/** Archil took a sandbox away when its time ran out, as onTimeout 'delete' asks. */
+const timedOut = async (w, id) => { if (w.up.fake.sandboxes.get(id).status === 'running') await w.up.fake.stopSandbox(id); await w.up.fake.deleteSandbox(id); };
+
+test('cleanup and the after-check: control C gone once its time ran out is how it should end; any other sandbox gone is not', async (t) => {
+  const w = await world(t, { run3C: true });
+  const run = path.join(w.dir, 'run-c');
+  await mkdir(run);
+  const journal = startJournal(run, bound(), w.before);
+  const guard = await startGuard({ target: w.up.url, apiKey: 'real-key', journal, plan: w.names, before: w.before });
+  t.after(() => guard.close());
+  await writeFile(path.join(w.contextDir, 'archie-run'), guard.imageNonce);
+  const api = await createArchilApi({ apiKey: 'guarded', region: w.plan.region, baseUrl: guard.url });
+  const { imageId } = await api.buildImage({ dockerfile: `FROM x\nLABEL archie.run=${guard.imageNonce}\n`, contextDir: w.contextDir });
+  const made = await raw(guard, 'POST', '/api/sandboxes', { name: w.names.controlSandbox, image_id: imageId, max_ttl_seconds: 900, on_timeout: 'delete', network: { egress: { default: 'allow' } }, mounts: [] });
+  assert.equal(made.status, 202);
+  const c = journal.open().find(({ name }) => name === w.names.controlSandbox);
+  journal.close();
+  await timedOut(w, c.id);
+  const wrote = w.writes().length;
+  const said = [];
+  const r = await cleanupRun({ dir: run, binding: bound(), names: w.names, journalSha256: await fileSha(path.join(run, 'journal.jsonl')),
+    target: w.up.url, apiKey: 'real-key', say: (x) => said.push(x) });
+  assert.equal(r.code, 0, said.join('\n'));
+  assert.ok(said.some((x) => x.includes(`sandbox ${c.id}: control C, already gone`)), said.join('\n'));
+  assert.ok(!said.some((x) => x.startsWith('sandbox state unresolved')), said.join('\n'));
+  assert.deepEqual(w.writes().slice(wrote), [], 'cleanup changed nothing');
+});
+
+test('cleanup: a sandbox of the run that is not C and is gone stays unresolved', async (t) => {
+  const w = await diedMidRun(t);
+  await timedOut(w, w.user.sandboxId);
+  const said = [];
+  const r = await w.clean({ say: (x) => said.push(x) }).catch((err) => ({ err }));
+  assert.ok(r.err || r.code === 1, 'not a clean end');
+  if (r.err) assert.match(r.err.message, /could not be verified/);
+});
+
 test('cleanup reports unresolved sandbox creates and never adopts a matching name', async (t) => {
   const w = await diedMidRun(t);
   const name = w.names.sandboxes[1];
@@ -1491,6 +1528,44 @@ test('guard, control C: only C may have the open network, exactly, and with no d
     assert.match(await x.text(), /control sandbox C is not/);
   }
   assert.equal((await raw(w.guard, 'POST', `/api/sandboxes/${id}/stop`)).status < 300, true, 'a stop still goes through');
+});
+
+test("guard, control C: Archil's read leaving out mounts counts as none, only for C by its recorded id, and only if C was asked for none", async (t) => {
+  const w = await world(t, { run3C: true });
+  const { imageId } = await w.image();
+  const [a, , c] = w.names.sandboxes;
+  const made = async (body) => { const r = await raw(w.guard, 'POST', '/api/sandboxes', { image_id: imageId, ...body }); assert.equal(r.status, 202, await r.text()); };
+  await made({ name: c, network: { egress: { default: 'allow' } }, max_ttl_seconds: 600 });
+  await made({ name: a, network: JSON.parse(JSON.stringify(DEFAULT_NETWORK)), mounts: [] });
+  const idOf = (name) => w.journal.open().find((e) => e.name === name).id;
+  const [cId, aId] = [idOf(c), idOf(a)];
+  assert.equal(w.journal.entries.find((e) => e.op === 'created' && e.id === cId).noMounts, true);
+  assert.equal(w.journal.entries.find((e) => e.op === 'created' && e.id === aId).noMounts, undefined);
+  const reads = {};
+  w.hook.fn = ({ method, path: p }) => (method === 'GET' && p.startsWith('/api/sandboxes/') ? reads[p.split('/')[3]] ?? null : null);
+  const answer = (data) => ({ status: 200, json: { success: true, data } });
+  const read = (id, name, more = {}) => answer({ sandbox_id: id, name, status: 'running', labels: {}, ...more });
+  const enter = (id) => raw(w.guard, 'POST', `/api/sandboxes/${id}/connections`);
+  const n = w.writes().length;
+  for (const [what, id, reply, why] of [
+    ['A with mounts missing', aId, read(aId, a), /no mount information/],
+    ['C with mounts null', cId, read(cId, c, { mounts: null }), /no mount information/],
+    ['C with mounts not a list', cId, read(cId, c, { mounts: {} }), /no mount information/],
+    ['C with a disk', cId, read(cId, c, { mounts: [{ disk_id: w.others[0].id, path: '/x', read_only: false }] }), /not created by this run/],
+    ["C's name on A's id", aId, read(aId, c), /could not be checked/],
+    ["another id answering for C", cId, read(aId, c), /could not be checked/],
+  ]) {
+    reads[id] = reply;
+    const r = await enter(id);
+    assert.equal(r.status, 403, what);
+    assert.match((await r.json()).error, why, what);
+    delete reads[id];
+  }
+  assert.deepEqual(w.writes().slice(n), [], 'nothing was sent');
+  reads[cId] = read(cId, c);
+  const ok = await enter(cId);
+  assert.equal(ok.status, 200, 'C with mounts missing');
+  assert.deepEqual(w.writes().slice(n), [`POST /api/sandboxes/${cId}/connections`]);
 });
 
 test('guard, control C: a set, short lifetime and no more than the production shape', async (t) => {
