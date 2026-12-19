@@ -16,6 +16,8 @@ import { createSlack } from '@archie/slack';
 import { createFakeSlack } from '@archie/slack/fake';
 import { createOnboarding } from '@archie/web';
 import { createWorker } from '@archie/worker';
+import { STEPS } from '../src/steps/index.js';
+import { withoutRealFetch } from './no-real-fetch.js';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
 
@@ -62,13 +64,17 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
   await once(gateway, 'listening');
   const unlisten = surfaces.discord?.listen(listener(route, log));
   const workers = [];
+  const checks = [];
   const work = async (o) => {
-    const w = createWorker({ db, ...process(), surfaces, origin, allowed: () => true, log, pollMs: 10, leaseMs: 2000, editMs: 5, retryMs: 20, ...more, ...o });
+    const opts = { ...more, ...o };
+    const noFetch = withoutRealFetch(opts.steps ?? STEPS);
+    checks.push(noFetch.check);
+    const w = createWorker({ db, ...process(), surfaces, origin, allowed: () => true, log, pollMs: 10, leaseMs: 2000, editMs: 5, retryMs: 20, ...opts, steps: noFetch.makers });
     workers.push(w);
     await w.start();
     return w;
   };
-  t.after(async () => { await Promise.all(workers.map((w) => w.stop({ graceMs: 500 }))); gateway.close(); gateway.closeAllConnections(); await unlisten?.(); await fake.stop?.(); });
+  t.after(async () => { await Promise.all(workers.map((w) => w.stop({ graceMs: 500 }))); gateway.close(); gateway.closeAllConnections(); await unlisten?.(); await fake.stop?.(); for (const check of checks) check(); });
 
   const send = (r, p = r.headers['content-type'].includes('json') ? 'events' : 'commands') => fetch(`http://127.0.0.1:${gateway.address().port}${on === 'slack' ? `/slack/${p}` : '/discord/interactions'}`, r);
   const command = async (who, text) => {

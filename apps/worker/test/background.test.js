@@ -10,6 +10,7 @@ import { createWorker } from '@archie/worker';
 import { UnresolvedRunError } from '@archie/provision';
 import { createDuePicker, createWakeStep } from '@archie/triggers';
 import { STEPS } from '../src/steps/index.js';
+import { withoutRealFetch } from './no-real-fetch.js';
 import { MachineLimitError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
@@ -49,8 +50,9 @@ async function start(t, { steps = [], allowed = () => true, result = {}, run, ho
   const bot = (await one("INSERT INTO bots (user_id, name, job, ready_at, home_channel) VALUES ($1, 'notes', 'x', now(), $2) RETURNING id",
     [user, JSON.stringify(home === undefined ? { surface: 'discord', workspaceId: '', externalUserId: who } : home)])).id;
   const logged = [];
-  const worker = createWorker({ roomMs, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs: 2000, editMs: 1, retryMs: 20 });
-  t.after(() => worker.stop({ graceMs: 500 }));
+  const noFetch = withoutRealFetch(steps);
+  const worker = createWorker({ roomMs, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps: noFetch.makers, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs: 2000, editMs: 1, retryMs: 20 });
+  t.after(async () => { await worker.stop({ graceMs: 500 }); noFetch.check(); });
   // These tests assert queue order. Distinct timestamps keep it independent of UUID tie-breaking.
   let queuedAt = Date.now();
   const queue = async (text, { asked = false, notBefore = null } = {}) => (await one(
@@ -365,7 +367,7 @@ for (const scenario of ['before retry', 'during the final notice', 'during claim
     const task = /([\da-f-]{36})\.$/.exec(answer)[1];
     await db.query("UPDATE triggers SET next_run_at = now() - interval '1 second' WHERE id = $1", [task]);
     if (finalAttempt) {
-      await createDuePicker({ db, allowed: () => true }).tick();
+      await createDuePicker({ db, allowed: () => true, fetchPage: async () => { throw new Error('no real pages in tests'); } }).tick();
       assert.deepEqual(await one('UPDATE runs SET attempts = 9 WHERE trigger_id = $1 RETURNING attempts', [task]), { attempts: 9 });
     }
     await w.worker.start();
