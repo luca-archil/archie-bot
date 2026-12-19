@@ -27,6 +27,11 @@ const PROBLEMS = {
   bad_key: "That doesn't look like an Anthropic API key. It starts with sk-ant-api.",
   bad_name: 'Use only lowercase letters, numbers and dashes in the name, starting with a letter or number.',
   bad_job: 'Describe the job in up to 4,000 characters.',
+  too_long: 'One of the texts is too long: a name is up to 40 characters, a greeting 300, a personality 1,000 and instructions 4,000.',
+  bad_value: 'That can’t be used. A name or greeting is one line, and instructions can’t be empty.',
+  bad_avatar: 'An avatar is an emoji’s short name, like owl or fox_face.',
+  bad_field: 'That can’t be changed.',
+  no_such_bot: 'You don’t have that bot any more.',
   name_taken: 'You already have a bot with that name.',
   memory_full: 'You have the most facts you can have. Forget one first.',
   too_many_bots: "You've reached the limit of 3 bots.",
@@ -503,6 +508,45 @@ function typed() {
   const job = $('bot-job');
   requestAnimationFrame(() => { job.style.height = 'auto'; job.style.height = `${job.scrollHeight + 5}px`; });
 }
+/** The persona of a bot as a form in its card: what people see (name, avatar) and how it talks (personality, greeting, instructions). */
+function editBot(card, b) {
+  const fields = [
+    ['name', 'Name shown on its messages', b.displayName ?? '', 40, false, b.name],
+    ['avatar', 'Avatar (an emoji’s short name, like owl)', b.icon ?? '', 40, false, 'owl'],
+    ['personality', 'Personality', b.personality ?? '', 1000, true, 'Warm, short and a little funny.'],
+    ['greeting', 'Greeting', b.greeting ?? '', 300, false, 'Hi! What shall we do?'],
+    ['instructions', 'Instructions (its job)', b.job, 4000, true, ''],
+  ];
+  const form = Object.assign(document.createElement('form'), { className: 'persona' });
+  const inputs = fields.map(([field, label, value, max, long, hint]) => {
+    const wrap = Object.assign(document.createElement('label'), { textContent: label });
+    const input = Object.assign(document.createElement(long ? 'textarea' : 'input'), { value, maxLength: max, placeholder: hint });
+    if (long) input.rows = field === 'instructions' ? 6 : 3;
+    wrap.append(document.createElement('br'), input);
+    form.append(wrap);
+    return [field, input, value];
+  });
+  const save = Object.assign(document.createElement('button'), { type: 'submit', className: 'small', textContent: 'Save' });
+  const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: 'Cancel', onclick: () => { delete $('bots').dataset.drawn; render(); } });
+  form.append(save, cancel);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const changes = Object.fromEntries(inputs.filter(([, input, was]) => input.value.trim() !== was.trim()).map(([field, input]) => [field, input.value]));
+    if (!Object.keys(changes).length) { cancel.click(); return; }
+    save.disabled = true;
+    try {
+      await call('/api/bots/edit', { name: b.name, changes });
+      notice(`Saved. ${b.displayName || b.name} uses it from its next message.`, true);
+      delete $('bots').dataset.drawn;
+      await refresh();
+    } catch (err) {
+      save.disabled = false;
+      problem(err.code);
+    }
+  };
+  card.insertBefore(form, card.querySelector('.who'));
+}
+
 function makeBot(bot = null) {
   finishing = bot?.name ?? null;
   want = 'bot';
@@ -577,7 +621,7 @@ function renderHome() {
   $('bots').replaceChildren(...bots.map((b, i) => {
     const { figure, colour } = look(i);
     const card = Object.assign(document.createElement('article'), { className: `bot ${colour}` });
-    add(card, 'h2', '', b.name);
+    add(card, 'h2', '', b.displayName || b.name);
     add(card, 'p', 'wakes', '');
     const job = add(card, 'p', 'job', b.job);
     if (b.job.length > 320) {
@@ -592,6 +636,7 @@ function renderHome() {
       fold();
     }
     if (!b.ready && machine === 'ready') add(card, 'button', 'small', `Finish ${b.name}`).onclick = () => makeBot(b);
+    if (b.ready) add(card, 'button', 'quiet small', 'Edit name, look and personality').onclick = (e) => { e.target.remove(); editBot(card, b); };
     add(card, 'div', 'who', '').innerHTML = b.ready ? figure : figures.asleep;
     return card;
   }));

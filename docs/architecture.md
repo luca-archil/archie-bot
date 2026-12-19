@@ -240,7 +240,8 @@ interval (e.g. 15 min free, 1 min paid).
   done half its work, so it isn't repeated. A run blocked by unfinished earlier work waits and is tried again.
 - **Out:** one message in the thread that is edited while the bot works, then holds the reply. Bots' text is escaped, so it
   can't ping anyone or disguise a link. A thread keeps its Claude Code session.
-- **`/archie new` and `delete`** are done by the worker (the `chores` table), which says so in a direct message. Delete asks first.
+- **`/archie new`, `edit` and `delete`** are done by the worker (the `chores` table), which says so in a direct message. Delete asks first.
+- **A bot's persona** (`/archie edit <bot> <name|avatar|personality|greeting|instructions> "<text>"`, or the bot's card on the web page): saved on the `bots` row (`display_name`, `icon`, `personality`, `greeting`, `job`), then `AGENTS.md` on the bot's disk is rewritten from the saved row (`provisioner.writeAgents`, same lock as the profile write), so the bot reads it from its next run. The name and avatar are what a message shows (`botIdentity`). An empty text, or `none`, clears a field except instructions.
 - **Sign-in links** go only to the person's direct messages, or to the private answer of their own command.
 - **Bots run only** in a sandbox from the image that passed the gate. Without one, archie says it isn't open yet.
 - One Slack workspace per deployment so far: there is one bot token.

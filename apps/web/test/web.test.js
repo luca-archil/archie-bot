@@ -182,7 +182,7 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
 
   assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
   s = await w.state(me);
-  assert.deepEqual(s.bots, [{ name: 'notes', job: TEMPLATES.notes.job, ready: true }]);
+  assert.deepEqual(s.bots, [{ name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, ready: true }]);
   assert.deepEqual(s.chats, [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }]);
   // Two chat accounts from the same moment: the page opens the one a new bot's messages go to.
   const { rows: [twin] } = await db.query(`INSERT INTO identities (id, user_id, surface, external_user_id, created_at)
@@ -903,7 +903,7 @@ test('bots: at most three, names are checked, and one that broke off is finished
   const { putFile } = w.archil;
   w.archil.putFile = async () => { throw new Error('storage is down'); };
   assert.equal(await make({ name: 'a', job: 'first' }), 'failed');
-  assert.deepEqual((await w.state(me)).bots, [{ name: 'a', job: 'first', ready: false }]);
+  assert.deepEqual((await w.state(me)).bots, [{ name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, ready: false }]);
   w.archil.putFile = putFile;
   assert.equal(await make({ name: 'a', job: 'second' }), 'ok');
   assert.equal(await make({ name: 'a', job: 'third' }), 'name_taken');
@@ -911,6 +911,35 @@ test('bots: at most three, names are checked, and one that broke off is finished
   assert.deepEqual(home, { surface: owner.surface, workspaceId: owner.workspace_id, externalUserId: owner.external_user_id }, 'it writes to its owner unless told otherwise');
   assert.deepEqual([...w.archil.disks.values()].filter((d) => d.files?.get('AGENTS.md')).map((d) => d.files.get('AGENTS.md')), ['# a\n\nsecond\n']);
   assert.deepEqual([await make({ name: 'b', template: 'writing' }), await make({ name: 'c', job: 'x' }), await make({ name: 'd', job: 'x' })], ['ok', 'ok', 'too_many_bots']);
+});
+
+test('bots: the page changes a persona, checks every field, and rewrites AGENTS.md from what is saved', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const edit = async (changes, name = 'a') => { const r = await w.post('/api/bots/edit', { name, changes }, me); return r.status === 200 ? 'ok' : (await r.json()).error; };
+  const agents = () => [...w.archil.disks.values()].map((d) => d.files?.get('AGENTS.md')).find(Boolean);
+  assert.equal(await edit({ colour: 'red' }), 'bad_field');
+  assert.equal(await edit({}), 'bad_field');
+  assert.equal(await edit({ name: 'x'.repeat(41) }), 'too_long');
+  assert.equal(await edit({ name: 'two\nlines' }), 'bad_value');
+  assert.equal(await edit({ instructions: '   ' }), 'bad_value');
+  assert.equal(await edit({ avatar: 'Not An Emoji' }), 'bad_avatar');
+  assert.equal(await edit({ name: 'Fox' }, 'nope'), 'no_such_bot');
+  assert.equal(agents(), '# a\n\nKeep lists.\n', 'nothing was written for what was refused');
+  assert.equal(await edit({ name: 'Fox', avatar: ':fox_face:', personality: 'Dry.', greeting: 'Hi!', instructions: 'Keep my lists.' }), 'ok');
+  assert.match(agents(), /^# Fox\n\n## Personality\n\nDry\.\n\n## Greeting\n\n.*Hi!\n\n## Instructions\n\nKeep my lists\.\n$/);
+  assert.deepEqual((await w.state(me)).bots, [{ name: 'a', job: 'Keep my lists.', displayName: 'Fox', icon: 'fox_face', personality: 'Dry.', greeting: 'Hi!', ready: true }]);
+  // A write that fails leaves what was saved, and saying it again ends the same.
+  const { putFile } = w.archil;
+  w.archil.putFile = async () => { throw new Error('storage is down'); };
+  assert.equal(await edit({ personality: 'Warm.' }), 'failed');
+  w.archil.putFile = putFile;
+  assert.equal(await edit({ personality: 'Warm.' }), 'ok');
+  assert.match(agents(), /## Personality\n\nWarm\.\n/);
+  assert.equal(await edit({ name: '', avatar: '', personality: '', greeting: '' }), 'ok');
+  assert.equal(agents(), '# a\n\nKeep my lists.\n');
 });
 
 test('nothing configured: the page and health check still work, and each missing part says so', async (t) => {

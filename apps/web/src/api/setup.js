@@ -5,4 +5,5 @@ export const setup = {
     return { ok: true };
   },
   'POST /api/bots': async (user, { name, template, job }, { onboarding }) => { await onboarding.createBot(user.id, { name, template, job }); return { ok: true }; },
+  'POST /api/bots/edit': async (user, { name, changes }, { onboarding }) => { await onboarding.editBot(user.id, name, changes); return { ok: true }; },
 };

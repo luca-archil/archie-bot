@@ -569,6 +569,22 @@ export function createProvisioner({
     })),
 
     /**
+     * Rewrite a bot's AGENTS.md (its persona and instructions) while it may be running: same lock and same checks as
+     * writeProfile, and the disk must be the one made for this bot. `render` gives the text once it is this one's turn.
+     */
+    writeAgents: (userId, botId, render, { claim } = {}) => locks.run(userId, (lease) => lease.act(async (send) => {
+      await claim?.();
+      const user = await loadUser(userId);
+      refuseDeletion(user);
+      const bot = await loadBot(userId, botId);
+      if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk to write to`);
+      const d = await api.getDisk(bot.diskId);
+      if (d?.name !== names.botDisk(botId)) throw new OwnershipError(`disk ${bot.diskId} isn't ${names.botDisk(botId)}; not writing`);
+      const text = await render();
+      await send(() => api.putFile(d.id, 'AGENTS.md', text, { uid: RUN_USER.uid, gid: RUN_USER.gid, mode: 0o600 }));
+    }, { claim })),
+
+    /**
      * Create the bot's disk and mount it into the user's sandbox (a stop + cold start). `agents` is the text of its
      * AGENTS.md (its job), written before the disk is mounted. claim: called before each change; throws if the work isn't
      * the caller's any more. Whoever has it then calls this again, which picks up from wherever this one stopped.

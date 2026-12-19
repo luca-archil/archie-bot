@@ -28,4 +28,5 @@ export const SENDER_PREFIX = 'archie · ';
 export const senderName = (identity) => `${SENDER_PREFIX}${String(identity?.name ?? '')}`.slice(0, 80);
 
 /** @returns {BotIdentity} */
-export const botIdentity = ({ name, icon }) => ({ name, icon: icon && ICON.test(icon) ? icon : defaultIcon(name) });
+/** name: the name it was made with; displayName: the one its owner chose to show, if any. */
+export const botIdentity = ({ name, displayName, icon }) => ({ name: displayName || name, icon: icon && ICON.test(icon) ? icon : defaultIcon(name) });

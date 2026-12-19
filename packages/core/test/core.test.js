@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadConfig, allowList, assertImplements, SURFACE_METHODS, PROVIDER_METHODS, botIdentity, defaultIcon, ICON } from '@archie/core';
+import { loadConfig, allowList, assertImplements, SURFACE_METHODS, PROVIDER_METHODS, botIdentity, defaultIcon, ICON, personaProblem, personaValue, renderAgents } from '@archie/core';
 
 test('loadConfig: defaults and undecided inputs reported as missing', () => {
   const c = loadConfig({});
@@ -81,4 +81,18 @@ test('a bot\'s identity: its name, and its icon or one picked from its name, the
   assert.deepEqual(botIdentity({ name: 'notes', icon: 'owl' }), { name: 'notes', icon: 'owl' });
   assert.deepEqual(botIdentity({ name: 'notes', icon: null }), { name: 'notes', icon: defaultIcon('notes') });
   assert.deepEqual(botIdentity({ name: 'notes', icon: ':owl:' }), { name: 'notes', icon: defaultIcon('notes') });
+});
+
+test('persona: a name shows instead of the bot name, fields are checked, and AGENTS.md is the job alone until there is a persona', () => {
+  assert.deepEqual(botIdentity({ name: 'notes', displayName: 'Fox', icon: 'owl' }), { name: 'Fox', icon: 'owl' });
+  assert.deepEqual(botIdentity({ name: 'notes', displayName: null, icon: 'owl' }), { name: 'notes', icon: 'owl' });
+  const ok = [['name', 'Fox Moth'], ['avatar', ':owl:'], ['avatar', 'owl'], ['personality', 'Dry.\nBrief.'], ['greeting', 'Hi'], ['instructions', 'Do it'], ['name', ''], ['greeting', '  ']];
+  for (const [f, v] of ok) assert.equal(personaProblem(f, v), null, `${f}: ${v}`);
+  const bad = [['name', 'x'.repeat(41), 'too_long'], ['name', 'a\nb', 'bad_value'], ['greeting', 'a\u0007b', 'bad_value'], ['greeting', 'x'.repeat(301), 'too_long'], ['personality', 'x'.repeat(1001), 'too_long'],
+    ['instructions', 'x'.repeat(4001), 'too_long'], ['instructions', ' ', 'bad_value'], ['avatar', 'No Emoji!', 'bad_avatar'], ['colour', 'red', 'unknown_field'], ['name', 5, 'bad_value']];
+  for (const [f, v, why] of bad) assert.equal(personaProblem(f, v), why, `${f}: ${String(v).slice(0, 8)}`);
+  assert.deepEqual([personaValue('avatar', ' :owl: '), personaValue('name', '  '), personaValue('greeting', ' Hi ')], ['owl', null, 'Hi']);
+  assert.equal(renderAgents({ name: 'a', job: ' do it ' }), '# a\n\ndo it\n');
+  assert.equal(renderAgents({ name: 'a', displayName: 'Fox', job: 'do it' }), '# Fox\n\ndo it\n');
+  assert.match(renderAgents({ name: 'a', personality: 'Dry.', job: 'do it' }), /^# a\n\n## Personality\n\nDry\.\n\n## Instructions\n\ndo it\n$/);
 });

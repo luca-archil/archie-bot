@@ -28,7 +28,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   const help = `You can write:\n${commands.map((c) => c.help).join('\n')}\nThen message me, starting with the bot's name.`;
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const link = (m, accountSettings = false) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings });
-  const bots = (userId) => rows('SELECT id, name, job, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
+  const bots = (userId) => rows('SELECT id, name, job, display_name, ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id', [userId]);
   const userOf = async (m) => (await rows(`SELECT u.id, u.claude_signed_in, u.login_expired_at, u.sandbox_id, u.deleting_at FROM identities i JOIN users u ON u.id = i.user_id
     WHERE i.surface = $1 AND i.workspace_id = $2 AND i.external_user_id = $3`, [m.surface, m.workspaceId, m.externalUserId]))[0] ?? null;
   // What was decided about an event is written once, in the same statement as the run or chore it leads to. Until then a

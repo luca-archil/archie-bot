@@ -163,3 +163,7 @@ form .row, #key-form button { margin-top: 24px; }
   .bot .job, .bot .small { grid-column: 1 / -1; justify-self: start; }
   .bot .who { grid-column: 2; grid-row: 1 / 3; width: 92px; max-width: none; margin: 0; padding: 0; }
 }
+.bot .persona { width: 100%; max-width: 34em; margin-top: 14px; }
+.bot .persona label { display: block; margin-bottom: 12px; font-weight: 700; }
+.bot .persona input, .bot .persona textarea { width: 100%; box-sizing: border-box; font: inherit; font-weight: 400; margin-top: 4px; }
+.bot .persona button { margin-right: 10px; }

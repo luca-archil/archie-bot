@@ -868,6 +868,32 @@ for (const on of ['slack', 'discord']) {
     assert.equal(await w.command(who, 'list'), 'one: be one');
   });
 
+  test(`${on}: /archie edit gives a bot a persona, which is written to its AGENTS.md, and clears it again`, async (t) => {
+    const { w, talk } = await begin(t);
+    const { who, id } = await w.person('one');
+    await w.work();
+    const heard = (re) => until(() => talk.alone(who).find((x) => re.test(x)), String(re));
+    const agents = () => [...w.archil.disks.values()].map((d) => d.files?.get('AGENTS.md')).find(Boolean);
+    assert.match(await w.command(who, 'edit nope name Fox'), /Which bot\?/);
+    assert.match(await w.command(who, 'edit one colour red'), /What should change\?/);
+    assert.match(await w.command(who, `edit one greeting "${'x'.repeat(301)}"`), /too long/);
+    assert.match(await w.command(who, 'edit one avatar "not an emoji!"'), /short name/);
+    assert.match(await w.command(who, 'edit one instructions ""'), /can't be used/);
+    assert.match(await w.command(who, 'edit one name "Fox Moth"'), /Changing one's name/);
+    await heard(/one's name is changed/);
+    assert.equal(agents(), '# Fox Moth\n\nbe one\n');
+    await w.command(who, 'edit one personality "Dry and brief."');
+    await w.command(who, 'edit one greeting "Hello there."');
+    await heard(/greeting is changed/);
+    assert.match(agents(), /^# Fox Moth\n\n## Personality\n\nDry and brief\.\n\n## Greeting\n\n.*Hello there\.\n\n## Instructions\n\nbe one\n$/);
+    await w.command(who, 'edit one name none');
+    await w.command(who, 'edit one personality none');
+    await w.command(who, 'edit one greeting none');
+    await until(() => agents() === '# one\n\nbe one\n');
+    const [bot] = (await db.query('SELECT display_name, personality, greeting FROM bots WHERE user_id = $1', [id])).rows;
+    assert.deepEqual(bot, { display_name: null, personality: null, greeting: null });
+  });
+
   test(`${on}: a long answer comes in parts, with nothing lost or doubled`, async (t) => {
     const reply = Array.from({ length: 1500 }, (_, i) => `word${i}`).join(' ');
     const { w, talk } = await begin(t, { bot: async () => ({ reply }) });
