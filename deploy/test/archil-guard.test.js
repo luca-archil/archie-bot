@@ -1120,6 +1120,60 @@ test('secrets: one update resends the full environment create set, plus the five
   assert.throws(() => hostingPlan({ action: 'secrets', cfg: FIXTURE, state: testState, recordFile: '/private/t.json', revision: 'fixture' }), /configured live service/);
 });
 
+const DISCORD = {
+  appId: '1234567890123456789', publicKey: 'ab12'.repeat(16),
+  botToken: `${'M'.repeat(24)}.${'x'.repeat(6)}.${'y'.repeat(38)}`, clientSecret: 'Zz9_-'.repeat(6),
+};
+const discordLive = (env = {}) => {
+  const images = { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID };
+  return { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'),
+    env: { ...images, ARCHIE_ALLOWED_PEOPLE: 'slack:U0FIXTURE', SLACK_APP_ID: 'A0FIXTURE', ...env } };
+};
+
+test('discord settings: the application id and public key are checked, only as a pair, and the secrets never belong in them', () => {
+  const ok = discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey });
+  assert.deepEqual(parseHostingSettings(JSON.stringify(ok)), ok);
+  for (const env of [
+    { DISCORD_APP_ID: DISCORD.appId }, { DISCORD_PUBLIC_KEY: DISCORD.publicKey },
+    { DISCORD_APP_ID: 'not-a-number', DISCORD_PUBLIC_KEY: DISCORD.publicKey },
+    { DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: 'AB12'.repeat(16) },
+    { DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: 'ab12'.repeat(15) },
+    { DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, DISCORD_BOT_TOKEN: DISCORD.botToken },
+    { DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, DISCORD_CLIENT_SECRET: DISCORD.clientSecret },
+    { DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, DISCORD_GUILD_ID: '1' },
+  ]) {
+    assert.throws(() => parseHostingSettings(JSON.stringify(discordLive(env))), /Invalid private hosting settings/, JSON.stringify(Object.keys(env)));
+  }
+});
+
+test('discord secrets: typed with the Slack set only when Discord is on, each checked by shape and never reused', async () => {
+  const { LIVE_SECRETS, DISCORD_SECRETS, liveSecretNames, liveSecretProblem } = await import('../archil-plan.js');
+  const slackOnly = discordLive();
+  const both = discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey });
+  assert.deepEqual(liveSecretNames(slackOnly), [...LIVE_SECRETS]);
+  assert.deepEqual(liveSecretNames(both), [...LIVE_SECRETS, ...DISCORD_SECRETS]);
+  const slack = {
+    ARCHIL_API_KEY: `key-${'r'.repeat(40)}`, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64'),
+    SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16), SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture',
+  };
+  const typed = { ...slack, DISCORD_BOT_TOKEN: DISCORD.botToken, DISCORD_CLIENT_SECRET: DISCORD.clientSecret };
+  assert.equal(liveSecretProblem(typed, both), null);
+  assert.equal(liveSecretProblem(slack, slackOnly), null, 'Slack only still needs the five');
+  assert.equal(liveSecretProblem(typed, slackOnly), 'SECRET_NAMES', 'Discord secrets without Discord settings are refused');
+  assert.equal(liveSecretProblem(slack, both), 'SECRET_NAMES', 'Discord settings without its secrets are refused');
+  for (const [change, name] of [
+    [{ DISCORD_BOT_TOKEN: 'short' }, 'DISCORD_BOT_TOKEN'], [{ DISCORD_BOT_TOKEN: DISCORD.botToken.replace(/\./g, '') }, 'DISCORD_BOT_TOKEN'],
+    [{ DISCORD_BOT_TOKEN: `${DISCORD.botToken} x` }, 'DISCORD_BOT_TOKEN'], [{ DISCORD_CLIENT_SECRET: 'has space in it 1234567890' }, 'DISCORD_CLIENT_SECRET'],
+    [{ DISCORD_CLIENT_SECRET: slack.SLACK_SIGNING_SECRET }, 'SECRET_REUSED'],
+    [{ DISCORD_CLIENT_SECRET: DISCORD.botToken }, 'DISCORD_CLIENT_SECRET'],
+  ]) {
+    assert.equal(liveSecretProblem({ ...typed, ...change }, both), name, JSON.stringify(Object.keys(change)));
+  }
+  // The plan lists all seven names and no value.
+  const plan = hostingPlan({ action: 'secrets', cfg: both, state: { configured: true }, recordFile: '/private/live.json', revision: 'fixture' });
+  assert.ok(Object.values(plan).join(' ').includes('DISCORD_BOT_TOKEN, DISCORD_CLIENT_SECRET'));
+});
+
 test('secrets input: hidden prompts re-ask a malformed value, and the one-time form needs the plan code and closes after use', async () => {
   const { secretsFromForm, secretsFromTerminal } = await import('../secret-input.js');
   const names = ['A', 'B'];

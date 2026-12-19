@@ -34,10 +34,29 @@ const IMAGE_ENV = ['ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID'];
 export const CONSOLE_SECRETS = Object.freeze(['ARCHIL_API_KEY', 'ARCHIE_VAULT_KEY', 'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET',
   'SLACK_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN']);
 // The secrets a live Slack archie needs, typed by Luca at the secrets command's hidden prompts (the console has no env
-// editor). Discord stays off until its own handoff. Never in the settings, the record, the plan or any output.
+// editor). Discord adds its own two (DISCORD_SECRETS) when its ids are in the settings. Never in the settings, the record, the plan or any output.
 export const LIVE_SECRETS = Object.freeze(['ARCHIL_API_KEY', 'ARCHIE_VAULT_KEY', 'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET',
   'SLACK_BOT_TOKEN']);
+// Discord is optional: it is on when the settings carry its application id (and public key). Then its two secrets are typed
+// with the rest, at the same hidden prompts or form, and a Discord archie can't be set without them.
+export const DISCORD_SECRETS = Object.freeze(['DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET']);
+export const discordOn = (cfg) => cfg.env?.DISCORD_APP_ID !== undefined;
+/** The names typed for these settings: the Slack set, plus Discord's two when Discord is on. */
+export const liveSecretNames = (cfg) => (discordOn(cfg) ? [...LIVE_SECRETS, ...DISCORD_SECRETS] : LIVE_SECRETS);
+// Shapes from Discord's developer portal: the application id is a snowflake, the public key 32 bytes in hex, the bot token
+// three dot-separated base64url parts, the client secret a 32-character string. Loose enough to take a longer one.
+const DISCORD_SETTINGS = {
+  DISCORD_APP_ID: /^[0-9]{17,20}$/,
+  DISCORD_PUBLIC_KEY: /^[a-f0-9]{64}$/,
+};
+const discordSettingsProblem = (env) => {
+  const names = Object.keys(DISCORD_SETTINGS);
+  if (names.every((name) => env[name] === undefined)) return false;
+  return !names.every((name) => typeof env[name] === 'string' && DISCORD_SETTINGS[name].test(env[name]));
+};
 const SECRET_SHAPES = {
+  DISCORD_BOT_TOKEN: /^[A-Za-z0-9_-]{20,40}\.[A-Za-z0-9_-]{4,10}\.[A-Za-z0-9_-]{25,100}$/,
+  DISCORD_CLIENT_SECRET: /^[A-Za-z0-9_-]{24,64}$/,
   ARCHIL_API_KEY: /^(key-)?[A-Za-z0-9_-]{20,200}$/,
   ARCHIE_VAULT_KEY: null, // 32 bytes as canonical base64, checked below
   SLACK_SIGNING_SECRET: /^[A-Za-z0-9]{16,128}$/,
@@ -49,8 +68,9 @@ const SECRET_SHAPES = {
  * The runtime key must not be the operator key, and no two secrets, nor the seal or backup key, may be the same.
  */
 export function liveSecretProblem(secrets, cfg) {
-  if (!object(secrets) || Object.keys(secrets).length !== LIVE_SECRETS.length) return 'SECRET_NAMES';
-  for (const name of LIVE_SECRETS) {
+  const names = liveSecretNames(cfg);
+  if (!object(secrets) || Object.keys(secrets).length !== names.length) return 'SECRET_NAMES';
+  for (const name of names) {
     const value = secrets[name];
     if (typeof value !== 'string') return name;
     if (name === 'ARCHIE_VAULT_KEY' ? !sealKeyBytes(value) : !SECRET_SHAPES[name].test(value)) return name;
@@ -93,7 +113,7 @@ export function parseHostingSettings(raw) {
           || !text(cfg.registryAuth.username) || !text(cfg.registryAuth.password)))
         || !only(cfg.env, SERVICE_ENV) || !Object.values(cfg.env).every((v) => typeof v === 'string'
           && !/[\r\n\0]/.test(v) && !includesArchilKey(v))
-        || toolsPeopleProblem(cfg.env)
+        || toolsPeopleProblem(cfg.env) || discordSettingsProblem(cfg.env)
         || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey))
         || !['live', 'test'].includes(cfg.mode)
         || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
@@ -275,7 +295,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
     ...(['update', 'restore'].includes(action) ? { backupSeal: cfg.backupKey !== undefined ? 'its own backup key' : 'ARCHIE_VAULT_KEY (test only)' } : {}),
     ...(action === 'secrets' ? {
-      secrets: `set ${LIVE_SECRETS.join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
+      secrets: `set ${liveSecretNames(cfg).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
     } : {}),
     ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
     ...(action === 'adopt' ? {

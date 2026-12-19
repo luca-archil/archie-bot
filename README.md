@@ -55,6 +55,31 @@ error, checked before connecting. Enumerated
 columns are `text` with a `CHECK`, kept in sync with the constants in `packages/core/src/types.js` (a test
 compares them).
 
+## Discord application
+
+Luca makes the application once in the Discord developer portal (discord.com/developers/applications, New Application).
+Nothing here needs Discord's approval: archie asks only for the servers, server messages and direct messages intents.
+
+1. **General Information**: copy the Application ID (17 to 20 digits) and the Public Key (64 hex characters). These two
+   go into the private hosting settings as `DISCORD_APP_ID` and `DISCORD_PUBLIC_KEY`, both or neither. They are not secret,
+   but the settings refuse any other shape.
+2. **General Information, Interactions Endpoint URL**: `https://<archie address>/discord/interactions`. Discord sends a
+   signed test request when it is saved, and archie answers it only if the signature checks against the public key.
+3. **Bot**: Reset Token and copy it (three parts joined by dots). No privileged intent needs switching on.
+4. **OAuth2**: copy the Client Secret, and add `https://<archie address>/auth/callback` as a redirect.
+5. **Invite**: OAuth2, URL Generator, scopes `bot` and `applications.commands`, permissions Send Messages, Read Message
+   History, Create Public Threads and Send Messages in Threads.
+
+The bot token and client secret never go in the settings, which refuse them. With the Discord ids in the settings, the
+secrets command asks for them with the others (`DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_SECRET`), at the hidden prompts or the
+one-time form, and refuses a malformed or reused one by name. Without them, Discord stays off and Slack is unchanged.
+
+Who gets in on Discord, once it is on: nobody until their Discord user id is on the allowed list, as `discord:<user id>` in
+`ARCHIE_ALLOWED_PEOPLE` (in Discord, turn on Developer Mode, then Copy User ID). The same person on Slack and Discord is two
+entries. Tools (Linear, GitHub and the like) stay Slack-only until the same `discord:<user id>` is also added to
+`ARCHIE_TOOLS_PEOPLE`, and that entry is refused unless the person is already allowed. Joining a Discord account to a
+Slack one's profile is a separate step through the web page's add-account flow, not covered here.
+
 ## Not configured yet
 
 Archil account/region, the Postgres host, the Slack app, the Discord application and billing are still
