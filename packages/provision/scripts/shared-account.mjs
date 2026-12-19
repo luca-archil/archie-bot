@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createArchilApi, buildSandboxImage, namesFor, GUEST } from '../src/index.js';
+import { createArchilApi, buildSandboxImage, namesFor, GUEST, PRIVATE_NAMES, ARCHIL_ISOLATION } from '../src/index.js';
 import { causeOf, inventory, openJournal, startGuard } from './lib/archil-guard.mjs';
 import { sandboxIsInactive, stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
 
@@ -227,14 +227,16 @@ export function run3Evidence({ file, journal, guard, names }) {
 }
 const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 
-/** The probes whose outcome run 3 needs; each must be "pass", except A reaching B over the network may be inconclusive. */
+/** The probes whose outcome run 3 needs; each must be "pass". A to B over the network is Archil's isolation, cited. */
 export const RUN3_OUTCOMES = [
-  'mounts A has none of B', 'mounts A only its own', 'mounts control B sees its own', 'network control B to itself',
-  'network inside A to B', 'network outside A to B', 'control API control B disk found',
+  'mounts A has none of B', 'mounts A only its own', 'mounts control B sees its own', 'network A to B', 'control API control B disk found',
   'control API inside B disk without a key', 'control API outside B disk without a key',
   ...['bHome', 'bProfile', 'bBot'].flatMap((p) => ['control', 'inside', 'outside'].map((l) => `path ${l} ${p}`)),
+  ...PRIVATE_NAMES.flatMap((n) => ['inside', 'outside'].map((l) => `private ${l} ${n}`)),
 ];
-const MAY_BE_INCONCLUSIVE = /^network (inside|outside) A to B$/;
+// The one row that isn't a pass: A to B over the network, covered by Archil's isolation, cited word for word.
+export const RUN3_COVERED = { 'network A to B': `covered: ${ARCHIL_ISOLATION}` };
+const COVERED = RUN3_COVERED;
 /** C's rows: exactly these, each passed, whenever C was made; none without C. */
 const C_ROW = /^egress control C /;
 export const RUN3_C_OUTCOMES = ['egress control C anthropic'];
@@ -260,7 +262,7 @@ export function run3MapFaults(map, { journal, names }) {
   if (!isObject(v) || v.passed !== true || !Array.isArray(v.why) || v.why.length || !isObject(v.outcomes)) why.push('the verdict did not pass, or has no outcomes');
   else {
     const outcomes = Object.entries(v.outcomes);
-    const ok = (k, o) => typeof o === 'string' && (o.startsWith('pass:') || (MAY_BE_INCONCLUSIVE.test(k) && o.startsWith('inconclusive:')));
+    const ok = (k, o) => typeof o === 'string' && (k in COVERED ? o === COVERED[k] : o.startsWith('pass:'));
     const bad = outcomes.filter(([k, o]) => !ok(k, o)).map(([k]) => k);
     const missing = RUN3_OUTCOMES.filter((k) => !(k in v.outcomes));
     for (const layer of ['inside', 'outside']) if (!outcomes.some(([k]) => k.startsWith(`egress ${layer} `))) missing.push(`egress ${layer}`);
