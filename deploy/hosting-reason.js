@@ -84,7 +84,10 @@ const CLIENT_MESSAGES = [
 export function failureDetail(error) {
   for (let e = error, depth = 0; e && typeof e === 'object' && depth < 8; e = e.cause, depth++) {
     if (TOOL_NAMES.includes(e.toolName) && TOOL_CLASSES.includes(e.toolClass)) {
-      return `${e.toolName}${Number.isInteger(e.toolExit) ? ` exit ${e.toolExit}` : ''}, ${e.toolClass}`;
+      // Major versions only, when a version check knew both (pre-migration-backup.js): "pg_dump 17, server 18, version-mismatch".
+      const major = (n) => Number.isInteger(n) && n > 0 && n < 1000;
+      const majors = major(e.clientMajor) && major(e.serverMajor) ? ` ${e.clientMajor}, server ${e.serverMajor}` : '';
+      return `${e.toolName}${majors}${Number.isInteger(e.toolExit) ? ` exit ${e.toolExit}` : ''}, ${e.toolClass}`;
     }
     if (typeof e.code === 'string' && NODE_CODES.has(e.code)) return e.code;
     if (typeof e.code === 'string' && /^[0-9A-Z]{5}$/.test(e.code) && typeof e.severity === 'string') return `SQLSTATE ${e.code}`;

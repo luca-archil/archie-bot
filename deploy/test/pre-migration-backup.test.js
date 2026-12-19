@@ -184,3 +184,23 @@ test('failed.json keeps a pg_dump refusal\'s class, stays private, and a later b
   await f.run({ release: release('f') });
   assert.deepEqual((await readdir(join(dataPath, 'backups', preMigrationFolder(release('f'))))).sort(), ['complete.json', 'database.dump', 'vault.json']);
 });
+
+test('a pg_dump older than the server stops the backup before it runs, naming both majors and nothing else', async (t) => {
+  const answer = (value) => async () => ({ query: async () => ({ rows: [{ server_version_num: value }] }), close: async () => {} });
+  const f = await fixture(t);
+  const error = await f.run({ dumpMajor: 17, connect: answer('180001') }).then(() => null, (e) => e);
+  assert.ok(error);
+  assert.equal(failureCode(error), 'PG_DUMP');
+  assert.ok(!f.calls.includes('capture'));
+  assert.deepEqual(await readdir(f.backups), []);
+  const failed = await recordStartFailure({ dataPath: f.dataPath, release: release('a'), step: 'backup', error, clock: () => 0 });
+  assert.equal(failed.reason, 'PG_DUMP');
+  assert.equal(failed.detail, 'pg_dump 17, server 18, version-mismatch');
+  // Same or newer pg_dump, an unknown version on either side, or nothing to dump: the backup goes on as before.
+  for (const [dumpMajor, server] of [[18, '180001'], [19, '180001'], [null, '180001'], [17, 'nonsense']]) {
+    const g = await fixture(t);
+    assert.equal((await g.run({ dumpMajor, connect: answer(server) })).dump, true, `${dumpMajor} ${server}`);
+  }
+  const fresh = await fixture(t, { applied: [] });
+  assert.equal((await fresh.run({ dumpMajor: 17, connect: answer('180001') })).dump, false);
+});

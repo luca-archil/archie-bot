@@ -56,6 +56,10 @@ jobs:
             'start: database schema up to date'; do
             if ! grep -qE "$line" <<<"$log"; then echo "The start's day log is missing: $line"; docker logs "$app"; exit 1; fi
           done
+          # pg_dump refuses a server newer than itself (release b3d3f8aa), so the image's must be at least the server's.
+          dump_major=$(sed -nE 's/.*start: pg_dump version ([0-9]+)$/\1/p' <<<"$log" | tail -1)
+          server_major=$(sed -nE 's/.*start: database server version ([0-9]+)$/\1/p' <<<"$log" | tail -1)
+          if [ "$dump_major" -lt "$server_major" ]; then echo "pg_dump $dump_major is older than the server's $server_major"; exit 1; fi
           docker exec "$app" test -f "/mnt/archil/backups/pre-${release:0:16}/complete.json"
       - name: Save the tested image for the publishing job
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
