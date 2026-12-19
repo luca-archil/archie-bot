@@ -1,6 +1,6 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { NotFromSurface, ACTION_MAX, split as cut } from '@archie/core';
+import { NotFromSurface, ACTION_MAX, ICON, split as cut } from '@archie/core';
 
 const SKEW_S = 5 * 60;
 const TEXT_IN = 20_000;
@@ -82,8 +82,10 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       return answer;
     }
   }
-  const send = (channel, thread, text, o, blocks) => call('chat.postMessage', {
-    channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) }, o);
+  /** as: the bot it's from (chat:write.customize), shown with Slack's APP label; without it, archie. */
+  const send = (channel, thread, text, o, blocks, as) => call('chat.postMessage', {
+    channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}),
+    ...(as?.name ? { username: String(as.name).slice(0, 80), ...(ICON.test(as.icon ?? '') ? { icon_emoji: `:${as.icon}:` } : {}) } : {}) }, o);
 
   /** A press of a button on one of our cards. */
   function press(payload) {
@@ -181,20 +183,20 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
     parts: (text) => split(text),
 
     /** Post in a thread. Returns what edit() needs. */
-    async reply({ channelId, threadId }, text, o) {
-      const { ts } = await send(channelId, threadId, text, o);
+    async reply({ channelId, threadId, as }, text, o) {
+      const { ts } = await send(channelId, threadId, text, o, null, as);
       return { channelId, messageId: ts };
     },
-    async post({ channelId }, text, o) {
-      const { ts } = await send(channelId, null, text, o);
+    async post({ channelId, as }, text, o) {
+      const { ts } = await send(channelId, null, text, o, null, as);
       return { channelId, messageId: ts };
     },
-    async card({ workspaceId, channelId, threadId, externalUserId }, text, buttons, o) {
+    async card({ workspaceId, channelId, threadId, externalUserId, as }, text, buttons, o) {
       // A user id means someone else, or nobody, in another workspace.
       if (!channelId && workspaceId !== undefined && workspaceId !== teamId) throw Object.assign(new Error('Slack: not our workspace'), { refused: true });
       const blocks = blocksOf(text, buttons);
       const to = channelId ?? await open(externalUserId, o);
-      const { ts } = await send(to, channelId ? threadId : null, text, o, blocks);
+      const { ts } = await send(to, channelId ? threadId : null, text, o, blocks, as);
       return { channelId: to, messageId: ts, card: true };
     },
     async edit({ channelId, messageId, card }, text, o) {
@@ -205,9 +207,9 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
     async whisper({ channelId, threadId, externalUserId }, text) {
       await call('chat.postEphemeral', { channel: channelId, user: externalUserId, text: escape(text), thread_ts: threadId });
     },
-    async dm({ externalUserId }, text, o) {
+    async dm({ externalUserId, as }, text, o) {
       const channelId = await open(externalUserId, o);
-      const { ts } = await send(channelId, null, text, o);
+      const { ts } = await send(channelId, null, text, o, null, as);
       return { channelId, messageId: ts };
     },
   };

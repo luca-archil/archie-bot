@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assertImplements, SURFACE_METHODS } from '@archie/core';
+import { assertImplements, SURFACE_METHODS, botIdentity } from '@archie/core';
 import { createSlack, NotFromSlack, split } from '../src/index.js';
 import { createFakeSlack } from '../src/fake-slack.js';
 
@@ -119,6 +119,24 @@ test('slack: posts in a channel, and cards whose buttons go when they are edited
   assert.deepEqual(slack.answer('a <b>'), { response_type: 'ephemeral', text: 'a &lt;b&gt;' });
 });
 
+test('slack: a bot\'s messages show its own name and icon; archie\'s own, and edits, show archie', async () => {
+  const as = botIdentity({ name: 'notes', icon: null });
+  const reply = await slack.reply({ channelId: 'C7', threadId: '1.0', as }, 'hi');
+  const m = fake.messages.at(-1);
+  assert.deepEqual([m.from, m.icon], ['notes', `:${as.icon}:`]);
+  await slack.post({ channelId: 'C7', as: { name: 'research', icon: 'owl' } }, 'x');
+  assert.deepEqual([fake.messages.at(-1).from, fake.messages.at(-1).icon], ['research', ':owl:']);
+  await slack.dm({ externalUserId: 'U7', as }, 'x');
+  await slack.card({ externalUserId: 'U7', as }, 'x', [{ action: 'a', label: 'A' }]);
+  assert.ok(fake.messages.slice(-2).every((x) => x.from === 'notes'));
+  await slack.post({ channelId: 'C7', as: { name: 'odd', icon: ':x: <@U1>' } }, 'x');
+  assert.deepEqual([fake.messages.at(-1).from, fake.messages.at(-1).icon], ['odd', undefined], 'an icon that is not an emoji name is left out');
+  await slack.post({ channelId: 'C7' }, 'archie');
+  assert.equal(fake.messages.at(-1).from, undefined);
+  await slack.edit(reply, 'edited');
+  assert.equal(m.from, 'notes', 'an edit keeps who wrote it');
+});
+
 test('split: long replies are cut at words or lines, nothing is lost, characters stay whole', () => {
   assert.deepEqual(split(''), ['']);
   const words = Array.from({ length: 3000 }, (_, i) => `w${i}`).join(' ');
@@ -145,7 +163,7 @@ test('slack: archie never starts a direct message with someone who is not on the
 test('slack: the manifest asks for direct messages, mentions and the command, and nothing that reads channels', async () => {
   const { readFile } = await import('node:fs/promises');
   const m = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'chat:write', 'commands', 'im:history', 'im:write']);
+  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'chat:write', 'chat:write.customize', 'commands', 'im:history', 'im:write']);
   assert.deepEqual([...m.settings.event_subscriptions.bot_events].sort(), ['app_mention', 'message.im']);
   assert.deepEqual(m.features.slash_commands.map((c) => [c.command, c.url]), [['/archie', 'https://<archie-address>/slack/commands']]);
 });

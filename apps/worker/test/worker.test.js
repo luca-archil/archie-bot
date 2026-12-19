@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { loadConfig } from '@archie/core';
+import { loadConfig, defaultIcon } from '@archie/core';
 import { migrateUp } from '@archie/db';
 import { createGateway, listener } from '@archie/gateway';
 import { createRouter } from '@archie/gateway/router';
@@ -111,6 +111,21 @@ test('a direct message gets its answer in its thread, streamed into one message,
   assert.deepEqual(rows, Array(3).fill({ status: 'succeeded', error: null }));
   assert.equal((await db.query('SELECT sum(quantity)::int AS n FROM usage_events WHERE user_id = $1', [id])).rows[0].n, 21);
   assert.ok(!w.logged.join().includes('milk'), 'what people write is not logged');
+});
+
+test('a bot answers under its own name and icon, from "On it" to the answer', async (t) => {
+  const w = await start(t, { bot: async ({ say }) => { say('looking'); } });
+  const { who, id } = await w.person('notes', 'research');
+  await db.query("UPDATE bots SET icon = 'owl' WHERE user_id = $1 AND name = 'research'", [id]);
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'notes milk', { ts: '7.1' }));
+  await w.send(w.fake.dmFrom(who, 'research whales', { ts: '8.1' }));
+  await until(() => w.fake.texts(`D${who}`, '8.1').includes('did: whales') && w.fake.texts(`D${who}`, '7.1').includes('did: milk'));
+  await idle();
+  const by = (ts) => w.fake.messages.filter((m) => m.channel === `D${who}` && m.thread === ts).map((m) => [m.from, m.icon]);
+  assert.deepEqual(by('7.1'), [['notes', `:${defaultIcon('notes')}:`]]);
+  assert.deepEqual(by('8.1'), [['research', ':owl:']]);
+  await assert.rejects(db.query("UPDATE bots SET icon = ':x: hi' WHERE user_id = $1", [id]), /check/);
 });
 
 test('an event Slack sends again makes one run and one answer', async (t) => {

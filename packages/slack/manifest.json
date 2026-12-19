@@ -32,6 +32,7 @@
       "bot": [
         "app_mentions:read",
         "chat:write",
+        "chat:write.customize",
         "commands",
         "im:history",
         "im:write"

@@ -27,6 +27,8 @@ export class NotFromSurface extends Error {}
 
 /**
  * A chat surface adapter (Slack, Discord, later iMessage or an app).
+ * A target given to reply, post, card or dm may carry `as`, a BotIdentity (identity.js): the bot the message is from.
+ * A surface that can posts it under that name and icon; one that can't posts it as archie. edit() keeps the author.
  * @typedef {object} Surface
  * @property {string} name
  * @property {readonly string[]} paths   the web paths its service posts to
