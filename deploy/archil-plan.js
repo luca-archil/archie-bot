@@ -24,9 +24,15 @@ function toolsPeopleProblem(env) {
   const allowed = new Set(peopleOf(env.ARCHIE_ALLOWED_PEOPLE).filter((p) => PERSON.test(p)));
   return !tools.every((p) => PERSON.test(p) && allowed.has(p)) || new Set(tools).size !== tools.length;
 }
-// The sandbox image that passed the hard gate in security run 2. Run 3 covers the same runtime-cc and sandbox files
-// (unchanged since 77cfef8); live create waits for run 3. Bots run on this image only; another needs a new gate run.
-export const GATE_PASSED_IMAGE_ID = '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109';
+// The sandbox images that passed the hard gate. The first is the newest (gate run d0e4e7847a3fe671, on the host source
+// after 257da75; notes/plan/gate-257da75-d0e4.md); the older one (security run 2) stays so that settings for a rollback
+// are still accepted. Bots run on one of these only, and both image variables must be the same one; another image needs
+// a new gate run and a reviewed line here.
+export const GATE_PASSED_IMAGE_IDS = Object.freeze([
+  '521871a2339c050c85b6fc95cd1bdc3105fafa11d2a990c8cd485d5ee06c9f3d',
+  '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109',
+]);
+export const GATE_PASSED_IMAGE_ID = GATE_PASSED_IMAGE_IDS[0];
 const IMAGE_ENV = ['ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID'];
 // Live secrets never come from the settings: Spindle sends keys only as a header, so in a request body they would be
 // placeholders. Luca types them after create, at the secrets command's hidden prompts or one-time form (the Archil
@@ -129,9 +135,9 @@ export function parseHostingSettings(raw) {
         || (cfg.backupKey !== undefined && (!sealKeyBytes(cfg.backupKey) || cfg.backupKey === cfg.sealKey || includesArchilKey(cfg.backupKey)
           || Object.values(cfg.env).some((v) => v.includes(cfg.backupKey))
           || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some((v) => v.includes(cfg.backupKey)))))
-        // Bots run only on the gate-passed image: both set to it, or neither (a test rehearsal, or health only).
+        // Bots run only on a gate-passed image: both set to the same one, or neither (a test rehearsal, or health only).
         || (IMAGE_ENV.some((name) => cfg.env[name] !== undefined) || (cfg.mode === 'live' && !cfg.healthOnly)
-          ? IMAGE_ENV.some((name) => cfg.env[name] !== GATE_PASSED_IMAGE_ID) : false)) {
+          ? cfg.env[IMAGE_ENV[0]] !== cfg.env[IMAGE_ENV[1]] || !GATE_PASSED_IMAGE_IDS.includes(cfg.env[IMAGE_ENV[0]]) : false)) {
       throw new Error();
     }
     return cfg;

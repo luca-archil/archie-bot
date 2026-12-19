@@ -19,6 +19,7 @@ export const PIECES = {
   M: { name: 'memory about the person', landed: () => migration('0007') && has('apps/worker/src/steps/outbox.js') },
   C: { name: 'connected tools', landed: () => migration('0008') && has('apps/web/src/api/connections.js') },
   L: { name: 'plan limits and expired logins for background runs', landed: () => migration('0009') && has('apps/worker/src/steps/limits.js') },
+  P: { name: 'per-bot personas', landed: () => migration('0015') && uses('apps/web/src/api', /persona/i) },
   L2: { name: 'deleting an account', landed: () => has('apps/web/src/api/account.js', 'apps/worker/src/steps/delete-account.js') },
 };
 
@@ -36,6 +37,16 @@ export const wording = {
   gone: /Your archie account is gone\./,
   slow: /longer/i, // to the person, once, after 10 tries
   slowLog: /delet\w*[^\n]*(tries|attempts|longer)/i, // to the operator
+  // Per-bot personas (notes/feat-persona/tests-plan.md). PROPOSED names, not Builder's: correct them here once P lands.
+  persona: {
+    set: '/api/bots/persona', // POST { bot, displayName?, personality?, instructions?, greeting? }
+    avatar: '/api/bots/avatar', // POST { bot, image: base64 }
+    edit: (bot, field, text) => `edit ${bot} ${field} "${text}"`, // /archie edit <bot> <field> "<text>"
+    fields: ['displayName', 'personality', 'instructions', 'greeting'],
+    chatField: { displayName: 'name', personality: 'personality', instructions: 'instructions', greeting: 'greeting' },
+    avatarPath: /\/avatar\/[A-Za-z0-9_-]{16,}\.png$/,
+    refused: (r) => r.status >= 400 && r.status < 500,
+  },
   mismatchLog: /delet\w*[^\n]*(match|name|label)/i,
 };
 

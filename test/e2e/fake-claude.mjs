@@ -38,6 +38,9 @@ const sessionId = flag('--resume') ?? flag('--session-id') ?? randomUUID();
 const system = flag('--append-system-prompt') ?? '';
 const settings = JSON.parse(flag('--settings') ?? '{}');
 const denials = [];
+// What a run was given, for the tests: system prompt, settings, and every flag but the prompt text and session id.
+// control/runs.jsonl; nothing reads it but the tests (persona.test.js compares what a persona does not change).
+writeFileSync(path.join(control, 'runs.jsonl'), `${JSON.stringify({ cwd: process.cwd(), system, settings, flags: argv.filter((a, i) => a.startsWith('-') && !['-p', '--append-system-prompt', '--settings', '--resume', '--session-id'].includes(a) && argv[i - 1] !== '-p'), env: Object.keys(process.env).sort() })}\n`, { flag: 'a' });
 let turns = 0;
 const out = (event) => process.stdout.write(`${JSON.stringify({ ...event, session_id: sessionId })}\n`);
 const content = (type, block) => out({ type, parent_tool_use_id: null, message: { role: type, content: [block] } });
