@@ -103,6 +103,6 @@ test('avatar: the biggest picture allowed, sent as fast as it is let in, stays i
   clearInterval(watch);
   assert.deepEqual(results.filter((r) => r === 'ok').length + results.filter((r) => r === 'no_room').length, results.length, JSON.stringify(results));
   assert.ok(results.includes('no_room'));
-  assert.ok(peak - before < 600 * 1024 * 1024, `rose by ${Math.round((peak - before) / 1048576)} MB`);
+  assert.ok(peak - before < 350 * 1024 * 1024, `rose by ${Math.round((peak - before) / 1048576)} MB`);
   console.log(`# peak memory rise with ${RUNNING} running: ${Math.round((peak - before) / 1048576)} MB`);
 });

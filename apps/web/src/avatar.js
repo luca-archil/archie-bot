@@ -10,11 +10,11 @@ import { AVATAR_BYTES, AVATAR_SIDE, ImageRefused } from './avatar-core.js';
 
 export { AVATAR_BYTES, AVATAR_SIDE, ImageRefused };
 
-export const RUNNING = 2;
-export const WAITING = 3;
+export const RUNNING = 1;
+export const WAITING = 4;
 export const TIME_MS = 5000;
 // Heap only: the pixel buffers live outside it, and are bounded by PIXELS_MAX instead (8 million pixels is 32 MB as RGBA, and a decode holds
-// at most about four copies), so one decode needs under about 200 MB in all and RUNNING of them under about 400 MB.
+// at most about four copies), so one decode needs under about 250 MB (measured at most 237 MiB of process memory at the largest size). Only ONE runs at a time, so the whole picture budget is about 250 MB: on a 2 GiB service that leaves the rest for the web process and the other apps in the container.
 const MEMORY_MB = 128;
 
 let running = 0;
