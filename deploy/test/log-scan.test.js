@@ -29,3 +29,13 @@ test('only the last lines, each cut to a readable length', () => {
   assert.deepEqual([lines[0], lines.at(-1)], ['line 50', 'line 249']);
   assert.equal(scrubbedTail('a '.repeat(500)).lines[0].length, 401);
 });
+
+test('one line holding a database address with a password, a Slack token and a base64 vault key loses all three', () => {
+  const key = 'MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=';
+  assert.equal(key.length, 44);
+  const line = `start: postgres://archie:pw-secret@db.internal:5432/archie token xoxb-1111-2222-abcdEFGH vault ${key} done`;
+  const { lines, redacted } = scrubbedTail(line);
+  assert.equal(redacted, 1); // counted per line
+  assert.equal(lines[0], 'start: [redacted] token [redacted] vault [redacted] done');
+  assert.doesNotMatch(lines[0], /pw-secret|db\.internal|xoxb-|MDEyMzQ1/);
+});
