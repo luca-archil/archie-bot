@@ -11,6 +11,8 @@ const [SAM, KIM] = ['U1', 'U2'];
 const DIS = '300000000000007001'; // a person who only uses Discord
 const P = wording.persona;
 const needs = ['G', 'P'];
+const PERSONALITY_MAX = 20_000; // limits to agree with Builder (not in the plan yet)
+const NAME_MAX = 40;
 let w;
 let sam;
 let kim;
@@ -51,7 +53,7 @@ scenario('E1 every persona field saves from the page and shows', { needs }, asyn
   const shown = await persona(sam, 'owl');
   for (const f of P.fields) assert.equal(shown[f], fields[f], `${f} shows on the page`);
   const before = JSON.stringify(shown);
-  for (const bad of [{ displayName: '' }, { displayName: 5 }, { personality: 'x'.repeat(20_001) }, { greeting: ['a'] }, { instructions: '' }]) {
+  for (const bad of [{ displayName: '' }, { displayName: 5 }, { personality: 'x'.repeat(PERSONALITY_MAX + 1) }, { greeting: ['a'] }, { instructions: '' }]) {
     const x = await set(sam, 'owl', bad);
     assert.ok(P.refused(x), `${JSON.stringify(bad).slice(0, 40)} is refused (got ${x.status})`);
   }
@@ -95,7 +97,9 @@ scenario('E4 the avatar shows on Slack through archie\'s own address', { needs }
   assert.ok(plain.icon);
 });
 
-scenario('E4b the same name and address show in Discord', { needs: [...needs, 'D'] }, async () => {
+scenario('E4b Discord shows the persona name in the message text, and no picture (a bot cannot set either per message)', { needs: [...needs, 'D'] }, async () => {
+  // Discord ignores username and avatar_url on a channel or DM post (only webhooks have them, and not in DMs), so until each
+  // bot is its own app (step B) the name is words in the message and there is no avatar. The fake keeps ignoring them too.
   await until(() => w.discord.connected, 'the live connection to Discord');
   const from = w.discord.messages.length;
   w.discord.dmFrom(DIS, 'hi');
@@ -109,12 +113,13 @@ scenario('E4b the same name and address show in Discord', { needs: [...needs, 'D
   await fetch(`${w.origin}/discord/interactions`, w.discord.command(DIS, 'new diver "Answer about the sea"'));
   await until(() => w.discord.messages.slice(said).find((m) => /diver is ready/.test(m.text)), 'the bot');
   assert.equal((await set(dis, 'diver', { displayName: 'Dive' })).status, 200);
-  assert.equal((await upload(dis, 'diver', pic.png())).status, 200);
+  assert.equal((await upload(dis, 'diver', pic.png())).status, 200, 'the picture is kept for Slack and the later app');
   const at = w.discord.messages.length;
   w.discord.dmFrom(DIS, 'diver say something');
-  const m = await until(() => w.discord.messages.slice(at).find((x) => x.channel === `9${DIS}` && x.from), 'a post under the bot\'s name');
-  assert.equal(m.from, 'archie · Dive');
-  assert.match(m.iconUrl ?? '', P.avatarPath);
+  const m = await until(() => w.discord.messages.slice(at).find((x) => x.channel === `9${DIS}` && /\S/.test(x.text)), 'an answer');
+  assert.match(m.text, /Dive/, 'the persona name is in the words, in the format Discord shows bot names in today');
+  assert.ok(!m.from && !m.iconUrl, 'nothing is sent that Discord would ignore');
+  assert.equal(w.origin.includes('avatar'), false);
 });
 
 scenario('E5 a persona changes the answer and grants nothing', { needs }, async () => {
@@ -190,7 +195,7 @@ scenario('E8 a good picture is re-encoded: square, clean, nothing else in it', {
     assert.equal(got.headers.get('content-type'), 'image/png');
     assert.ok(out.valid, `${what}: a PNG`);
     assert.equal(out.width, out.height, `${what}: square`);
-    assert.ok(out.width <= 1024, `${what}: a sensible size`);
+    assert.equal(out.width, 512, `${what}: 512 x 512, as the later Slack app icon needs`);
     assert.deepEqual(out.chunks.filter((c) => !['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'sRGB', 'gAMA'].includes(c)), [], `${what}: no metadata`);
     assert.equal(out.trailing, 0, `${what}: nothing after the end`);
   }
@@ -242,7 +247,7 @@ scenario('E10 only the owner can edit, and the answer is the same as for a bot t
 });
 
 scenario('E11 names that pass for someone else are refused', { needs }, async () => {
-  const names = ['archie', ' Owly', 'Owly ', 'archie · Fox', 'ARCHIE', 'a​fox', 'fоx', 'fox‮', 'ｆｏｘ', 'bad\nname', 'x'.repeat(41), 'Slackbot', '<@U1>', '@channel'];
+  const names = ['archie', ' Owly', 'Owly ', 'archie · Fox', 'archie\u00B7', 'archie \u00B7', 'ARCHIE', 'a​fox', 'fоx', 'fox‮', 'ｆｏｘ', 'bad\nname', 'x'.repeat(NAME_MAX + 1), 'Slackbot', '<@U1>', '@channel'];
   const before = JSON.stringify(await persona(sam, 'owl'));
   const problems = [];
   for (const displayName of names) {
