@@ -51,19 +51,27 @@ test('discord: commands and presses say who, what and where; other kinds and oth
     fake.command('1', 'x', { type: 4 }), fake.command('1', 'x', { data: { type: 1, name: 'other' } })]) assert.equal(await receive(discord, r), null);
 });
 
-test('discord: a mention is answered in a thread on it, a thread goes on, and without leave to start one it is an answer', async () => {
+test('discord: a mention is answered in the channel as a reply to it, a thread we are in goes on, and nothing is ever started', async () => {
   const { fake, discord } = pair();
   await discord.reply({ channelId: '300', threadId: '55' }, 'one');
   await discord.reply({ channelId: '300', threadId: '55' }, 'two');
-  assert.deepEqual(fake.texts('55'), ['one', 'two']);
-  assert.equal(fake.calls.filter(([, p]) => p.endsWith('/threads')).length, 1);
-  await Promise.all(['a', 'b'].map((x) => discord.reply({ channelId: '300', threadId: '57' }, x)));
-  assert.deepEqual(fake.texts('57').sort(), ['a', 'b'], 'both found no thread, one started it');
-  fake.channels.get('300').noThreads = true;
-  await discord.reply({ channelId: '300', threadId: '56' }, 'three');
-  assert.deepEqual(fake.messages.at(-1).answers, '56');
+  assert.deepEqual(fake.messages.map((m) => [m.channel, m.text, m.answers]), [['300', 'one', '55'], ['300', 'two', '55']]);
+  assert.equal(fake.calls.filter(([, p]) => p.endsWith('/threads')).length, 0, 'no thread is started');
+  fake.channels.set('88', { id: '88', type: 11, parent_id: '300' });
+  await discord.reply({ channelId: '300', threadId: '88' }, 'in a thread');
+  assert.deepEqual(fake.texts('88'), ['in a thread']);
   await assert.rejects(discord.reply({ channelId: '999', threadId: '999' }, 'x'), (err) => err.code === 10003 && err.refused);
   await assert.rejects(discord.post({ channelId: '../users/1' }, 'x'), /not a Discord id/);
+});
+
+test('discord: typing shows in the channel when the conversation is a message, and in the thread when it is one', async () => {
+  const { fake, discord } = pair();
+  const stop = await discord.working({ channelId: '300', threadId: '55' });
+  await stop();
+  fake.channels.set('88', { id: '88', type: 11, parent_id: '300' });
+  await (await discord.working({ channelId: '300', threadId: '88' }))();
+  assert.deepEqual(fake.typing.map((x) => x.channel), ['300', '88']);
+  await assert.rejects(discord.working({ channelId: '999', threadId: '999' }), (err) => err.code === 10003);
 });
 
 test("discord: a bot's words can't ping anyone or disguise a link, and long ones fit", async () => {
@@ -121,12 +129,6 @@ test('discord: an unclear answer about a thread never leads to a second message'
   fake.channels.set('55', { id: '55', type: 11, parent_id: '300' });
   await assert.rejects(discord.reply({ channelId: '300', threadId: '55' }, 'one'), (err) => !err.refused);
   assert.deepEqual(fake.messages.map((m) => m.text), ['one']);
-  const unclear = createDiscord({ ...fake, fetch: async (url, init) => {
-    const res = await fake.fetch(url, init);
-    return url.endsWith('/threads') ? new Response('{"code":160004}', { status: 502 }) : res;
-  } });
-  await assert.rejects(unclear.reply({ channelId: '300', threadId: '56' }, 'two'), (err) => err.refused, 'only the thread is unclear');
-  assert.equal(fake.messages.length, 1);
 });
 
 test('discord: what follows a command or a press waits as Discord asks, and a notice is never doubled', async () => {

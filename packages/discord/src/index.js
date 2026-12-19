@@ -84,19 +84,15 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
     const m = await call('POST', `/channels/${id(channelId)}/messages`, message, o);
     return { channelId, messageId: m.id };
   }
-  /** Into the thread, which is started when there is none yet, or as an answer to the message where we may not start one. */
+  /**
+   * Into the thread when threadId is one; otherwise threadId is the message being answered, and the answer is posted in the
+   * channel itself as a reply to it, so a conversation stays inline. 10003 (no such channel) is how Discord says
+   * threadId is a message; any other error, or an answer that may have been posted, is left to the caller.
+   */
   async function sendInThread({ channelId, threadId }, message, o) {
     try { return await send(threadId, message, o); } catch (err) { if (!err.refused || err.code !== 10003 || threadId === channelId) throw err; }
     await o?.check?.();
-    try { await call('POST', `/channels/${id(channelId)}/messages/${id(threadId)}/threads`, { name: 'archie', auto_archive_duration: 1440 }, o); } catch (err) {
-      if (!err.refused || err.code !== 160004) { // there is one already
-        if (!err.refused) throw Object.assign(err, { refused: true }); // the message itself surely wasn't sent
-        await o?.check?.();
-        return send(channelId, { ...message, message_reference: { message_id: threadId, fail_if_not_exists: false } }, o);
-      }
-    }
-    await o?.check?.();
-    return send(threadId, message, o);
+    return send(channelId, { ...message, message_reference: { message_id: threadId, fail_if_not_exists: false } }, o);
   }
   async function open(externalUserId, o) {
     const channel = await call('POST', '/users/@me/channels', { recipient_id: id(externalUserId) }, o);
@@ -120,9 +116,13 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
     const dmed = !m.guild_id;
     if (!dmed && !m.mentions?.some((u) => u.id === self)) return null;
     const parent = dmed ? null : await parentOf(m.channel_id);
+    // Inline in a channel, a conversation is the message that began it: our answers reply to it, so a person who replies to
+    // one of them (Discord shows the message they answer) goes on in the same conversation.
+    const answered = m.referenced_message;
+    const root = !dmed && !parent && answered?.author?.id === self && typeof answered.message_reference?.message_id === 'string' ? answered.message_reference.message_id : null;
     return {
       kind: 'message', dedupeKey: `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: dmed,
-      ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: m.id }),
+      ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: root ?? m.id }),
       text: String(m.content ?? '').replace(new RegExp(`^\\s*<@!?${self}>[\\s,:]*`), '').trim().slice(0, TEXT_IN),
     };
   }
@@ -184,10 +184,16 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
     },
 
     parts,
-    /** "archie is typing…" in the thread, which Discord shows for 10 s, so it is sent again every 8 s until stop(). */
-    async working({ threadId }) {
-      const type = () => call('POST', `/channels/${id(threadId)}/typing`);
-      await type();
+    /** "archie is typing…" where the answer will be, which Discord shows for 10 s, so it is sent again every 8 s until stop(). */
+    async working({ channelId, threadId }) {
+      let where = threadId;
+      const type = () => call('POST', `/channels/${id(where)}/typing`);
+      // Inline, threadId is a message, which has no typing: it is shown in the channel.
+      try { await type(); } catch (err) {
+        if (!err.refused || err.code !== 10003 || !channelId || channelId === threadId) throw err;
+        where = channelId;
+        await type();
+      }
       const timer = setInterval(() => { type().catch(() => {}); }, typingMs);
       timer.unref?.();
       return async () => { clearInterval(timer); };
