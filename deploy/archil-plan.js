@@ -15,9 +15,9 @@ const SERVICE_ENV = new Set([
 // Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
 // may already use this archie: the plan shows the list, so approving it is approving who gets tools.
 const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
-// Empty means nobody. Turning tools off sets it empty rather than leaving it out: if Archil merges env, a missing name
-// would keep the old list.
-const peopleOf = (value) => (value ? value.split(',') : []);
+// Split as packages/core/src/config.js does, so the plan and the app read the same list. Empty means nobody. Turning
+// tools off sets it empty rather than leaving it out: if Archil merges env, a missing name would keep the old list.
+const peopleOf = (value) => (value ?? '').split(/[\s,]+/).filter(Boolean);
 function toolsPeopleProblem(env) {
   if (env.ARCHIE_TOOLS_PEOPLE === undefined) return false;
   const tools = peopleOf(env.ARCHIE_TOOLS_PEOPLE);

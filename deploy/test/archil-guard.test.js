@@ -865,11 +865,15 @@ test('tools: ARCHIE_TOOLS_PEOPLE comes only from the settings, only for allowed 
   const env = (tools, allowed = 'slack:U0LUCA,slack:U0OTHER') => ({ ...images, ARCHIE_ALLOWED_PEOPLE: allowed, SLACK_APP_ID: 'A0FIXTURE',
     ...(tools === undefined ? {} : { ARCHIE_TOOLS_PEOPLE: tools }) });
   const parse = (e) => parseHostingSettings(JSON.stringify({ ...base, env: e }));
-  for (const tools of ['slack:U0LUCA', 'slack:U0LUCA,slack:U0OTHER', '']) {
+  const { loadConfig } = await import('../../packages/core/src/config.js');
+  for (const tools of ['slack:U0LUCA', 'slack:U0LUCA,slack:U0OTHER', 'slack:U0LUCA, slack:U0OTHER', ' slack:U0LUCA,', '']) {
     assert.equal(parse(env(tools)).env.ARCHIE_TOOLS_PEOPLE, tools);
+    // The plan shows exactly the list the app will use.
+    assert.deepEqual(hostingPlan({ action: 'create', cfg: { ...base, env: env(tools) }, state: {}, recordFile: '/private/live.json', revision: 'fixture' }).toolsPeople,
+      [...loadConfig({ ARCHIE_TOOLS_PEOPLE: tools }).toolsPeople], tools);
   }
   for (const [tools, allowed] of [['all', undefined], ['*', undefined], ['slack:U0STRANGER', undefined], ['slack:U0LUCA,slack:U0LUCA', undefined],
-    ['slack:U0LUCA,', undefined], [' slack:U0LUCA', undefined], ['slack:U0LUCA slack:U0OTHER', undefined], ['slack:U0LUCA', ''],
+    ['slack:U0LUCA slack:U0LUCA', undefined], ['slack:U0LUCA;slack:U0OTHER', undefined], ['slack:U0LUCA', ''],
     ['slack:U0LUCA', 'slack:U0OTHER'], ['slack:u0luca', 'slack:u0luca'], ['U0LUCA', 'U0LUCA']]) {
     assert.throws(() => parse(env(tools, allowed)), /Invalid private hosting settings/, `${tools} / ${allowed}`);
   }
