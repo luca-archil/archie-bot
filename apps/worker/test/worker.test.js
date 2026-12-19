@@ -188,8 +188,10 @@ test('slack: "is thinking…" is set again before Slack drops it after two minut
   assert.equal(w.fake.statuses.at(-1).status, '');
 });
 
-test('slack: where "is thinking…" is refused, the run says "On it…" and edits in the answer', async (t) => {
+for (const error of ['not_allowed_token_type', 'invalid_thread_ts', 'method_not_supported_for_channel_type', 'channel_not_found']) {
+test(`slack: where "is thinking…" is refused (${error}), the run says "On it…" and edits in the answer`, async (t) => {
   const w = await start(t);
+  w.fake.statusError = error;
   const { who } = await w.person('notes');
   await w.work();
   await w.send(w.fake.dmFrom(who, 'x', { ts: '4.3' }));
@@ -200,6 +202,7 @@ test('slack: where "is thinking…" is refused, the run says "On it…" and edit
   assert.deepEqual([more.length, m.edits], [0, ['did: x']]);
   assert.deepEqual(w.fake.statuses, []);
 });
+}
 
 test('discord: typing is sent again while the bot works, and stops with the answer', async (t) => {
   const w = await start(t, { on: 'discord', bot: () => sleep(150) });
