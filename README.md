@@ -74,6 +74,12 @@ The bot token and client secret never go in the settings, which refuse them. Wit
 secrets command asks for them with the others (`DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_SECRET`), at the hidden prompts or the
 one-time form, and refuses a malformed or reused one by name. Without them, Discord stays off and Slack is unchanged.
 
+Who gets in on Discord, once it is on: nobody until their Discord user id is on the allowed list, as `discord:<user id>` in
+`ARCHIE_ALLOWED_PEOPLE` (in Discord, turn on Developer Mode, then Copy User ID). The same person on Slack and Discord is two
+entries. Tools (Linear, GitHub and the like) stay Slack-only until the same `discord:<user id>` is also added to
+`ARCHIE_TOOLS_PEOPLE`, and that entry is refused unless the person is already allowed. Joining a Discord account to a
+Slack one's profile is a separate step through the web page's add-account flow, not covered here.
+
 ## Not configured yet
 
 Archil account/region, the Postgres host, the Slack app, the Discord application and billing are still
