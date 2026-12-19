@@ -148,7 +148,10 @@ for (const [how, bot, said] of [
     await w.send(w.fake.dmFrom(who, 'x', { ts: '4.1' }));
     await until(() => w.fake.texts(`D${who}`, '4.1').length);
     await idle();
-    assert.deepEqual(w.fake.statuses, [{ channel: `D${who}`, thread: '4.1', status: 'is thinking…' }, { channel: `D${who}`, thread: '4.1', status: '' }]);
+    // The refresh (statusMs 20 here) may set it again before the answer, so: thinking one or more times, then cleared once.
+    const shown = w.fake.statuses;
+    assert.ok(shown.length >= 2 && shown.every((x) => x.channel === `D${who}` && x.thread === '4.1'));
+    assert.ok(shown.slice(0, -1).every((x) => x.status === 'is thinking…') && shown.at(-1).status === '');
     const [answer, ...more] = w.fake.messages.filter((m) => m.channel === `D${who}`);
     assert.deepEqual([more.length, answer.edits], [0, []], 'no "On it…" to edit: the answer is a new message');
     assert.match(w.fake.texts(`D${who}`, '4.1')[0], said);
@@ -166,9 +169,10 @@ test('slack: "is thinking…" is cleared when the run is lost mid-way, which is 
   await until(() => go, 'the bot started');
   await db.query("UPDATE runs SET claim_id = $2 WHERE user_id = $1 AND status = 'running'", [id, randomUUID()]); // someone else's now
   go();
-  await until(() => w.fake.statuses.length === 2, 'cleared');
+  await until(() => w.fake.statuses.at(-1)?.status === '', 'cleared');
   await idle();
-  assert.deepEqual(w.fake.statuses.map((s) => s.status), ['is thinking…', '']);
+  const seen = w.fake.statuses.map((x) => x.status);
+  assert.ok(seen.slice(0, -1).every((x) => x === 'is thinking…') && seen.at(-1) === '' && seen.length >= 2, 'thinking, maybe again, then cleared once');
   assert.deepEqual(w.fake.texts(`D${who}`, '4.2').map((x) => /interrupted/.test(x)), [true]);
 });
 
