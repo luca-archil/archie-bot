@@ -31,7 +31,7 @@ const CONVERSATION = /^[CDG][A-Z0-9]+$/;
  * @param {{ appId: string, teamId: string, allowed: readonly string[], signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
  *   allowed: config.allowed, like ['slack:U0123ABC']; the gateway needs both secrets, the worker only the token
  */
-export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now }) {
+export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000 }) {
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
   if (!Array.isArray(allowed)) throw new TypeError('Slack needs the list of allowed people');
 
@@ -219,12 +219,16 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
 
     /**
      * "is thinking…" under the thread, with assistant.threads.setStatus, which needs only chat:write. A post in
-     * the thread clears it too; stop() clears it when nothing was posted.
+     * the thread clears it too; stop() clears it when nothing was posted. Slack removes it by itself after two
+     * minutes without a message ("A two minute timeout applies"), so it is set again every 90 s until stop().
+     * If the worker dies mid-run the status stays up until Slack's own timeout clears it.
      */
     async working({ channelId, threadId }) {
       const set = (status) => call('assistant.threads.setStatus', { channel_id: channelId, thread_ts: threadId, status });
       await set('is thinking…');
-      return () => set('').then(() => {}, () => {});
+      const timer = setInterval(() => { set('is thinking…').catch(() => {}); }, statusMs);
+      timer.unref?.();
+      return () => { clearInterval(timer); return set('').then(() => {}, () => {}); };
     },
 
     /** Post in a thread. Returns what edit() needs. */

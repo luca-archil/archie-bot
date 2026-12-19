@@ -56,7 +56,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
     return { provisioner, onboarding: createOnboarding({ db, provisioner, vault: null, log }) };
   };
   const { provisioner, onboarding } = process();
-  const surfaces = on === 'slack' ? { slack: createSlack({ ...fake, fetch: fake.fetch }) } : { discord: createDiscord({ ...fake, typingMs: 20, live: { waitMs: 5 } }) };
+  const surfaces = on === 'slack' ? { slack: createSlack({ ...fake, fetch: fake.fetch, statusMs: 20 }) } : { discord: createDiscord({ ...fake, typingMs: 20, live: { waitMs: 5 } }) };
   const origin = 'https://archie.example.com';
   const route = createRouter({ db, surfaces, origin, botsOn, allowed: () => true });
   const gateway = createGateway(loadConfig({}), { surfaces, route, log });
@@ -170,6 +170,22 @@ test('slack: "is thinking…" is cleared when the run is lost mid-way, which is 
   await idle();
   assert.deepEqual(w.fake.statuses.map((s) => s.status), ['is thinking…', '']);
   assert.deepEqual(w.fake.texts(`D${who}`, '4.2').map((x) => /interrupted/.test(x)), [true]);
+});
+
+test('slack: "is thinking…" is set again before Slack drops it after two minutes, and not after the answer', async (t) => {
+  const w = await start(t, { bot: () => sleep(150) });
+  w.fake.statusShown = true;
+  const { who } = await w.person('notes');
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'x', { ts: '4.4' }));
+  await until(() => w.fake.texts(`D${who}`, '4.4').includes('did: x'));
+  await idle();
+  const set = () => w.fake.statuses.filter((s) => s.status === 'is thinking…').length;
+  const n = set();
+  assert.ok(n >= 3, `set again while it works: ${n}`);
+  await sleep(100);
+  assert.equal(set(), n, 'not after the answer');
+  assert.equal(w.fake.statuses.at(-1).status, '');
 });
 
 test('slack: where "is thinking…" is refused, the run says "On it…" and edits in the answer', async (t) => {
