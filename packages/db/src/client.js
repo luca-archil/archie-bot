@@ -1,6 +1,7 @@
 // A minimal database handle: { query(sql, params) → { rows }, exec(sql), close() }.
 // The migrator and tests only depend on this shape, so the driver can change.
 import pg from 'pg';
+import { pgConnectionString } from './tls.js';
 
 /**
  * TCP keepalive on every connection. A service can sit idle for hours, and a network device between it and the database
@@ -18,7 +19,7 @@ export async function connect(databaseUrl, { connectTimeoutMs, statementTimeoutM
   if (statementTimeoutMs !== undefined && !(Number.isInteger(statementTimeoutMs) && statementTimeoutMs > 0)) {
     throw new Error('statementTimeoutMs must be a positive whole number of milliseconds');
   }
-  const client = new pg.Client({ connectionString: databaseUrl, ...KEEP_ALIVE, ...(connectTimeoutMs ? { connectionTimeoutMillis: connectTimeoutMs } : {}) });
+  const client = new pg.Client({ connectionString: pgConnectionString(databaseUrl), ...KEEP_ALIVE, ...(connectTimeoutMs ? { connectionTimeoutMillis: connectTimeoutMs } : {}) });
   // A connection that breaks later emits 'error' on the client; without a listener that crashes the process.
   // The handle rejects `lost` instead, so callers can stop waiting and retry.
   let markLost;
@@ -68,7 +69,7 @@ export async function connectRuntime(databaseUrl, { connectTimeoutMs = 60_000, q
     if (closed) throw new Error('Database connection is closed');
     if (!current && Date.now() < nextAttemptAt) throw new Error('Database reconnect is backed off');
     if (!current) {
-      const client = new pg.Client({ connectionString: databaseUrl, connectionTimeoutMillis: connectTimeoutMs, ...KEEP_ALIVE });
+      const client = new pg.Client({ connectionString: pgConnectionString(databaseUrl), connectionTimeoutMillis: connectTimeoutMs, ...KEEP_ALIVE });
       let rejectStartup;
       const stopped = new Promise((_, reject) => { rejectStartup = reject; });
       const session = { client, rejectStartup, ready: null };

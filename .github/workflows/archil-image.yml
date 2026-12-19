@@ -22,7 +22,10 @@ jobs:
           app=archie-image-app
           trap 'docker rm -f "$app" "$db" >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true' EXIT
           docker network create "$network"
-          docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=fixture public.ecr.aws/docker/library/postgres:17
+          # archie connects to a database on another machine only with TLS, so this one has it (the image's self-signed
+          # certificate). The URL below names no sslmode: that checks archie's own default, require.
+          docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=fixture public.ecr.aws/docker/library/postgres:17 \
+            -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key
           for attempt in {1..30}; do
             if docker exec "$db" pg_isready -h 127.0.0.1; then break; fi
             sleep 1
