@@ -16,16 +16,23 @@ const needs = ['G', 'P'];
 let w;
 let sam;
 let kim;
+/**
+ * Pictures are limited to 6 uploads per person every 10 minutes, and a refused one counts. So each picture scenario has its own
+ * person (sam and kim take the bad ones in E7; every extra person has a bot called owl), and none uploads more than 6 times.
+ * (Each person costs a machine in the stand-in, so there are only as many as needed.)
+ */
+const EXTRA = { UEA: null, UEB: null, UEC: null };
 
 playIn(() => w);
 before(async () => {
   if (missing(needs).length) return;
-  w = await startWorld({ people: [`slack:${SAM}`, `slack:${KIM}`, `discord:${DIS}`] });
+  w = await startWorld({ machines: 8, people: [`slack:${SAM}`, `slack:${KIM}`, `discord:${DIS}`, ...Object.keys(EXTRA).map((u) => `slack:${u}`)] });
   sam = await w.signUp(SAM);
   kim = await w.signUp(KIM);
   await w.newBot(SAM, 'owl', 'Answer about owls');
   await w.newBot(SAM, 'fox', 'Answer about foxes');
   await w.newBot(KIM, 'notes', 'Keep my notes');
+  for (const u of Object.keys(EXTRA)) { EXTRA[u] = await w.signUp(u); await w.newBot(u, 'owl', 'Answer about owls'); }
 }, { timeout: 180_000 });
 after(() => w?.close(), { timeout: 60_000 });
 
@@ -117,9 +124,9 @@ scenario('E4 a bot without a picture keeps its emoji on Slack', { needs }, async
 });
 
 scenario('E4p a picture avatar shows on Slack through archie\'s own address', { needs: [...needs, 'PI'] }, async () => {
-  const r = await upload(sam, 'owl', pic.png({ width: 300, height: 200 }));
+  const r = await upload(EXTRA.UEA, 'owl', pic.png({ width: 300, height: 200 }));
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  const reply = await ask(SAM, 'owl', 'and now');
+  const reply = await ask('UEA', 'owl', 'and now');
   assert.match(reply.iconUrl ?? '', P.avatarPath);
   assert.ok(reply.iconUrl.startsWith(w.origin), 'the address is archie\'s own');
   assert.equal(reply.icon, undefined, 'no emoji when a picture is set');
@@ -195,28 +202,46 @@ scenario('E6 a personality that looks like an attack stays inside the bot', { ne
 });
 
 scenario('E7 a bad picture is refused and nothing changes', { needs: [...needs, 'PI'] }, async () => {
-  assert.equal((await upload(sam, 'fox', pic.png())).status, 200);
-  const was = (await ask(SAM, 'fox', 'before the bad ones')).iconUrl;
-  assert.ok(was);
   const bad = {
     'a text file': Buffer.from('not a picture at all'), gif: pic.gif(), webp: pic.webp(), svg: pic.svg(), empty: Buffer.alloc(0),
     'over 1 MB': pic.bigPng(), truncated: pic.truncated(), 'decoded size': pic.decodedBomb(),
     'jpeg header 65535 x 65535': pic.jpegClaiming(65_535, 65_535), 'png with a script after its end': pic.png({ trailing: Buffer.from('<script>x</script>') }), 'not base64': '@@@@ not base64 @@@@',
   };
-  for (const [what, bytes] of Object.entries(bad)) {
-    const t = Date.now();
-    const r = await upload(sam, 'fox', bytes);
-    assert.ok(P.refused(r), `${what}: refused (got ${r.status})`);
-    assert.ok(Date.now() - t < 5000, `${what}: refused quickly`);
+  const all = Object.entries(bad);
+  // Sam: a good picture first, then five bad ones, to see the old picture stay. Kim: the rest (a refused one counts as an upload too).
+  for (const [user, browser, bot2, group] of [[SAM, sam, 'fox', all.slice(0, 5)], [KIM, kim, 'notes', all.slice(5)]]) {
+    let was = null;
+    if (user === SAM) {
+      assert.equal((await upload(browser, bot2, pic.png())).status, 200);
+      was = (await ask(user, bot2, 'before the bad ones')).iconUrl;
+      assert.ok(was);
+    }
+    for (const [what, bytes] of group) {
+      const t = Date.now();
+      const r = await upload(browser, bot2, bytes);
+      assert.ok(P.refused(r), `${what}: refused (got ${r.status})`);
+      assert.notEqual(r.body?.error, 'too_many_uploads', `${what}: refused for what it is, not for the number of uploads`);
+      assert.ok(Date.now() - t < 5000, `${what}: refused quickly`);
+    }
+    const after = (await ask(user, bot2, 'after the bad ones')).iconUrl;
+    assert.equal(after, was ?? undefined, 'the old picture stays (and none appears where there was none)');
   }
-  assert.equal((await ask(SAM, 'fox', 'after the bad ones')).iconUrl, was, 'the old picture stays');
+});
+
+scenario('E13 too many pictures in a short time are refused, and the last good one stays', { needs: [...needs, 'PI'] }, async () => {
+  const browser = EXTRA.UEC;
+  for (let i = 0; i < 6; i++) assert.equal((await upload(browser, 'owl', pic.png({ width: 40 + i, height: 40 }))).status, 200, `upload ${i + 1} of 6`);
+  const was = (await ask('UEC', 'owl', 'before the seventh')).iconUrl;
+  const r = await upload(browser, 'owl', pic.png({ width: 99, height: 99 }));
+  assert.equal(code(r), 'too_many_uploads');
+  assert.equal((await ask('UEC', 'owl', 'after the seventh')).iconUrl, was, 'the picture stays');
 });
 
 scenario('E8 a good picture is re-encoded: square, 512 px, clean', { needs: [...needs, 'PI'] }, async () => {
   for (const [what, bytes] of [['png with notes', pic.png({ width: 300, height: 200, extra: [pic.textChunk('Comment', 'secret place'), pic.textChunk('Author', 'sam@example.com')], })], ['jpeg with exif and a script after its end', pic.jpeg({ trailing: '<script>x</script>' })]]) {
-    const r = await upload(sam, 'owl', bytes);
+    const r = await upload(EXTRA.UEB, 'owl', bytes);
     assert.equal(r.status, 200, `${what}: ${JSON.stringify(r.body)}`);
-    const url = (await ask(SAM, 'owl', `now ${what}`)).iconUrl;
+    const url = (await ask('UEB', 'owl', `now ${what}`)).iconUrl;
     const got = await fetch(url);
     const out = pic.inspect(Buffer.from(await got.arrayBuffer()));
     assert.equal(got.headers.get('content-type'), 'image/png');
@@ -228,22 +253,22 @@ scenario('E8 a good picture is re-encoded: square, 512 px, clean', { needs: [...
 });
 
 scenario('E9 the picture address shows nothing but the picture', { needs: [...needs, 'PI'] }, async () => {
-  assert.equal((await upload(sam, 'owl', pic.png())).status, 200);
-  const url = (await ask(SAM, 'owl', 'where')).iconUrl;
+  assert.equal((await upload(EXTRA.UEA, 'owl', pic.png())).status, 200);
+  const url = (await ask('UEA', 'owl', 'where')).iconUrl;
   const got = await fetch(url, { redirect: 'manual' });
   assert.equal(got.status, 200);
   assert.equal(got.headers.get('content-type'), 'image/png');
   assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(got.headers.get('set-cookie'), null, 'no cookie');
-  const row = (await w.db.query('SELECT b.id, u.id AS uid FROM bots b JOIN users u ON u.id = b.user_id JOIN identities i ON i.user_id = u.id WHERE b.name = $1 AND i.external_user_id = $2', ['owl', SAM])).rows[0];
+  const row = (await w.db.query('SELECT b.id, u.id AS uid FROM bots b JOIN users u ON u.id = b.user_id JOIN identities i ON i.user_id = u.id WHERE b.name = $1 AND i.external_user_id = $2', ['owl', 'UEA'])).rows[0];
   const shown = `${url} ${[...got.headers].map(([k, v]) => `${k}:${v}`).join(' ')}`;
-  for (const secret of [String(row.id), String(row.uid), 'owl', SAM, 'sam@']) assert.ok(!shown.includes(secret), `the address and headers do not hold ${secret}`);
+  for (const secret of [String(row.id), String(row.uid), 'owl', 'UEA', 'sam@']) assert.ok(!shown.includes(secret), `the address and headers do not hold ${secret}`);
   const none = await fetch(url.replace(/[A-Za-z0-9_-]{16,}\.png$/, `${'a'.repeat(32)}.png`));
   assert.equal(none.status, 404);
   assert.ok(!/owl|U1/.test(await none.text()));
   assert.equal((await fetch(`${w.origin}/avatar/${'../'.repeat(4)}etc/passwd`)).status, 404, 'no way out of the folder');
-  assert.equal((await upload(sam, 'owl', pic.png({ width: 70, height: 70 }))).status, 200);
-  const next = (await ask(SAM, 'owl', 'new address')).iconUrl;
+  assert.equal((await upload(EXTRA.UEA, 'owl', pic.png({ width: 70, height: 70 }))).status, 200);
+  const next = (await ask('UEA', 'owl', 'new address')).iconUrl;
   assert.notEqual(next, url, 'the address changes with the picture');
   assert.equal((await fetch(url)).status, 404, 'the old address is gone');
   assert.equal((await fetch(next)).status, 200);
