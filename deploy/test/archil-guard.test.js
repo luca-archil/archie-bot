@@ -11,7 +11,7 @@ import { createHostingGuard } from '../archil-guard.js';
 import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
 import { HostingRefusal, REASONS, describeFailure } from '../hosting-reason.js';
-import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
+import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
 
 const FIXTURE = {
   mode: 'test', deployment: 'rehearsal24', region: 'aws-us-west-2', keeper: true,
@@ -186,6 +186,14 @@ test('live settings carry the gate-passed sandbox image and their own record sea
   }
   assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, runtimeApiKey: FIXTURE.runtimeApiKey })), /Invalid/);
   const other = 'b'.repeat(64);
+  // The gate list: any listed image is fine when both variables name the same one (so a rollback's settings still parse); a mix or a stranger is not.
+  assert.equal(GATE_PASSED_IMAGE_IDS[0], GATE_PASSED_IMAGE_ID);
+  for (const id of GATE_PASSED_IMAGE_IDS) {
+    const same = { ARCHIE_SANDBOX_IMAGE_ID: id, ARCHIE_GATE_PASSED_IMAGE_ID: id };
+    assert.deepEqual(serviceEnv(parseHostingSettings(JSON.stringify({ ...live, env: same }))), { ...same, ARCHIL_REGION: FIXTURE.region });
+  }
+  assert.ok(GATE_PASSED_IMAGE_IDS.length >= 2 && new Set(GATE_PASSED_IMAGE_IDS).size === GATE_PASSED_IMAGE_IDS.length);
+  assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, env: { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_IDS[0], ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_IDS[1] } })), /Invalid/, 'two different listed images');
   for (const change of [
     { sealKey: undefined }, { env: {} },
     { env: { ...images, ARCHIE_SANDBOX_IMAGE_ID: other } }, { env: { ...images, ARCHIE_GATE_PASSED_IMAGE_ID: other } },
