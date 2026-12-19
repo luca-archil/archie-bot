@@ -8,6 +8,7 @@ const DATABASES = ['database', 'restoreDatabase'];
 const IMAGES = ['image', 'replacementImage'];
 const SERVICES = { app: 'data', keeper: 'keeperDisk' };
 const BACKUP_MEMBER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\/(database\.dump|vault\.json|complete\.json)$/;
+const PRE_MIGRATION_MARKER = /^backups\/pre-[a-f0-9]{16}\/complete\.json$/;
 const launchCommand = (command, entry) => Array.isArray(command) && command.length === 4
   && command[0] === 'node' && command[1] === 'deploy/release.js' && command[2] === entry
   && typeof command[3] === 'string' && /^[a-f0-9]{64}$/.test(command[3]);
@@ -278,7 +279,9 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     async getDisk(slot, id) {
       const item = await disk(slot);
       required(item.id === id);
-      const permittedKey = (key) => slot === 'data' || slot === 'restoreDisk' ? key === 'keys.json'
+      // On the data disk, besides the vault file, only a pre-migration backup's marker: never its dump.
+      const permittedKey = (key) => slot === 'data' && PRE_MIGRATION_MARKER.test(key) ? true
+        : slot === 'data' || slot === 'restoreDisk' ? key === 'keys.json'
         : slot === 'backups' && BACKUP_MEMBER.test(key);
       return {
         id: item.id, name: item.name,

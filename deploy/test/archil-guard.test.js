@@ -321,10 +321,30 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
   const updateCfg = { ...f.cfg, source: second };
   const updated = createHostingGuard({ archil: { disks: { list: async () => [...f.disks.values()], get: async (id) => f.disks.get(id) } },
     postgres: { list: async () => [...f.databases.values()], get: async (id) => f.databases.get(id) },
-    record: f.record, cfg: updateCfg, imageControl: f.imageControl });
+    record: f.record, cfg: updateCfg, imageControl: f.imageControl, diskControl: {
+      // The new image's start step left its marker (pre-migration-backup.js); the operator may read only that.
+      async readFile(id, key) {
+        read.push([id, key]);
+        const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+        return Buffer.from(JSON.stringify({ release: app.command.at(-1), pending: ['0042'], dump: true, dumpBytes: 4096, vault: true }));
+      },
+    } });
+  const read = [];
   const deployment = createArchilDeployment({ resources: updated.deployment, record: f.record, region: f.cfg.region,
-    checkHealth: async () => true, maintenance: { async backup() {}, async migrate() {} } });
+    checkHealth: async () => true, maintenance: {} });
   await deployment.update({ ...updateCfg, migrationPolicy: 'backward-compatible' });
+  const dataId = (await f.record.read()).entries.data.id;
+  assert.equal(read.length, 1);
+  assert.equal(read[0][0], dataId);
+  assert.match(read[0][1], /^backups\/pre-[a-f0-9]{16}\/complete\.json$/);
+  // Never the dump, the vault copy or anything else on the data disk, and nothing written there.
+  const data = await updated.deployment.getDisk('data', dataId);
+  const prefix = read[0][1].slice(0, -'complete.json'.length);
+  for (const key of [`${prefix}database.dump`, `${prefix}vault.json`, 'backups/pre-zz/complete.json', `../${read[0][1]}`, `${read[0][1]}/x`, 'logs/app.log']) {
+    await assert.rejects(data.getObject(key), /does not match its creation record/, key);
+  }
+  await assert.rejects(data.putObject(read[0][1], Buffer.from('{}')), /does not match its creation record/);
+  assert.equal(read.length, 1);
   await f.deployment().controller.restore('2026-12-16T12-00-00-000Z');
 
   for (const slot of Object.keys((await f.record.read()).entries)) {
@@ -654,11 +674,13 @@ test('clear-pending drops a pending image that never ran, keeps it retained, and
   const f = fixture();
   await f.create();
   const source = (c) => `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${c.repeat(64)}`;
-  // An update that built its replacement and stopped before the switch (the live run of Dec 19: DB_CONNECT).
-  const stopping = (cfg) => createArchilDeployment({ resources: f.deployment(cfg).guard.deployment, record: f.record, region: cfg.region,
-    checkHealth: async () => true, maintenance: { async backup() { throw new Error('stand-in DB_CONNECT'); }, async migrate() {} } });
+  // An update that built its replacement and stopped before the switch (as the live run of Dec 19 did).
+  // The operator stops after building the image and before the switch: every service update fails, the rollback's too.
+  const stopping = (cfg) => createArchilDeployment({
+    resources: { ...f.deployment(cfg).guard.deployment, async updateApp() { throw new Error('stand-in stop'); } },
+    record: f.record, region: cfg.region, checkHealth: async () => true, maintenance: {} });
   const b = { ...f.cfg, source: source('b') };
-  await assert.rejects(stopping(b).update({ ...b, migrationPolicy: 'backward-compatible' }), /stand-in DB_CONNECT/);
+  await assert.rejects(stopping(b).update({ ...b, migrationPolicy: 'backward-compatible' }), /stand-in stop/);
   const pending = await f.record.read();
   const dropped = pending.entries.replacementImage;
   assert.ok(dropped && !pending.pending);
@@ -692,7 +714,7 @@ test('clear-pending drops a pending image that never ran, keeps it retained, and
   assert.deepEqual(after.clearedPending, [cleared]);
   assert.throws(() => clearPlan(f, after), /No pending service/);
   // The next update may choose another source again.
-  await assert.rejects(stopping(c).update({ ...c, migrationPolicy: 'backward-compatible' }), /stand-in DB_CONNECT/);
+  await assert.rejects(stopping(c).update({ ...c, migrationPolicy: 'backward-compatible' }), /stand-in stop/);
 });
 
 test('a marker left by a guard refusal before the request is cleared on the list Archil returns, with the evidence kept', async () => {

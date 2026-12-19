@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { HostingRefusal } from './hosting-reason.js';
 import { DISK_OWNER } from './disk-files.js';
+import { preMigrationMarkerKey } from './pre-migration-backup.js';
 
 
 const dataPath = '/mnt/archil';
@@ -32,6 +33,16 @@ const endpoint = ({ hostname }) => {
   if (typeof hostname !== 'string' || !/^[a-z0-9.-]+$/i.test(hostname)) throw new Error('Service did not return a hostname');
   return `https://${hostname}`;
 };
+/** A release's pre-migration marker must be this release's, and name a dump whenever migrations were pending. */
+export function checkPreMigrationMarker(bytes, release) {
+  const marker = JSON.parse(Buffer.from(bytes).toString('utf8'));
+  if (marker?.release !== release || !Array.isArray(marker.pending)) throw new Error('Pre-migration marker is not this release\'s');
+  if (marker.pending.length && !(marker.dump === true && Number.isInteger(marker.dumpBytes) && marker.dumpBytes > 0)) {
+    throw new Error('Migrations were pending without a pre-migration backup');
+  }
+  return marker;
+}
+
 const revision = (id, phase) => createHash('sha256').update(id).update(':').update(phase).digest('hex');
 const command = (entry, build) => ['node', 'deploy/release.js', entry, build];
 const imageRef = (source) => {
@@ -147,8 +158,6 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (migrationPolicy !== 'backward-compatible') throw new Error('Image rollback requires backward-compatible migrations');
     if (value.replacementSource && pinned !== value.replacementSource) throw new Error('Finish the recorded update before selecting another image');
     const data = await getDisk(value, 'data');
-    const backups = await getDisk(value, 'backups');
-    const db = await getDatabase(value);
     const app = await getService(value, 'app');
     const origin = endpoint(app);
     if (app.imageId !== value.image && app.imageId !== value.replacementImage) {
@@ -158,15 +167,16 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       value.replacementSource = pinned;
       await allocate(value, 'replacementImage', async () => (await resources.buildImage('replacementImage', { source: pinned, registryAuth })).imageId);
     }
-    if (app.imageId === value.image) {
-      await maintenance.backup({ data, backups, databaseUrl: db.connectionString });
-      await maintenance.migrate(db.connectionString);
-    }
+    // No database connection from here (the operator's outbound path doesn't carry Postgres): the new image backs up
+    // and migrates its own database when it starts (pre-migration-backup.js, migrate-on-start.js). Here we only read
+    // the backup's marker on the data disk, never the dump.
     try {
       if (app.imageId !== value.replacementImage) await resources.updateApp({
         imageId: value.replacementImage, command: command('start', revision(value.replacementImage, 'app')),
       });
       if (await ready(value, 'app', value.replacementImage, 'start', 'app') !== origin) throw new Error('Service address changed');
+      checkPreMigrationMarker(await data.getObject(preMigrationMarkerKey(revision(value.replacementImage, 'app'))),
+        revision(value.replacementImage, 'app'));
     } catch {
       await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app')) });
       if (await ready(value, 'app', value.image, 'start', 'app') !== origin) throw new Error('Rollback service address changed');

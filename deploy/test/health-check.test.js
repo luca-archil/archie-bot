@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { PRE_MIGRATION_LIMITS, PRE_MIGRATION_WORST_CASE_MS } from '../pre-migration-backup.js';
 import { checkHealth, HEALTH_MARGIN_MS, HEALTH_WINDOW_MS } from '../health-check.js';
 import { MIGRATION_LIMITS, MIGRATION_WORST_CASE_MS } from '../migrate-on-start.js';
 
@@ -22,11 +23,13 @@ function service({ healthyAfterMs = Infinity, requestMs = 4000 } = {}) {
   };
 }
 
-test('the health window outlasts the slowest start migration with a margin', () => {
+test('the health window outlasts the slowest pre-migration backup and start migration with a margin', () => {
   const { attempts, connectTimeoutMs, migrateTimeoutMs, closeTimeoutMs, waitMs } = MIGRATION_LIMITS;
   assert.equal(MIGRATION_WORST_CASE_MS, attempts * (connectTimeoutMs + migrateTimeoutMs + closeTimeoutMs) + (attempts - 1) * waitMs);
   assert.ok(HEALTH_MARGIN_MS >= 60_000);
-  assert.equal(HEALTH_WINDOW_MS, MIGRATION_WORST_CASE_MS + HEALTH_MARGIN_MS);
+  const b = PRE_MIGRATION_LIMITS;
+  assert.equal(PRE_MIGRATION_WORST_CASE_MS, b.connectTimeoutMs + b.checkTimeoutMs + b.backupTimeoutMs);
+  assert.equal(HEALTH_WINDOW_MS, PRE_MIGRATION_WORST_CASE_MS + MIGRATION_WORST_CASE_MS + HEALTH_MARGIN_MS);
 });
 
 test('a service that only answers once its slowest migration is done still counts as healthy', async () => {

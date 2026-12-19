@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createArchilDeployment, deploymentRecord } from '../archil.js';
+import { checkPreMigrationMarker, createArchilDeployment, deploymentRecord } from '../archil.js';
+import { preMigrationMarkerKey } from '../pre-migration-backup.js';
 import { psqlEnv } from '../pg-tools.js';
 
 const image = (digit) => `ghcr.io/example/archie@sha256:${digit.repeat(64)}`;
@@ -18,6 +19,8 @@ async function fixture(t) {
   const services = new Map();
   const calls = [];
   const updates = [];
+  const markers = new Map();
+  let markerMode = 'backed-up';
   let failCreate = false;
   let healthyImage;
   let staleRelease;
@@ -85,7 +88,15 @@ async function fixture(t) {
       return disks.get(slot === 'app' ? 'disk-archie-data' : 'disk-archie-keeper').services.install({ ...options, name: names[slot] });
     },
     updateApp: (options) => disks.get('disk-archie-data').services.update('svc-archie', options),
-    async getDisk(slot, id) { return verified(await archil.disks.get(id), slot, id); },
+    async getDisk(slot, id) {
+      const disk = verified(await archil.disks.get(id), slot, id);
+      if (slot !== 'data') return disk;
+      return { ...disk, async getObject(key) {
+        calls.push(`read:${key.split('/').at(-1)}`);
+        if (!markers.has(key)) throw Object.assign(new Error('not found'), { status: 404 });
+        return Buffer.from(markers.get(key));
+      } };
+    },
     async getDatabase(slot, id) { return verified(await postgres.get(id), slot, id); },
     async getService(slot, id) { return verified(services.get(id), slot, id); },
     finishImage() {},
@@ -106,7 +117,14 @@ async function fixture(t) {
       const service = [...services.values()].find(({ hostname }) => `https://${hostname}` === origin);
       const serving = staleRelease && origin === 'https://archie.example.com' ? staleRelease : service.command.at(-1);
       checks.push({ expectedRelease, serving });
-      return serving === expectedRelease && (!healthyImage || service.imageId === healthyImage);
+      const ok = serving === expectedRelease && (!healthyImage || service.imageId === healthyImage);
+      // The image's start step (pre-migration-backup.js) leaves its marker on the data disk before it serves.
+      if (ok && markerMode !== 'none' && !markers.has(preMigrationMarkerKey(expectedRelease))) {
+        const pending = markerMode === 'nothing-pending' ? [] : ['0042'];
+        const dump = markerMode === 'backed-up';
+        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false }));
+      }
+      return ok;
     },
   });
   // The state the first rehearsal left: data, backups, database and image recorded, no service yet, nothing pending.
@@ -118,7 +136,7 @@ async function fixture(t) {
     calls.length = 0;
   }
   return { make, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
-    healthy: (id) => { healthyImage = id; }, failRestoreRecord: () => { failRestoreRecord = true; } };
+    healthy: (id) => { healthyImage = id; }, markers, marker: (mode) => { markerMode = mode; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
 test('creation resumes from recorded IDs and keeps keeper settings and the record free of secrets', async (t) => {
@@ -169,7 +187,7 @@ test('an unclear create answer is recorded and never makes a second disk', async
   assert.deepEqual(f.calls, ['disk:archie-data']);
 });
 
-test('update backs up and migrates, leaves service settings intact, and rolls back an unhealthy image', async (t) => {
+test('update never connects to the database, leaves service settings intact, and rolls back an unhealthy image', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false });
   assert.equal(f.services.has('svc-archie-keeper'), false);
@@ -180,13 +198,46 @@ test('update backs up and migrates, leaves service settings intact, and rolls ba
   await assert.rejects(f.make().update(update), /old image was restored/);
   assert.ok(f.checks.some(({ expectedRelease, serving }) => expectedRelease !== serving && serving === oldRelease));
   f.stale(null);
-  assert.deepEqual(f.calls.slice(-3), ['build', 'backup', 'migrate']);
+  assert.ok(f.calls.includes('build'));
+  assert.ok(!f.calls.some((c) => c === 'backup' || c === 'migrate'), 'the operator backed up or migrated');
   assert.deepEqual(f.updates.slice(-2).map(({ imageId }) => imageId), [image('b'), image('a')]);
   assert.ok(f.updates.slice(-2).every((patch) => !('env' in patch)));
   f.healthy(image('b'));
   await f.make().update(update);
   assert.equal((await f.make().status()).origin, 'https://archie.example.com');
   assert.equal((await f.record.read()).image, image('b'));
+});
+
+test('update reads only the new release\'s marker and rolls back when migrations ran without a backup', async (t) => {
+  for (const [mode, outcome] of [['backed-up', 'ok'], ['nothing-pending', 'ok'], ['pending-no-dump', 'rollback'], ['none', 'rollback']]) {
+    const f = await fixture(t);
+    await f.make().create({ source: image('a'), keeper: false });
+    f.marker(mode);
+    f.healthy(image('b'));
+    const update = { source: image('b'), migrationPolicy: 'backward-compatible' };
+    if (outcome === 'ok') {
+      await f.make().update(update);
+      assert.equal((await f.record.read()).image, image('b'), mode);
+    } else {
+      f.healthy(null);
+      await assert.rejects(f.make().update(update), /old image was restored/, mode);
+      assert.equal((await f.record.read()).image, image('a'), mode);
+      assert.equal(f.services.get('svc-archie').imageId, image('a'), mode);
+    }
+    assert.deepEqual(f.calls.filter((c) => c.startsWith('read:')), ['read:complete.json'], mode);
+  }
+});
+
+test('the marker check refuses another release, a bad shape and pending migrations without a dump', () => {
+  const release = 'c'.repeat(64);
+  const bytes = (v) => Buffer.from(JSON.stringify(v));
+  assert.equal(checkPreMigrationMarker(bytes({ release, pending: [], dump: false, dumpBytes: 0 }), release).release, release);
+  assert.ok(checkPreMigrationMarker(bytes({ release, pending: ['0042'], dump: true, dumpBytes: 10 }), release));
+  assert.throws(() => checkPreMigrationMarker(bytes({ release: 'd'.repeat(64), pending: [], dump: false }), release), /this release/);
+  assert.throws(() => checkPreMigrationMarker(bytes({ release, dump: true, dumpBytes: 1 }), release), /this release/);
+  assert.throws(() => checkPreMigrationMarker(bytes({ release, pending: ['0042'], dump: false, dumpBytes: 0 }), release), /without a pre-migration backup/);
+  assert.throws(() => checkPreMigrationMarker(bytes({ release, pending: ['0042'], dump: true, dumpBytes: 0 }), release), /without a pre-migration backup/);
+  assert.throws(() => checkPreMigrationMarker(Buffer.from('not json'), release));
 });
 
 test('secrets typed in the Archil console survive releases and rollbacks and never reach the record or status', async (t) => {
