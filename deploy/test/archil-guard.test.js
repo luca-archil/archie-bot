@@ -1120,6 +1120,53 @@ test('secrets input: hidden prompts re-ask a malformed value, and the one-time f
   await assert.rejects(fetch(`http://127.0.0.1:${port}/`), 'closed after one use');
   await assert.rejects(secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'abcd1234ef', timeoutMs: 20, log: () => {} }), /timed out/);
 
+  // The page's script sends the form and stays put on a refusal: the answer names the field to type again, never a value.
+  const kept = [];
+  const keptForm = secretsFromForm(names, check, { port: 0, host: '127.0.0.1', code: 'abcd1234ef', makeable: ['A'], log: (l) => kept.push(l) });
+  await new Promise((r) => setTimeout(r, 50));
+  const keptAt = `http://127.0.0.1:${Number(/port (\d+)/.exec(kept[0])[1])}/`;
+  const shown = await fetch(keptAt);
+  const html = await shown.text();
+  const nonce = /script-src 'nonce-([^']+)'/.exec(shown.headers.get('content-security-policy'))[1];
+  assert.match(shown.headers.get('content-security-policy'), /connect-src 'self'/);
+  const script = new RegExp(`<script nonce="${nonce.replace(/[+/=]/g, (c) => `\\${c}`)}">([\\s\\S]*)</script>`).exec(html)?.[1];
+  assert.ok(script, 'the script carries the nonce the policy allows');
+  assert.doesNotThrow(() => new Function(script), 'the script parses');
+  // Run the script against a stand-in page: a refusal empties only the named field; the make button fills in a key.
+  const field = (name, value) => ({ name, value, type: 'password', focused: false, focus() { this.focused = true; } });
+  const inputs = { code: field('code', 'abcd1234ef'), A: field('A', 'typed-a'), B: field('B', 'typed-b') };
+  const handlers = {};
+  const sendButton = { disabled: false };
+  const makeButton = { dataset: { make: 'A' }, addEventListener: (_, fn) => { handlers.make = fn; } };
+  const formEl = { elements: { namedItem: (n) => inputs[n] }, querySelector: () => sendButton, addEventListener: (_, fn) => { handlers.submit = fn; }, remove() { this.removed = true; } };
+  const noteEl = { textContent: '' };
+  const madeNote = { hidden: true };
+  let reply = { field: 'B', note: 'B again' };
+  const doc = { querySelector: () => formEl, querySelectorAll: () => [makeButton], getElementById: (id) => (id === 'note' ? noteEl : madeNote) };
+  new Function('document', 'fetch', 'FormData', 'crypto', 'btoa', script)(doc, async () => ({ json: async () => reply }), function FormData() {}, crypto, btoa);
+  await handlers.submit({ preventDefault() {} });
+  assert.deepEqual([inputs.code.value, inputs.A.value, inputs.B.value, inputs.B.focused, noteEl.textContent, sendButton.disabled], ['abcd1234ef', 'typed-a', '', true, 'B again', false]);
+  handlers.make();
+  assert.match(inputs.A.value, /^[A-Za-z0-9+/]{43}=$/);
+  assert.equal(madeNote.hidden, false);
+  reply = { note: 'Received.', closed: true };
+  await handlers.submit({ preventDefault() {} });
+  assert.ok(formEl.removed, 'a sent form leaves the page');
+  assert.match(html, /data-make="A"/);
+  assert.doesNotMatch(html, /data-make="B"/);
+  const made = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+  assert.match(made, /^[A-Za-z0-9+/]{43}=$/, 'a key made the way the page makes it has the form the vault key check wants');
+  const ask = async (body) => { const r = await fetch(keptAt, { method: 'POST', headers: { accept: 'application/json' }, body: new URLSearchParams(body) }); return [r.status, r.headers.get('content-type'), await r.text()]; };
+  const [wrongStatus, wrongType, wrong] = await ask({ code: 'wrong-code', A: 'good-a', B: 'good-b' });
+  assert.deepEqual([wrongStatus, wrongType, JSON.parse(wrong).field], [403, 'application/json', 'code']);
+  const [badStatus, , badAnswer] = await ask({ code: 'abcd1234ef', A: 'good-a', B: 'bad' });
+  assert.deepEqual([badStatus, JSON.parse(badAnswer).field], [400, 'B']);
+  assert.match(JSON.parse(badAnswer).note, /other entries are still here/);
+  assert.doesNotMatch(wrong + badAnswer, /good|"bad|bad"/, 'no value in an answer');
+  const [okStatus, , okAnswer] = await ask({ code: 'abcd1234ef', A: 'good-a', B: 'good-b' });
+  assert.deepEqual([okStatus, JSON.parse(okAnswer).closed], [200, true]);
+  assert.deepEqual(await keptForm, { A: 'good-a', B: 'good-b' });
+
   // Without a code given, the form makes a fresh random one and writes it only to the runner's log.
   const { newFormCode } = await import('../secret-input.js');
   assert.notEqual(newFormCode(), newFormCode());

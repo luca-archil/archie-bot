@@ -34,7 +34,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
       if (action === 'secrets') {
         const check = (secrets) => liveSecretProblem(secrets, cfg);
         const secrets = formPort === undefined ? await secretsFromTerminal(LIVE_SECRETS, check)
-          : await secretsFromForm(LIVE_SECRETS, check, { port: formPort });
+          : await secretsFromForm(LIVE_SECRETS, check, { port: formPort, makeable: ['ARCHIE_VAULT_KEY'] });
         return deployment.setSecrets(secrets);
       }
       if (action === 'diagnose') return deployment.diagnose(imageId);
