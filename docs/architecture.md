@@ -225,7 +225,10 @@ interval (e.g. 15 min free, 1 min paid).
   Until its removal is confirmed, Claude isn't used in that sandbox.
 - **Hard gate:** sign-in, check and API keys are refused unless the user's own sandbox was made from
   `ARCHIE_GATE_PASSED_IMAGE_ID`. We record each sandbox's image when we create it. An unset value or a new image closes
-  them, and a sandbox from an older image has to be replaced first (its disks stay).
+  them, and a sandbox from an older image has to be replaced first (its disks stay). The release settings accept the
+  ids in `GATE_PASSED_IMAGE_IDS` (deploy/archil-plan.js): newest first, the older one kept for rollback, both variables
+  the same one. The live service's environment changes only through the `secrets` action (it resends the full
+  environment, and Archil reads never return env, so nothing narrower is safe); `update` sends image and command only.
 
 ### Slack (`apps/gateway`, `apps/worker`, `packages/slack`, step 6)
 
