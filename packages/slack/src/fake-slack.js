@@ -6,7 +6,7 @@ import { createHmac, randomBytes } from 'node:crypto';
  * allowed: who archie may hear and answer, for createSlack({ ...fake }). Unless `strangers`, whoever the fake makes
  * something for is added to it, as if they were on the list; admit() adds others.
  */
-export function createFakeSlack({ allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
+export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize', 'im:history', 'im:write'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
   const messages = []; // { channel, ts, thread, text, only?, blocks?, edits }
   const calls = [];
   let n = 0;
@@ -19,6 +19,7 @@ export function createFakeSlack({ allowed = [], strangers = false, appId = 'A1',
   const admit = (...users) => { for (const u of users) if (u && !allowed.includes(`slack:${u}`)) allowed.push(`slack:${u}`); };
   const known = (user) => { if (!strangers) admit(user); };
   const slack = {
+    scopes, // granted to the install; sent back in x-oauth-scopes, and a customized post without chat:write.customize is refused
     admit,
     appId, teamId, allowed, signingSecret, botToken, messages, calls, sign, ts,
     /** Texts posted in a channel (or a person's DM, "D<user>"), as they read now. */
@@ -41,12 +42,16 @@ export function createFakeSlack({ allowed = [], strangers = false, appId = 'A1',
       const method = url.replace('https://slack.com/api/', '');
       const body = JSON.parse(init.body);
       calls.push([method, body]);
-      const answer = (x, status = 200, headers = {}) => new Response(JSON.stringify(x), { status, headers });
+      const answer = (x, status = 200, headers = {}) => new Response(JSON.stringify(x), { status, headers: { 'x-oauth-scopes': slack.scopes.join(','), ...headers } });
       if (init.headers.authorization !== `Bearer ${botToken}`) return answer({ ok: false, error: 'invalid_auth' });
       if (busy > 0) { busy--; return answer({ ok: false, error: 'ratelimited' }, 429, { 'retry-after': '0' }); }
+      if (method === 'auth.test') return answer({ ok: true, team_id: teamId, user_id: botUserId });
       if (method === 'conversations.open') return answer({ ok: true, channel: { id: `D${body.users}` } });
       if (method === 'chat.postMessage' || method === 'chat.postEphemeral') {
-        const m = { channel: body.channel, ts: ts(), thread: body.thread_ts ?? null, text: body.text, edits: [], ...(body.user ? { only: body.user } : {}), ...(body.blocks ? { blocks: body.blocks } : {}) };
+        if ((body.username || body.icon_emoji) && !slack.scopes.includes('chat:write.customize')) {
+          return answer({ ok: false, error: 'missing_scope', needed: 'chat:write.customize', provided: slack.scopes.join(',') });
+        }
+        const m = { channel: body.channel, ts: ts(), thread: body.thread_ts ?? null, text: body.text, edits: [], ...(body.user ? { only: body.user } : {}), ...(body.blocks ? { blocks: body.blocks } : {}), ...(body.username ? { from: body.username, icon: body.icon_emoji } : {}) };
         messages.push(m);
         return answer({ ok: true, ts: m.ts });
       }

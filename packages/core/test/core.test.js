@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadConfig, allowList, assertImplements, SURFACE_METHODS, PROVIDER_METHODS } from '@archie/core';
+import { loadConfig, allowList, assertImplements, SURFACE_METHODS, PROVIDER_METHODS, botIdentity, defaultIcon, ICON } from '@archie/core';
 
 test('loadConfig: defaults and undecided inputs reported as missing', () => {
   const c = loadConfig({});
@@ -72,4 +72,13 @@ test('profile writes are off unless ARCHIE_PROFILE_WRITES is on', () => {
   assert.equal(loadConfig({ ARCHIE_PROFILE_WRITES: 'off' }).profileWrites, false);
   assert.equal(loadConfig({ ARCHIE_PROFILE_WRITES: 'on' }).profileWrites, true);
   assert.throws(() => loadConfig({ ARCHIE_PROFILE_WRITES: 'yes' }), /ARCHIE_PROFILE_WRITES must be on or off/);
+});
+
+test('a bot\'s identity: its name, and its icon or one picked from its name, the same each time', () => {
+  assert.equal(defaultIcon('notes'), defaultIcon('notes'));
+  assert.ok(new Set(['notes', 'research', 'groceries', 'news', 'mail', 'tasks'].map(defaultIcon)).size > 1, 'names get different icons');
+  for (const name of ['notes', 'ü', '']) assert.match(defaultIcon(name), ICON);
+  assert.deepEqual(botIdentity({ name: 'notes', icon: 'owl' }), { name: 'notes', icon: 'owl' });
+  assert.deepEqual(botIdentity({ name: 'notes', icon: null }), { name: 'notes', icon: defaultIcon('notes') });
+  assert.deepEqual(botIdentity({ name: 'notes', icon: ':owl:' }), { name: 'notes', icon: defaultIcon('notes') });
 });

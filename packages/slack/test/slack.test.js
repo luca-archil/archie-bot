@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assertImplements, SURFACE_METHODS } from '@archie/core';
+import { assertImplements, SURFACE_METHODS, botIdentity } from '@archie/core';
 import { createSlack, NotFromSlack, split } from '../src/index.js';
 import { createFakeSlack } from '../src/fake-slack.js';
 
@@ -119,6 +119,111 @@ test('slack: posts in a channel, and cards whose buttons go when they are edited
   assert.deepEqual(slack.answer('a <b>'), { response_type: 'ephemeral', text: 'a &lt;b&gt;' });
 });
 
+test('slack: a bot\'s messages show "archie · name" and its icon once the install has the scope; archie\'s own, and edits, show archie', async () => {
+  const fake = createFakeSlack({ allowed: ['slack:U7'] });
+  const slack = createSlack({ ...fake, fetch: fake.fetch });
+  const as = botIdentity({ name: 'notes', icon: null });
+  await slack.post({ channelId: 'C7', as }, 'first');
+  assert.equal(fake.messages.at(-1).from, 'archie · notes', 'auth.test showed the scope before the first post');
+  assert.deepEqual(fake.calls.map(([method]) => method), ['auth.test', 'chat.postMessage']);
+  const reply = await slack.reply({ channelId: 'C7', threadId: '1.0', as }, 'hi');
+  const m = fake.messages.at(-1);
+  assert.deepEqual([m.from, m.icon], ['archie · notes', `:${as.icon}:`]);
+  await slack.post({ channelId: 'C7', as: { name: 'research', icon: 'owl' } }, 'x');
+  assert.deepEqual([fake.messages.at(-1).from, fake.messages.at(-1).icon], ['archie · research', ':owl:']);
+  await slack.dm({ externalUserId: 'U7', as }, 'x');
+  await slack.card({ externalUserId: 'U7', as }, 'x', [{ action: 'a', label: 'A' }]);
+  assert.ok(fake.messages.slice(-2).every((x) => x.from === 'archie · notes'));
+  await slack.post({ channelId: 'C7', as: { name: 'odd', icon: ':x: <@U1>' } }, 'x');
+  assert.deepEqual([fake.messages.at(-1).from, fake.messages.at(-1).icon], ['archie · odd', undefined], 'an icon that is not an emoji name is left out');
+  await slack.post({ channelId: 'C7' }, 'archie');
+  assert.equal(fake.messages.at(-1).from, undefined);
+  await slack.edit(reply, 'edited');
+  assert.equal(m.from, 'archie · notes', 'an edit keeps who wrote it');
+  // Names that look like Slack, archie or a person still show behind the prefix, cut to Slack's 80 characters.
+  for (const name of ['slackbot', 'archie', 'luca', 'Slackbot', 'x'.repeat(100)]) {
+    await slack.post({ channelId: 'C7', as: { name, icon: 'owl' } }, 'x');
+    const from = fake.messages.at(-1).from;
+    assert.ok(from.startsWith('archie · ') && from.length <= 80, from);
+  }
+});
+
+test('slack: without chat:write.customize bots\' messages go out as archie, and a refusal for that scope is followed by an ordinary reply', async () => {
+  const fake = createFakeSlack({ scopes: ['chat:write', 'im:history', 'im:write'] });
+  const slack = createSlack({ ...fake, fetch: fake.fetch });
+  const as = { name: 'notes', icon: 'owl' };
+  await slack.post({ channelId: 'C7', as }, 'a');
+  await slack.post({ channelId: 'C7', as }, 'b');
+  assert.deepEqual(fake.calls.map(([method]) => method), ['auth.test', 'chat.postMessage', 'chat.postMessage'], 'asked once');
+  assert.deepEqual(fake.messages.map((x) => [x.text, x.from]), [['a', undefined], ['b', undefined]]);
+  assert.equal(fake.calls.some(([, body]) => body.username), false, 'no customized post is tried without the scope');
+
+  // The scope is granted, then taken away: the refused post left nothing, the check runs, and archie posts instead.
+  fake.scopes.push('chat:write.customize');
+  await slack.post({ channelId: 'C7' }, 'c');
+  fake.scopes.splice(fake.scopes.indexOf('chat:write.customize'), 1);
+  let checks = 0;
+  await slack.post({ channelId: 'C7', as }, 'd', { check: () => { checks++; } });
+  assert.equal(checks, 1);
+  assert.deepEqual(fake.messages.slice(-1).map((x) => [x.text, x.from]), [['d', undefined]]);
+  assert.equal(fake.messages.filter((x) => x.text === 'd').length, 1);
+  const tries = fake.calls.length;
+  await slack.post({ channelId: 'C7', as }, 'e');
+  assert.equal(fake.calls.length, tries + 1, 'customization stays off after the refusal');
+
+  // A check that stops the retry stops it; nothing is posted twice.
+  fake.scopes.push('chat:write.customize');
+  await slack.post({ channelId: 'C7' }, 'f');
+  fake.scopes.splice(fake.scopes.indexOf('chat:write.customize'), 1);
+  await assert.rejects(slack.post({ channelId: 'C7', as }, 'g', { check: () => { throw new Error('claim lost'); } }), /claim lost/);
+  assert.equal(fake.messages.some((x) => x.text === 'g'), false);
+});
+
+test('slack: the scope probe is shared and made once, and a claim lost while it waits stops the post', async () => {
+  const fake = createFakeSlack();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let probes = 0;
+  const fetch = async (url, init) => {
+    if (url.endsWith('/auth.test')) { probes++; await held; return new Response('{"ok":false,"error":"internal_error"}', { status: 500 }); }
+    return fake.fetch(url, init);
+  };
+  const slack = createSlack({ ...fake, fetch });
+  const as = { name: 'n', icon: 'owl' };
+  let lost = false;
+  const posts = [
+    slack.post({ channelId: 'C7', as }, 'kept', { check: () => {} }),
+    slack.post({ channelId: 'C7', as }, 'dropped', { check: () => { if (lost) throw new Error('claim lost'); } }),
+  ];
+  lost = true;
+  release();
+  const [kept, dropped] = await Promise.allSettled(posts);
+  assert.equal(kept.status, 'fulfilled');
+  assert.match(String(dropped.reason), /claim lost/);
+  assert.deepEqual(fake.messages.map((m) => [m.text, m.from]), [['kept', undefined]], 'a failed probe means archie, and nothing for the lost claim');
+  await slack.post({ channelId: 'C7', as }, 'again');
+  assert.equal(probes, 1, 'a failed probe is not repeated');
+  assert.equal(fake.messages.at(-1).from, 'archie · n', 'the post answer\'s header turned customization on');
+});
+
+test('slack: a refusal for another scope, or without saying which, is not retried as archie', async () => {
+  const fake = createFakeSlack();
+  const answers = [{ ok: false, error: 'missing_scope', needed: 'chat:write.public' }, { ok: false, error: 'missing_scope' }];
+  let warmed = false;
+  const fetch = async (url, init) => {
+    if (warmed && JSON.parse(init.body).username) return new Response(JSON.stringify(answers.shift()), { headers: { 'x-oauth-scopes': fake.scopes.join(',') } });
+    return fake.fetch(url, init);
+  };
+  const slack = createSlack({ ...fake, fetch });
+  await slack.post({ channelId: 'C7' }, 'warm');
+  warmed = true;
+  for (let i = 0; i < 2; i++) {
+    const before = fake.messages.length;
+    await assert.rejects(slack.post({ channelId: 'C7', as: { name: 'n', icon: 'owl' } }, 'x'), /missing_scope/);
+    assert.equal(fake.messages.length, before);
+  }
+});
+
 test('split: long replies are cut at words or lines, nothing is lost, characters stay whole', () => {
   assert.deepEqual(split(''), ['']);
   const words = Array.from({ length: 3000 }, (_, i) => `w${i}`).join(' ');
@@ -145,9 +250,19 @@ test('slack: archie never starts a direct message with someone who is not on the
 test('slack: the manifest asks for direct messages, mentions and the command, and nothing that reads channels', async () => {
   const { readFile } = await import('node:fs/promises');
   const m = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'chat:write', 'commands', 'im:history', 'im:write']);
+  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'chat:write', 'chat:write.customize', 'commands', 'im:history', 'im:write']);
   assert.deepEqual([...m.settings.event_subscriptions.bot_events].sort(), ['app_mention', 'message.im']);
   assert.deepEqual(m.features.slash_commands.map((c) => [c.command, c.url]), [['/archie', 'https://<archie-address>/slack/commands']]);
+});
+
+test('slack: the DM-only manifest (the approved company install) asks for direct messages and bot names, and nothing more', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const m = JSON.parse(await readFile(new URL('../manifest-dm.json', import.meta.url), 'utf8'));
+  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['chat:write', 'chat:write.customize', 'im:history', 'im:write']);
+  assert.equal(m.oauth_config.scopes.user, undefined);
+  assert.deepEqual(m.settings.event_subscriptions.bot_events, ['message.im']);
+  assert.equal(m.features.slash_commands, undefined);
+  assert.equal(m.settings.org_deploy_enabled, false);
 });
 
 test('slack: archie writes in channels it is in, but never joins or lists channels', async () => {
@@ -162,6 +277,6 @@ test('slack: archie writes in channels it is in, but never joins or lists channe
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
   const called = new Set([...source.matchAll(/call\('([a-zA-Z.]+)'/g)].map((x) => x[1]));
-  for (const method of called) assert.ok(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open'].includes(method), method);
+  for (const method of called) assert.ok(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test'].includes(method), method);
   assert.doesNotMatch(source, /conversations\.join|conversations\.list|users\.conversations/);
 });

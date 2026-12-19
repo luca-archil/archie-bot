@@ -6,6 +6,7 @@
 // person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
+import { botIdentity } from '@archie/core';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
@@ -104,7 +105,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home. */
   const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted,
-    coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to"`;
+    coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
+    (SELECT jsonb_build_object('name', name, 'icon', icon) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
   const post = (to, text, claim) => surfaces[to.surface][to.threadId ? 'reply' : to.channelId ? 'post' : 'dm'](to, text, claim);
 
   async function takeRun() {
@@ -144,7 +146,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
 
   async function doRun(run, claim) {
-    const { to } = run;
+    // Everything posted for a bot's run, its notices too, shows "archie · <bot name>" and the bot's icon where the
+    // surface can (Slack, once the install has chat:write.customize); the prefix keeps it plainly archie's.
+    const to = run.bot ? { ...run.to, as: botIdentity(run.bot) } : run.to;
     const asked = !!run.reply_to;
     const surface = surfaces[to.surface];
     if (!surface || !await isInvited(db, run.user_id, allowed)) {
