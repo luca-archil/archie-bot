@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -41,6 +41,11 @@ export async function startWorld({ people }) {
   let watching = null; // see crashWhen
   const happened = () => watching?.();
   const base = await mkdtemp(path.join(tmpdir(), 'archie-e2e-'));
+  // This machine has no service limit to read, so the picture memory check reads a stand-in: a large limit, little in use.
+  const cgroup = path.join(base, 'cgroup');
+  await mkdir(cgroup);
+  await writeFile(path.join(cgroup, 'memory.max'), String(16 * 1024 ** 3));
+  await writeFile(path.join(cgroup, 'memory.current'), String(100 * 1024 ** 2));
   const database = await startDatabase(happened);
   const db = await connect(database.url);
   await migrateUp(db);
@@ -55,7 +60,7 @@ export async function startWorld({ people }) {
   };
   // Nothing from this machine's environment goes in, so a real key here can't reach the app.
   const env = {
-    PATH: process.env.PATH, AVATAR_MEMORY_MB: '16384', HOME: base, PORT: String(port), ARCHIE_WEB_URL: origin, DATABASE_URL: database.url,
+    PATH: process.env.PATH, AVATAR_CGROUP_DIR: cgroup, HOME: base, PORT: String(port), ARCHIE_WEB_URL: origin, DATABASE_URL: database.url,
     ARCHIL_API_KEY: secrets.archil, ARCHIL_REGION: 'aws-us-east-1', ARCHIE_SANDBOX_IMAGE_ID: archil.imageId, ARCHIE_GATE_PASSED_IMAGE_ID: archil.imageId,
     SLACK_APP_ID: slack.appId, SLACK_TEAM_ID: slack.teamId, SLACK_CLIENT_ID: 'slack-client', SLACK_CLIENT_SECRET: secrets.slackClient,
     SLACK_SIGNING_SECRET: secrets.slackSigning, SLACK_BOT_TOKEN: secrets.slackBot,

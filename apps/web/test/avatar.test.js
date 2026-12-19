@@ -5,7 +5,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
 import { createServer } from 'node:http';
-import { processAvatar, ImageRefused, RUNNING, WAITING, memoryBudget, memoryRoom, DECODE_MB, OTHERS_MB } from '../src/avatar.js';
+import { processAvatar, ImageRefused, RUNNING, WAITING, memoryBudget, memoryRoom, DECODE_MB } from '../src/avatar.js';
 import { PIXELS_MAX } from '../src/avatar-core.js';
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -112,22 +112,22 @@ test('avatar: a decode starts only when its memory fits inside the service limit
   const mb = 1048576;
   assert.equal(await processAvatar(good(), { room: () => false }).then(() => 'ok', (e) => e.code), 'no_room');
   assert.equal(await processAvatar(good(), { room: () => true }).then(() => 'ok', (e) => e.code), 'ok');
-  // The limit comes from the container if it has one, then AVATAR_MEMORY_MB; the smaller wins; none known means no pictures.
+  // The limit and the use both come from the container's own files; the env can only tighten the limit; anything unread is closed.
   const read = (map) => (f) => { if (f in map) return map[f]; throw new Error('none'); };
   const v2 = (limit, current) => ({ '/sys/fs/cgroup/memory.max': String(limit * mb), '/sys/fs/cgroup/memory.current': String(current * mb) });
   assert.deepEqual(memoryBudget({}, read({})), { cap: null, used: null });
-  assert.equal(memoryRoom(memoryBudget({}, read({})), 10 * mb), false, 'nothing known: closed');
-  assert.deepEqual(memoryBudget({ AVATAR_MEMORY_MB: '1536' }, read({})), { cap: 1536 * mb, used: null });
+  assert.equal(memoryRoom(memoryBudget({}, read({})), 10 * mb), false, 'nothing readable: closed');
+  assert.equal(memoryRoom(memoryBudget({ AVATAR_MEMORY_MB: '4096' }, read({})), 10 * mb), false, 'the env alone is not a reading');
+  assert.equal(memoryRoom(memoryBudget({}, read({ '/sys/fs/cgroup/memory.max': String(2048 * mb) })), 10 * mb), false, 'a limit without a reading of use: closed');
+  assert.equal(memoryRoom(memoryBudget({}, read({ '/sys/fs/cgroup/memory.current': String(100 * mb) })), 10 * mb), false, 'use without a limit: closed');
   assert.deepEqual(memoryBudget({}, read(v2(2048, 900))), { cap: 2048 * mb, used: 900 * mb });
-  assert.equal(memoryBudget({ AVATAR_MEMORY_MB: '4096' }, read(v2(2048, 900))).cap, 2048 * mb);
-  assert.equal(memoryBudget({ AVATAR_MEMORY_MB: '1024' }, read(v2(2048, 900))).cap, 1024 * mb);
-  assert.equal(memoryBudget({}, read({ '/sys/fs/cgroup/memory.max': 'max\n' })).cap, null, '"max" means no limit');
-  assert.equal(memoryBudget({}, read({ '/sys/fs/cgroup/memory/memory.limit_in_bytes': String(2048 * mb), '/sys/fs/cgroup/memory/memory.usage_in_bytes': String(500 * mb) })).used, 500 * mb, 'cgroup v1');
+  assert.equal(memoryBudget({ AVATAR_MEMORY_MB: '4096' }, read(v2(2048, 900))).cap, 2048 * mb, 'the env can not raise it');
+  assert.equal(memoryBudget({ AVATAR_MEMORY_MB: '1024' }, read(v2(2048, 900))).cap, 1024 * mb, 'but can lower it');
+  assert.equal(memoryBudget({}, read({ '/sys/fs/cgroup/memory.max': 'max\n', '/sys/fs/cgroup/memory.current': String(900 * mb) })).cap, null, '"max" means no limit');
+  assert.deepEqual(memoryBudget({}, read({ '/sys/fs/cgroup/memory/memory.limit_in_bytes': String(2048 * mb), '/sys/fs/cgroup/memory/memory.usage_in_bytes': String(500 * mb) })), { cap: 2048 * mb, used: 500 * mb }, 'cgroup v1');
+  assert.deepEqual(memoryBudget({ AVATAR_CGROUP_DIR: '/x' }, read({ '/x/memory.max': String(1024 * mb), '/x/memory.current': String(10 * mb) })), { cap: 1024 * mb, used: 10 * mb }, 'another place');
   // The container's own count includes the gateway and the worker: 2 GiB with 1200 MB in use has no room (1200 + 300 is over 70%), 600 MB in use has.
   assert.equal(memoryRoom(memoryBudget({}, read(v2(2048, 1200))), 100 * mb), false);
   assert.equal(memoryRoom(memoryBudget({}, read(v2(2048, 600))), 100 * mb), true);
-  // With only AVATAR_MEMORY_MB: this process plus the others' ${OTHERS_MB} MB.
-  assert.equal(memoryRoom({ cap: 2048 * mb, used: null }, 300 * mb), true, 'about 700 + 300 under 1433');
-  assert.equal(memoryRoom({ cap: 2048 * mb, used: null }, 800 * mb), false, `800 + ${OTHERS_MB} + ${DECODE_MB} is over 70%`);
-  assert.equal(memoryRoom({ cap: 512 * mb, used: null }, 10 * mb), false, `one decode of ${DECODE_MB} MB doesn't fit in 512 MB`);
+  assert.equal(memoryRoom({ cap: 400 * mb, used: 10 * mb }, 10 * mb), false, `one decode of ${DECODE_MB} MB doesn't fit in 400 MB`);
 });

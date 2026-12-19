@@ -21,33 +21,31 @@ const MEMORY_MB = 128;
 /**
  * Whether a decode may start. The web process shares its container with the gateway and the worker, so the whole container's
  * memory counts, not this process's alone:
- *  - the limit is the container's own (cgroup v2 memory.max or v1 limit), or AVATAR_MEMORY_MB, whichever is smaller;
- *  - what is in use is the container's own count (memory.current / memory.usage_in_bytes); where there is none, this process's
- *    memory plus OTHERS_MB for the programs beside it;
+ *  - the limit is the container's own (cgroup v2 memory.max or v1 limit_in_bytes); AVATAR_MEMORY_MB can only make it smaller;
+ *  - what is in use is the container's own count (memory.current or usage_in_bytes), which includes the gateway and worker;
  *  - a decode (DECODE_MB, budgeted) starts only if use plus it stays under 70% of the limit.
- * With no limit known at all, no picture is taken (fails closed): set AVATAR_MEMORY_MB, or run in a container with a limit.
+ * If the limit or the usage can't be read, no picture is taken (fails closed): a guess is never put in place of a reading.
+ * AVATAR_CGROUP_DIR points at another place for these files (the tests use it); it is not set in production.
  */
 export const DECODE_MB = 300;
-export const OTHERS_MB = 400;
 const MB = 1048576;
-const CGROUPS = [['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory.current'], ['/sys/fs/cgroup/memory/memory.limit_in_bytes', '/sys/fs/cgroup/memory/memory.usage_in_bytes']];
+const files = (dir) => [[`${dir}/memory.max`, `${dir}/memory.current`], [`${dir}/memory/memory.limit_in_bytes`, `${dir}/memory/memory.usage_in_bytes`]];
 const number = (text) => { const n = Number(String(text).trim()); return Number.isFinite(n) && n > 0 && n < 2 ** 50 ? n : null; };
 export function memoryBudget(env = process.env, read = (f) => readFileSync(f, 'utf8')) {
   const attempt = (f) => { try { return number(read(f)); } catch { return null; } };
   let cap = null;
   let used = null;
-  for (const [limit, current] of CGROUPS) {
-    const l = attempt(limit);
-    if (l) { cap = l; used = attempt(current); break; }
+  for (const [limit, current] of files(env.AVATAR_CGROUP_DIR || '/sys/fs/cgroup')) {
+    const l = attempt(limit); const u = attempt(current);
+    if (l && u) { cap = l; used = u; break; }
   }
   const set = number(env.AVATAR_MEMORY_MB);
-  if (set && (!cap || set * MB < cap)) { cap = set * MB; }
+  if (cap && set && set * MB < cap) cap = set * MB; // may tighten, never replaces a reading
   return { cap, used };
 }
 export function memoryRoom(budget = memoryBudget(), rss = process.memoryUsage().rss) {
-  if (!budget.cap) return false;
-  const used = budget.used ?? rss + OTHERS_MB * MB;
-  return Math.max(used, rss) + DECODE_MB * MB <= budget.cap * 0.7;
+  if (!budget.cap || !budget.used) return false;
+  return Math.max(budget.used, rss) + DECODE_MB * MB <= budget.cap * 0.7;
 }
 
 let running = 0;
