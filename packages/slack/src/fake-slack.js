@@ -4,9 +4,10 @@ import { createHmac, randomBytes } from 'node:crypto';
 
 /**
  * allowed: who archie may hear and answer, for createSlack({ ...fake }). Unless `strangers`, whoever the fake makes
- * something for is added to it, as if they were on the list; admit() adds others.
+ * something for is added to it, as if they were on the list; admit() adds others. channels: for createSlack, so tests
+ * can show answers to mentions, which live archie gives only once Luca allows them.
  */
-export function createFakeSlack({ allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
+export function createFakeSlack({ allowed = [], strangers = false, channels = true, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
   const messages = []; // { channel, ts, thread, text, only?, blocks?, edits }
   const calls = [];
   let n = 0;
@@ -20,7 +21,7 @@ export function createFakeSlack({ allowed = [], strangers = false, appId = 'A1',
   const known = (user) => { if (!strangers) admit(user); };
   const slack = {
     admit,
-    appId, teamId, allowed, signingSecret, botToken, messages, calls, sign, ts,
+    appId, teamId, allowed, channels, signingSecret, botToken, messages, calls, sign, ts,
     /** Texts posted in a channel (or a person's DM, "D<user>"), as they read now. */
     texts: (channel, thread) => messages.filter((m) => m.channel === channel && (!thread || m.thread === thread)).map((m) => unescape(m.text)),
     /** The next `times` calls are told to slow down. */

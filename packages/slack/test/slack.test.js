@@ -149,3 +149,28 @@ test('slack: the manifest asks only for what direct messages need', async () => 
   assert.deepEqual(m.settings.event_subscriptions.bot_events, ['message.im']);
   assert.equal(m.features.slash_commands, undefined, 'no command');
 });
+
+test('slack: invited into a channel, archie still writes nothing there, and never joins or lists channels (rule 6)', async () => {
+  const fake = createFakeSlack({ allowed: ['slack:ULUCA'], strangers: true, channels: false });
+  const slack = createSlack({ ...fake, fetch: fake.fetch });
+  for (const channelId of ['C1', 'G1', 'Dlower', 'D1 C1', '', undefined]) {
+    const to = { channelId, threadId: '1.1', externalUserId: 'ULUCA' };
+    await assert.rejects(slack.post(to, 'a trigger fired'), (e) => e.refused === true);
+    await assert.rejects(slack.reply(to, 'an answer'), (e) => e.refused === true);
+    if (channelId) await assert.rejects(slack.card(to, 'ok?', [{ action: 'yes', label: 'Yes' }]), (e) => e.refused === true);
+    await assert.rejects(slack.edit({ channelId, messageId: '1.1' }, 'changed'), (e) => e.refused === true);
+    await assert.rejects(slack.whisper(to, 'just you'), (e) => e.refused === true);
+  }
+  assert.deepEqual([fake.calls.length, fake.messages.length], [0, 0], 'Slack was not even asked');
+  await slack.post({ channelId: 'DULUCA' }, 'in the DM');
+  assert.deepEqual(fake.texts('DULUCA'), ['in the DM']);
+  const quiet = createSlack({ ...fake, signingSecret: fake.signingSecret, fetch: fake.fetch });
+  const heard = (r) => quiet.receive({ headers: r.headers, raw: Buffer.from(r.body) });
+  assert.equal(await heard(fake.mention('ULUCA', 'hi')), null, 'a mention is not even heard');
+  assert.ok(await heard(fake.dmFrom('ULUCA', 'hi')), 'a DM is');
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+  const called = [...source.matchAll(/call\('([\w.]+)'/g)].map((m) => m[1]).sort();
+  assert.deepEqual([...new Set(called)], ['chat.postEphemeral', 'chat.postMessage', 'chat.update', 'conversations.open']);
+  assert.doesNotMatch(source, /\.join'|\.list'|users\.conversations/, 'no joining or listing channels');
+});

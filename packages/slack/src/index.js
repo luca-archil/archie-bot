@@ -19,13 +19,20 @@ const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
+/** The Slack methods archie uses: no join, no channel lists. */
+const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open']);
+/** A direct message's id; channels start with C, private ones and group DMs with G. */
+const DM = /^D[A-Z0-9]+$/;
+const CHANNEL = /^[CDG][A-Z0-9]+$/;
+
 /**
- * One app in one workspace. archie is never unprompted (rule 6, Luca, Dec 19): it answers where it was spoken to, and
- * the only people it may start a direct message with are those on ARCHIE_ALLOWED_PEOPLE. It never joins a channel.
- * @param {{ appId: string, teamId: string, allowed: readonly string[], signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
- *   allowed: config.allowed, like ['slack:U0123ABC']; the gateway needs both secrets, the worker only the token
+ * One app in one workspace. archie is never unprompted (rule 6, Luca, Dec 19): while the manifest is DM-only it writes only in
+ * direct messages, even in a channel someone invited it to, and the only people it may start a direct message with are
+ * those on ARCHIE_ALLOWED_PEOPLE. It never joins or lists channels.
+ * @param {{ appId: string, teamId: string, allowed: readonly string[], channels?: boolean, signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
+ *   allowed: config.allowed, like ['slack:U0123ABC']; channels: may answer in channels too, off until Luca allows mentions; the gateway needs both secrets, the worker only the token
  */
-export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now }) {
+export function createSlack({ appId, teamId, allowed, channels = false, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now }) {
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
   if (!Array.isArray(allowed)) throw new TypeError('Slack needs the list of allowed people');
 
@@ -55,6 +62,12 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
   /** check: called before it is sent again; stops that by throwing. */
   async function call(method, body, { check } = {}) {
     if (!botToken) throw new Error('no Slack bot token');
+    // Rule 6: archie never speaks unprompted. It only writes in direct messages, never in a channel it was invited to,
+    // and never joins or lists channels. When Luca allows mentions, answers in the mention's own thread come back here.
+    if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
+    if (method !== 'conversations.open' && !(channels ? CHANNEL : DM).test(body.channel ?? '')) {
+      throw Object.assign(new Error('Slack: archie only writes in direct messages'), { refused: true });
+    }
     for (let tries = 0; ; tries++) {
       const res = await fetch(`https://slack.com/api/${method}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
@@ -137,7 +150,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       if (body?.type !== 'event_callback' || body.api_app_id !== appId || body.team_id !== teamId || !e || !body.event_id) return null;
       // People's own new messages only: no bots (us included), edits, joins or other changes.
       const dm = e.type === 'message' && e.channel_type === 'im';
-      if ((!dm && e.type !== 'app_mention') || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
+      if ((!dm && (!channels || e.type !== 'app_mention')) || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
       // Someone from another company in a shared channel isn't a member of this workspace.
       if ([e.user_team, e.source_team, e.team].some((t) => t && t !== teamId)) return null;
       const self = (body.authorizations ?? []).find((a) => a?.is_bot)?.user_id;

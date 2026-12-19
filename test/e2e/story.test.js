@@ -40,11 +40,10 @@ const finished = (text, ms) => until(async () => {
 
 scenario('someone new gets a link in a direct message, and nothing else', {}, async () => {
   const from = w.slack.messages.length;
-  await w.deliver(w.slack.mention(SAM, 'hello there'));
+  await w.deliver(w.slack.dmFrom(SAM, 'hello there'));
   const dm = await w.heard(DM, /connect your account/, { from });
   assert.match(dm.text, new RegExp(`${w.origin}/#connect=`));
-  const hint = await w.heard('C1', /sent you a direct message/, { from });
-  assert.equal(hint.only, SAM, 'the channel does not see it');
+  assert.ok(w.slack.messages.slice(from).every((m) => m.channel === DM), 'only in their DM');
   assert.equal((await runs()).length, 0);
   assert.equal(w.archil.fake.sandboxes.size, 0, 'no machine before they sign in');
 });
@@ -111,13 +110,21 @@ scenario('each bot answers by its name and knows its own job', { base: true }, a
   await w.say(SAM, 'what is your job', /Which bot\?/);
 });
 
-scenario('in a channel, a bot answers in the thread and goes on from what was said there', {}, async () => {
+scenario('in a channel archie says nothing while the app is DM-only: a mention gets no answer and starts nothing', {}, async () => {
+  const before = (await runs()).length;
+  const from = w.slack.messages.length;
+  await w.deliver(w.slack.mention(SAM, 'notes are you in here'));
+  await new Promise((r) => { setTimeout(r, 2000); });
+  assert.deepEqual([w.slack.messages.length, (await runs()).length], [from, before]);
+});
+
+scenario('in a DM thread, a bot answers in the thread and goes on from what was said there', {}, async () => {
   const ask = async (text, expected, more) => {
     const from = w.slack.messages.length;
-    const sent = w.slack.mention(SAM, text, more);
+    const sent = w.slack.dmFrom(SAM, text, more);
     await w.deliver(sent);
     const thread = more?.thread_ts ?? JSON.parse(sent.body).event.ts;
-    return w.heard('C1', expected, { from, thread });
+    return w.heard(DM, expected, { from, thread });
   };
   const { thread } = await ask('notes the launch is on Friday', /notes here. You said: the launch is on Friday/);
   await ask('what did I say before', /the launch is on Friday/, { thread_ts: thread });
@@ -266,8 +273,7 @@ scenario('someone who is not on the list gets no link, no bot and no run', { nee
   const from = w.slack.messages.length;
   await w.say(STRANGER, 'hi', NOT_INVITED);
   await w.deliver(w.slack.mention(STRANGER, 'hello there'));
-  const hint = await w.heard('C1', NOT_INVITED, { from });
-  assert.equal(hint.only, STRANGER, 'the channel does not see it');
+  assert.ok(w.slack.messages.slice(from).every((m) => m.channel === `D${STRANGER}`), 'nothing in the channel');
   for (const text of ['new sneaky "Get in"', 'list']) assert.match(await w.command(STRANGER, text), NOT_INVITED);
   assert.ok(!w.slack.messages.slice(from).some((m) => /#connect=/.test(m.text)), 'no link');
 
