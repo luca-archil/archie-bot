@@ -17,10 +17,28 @@ test('a tool needs a public https address that is not one of ours', () => {
     ['https://127.0.0.1/', 'bad_address'], ['https://2130706433/', 'bad_address'], ['https://0x7f.1/', 'bad_address'], ['https://[::1]/', 'bad_address'], ['https://*.linear.app/', 'bad_address'],
     ['https://linear.app./', 'bad_address'], [`https://linear.app/${'a'.repeat(500)}`, 'bad_address'],
     ['https://api.anthropic.com/', 'reserved_address'], ['https://anthropic.com/', 'reserved_address'], ['https://claude.ai/', 'reserved_address'], ['https://platform.claude.com/', 'reserved_address'],
-    ['https://docs.archil.com/mcp', 'reserved_address'], ['https://API.GitHub.com/', 'reserved_address'], ['https://api.githubcopilot.com/mcp', 'reserved_address'], ['https://raw.githubusercontent.com/', 'reserved_address'],
+    ['https://docs.archil.com/mcp', 'reserved_address'], ['https://API.GitHub.com/', 'reserved_address'], ['https://raw.githubusercontent.com/', 'reserved_address'],
     ['https://app.archie.chat/', 'reserved_address'],
   ]) assert.equal(code(() => toolUrl(url, { reserved: ['archie.chat'] })), want, url);
   assert.equal(code(() => toolUrl('https://notgithub.com/')), null, 'only whole names count');
+});
+
+test('GitHub\'s MCP server is a tool, at exactly api.githubcopilot.com and nowhere else of GitHub\'s', () => {
+  assert.equal(toolUrl('https://api.githubcopilot.com/mcp/').href, 'https://api.githubcopilot.com/mcp/');
+  assert.equal(toolUrl('https://API.GitHubCopilot.com/mcp/').href, 'https://api.githubcopilot.com/mcp/');
+  for (const url of ['https://githubcopilot.com/mcp/', 'https://x.api.githubcopilot.com/mcp/', 'https://api.githubcopilot.com.githubcopilot.com/',
+    'https://copilot-proxy.githubcopilot.com/', 'https://api.individual.githubcopilot.com/mcp/', 'https://xn--pi-6kc.githubcopilot.com/',
+    'https://\u0430pi.githubcopilot.com/mcp/', 'https://api.github.com/', 'https://github.com/login/oauth']) {
+    assert.equal(code(() => toolUrl(url)), 'reserved_address', url);
+  }
+  for (const url of ['https://api.githubcopilot.com./mcp/', 'https://api.githubcopilot.com:443x/', 'https://api.githubcopilot.com:8443/mcp/']) {
+    assert.equal(code(() => toolUrl(url)), 'bad_address', url);
+  }
+  // A name that only looks like it is somebody else's, so it is an ordinary address, with nothing of GitHub's.
+  assert.equal(code(() => toolUrl('https://api.githubcopilot.com.evil.dev/mcp')), null);
+  assert.equal(code(() => toolUrl('https://api-githubcopilot.com/mcp')), null);
+  // archie's own names still win.
+  assert.equal(code(() => toolUrl('https://api.githubcopilot.com/mcp/', { reserved: ['githubcopilot.com'] })), 'reserved_address');
 });
 
 test('names and keys', () => {
@@ -72,4 +90,21 @@ test('an answer that is too long is dropped, and a redirect is not followed', as
   await assert.rejects(get('/long'), /too long/);
   assert.equal((await get('/moved')).status, 302);
   assert.deepEqual(asked, ['/ok', '/long', '/moved']);
+});
+
+test('every preset passes the same checks as a typed address, once each, and says how to connect', async () => {
+  const { PRESETS } = await import('../src/presets.js');
+  assert.ok(PRESETS.length >= 10 && PRESETS.length <= 15);
+  const hosts = new Set();
+  for (const p of PRESETS) {
+    assert.equal(toolName(p.name), p.name, p.name);
+    assert.equal(toolUrl(p.url).href, new URL(p.url).href, p.name);
+    assert.ok(['sign_in', 'key'].includes(p.how), p.name);
+    assert.equal(p.how === 'key', typeof p.key === 'string' && p.key.length > 20, `${p.name}: a key preset says where to make one`);
+    assert.ok(!hosts.has(new URL(p.url).hostname), `${p.name}: one per site`);
+    hosts.add(new URL(p.url).hostname);
+    assert.ok(Object.isFrozen(p));
+  }
+  assert.ok(Object.isFrozen(PRESETS));
+  assert.equal(new Set(PRESETS.map((p) => p.name)).size, PRESETS.length);
 });

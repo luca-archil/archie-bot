@@ -8,6 +8,9 @@ export class ToolError extends Error {
 }
 
 const RESERVED = ['anthropic.com', 'claude.ai', 'claude.com', 'archil.com', 'github.com', 'githubusercontent.com', 'githubcopilot.com', 'ghcr.io'];
+// Exact names under a reserved one that may still be a tool: GitHub's remote MCP server (docs.github.com, "Using the
+// GitHub MCP Server"). Only this exact name, never a name under it or one that merely starts with it.
+const TOOL_HOSTS = ['api.githubcopilot.com'];
 const PRIVATE = ['localhost', 'local', 'internal', 'intranet', 'lan', 'home', 'corp', 'test', 'invalid', 'example', 'onion', 'arpa'];
 const HOST = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/;
 const under = (host, d) => host === d || host.endsWith(`.${d}`);
@@ -39,7 +42,8 @@ export function notInAddress(key, { name, url }) {
 /** @param {{ reserved?: string[] }} [o]  more names to refuse: archie's own address */
 export function toolUrl(text, { reserved = [] } = {}) {
   const u = publicUrl(text);
-  if ([...RESERVED, ...reserved].some((d) => under(u.hostname, d))) throw new ToolError('reserved_address', "That address is one archie uses itself, so it can't be a tool.");
+  if (!TOOL_HOSTS.includes(u.hostname) && RESERVED.some((d) => under(u.hostname, d))) throw new ToolError('reserved_address', "That address is one archie uses itself, so it can't be a tool.");
+  if (reserved.some((d) => under(u.hostname, d))) throw new ToolError('reserved_address', "That address is one archie uses itself, so it can't be a tool.");
   for (const k of u.searchParams.keys()) {
     if (/key|token|secret|password|auth/i.test(k)) throw new ToolError('key_in_address', 'Put the key in the key field, not in the address.');
   }

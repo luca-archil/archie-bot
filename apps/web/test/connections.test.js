@@ -51,8 +51,9 @@ test('a person connects a tool with a key and one with a sign-in, and no answer 
   assert.ok(new URL(signIn).searchParams.get('redirect_uri').startsWith(origin));
   assert.equal(await w.back(w.tool.signIn(signIn)), '/#tools');
   assert.equal((await w.call('/enable', { name: 'keyed', bot: 'scout' })).ok, true);
-  const { tools } = await w.call('/list', {});
+  const { tools, presets } = await w.call('/list', {});
   assert.deepEqual(tools.map((x) => x.name).sort(), ['keyed', 'notes']);
+  assert.ok(presets.length >= 10 && presets.every((p) => p.url.startsWith('https://') && !('key' in p && /\b(sk|ghp|pat)_/.test(p.key))), 'the list offers the presets, with no key in them');
   assert.deepEqual(tools.map((x) => x.bots), [['scout'], []]);
   assert.equal((await w.call('/disable', { name: 'keyed', bot: 'scout' })).ok, true);
   assert.equal((await w.call('/list', {})).open, true);

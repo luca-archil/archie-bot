@@ -79,8 +79,8 @@ const GITHUB = {
     scopes_supported: ['offline_access'] }),
 };
 
-test('GitHub: its address is one archie keeps for itself, and its sign-in only takes apps it already knows', async () => {
-  assert.throws(() => toolUrl('https://api.githubcopilot.com/mcp/'), { code: 'reserved_address' });
+test('GitHub: its address can be a tool, and its sign-in only takes apps it already knows, so it takes a key', async () => {
+  assert.equal(toolUrl('https://api.githubcopilot.com/mcp/').hostname, 'api.githubcopilot.com');
   const github = service(GITHUB);
   const signIn = createSignIn({ fetch: github.fetch });
   const found = await signIn.look('https://api.githubcopilot.com/mcp/');

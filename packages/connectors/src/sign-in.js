@@ -52,15 +52,15 @@ export function createSignIn({ fetch, now = Date.now }) {
   async function start(signIn, { redirectUri: base }) {
     // Its own way back for each sign-in service, so a code from one is never taken to another.
     const redirectUri = `${base}/${b64(createHash('sha256').update(signIn.issuer).digest()).slice(0, 22)}`;
-    if (!signIn.says) throw new ToolError('no_issuer', "That tool's sign-in doesn't say where you're coming back from, so archie can't use it safely yet. A key may work.");
-    if (!signIn.register) throw new ToolError('no_sign_in', "That tool only lets apps it already knows sign in, so archie can't yet. A key may work.");
+    if (!signIn.says) throw new ToolError('no_issuer', "That tool's sign-in doesn't say where you're coming back from, so archie can't use it safely. Connect it with a key or token from the tool instead.");
+    if (!signIn.register) throw new ToolError('no_sign_in', "That tool only lets apps it has approved in advance sign in, and archie isn't one of them. Connect it with a key or token from the tool instead.");
     let r;
     try {
       r = await fetch(signIn.register, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({ client_name: 'archie', redirect_uris: [redirectUri], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }) });
     } catch { throw new ToolError('no_answer', "That tool's sign-in didn't answer."); }
     const client = parse(r.text);
-    if (r.status >= 300 || typeof client.client_id !== 'string') throw new ToolError('no_sign_in', `That tool didn't accept archie (${r.status}${code(client)}).`);
+    if (r.status >= 300 || typeof client.client_id !== 'string') throw new ToolError('not_accepted', `That tool turned archie's sign-in away (${r.status}${code(client)}). Connect it with a key or token from the tool instead.`);
     const verifier = b64(randomBytes(32));
     const state = b64(randomBytes(24));
     const to = new URL(signIn.authorize);
