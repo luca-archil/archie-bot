@@ -129,7 +129,7 @@ test('split: long replies are cut at words or lines, nothing is lost, characters
   assert.ok(split('😀'.repeat(10), 5).every((p) => p.isWellFormed()));
 });
 
-test('slack: archie never starts a direct message with someone who is not on the list (rule 6)', async () => {
+test('slack: archie never starts a direct message with someone who is not on the list ', async () => {
   const fake = createFakeSlack({ allowed: ['slack:ULUCA'], strangers: true });
   const slack = createSlack({ ...fake, fetch: fake.fetch });
   for (const who of ['UOTHER', 'ulowercase', 'U1,ULUCA', '', undefined]) {
@@ -142,10 +142,26 @@ test('slack: archie never starts a direct message with someone who is not on the
   assert.throws(() => createSlack({ appId: 'A1', teamId: 'T1', botToken: 'x' }), /allowed people/);
 });
 
-test('slack: the manifest asks only for what direct messages need', async () => {
+test('slack: the manifest asks for direct messages, mentions and the command, and nothing that reads channels', async () => {
   const { readFile } = await import('node:fs/promises');
   const m = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['chat:write', 'im:history', 'im:write']);
-  assert.deepEqual(m.settings.event_subscriptions.bot_events, ['message.im']);
-  assert.equal(m.features.slash_commands, undefined, 'no command');
+  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'chat:write', 'commands', 'im:history', 'im:write']);
+  assert.deepEqual([...m.settings.event_subscriptions.bot_events].sort(), ['app_mention', 'message.im']);
+  assert.deepEqual(m.features.slash_commands.map((c) => [c.command, c.url]), [['/archie', 'https://<archie-address>/slack/commands']]);
+});
+
+test('slack: archie writes in channels it is in, but never joins or lists channels', async () => {
+  const fake = createFakeSlack();
+  const slack = createSlack({ ...fake, fetch: fake.fetch });
+  await slack.post({ channelId: 'C1' }, 'a trigger fired');
+  await slack.post({ channelId: 'G1' }, 'a private channel');
+  assert.deepEqual(fake.texts('C1'), ['a trigger fired']);
+  for (const channelId of ['c1', 'C1 D1', '', undefined]) {
+    await assert.rejects(slack.post({ channelId }, 'no'), (e) => e.refused === true, String(channelId));
+  }
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+  const called = new Set([...source.matchAll(/call\('([a-zA-Z.]+)'/g)].map((x) => x[1]));
+  for (const method of called) assert.ok(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open'].includes(method), method);
+  assert.doesNotMatch(source, /conversations\.join|conversations\.list|users\.conversations/);
 });

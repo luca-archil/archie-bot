@@ -19,9 +19,15 @@ const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
+/** The Slack methods archie uses: none that joins a channel or lists them. */
+const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open']);
+/** A conversation id: C for channels, G for private ones and group DMs, D for direct messages. */
+const CONVERSATION = /^[CDG][A-Z0-9]+$/;
+
 /**
- * One app in one workspace. archie is never unprompted (rule 6, Luca, Dec 19): it answers where it was spoken to, and
- * the only people it may start a direct message with are those on ARCHIE_ALLOWED_PEOPLE. It never joins a channel.
+ * One app in one workspace. It answers in direct messages, and in channels where it was mentioned or posts for a trigger.
+ * It writes only in channels it is already in: it never joins or lists channels. The only people it may start a direct
+ * message with are those on ARCHIE_ALLOWED_PEOPLE.
  * @param {{ appId: string, teamId: string, allowed: readonly string[], signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
  *   allowed: config.allowed, like ['slack:U0123ABC']; the gateway needs both secrets, the worker only the token
  */
@@ -55,6 +61,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
   /** check: called before it is sent again; stops that by throwing. */
   async function call(method, body, { check } = {}) {
     if (!botToken) throw new Error('no Slack bot token');
+    if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
+    if (method !== 'conversations.open' && !CONVERSATION.test(body.channel ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {
       const res = await fetch(`https://slack.com/api/${method}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),

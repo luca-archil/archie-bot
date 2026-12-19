@@ -1,7 +1,7 @@
 {
   "display_information": {
     "name": "archie",
-    "description": "Your own bots, in Slack direct messages",
+    "description": "Your own bots, in Slack direct messages and channels",
     "background_color": "#1f2937"
   },
   "features": {
@@ -13,7 +13,16 @@
     "bot_user": {
       "display_name": "archie",
       "always_online": true
-    }
+    },
+    "slash_commands": [
+      {
+        "command": "/archie",
+        "url": "https://<archie-address>/slack/commands",
+        "description": "Make, list and delete your bots",
+        "usage_hint": "new <name> \"<what it should do>\" | list | delete <name>",
+        "should_escape": false
+      }
+    ]
   },
   "oauth_config": {
     "redirect_urls": [
@@ -21,7 +30,9 @@
     ],
     "scopes": {
       "bot": [
+        "app_mentions:read",
         "chat:write",
+        "commands",
         "im:history",
         "im:write"
       ]
@@ -31,6 +42,7 @@
     "event_subscriptions": {
       "request_url": "https://<archie-address>/slack/events",
       "bot_events": [
+        "app_mention",
         "message.im"
       ]
     },
