@@ -79,12 +79,13 @@ f.addEventListener('submit', async (e) => {
   const bad = a.field && f.elements.namedItem(a.field);
   if (bad) { bad.value = ''; bad.focus(); }
 });`;
-function page(names, nonce, note = '', makeable = []) {
+function page(names, nonce, note = '', makeable = [], hints = {}) {
   const fields = names.map((name) => {
     const n = escape(name);
     const make = makeable.includes(name) ? `<button type="button" data-make="${n}">Make a new one</button>
-<p id="made-${n}" class="made" hidden>Made in this browser. Copy it into your password manager now: archie needs this same key every time the secrets are set, and it can’t be shown again. Make one only the first time: if archie already has a vault key, paste that one instead, or the tool keys and sign-ins it saved stop working.</p>` : '';
-    return `<label>${n}<input type="password" name="${n}" autocomplete="off" spellcheck="false" required></label>${make}`;
+<p id="made-${n}" class="made" hidden>Made in this browser. Copy it into your password manager now: archie needs this same key every time the secrets are set, and it can’t be shown again. Send without saving it and you’ll have to make a new one next time, which is harmless only while archie has saved no tool keys or sign-ins yet. If archie already has a vault key, paste that one instead.</p>` : '';
+    const hint = typeof hints[name] === 'string' ? `<p class="hint">${escape(hints[name])}</p>` : '';
+    return `<label>${n}<input type="password" name="${n}" autocomplete="off" spellcheck="false" required></label>${hint}${make}`;
   }).join('\n');
   return `<!doctype html><html><head><meta charset="utf-8"><title>archie secrets</title>
 <style>body{font:16px system-ui;max-width:34em;margin:2em auto;padding:0 1em}label{display:block;margin:1em 0}input{display:block;width:100%;padding:.4em;font:inherit}p#note{color:#a00}p.made{color:#a50}</style></head>
@@ -108,7 +109,7 @@ ${fields}
  */
 export const newFormCode = () => randomBytes(9).toString('base64url');
 
-export function secretsFromForm(names, check, { port, code = newFormCode(), makeable = [], host = '0.0.0.0', timeoutMs = 15 * 60_000, maxWrongCodes = 3, log = (line) => process.stderr.write(`${line}\n`) }) {
+export function secretsFromForm(names, check, { port, code = newFormCode(), makeable = [], hints = {}, host = '0.0.0.0', timeoutMs = 15 * 60_000, maxWrongCodes = 3, log = (line) => process.stderr.write(`${line}\n`) }) {
   if (typeof code !== 'string' || code.length < 10) return Promise.reject(new Error('The form code needs at least 10 characters'));
   return new Promise((resolve, reject) => {
     let done = false;
@@ -124,7 +125,7 @@ export function secretsFromForm(names, check, { port, code = newFormCode(), make
       };
       const closed = 'This form has been used and is closed.';
       if (done) return send(410, `<!doctype html><p>${closed}</p>`, { note: closed, closed: true });
-      if (request.method === 'GET' && (request.url === '/' || request.url?.startsWith('/?'))) return send(200, page(names, nonce, '', makeable));
+      if (request.method === 'GET' && (request.url === '/' || request.url?.startsWith('/?'))) return send(200, page(names, nonce, '', makeable, hints));
       if (request.method !== 'POST' || request.url !== '/') return send(404, '<!doctype html><p>Not here.</p>');
       const chunks = [];
       let size = 0;
@@ -151,14 +152,14 @@ export function secretsFromForm(names, check, { port, code = newFormCode(), make
           }
           log(`Form: a submission with a wrong code was refused (${wrongCodes} of ${maxWrongCodes}).`);
           const note = 'The code does not match. Nothing was sent. Type the code again: your other entries are still here.';
-          return send(403, page(names, nonce, note, makeable), { note, field: 'code' });
+          return send(403, page(names, nonce, note, makeable, hints), { note, field: 'code' });
         }
         const secrets = Object.fromEntries(names.map((name) => [name, clean(form.get(name) ?? '')]));
         const problem = check(secrets);
         if (problem !== null) {
           log(`Form: ${problem} was missing or not in the expected form; nothing was sent.`);
           const note = `${problem} is missing or not in the expected form. Nothing was sent. Paste ${problem} again: your other entries are still here.`;
-          return send(400, page(names, nonce, note, makeable), { note, field: names.includes(problem) ? problem : null });
+          return send(400, page(names, nonce, note, makeable, hints), { note, field: names.includes(problem) ? problem : null });
         }
         done = true;
         const note = 'Received. archie is being updated now; the result shows in the terminal that started this form. You can close this page.';

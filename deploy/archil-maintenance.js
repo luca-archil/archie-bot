@@ -58,6 +58,20 @@ export function checkVaultSealedWith(vaultKey, vault) {
   }
 }
 
+/**
+ * How the secrets command treats ARCHIE_VAULT_KEY, given the live vault file (or null when there is none yet). With a
+ * vault file the typed key must open every entry, and the form offers no new key; without one, any well-formed key
+ * passes and the form may make one. check wraps the shape check (liveSecretProblem) and returns a name, never a value.
+ */
+export function vaultKeyRules(vault, shapeProblem) {
+  const opens = (key) => { try { checkVaultSealedWith(key, vault); return true; } catch { return false; } };
+  return {
+    check: (secrets) => shapeProblem(secrets) ?? (opens(secrets.ARCHIE_VAULT_KEY) ? null : 'ARCHIE_VAULT_KEY'),
+    form: vault ? { hints: { ARCHIE_VAULT_KEY: 'archie already has a vault key: paste that same one. A different key is refused.' } }
+      : { makeable: ['ARCHIE_VAULT_KEY'] },
+  };
+}
+
 async function optionalObject(disk, key) {
   try { return await disk.getObject(key); }
   catch (error) { if (error.status === 404) return null; throw error; }

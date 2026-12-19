@@ -1,5 +1,5 @@
 import { createArchilDeployment } from './archil.js';
-import { createMaintenance } from './archil-maintenance.js';
+import { createMaintenance, vaultKeyRules } from './archil-maintenance.js';
 import { LIVE_SECRETS, backupKeyOf, liveSecretProblem, serviceEnv } from './archil-plan.js';
 import { confirmedArgument, runHostingOperation } from './archil-operator.js';
 import { checkHealth } from './health-check.js';
@@ -32,9 +32,10 @@ async function main([command, settingsFile, recordFile, ...rest]) {
         region: cfg.region,
       });
       if (action === 'secrets') {
-        const check = (secrets) => liveSecretProblem(secrets, cfg);
+        // With a vault file, the typed key must open it, and no new one is offered; without one, any well-formed key.
+        const { check, form } = vaultKeyRules(await deployment.readVault(), (secrets) => liveSecretProblem(secrets, cfg));
         const secrets = formPort === undefined ? await secretsFromTerminal(LIVE_SECRETS, check)
-          : await secretsFromForm(LIVE_SECRETS, check, { port: formPort, makeable: ['ARCHIE_VAULT_KEY'] });
+          : await secretsFromForm(LIVE_SECRETS, check, { ...form, port: formPort });
         return deployment.setSecrets(secrets);
       }
       if (action === 'diagnose') return deployment.diagnose(imageId);

@@ -3,6 +3,7 @@ import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { HostingRefusal } from './hosting-reason.js';
+import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
 import { preMigrationFailedKey, preMigrationMarkerKey } from './pre-migration-backup.js';
@@ -208,11 +209,22 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     await record.write(value);
   }
 
+  /** The live vault file as it is (sealed), or null when there is none yet: only then may a new ARCHIE_VAULT_KEY be made. */
+  async function readVault() {
+    const data = await getDisk(await state(), 'data');
+    try { return await data.getObject('keys.json'); } catch (error) { if (error?.status === 404) return null; throw error; }
+  }
+
   // Luca's typed secrets (archil-cli.js secrets): one guarded update of the running revision, then its health check.
+  // A vault key that doesn't open every entry of the live vault file is refused before anything changes: sending it
+  // would lock away every saved tool key and sign-in.
   async function setSecrets(secrets) {
     const value = await state();
     if (!value.configured || value.replacementImage) throw new Error('Secrets go only to a configured service with no update in progress');
     await resources.preflight({ checkNames: false });
+    try { checkVaultSealedWith(secrets?.ARCHIE_VAULT_KEY, await readVault()); } catch {
+      throw new HostingRefusal('SECRETS', {}, 'ARCHIE_VAULT_KEY does not open the vault file archie already has');
+    }
     const app = await getService(value, 'app');
     if (app.imageId !== value.image) throw new Error('Running image does not match deployment record');
     const origin = endpoint(app);
@@ -357,5 +369,5 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { image: image.id, release, marker, failed, logs };
   }
 
-  return { create, update, status, restore, clearPending, adoptPending, setSecrets, diagnose };
+  return { create, update, status, restore, clearPending, adoptPending, setSecrets, readVault, diagnose };
 }
