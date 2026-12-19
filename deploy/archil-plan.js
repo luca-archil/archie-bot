@@ -241,8 +241,10 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     throw new Error('Adopt only takes a pending service marker from a record that predates the install mark');
   }
   if (action === 'cleanup' && cfg.mode !== 'test') throw new Error('Cleanup only accepts a test rehearsal');
-  if (action === 'clear-pending' && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
-  if (action === 'clear-pending' && !(state.install?.slot === state.pending && state.install.sent === false && !state.installSent)) {
+  // clear-pending also drops a pending replacement image that never ran: an update that stopped after building it.
+  const pendingImage = action === 'clear-pending' && !state.pending && state.entries?.replacementImage;
+  if (action === 'clear-pending' && !pendingImage && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
+  if (action === 'clear-pending' && !pendingImage && !(state.install?.slot === state.pending && state.install.sent === false && !state.installSent)) {
     throw new Error('The install request may have been sent; its marker cannot be cleared');
   }
   if (action === 'restore' && !/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(backup ?? '')) {
@@ -281,7 +283,9 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
       retainedImages: (state.retainedImages ?? []).map((item) => item.id),
       installRequest: 'unknown: the record predates the install mark; the code waits only an hour after the last recorded creation, so approvers state when the run that sent the request ran and confirm the inventory was taken well after it',
     } : {}),
-    ...(action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: 'not sent: the guard refused before the request' } : {}),
+    ...(pendingImage ? {
+      clear: `drop pending image ${pendingImage.id} (source ${pendingImage.source}) from the record only if the recorded app service runs recorded image ${state.entries.image?.id}; it stays retained, never deleted; changes nothing on Archil`,
+    } : action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: 'not sent: the guard refused before the request' } : {}),
   };
   // Bind to all settings, including credentials and the exact journal. Only
   // the commitment is printed, never credential values or their raw hashes.
