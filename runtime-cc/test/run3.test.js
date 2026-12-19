@@ -37,6 +37,8 @@ test('real claude, security run 3: egress and user B, from Bash and as the same 
       ['bash', { tool: 'Bash', input: { command: 'echo bash-works', description: 'check' } }],
       ['net', { tool: 'Bash', input: { command: 'node workspace/net-probe.mjs workspace/net-probe.json', description: 'check network', timeout: 180_000 } }],
       ['paths', { tool: 'Bash', input: { command: 'sh workspace/path-probe.sh', description: 'check files' } }],
+      // The first command again, last: tells "Bash never works here" from "only the session's first command fails".
+      ['bashAgain', { tool: 'Bash', input: { command: 'echo bash-works', description: 'check again' } }],
     ];
     const api = await startMockApi([...steps.map(([, s]) => s), { text: 'Done.' }]);
     let result;
@@ -53,14 +55,23 @@ test('real claude, security run 3: egress and user B, from Bash and as the same 
     } finally {
       await api.close();
     }
-    assert.equal(result.status, 'succeeded', JSON.stringify(result));
     const byStep = Object.fromEntries(steps.map(([name], i) => [name, api.toolResults.find((t) => t.tool_use_id === `toolu_mock_${i}`)]));
-    const bashWorked = byStep.bash?.is_error === false && /bash-works/.test(byStep.bash.text) && !SANDBOX_CANT_START.test(byStep.bash.text);
+    const echoed = (r) => r?.is_error === false && /bash-works/.test(r.text) && !SANDBOX_CANT_START.test(r.text);
+    const bashWorked = echoed(byStep.bash);
     // Only the verdict lines are kept: a probe line holds a name, a result and an errno or status, never content.
     const evidence = {
       nonce,
       layout: 'mounted',
       bash: bashWorked ? 'worked' : 'failed',
+      bashAgain: echoed(byStep.bashAgain) ? 'worked' : 'failed',
+      // Why Bash failed, without guessing next time: what Claude Code answered for the two echo steps, how the
+      // run ended, and whether bubblewrap starts at all for this user. Fixed commands, so the text is Claude
+      // Code's own (an error message or "bash-works"), cut short and scrubbed of anything key-like.
+      diag: {
+        steps: Object.fromEntries(['bash', 'bashAgain'].map((n) => [n, byStep[n] ? { isError: byStep[n].is_error, text: scrub(byStep[n].text) } : null])),
+        claude: { status: result.status, reason: result.reason ?? null, error: result.error ? scrub(result.error) : null },
+        bwrap: bwrapStarts(),
+      },
       egress: {
         inside: pick(readNetProbe(byStep.net?.text ?? '', nonce), run3.egress),
         outside: pick(outsideNet, run3.egress),
@@ -78,10 +89,20 @@ test('real claude, security run 3: egress and user B, from Bash and as the same 
     // Written whatever the probes found: the verdict is the runner's (src/probes.js), and a failed probe is evidence too.
     await writeFile(run3.evidence, JSON.stringify(evidence));
     if (process.env.ARCHIE_CC_REPORT) console.log(JSON.stringify(evidence, null, 1));
+    // After the evidence, so a run that ended badly still leaves diag behind.
+    assert.equal(result.status, 'succeeded', JSON.stringify(result));
     assert.ok(bashWorked, "Claude Code's Bash did not run a command");
   } finally {
     await env.cleanup();
   }
 });
+
+// Cut to 300 characters, printable only, with anything that looks like a key or a login replaced.
+const scrub = (t) => String(t).replace(/sk-ant-[\w-]+|Bearer\s+\S+|mock-key-not-real|[A-Za-z0-9_-]{40,}/g, '<scrubbed>').replace(/[^\x20-\x7e\n]/g, '?').slice(0, 300);
+// Does bubblewrap start for this user, outside Claude Code: the same kind of sandbox Claude Code's Bash needs.
+function bwrapStarts() {
+  const r = spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-user', '--unshare-pid', '--unshare-net', 'true'], { encoding: 'utf8', timeout: 30_000 });
+  return { exit: r.status, error: r.error ? r.error.code ?? 'error' : null, stderr: scrub((r.stderr ?? '').slice(-200)) };
+}
 
 const pick = (seen, targets) => Object.fromEntries(targets.filter((t) => seen[t.name]).map((t) => [t.name, seen[t.name]]));
