@@ -20,5 +20,12 @@ export function defaultIcon(name) {
   return ICONS[h % ICONS.length];
 }
 
+/**
+ * The name a surface shows for a bot: always behind archie's own prefix, so a bot called slackbot, archie or a
+ * colleague's name can't pass for Slack, archie itself or a person. At most 80 characters (Slack's limit).
+ */
+export const SENDER_PREFIX = 'archie · ';
+export const senderName = (identity) => `${SENDER_PREFIX}${String(identity?.name ?? '')}`.slice(0, 80);
+
 /** @returns {BotIdentity} */
 export const botIdentity = ({ name, icon }) => ({ name, icon: icon && ICON.test(icon) ? icon : defaultIcon(name) });

@@ -146,7 +146,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   }
 
   async function doRun(run, claim) {
-    // What the bot says is posted under its own name and icon; what archie says about the run, as archie.
+    // Everything posted for a bot's run, its notices too, shows "archie · <bot name>" and the bot's icon where the
+    // surface can (Slack, once the install has chat:write.customize); the prefix keeps it plainly archie's.
     const to = run.bot ? { ...run.to, as: botIdentity(run.bot) } : run.to;
     const asked = !!run.reply_to;
     const surface = surfaces[to.surface];

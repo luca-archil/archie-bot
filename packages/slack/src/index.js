@@ -1,6 +1,6 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { NotFromSurface, ACTION_MAX, ICON, split as cut } from '@archie/core';
+import { NotFromSurface, ACTION_MAX, ICON, senderName, split as cut } from '@archie/core';
 
 const SKEW_S = 5 * 60;
 const TEXT_IN = 20_000;
@@ -20,7 +20,7 @@ const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /** The Slack methods archie uses: none that joins a channel or lists them. */
-const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open']);
+const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test']);
 /** A conversation id: C for channels, G for private ones and group DMs, D for direct messages. */
 const CONVERSATION = /^[CDG][A-Z0-9]+$/;
 
@@ -58,11 +58,20 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
     if (got.length !== want.length || !timingSafeEqual(got, want)) throw new NotFromSlack('bad signature');
   }
 
+  // Whether this installation granted chat:write.customize, from the x-oauth-scopes header Slack sends with every
+  // Web API answer; null until one has come. Without the scope a customized post is refused, and the reply with it,
+  // so a bot's message goes out under its name only once an answer has shown the scope (auth.test asks, once).
+  let customize = null;
+  async function canCustomize() {
+    if (customize === null) await call('auth.test', {}).catch(() => {});
+    return customize === true;
+  }
+
   /** check: called before it is sent again; stops that by throwing. */
   async function call(method, body, { check } = {}) {
     if (!botToken) throw new Error('no Slack bot token');
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
-    if (method !== 'conversations.open' && !CONVERSATION.test(body.channel ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
+    if (method !== 'conversations.open' && method !== 'auth.test' && !CONVERSATION.test(body.channel ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {
       const res = await fetch(`https://slack.com/api/${method}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
@@ -75,17 +84,36 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
         await check?.();
         continue;
       }
+      const scopes = res.headers.get('x-oauth-scopes');
+      if (typeof scopes === 'string') customize = scopes.split(',').map((s) => s.trim()).includes('chat:write.customize');
       const answer = await res.json().catch(() => null);
       // refused: Slack said no, so nothing was posted. Without that, it may have been.
       const said = answer?.ok === false && /^[a-z_]{1,60}$/.test(answer.error ?? '') && !['internal_error', 'fatal_error', 'request_timeout', 'service_unavailable'].includes(answer.error);
-      if (!answer?.ok) throw Object.assign(new Error(`Slack ${method}: ${said ? answer.error : `HTTP ${res.status}`}`), { refused: said });
+      if (!answer?.ok) {
+        throw Object.assign(new Error(`Slack ${method}: ${said ? answer.error : `HTTP ${res.status}`}`), {
+          refused: said, ...(said && answer.error === 'missing_scope' && typeof answer.needed === 'string' ? { needed: answer.needed } : {}),
+        });
+      }
       return answer;
     }
   }
-  /** as: the bot it's from (chat:write.customize), shown with Slack's APP label; without it, archie. */
-  const send = (channel, thread, text, o, blocks, as) => call('chat.postMessage', {
-    channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}),
-    ...(as?.name ? { username: String(as.name).slice(0, 80), ...(ICON.test(as.icon ?? '') ? { icon_emoji: `:${as.icon}:` } : {}) } : {}) }, o);
+  /**
+   * as: the bot it's from, shown as "archie · name" with Slack's APP label once the install has chat:write.customize;
+   * until then, and without as, archie. If Slack refuses a customized post for exactly that scope, nothing was posted:
+   * customization is off from then on, and after the caller's check the message goes out as archie.
+   */
+  async function send(channel, thread, text, o, blocks, as) {
+    const body = { channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) };
+    if (!as?.name || !await canCustomize()) return call('chat.postMessage', body, o);
+    try {
+      return await call('chat.postMessage', { ...body, username: senderName(as), ...(ICON.test(as.icon ?? '') ? { icon_emoji: `:${as.icon}:` } : {}) }, o);
+    } catch (error) {
+      if (!(error.refused && error.needed === 'chat:write.customize')) throw error;
+      customize = false;
+      await o?.check?.();
+      return call('chat.postMessage', body, o);
+    }
+  }
 
   /** A press of a button on one of our cards. */
   function press(payload) {

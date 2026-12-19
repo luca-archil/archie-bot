@@ -123,8 +123,8 @@ test('a bot answers under its own name and icon, from "On it" to the answer', as
   await until(() => w.fake.texts(`D${who}`, '8.1').includes('did: whales') && w.fake.texts(`D${who}`, '7.1').includes('did: milk'));
   await idle();
   const by = (ts) => w.fake.messages.filter((m) => m.channel === `D${who}` && m.thread === ts).map((m) => [m.from, m.icon]);
-  assert.deepEqual(by('7.1'), [['notes', `:${defaultIcon('notes')}:`]]);
-  assert.deepEqual(by('8.1'), [['research', ':owl:']]);
+  assert.deepEqual(by('7.1'), [['archie · notes', `:${defaultIcon('notes')}:`]]);
+  assert.deepEqual(by('8.1'), [['archie · research', ':owl:']]);
   await assert.rejects(db.query("UPDATE bots SET icon = ':x: hi' WHERE user_id = $1", [id]), /check/);
 });
 
