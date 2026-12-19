@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { migrateUp } from '@archie/db';
@@ -26,6 +29,9 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   await migrateUp(db);
   const database = new URL(testDb);
   database.searchParams.set('options', `-c search_path=${db.schema}`);
+  // The start entry backs up to the data disk before it migrates: ARCHIE_VAULT_FILE names it, as on Archil.
+  const dataDisk = await mkdtemp(join(tmpdir(), 'archie-data-'));
+  t.after(() => rm(dataDisk, { recursive: true, force: true }));
   const appPort = await localPort();
   const keeperPort = await localPort();
   const started = [];
@@ -45,7 +51,7 @@ test('the integrated release boot command serves Archie and its keeper on loopba
     for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output = (output + chunk).slice(-3000); });
     started.push({ child, done: once(child, 'exit'), output: () => output.replaceAll(database.href, '[test database]') });
   }
-  launch('start', { PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort) });
+  launch('start', { PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort), ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json') });
   launch('keeper', { PORT: String(keeperPort), ARCHIE_HEALTH_URL: origin(appPort) });
 
   const readyBy = performance.now() + 25_000;
