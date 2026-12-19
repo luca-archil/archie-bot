@@ -29,6 +29,7 @@ const COMMAND = {
 export class NotFromDiscord extends NotFromSurface {}
 
 const FAILED = 'That didn\'t work. Try again.';
+const TYPING_MS = 8_000;
 
 /** A link can't hide where it goes: [text](address) is shown as it is written. */
 const plain = (s) => s.replaceAll('](', ']\\(');
@@ -40,9 +41,9 @@ const body = (content, more) => ({ content, allowed_mentions: NO_PINGS, flags: N
 /**
  * One app, on any number of servers.
  * @param {{ appId: string, publicKey?: string|null, botToken: string, fetch?: typeof globalThis.fetch, now?: () => number,
- *   log?: (event: string, fields?: object) => void, live?: object }} o   only the gateway needs the public key
+ *   log?: (event: string, fields?: object) => void, live?: object, typingMs?: number }} o   only the gateway needs the public key
  */
-export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.fetch, now = Date.now, log = () => {}, live = {} }) {
+export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.fetch, now = Date.now, log = () => {}, live = {}, typingMs = TYPING_MS }) {
   if (!appId || !botToken) throw new TypeError('Discord needs the app id and the bot token');
   if (publicKey && !/^[0-9a-f]{64}$/i.test(publicKey)) throw new TypeError('DISCORD_PUBLIC_KEY must be the 64 characters Discord shows as the public key');
   const key = publicKey ? createPublicKey({ key: Buffer.from(`302a300506032b6570032100${publicKey}`, 'hex'), format: 'der', type: 'spki' }) : null;
@@ -183,6 +184,14 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
     },
 
     parts,
+    /** "archie is typing…" in the thread, which Discord shows for 10 s, so it is sent again every 8 s until stop(). */
+    async working({ threadId }) {
+      const type = () => call('POST', `/channels/${id(threadId)}/typing`);
+      await type();
+      const timer = setInterval(() => { type().catch(() => {}); }, typingMs);
+      timer.unref?.();
+      return async () => { clearInterval(timer); };
+    },
     reply: (to, text, o) => sendInThread(to, body(plain(text)), o),
     post: ({ channelId }, text, o) => send(channelId, body(plain(text)), o),
     async card({ channelId, threadId, externalUserId }, text, buttons, o) {

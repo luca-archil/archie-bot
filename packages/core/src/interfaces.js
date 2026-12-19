@@ -50,6 +50,9 @@ export class NotFromSurface extends Error {}
  * @property {(message: object, text: string, o?: { check?: () => Promise<void> }) => Promise<void>} edit     replace a posted message's text. An error has
  *   `refused: true` if it surely wasn't done; otherwise it may have been
  * @property {(target: object, text: string) => Promise<void>} whisper   post in a thread so only one person sees it
+ * @property {(target: object) => Promise<() => Promise<void>>} [working]   show that the bot is at work in that thread
+ *   (Slack: "is thinking…", Discord: typing) until the returned stop() is called. Throws when it can't show it; a
+ *   surface without it, or whose working() threw, gets an "On it…" message instead. stop() never throws.
  * @property {boolean} [whispersByDm]   it can't do that in a channel: a whisper is a direct message
  * @property {(target: { channelId: string }, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} post   into
  *   a channel, in no thread; returns what edit() takes

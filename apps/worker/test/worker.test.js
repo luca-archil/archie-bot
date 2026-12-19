@@ -56,7 +56,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
     return { provisioner, onboarding: createOnboarding({ db, provisioner, vault: null, log }) };
   };
   const { provisioner, onboarding } = process();
-  const surfaces = on === 'slack' ? { slack: createSlack({ ...fake, fetch: fake.fetch }) } : { discord: createDiscord({ ...fake, live: { waitMs: 5 } }) };
+  const surfaces = on === 'slack' ? { slack: createSlack({ ...fake, fetch: fake.fetch }) } : { discord: createDiscord({ ...fake, typingMs: 20, live: { waitMs: 5 } }) };
   const origin = 'https://archie.example.com';
   const route = createRouter({ db, surfaces, origin, botsOn, allowed: () => true });
   const gateway = createGateway(loadConfig({}), { surfaces, route, log });
@@ -132,6 +132,72 @@ test('a bot answers under its own name and icon, from "On it" to the answer', as
   assert.deepEqual(by('7.1'), [['archie · notes', `:${defaultIcon('notes')}:`]]);
   assert.deepEqual(by('8.1'), [['archie · research', ':owl:']]);
   await assert.rejects(db.query("UPDATE bots SET icon = ':x: hi' WHERE user_id = $1", [id]), /check/);
+});
+
+// Slack's "is thinking…" and Discord's typing show while the bot works, and go however the run ends.
+for (const [how, bot, said] of [
+  ['an answer', async () => {}, /^did: x$/],
+  ['a failure', async () => null, /went wrong/],
+  ['a timeout', async () => ({ status: 'failed', reason: 'timeout', reply: null }), /went wrong/],
+]) {
+  test(`slack: "is thinking…" instead of "On it…", cleared before ${how}`, async (t) => {
+    const w = await start(t, { bot });
+    w.fake.statusShown = true;
+    const { who } = await w.person('notes');
+    await w.work();
+    await w.send(w.fake.dmFrom(who, 'x', { ts: '4.1' }));
+    await until(() => w.fake.texts(`D${who}`, '4.1').length);
+    await idle();
+    assert.deepEqual(w.fake.statuses, [{ channel: `D${who}`, thread: '4.1', status: 'is thinking…' }, { channel: `D${who}`, thread: '4.1', status: '' }]);
+    const [answer, ...more] = w.fake.messages.filter((m) => m.channel === `D${who}`);
+    assert.deepEqual([more.length, answer.edits], [0, []], 'no "On it…" to edit: the answer is a new message');
+    assert.match(w.fake.texts(`D${who}`, '4.1')[0], said);
+    assert.ok(w.fake.calls.findIndex(([m, b]) => m === 'chat.postMessage' && b.channel === `D${who}`) > w.fake.calls.findIndex(([m, b]) => m === 'assistant.threads.setStatus' && b.status === ''), 'cleared first');
+  });
+}
+
+test('slack: "is thinking…" is cleared when the run is lost mid-way, which is then called interrupted', async (t) => {
+  let go;
+  const w = await start(t, { bot: () => new Promise((r) => { go = r; }) });
+  w.fake.statusShown = true;
+  const { who, id } = await w.person('notes');
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'x', { ts: '4.2' }));
+  await until(() => go, 'the bot started');
+  await db.query("UPDATE runs SET claim_id = $2 WHERE user_id = $1 AND status = 'running'", [id, randomUUID()]); // someone else's now
+  go();
+  await until(() => w.fake.statuses.length === 2, 'cleared');
+  await idle();
+  assert.deepEqual(w.fake.statuses.map((s) => s.status), ['is thinking…', '']);
+  assert.deepEqual(w.fake.texts(`D${who}`, '4.2').map((x) => /interrupted/.test(x)), [true]);
+});
+
+test('slack: where "is thinking…" is refused, the run says "On it…" and edits in the answer', async (t) => {
+  const w = await start(t);
+  const { who } = await w.person('notes');
+  await w.work();
+  await w.send(w.fake.dmFrom(who, 'x', { ts: '4.3' }));
+  await until(() => w.fake.texts(`D${who}`, '4.3').includes('did: x'));
+  await idle();
+  assert.ok(w.fake.calls.some(([m]) => m === 'assistant.threads.setStatus'), 'it was tried');
+  const [m, ...more] = w.fake.messages.filter((x) => x.channel === `D${who}`);
+  assert.deepEqual([more.length, m.edits], [0, ['did: x']]);
+  assert.deepEqual(w.fake.statuses, []);
+});
+
+test('discord: typing is sent again while the bot works, and stops with the answer', async (t) => {
+  const w = await start(t, { on: 'discord', bot: () => sleep(150) });
+  const { who } = await w.person('notes');
+  await w.work();
+  const at = await TALK.discord(w).dm(who, 'x');
+  await until(() => w.fake.texts(at.channel).includes('did: x'));
+  const typed = w.fake.typing.length;
+  await sleep(100);
+  await idle();
+  assert.ok(typed >= 3, `typing sent again: ${typed}`);
+  assert.equal(w.fake.typing.length, typed, 'not after the answer');
+  assert.ok(w.fake.typing.every((x) => x.channel === at.channel));
+  assert.deepEqual(w.fake.texts(at.channel), ['did: x'], 'no "On it…"');
 });
 
 test('an event Slack sends again makes one run and one answer', async (t) => {
@@ -827,8 +893,11 @@ for (const on of ['slack', 'discord']) {
     const row = async () => (await db.query('SELECT * FROM runs WHERE user_id = $1', [me.id])).rows[0];
     const waited = await until(async () => { const r = await row(); return r?.waits > 5 && r; }, 'it waits, longer than it may fail');
     assert.ok(waited.attempts <= 1);
-    assert.match(told[0], /^On it/, `put back first, not: ${told[0]}`);
-    assert.deepEqual([mine().length, mine()[0].text, mine()[0].edits.length], [1, "I'm busy, I'll start as soon as there's room.", 1]);
+    // Discord shows typing in a DM, so there is no "On it…" to edit: the notice is a message of its own, sent once.
+    const typed = on === 'discord';
+    if (typed) assert.ok(w.fake.typing.length > 0 && told[0] === '', `put back first, not: ${told[0]}`);
+    else assert.match(told[0], /^On it/, `put back first, not: ${told[0]}`);
+    assert.deepEqual([mine().length, mine()[0].text, mine()[0].edits.length], [1, "I'm busy, I'll start as soon as there's room.", typed ? 0 : 1]);
     assert.ok(w.archil.calls.slice(before).every(([op]) => ['getDisk', 'getSandbox', 'listSandboxesByLabels'].includes(op)), 'nobody is stopped, nothing is started');
     w.archil.forceStatus(await machine(other.id), 'paused');
     await idle();

@@ -145,7 +145,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     return status;
   }
 
+  /** The bot's "working" sign (Slack's "is thinking…", Discord's typing) goes away however the run ends. */
   async function doRun(run, claim) {
+    const working = { stop: null };
+    try { return await runOnce(run, claim, working); } finally { await working.stop?.(); }
+  }
+
+  async function runOnce(run, claim, working) {
     // Everything posted for a bot's run, its notices too, shows "archie · <bot name>" and the bot's icon where the
     // surface can (Slack, once the install has chat:write.customize); the prefix keeps it plainly archie's.
     const to = run.bot ? { ...run.to, as: botIdentity(run.bot) } : run.to;
@@ -205,6 +211,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       }
     };
     const answer = async (text) => {
+      await stopWorking();
       wanted = null;
       await editing;
       const [head, ...more] = surface.parts(text);
@@ -230,6 +237,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       for (const part of more) await put(part);
       if (failure) throw failure;
     };
+    /** Before the answer: Discord would show typing under it until the next repeat. */
+    const stopWorking = async () => { const stop = working.stop; working.stop = null; await stop?.(); };
     const tell = async (text) => { try { await answer(text); return null; } catch (err) { if (err instanceof ClaimLost) throw err; log('reply not delivered', { run: run.id, error: err.message }); return 'reply not delivered'; } };
 
     /** Something on the way to the answer: it may fail, but isn't sent for a run that is someone else's by now. */
@@ -242,8 +251,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await end(run, claim, { status: delivery ? 'failed' : 'succeeded', reason: delivery });
     };
     if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
+    // Where the surface can show it is at work, that and no message; where it can't, or that failed, "On it…".
     // They know already if it had to wait for room.
-    if (asked && !run.waits) shown = await aside(() => surface.reply(to, WORKING, claim));
+    if (asked && surface.working) working.stop = await aside(() => surface.working(to));
+    if (asked && !run.waits && !working.stop) shown = await aside(() => surface.reply(to, WORKING, claim));
     if (run.trigger_id) {
       await claim.check();
       const dispatched = await rows(`UPDATE runs SET wake_state = 'dispatched'
@@ -276,6 +287,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         if (!status) throw new ClaimLost();
         if (status === 'cancelled') await each('afterRun', run, { status, reason: 'wake cancelled' });
         else if (shown) await surface.edit(shown, SAY.no_room).catch((e) => log('could not tell', { run: run.id, error: e.message }));
+        else if (working.stop && !run.waits) {
+          await stopWorking(); // the run is put back already, so not with the claim: as the edit above
+          await surface.reply(to, SAY.no_room).catch((e) => log('could not tell', { run: run.id, error: e.message }));
+        }
         return;
       }
       log('run failed', { run: run.id, error: err.name });
