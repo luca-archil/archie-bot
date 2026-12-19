@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
+import { sslMode as tlsMode } from '@archie/db';
 
 export function psqlEnv(databaseUrl) {
   const url = new URL(databaseUrl);
   if (!['postgres:', 'postgresql:'].includes(url.protocol)) throw new Error('Invalid database URL');
-  const sslMode = url.searchParams.get('sslmode') ?? 'prefer';
+  const sslMode = tlsMode(databaseUrl); // never unencrypted to another machine
   // Archil uses a publicly trusted certificate. libpq otherwise looks for a
   // per-user root.crt even inside the host image with system roots installed.
   const rootCert = url.searchParams.get('sslrootcert') ?? (sslMode === 'verify-full' ? 'system' : null);
