@@ -22,6 +22,7 @@ CREATE TABLE tool_approvals (
   card_tries     int NOT NULL DEFAULT 0,
   shown          jsonb,          -- the tool's name and host as they were when asked: the card shows these, not whatever the row says later
   card_surface   text,
+  card_dm        uuid,           -- the exact DM verification the card went through
   card_actor     text,           -- the exact person it was sent to; only that person's press counts
   card_workspace text,           -- the workspace the card was sent in: a press must come from it
   dispatched_at  timestamptz,    -- set once, just before the call goes out, and only while the approval is still in time
@@ -45,6 +46,7 @@ CREATE TABLE owner_dms (
   workspace_id      text NOT NULL DEFAULT '',
   external_user_id  text NOT NULL,
   channel_id        text NOT NULL,
+  verif             uuid NOT NULL DEFAULT gen_random_uuid(),  -- changes whenever the DM, person or app behind it changes: a card is tied to one verification, never to a later one that looks the same
   app               text NOT NULL,   -- the shared app this DM is with: a card is never sent through a different one
   verified_at       timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, surface, workspace_id),

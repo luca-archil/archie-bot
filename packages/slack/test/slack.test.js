@@ -300,3 +300,9 @@ test('slack: a card whose recipient check fails sends nothing, not even the firs
   await assert.rejects(slack.card({ channelId: 'D7' }, 'sure?', [{ action: 'yes', label: 'Yes' }], { check: async () => { throw new Error('stale'); } }), /stale/);
   assert.equal(fake.calls.length, before);
 });
+
+test('slack: a card for a channel in another workspace is refused before anything is sent', async () => {
+  const before = fake.calls.length;
+  await assert.rejects(slack.card({ workspaceId: 'T-other', channelId: 'D7' }, 'sure?', [{ action: 'yes', label: 'Yes' }]), /workspace/);
+  assert.equal(fake.calls.length, before);
+});

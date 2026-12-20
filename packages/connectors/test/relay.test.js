@@ -235,7 +235,7 @@ async function asked(t, o = {}) {
   w.pending = async () => (await w.db.query("SELECT * FROM tool_approvals WHERE status = 'pending'")).rows;
   w.waitFor = async () => { for (let i = 0; i < 200; i++) { const r = await w.pending(); if (r.length) return r[0]; await new Promise((x) => setTimeout(x, 5)); } throw new Error('nothing pending'); };
   /** What the worker does: take the card, "send" it. */
-  w.deliver = async () => { const c = await w.approvals.takeCard(); await w.approvals.cardSent(c.id, c.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM', app: 'A1' }, msg); return c; };
+  w.deliver = async () => { const c = await w.approvals.takeCard(); await w.approvals.cardSent(c.id, c.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM', app: 'A1', verif: c.to[0].verif }, msg); return c; };
   return w;
 }
 const callOf = (w, args = { title: 'Fix it', n: 1e21 }) => w.say(w.token, rpc('tools/call', { name: 'write_note', arguments: args }, 7));
@@ -372,7 +372,7 @@ test('a card is delivered only for a live request, and only the latest try may r
   const first = await w.approvals.takeCard();
   await w.db.query("UPDATE tool_approvals SET card_after = now() WHERE id = $1", [row.id]);
   const second = await w.approvals.takeCard();
-  assert.equal(await w.approvals.cardSent(first.id, first.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM', app: 'A1' }, { ...msg }), false, 'an older try records nothing');
+  assert.equal(await w.approvals.cardSent(first.id, first.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM', app: 'A1', verif: first.to[0].verif }, { ...msg }), false, 'an older try records nothing');
   // The run ends while the second card is being sent: nothing is recorded, and no new card is taken.
   await w.db.query("UPDATE runs SET status = 'cancelled' WHERE id = $1", [w.runId]);
   assert.equal(await w.approvals.stillToSend(second, second.to[0]), false);
@@ -419,7 +419,7 @@ test('a person with no direct message to archie is not asked, with words for the
   const done = callOf(w);
   const row = await w.waitFor();
   const card = await w.deliver();
-  assert.deepEqual(card.to, [{ surface: 'slack', workspaceId: 'T1', externalUserId: 'USAM', channelId: 'D1', app: 'A1' }]);
+  assert.deepEqual(card.to.map(({ verif: _verif, ...t }) => t), [{ surface: 'slack', workspaceId: 'T1', externalUserId: 'USAM', channelId: 'D1', app: 'A1' }]);
   const press = (o) => w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM', ...o });
   assert.equal(await press({ actor: 'UOTHER' }), null, 'same Archie person, another external account');
   assert.equal(await press({ message: { channelId: 'C9', messageId: 'M1' } }), null, 'a press from another channel');
@@ -435,7 +435,8 @@ test('the recipient is checked again at each step: unlink or a changed DM stops 
   const row = await w.waitFor();
   const card = await w.approvals.takeCard();
   const to = card.to[0];
-  const who = { surface: 'slack', workspaceId: 'T1', actor: 'USAM', app: 'A1' };
+  const who = { surface: 'slack', workspaceId: 'T1', actor: 'USAM', app: 'A1', verif: to.verif };
+  const verifNow = async () => (await w.db.query("SELECT verif FROM owner_dms WHERE user_id = $1", [w.sam.id])).rows[0].verif;
   assert.equal(await w.approvals.stillToSend(card, to), true);
   assert.equal(await w.approvals.stillToSend(card, { ...to, channelId: 'D2' }), false, 'not the recorded DM');
   assert.equal(await w.approvals.stillToSend(card, { ...to, externalUserId: 'UOTHER' }), false, 'not the recorded person');
@@ -447,12 +448,15 @@ test('the recipient is checked again at each step: unlink or a changed DM stops 
   assert.equal(await w.approvals.stillToSend(card, to), false, 'unlinked before a part is sent');
   assert.equal(await w.approvals.cardSent(card.id, card.try, who, msg), false, 'no card is recorded for a recipient that is gone');
   await w.dm();
-  assert.equal(await w.approvals.cardSent(card.id, card.try, who, msg), true);
+  assert.equal(await w.approvals.cardSent(card.id, card.try, who, msg), false, 'a DM verified again is a new verification, not the one that was checked');
+  assert.equal(await w.approvals.cardSent(card.id, card.try, { ...who, verif: await verifNow() }, msg), true);
   const press = { userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
   await w.db.query('DELETE FROM owner_dms');
   assert.equal(await w.approvals.decide(press), 'over', 'a press after the DM is gone decides nothing');
   assert.equal((await w.db.query('SELECT status FROM tool_approvals WHERE id = $1', [row.id])).rows[0].status, 'pending');
   await w.dm();
+  assert.equal(await w.approvals.decide(press), 'over', 'the same DM verified again is a new verification: the old card stays dead');
+  await w.db.query("UPDATE tool_approvals SET card_dm = $2 WHERE id = $1", [row.id, await verifNow()]);
   assert.equal(await w.approvals.decide(press), 'approved');
   await w.db.query('DELETE FROM owner_dms');
   assert.equal(await w.approvals.consume(row.id), null, 'the stored arguments are not handed out once the recipient is gone');
@@ -484,4 +488,18 @@ test('a client that leaves while the dispatch marker is being written gets nothi
   assert.match(JSON.stringify(r.json), /Nothing was sent/);
   assert.equal(sent(w).length, 0);
   assert.equal((await w.db.query('SELECT outcome FROM tool_approvals WHERE id = $1', [row.id])).rows[0].outcome, 'not_sent');
+});
+
+test('the shared app changing ends an outstanding card for good: re-verifying the old DM does not bring it back', async (t) => {
+  const w = await asked(t);
+  const done = callOf(w);
+  const row = await w.waitFor();
+  await w.deliver();
+  await w.approvals.forgetOtherApps('slack', 'A2');
+  assert.equal((await w.db.query('SELECT status FROM tool_approvals WHERE id = $1', [row.id])).rows[0].status, 'cancelled', 'ended in the same operation');
+  await w.dm(); // the original app's DM is verified again
+  const press = { userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
+  assert.notEqual(await w.approvals.decide(press), 'approved');
+  assert.equal((await w.db.query('SELECT status FROM tool_approvals WHERE id = $1', [row.id])).rows[0].status, 'cancelled');
+  await done;
 });

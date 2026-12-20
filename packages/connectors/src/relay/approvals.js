@@ -15,7 +15,7 @@ const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
     WHERE g.id = ${a}.grant_id AND g.run_id = ${a}.run_id AND g.revoked_at IS NULL AND g.expires_at > now())`;
 /** The card went to, and a press or use comes from, the person's recorded DM still: same owner, identity, app (surface and workspace), recipient and channel. */
 const RECIPIENT = (a) => `EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = ${a}.user_id AND d.surface = ${a}.card_surface AND d.workspace_id = ${a}.card_workspace
-    AND d.external_user_id = ${a}.card_actor AND d.channel_id = ${a}.card_ref->>'channelId')`;
+    AND d.external_user_id = ${a}.card_actor AND d.channel_id = ${a}.card_ref->>'channelId' AND d.verif = ${a}.card_dm)`;
 export const WAIT_MS = 10 * 60_000;
 export const MAX_PENDING = 5;          // per person
 export const MAX_PENDING_BOT = 3;      // per bot
@@ -160,7 +160,9 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
       // Used up but never marked as going out: it did not. Marked as going out and no answer: nobody knows.
       await rows("UPDATE tool_approvals SET outcome = CASE WHEN dispatched_at IS NULL THEN 'not_sent' ELSE 'unknown' END WHERE status = 'consumed' AND outcome IS NULL");
     },
-    forgetOtherApps: (surface, app) => rows('DELETE FROM owner_dms WHERE surface = $1 AND app <> $2', [surface, app]),
+    /** The configured app is not the one these DMs were with. They are forgotten and every card tied to them ends, in one statement, so nothing can bring one back. */
+    forgetOtherApps: (surface, app) => rows(`WITH gone AS (DELETE FROM owner_dms WHERE surface = $1 AND app <> $2 RETURNING user_id, surface, workspace_id)
+      UPDATE tool_approvals t SET status = 'cancelled' FROM gone WHERE t.user_id = gone.user_id AND t.card_surface = gone.surface AND t.card_workspace = gone.workspace_id AND t.status IN ('pending', 'approved')`, [surface, app]),
     async expire() { await rows("UPDATE tool_approvals SET status = 'expired' WHERE status IN ('pending', 'approved') AND expires_at < now()"); },
     async cancelRun(runId) { await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE run_id = $1 AND status IN ('pending', 'approved')", [runId]); },
 
@@ -173,18 +175,18 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
           ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
         RETURNING a.id, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
-          (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app) ORDER BY d.verified_at DESC)
+          (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY d.verified_at DESC)
              FROM owner_dms d WHERE d.user_id = a.user_id) AS "to"`);
       if (!r) return null;
       return { id: r.id, try: r.try, to: r.to ?? [], text: cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection }), buttons: cardButtons(r.id) };
     },
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
     stillToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}
-      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? '')])).length > 0,
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7 AND d.verif = $8)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? ''), to.verif])).length > 0,
     /** The card is out. Only if it still counts: it may already have been answered, or ended, while the chat service made us wait. */
-    cardSent: async (id, n, { surface, workspaceId, actor, app }, ref) => (await rows(`UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now()
-      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId' AND d.app = $7)
-      AND ${LIVE('tool_approvals')} AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) RETURNING id`, [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), String(app ?? '')])).length > 0,
+    cardSent: async (id, n, { surface, workspaceId, actor, app, verif }, ref) => (await rows(`UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6, card_dm = $8 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now()
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId' AND d.app = $7 AND d.verif = $8)
+      AND ${LIVE('tool_approvals')} AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) RETURNING id`, [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), String(app ?? ''), verif])).length > 0,
 
     /** Cards whose request is over but still show buttons. @returns {Promise<{ id: string, surface: string, ref: object, status: string }[]>} */
     async toClose() {

@@ -270,6 +270,7 @@ async function waiting(userId, surface, ref, actor) {
     VALUES ($1, $2, $3, $4, 'write', '{}', 'd', now() + interval '5 minutes', $5, $6, $7, $8) RETURNING id`, [userId, bot.id, run.id, c.id, surface, surface === 'slack' ? 'T1' : '', actor, JSON.stringify(ref)]);
   await db.query(`INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) SELECT user_id, surface, workspace_id, external_user_id, $3, '' FROM identities WHERE user_id = $1 AND surface = $2 AND external_user_id = $4
     ON CONFLICT (user_id, surface, workspace_id) DO UPDATE SET channel_id = excluded.channel_id, external_user_id = excluded.external_user_id`, [userId, surface, ref.channelId, actor]);
+  await db.query('UPDATE tool_approvals SET card_dm = (SELECT verif FROM owner_dms WHERE user_id = $2 AND surface = $3) WHERE id = $1', [a.id, userId, surface]);
   return a.id;
 }
 const status = async (aid) => (await db.query('SELECT status FROM tool_approvals WHERE id = $1', [aid])).rows[0].status;

@@ -67,7 +67,8 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (user && m.private === true && !m.via && !m.botId) {
       await db.query(`INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app)
         SELECT user_id, surface, workspace_id, external_user_id, $5, $6 FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3 AND external_user_id = $4
-        ON CONFLICT (user_id, surface, workspace_id) DO UPDATE SET external_user_id = excluded.external_user_id, channel_id = excluded.channel_id, app = excluded.app, verified_at = now()`,
+        ON CONFLICT (user_id, surface, workspace_id) DO UPDATE SET external_user_id = excluded.external_user_id, channel_id = excluded.channel_id, app = excluded.app,
+          verif = CASE WHEN (owner_dms.external_user_id, owner_dms.channel_id, owner_dms.app) IS NOT DISTINCT FROM (excluded.external_user_id, excluded.channel_id, excluded.app) THEN owner_dms.verif ELSE gen_random_uuid() END, verified_at = now()`,
       [user.id, m.surface, m.workspaceId, m.externalUserId, m.channelId, String(surface?.appId ?? '')]);
     }
     const ready = all.filter((b) => b.ready);
