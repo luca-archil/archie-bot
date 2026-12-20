@@ -8,9 +8,9 @@ import { createHash } from 'node:crypto';
 
 /** The same things the relay's own grant check needs, so a card is only sent while the approval could still be used. */
 const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
-    JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running'
+    JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now()
     JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
-    JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id
+    JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
     JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url
     WHERE g.id = ${a}.grant_id AND g.run_id = ${a}.run_id AND g.revoked_at IS NULL AND g.expires_at > now())`;
 /** The card went to, and a press or use comes from, the person's recorded DM still: same owner, identity, app (surface and workspace), recipient and channel. */
@@ -105,12 +105,9 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
       if (cardText({ tool, args: JSON.parse(argsJson), bot: 'Your bot', connection }) === null) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
       // Never to a conversation that was not the person's own: only to a direct message they started with archie (owner_dms).
       if (!(await rows('SELECT 1 FROM owner_dms WHERE user_id = $1 LIMIT 1', [userId])).length) return { refused: 'There is nowhere safe to ask the person yet. Ask them to send archie a direct message once (any message), then try again. Nothing was sent.' };
-      const [row] = await rows(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, expires_at, shown)
-        SELECT $1, $2, $3, $4, $5, $6, $7, $9, now() + $8 * interval '1 millisecond', $10
-        WHERE (SELECT count(*) FROM tool_approvals WHERE user_id = $1 AND status = 'pending') < ${MAX_PENDING}
-          AND (SELECT count(*) FROM tool_approvals WHERE bot_id = $2 AND status = 'pending') < ${MAX_PENDING_BOT} RETURNING id`,
-      [userId, botId, runId, connectionId, grantId, tool, argsJson, waitMs, hashOf(tool, argsJson), JSON.stringify({ name: String(connection?.name ?? '?'), host: String(connection?.host ?? '?'), url })]);
-      return row ? { id: row.id } : { refused: 'Too many calls are waiting for your answer already. Answer or decline them first.' };
+      const [row] = await rows('SELECT ask_tool_approval($1, $2, $3, $4, $5, $6, $7, $9, $8, $10, $11, $12) AS id',
+        [userId, botId, runId, connectionId, grantId, tool, argsJson, waitMs, hashOf(tool, argsJson), JSON.stringify({ name: String(connection?.name ?? '?'), host: String(connection?.host ?? '?'), url }), MAX_PENDING, MAX_PENDING_BOT]);
+      return row?.id ? { id: row.id } : { refused: 'Too many calls are waiting for your answer already, or this run already has one waiting. Answer or decline it first.' };
     },
 
     /**

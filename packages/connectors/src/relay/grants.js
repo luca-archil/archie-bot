@@ -11,24 +11,15 @@ export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** @param {{ db: { query: Function } }} o */
 export function createGrants({ db, ttlMs = GRANT_MS }) {
   return {
-    /** For the provisioner: a grant for this run and tool. Null if the run isn't running, or the bot may not use the tool. */
-    async mint({ userId, botId, runId, connectionId }) {
+    /** For the worker, for the run it holds the claim of: a grant for this run and tool. Null if the run is not running under that claim and lease, or the bot may not use the tool. */
+    async mint({ userId, botId, runId, connectionId, claimId }) {
       const token = randomBytes(32).toString('base64url');
-      const make = () => db.query(`INSERT INTO relay_grants (token_hash, user_id, bot_id, run_id, connection_id, secret_ref, url, expires_at)
-        SELECT $1, r.user_id, r.bot_id, r.id, c.id, c.secret_ref, c.url, now() + $6 * interval '1 millisecond'
-        FROM runs r
-          JOIN bots b ON b.id = r.bot_id AND b.user_id = r.user_id AND b.deleted_at IS NULL
-          JOIN users u ON u.id = r.user_id AND u.deleting_at IS NULL
-          JOIN bot_connections bc ON bc.bot_id = r.bot_id AND bc.user_id = r.user_id
-          JOIN connections c ON c.id = bc.connection_id AND c.user_id = r.user_id AND c.provider LIKE 'mcp:%' AND c.status = 'active' AND c.taken_off_at IS NULL
-        WHERE r.id = $2 AND r.user_id = $3 AND r.bot_id = $4 AND r.status = 'running' AND c.id = $5 RETURNING id`, [hash(token), runId, userId, botId, connectionId, ttlMs]);
-      await db.query('UPDATE relay_grants SET revoked_at = now() WHERE run_id = $1 AND connection_id = $2 AND revoked_at IS NULL', [runId, connectionId]);
       let rows;
-      try { ({ rows } = await make()); } catch (err) {
-        if (err.code === '23505') return null; // another grant for this run and tool was made at the same moment: that one stands
+      try { ({ rows } = await db.query('SELECT mint_relay_grant($1, $2, $3, $4, $5, $6, $7) AS id', [hash(token), userId, botId, runId, connectionId, claimId, ttlMs])); } catch (err) {
+        if (err.code === '23505' || err.code === '22P02') return null; // another grant for this run and tool was made at the same moment (that one stands), or not an id
         throw err;
       }
-      return rows[0] ? { token, id: rows[0].id } : null;
+      return rows[0]?.id ? { token, id: rows[0].id } : null;
     },
 
     /** @returns {Promise<{ grantId: string, userId: string, botId: string, runId: string, connection: object }|null>} null for every reason alike */
@@ -36,10 +27,10 @@ export function createGrants({ db, ttlMs = GRANT_MS }) {
       if (typeof token !== 'string' || !TOKEN.test(token)) return null;
       const { rows: [r] } = await db.query(`SELECT g.id AS grant_id, g.user_id, g.bot_id, g.run_id, c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.expires_at
         FROM relay_grants g
-          JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running'
+          JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now()
           JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
           JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
-          JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id
+          JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
           JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL
             AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url
         WHERE g.token_hash = $1 AND g.revoked_at IS NULL AND g.expires_at > now()`, [hash(token)]);
