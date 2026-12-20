@@ -13,7 +13,9 @@ const KEYED = { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-s
 /** A tool that speaks MCP over POST, as answers: it counts what it was sent and can lie. */
 function fakeServer() {
   const s = { calls: [], session: 'sess-1', mode: 'json', status: null, tools: [{ name: 'read_note', description: 'reads', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }] };
-  s.post = async (url, { headers, body }) => {
+  s.deletes = [];
+  s.post = async (url, { headers, body, method }) => {
+    if (method === 'DELETE') { s.deletes.push({ url, headers }); return { status: 204, headers: {}, messages: [''] }; }
     const m = JSON.parse(body);
     s.calls.push({ url, headers, m });
     if (s.status) return { status: s.status, headers: {}, messages: [''] };
@@ -555,4 +557,20 @@ test('the caps on waiting calls hold when many ask at the same moment', async (t
   assert.equal((await w.pending()).length, 5, 'five at most for one person, not six or seven');
   await w.approvals.endAll();
   await Promise.allSettled(answers);
+});
+
+test('a run\'s session at the tool is closed when its grant ends, and the sessions we hold are bounded', async (t) => {
+  const w = await asked(t);
+  await w.say(w.token, rpc('initialize', {}, 1));
+  assert.equal(w.relay.size(), 1);
+  assert.equal(await w.relay.sweep(), 0, 'a live grant keeps its session');
+  assert.equal(w.server.deletes.length, 0);
+  await w.grants.revokeRun(w.runId);
+  assert.equal(await w.relay.sweep(), 1);
+  await new Promise((x) => setTimeout(x, 50));
+  assert.equal(w.relay.size(), 0);
+  assert.equal(w.server.deletes.length, 1, 'the tool was told the session is over');
+  assert.equal(w.server.deletes[0].headers['mcp-session-id'], 'sess-1');
+  assert.equal(w.server.deletes[0].headers.authorization, 'Bearer key-of-sam');
+  w.relay.stop();
 });

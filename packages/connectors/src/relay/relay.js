@@ -20,12 +20,29 @@ export const refuseCalls = async () => ({ ok: false, message: "That needs the pe
  */
 export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, log = () => {} }) {
   const sessions = new Map(); // grant -> Promise<{ id: string|null }>: our own session with the tool for this run; never the bot's
+  const MAX_SESSIONS = 500; // the oldest is let go first; the next call of its run simply starts a new one
   let n = 0;
+
+  /** Let the tool know a session is over, so it does not keep it: best effort, once, and never an error for anyone. */
+  async function closeUpstream(entry) {
+    if (!entry?.up?.id) return;
+    try {
+      const k = entry.connection.auth === 'none' ? null : await key(entry.connection);
+      if (entry.connection.auth !== 'none' && !k) return;
+      await post(entry.connection.url, { method: 'DELETE', timeoutMs: 5000, headers: { ...(k ? { authorization: `Bearer ${k}` } : {}), 'mcp-session-id': entry.up.id, 'mcp-protocol-version': VERSION } });
+    } catch { /* the tool may not support it, or may be gone */ }
+  }
+  /** Forget a run's session and close ours at the tool. */
+  function drop(grantId) {
+    const entry = sessions.get(grantId);
+    sessions.delete(grantId);
+    if (entry?.p) entry.p.then((up) => closeUpstream({ ...entry, up }), () => {});
+  }
 
   /** Still this run, this bot, this tool, this key? Asked before every request to the tool, and again once the key is in hand. */
   async function live(row) {
     const now = await grants.check(row.token);
-    if (!now || now.grantId !== row.grantId) { sessions.delete(row.grantId); throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); }
+    if (!now || now.grantId !== row.grantId) { drop(row.grantId); throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); }
   }
 
   async function send(row, message, session) {
@@ -56,8 +73,9 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   }
 
   function session(row) {
-    let s = sessions.get(row.grantId);
+    let s = sessions.get(row.grantId)?.p;
     if (!s) {
+      while (sessions.size >= MAX_SESSIONS) drop(sessions.keys().next().value);
       s = (async () => {
         const first = await send(row, { method: 'initialize', params: { protocolVersion: VERSION, capabilities: {}, clientInfo: { name: 'archie', version: '1' } } }, null);
         if (first.answer.error) throw new Refused(-32003, 'The tool failed.');
@@ -67,7 +85,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         await send(row, { method: 'notifications/initialized', notification: true }, next);
         return next;
       })();
-      sessions.set(row.grantId, s);
+      sessions.set(row.grantId, { p: s, connection: row.connection });
       s.catch(() => sessions.delete(row.grantId));
     }
     return s;
@@ -78,7 +96,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       const s = await session(row);
       try { return (await send(row, message, s)).answer; } catch (err) {
         if (!err.again || again || message.method === 'tools/call') throw err; // a call is never sent twice by us
-        sessions.delete(row.grantId); // ended on their side: one fresh start
+        sessions.delete(row.grantId); // ended on their side: one fresh start (nothing to close)
       }
     }
   }
@@ -164,5 +182,15 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   /** Before any body is read: is this a live grant at all? */
   const admit = async (token) => Boolean(await grants.check(token));
 
-  return { handle, admit, forget: (grantId) => sessions.delete(grantId) };
+  /** Sessions of grants that no longer pass are closed: a run that ended, a lease that lapsed, access taken away. */
+  async function sweep() {
+    const dead = new Set(sessions.keys());
+    for (const id of await grants.liveIds([...dead])) dead.delete(id);
+    for (const id of dead) drop(id);
+    return dead.size;
+  }
+  const timer = setInterval(() => { sweep().catch(() => {}); }, 30_000);
+  timer.unref?.();
+
+  return { handle, admit, sweep, size: () => sessions.size, forget: drop, stop: () => clearInterval(timer) };
 }

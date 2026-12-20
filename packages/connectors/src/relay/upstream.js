@@ -12,10 +12,10 @@ const MAX_BYTES = 1024 * 1024;
  * @param {{ headers: Record<string,string>, body: string, timeoutMs?: number, lookup?: Function }} o
  * @returns {Promise<{ status: number, headers: Record<string, any>, messages: string[] }>} messages: the JSON texts it sent
  */
-export function post(url, { headers, body, timeoutMs = 30_000, lookup = publicLookup() }) {
+export function post(url, { headers, body = '', method = 'POST', timeoutMs = 30_000, lookup = publicLookup() }) {
   const u = publicUrl(url);
   return new Promise((resolve, reject) => {
-    const req = request(u, { method: 'POST', lookup, agent: false, signal: AbortSignal.timeout(timeoutMs),
+    const req = request(u, { method, lookup, agent: false, signal: AbortSignal.timeout(timeoutMs),
       headers: { ...headers, 'content-length': Buffer.byteLength(body) } }, (res) => {
       const parts = [];
       let size = 0;

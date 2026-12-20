@@ -39,6 +39,19 @@ export function createGrants({ db, ttlMs = GRANT_MS }) {
         connection: { id: r.id, name: r.name, url: r.url, host: r.host, auth: r.auth, secret_ref: r.secret_ref, expires_at: r.expires_at } };
     },
 
+    /** Of these grants, the ones that would still pass check: for the relay to let go of sessions whose run has ended. */
+    async liveIds(ids) {
+      if (!ids.length) return [];
+      const { rows } = await db.query(`SELECT g.id FROM relay_grants g
+          JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now()
+          JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
+          JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
+          JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
+          JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL
+            AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url
+        WHERE g.id = ANY($1::uuid[]) AND g.revoked_at IS NULL AND g.expires_at > now()`, [ids]);
+      return rows.map((r) => r.id);
+    },
     async revokeRun(runId) { await db.query('UPDATE relay_grants SET revoked_at = now() WHERE run_id = $1 AND revoked_at IS NULL', [runId]); },
     /** Old rows go. */
     async sweep() { await db.query("DELETE FROM relay_grants WHERE expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day'"); },
