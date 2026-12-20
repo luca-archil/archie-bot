@@ -56,6 +56,7 @@ test('a request that is being answered is not gone, and one whose client hung up
   hold();
   await new Promise((r) => setTimeout(r, 100));
   assert.deepEqual(states[1], { body: '{"wait":1}', before: false, after: true }, 'the client hung up while it waited');
+});
 
 test('a slow answer is an event stream with a line every so often, and an ended grant in it is told as an error', async (t) => {
   let release;
