@@ -33,7 +33,7 @@ test('live: direct messages, mentions and threads are normalized; the rest is ig
   fake.mention('2', 'and dolphins', { channel_id: m.id });
   await until(() => heard.length === 3, 'three');
   assert.deepEqual(texts(), ['hello', 'research: whales', 'and dolphins']);
-  assert.deepEqual(heard[0], { kind: 'message', dedupeKey: `discord:message:${dm.id}`, surface: 'discord', workspaceId: '', externalUserId: '1', private: true, channelId: fake.dmOf('1'), threadId: fake.dmOf('1'), text: 'hello' });
+  assert.deepEqual(heard[0], { kind: 'message', dedupeKey: `discord:message:${dm.id}`, surface: 'discord', workspaceId: '', externalUserId: '1', private: true, react: { channelId: fake.dmOf('1'), messageId: dm.id }, channelId: fake.dmOf('1'), threadId: fake.dmOf('1'), text: 'hello' });
   assert.deepEqual(heard.slice(1).map((x) => [x.channelId, x.threadId, x.private]), [['300', m.id, false], ['300', m.id, false]]);
   assert.deepEqual(fake.commands.get('archie').options[0].name, 'text');
 });

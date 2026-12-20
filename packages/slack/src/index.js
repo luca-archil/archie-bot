@@ -1,6 +1,6 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { NotFromSurface, ACTION_MAX, ICON, senderName, split as cut } from '@archie/core';
+import { NotFromSurface, ACTION_MAX, ICON, REACTIONS, senderName, split as cut } from '@archie/core';
 
 const SKEW_S = 5 * 60;
 const TEXT_IN = 20_000;
@@ -20,7 +20,7 @@ const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /** The Slack methods archie uses: none that joins a channel or lists them. */
-const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus']);
+const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add']);
 /** A conversation id: C for channels, G for private ones and group DMs, D for direct messages. */
 const CONVERSATION = /^[CDG][A-Z0-9]+$/;
 
@@ -190,6 +190,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       return {
         kind: 'message', dedupeKey: `slack:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user,
         channelId: e.channel, threadId: e.thread_ts ?? e.ts, private: dm, text: unescape(said).trim().slice(0, TEXT_IN),
+        react: { channelId: e.channel, messageId: e.ts },
       };
     },
 
@@ -232,6 +233,12 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
     },
 
     /** Post in a thread. Returns what edit() needs. */
+    /** Put an emoji on a message (the scope reactions:write; without it Slack refuses and the caller carries on). name: a Slack short name. */
+    async react({ channelId, messageId }, name, o) {
+      if (!Object.hasOwn(REACTIONS, name)) throw Object.assign(new TypeError('not an allowed reaction'), { refused: true });
+      await call('reactions.add', { channel: channelId, timestamp: messageId, name }, o);
+    },
+
     async reply({ channelId, threadId, as }, text, o) {
       const { ts } = await send(channelId, threadId, text, o, null, as);
       return { channelId, messageId: ts };

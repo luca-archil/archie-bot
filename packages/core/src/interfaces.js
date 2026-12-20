@@ -17,6 +17,7 @@
  * @property {string} [channelId]         messages only, as are the next two
  * @property {string} [threadId]          the thread it is in, or starts
  * @property {boolean} [private]          nobody else can read that channel
+ * @property {{ channelId: string, messageId: string }} [react]   messages only: where this very message is, for react()
  */
 
 /** The longest id of a button. Discord takes no more. */
@@ -59,6 +60,8 @@ export class NotFromSurface extends Error {}
  * @property {(target: object, text: string, buttons: Button[], o?: { check?: () => Promise<void> }) => Promise<object>} card   a
  *   message with buttons, to a channel, a thread or (externalUserId) a person; returns what edit() takes, and edit()
  *   takes the buttons away
+ * @property {(at: { channelId: string, messageId: string }, name: string, o?: { check?: () => Promise<void> }) => Promise<void>} [react]   put one of
+ *   REACTIONS (reactions.js) on the message that started a run, as a person would. Only that message, and only a name in REACTIONS. Slack needs the reactions:write scope
  * @property {(userRef: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} dm   check: also before the message itself, if something is sent first
  */
 export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'reply', 'post', 'card', 'edit', 'whisper', 'dm']);
