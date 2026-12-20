@@ -22,6 +22,7 @@ export const PIECES = {
   P: { name: 'per-bot personas', landed: () => migration('0015') && uses('apps/web/src/api', /\/api\/bots\/persona/) },
   PI: { name: 'picture avatars for bots', landed: () => uses('apps/web/src/api', /\/api\/bots\/avatar/) },
   DA: { name: 'a bot with its own Discord app', landed: () => migration('0016') && uses('apps/web/src/api', /\/api\/bots\/discord-app/) },
+  CH: { name: 'Discord own-app channels', landed: () => uses('apps/web/src', /bot_discord_channels/) && uses('apps/gateway/src', /bot_discord_channels/) },
   L2: { name: 'deleting an account', landed: () => has('apps/web/src/api/account.js', 'apps/worker/src/steps/delete-account.js') },
 };
 
@@ -34,6 +35,8 @@ export const wording = {
   connect: ['/api/connections', { name: 'notebook', url: 'https://tools.example.com/mcp', key: 'e2e-tool-key-123456' }],
   disconnect: ['/api/connections/remove', { name: 'notebook' }],
   enable: (bot) => ['/api/connections/enable', { name: 'notebook', bot }],
+  // Discord own-app channels (notes/plan/channels-plan.md): the owner approves a channel for one bot.
+  channels: { at: '/api/bots/discord-app/channel', body: (bot, channel, allow, guild = '400') => ({ bot, channel, guild, allow }) },
   deleteAccount: ['/api/account/delete', (chats) => ({ confirm: 'delete my account', chats })],
   deleting: /Your account is being deleted/,
   gone: /Your archie account is gone\./,
