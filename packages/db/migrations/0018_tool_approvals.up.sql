@@ -45,6 +45,7 @@ CREATE TABLE owner_dms (
   workspace_id      text NOT NULL DEFAULT '',
   external_user_id  text NOT NULL,
   channel_id        text NOT NULL,
+  app               text NOT NULL,   -- the shared app this DM is with: a card is never sent through a different one
   verified_at       timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, surface, workspace_id),
   FOREIGN KEY (user_id, surface, workspace_id, external_user_id) REFERENCES identities (user_id, surface, workspace_id, external_user_id) ON DELETE CASCADE

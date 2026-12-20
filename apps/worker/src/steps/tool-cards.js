@@ -11,14 +11,16 @@ export default function createToolCardsStep({ db, surfaces, log, allowed }) {
   let at = 0;
 
   async function deliver() {
+    // A DM with a shared app that is not the configured one any more is no place to send anything: it is forgotten, and cards for it end.
+    for (const [name, s] of Object.entries(surfaces)) if (s?.appId !== undefined && ['slack', 'discord'].includes(name)) await approvals.forgetOtherApps(name, String(s.appId));
     for (let f; (f = await approvals.takeCard());) {
-      const to = f.to.find((who) => surfaces[who.surface] && allowed(who));
+      const to = f.to.find((who) => surfaces[who.surface] && allowed(who) && who.app === String(surfaces[who.surface].appId ?? ''));
       if (!to || !f.text) continue;
       const check = async () => { if (!await approvals.stillToSend(f, to)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never a channel of the run.
         const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId }, f.text, f.buttons, { check, single: true });
-        if (ref?.channelId !== to.channelId || !await approvals.cardSent(f.id, f.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId }, ref)) await surfaces[to.surface].edit(ref, ENDED.over).catch(() => {});
+        if (ref?.channelId !== to.channelId || !await approvals.cardSent(f.id, f.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId, app: to.app }, ref)) await surfaces[to.surface].edit(ref, ENDED.over).catch(() => {});
       } catch (err) { log('tool card not delivered', { approval: f.id, error: err.name }); }
     }
   }

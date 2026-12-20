@@ -144,7 +144,7 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
         WHERE id = $1 AND user_id = $2 AND status = 'pending' AND expires_at > now() AND card_ref IS NOT NULL
           AND card_surface = $6 AND card_workspace = $7 AND card_actor = $8 AND ${RECIPIENT('tool_approvals')} AND card_ref->>'channelId' = $4 AND card_ref->>'messageId' = $5 RETURNING status`, [id, userId, yes, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? '')]);
       if (r) return r.status;
-      const [mine] = await rows("SELECT status, outcome FROM tool_approvals WHERE id = $1 AND user_id = $2 AND card_surface = $5 AND card_workspace = $6 AND card_actor = $7 AND card_ref->>'channelId' = $3 AND card_ref->>'messageId' = $4", [id, userId, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? '')]);
+      const [mine] = await rows("SELECT CASE WHEN status = 'approved' AND expires_at < now() THEN 'expired' ELSE status END AS status, outcome FROM tool_approvals WHERE id = $1 AND user_id = $2 AND card_surface = $5 AND card_workspace = $6 AND card_actor = $7 AND card_ref->>'channelId' = $3 AND card_ref->>'messageId' = $4", [id, userId, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? '')]);
       return mine ? endedKey(mine) ?? 'over' : null;
     },
 
@@ -160,6 +160,7 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
       // Used up but never marked as going out: it did not. Marked as going out and no answer: nobody knows.
       await rows("UPDATE tool_approvals SET outcome = CASE WHEN dispatched_at IS NULL THEN 'not_sent' ELSE 'unknown' END WHERE status = 'consumed' AND outcome IS NULL");
     },
+    forgetOtherApps: (surface, app) => rows('DELETE FROM owner_dms WHERE surface = $1 AND app <> $2', [surface, app]),
     async expire() { await rows("UPDATE tool_approvals SET status = 'expired' WHERE status IN ('pending', 'approved') AND expires_at < now()"); },
     async cancelRun(runId) { await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE run_id = $1 AND status IN ('pending', 'approved')", [runId]); },
 
@@ -172,17 +173,18 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
           ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
         RETURNING a.id, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
-          (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id) ORDER BY d.verified_at DESC)
+          (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app) ORDER BY d.verified_at DESC)
              FROM owner_dms d WHERE d.user_id = a.user_id) AS "to"`);
       if (!r) return null;
       return { id: r.id, try: r.try, to: r.to ?? [], text: cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection }), buttons: cardButtons(r.id) };
     },
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
     stillToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}
-      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId])).length > 0,
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6 AND d.app = $7)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId, String(to.app ?? '')])).length > 0,
     /** The card is out. Only if it still counts: it may already have been answered, or ended, while the chat service made us wait. */
-    cardSent: async (id, n, { surface, workspaceId, actor }, ref) => (await rows(`UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now()
-      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId') RETURNING id`, [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref)])).length > 0,
+    cardSent: async (id, n, { surface, workspaceId, actor, app }, ref) => (await rows(`UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now()
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId' AND d.app = $7)
+      AND ${LIVE('tool_approvals')} AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) RETURNING id`, [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref), String(app ?? '')])).length > 0,
 
     /** Cards whose request is over but still show buttons. @returns {Promise<{ id: string, surface: string, ref: object, status: string }[]>} */
     async toClose() {
@@ -206,7 +208,7 @@ export const ENDED = {
   unknown: "Allowed, but I can't tell whether it went through. Check before trying it again.",
   not_sent: 'Allowed, but it was not sent: the request had ended or run out of time.',
   declined: 'Declined. Nothing was sent.',
-  expired: 'No answer in time. Nothing was sent.',
+  expired: 'It ran out of time. Nothing was sent.',
   cancelled: 'That request ended before you answered. Nothing was sent.',
   over: 'That request is over. Nothing was sent.',
 };

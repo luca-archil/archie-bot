@@ -155,3 +155,10 @@ test('discord: a reaction is put on a message with an allowed name, as its emoji
   await assert.rejects(discord.react({ channelId: '300/x', messageId: '555' }, 'heart'), (e) => e.refused === true);
   assert.equal(fake.reactions.length, 1);
 });
+
+test('discord: a card whose recipient check fails sends nothing, not even the first part', async () => {
+  const { fake, discord } = pair();
+  const before = fake.messages.length;
+  await assert.rejects(discord.card({ channelId: '300', externalUserId: '1' }, 'sure?', [{ action: 'yes', label: 'Yes' }], { single: true, check: async () => { throw new Error('stale'); } }), /stale/);
+  assert.equal(fake.messages.length, before);
+});
