@@ -104,6 +104,7 @@ export async function startProviders(happened = () => {}) {
 function createFakeDiscord() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const messages = []; // { channel, id, text, edits }
+  const reactions = []; // { channel, message, emoji }
   const live = new Set();
   const asked = new Set(); // the commands' tokens
   const answers = new Map(); // token → text
@@ -176,13 +177,14 @@ function createFakeDiscord() {
       apps.set(token, app);
       return app;
     },
-    appId: '4000', clientSecret: randomBytes(12).toString('hex'), botToken: `discord-${randomBytes(12).toString('hex')}`, messages,
+    appId: '4000', clientSecret: randomBytes(12).toString('hex'), botToken: `discord-${randomBytes(12).toString('hex')}`, messages, reactions,
     publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
     get connected() { return live.size > 0; },
     /** A direct message from a person, over the live connection. */
     dmFrom(user, content) {
       const d = { id: String(++n), channel_id: `9${user}`, author: { id: user, username: `person${user}`, bot: false }, content, mentions: [], type: 0, timestamp: new Date().toISOString() };
       for (const ws of live) ws.send(JSON.stringify({ op: 0, t: 'MESSAGE_CREATE', s: ++sequence, d }));
+      return d.id;
     },
     /** A slash command, ready to POST, with Discord's signature. */
     command(user, text) {
@@ -214,6 +216,8 @@ function createFakeDiscord() {
       const lookup = /^channels\/(9\d+)$/.exec(path); // every channel here is a one-to-one direct message
       if (lookup && req.method === 'GET') return { id: lookup[1], type: 1 };
       if (/^channels\/\d+\/typing$/.test(path) && req.method === 'POST') return { status: 204, raw: '' };
+      const react = /^channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(path);
+      if (react && req.method === 'PUT') { reactions.push({ channel: react[1], message: react[2], emoji: decodeURIComponent(react[3]) }); return { status: 204, raw: '' }; }
       const m = /^channels\/(\d+)\/messages(?:\/(\d+))?$/.exec(path);
       if (!m) return null;
       const { content } = JSON.parse(body);

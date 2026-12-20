@@ -9,7 +9,7 @@ import { requireSealed } from './sealed.js';
 requireSealed();
 const strict = process.argv.includes('--strict');
 // E2E_ONLY=<file name>: play only that file, as while writing it.
-const files = ['guards.test.js', 'story.test.js', 'sign-in-link.test.js', 'delete-account.test.js']
+const files = ['guards.test.js', 'story.test.js', 'sign-in-link.test.js', 'delete-account.test.js', 'reactions.test.js']
   // Personas are played once the persona code is here: until then, with --strict, their WAITING would fail every run on main.
   .concat(missing(['P']).length ? [] : ['persona.test.js'])
   .concat(missing(['DA']).length ? [] : ['discord-app.test.js'])

@@ -203,6 +203,8 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (!/^application\/json(;|$)/i.test(req.headers['content-type'] ?? '')) return send(res, 415, { error: 'bad_request' });
       if (relaying >= RELAY_AT_ONCE) return send(res, 429, { error: 'busy' });
       relaying += 1;
+      let left = false;
+      res.on('close', () => { left = !res.writableFinished; });
       try {
         const parts = [];
         let size = 0;
@@ -216,7 +218,8 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
         } finally { clearTimeout(stop); }
         let body;
         try { body = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)); } catch { return send(res, 400, { error: 'bad_request' }); }
-        const out = await relay.handle({ token: auth[1], body, gone: () => res.destroyed || req.destroyed });
+        // Gone is the client leaving before it was answered. (req.destroyed is true as soon as the body is read, so it says nothing.)
+        const out = await relay.handle({ token: auth[1], body, gone: () => left });
         if (!out.json) { res.writeHead(out.status, headers); return res.end(); }
         return send(res, out.status, out.json);
       } finally { relaying -= 1; }
