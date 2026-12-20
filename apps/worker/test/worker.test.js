@@ -29,16 +29,16 @@ before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 
 /** @param {{ bot?: (x: { text: string, resume: string|null, say: (t: string) => void }) => Promise<object|void>, botsOn?: boolean }} [o] */
-async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {}, on = 'slack', max = null } = {}) {
+async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {}, on = 'slack', max = null, scopes = null } = {}) {
   await db.query('DELETE FROM machine_slots');
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')"); // left by an earlier test
-  const fake = on === 'slack' ? createFakeSlack() : await createFakeDiscord().start();
+  const fake = on === 'slack' ? createFakeSlack(scopes ? { scopes } : {}) : await createFakeDiscord().start();
   const runs = [];
   const archil = createFakeArchil({
     onRun: async ({ argv }) => {
       const opt = (name) => { const i = argv.indexOf(name); return i < 0 ? null : argv[i + 1]; };
       if (!argv.includes('archie-cc-run')) return {};
-      const r = { botId: opt('--bot-dir').split('/').at(-1), text: JSON.parse(opt('--event')).text, resume: opt('--resume'), from: Date.now() };
+      const r = { botId: opt('--bot-dir').split('/').at(-1), raw: JSON.parse(opt('--event')).text, text: JSON.parse(opt('--event')).text?.split('\n\n(archie: you may react')[0], resume: opt('--resume'), from: Date.now() };
       runs.push(r);
       const out = [];
       const result = await bot({ ...r, say: (text) => out.push({ type: 'text', text }) });
@@ -979,3 +979,60 @@ for (const on of ['slack', 'discord']) {
     assert.equal([...w.archil.sandboxes.values()].filter((s) => s.status === 'running').length, 1);
   });
 }
+
+for (const on of ['slack', 'discord']) {
+  const reacted = (w) => (on === 'slack' ? w.fake.reactions.map((r) => [r.ts, r.name]) : w.fake.reactions.map((r) => [r.message, r.emoji]));
+  const begin = async (t, o) => { const w = await start(t, { on, ...o }); return { w, talk: TALK[on](w) }; };
+
+  test(`${on}: a bot reacts to the message it answers, with allowed emoji only, at most two, and the lines are not posted`, async (t) => {
+    const { w, talk } = await begin(t, { bot: async () => ({ reply: '[react: thumbsup]\n[react: tada]\n[react: skull]\nGot it' }) });
+    const { who } = await w.person('notes');
+    await w.work();
+    const at = await talk.dm(who, 'good news');
+    await until(() => talk.texts(at).includes('Got it'));
+    await idle();
+    assert.deepEqual(talk.texts(at), ['Got it']);
+    assert.deepEqual(reacted(w), on === 'slack' ? [[at.thread, 'thumbsup'], [at.thread, 'tada']] : [[at.root, '👍'], [at.root, '🎉']]);
+    assert.match(w.runs[0].raw, /^good news\n\n\(archie: you may react to the message above/, 'the bot is told how');
+  });
+
+  test(`${on}: a reply of only a reaction shows the emoji, and a failed run reacts to nothing`, async (t) => {
+    let n = 0;
+    const { w, talk } = await begin(t, { bot: async () => (++n === 1 ? { reply: '[react: heart]' } : { status: 'failed', reason: 'error', reply: '[react: fire]' }) });
+    const { who } = await w.person('notes');
+    await w.work();
+    const one = await talk.dm(who, 'thanks!');
+    await until(() => talk.texts(one).includes('❤️'));
+    await idle();
+    const two = await talk.dm(who, 'again');
+    await until(() => talk.texts(two).length > 0);
+    await idle();
+    assert.deepEqual(reacted(w).length, 1, 'only the run that worked');
+    assert.ok(!talk.texts(two).join().includes('react'), 'no directive text');
+  });
+}
+
+test('slack: where the install lacks reactions:write, the reply is still posted and the run works', async (t) => {
+  const w = await start(t, { scopes: ['chat:write', 'chat:write.customize', 'im:history', 'im:write'], bot: async () => ({ reply: '[react: thumbsup]\nDone' }) });
+  const { who, id } = await w.person('notes');
+  await w.work();
+  const at = await TALK.slack(w).dm(who, 'hi');
+  await until(() => w.fake.texts(`D${who}`, at.thread).includes('Done'));
+  await idle();
+  assert.deepEqual(w.fake.reactions, []);
+  assert.ok(w.logged.some((l) => l.startsWith('reaction not added')));
+  assert.deepEqual((await db.query('SELECT status FROM runs WHERE user_id = $1', [id])).rows, [{ status: 'succeeded' }]);
+});
+
+test('a run nobody asked for has no message to react to: no note, and a directive is only removed', async (t) => {
+  const w = await start(t, { bot: async () => ({ reply: '[react: fire]\nReport' }) });
+  const { id } = await w.person('notes');
+  const [{ id: bot }] = (await db.query('SELECT id FROM bots WHERE user_id = $1', [id])).rows;
+  await w.work();
+  await db.query("UPDATE bots SET home_channel = $2::jsonb WHERE id = $1", [bot, JSON.stringify({ surface: 'slack', workspaceId: 'T1', channelId: 'C9' })]);
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'task', $3::jsonb)", [id, bot, JSON.stringify({ kind: 'task', text: 'tick' })]);
+  await until(() => w.fake.texts('C9').includes('Report'));
+  await idle();
+  assert.deepEqual(w.fake.reactions, []);
+  assert.equal(w.runs[0].text, 'tick');
+});

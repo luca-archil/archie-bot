@@ -142,3 +142,13 @@ test('discord: what follows a command or a press waits as Discord asks, and a no
     assert.equal(sent, times, `${kind} ${status}`);
   }
 });
+
+test('discord: a reaction is put on a message with an allowed name, as its emoji, and nothing else', async () => {
+  const { fake, discord } = pair();
+  fake.channels.set('300', { id: '300', type: 0 });
+  await discord.react({ channelId: '300', messageId: '555' }, 'heart');
+  assert.deepEqual(fake.reactions, [{ channel: '300', message: '555', emoji: '❤️' }]);
+  await assert.rejects(discord.react({ channelId: '300', messageId: '555' }, 'skull'), (e) => e.refused === true);
+  await assert.rejects(discord.react({ channelId: '300/x', messageId: '555' }, 'heart'), (e) => e.refused === true);
+  assert.equal(fake.reactions.length, 1);
+});

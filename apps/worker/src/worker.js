@@ -6,7 +6,7 @@
 // person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
-import { botIdentity } from '@archie/core';
+import { botIdentity, previewText, reactionNote, REACTIONS, takeReactions } from '@archie/core';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
@@ -183,7 +183,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let nextAt = 0;
     let maybe = null; // the last edit Slack gave no clear answer to: { text, err }
     const show = (text) => {
-      wanted = surface.parts(text)[0];
+      const preview = previewText(text); // a reaction line isn't shown, nor half of one
+      if (!preview) return;
+      wanted = surface.parts(preview)[0];
       editing ??= (async () => {
         while (wanted !== null && shown && !claim.signal.aborted) {
           const pause = nextAt - Date.now();
@@ -266,7 +268,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const ready = async () => {
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
     };
-    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event: run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+    // The message that started the run can be reacted to, where the surface can.
+    const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
+    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event: reactable ? { ...run.event, text: `${run.event.text}${reactionNote()}` } : run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
     let out;
     try {
       for (let i = 1; !out; i++) {
@@ -324,7 +328,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const quota = result?.status === 'failed' ? quotaReset(result.limitHit, now) : null;
     const limited = result?.status !== 'succeeded' && !!result?.limitHit;
     const short = signedOut ? 'Your Claude login expired.' : limited ? 'Your Claude plan reached its usage limit.' : null;
-    const undelivered = short ? (asked ? await tell(short) : null) : await tell(result?.reply || SAY.failed);
+    // [react: name] lines at the start of the reply: reacted to if the run worked, and never part of what is posted.
+    const taken = short ? { names: [], text: '' } : takeReactions(result?.reply);
+    if (reactable && result?.status === 'succeeded') {
+      for (const name of taken.names) await aside(() => surface.react(to.react, name, claim).catch((err) => { log('reaction not added', { run: run.id, error: err.message }); throw err; }));
+    }
+    const words = taken.text || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
+    const undelivered = short ? (asked ? await tell(short) : null) : await tell(words || SAY.failed);
     // A session that led to an unexplained error may be what's broken. The next message starts a new one.
     const keep = result && result.reason !== 'error' ? result.sessionId ?? null : null;
     const tokens = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].reduce((n, k) => n + (Number(result?.usage?.[k]) || 0), 0);

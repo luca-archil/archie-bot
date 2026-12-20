@@ -29,7 +29,9 @@ test('slack: only requests signed by our app, in the last five minutes, are read
 
 test('slack: people\'s direct messages, mentions and commands are normalized; everything else is ignored', async () => {
   const dm = await get(fake.dmFrom('U7', 'notes: 1 &lt; 2 &amp; 3'));
-  assert.deepEqual({ ...dm, dedupeKey: 0, threadId: 0 }, { kind: 'message', dedupeKey: 0, surface: 'slack', workspaceId: 'T1', externalUserId: 'U7', channelId: 'DU7', threadId: 0, private: true, text: 'notes: 1 < 2 & 3' });
+  assert.deepEqual({ ...dm, dedupeKey: 0, threadId: 0, react: 0 }, { kind: 'message', dedupeKey: 0, surface: 'slack', workspaceId: 'T1', externalUserId: 'U7', channelId: 'DU7', threadId: 0, private: true, react: 0, text: 'notes: 1 < 2 & 3' });
+  assert.deepEqual(Object.keys(dm.react), ['channelId', 'messageId']);
+  assert.deepEqual([dm.react.channelId, dm.react.messageId, dm.threadId], ['DU7', dm.threadId, dm.threadId], 'its own message');
   const at = await get(fake.mention('U7', 'hello <@U8>', { thread_ts: '1.5' }));
   assert.deepEqual([at.text, at.threadId, at.private, at.channelId], ['hello <@U8>', '1.5', false, 'C1']);
   const c = await get(fake.command('U7', 'new notes “keep lists”'));
@@ -250,7 +252,7 @@ test('slack: archie never starts a direct message with someone who is not on the
 test('slack: the manifest asks for direct messages, mentions and the command, and nothing that reads channels', async () => {
   const { readFile } = await import('node:fs/promises');
   const m = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'chat:write', 'chat:write.customize', 'commands', 'im:history', 'im:write']);
+  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'chat:write', 'chat:write.customize', 'commands', 'im:history', 'im:write', 'reactions:write']);
   assert.deepEqual([...m.settings.event_subscriptions.bot_events].sort(), ['app_mention', 'message.im']);
   assert.deepEqual(m.features.slash_commands.map((c) => [c.command, c.url]), [['/archie', 'https://<archie-address>/slack/commands']]);
 });
@@ -277,6 +279,18 @@ test('slack: archie writes in channels it is in, but never joins or lists channe
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
   const called = new Set([...source.matchAll(/call\('([a-zA-Z.]+)'/g)].map((x) => x[1]));
-  for (const method of called) assert.ok(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus'].includes(method), method);
+  for (const method of called) assert.ok(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add'].includes(method), method);
   assert.doesNotMatch(source, /conversations\.join|conversations\.list|users\.conversations/);
+});
+
+test('slack: a reaction is put on one message with an allowed name, and only then; without the scope Slack refuses and says so', async () => {
+  const before = fake.reactions.length;
+  await slack.react({ channelId: 'C1', messageId: '9.9' }, 'tada');
+  assert.deepEqual(fake.reactions.slice(before), [{ channel: 'C1', ts: '9.9', name: 'tada' }]);
+  await assert.rejects(slack.react({ channelId: 'C1', messageId: '9.9' }, 'skull'), (e) => e.refused === true);
+  await assert.rejects(slack.react({ channelId: 'C1', messageId: '9.9' }, 'x:y'), (e) => e.refused === true);
+  assert.equal(fake.reactions.length, before + 1);
+  const bare = createFakeSlack({ scopes: ['chat:write'] });
+  const other = createSlack({ ...bare, fetch: bare.fetch });
+  await assert.rejects(other.react({ channelId: 'C1', messageId: '9.9' }, 'tada'), (e) => e.refused === true && e.needed === 'reactions:write');
 });

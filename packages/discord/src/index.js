@@ -5,7 +5,7 @@
 // a thread on that message, and Discord gives the thread the message's id. A person is the same on every server, so
 // workspaceId is always ''.
 import { createPublicKey, verify as verifySignature } from 'node:crypto';
-import { ACTION_MAX, NotFromSurface, split } from '@archie/core';
+import { ACTION_MAX, NotFromSurface, REACTIONS, split } from '@archie/core';
 import { openLive } from './live.js';
 
 const API = 'https://discord.com/api/v10';
@@ -124,6 +124,7 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
     const root = !dmed && !parent && answered?.author?.id === self && typeof answered.message_reference?.message_id === 'string' ? answered.message_reference.message_id : null;
     return {
       kind: 'message', dedupeKey: `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: dmed,
+      react: { channelId: m.channel_id, messageId: m.id },
       ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: root ?? m.id }),
       text: String(m.content ?? '').replace(new RegExp(`^\\s*<@!?${self}>[\\s,:]*`), '').trim().slice(0, TEXT_IN),
     };
@@ -202,6 +203,12 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
     },
     reply: (to, text, o) => sendInThread(to, body(plain(named(to, text))), o),
     post: (to, text, o) => send(to.channelId, body(plain(named(to, text))), o),
+    /** Put an emoji on a message (name: one of REACTIONS). No new setting is needed, but the bot must be allowed to add reactions where it is. */
+    async react({ channelId, messageId }, name, o) {
+      if (!Object.hasOwn(REACTIONS, name)) throw Object.assign(new TypeError('not an allowed reaction'), { refused: true });
+      await call('PUT', `/channels/${id(channelId)}/messages/${id(messageId)}/reactions/${encodeURIComponent(REACTIONS[name])}/@me`, null, o);
+    },
+
     async card({ channelId, threadId, externalUserId }, text, buttons, o) {
       if (!buttons.length || buttons.length > 5 || buttons.some((b) => !b.action || b.action.length > ACTION_MAX)) throw new TypeError(`a card needs 1 to 5 buttons, with ids of at most ${ACTION_MAX} characters`);
       const to = channelId ?? await open(externalUserId, o);
