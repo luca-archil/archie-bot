@@ -14,6 +14,7 @@
 //     a disk. Deleting a user deletes the home disk by id without reading it.
 import { randomUUID } from 'node:crypto';
 import { createLocalLocks, saidNo, sending } from './locks.js';
+import { runClock, CAP_MS } from './clock.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, networkWithTools, readMounts, toolsPath } from './connections.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
@@ -648,7 +649,7 @@ export function createProvisioner({
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, runId = randomUUID(), resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, claim, ready, signal } = {}) =>
+    runBot: (userId, botId, { event, runId = randomUUID(), resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, claim, ready, signal, waited, clockEveryMs = 5000 } = {}) =>
       locks.run(userId, async (lease) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
@@ -667,8 +668,10 @@ export function createProvisioner({
         const outside = await syncTools(user, s, lease, { botId, claim });
         const botDir = names.botPath(botId);
         const handle = randomUUID();
+        // With cards, the run's own time stops while it waits for an answer (clock.js); the sandbox is told the longest it may take.
+        const longest = waited ? CAP_MS : maxMs;
         const argv = [groupBin, 'start', handle, RUN_USER.name, runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
-          '--event', JSON.stringify(event), '--max-ms', String(maxMs), '--run-id', runId];
+          '--event', JSON.stringify(event), '--max-ms', String(longest), '--run-id', runId];
         if (resumeSessionId) argv.push('--resume', resumeSessionId);
         if (maxTurns) argv.push('--max-turns', String(maxTurns));
         if (claudeBin) argv.push('--claude', claudeBin);
@@ -695,11 +698,12 @@ export function createProvisioner({
         // On record before Archil can accept the exec, so a crash from here on still leaves the run to settle.
         await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId, leaseId: lease.id });
         let failure = null;
-        const stopped = signal ? AbortSignal.any([lease.signal, signal]) : lease.signal;
+        const clock = waited ? runClock({ activeMs: maxMs, capMs: CAP_MS, waited: () => waited(runId), every: clockEveryMs }) : null;
+        const stopped = AbortSignal.any([lease.signal, ...(signal ? [signal] : []), ...(clock ? [clock.signal] : [])]);
         try {
           await whileHeld(lease, async () => {
             const proc = await api.run(s.id, argv, {
-              user: 'root', cwd: '/', timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S, // run-group drops to RUN_USER
+              user: 'root', cwd: '/', timeoutSeconds: Math.ceil(longest / 1000) + RESULT_GRACE_S, // run-group drops to RUN_USER
             });
             for await (const { stream, data } of proc.output) {
               if (stopped.aborted) return;
@@ -714,10 +718,12 @@ export function createProvisioner({
         } catch (err) {
           if (err instanceof NotStarted) {
             await store.removeLaunch(handle);
+            clock?.stop();
             throw err.cause;
           }
           failure = err; // even a refused start is checked below: it may have gone through before the error
         }
+        clock?.stop();
         let over = await confirmEnded(s.id, handle);
         // If clearing the record fails, the run stays unresolved and a later call confirms it again.
         if (over) over = await store.removeLaunch(handle).then(() => true, () => false);
@@ -725,6 +731,7 @@ export function createProvisioner({
           if (!result) throw Object.assign(new UnresolvedRunError(`run ${runId} could not be confirmed over`, { cause: failure }), { started: true });
         }
         if (failure && !result) throw failure;
+        if (clock?.why && !result) throw clock.signal.reason; // its time (or the longest time) was up: ended by us, the same for the worker as any run that failed
         return { result, exitCode, runnerError: result ? null : (withoutKeys(userId, stderr.trim()) || 'archie-cc-run gave no result'), textError, unresolved: !over, wakeMs };
       }),
 

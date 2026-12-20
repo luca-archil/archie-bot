@@ -4,13 +4,29 @@
 // or deleting the bot or the account ends it at once.
 import { createHash, randomBytes } from 'node:crypto';
 
-export const GRANT_MS = 15 * 60_000; // a run lasts up to 10 minutes
+export const GRANT_MS = 45 * 60_000; // a run ends at 40 minutes at the latest (provision/clock.js), waits for cards included; the grant dies with its run, claim and lease long before that in practice
 const hash = (token) => createHash('sha256').update(token).digest('hex');
 export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 /** @param {{ db: { query: Function } }} o */
 export function createGrants({ db, ttlMs = GRANT_MS }) {
   return {
+    /**
+     * Every tool this bot may use, for one run under the claim the worker holds: one grant each, tokens returned only here.
+     * A tool the bot may no longer use, or a run that is not running under that claim and lease, gives nothing.
+     * @returns {Promise<{ connectionId: string, token: string, id: string }[]>}
+     */
+    async mintForRun({ userId, botId, runId, claimId }) {
+      const { rows } = await db.query(`SELECT bc.connection_id FROM bot_connections bc JOIN connections c ON c.id = bc.connection_id AND c.user_id = bc.user_id
+        WHERE bc.bot_id = $1 AND bc.user_id = $2 AND c.provider LIKE 'mcp:%' AND c.status = 'active' AND c.taken_off_at IS NULL ORDER BY c.created_at, c.id`, [botId, userId]);
+      const out = [];
+      for (const { connection_id: connectionId } of rows) {
+        const g = await this.mint({ userId, botId, runId, connectionId, claimId });
+        if (g) out.push({ connectionId, ...g });
+      }
+      return out;
+    },
+
     /** For the worker, for the run it holds the claim of: a grant for this run and tool. Null if the run is not running under that claim and lease, or the bot may not use the tool. */
     async mint({ userId, botId, runId, connectionId, claimId }) {
       const token = randomBytes(32).toString('base64url');

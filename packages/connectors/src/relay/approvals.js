@@ -152,6 +152,13 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
     async dispatch(id) { return (await rows(`UPDATE tool_approvals SET dispatched_at = now() WHERE id = $1 AND status = 'consumed' AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now()
       AND ${LIVE('tool_approvals')} AND ${RECIPIENT('tool_approvals')} RETURNING id`, [id])).length > 0; },
     /** A restarted service has no one waiting: what was pending or approved but unused ends, and a call that was sent without a receipt is unknown. Presses after it fail closed. */
+    /** How long this run has spent waiting for the person's answer on cards, ms: decided ones to their answer, one still open to now (never past its deadline). */
+    async waitedMs(runId) {
+      const [r] = await rows(`SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (COALESCE(decided_at, LEAST(now(), expires_at)) - created_at)) * 1000), 0)::float8 AS ms
+        FROM tool_approvals WHERE run_id = $1`, [runId]);
+      return Math.max(0, r?.ms ?? 0);
+    },
+
     async endAll() {
       await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE status IN ('pending', 'approved')");
       // Used up but never marked as going out: it did not. Marked as going out and no answer: nobody knows.

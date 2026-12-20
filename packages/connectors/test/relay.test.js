@@ -574,3 +574,23 @@ test('a run\'s session at the tool is closed when its grant ends, and the sessio
   assert.equal(w.server.deletes[0].headers.authorization, 'Bearer key-of-sam');
   w.relay.stop();
 });
+
+test('the grants for a run: one for each tool the bot may use, for that claim only, and for two bots of one owner and a second owner nothing crosses', async (t) => {
+  const w = await asked(t);
+  const claim = await w.claimOf(w.runId);
+  const mine = await w.grants.mintForRun({ userId: w.sam.id, botId: w.sam.bots.scout, runId: w.runId, claimId: claim });
+  assert.equal(mine.length, 1);
+  assert.equal((await w.grants.check(mine[0].token)).runId, w.runId);
+  assert.deepEqual(await w.grants.mintForRun({ userId: w.sam.id, botId: w.sam.bots.scout, runId: w.runId, claimId: '00000000-0000-4000-8000-000000000000' }), [], 'not the run\'s claim');
+  // another bot of the same owner, with the tool not given to it
+  const other = (await w.db.query('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [w.sam.id, 'second'])).rows[0].id;
+  const run2 = (await w.db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status, claim_id, lease_until) VALUES ($1, $2, 'message', 'running', gen_random_uuid(), now() + interval '1 hour') RETURNING id, claim_id", [w.sam.id, other])).rows[0];
+  assert.deepEqual(await w.grants.mintForRun({ userId: w.sam.id, botId: other, runId: run2.id, claimId: run2.claim_id }), [], 'the second bot was not given the tool');
+  // the first bot's run, asked for as the second bot, or as another owner
+  assert.deepEqual(await w.grants.mintForRun({ userId: w.sam.id, botId: other, runId: w.runId, claimId: claim }), [], 'the run is not that bot\'s');
+  const stranger = (await w.db.query("INSERT INTO users (display_name) VALUES ('Stranger') RETURNING id")).rows[0].id;
+  assert.deepEqual(await w.grants.mintForRun({ userId: stranger, botId: w.sam.bots.scout, runId: w.runId, claimId: claim }), [], 'not that owner\'s');
+  // the first bot's grant does not pass for the second bot's run, and ending the run ends it
+  await w.db.query("UPDATE runs SET status = 'succeeded', lease_until = NULL WHERE id = $1", [w.runId]);
+  assert.equal(await w.grants.check(mine[0].token), null);
+});

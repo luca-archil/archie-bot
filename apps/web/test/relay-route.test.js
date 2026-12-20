@@ -56,4 +56,25 @@ test('a request that is being answered is not gone, and one whose client hung up
   hold();
   await new Promise((r) => setTimeout(r, 100));
   assert.deepEqual(states[1], { body: '{"wait":1}', before: false, after: true }, 'the client hung up while it waited');
+
+test('a slow answer is an event stream with a line every so often, and an ended grant in it is told as an error', async (t) => {
+  let release;
+  const slow = new Promise((r) => { release = r; });
+  const web = createWeb({ db: { query: async () => ({ rows: [] }) }, origin: 'https://archie.test', oauth: {}, onboarding: {}, relayStream: { afterMs: 40, everyMs: 30 },
+    relay: { admit: async () => true, handle: async ({ body }) => (body === '{"quick":1}' ? { status: 200, json: { jsonrpc: '2.0', id: 1, result: {} } } : (await slow, body === '{"ended":1}' ? { status: 401, json: { error: 'no' } } : { status: 200, json: { jsonrpc: '2.0', id: 7, result: { ok: 1 } } })) } });
+  await new Promise((r) => web.listen(0, '127.0.0.1', r));
+  t.after(() => web.close());
+  const go = (body) => fetch(`http://127.0.0.1:${web.address().port}/relay/v1`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` }, body });
+  const quick = await go('{"quick":1}');
+  assert.match(quick.headers.get('content-type'), /json/, 'a quick answer is plain JSON, as before');
+  const a = go('{"slow":1}');
+  const b = go('{"ended":1}');
+  await new Promise((r) => setTimeout(r, 200));
+  release();
+  const [ra, rb] = await Promise.all([a, b]);
+  assert.match(ra.headers.get('content-type'), /event-stream/);
+  const ta = await ra.text();
+  assert.ok((ta.match(/: keepalive/g) ?? []).length >= 2, 'a line came while it waited');
+  assert.match(ta, /event: message\ndata: {"jsonrpc":"2.0","id":7,"result":{"ok":1}}\n\n$/);
+  assert.match(await rb.text(), /"error":{"code":-32001,"message":"ended"}/);
 });
