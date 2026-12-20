@@ -21,6 +21,7 @@ export const PIECES = {
   L: { name: 'plan limits and expired logins for background runs', landed: () => migration('0009') && has('apps/worker/src/steps/limits.js') },
   P: { name: 'per-bot personas', landed: () => migration('0015') && uses('apps/web/src/api', /\/api\/bots\/persona/) },
   PI: { name: 'picture avatars for bots', landed: () => uses('apps/web/src/api', /\/api\/bots\/avatar/) },
+  DA: { name: 'a bot with its own Discord app', landed: () => migration('0016') && uses('apps/web/src/api', /\/api\/bots\/discord-app/) },
   L2: { name: 'deleting an account', landed: () => has('apps/web/src/api/account.js', 'apps/worker/src/steps/delete-account.js') },
 };
 
