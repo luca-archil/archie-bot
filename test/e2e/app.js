@@ -56,7 +56,7 @@ export async function startWorld({ people, machines, env: more = {} }) {
   const origin = `http://127.0.0.1:${port}`;
   const secrets = { // none of these may show up in a log, an answer or a bot's disk
     archil: `key-${randomBytes(12).toString('hex')}`, slackClient: randomBytes(12).toString('hex'), vault: randomBytes(32).toString('base64'),
-    slackSigning: slack.signingSecret, slackBot: slack.botToken, discordClient: discord.clientSecret, discordBot: discord.botToken,
+    slackSigning: slack.signingSecret, slackBot: slack.botToken, discordVault: randomBytes(32).toString('base64'), discordClient: discord.clientSecret, discordBot: discord.botToken,
   };
   // Nothing from this machine's environment goes in, so a real key here can't reach the app.
   const env = {
@@ -68,6 +68,8 @@ export async function startWorld({ people, machines, env: more = {} }) {
     ARCHIE_PROFILE_WRITES: 'on', // the flag that is off until pre-live row 17; the scenarios cover it on
     ARCHIE_WATCH_PEOPLE: 'all', // stand-in page requests run under the normal invite list
     ARCHIE_VAULT_KEY: secrets.vault, ARCHIE_VAULT_FILE: path.join(base, 'vault.json'),
+    ARCHIE_E2E_FAKE_ISOLATION: 'yes', // stands in for the proof that separate system users are in place; the launcher accepts it only outside production
+    ARCHIE_DISCORD_KEY: secrets.discordVault, ARCHIE_DISCORD_FILE: path.join(base, 'discord-vault.json'), // the vault of the bots' own Discord apps
     NODE_OPTIONS: `--import=${PRELOAD}?${new URLSearchParams({ providers: providers.url, archil: archil.url })}`,
     ...more, // what one file switches on that the others don't (ARCHIE_RELAY, for the tool relay)
   };

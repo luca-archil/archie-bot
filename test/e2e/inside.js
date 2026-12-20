@@ -12,6 +12,7 @@ const strict = process.argv.includes('--strict');
 const files = ['guards.test.js', 'story.test.js', 'sign-in-link.test.js', 'delete-account.test.js']
   // Personas are played once the persona code is here: until then, with --strict, their WAITING would fail every run on main.
   .concat(missing(['P']).length ? [] : ['persona.test.js'])
+  .concat(missing(['DA']).length ? [] : ['discord-app.test.js'])
   .concat(missing(['R2']).length ? [] : ['relay.test.js'])
   .filter((f) => !process.env.E2E_ONLY || f === process.env.E2E_ONLY).map((f) => fileURLToPath(new URL(f, import.meta.url)));
 const count = { passed: 0, failed: 0 };
