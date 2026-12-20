@@ -21,7 +21,7 @@ async function run(t, env = {}, { real = false, ...more } = {}) {
     for (const name of ['gateway', 'worker', 'web']) await copyFile(new URL('app.mjs', import.meta.url), apps[name] = path.join(dir, `${name}.mjs`));
   }
   const lines = [];
-  const service = start({ env: { PATH: process.env.PATH, PORT: '0', ...env }, apps, ...more, log: (l) => lines.push(l) });
+  const service = start({ env: { PATH: process.env.PATH, PORT: '0', ...env }, gatewayEnv: Object.keys(env).filter((k) => k.startsWith('TEST_')), apps, ...more, log: (l) => lines.push(l) });
   t.after(async () => { service.stop(); await service.done; });
   await once(service.server, 'listening');
   const { port } = service.server.address();

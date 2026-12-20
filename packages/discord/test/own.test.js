@@ -81,3 +81,18 @@ test('own app: a live connection that is another bot than the recorded one ends 
   await until(() => hopeless.length, 'hopeless');
   assert.deepEqual(hopeless, ['wrong_bot']);
 });
+
+test('own app: in a server a message that does not mention the bot is not heard at all', async (t) => {
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  const heard = [];
+  const d = createDiscord({ ...fake, publicKey: undefined, own: own(), live: { waitMs: 5, tickMs: 20 } });
+  const stop = d.listen(async (m) => { heard.push(m.text); });
+  t.after(() => stop());
+  await until(fake.connected, 'connected');
+  fake.chat('1', 'just people talking');
+  fake.mention('1', 'you there?');
+  await until(() => heard.length, 'the mention');
+  assert.equal(heard.length, 1);
+  assert.match(heard[0], /you there/);
+});

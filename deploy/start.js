@@ -27,19 +27,35 @@ const STARTUP_REQUESTS = 64;
 const SLACK_BODY_MAX = 256 * 1024;
 const STOP_MS = 27_000; // the worker takes up to 25 s to finish what it is doing; hosts usually allow 30 s
 
-/** Every process gets only the secrets it uses. The gateway faces the internet and gets no connector vault, no backup and no account key. */
-const NOT_FOR = {
-  gateway: ['ARCHIE_VAULT_KEY', 'ARCHIE_VAULT_FILE', 'ARCHIE_BACKUP_DIR', 'ARCHIE_BACKUP_KEY', 'ANTHROPIC_API_KEY'],
-  worker: [],
-  web: [],
+/**
+ * The gateway faces the internet, so it gets an allowlist: only the names it reads, nothing else, and nothing added to the
+ * environment later reaches it unless it is listed here. It reads: the base the system needs, what config.js reads, the
+ * two Slack and one Discord secret it uses to check and answer requests, and the Discord vault (key and file, read only).
+ * It never gets the connector vault, the backup, the Anthropic key, the Slack or Discord client secrets, or the Archil key:
+ * it only needs to know that a key is set (to say "not open yet"), so it is given a stand-in word, not the key.
+ * The worker and the web process use most of the environment and keep all of it.
+ */
+export const GATEWAY_ENV = [
+  'PATH', 'HOME', 'TZ', 'LANG', 'LC_ALL', 'NODE_ENV', 'NODE_OPTIONS', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
+  'DATABASE_URL', 'ARCHIE_HOST', 'ARCHIE_WEB_URL', 'ARCHIE_WEB_PORT', 'PORT',
+  'ARCHIE_ALLOWED_PEOPLE', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_WATCH_PEOPLE', 'ARCHIE_EFFORT', 'ARCHIE_MODEL', 'ARCHIE_MAX_MACHINES',
+  'ARCHIE_PROFILE_WRITES', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIL_REGION',
+  'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'SLACK_SIGNING_SECRET', 'SLACK_BOT_TOKEN',
+  'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY', 'DISCORD_BOT_TOKEN', 'ARCHIE_DISCORD_KEY', 'ARCHIE_DISCORD_FILE',
+];
+export const forApp = (name, env, more = []) => {
+  if (name !== 'gateway') return { ...env };
+  const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || more.includes(k)) && v !== undefined));
+  if (env.ARCHIL_API_KEY) own.ARCHIL_API_KEY = 'set-in-the-launcher'; // only its being set is looked at
+  return own;
 };
-export const forApp = (name, env) => Object.fromEntries(Object.entries(env).filter(([k]) => !(NOT_FOR[name] ?? []).includes(k)));
 
 /**
- * @param {{ env?: Record<string, string|undefined>, apps?: Record<'gateway'|'worker'|'web', string>, stopMs?: number, answerMs?: number, beatMs?: number, startupMs?: number, unhealthyMs?: number, firstHealthMs?: number, watchdogMs?: number, log?: (line: string) => void }} [o]
+ * @param {{ env?: Record<string, string|undefined>, gatewayEnv?: string[],  apps?: Record<'gateway'|'worker'|'web', string>, stopMs?: number, answerMs?: number, beatMs?: number, startupMs?: number, unhealthyMs?: number, firstHealthMs?: number, watchdogMs?: number, log?: (line: string) => void }} [o]
  * @returns {{ server: http.Server, stop(): void, done: Promise<number> }}   done: the exit code
  */
-export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
+export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
   const port = Number(env.PORT || 8080);
   const origin = env.ARCHIE_WEB_URL || `http://localhost:${port}`;
   // Live, the key is typed in the Archil console after create: until then the service starts and answers, with bots
@@ -221,7 +237,7 @@ export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answer
   for (const [name, file] of Object.entries(apps)) {
     // Each takes a free port, on this machine only, and says which one when it is up.
     const child = fork(file, {
-      env: { ...forApp(name, env), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
+      env: { ...forApp(name, env, gatewayEnv), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
       ...(saveLog ? { stdio: ['inherit', 'pipe', 'pipe', 'ipc'] } : {}),
     });
     if (saveLog) {
