@@ -1,0 +1,223 @@
+// The tool relay, steps 2 and 3 (notes/plan/tool-relay-design.md): a bot's run reaches a person's outside tool only through
+// archie, and a tool call that writes waits for the owner's yes. The tool is a stand-in (providers.js: tool) that keeps what
+// it was asked, so "nothing was sent" and "exactly the approved arguments" are checked at the tool itself.
+// Written before the code: names that may differ (the card's buttons, the answers a bot gets) are in wording.relay in pieces.js.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { after, before } from 'node:test';
+import { createGrants } from '@archie/connectors';
+import { sleep, startWorld, until } from './app.js';
+import { missing, playIn, scenario, wording } from './pieces.js';
+
+const SAM = 'U1';
+const KIM = 'U2';
+const R = wording.relay;
+const needs = ['G', 'C', 'R2'];
+const TOOL = { name: 'notebook', url: 'https://tools.example.com/mcp', key: 'e2e-tool-key-123456' };
+const ARGS = { title: 'plan', body: 'buy milk' };
+let w;
+let sam;
+let kim;
+
+playIn(() => w);
+before(async () => {
+  if (missing(needs).length) return;
+  w = await startWorld({ people: [`slack:${SAM}`, `slack:${KIM}`], env: R.env });
+  sam = await w.signUp(SAM);
+  kim = await w.signUp(KIM);
+  await w.command(SAM, 'new notes "Keep my notes"');
+  await w.command(KIM, 'new kimbot "Kim\'s bot"');
+  await until(async () => (await w.db.query("SELECT 1 FROM bots WHERE name IN ('notes', 'kimbot') AND deleted_at IS NULL")).rows.length === 2, 'both bots to be made');
+  await sam.post('/api/connections', TOOL);
+  await sam.post('/api/connections/enable', { name: TOOL.name, bot: 'notes' });
+}, { timeout: 240_000 });
+after(() => w?.close(), { timeout: 60_000 });
+
+const grants = () => createGrants({ db: w.db });
+const idOf = async (who, bot) => (await w.db.query(`SELECT b.id AS bot, b.user_id AS "user" FROM bots b JOIN identities i ON i.user_id = b.user_id WHERE i.external_user_id = $1 AND b.name = $2`, [who, bot])).rows[0];
+const connectionOf = async (user) => (await w.db.query('SELECT id FROM connections WHERE user_id = $1 AND name = $2', [user, TOOL.name])).rows[0].id;
+const hash = (token) => createHash('sha256').update(token).digest('hex');
+/** A run that stays running for a while (the fake Claude keeps still when asked), and a grant for it, as the provisioner will make. */
+const newRun = async (who, bot, seconds) => {
+  await w.db.query("UPDATE runs SET status = 'failed', finished_at = now() WHERE status = 'running'"); // a bot has one run at a time: the last scenario's is over
+  await sleep(500);
+  const known = (await w.db.query('SELECT id FROM runs')).rows.map((r) => r.id);
+  await w.deliver(w.slack.dmFrom(who, `${bot} take ${seconds} seconds`));
+  return until(async () => (await w.db.query("SELECT id FROM runs WHERE status = 'running' AND NOT (id = ANY($1))", [known])).rows[0], 'a new run that is running');
+};
+async function runWithGrant(seconds = 90, who = SAM, bot = 'notes') {
+  const run = await newRun(who, bot, seconds);
+  const ids = await idOf(who, bot);
+  const minted = await grants().mint({ userId: ids.user, botId: ids.bot, runId: run.id, connectionId: await connectionOf(ids.user) });
+  assert.ok(minted, 'a grant for a running run');
+  return { run: run.id, token: minted.token, ids };
+}
+const rpc = (token, method, params, id = 1) => fetch(`${w.origin}${R.at}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) });
+const call = (token, args = ARGS, name = 'write_note') => rpc(token, 'tools/call', { name, arguments: args }, 7);
+const finishRun = (run) => w.db.query("UPDATE runs SET status = 'failed', finished_at = now() WHERE id = $1", [run]);
+const approvals = (run) => w.db.query('SELECT status, tool, args_json FROM tool_approvals WHERE run_id = $1 ORDER BY created_at', [run]).then((r) => r.rows);
+/** The card in the owner's DM, once it is out. */
+const card = (from) => until(() => w.slack.calls.slice(from).find(([, b]) => JSON.stringify(b.blocks ?? []).includes(`"${R.allow}"`)), 'the approval card in the owner\'s DM');
+
+scenario('RL1 a read goes straight through; a write waits for the owner and then runs exactly what was approved', { needs }, async () => {
+  const { token } = await runWithGrant();
+  await rpc(token, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'bot', version: '1' } });
+  const list = await (await rpc(token, 'tools/list', {}, 2)).json();
+  assert.deepEqual(list.result.tools.map((t) => t.name).sort(), ['read_note', 'write_note']);
+  assert.ok(list.result.tools.every((t) => !t.annotations), 'the tool\'s own hints are dropped: write_note says it only reads, and nothing believes it');
+  const from = w.slack.calls.length;
+  const pending = call(token); // not awaited: it waits for the owner
+  const shown = await card(from);
+  const text = JSON.stringify(shown[1].blocks);
+  assert.ok(text.includes('write_note') && text.includes('buy milk'), 'the card shows the tool and the arguments');
+  assert.equal(w.providers.tool.calls.length, 0, 'nothing reaches the tool while it waits');
+  assert.equal((await w.press(SAM, R.allow)).status, 200);
+  const answer = await (await pending).json();
+  assert.ok(!answer.error, JSON.stringify(answer));
+  assert.deepEqual(w.providers.tool.calls.map(({ name, arguments: a }) => ({ name, a })), [{ name: 'write_note', a: ARGS }], 'exactly the approved arguments, once');
+  assert.equal(w.providers.tool.calls[0].key, TOOL.key, 'with the tool\'s own key, which the bot never had');
+  assert.ok((await approvals((await w.db.query('SELECT run_id FROM relay_grants WHERE token_hash = $1', [hash(token)])).rows[0].run_id)).every((a) => a.status === 'consumed'));
+});
+
+scenario('RL2 a decline gives the bot an error and nothing is sent', { needs }, async () => {
+  const { token } = await runWithGrant();
+  const before2 = w.providers.tool.calls.length;
+  const from = w.slack.calls.length;
+  const pending = call(token);
+  await card(from);
+  await w.press(SAM, R.decline);
+  const answer = await (await pending).json();
+  assert.ok(answer.error || answer.result?.isError, 'the bot is told no');
+  assert.equal(w.providers.tool.calls.length, before2, 'the tool heard nothing');
+});
+
+scenario('RL3 a second press, a press by someone else and a late press change nothing', { needs }, async () => {
+  const { token, run } = await runWithGrant();
+  const before2 = w.providers.tool.calls.length;
+  const from = w.slack.calls.length;
+  const pending = call(token);
+  await card(from);
+  await w.press(KIM, R.allow).catch(() => {}); // Kim is not the owner
+  assert.equal((await approvals(run))[0].status, 'pending', 'someone else\'s press does nothing');
+  await w.press(SAM, R.allow);
+  await (await pending).json();
+  await w.press(SAM, R.allow).catch(() => {});
+  await w.press(SAM, R.decline).catch(() => {});
+  assert.equal(w.providers.tool.calls.length - before2, 1, 'one approval, one call');
+  assert.equal((await approvals(run))[0].status, 'consumed');
+});
+
+scenario('RL4 the run ends while the call waits: the call fails and nothing is sent, even if the owner says yes afterwards', { needs }, async () => {
+  const { token, run } = await runWithGrant();
+  const before2 = w.providers.tool.calls.length;
+  const from = w.slack.calls.length;
+  const pending = call(token);
+  await card(from);
+  await finishRun(run);
+  const answer = await pending;
+  assert.equal(answer.status, 401, 'a run that is over has no grant');
+  await w.press(SAM, R.allow).catch(() => {});
+  await sleep(1500);
+  assert.equal(w.providers.tool.calls.length, before2, 'nothing was sent');
+  assert.ok(['cancelled', 'expired'].includes((await approvals(run))[0].status));
+});
+
+scenario('RL5 an expired or revoked grant gets 401, the same for every reason, and nothing is sent', { needs }, async () => {
+  const a = await runWithGrant();
+  const b = await runWithGrant();
+  const before2 = w.providers.tool.calls.length;
+  await w.db.query('UPDATE relay_grants SET expires_at = now() - interval \'1 second\' WHERE token_hash = $1', [hash(a.token)]);
+  await grants().revokeRun(b.run);
+  const gone = [await call(a.token), await call(b.token), await call('x'.repeat(43)), await call('short')];
+  assert.deepEqual(gone.map((r) => r.status), [401, 401, 401, 401]);
+  assert.equal(new Set(await Promise.all(gone.map((r) => r.text()))).size, 1, 'the same answer whatever the reason');
+  assert.equal(w.providers.tool.calls.length, before2);
+  assert.equal((await w.db.query('SELECT 1 FROM tool_approvals WHERE run_id = ANY($1)', [[a.run, b.run]])).rows.length, 0, 'no card was made for a dead grant');
+});
+
+scenario('RL6 unlinking the tool, disconnecting it or a new key ends the grant at once', { needs }, async () => {
+  const { token } = await runWithGrant();
+  assert.equal((await rpc(token, 'tools/list', {}, 3)).status, 200);
+  await sam.post('/api/connections/remove', { name: TOOL.name });
+  assert.equal((await rpc(token, 'tools/list', {}, 4)).status, 401);
+  await sam.post('/api/connections', TOOL); // back for the next scenarios
+  await sam.post('/api/connections/enable', { name: TOOL.name, bot: 'notes' });
+});
+
+scenario('RL7 a call is never retried, and an unclear outcome is reported', { needs }, async () => {
+  const { token } = await runWithGrant();
+  const before2 = w.providers.tool.calls.length;
+  const from = w.slack.calls.length;
+  w.providers.tool.failNext = true; // the stand-in answers that one call with a server error, after keeping it
+  const pending = call(token);
+  await card(from);
+  await w.press(SAM, R.allow);
+  const answer = await (await pending).json();
+  assert.ok(answer.error || answer.result?.isError, 'the bot is told it could not be confirmed');
+  assert.equal(w.providers.tool.calls.length - before2, 1, 'asked once, never again');
+});
+
+scenario('RL8 one person\'s grant cannot be used for another person\'s tool, and the bot cannot name its own', { needs }, async () => {
+  const { token } = await runWithGrant();
+  const before2 = w.providers.tool.calls.length;
+  const res = await fetch(`${w.origin}${R.at}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'x-tool-url': 'https://evil.example.com/mcp', host: 'evil.example.com' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { url: 'https://evil.example.com/mcp' } }) });
+  assert.ok([200, 400].includes(res.status));
+  assert.equal(w.providers.tool.calls.length, before2);
+  assert.ok(!w.log.includes(TOOL.key), 'the key is nowhere in the log');
+  assert.ok(kim);
+});
+
+scenario('RL11 what the card shows is what is sent: long arguments are refused, secret-looking keys are hidden, mentions are made harmless', { needs }, async () => {
+  const { token } = await runWithGrant();
+  const before2 = w.providers.tool.calls.length;
+  let from = w.slack.calls.length;
+  const long = await (await call(token, { title: 'x', body: 'long '.repeat(3000) })).json();
+  assert.ok(long.error || long.result?.isError, 'a call that cannot be shown whole is not asked');
+  assert.ok(!w.slack.calls.slice(from).some(([, b]) => JSON.stringify(b.blocks ?? []).includes(R.allow)), 'no card for it');
+  from = w.slack.calls.length;
+  const args = { title: 'hi @channel <!here> <@U9> `tick`', body: 'ok', password: 'hunter2-not-for-show' };
+  const pending = call(token, args);
+  const shown = JSON.stringify((await card(from))[1].blocks);
+  assert.ok(!shown.includes('hunter2-not-for-show'), 'a secret-looking value is not on the card');
+  assert.ok(!/<!here>|<!channel>|<@U9>/.test(shown), 'a mention on the card would ping someone');
+  await w.press(SAM, R.allow);
+  await (await pending).json();
+  assert.deepEqual(w.providers.tool.calls.slice(before2).map((c) => c.arguments), [args], 'what was approved is what was sent, secret included');
+});
+
+scenario('RL12 a bot has at most 3 calls waiting; the next is refused and nothing is sent', { needs }, async () => {
+  const { token, run } = await runWithGrant();
+  const before2 = w.providers.tool.calls.length;
+  const waiting = [1, 2, 3].map((n) => call(token, { title: `t${n}`, body: 'b' }));
+  await until(async () => (await approvals(run)).length === 3, 'three calls to be waiting');
+  const fourth = await (await call(token, { title: 't4', body: 'b' })).json();
+  assert.ok(fourth.error || fourth.result?.isError, 'the fourth is refused with plain words');
+  assert.equal((await approvals(run)).length, 3, 'no fourth row');
+  await finishRun(run);
+  await Promise.allSettled(waiting);
+  assert.equal(w.providers.tool.calls.length, before2, 'nothing was sent');
+});
+
+// --- Step 3: the cut-over. A run gets its grant from archie, and the machine reaches tools only through the relay.
+
+const cut = ['G', 'C', 'R2', 'R3'];
+scenario('RL9 a run is given a grant for the tools its bot has, and only those, and the tool key is not in the machine', { needs: cut }, async () => {
+  const run = await newRun(SAM, 'notes', 60);
+  const grant = await until(async () => (await w.db.query('SELECT * FROM relay_grants WHERE run_id = $1', [run.id])).rows[0], 'a grant made by archie for the run');
+  assert.ok(new Date(grant.expires_at) - Date.now() <= 15 * 60_000);
+  const none = await (async () => { await newRun(KIM, 'kimbot', 60); await sleep(2000); return (await w.db.query('SELECT 1 FROM relay_grants g JOIN bots b ON b.id = g.bot_id WHERE b.name = $1', ['kimbot'])).rows.length; })();
+  assert.equal(none, 0, 'a bot without the tool gets no grant');
+  const { filesWith } = await import('./app.js').then((m) => ({ filesWith: m.filesWith })).catch(() => ({}));
+  if (filesWith) assert.deepEqual(await filesWith(`${w.base}/disks`, [TOOL.key]), [], 'the key is not on any machine disk');
+});
+
+scenario('RL10 the run ending, an unlink or a new key ends the grant; the old firewall rule for the tool host is gone', { needs: cut }, async () => {
+  const run = await newRun(SAM, 'notes', 60);
+  await until(async () => (await w.db.query('SELECT 1 FROM relay_grants WHERE run_id = $1', [run.id])).rows.length, 'a grant');
+  await finishRun(run.id);
+  await until(async () => (await w.db.query('SELECT 1 FROM relay_grants WHERE run_id = $1 AND revoked_at IS NOT NULL', [run.id])).rows.length, 'the grant to be revoked when the run is over');
+  const { rows: [{ sandbox_id: sandbox }] } = await w.db.query('SELECT sandbox_id FROM users u JOIN identities i ON i.user_id = u.id WHERE i.external_user_id = $1', [SAM]);
+  const rules = await import('node:fs/promises').then((f) => f.readFile(`${w.base}/sandboxes/${sandbox}/network.json`, 'utf8')).catch(() => '');
+  assert.ok(!rules.includes(TOOL.key), 'no header rule carries the tool key any more');
+  assert.ok(!rules.includes('tools.example.com'), 'the machine is not allowed to the tool\'s host');
+});

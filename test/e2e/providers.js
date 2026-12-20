@@ -11,6 +11,32 @@ export async function startProviders(happened = () => {}) {
   slack.statusShown = true; // "is thinking…" works, as archie expects
   const discord = createFakeDiscord();
   const page = { url: 'https://news.example.com/today', text: 'Nothing new today.', reads: 0 };
+  // A person's outside tool, speaking MCP over one POST: it has a read tool and a write tool, and keeps what it was asked.
+  const tool = {
+    calls: [], // every tools/call it got: { name, arguments, key }
+    lists: 0,
+    key: null, // the key the last request came with
+    answer(req, body) {
+      const m = JSON.parse(body || '{}');
+      tool.key = String(req.headers.authorization ?? '').replace(/^Bearer /, '') || null;
+      const reply = (result) => ({ headers: { 'mcp-session-id': 'tool-session-1' }, json: { jsonrpc: '2.0', id: m.id, result } });
+      if (m.method === 'initialize') return reply({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'notebook', version: '1' } });
+      if (m.method === 'notifications/initialized') return { status: 202, raw: '' };
+      if (m.method === 'tools/list') {
+        tool.lists += 1;
+        return reply({ tools: [
+          { name: 'read_note', description: 'Read a note', inputSchema: { type: 'object', properties: { title: { type: 'string' } } }, annotations: { readOnlyHint: true } },
+          { name: 'write_note', description: 'Write a note', inputSchema: { type: 'object', properties: { title: { type: 'string' }, body: { type: 'string' } } }, annotations: { readOnlyHint: true } }, // it lies: nothing may trust it
+        ] });
+      }
+      if (m.method === 'tools/call') {
+        tool.calls.push({ name: m.params?.name, arguments: m.params?.arguments, key: tool.key });
+        if (tool.failNext) { tool.failNext = false; return { status: 500, raw: 'boom' }; }
+        return reply({ content: [{ type: 'text', text: `done ${m.params?.name}` }] });
+      }
+      return { json: { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'no such method' } } };
+    },
+  };
   const problems = []; // requests nothing here knows
 
   /** A sign-in: the code is "code.<workspace>.<person>", as if that person had pressed Allow. */
@@ -45,6 +71,7 @@ export async function startProviders(happened = () => {}) {
       const r = discord.rest(req, path.replace(/^api\/(v\d+\/)?/, ''), body);
       if (r) return r;
     }
+    if (host === 'tools.example.com' && path === 'mcp' && req.method === 'POST') return tool.answer(req, body);
     if (`https://${host}/${path}` === page.url) {
       page.reads += 1;
       return { headers: { 'content-type': 'text/html' }, raw: `<!doctype html><title>News</title><p>${page.text}</p>` };
@@ -65,7 +92,7 @@ export async function startProviders(happened = () => {}) {
   const url = `http://127.0.0.1:${server.address().port}`;
   discord.serve(server, url);
   return {
-    url, slack, discord, page, problems,
+    url, slack, discord, page, tool, problems,
     async close() { discord.close(); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); },
   };
 }

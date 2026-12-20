@@ -36,7 +36,7 @@ const freePort = () => new Promise((resolve) => {
 });
 
 /** @param {{ people: string[] }} o  who may use archie, as slack:<id> or discord:<id> */
-export async function startWorld({ people, machines }) {
+export async function startWorld({ people, machines, env: more = {} }) {
   requireSealed();
   let watching = null; // see crashWhen
   const happened = () => watching?.();
@@ -69,6 +69,7 @@ export async function startWorld({ people, machines }) {
     ARCHIE_WATCH_PEOPLE: 'all', // stand-in page requests run under the normal invite list
     ARCHIE_VAULT_KEY: secrets.vault, ARCHIE_VAULT_FILE: path.join(base, 'vault.json'),
     NODE_OPTIONS: `--import=${PRELOAD}?${new URLSearchParams({ providers: providers.url, archil: archil.url })}`,
+    ...more, // what one file switches on that the others don't (ARCHIE_RELAY, for the tool relay)
   };
 
   let log = '';

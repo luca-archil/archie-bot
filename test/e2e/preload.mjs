@@ -28,15 +28,19 @@ globalThis.fetch = (input, init) => {
 
 // Pages to watch are read with node:https, after looking the name up: only public addresses are allowed.
 const PAGE = { host: 'news.example.com', address: '93.184.216.34', family: 4 };
+// A person's outside tool (the tool relay's upstream): a public-looking name that really goes to the stand-in, with the method and body kept.
+const TOOL = { host: 'tools.example.com', address: '93.184.216.35', family: 4 };
+const standIn = (name) => [PAGE, TOOL].find((h) => h.host === name.replace(/\.$/, ''));
 const { lookup } = dns;
 dns.lookup = async (name, options) => {
-  if (name.replace(/\.$/, '') !== PAGE.host) return lookup(name, options);
-  return options?.all ? [{ address: PAGE.address, family: PAGE.family }] : { address: PAGE.address, family: PAGE.family };
+  const h = standIn(name);
+  if (!h) return lookup(name, options);
+  return options?.all ? [{ address: h.address, family: h.family }] : { address: h.address, family: h.family };
 };
 const { request } = https;
 https.request = (url, options, done) => {
-  if (!(url instanceof URL) || url.hostname !== PAGE.host) return request(url, options, done);
-  return http.request(`${providers}/${url.hostname}${url.pathname}${url.search}`, { headers: options.headers, signal: options.signal }, done);
+  if (!(url instanceof URL) || !standIn(url.hostname)) return request(url, options, done);
+  return http.request(`${providers}/${url.hostname}${url.pathname}${url.search}`, { method: options.method, headers: options.headers, signal: options.signal }, done);
 };
 
 // The SDK has its addresses built in. If a later version keeps them elsewhere, the guard below stops it.
