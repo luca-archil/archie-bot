@@ -68,7 +68,7 @@ export async function startWorld({ people, machines }) {
     ARCHIE_PROFILE_WRITES: 'on', // the flag that is off until pre-live row 17; the scenarios cover it on
     ARCHIE_WATCH_PEOPLE: 'all', // stand-in page requests run under the normal invite list
     ARCHIE_VAULT_KEY: secrets.vault, ARCHIE_VAULT_FILE: path.join(base, 'vault.json'),
-    NODE_OPTIONS: `--import=${PRELOAD}`, E2E_PROVIDERS_URL: providers.url, E2E_ARCHIL_URL: archil.url,
+    NODE_OPTIONS: `--import=${PRELOAD}?${new URLSearchParams({ providers: providers.url, archil: archil.url })}`,
   };
 
   let log = '';

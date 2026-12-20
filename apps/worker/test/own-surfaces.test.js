@@ -1,0 +1,40 @@
+// Answers of a bot with its own Discord app go out through that app, and never through the shared bot.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { migrateUp } from '@archie/db';
+import { tokenName } from '@archie/discord';
+import { ownSurfaces } from '../src/own-surfaces.js';
+import { openTestDb } from '../../../packages/db/test/helpers.js';
+
+let db;
+before(async () => { db = await openTestDb(); await migrateUp(db); });
+after(() => db.close());
+
+test('the surface of discord:<app> is made from the vault token, kept until the token changes, and gone when it is removed', async () => {
+  const { rows: [user] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+  const { rows: [bot] } = await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'scout', 'x') RETURNING id", [user.id]);
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '888', '999', 'A', 1)", [bot.id, user.id]);
+  const shared = { name: 'shared' };
+  const surfaces = { discord: shared };
+  const made = [];
+  const names = (gen) => tokenName({ userId: user.id, botId: bot.id, appId: '888', gen });
+  const vault = { get: async (k) => (k === names(1) ? 'token-one' : k === names(2) ? 'token-two' : null) };
+  const at = (gen = 1, extra = {}) => ({ surface: 'discord', via: 'discord:888', botId: bot.id, userId: user.id, gen, ...extra });
+  const find = ownSurfaces({ db, vault, surfaces, make: (o) => { made.push(o); return { name: 'own', o }; } });
+  assert.equal(await find({ surface: 'discord' }), shared, 'no via: the shared one');
+  const own = await find(at());
+  assert.equal(own.name, 'own');
+  assert.deepEqual([made[0].appId, made[0].botToken, made[0].own.botId, made[0].own.userId, made[0].own.gen], ['888', 'token-one', bot.id, user.id, 1]);
+  assert.equal(await find(at()), own);
+  assert.equal(made.length, 1, 'kept');
+  await db.query("UPDATE bot_discord_apps SET version = 2 WHERE bot_id = $1", [bot.id]);
+  assert.equal(await find(at()), undefined, 'a place to answer from the old generation is not answered');
+  assert.equal(await find(at(1, { userId: bot.id })), undefined);
+  assert.notEqual(await find(at(2)), own);
+  assert.equal(made.length, 2, 'a new token makes a new one');
+  await db.query("UPDATE bot_discord_apps SET status = 'broken' WHERE bot_id = $1", [bot.id]);
+  assert.equal(await find(at(2)), undefined, 'a broken app does not fall back to the shared bot');
+  assert.equal(surfaces['discord:888'], undefined);
+  assert.equal(surfaces.discord, shared);
+  assert.equal(await find(at(1, { via: 'discord:404' })), undefined);
+});

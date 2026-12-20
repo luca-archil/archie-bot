@@ -10,8 +10,12 @@ import https from 'node:https';
 import net from 'node:net';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 
-const { E2E_PROVIDERS_URL: providers, E2E_ARCHIL_URL: archil } = process.env;
-if (!providers || !archil) throw new Error('the e2e preload needs E2E_PROVIDERS_URL and E2E_ARCHIL_URL');
+// The two addresses come in the preload's own URL (?providers=&archil=), because the gateway's environment is an allowlist
+// that has no room for them; the environment still works for a program that is started by hand.
+const here = new URL(import.meta.url).searchParams;
+const providers = here.get('providers') ?? process.env.E2E_PROVIDERS_URL;
+const archil = here.get('archil') ?? process.env.E2E_ARCHIL_URL;
+if (!providers || !archil) throw new Error('the e2e preload needs the providers and the archil addresses');
 
 const realFetch = globalThis.fetch;
 const redirected = (host) => ['slack.com', 'discord.com'].includes(host);

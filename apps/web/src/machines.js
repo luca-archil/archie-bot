@@ -1,14 +1,19 @@
 // The parts that work on people's machines, put together from the settings. archie web and the worker share them.
 import { allowList } from '@archie/core';
 import { createConnections } from '@archie/connectors';
+import { inspectToken } from '@archie/discord';
 import { createArchilApi, createPgLocks, createPgRoom, createPgStore, createProvisioner } from '@archie/provision';
 import { isInvited } from './access.js';
+import { createDiscordApps } from './discord-apps.js';
 import { claudeKeyFrom, createOnboarding } from './onboarding.js';
 import { openVault } from './vault.js';
 
+// Set by the launcher when the programs run as separate users: the group that may read each vault file.
+const groupOf = (v) => (/^\d+$/.test(v ?? '') ? Number(v) : undefined);
+
 /** Secrets come from env here and nowhere else. Each one that is unset turns off only what needs it. */
 export async function createMachines({ config, env, db, log }) {
-  const vault = env.ARCHIE_VAULT_KEY && env.ARCHIE_VAULT_FILE ? openVault({ file: env.ARCHIE_VAULT_FILE, key: env.ARCHIE_VAULT_KEY }) : null;
+  const vault = env.ARCHIE_VAULT_KEY && env.ARCHIE_VAULT_FILE ? openVault({ file: env.ARCHIE_VAULT_FILE, key: env.ARCHIE_VAULT_KEY, group: groupOf(env.ARCHIE_VAULT_GROUP) }) : null;
   const { region, imageId, gatePassedImageId, maxMachines } = config.archil;
   const toolsAllowed = allowList(config.toolsPeople);
   const connections = createConnections({ db, vault, open: (user) => isInvited(db, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
@@ -17,5 +22,8 @@ export async function createMachines({ config, env, db, log }) {
   } });
   const provisioner = env.ARCHIL_API_KEY && region && imageId
     ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), locks: createPgLocks(db), room: createPgRoom(db, { max: maxMachines }), imageId, approvedImageId: gatePassedImageId, claudeKey: claudeKeyFrom({ db, vault }), tools: connections }) : null;
-  return { vault, provisioner, connections, onboarding: createOnboarding({ db, provisioner, vault, log }) };
+  // Discord tokens have their own key and file. Only the web process writes there; the gateway and worker are given less.
+  const discordVault = env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY, group: groupOf(env.ARCHIE_DISCORD_GROUP) }) : null;
+  const discordApps = createDiscordApps({ db, vault: discordVault, attach: env.ARCHIE_ISOLATED === 'proven', inspect: inspectToken, reserved: { appIds: config.discord.appId ? [String(config.discord.appId)] : [] }, log });
+  return { vault, discordVault, provisioner, connections, discordApps, onboarding: createOnboarding({ db, provisioner, vault, log }) };
 }

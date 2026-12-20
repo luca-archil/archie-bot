@@ -220,3 +220,42 @@ test('a two-day-old Slack event is still deduplicated after pruning', async (t) 
   assert.equal(await count('runs', 'user_id = $1', [user]), 0);
   assert.equal(await count('surface_events', 'dedupe_key = ANY($1)', [[staleId, otherId]]), 0);
 });
+
+test('a bot\'s own Discord app: no name needed, answers come back through it, and others get nothing in a server', async () => {
+  const via = 'discord:777000000000000001';
+  const said = [];
+  const own = { whisper: async (to, text) => said.push(['whisper', text]), reply: async (to, text) => said.push(['reply', text]), dm: async (to, text) => said.push(['dm', text]) };
+  const route = createRouter({ db, surfaces: { discord: own, [via]: own }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true });
+  const who = id();
+  const user = await person('discord', who);
+  const [{ id: other }] = (await db.query("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, 'second', 'be second', now()) RETURNING id", [user])).rows;
+  const msg = (extra) => ({ kind: 'message', dedupeKey: `${via}:message:${id()}`, surface: 'discord', workspaceId: '', externalUserId: who, channelId: 'c', threadId: 't', private: true, text: 'hello there', botId: other, via, ...extra });
+  const { later } = await route(msg());
+  await later?.();
+  const { rows } = await db.query('SELECT bot_id, event, reply_to FROM runs WHERE user_id = $1', [user]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].bot_id, other, 'its own bot, though there are two and no name was written');
+  assert.equal(rows[0].event.text, 'hello there');
+  assert.equal(rows[0].reply_to.via, via);
+
+  const stranger = id();
+  await person('discord', stranger);
+  assert.deepEqual(await route(msg({ externalUserId: stranger, private: false })), {}, 'in a server: nothing');
+  const dm = await route(msg({ externalUserId: stranger }));
+  assert.deepEqual(dm, {}, 'in a direct message too: nothing');
+  assert.deepEqual(said, []);
+  assert.equal(await count('runs', 'bot_id = $1', [other]), 1);
+});
+
+test('a conversation belongs to one installation: the shared app, an own app and each generation of it never share a thread', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const user = await person('discord', who);
+  const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [user]);
+  const base = { kind: 'message', externalUserId: who, channelId: 'c', threadId: 't', private: true, text: 'hello' };
+  await w.toDiscord({ ...base, dedupeKey: `d:${who}:a` }); // the shared app
+  await w.toDiscord({ ...base, dedupeKey: `d:${who}:b`, via: 'discord:888', botId: bot.id, gen: 1, userId: user });
+  await w.toDiscord({ ...base, dedupeKey: `d:${who}:c`, via: 'discord:888', botId: bot.id, gen: 2, userId: user });
+  const { rows } = await db.query("SELECT workspace_id FROM threads WHERE user_id = $1 AND surface = 'discord' ORDER BY workspace_id", [user]);
+  assert.deepEqual(rows.map((r) => r.workspace_id), ['', 'discord:888#1', 'discord:888#2']);
+});

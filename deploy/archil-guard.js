@@ -22,7 +22,7 @@ const timestamp = (value) => {
 const missing = (error) => error?.status === 404;
 const INSTALL_FIELDS = ['imageId', 'command', 'env', 'mounts', 'port', 'authMode', 'stopSignal', 'stopTimeoutSeconds'];
 // The only variables a health-only app may hold: the ones the deployment generates itself.
-const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs' };
+const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_DISCORD_FILE: '/mnt/archil/discord-keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs', ARCHIE_SEPARATE_USERS: 'on' };
 const required = (condition, reason = 'RECORD_MISMATCH') => { if (!condition) throw new HostingRefusal(reason); };
 // Runs one step of an operation and names it in the refusal, keeping a more specific reason from inside the step.
 const step = async (reason, run) => {
@@ -287,7 +287,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       required(item.id === id);
       // On the data disk, besides the vault file, only a release's marker or failure and a day's log: never a dump.
       const permittedKey = (key) => slot === 'data' && DATA_READS.some((pattern) => pattern.test(key)) ? true
-        : slot === 'data' || slot === 'restoreDisk' ? key === 'keys.json'
+        : slot === 'data' || slot === 'restoreDisk' ? key === 'keys.json' || (slot === 'data' && key === 'discord-keys.json')
         : slot === 'backups' && BACKUP_MEMBER.test(key);
       return {
         id: item.id, name: item.name,
