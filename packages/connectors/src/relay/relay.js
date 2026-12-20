@@ -69,11 +69,13 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
     }
   }
 
+  const schema = (x) => (x && typeof x === 'object' && !Array.isArray(x) && JSON.stringify(x).length <= 16 * 1024 ? x : { type: 'object' }); // too big: no detail
+
   /** Only what the model needs from a tool list. The tool's own labels about itself ("read only", ...) are not passed on: nothing here trusts them. */
   function tools(result) {
     if (!Array.isArray(result.tools) || result.tools.length > 500) throw new Refused(-32003, 'The tool answered in a way we do not use.');
     const out = { tools: result.tools.filter((t) => t && typeof t.name === 'string' && t.name.length <= 128).map((t) => ({
-      name: t.name, description: clip(t.description, 2000), inputSchema: t.inputSchema && typeof t.inputSchema === 'object' && !Array.isArray(t.inputSchema) ? t.inputSchema : { type: 'object' } })) };
+      name: t.name, description: clip(t.description, 2000), inputSchema: schema(t.inputSchema) })) };
     if (typeof result.nextCursor === 'string' && result.nextCursor.length <= 512) out.nextCursor = result.nextCursor;
     return out;
   }
@@ -111,6 +113,8 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         log('relay', { grant: row.grantId, call: 'declined' });
         return reply({ isError: true, content: [{ type: 'text', text: clip(ok.message, 300) }] });
       }
+      // An approval can take minutes: the run and the tool must still be the ones it was for.
+      if (!await grants.check(token)) return { status: 401, json: { error: 'no' } };
       const a = await forward(row, { method: 'tools/call', params: { name, arguments: args } });
       log('relay', { grant: row.grantId, call: a.error ? 'error' : 'done' });
       return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: a.error } } : reply(a.result);

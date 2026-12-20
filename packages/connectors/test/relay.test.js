@@ -193,3 +193,12 @@ test('strict JSON and the event stream reader', () => {
   assert.throws(() => readRequest('[]'));
   assert.deepEqual(events('event: message\ndata: {"a":1}\n\ndata: {"b":\ndata: 2}\n\n'), ['{"a":1}', '{"b":\n2}']);
 });
+
+test('an oversize schema is replaced; the run ending during an approval stops the call', async (t) => {
+  const w = await setup(t);
+  w.server.tools = [{ name: 'big', description: 'x', inputSchema: { type: 'object', properties: { a: { description: 'y'.repeat(20000) } } } }];
+  assert.deepEqual((await w.say(w.token, rpc('tools/list', {}))).json.result.tools[0].inputSchema, { type: 'object' });
+  const v = await setup(t, { approve: async () => { await v.db.query("UPDATE runs SET status = 'cancelled' WHERE id = $1", [v.runId]); return { ok: true }; } });
+  assert.equal((await v.say(v.token, rpc('tools/call', { name: 'x', arguments: {} }))).status, 401);
+  assert.equal(v.server.calls.filter((c) => c.m.method === 'tools/call').length, 0);
+});

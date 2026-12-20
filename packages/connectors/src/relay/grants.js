@@ -23,7 +23,11 @@ export function createGrants({ db, ttlMs = GRANT_MS }) {
           JOIN connections c ON c.id = bc.connection_id AND c.user_id = r.user_id AND c.provider LIKE 'mcp:%' AND c.status = 'active' AND c.taken_off_at IS NULL
         WHERE r.id = $2 AND r.user_id = $3 AND r.bot_id = $4 AND r.status = 'running' AND c.id = $5 RETURNING id`, [hash(token), runId, userId, botId, connectionId, ttlMs]);
       await db.query('UPDATE relay_grants SET revoked_at = now() WHERE run_id = $1 AND connection_id = $2 AND revoked_at IS NULL', [runId, connectionId]);
-      const { rows } = await make();
+      let rows;
+      try { ({ rows } = await make()); } catch (err) {
+        if (err.code === '23505') return null; // another grant for this run and tool was made at the same moment: that one stands
+        throw err;
+      }
       return rows[0] ? { token, id: rows[0].id } : null;
     },
 
