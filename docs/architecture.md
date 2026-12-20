@@ -222,6 +222,7 @@ interval (e.g. 15 min free, 1 min paid).
 - **Own API key instead:** sealed in a vault file outside Postgres, and added to requests to `api.anthropic.com` by
   that user's sandbox egress policy. Inside the sandbox there is only a placeholder. It goes into the vault only after a check shows it works;
   until then a key it would replace stays.
+  A tool key (or sign-in token) the vault can't give back, because its entry is damaged or unreadable, fails only that tool: its bots see it as needing the person, and the person's other tools, bots and sandbox still set up.
   Until its removal is confirmed, Claude isn't used in that sandbox.
 - **Hard gate:** sign-in, check and API keys are refused unless the user's own sandbox was made from
   `ARCHIE_GATE_PASSED_IMAGE_ID`. We record each sandbox's image when we create it. An unset value or a new image closes

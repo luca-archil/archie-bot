@@ -374,3 +374,25 @@ test('one key per address, one address per name, eight tools', async (t) => {
   const none = createConnections({ db: w.db, vault: null, open: async () => true });
   await assert.rejects(none.add(w.sam.id, KEYED, back), refused('not_configured'));
 });
+
+test('a key the vault cannot give back fails that one tool, and the person\'s other tools still work', async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, KEYED, back);
+  await w.signIn();
+  await w.c.allow(w.sam.id, 'keyed', 'scout', true);
+  await w.c.allow(w.sam.id, 'notes', 'scout', true);
+  await w.c.allow(w.sam.id, 'notes', 'writer', true);
+  const real = w.vault.get;
+  for (const broken of [() => { throw new Error('Unsupported state or unable to authenticate data'); }, () => 'not json{']) {
+    const silent = console.error; console.error = () => {};
+    w.vault.get = async (ref) => (ref === w.sam.keyedRef ? broken() : real(ref));
+    const { rows: [k] } = await w.db.query("SELECT secret_ref FROM connections WHERE user_id = $1 AND name = 'keyed'", [w.sam.id]);
+    w.sam.keyedRef = k.secret_ref;
+    try {
+      const got = await w.c.forSandbox(w.sam.id);
+      assert.deepEqual(got.rules.map((r) => r.host), ['mcp.notes.dev'], 'the working tool is still set up');
+      assert.deepEqual(got.failed, { [w.sam.bots.scout]: ['keyed'] }, 'the broken one is down for its bot only');
+      assert.ok(got.bots[w.sam.bots.scout].some((x) => x.name === 'notes') && got.bots[w.sam.bots.writer].some((x) => x.name === 'notes'));
+    } finally { console.error = silent; }
+  }
+});

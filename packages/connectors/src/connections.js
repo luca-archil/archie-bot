@@ -193,7 +193,12 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       for (const r of rows) {
         if (r.status === 'revoked' || !r.bots.length) continue;
         toolUrl(r.url, { reserved }); // once more: the rules decide where a key can go
-        const token = r.status === 'active' && r.auth !== 'none' ? await access(r) : null;
+        // A key the vault can't give back (damaged entry, wrong key, unreadable file) is that one tool failing for its
+        // bots, which then see it as needing the person. It never fails the setup of the person's other tools or bots.
+        const token = r.status === 'active' && r.auth !== 'none' ? await access(r).catch((err) => {
+          console.error(`tools: the key of connection ${r.id} can't be read (${err?.code ?? err?.name ?? 'error'})`);
+          return null;
+        }) : null;
         const ok = r.status === 'active' && (r.auth === 'none' || token);
         if (ok) out.rules.push({ host: r.host, headers: token ? { authorization: `Bearer ${token}` } : null });
         for (const b of r.bots) ((ok ? out.bots : out.failed)[b] ??= []).push(ok ? { name: r.name, url: r.url } : r.name);
