@@ -1,0 +1,124 @@
+// Bots with their own Discord app: one live connection each, started and stopped as tokens are added, changed or removed,
+// without restarting the gateway. Each app's surface is put in `surfaces` under discord:<app id>, which is where the router
+// and a message's `via` look for it. The tokens are read here from the vault, read only, and go nowhere else.
+import { createDiscord } from '@archie/discord';
+import { liveSession } from './live-session.js';
+import { listener } from './server.js';
+
+const RETRY_MS = 10 * 60_000; // before the name or picture of an app is tried again after Discord said no
+
+const BROKEN_TEXT = (name) => `The Discord app of your bot ${name} stopped working: Discord no longer accepts its token. Open the bot's page on archie web and paste a new token. Until then it can't hear you.`;
+
+/**
+ * @param {object} o
+ * @param {object} o.db
+ * @param {{ get: (name: string) => Promise<string|null> }|null} o.vault
+ * @param {Record<string, object>} o.surfaces   shared with the router: apps are added and removed here
+ * @param {(incoming: object) => Promise<object>} o.route
+ * @param {(event: string, fields?: object) => void} o.log
+ * @param {number} [o.pollMs]
+ * @param {typeof createDiscord} [o.make]
+ * @param {() => number} [o.now]
+ * @returns {{ tick: () => Promise<void>, stop: () => Promise<void> }}   tick: look now; stop: close everything and stop looking
+ */
+export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000, make = createDiscord, now = Date.now, fetch }) {
+  const running = new Map(); // bot id -> { version, appId, stop }
+  const waiting = new Map(); // bot id -> when the profile may be tried again
+  const tried = new Map(); // bot id -> the last name and picture asked for: not asked again until they change
+  const hear = listener(route, log);
+  let timer = null;
+  let ticking = null;
+  let closed = false;
+
+  async function tellOwner(userId, name) {
+    const [who] = (await db.query("SELECT external_user_id FROM identities WHERE user_id = $1 AND surface = 'discord' ORDER BY created_at LIMIT 1", [userId])).rows;
+    if (!who || !surfaces.discord) return;
+    await surfaces.discord.dm({ externalUserId: who.external_user_id }, BROKEN_TEXT(name));
+  }
+  /** The token stopped working. Said on the page, and once by direct message from the shared archie. */
+  async function broken(row) {
+    const { rows } = await db.query(`UPDATE bot_discord_apps SET status = 'broken', updated_at = now() WHERE bot_id = $1 AND version = $2 AND status = 'ok' RETURNING user_id`, [row.bot_id, row.version]);
+    log('discord app token no longer works', { bot: row.bot_id });
+    await close(row.bot_id);
+    if (!rows.length) return;
+    const told = await db.query('UPDATE bot_discord_apps SET told = true WHERE bot_id = $1 AND NOT told RETURNING user_id', [row.bot_id]);
+    if (told.rows.length) await tellOwner(rows[0].user_id, row.name).catch((err) => log('could not tell the owner', { error: err.message }));
+  }
+  async function close(botId, { forget = false } = {}) {
+    const one = running.get(botId);
+    if (!one) return;
+    running.delete(botId);
+    delete surfaces[`discord:${one.appId}`];
+    waiting.delete(botId);
+    tried.delete(botId);
+    await one.stop().catch(() => {});
+    if (forget) await db.query('DELETE FROM live_sessions WHERE id = $1', [`discord:${one.appId}`]).catch(() => {});
+  }
+  async function open(row) {
+    const token = await vault?.get(row.secret_ref).catch(() => null);
+    if (!token) return broken(row);
+    const surface = make({ appId: row.app_id, botToken: token, own: { botId: row.bot_id }, log, fetch, live: { onHopeless: () => { broken(row).catch((err) => log('could not mark it broken', { error: err.message })); } } });
+    const entry = { version: row.version, appId: row.app_id, stop: async () => {} };
+    running.set(row.bot_id, entry);
+    surfaces[`discord:${row.app_id}`] = surface;
+    entry.surface = surface;
+    entry.stop = await surface.listen(hear, liveSession(db, `discord:${row.app_id}`));
+    log('discord app connected', { bot: row.bot_id });
+  }
+
+  /** The app's own name and picture follow the bot's: only what changed, and not again soon after Discord said no. */
+  async function sync(row) {
+    const one = running.get(row.bot_id);
+    if (!one || one.version !== row.version || (waiting.get(row.bot_id) ?? 0) > now()) return;
+    const name = String(row.display_name ?? row.name).slice(0, 32);
+    const nameDue = name.length >= 2 && name !== row.synced_name && tried.get(row.bot_id)?.name !== name;
+    const pictureDue = row.avatar_id && row.avatar_id !== row.synced_avatar && tried.get(row.bot_id)?.avatar !== row.avatar_id;
+    if (!nameDue && !pictureDue) return;
+    let note = null;
+    const set = async (what, done, value) => {
+      try { await one.surface.profile(what); await db.query(done, [row.bot_id, row.version, value]); } catch (err) {
+        waiting.set(row.bot_id, now() + RETRY_MS);
+        log('could not set the app profile', { bot: row.bot_id, error: err.message });
+        return err;
+      }
+      return null;
+    };
+    if (pictureDue) {
+      tried.set(row.bot_id, { ...tried.get(row.bot_id), avatar: row.avatar_id });
+      if (await set({ png: row.avatar_png }, 'UPDATE bot_discord_apps SET synced_avatar = $3 WHERE bot_id = $1 AND version = $2', row.avatar_id)) note = 'failed';
+    }
+    if (nameDue) {
+      tried.set(row.bot_id, { ...tried.get(row.bot_id), name });
+      const err = await set({ name }, 'UPDATE bot_discord_apps SET synced_name = $3 WHERE bot_id = $1 AND version = $2', name);
+      if (err) { note = err.slow ? 'name_rate_limited' : 'failed'; if (err.slow) tried.delete(row.bot_id); }
+    }
+    await db.query('UPDATE bot_discord_apps SET sync_note = $3 WHERE bot_id = $1 AND version = $2', [row.bot_id, row.version, note]);
+  }
+
+  async function look() {
+    const { rows } = await db.query(`SELECT a.bot_id, a.app_id, a.secret_ref, a.version, a.status, a.synced_name, a.synced_avatar, b.name, b.display_name, b.avatar_id, b.avatar_png
+      FROM bot_discord_apps a JOIN bots b ON b.id = a.bot_id WHERE b.deleted_at IS NULL`);
+    const live = new Map(rows.filter((r) => r.status === 'ok').map((r) => [r.bot_id, r]));
+    for (const [botId, one] of [...running]) {
+      const row = live.get(botId);
+      if (!row || row.version !== one.version) await close(botId, { forget: !row || row.app_id !== one.appId });
+    }
+    for (const row of live.values()) {
+      if (closed) return;
+      if (!running.has(row.bot_id)) await open(row).catch(async (err) => { log('could not start a discord app', { bot: row.bot_id, error: err.message }); await close(row.bot_id); });
+      await sync(row).catch((err) => log('profile sync failed', { bot: row.bot_id, error: err.message }));
+    }
+  }
+  const tick = () => (ticking ??= look().catch((err) => log('looking for discord apps failed', { error: err.message })).finally(() => { ticking = null; }));
+  const loop = () => { timer = setTimeout(async () => { await tick(); if (!closed) loop(); }, pollMs); timer.unref?.(); };
+  loop();
+  return {
+    tick,
+    async stop() {
+      closed = true;
+      clearTimeout(timer);
+      await ticking;
+      await Promise.allSettled([...running.keys()].map((id) => close(id)));
+    },
+  };
+}

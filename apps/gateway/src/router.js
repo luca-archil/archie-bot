@@ -46,8 +46,9 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
 
   async function message(m) {
     if (await seen(m)) return {};
-    const surface = surfaces[m.surface];
+    const surface = surfaces[m.via ?? m.surface]; // via: a bot's own app, which answers
     const no = refusal(m);
+    if (m.botId && no && !m.private) return {}; // in a server, a bot's own app says nothing to somebody who can't use it
     const user = no ? null : await userOf(m);
     /** Say it where they wrote, but so that only they see it. */
     const say = async (text) => {
@@ -57,6 +58,8 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (no) return say(no);
     if (user?.deleting_at) return say(DELETING);
     const all = user ? await bots(user.id) : [];
+    // A bot's own app answers its owner only: in a server others get nothing, so it can't be used to probe or spam.
+    if (m.botId && !all.some((b) => b.id === m.botId)) return m.private ? say('This bot belongs to someone else.') : {};
     const ready = all.filter((b) => b.ready);
     if ((!user?.claude_signed_in && !user?.login_expired_at) || !all.length) {
       const url = await link(m); // before first(): if it fails, the event must still count as new when it is sent again
@@ -70,12 +73,13 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
         if (!m.private && !surface.whispersByDm) await surface.whisper(m, 'I sent you a direct message.');
       } };
     }
-    if (!ready.length) return say('Your bot isn\'t ready yet. Give it a minute, or finish making it with /archie new.');
+    if (!ready.length || (m.botId && !ready.some((b) => b.id === m.botId))) return say('Your bot isn\'t ready yet. Give it a minute, or finish making it with /archie new.');
 
-    const [, word = '', rest = ''] = /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
-    const named = ready.find((b) => b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase());
+    const [, word = '', rest = ''] = m.botId ? [] : /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
+    const named = m.botId ? null : ready.find((b) => b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase());
     let bot = named;
-    if (!bot) {
+    if (m.botId) bot = ready.find((b) => b.id === m.botId); // its own app: no name needed
+    if (!bot && !m.botId) {
       const [t] = await rows('SELECT bot_id FROM threads WHERE surface = $1 AND workspace_id = $2 AND channel_id = $3 AND thread_id = $4 AND user_id = $5',
         [m.surface, m.workspaceId, m.channelId, m.threadId, user.id]);
       bot = ready.find((b) => b.id === t?.bot_id) ?? (ready.length === 1 ? ready[0] : null);
@@ -99,7 +103,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
            session_id = CASE WHEN threads.bot_id = excluded.bot_id THEN threads.session_id END)
        SELECT (SELECT count(*)::int FROM run) AS runs FROM event`,
       [user.id, bot.id, JSON.stringify({ kind: 'message', text }),
-        JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, ...(m.react ? { react: m.react } : {}) }), m.dedupeKey, MAX_QUEUED,
+        JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via } : {}) }), m.dedupeKey, MAX_QUEUED,
         m.surface, m.workspaceId, m.channelId, m.threadId]);
     if (!made.length || made[0].runs) return {}; // another delivery decided, or it is queued
     const full = 'Your bots have a lot waiting already. Try again when they have caught up.';

@@ -15,6 +15,7 @@ const TRIES = 12;
  * @param {number} o.intents
  * @param {(type: string, data: object, self: string) => Promise<void>} o.handle   one at a time, in order; again if it fails
  * @param {(event: string, fields?: object) => void} [o.log]
+ * @param {(code: number) => void} [o.onHopeless]   called once when Discord refuses the token or settings for good
  * @param {{ load: () => Promise<{ session: object|null, wait: number }>, save: (session: object, resumingMs: number) => Promise<boolean> }} [o.store]   keeps the session
  *   for the next process. It may send again what was being handled when this one ended, so handling twice must be harmless.
  * @param {() => number} [o.now]   @param {() => number} [o.steady]   a clock nobody sets
@@ -22,7 +23,7 @@ const TRIES = 12;
  * @param {number} [o.resumeMs]   how long a newer process waits for this one when it is just going back to the session
  * @returns {() => Promise<void>} closes it
  */
-export function openLive({ address, token, intents, handle, store = null, log = () => {}, now = Date.now, steady = () => performance.now(), tickMs = 1000, waitMs = 1000, resumeMs = 20_000 }) {
+export function openLive({ address, token, intents, handle, store = null, log = () => {}, onHopeless = () => {}, now = Date.now, steady = () => performance.now(), tickMs = 1000, waitMs = 1000, resumeMs = 20_000 }) {
   // { id, url, self, seq, done, hole }: seq is the last one received; up to done all are handled; hole: one after it wasn't
   let session = null;
   const bye = store ? KEEP : 1000; // also once it is someone else's: they may not have come back to it yet
@@ -177,7 +178,7 @@ export function openLive({ address, token, intents, handle, store = null, log = 
     };
     ws.onclose = ({ code }) => {
       if (over) return;
-      if (HOPELESS.includes(code)) { stopped = true; log('discord refused the connection: check DISCORD_BOT_TOKEN and the app\'s settings', { code }); return end(); }
+      if (HOPELESS.includes(code)) { stopped = true; log('discord refused the connection: check the bot token and the app\'s settings', { code }); onHopeless(code); return end(); }
       if (NO_SESSION.includes(code)) session = null;
       log('discord connection lost, reconnecting', { code });
       end();

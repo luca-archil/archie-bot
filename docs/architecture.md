@@ -251,6 +251,33 @@ interval (e.g. 15 min free, 1 min paid).
 - **Bots run only** in a sandbox from the image that passed the gate. Without one, archie says it isn't open yet.
 - One Slack workspace per deployment so far: there is one bot token.
 
+### A bot's own Discord app (`bot_discord_apps`, migration 0016)
+
+By default every bot answers through the shared archie Discord bot. A person can give one bot its own Discord application:
+they make it in Discord's developer portal, add it to their server, and paste its bot token on the bot's page. The page
+checks the token with Discord (`GET /users/@me` and `/applications/@me`), shows the app's name, and seals the token in the
+vault. A bot without an app keeps using the shared one. "Back to the shared archie" deletes the row and the sealed token.
+
+- **Tables.** `bot_discord_apps` holds the app id, name, a status (`ok` or `broken`), a `version` that goes up with each
+  new token, what was last set on the app's profile (`synced_*`), a note for the page, and `told` (the owner was messaged
+  once about a broken token). The token itself is only in the vault, under `secret_ref`, and in `connection_secrets` so that
+  deleting an account finds it. The tool sweep skips these references.
+- **Gateway.** `apps/gateway/src/own-apps.js` looks at the table every 15 seconds and opens, replaces or closes one live
+  connection per app, so a new token needs no restart. Each app is in `surfaces` as `discord:<app id>`; its messages carry
+  `botId` and `via`, and the router sends them to that bot without parsing a name, and only for its owner. In a server,
+  anyone else gets no answer at all (so the bot can't be used to probe or spam); in a direct message they are told it
+  isn't theirs. **The gateway therefore holds the vault key now.** It only reads (`get`): it never writes the vault.
+  A token Discord refuses for good (close code 4004 and the like) marks the app `broken`, closes it, and the shared archie
+  sends the owner one direct message; the page shows it too.
+- **Profile.** The bot's name (and picture) are set on the app with `PATCH /users/@me`, only when they changed. Discord
+  limits name changes to a few an hour: on a 429 the old name stays, the page says so, and it is tried again after ten minutes.
+- **Public apps.** The page warns when the app has Public Bot on, because then anyone could add it to their server. It still
+  answers only its owner; the warning suggests turning Public Bot off in the portal.
+- **Worker.** A run's `reply_to` has the `via`. `apps/worker/src/own-surfaces.js` makes a REST-only surface from the vault
+  token and keeps it until the version changes. A removed or broken app has no surface: nothing falls back to the shared bot.
+- **Release.** 0016 needs its own release with the pre-migration backup, like 0015. The gateway and the worker both need
+  the vault key and file in their environment before they can use an app.
+
 ## MVP (concrete)
 
 1. **Sign up from Slack or Discord**: install the Slack app to a workspace / add the Discord bot to a server, or DM

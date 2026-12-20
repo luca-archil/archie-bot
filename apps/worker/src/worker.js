@@ -10,6 +10,7 @@ import { botIdentity, previewText, reactionNote, REACTIONS, takeReactions } from
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
+import { ownSurfaces } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
 import { STEPS } from './steps/index.js';
 import { quotaReset } from './steps/limits.js';
@@ -48,8 +49,10 @@ const NEW_BOT = {
  * @param {import('@archie/core').CreateStep[]} [o.steps]
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, profileWrites = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, profileWrites = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
+  /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
+  const surfaceOf = ownSurfaces({ db, vault, surfaces, log });
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;
   const deleteAccount = createDeleteAccount({
     db, provisioner, vault, revokers, log,
@@ -101,14 +104,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   };
   async function sendLink(run, why, claim) {
     const l = await signInLink(run.user_id, run.to);
-    if (l) await surfaces[run.to.surface].dm(l.to, `${why}\n${l.url}\nIt works once, for 15 minutes, and only for you.`, claim);
+    if (l) await (await surfaceOf(run.to)).dm(l.to, `${why}\n${l.url}\nIt works once, for 15 minutes, and only for you.`, claim);
   }
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home. */
   const RUN = `id, user_id, bot_id, trigger_kind, trigger_id, event, reply_to, attempts, waits, claim_id, wake_unstarted,
     coalesce(reply_to, (SELECT home_channel FROM bots WHERE bots.id = runs.bot_id)) AS "to",
     (SELECT jsonb_build_object('name', name, 'displayName', display_name, 'icon', icon, 'avatarId', avatar_id) FROM bots WHERE bots.id = runs.bot_id) AS bot`;
-  const post = (to, text, claim) => surfaces[to.surface][to.threadId ? 'reply' : to.channelId ? 'post' : 'dm'](to, text, claim);
+  const post = async (to, text, claim) => (await surfaceOf(to))[to.threadId ? 'reply' : to.channelId ? 'post' : 'dm'](to, text, claim);
 
   async function takeRun() {
     // The oldest message of each bot first, also when that one has to wait: an answer may build on the one before. A run
@@ -157,7 +160,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // surface can (Slack, once the install has chat:write.customize); the prefix keeps it plainly archie's.
     const to = run.bot ? { ...run.to, as: botIdentity(run.bot, origin) } : run.to;
     const asked = !!run.reply_to;
-    const surface = surfaces[to.surface];
+    const surface = await surfaceOf(to);
     if (!surface || !await isInvited(db, run.user_id, allowed)) {
       await end(run, claim, { status: 'cancelled', reason: surface ? 'not invited' : 'no such surface' });
       return;
@@ -376,7 +379,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const closed = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id]);
     if (!closed.length) return;
-    if (surfaces[run.to?.surface]) await post(run.to, SAY.interrupted).catch((err) => log('could not tell', { run: run.id, error: err.message }));
+    if (await surfaceOf(run.to ?? {})) await post(run.to, SAY.interrupted).catch((err) => log('could not tell', { run: run.id, error: err.message }));
     await each('afterRun', run, { status: 'failed', reason: 'interrupted' });
   }
 
@@ -435,6 +438,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         await rows('UPDATE bots SET deleted_at = coalesce(deleted_at, now()), avatar_id = NULL, avatar_png = NULL WHERE id = $1 AND user_id = $2', [c.args.botId, c.user_id]);
         const dropped = await rows(`UPDATE runs SET status = 'cancelled', error = 'bot deleted', finished_at = now() WHERE bot_id = $1 AND status = 'queued' RETURNING ${RUN}`, [c.args.botId]);
         for (const run of dropped) await each('afterRun', run, { status: 'cancelled', reason: 'bot deleted' });
+        await discordApps?.drop(c.user_id, c.args.botId);
         await provisioner.removeBot(c.user_id, c.args.botId, { claim: claim.check });
         text = `${name} is gone, with its memory and files.`;
       }
