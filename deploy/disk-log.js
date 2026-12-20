@@ -1,7 +1,7 @@
 // The service's day logs on the data disk (logs/YYYY-MM-DD.log, kept a week), which the operator's diagnose reads
 // (archil.js). release.js opens them before the pre-migration backup, so a start that stops early still says why;
 // start.js keeps writing to them once the service runs.
-import { appendFileSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, mkdirSync, openSync, readdirSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** A writer of log chunks into folder, or null without one. It never throws: the first failure is reported once. */
@@ -20,7 +20,11 @@ export function diskLogs(folder, log) {
         }
         day = today;
       }
-      if (chunk !== undefined) appendFileSync(join(folder, `${day}.log`), chunk, { mode: 0o600 });
+      if (chunk !== undefined) {
+        // Never through a link: a daily file that is one is refused, since this may run as root before the supervisor has the folder.
+        const fd = openSync(join(folder, `${day}.log`), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+        try { writeSync(fd, chunk); } finally { closeSync(fd); }
+      }
       reported = false;
     } catch {
       if (!reported) log('start: could not save service logs');

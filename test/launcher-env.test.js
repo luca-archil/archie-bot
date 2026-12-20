@@ -178,3 +178,23 @@ test('preparing never follows a link: not as the root, not inside, not for a vau
     await assert.rejects(prepare({ env: { ARCHIE_VAULT_FILE: join(dir, 'data/keys.json'), ARCHIE_DISCORD_FILE: join(dir, 'data/d.json') }, getuid: () => 0 }), /link|EPERM/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('the day log is never written through a link', async () => {
+  const { diskLogs } = await import('../deploy/disk-log.js');
+  const { mkdtemp, writeFile, symlink, readFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'daylog-'));
+  try {
+    const target = join(dir, 'victim');
+    await writeFile(target, 'keep');
+    const logs = join(dir, 'logs');
+    const said = [];
+    const save = diskLogs(logs, (line) => said.push(line));
+    save(undefined); // makes the folder
+    await symlink(target, join(logs, `${new Date().toISOString().slice(0, 10)}.log`));
+    save('written\n');
+    assert.equal(await readFile(target, 'utf8'), 'keep');
+    assert.ok(said.length >= 1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
