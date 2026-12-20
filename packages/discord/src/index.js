@@ -247,6 +247,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       const to = channelId ?? await open(externalUserId, o);
       const put = (message) => (channelId && threadId ? sendInThread({ channelId, threadId }, message, o) : send(to, message, o));
       const all = parts(text);
+      if (o?.single && all.length !== 1) throw Object.assign(new TypeError('a card is one message'), { refused: true }); // before anything is sent: the buttons must be on all of it
       for (const part of all.slice(0, -1)) { await put(body(plain(part))); await o?.check?.(); }
       const components = [{ type: 1, components: buttons.map((b) => ({ type: 2, custom_id: b.action, label: b.label, style: { primary: 1, danger: 4 }[b.style] ?? 2 })) }];
       return { ...await put(body(plain(all.at(-1)), { components })), card: true };

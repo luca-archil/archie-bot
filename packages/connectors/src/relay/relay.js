@@ -138,6 +138,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       const gate = async () => {
         if (gone?.()) return false;
         if (ok.go && !await ok.go()) return false;
+        if (gone?.()) return false; // left while the decision was awaited: nothing is sent
         gated = true;
         return true;
       };

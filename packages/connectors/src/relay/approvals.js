@@ -13,6 +13,9 @@ const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
     JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id
     JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url
     WHERE g.id = ${a}.grant_id AND g.run_id = ${a}.run_id AND g.revoked_at IS NULL AND g.expires_at > now())`;
+/** The card went to, and a press or use comes from, the person's recorded DM still: same owner, identity, app (surface and workspace), recipient and channel. */
+const RECIPIENT = (a) => `EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = ${a}.user_id AND d.surface = ${a}.card_surface AND d.workspace_id = ${a}.card_workspace
+    AND d.external_user_id = ${a}.card_actor AND d.channel_id = ${a}.card_ref->>'channelId')`;
 export const WAIT_MS = 10 * 60_000;
 export const MAX_PENDING = 5;          // per person
 export const MAX_PENDING_BOT = 3;      // per bot
@@ -79,7 +82,7 @@ export function cardText({ tool, args, bot, connection }) {
   let name;
   try { name = quote(tool); } catch { return null; }
   const text = `${plain(bot ?? 'One of your bots')} wants to use ${name} on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n${body}\nNothing is sent unless you press Allow, and only this once, in the next ${WAIT_MS / 60_000} minutes.`;
-  return text.length <= MAX_CARD ? text : null;
+  return text.replaceAll('](', ']\\(').length <= MAX_CARD ? text : null; // as the chat service writes it
 }
 export const cardButtons = (id) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, { action: `tool:no:${id}`, label: 'Decline' }];
 export const hashOf = (tool, argsJson) => createHash('sha256').update(`${tool}\n${argsJson}`).digest('hex');
@@ -127,7 +130,7 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
 
     /** Use an approval, once. @returns {Promise<{ tool: string, args: object }|null>} the stored text, parsed; null if it can't be used (again, or now) */
     async consume(id) {
-      const [r] = await rows("UPDATE tool_approvals SET status = 'consumed', consumed_at = now() WHERE id = $1 AND status = 'approved' AND expires_at > now() RETURNING tool, args_json, digest", [id]);
+      const [r] = await rows(`UPDATE tool_approvals SET status = 'consumed', consumed_at = now() WHERE id = $1 AND status = 'approved' AND expires_at > now() AND ${RECIPIENT('tool_approvals')} RETURNING tool, args_json, digest`, [id]);
       // The stored text must still be what was approved.
       return r && hashOf(r.tool, r.args_json) === r.digest ? { tool: r.tool, args: JSON.parse(r.args_json) } : null;
     },
@@ -139,7 +142,7 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
     async decide({ userId, id, yes, message, surface, workspaceId, actor }) {
       const [r] = await rows(`UPDATE tool_approvals SET status = CASE WHEN $3 THEN 'approved' ELSE 'declined' END, decided_at = now()
         WHERE id = $1 AND user_id = $2 AND status = 'pending' AND expires_at > now() AND card_ref IS NOT NULL
-          AND card_surface = $6 AND card_workspace = $7 AND card_actor = $8 AND card_ref->>'channelId' = $4 AND card_ref->>'messageId' = $5 RETURNING status`, [id, userId, yes, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? '')]);
+          AND card_surface = $6 AND card_workspace = $7 AND card_actor = $8 AND ${RECIPIENT('tool_approvals')} AND card_ref->>'channelId' = $4 AND card_ref->>'messageId' = $5 RETURNING status`, [id, userId, yes, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? '')]);
       if (r) return r.status;
       const [mine] = await rows("SELECT status, outcome FROM tool_approvals WHERE id = $1 AND user_id = $2 AND card_surface = $5 AND card_workspace = $6 AND card_actor = $7 AND card_ref->>'channelId' = $3 AND card_ref->>'messageId' = $4", [id, userId, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? '')]);
       return mine ? endedKey(mine) ?? 'over' : null;
@@ -149,14 +152,15 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
     // The text of the call is dropped with it: what stays is only what is needed to say what happened.
     finish: (id, outcome) => rows("UPDATE tool_approvals SET outcome = $2, args_json = '' WHERE id = $1 AND status = 'consumed' AND outcome IS NULL", [id, outcome]),
     /** The last check before the call goes out: still consumed, still in time, and only once. False: do not send. */
-    async dispatch(id) { return (await rows("UPDATE tool_approvals SET dispatched_at = now() WHERE id = $1 AND status = 'consumed' AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now() RETURNING id", [id])).length > 0; },
+    async dispatch(id) { return (await rows(`UPDATE tool_approvals SET dispatched_at = now() WHERE id = $1 AND status = 'consumed' AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now()
+      AND ${LIVE('tool_approvals')} AND ${RECIPIENT('tool_approvals')} RETURNING id`, [id])).length > 0; },
     /** A restarted service has no one waiting: what was pending or approved but unused ends, and a call that was sent without a receipt is unknown. Presses after it fail closed. */
     async endAll() {
       await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE status IN ('pending', 'approved')");
       // Used up but never marked as going out: it did not. Marked as going out and no answer: nobody knows.
       await rows("UPDATE tool_approvals SET outcome = CASE WHEN dispatched_at IS NULL THEN 'not_sent' ELSE 'unknown' END WHERE status = 'consumed' AND outcome IS NULL");
     },
-    async expire() { await rows("UPDATE tool_approvals SET status = 'expired' WHERE status = 'pending' AND expires_at < now()"); },
+    async expire() { await rows("UPDATE tool_approvals SET status = 'expired' WHERE status IN ('pending', 'approved') AND expires_at < now()"); },
     async cancelRun(runId) { await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE run_id = $1 AND status IN ('pending', 'approved')", [runId]); },
 
     /** For the worker: the next card to send, with where and what. */
@@ -174,9 +178,11 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
       return { id: r.id, try: r.try, to: r.to ?? [], text: cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection }), buttons: cardButtons(r.id) };
     },
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
-    stillToSend: async ({ id, try: n }) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}`, [id, n])).length > 0,
+    stillToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6)`, [id, n, to.surface, String(to.workspaceId ?? ''), to.externalUserId, to.channelId])).length > 0,
     /** The card is out. Only if it still counts: it may already have been answered, or ended, while the chat service made us wait. */
-    cardSent: async (id, n, { surface, workspaceId, actor }, ref) => (await rows("UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now() RETURNING id", [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref)])).length > 0,
+    cardSent: async (id, n, { surface, workspaceId, actor }, ref) => (await rows(`UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now()
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = tool_approvals.user_id AND d.surface = $3 AND d.workspace_id = $4 AND d.external_user_id = $5 AND d.channel_id = $6::jsonb->>'channelId') RETURNING id`, [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref)])).length > 0,
 
     /** Cards whose request is over but still show buttons. @returns {Promise<{ id: string, surface: string, ref: object, status: string }[]>} */
     async toClose() {

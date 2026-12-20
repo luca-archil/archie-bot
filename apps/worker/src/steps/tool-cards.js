@@ -14,10 +14,10 @@ export default function createToolCardsStep({ db, surfaces, log, allowed }) {
     for (let f; (f = await approvals.takeCard());) {
       const to = f.to.find((who) => surfaces[who.surface] && allowed(who));
       if (!to || !f.text) continue;
-      const check = async () => { if (!await approvals.stillToSend(f)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
+      const check = async () => { if (!await approvals.stillToSend(f, to)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never a channel of the run.
-        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId }, f.text, f.buttons, { check });
+        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId }, f.text, f.buttons, { check, single: true });
         if (ref?.channelId !== to.channelId || !await approvals.cardSent(f.id, f.try, { surface: to.surface, workspaceId: to.workspaceId, actor: to.externalUserId }, ref)) await surfaces[to.surface].edit(ref, ENDED.over).catch(() => {});
       } catch (err) { log('tool card not delivered', { approval: f.id, error: err.name }); }
     }

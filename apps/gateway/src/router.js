@@ -65,7 +65,8 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (m.botId && !all.some((b) => b.id === m.botId)) return {}; // not theirs: no answer, no whisper, no link
     // A one-to-one direct message to archie from the person's own linked identity: where an approval card may be sent later. Never a channel or a group.
     if (user && m.private === true && !m.via && !m.botId) {
-      await db.query(`INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id) VALUES ($1, $2, $3, $4, $5)
+      await db.query(`INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id)
+        SELECT user_id, surface, workspace_id, external_user_id, $5 FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3 AND external_user_id = $4
         ON CONFLICT (user_id, surface, workspace_id) DO UPDATE SET external_user_id = excluded.external_user_id, channel_id = excluded.channel_id, verified_at = now()`,
       [user.id, m.surface, m.workspaceId, m.externalUserId, m.channelId]);
     }

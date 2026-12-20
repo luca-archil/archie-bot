@@ -37,6 +37,8 @@ CREATE INDEX tool_approvals_card_idx ON tool_approvals (card_after) WHERE card_r
 -- The direct message a person started with archie (the shared app), one per workspace. Written by the gateway only from a signed
 -- one-to-one DM from the person's own linked identity, never from a channel or a group. A call's approval card goes only to it, and
 -- is refused if there is none. Unlinking that identity, or deleting the account, deletes the row.
+-- The person is part of the key, so the DM can never be recorded for an identity that belongs to somebody else.
+ALTER TABLE identities ADD CONSTRAINT identities_owner_key UNIQUE (user_id, surface, workspace_id, external_user_id);
 CREATE TABLE owner_dms (
   user_id           uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   surface           text NOT NULL,
@@ -45,5 +47,5 @@ CREATE TABLE owner_dms (
   channel_id        text NOT NULL,
   verified_at       timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, surface, workspace_id),
-  FOREIGN KEY (surface, workspace_id, external_user_id) REFERENCES identities (surface, workspace_id, external_user_id) ON DELETE CASCADE
+  FOREIGN KEY (user_id, surface, workspace_id, external_user_id) REFERENCES identities (user_id, surface, workspace_id, external_user_id) ON DELETE CASCADE
 );

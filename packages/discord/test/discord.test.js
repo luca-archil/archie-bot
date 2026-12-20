@@ -114,6 +114,9 @@ test('discord: cards have buttons that go when they are edited; whispers are dir
   assert.deepEqual(fake.messages.map((m) => m.buttons.map((b) => b.custom_id)), [[], ['yes', 'no']]);
   await discord.edit(card, 'done');
   assert.deepEqual([fake.messages[1].text, fake.messages[1].buttons], ['done', []]);
+  const before = fake.messages.length;
+  await assert.rejects(discord.card({ channelId: '300' }, `${'a](b '.repeat(500)}`, [{ action: 'x', label: 'x' }], { single: true }), /one message/);
+  assert.equal(fake.messages.length, before, 'a card that would split sends no part');
   await assert.rejects(discord.card({ channelId: '300' }, 'x', [{ action: 'x'.repeat(101), label: 'x' }]), /buttons/);
   await discord.whisper({ channelId: '300', externalUserId: '2' }, 'secret');
   assert.deepEqual([fake.texts('300'), fake.texts(fake.dmOf('2'))], [[], ['secret']]);

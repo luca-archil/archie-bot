@@ -372,10 +372,10 @@ test('a card is delivered only for a live request, and only the latest try may r
   const first = await w.approvals.takeCard();
   await w.db.query("UPDATE tool_approvals SET card_after = now() WHERE id = $1", [row.id]);
   const second = await w.approvals.takeCard();
-  assert.equal(await w.approvals.cardSent(first.id, first.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM' }, msg), false, 'an older try records nothing');
+  assert.equal(await w.approvals.cardSent(first.id, first.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM' }, { ...msg }), false, 'an older try records nothing');
   // The run ends while the second card is being sent: nothing is recorded, and no new card is taken.
   await w.db.query("UPDATE runs SET status = 'cancelled' WHERE id = $1", [w.runId]);
-  assert.equal(await w.approvals.stillToSend(second), false);
+  assert.equal(await w.approvals.stillToSend(second, second.to[0]), false);
   await w.db.query("UPDATE tool_approvals SET card_after = now() WHERE id = $1", [row.id]);
   assert.equal(await w.approvals.takeCard(), null);
   await done;
@@ -427,4 +427,57 @@ test('a person with no direct message to archie is not asked, with words for the
   await done;
   await w.db.query("DELETE FROM identities WHERE external_user_id = 'USAM'");
   assert.equal((await w.db.query('SELECT count(*)::int AS n FROM owner_dms')).rows[0].n, 0, 'unlinked: the row goes with it');
+});
+
+test('the recipient is checked again at each step: unlink or a changed DM stops the card, the press and the use; an expired approval ends as expired', async (t) => {
+  const w = await asked(t);
+  const done = callOf(w);
+  const row = await w.waitFor();
+  const card = await w.approvals.takeCard();
+  const to = card.to[0];
+  const who = { surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
+  assert.equal(await w.approvals.stillToSend(card, to), true);
+  assert.equal(await w.approvals.stillToSend(card, { ...to, channelId: 'D2' }), false, 'not the recorded DM');
+  assert.equal(await w.approvals.stillToSend(card, { ...to, externalUserId: 'UOTHER' }), false, 'not the recorded person');
+  await w.db.query('DELETE FROM owner_dms');
+  assert.equal(await w.approvals.stillToSend(card, to), false, 'unlinked before a part is sent');
+  assert.equal(await w.approvals.cardSent(card.id, card.try, who, msg), false, 'no card is recorded for a recipient that is gone');
+  await w.dm();
+  assert.equal(await w.approvals.cardSent(card.id, card.try, who, msg), true);
+  const press = { userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' };
+  await w.db.query('DELETE FROM owner_dms');
+  assert.equal(await w.approvals.decide(press), 'over', 'a press after the DM is gone decides nothing');
+  assert.equal((await w.db.query('SELECT status FROM tool_approvals WHERE id = $1', [row.id])).rows[0].status, 'pending');
+  await w.dm();
+  assert.equal(await w.approvals.decide(press), 'approved');
+  await w.db.query('DELETE FROM owner_dms');
+  assert.equal(await w.approvals.consume(row.id), null, 'the stored arguments are not handed out once the recipient is gone');
+  await w.db.query("UPDATE tool_approvals SET expires_at = now() - interval '1 second' WHERE id = $1", [row.id]);
+  await w.approvals.expire();
+  assert.equal((await w.db.query('SELECT status FROM tool_approvals WHERE id = $1', [row.id])).rows[0].status, 'expired');
+  assert.match(closedText({ status: 'expired', outcome: null }), /Nothing was sent/);
+  await done;
+});
+
+test('a card that is too long once the chat service has written it is never made', () => {
+  const c = { name: 'n', host: 'h', url: 'https://h.test/mcp' };
+  const arg = (x) => cardText({ tool: 't', args: { a: x }, connection: c });
+  assert.notEqual(arg('x'.repeat(300)), null);
+  assert.equal(arg('](' .repeat(500)), null, 'each link marker grows by one character when written');
+});
+
+test('a client that leaves while the dispatch marker is being written gets nothing sent', async (t) => {
+  const w = await asked(t);
+  let gone = false;
+  const real = w.approvals.dispatch;
+  const hooked = { ...w.approvals, dispatch: async (id) => { const r = await real(id); gone = true; return r; } };
+  const relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), approve: approveHook({ approvals: hooked }), post: w.server.post });
+  const done = relay.handle({ token: w.token, body: JSON.stringify(rpc('tools/call', { name: 'write_note', arguments: { a: 1 } }, 3)), gone: () => gone });
+  const row = await w.waitFor();
+  await w.deliver();
+  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
+  const r = await done;
+  assert.match(JSON.stringify(r.json), /Nothing was sent/);
+  assert.equal(sent(w).length, 0);
+  assert.equal((await w.db.query('SELECT outcome FROM tool_approvals WHERE id = $1', [row.id])).rows[0].outcome, 'not_sent');
 });
