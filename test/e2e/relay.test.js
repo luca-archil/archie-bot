@@ -169,7 +169,7 @@ scenario('RL8 one person\'s grant cannot be used for another person\'s tool, and
   assert.ok(kim);
 });
 
-scenario('RL11 what the card shows is what is sent: long arguments are refused, secret-looking keys are hidden, mentions are made harmless', { needs }, async () => {
+scenario('RL11 what the card shows is what is sent: long or secret-looking calls are refused, mentions are made harmless', { needs }, async () => {
   const { token } = await runWithGrant();
   const before2 = w.providers.tool.calls.length;
   let from = w.slack.calls.length;
@@ -177,14 +177,19 @@ scenario('RL11 what the card shows is what is sent: long arguments are refused, 
   assert.ok(long.error || long.result?.isError, 'a call that cannot be shown whole is not asked');
   assert.ok(!w.slack.calls.slice(from).some(([, b]) => JSON.stringify(b.blocks ?? []).includes(R.allow)), 'no card for it');
   from = w.slack.calls.length;
-  const args = { title: 'hi @channel <!here> <@U9> `tick`', body: 'ok', password: 'hunter2-not-for-show' };
+  const secret = await (await call(token, { title: 'hi', body: 'ok', password: 'hunter2-not-for-show' })).json();
+  assert.match(JSON.stringify(secret), /sensitive/, 'a call with a secret-looking key is refused in plain words');
+  assert.ok(!w.slack.calls.slice(from).some(([, b]) => JSON.stringify(b.blocks ?? b).includes('hunter2-not-for-show')), 'the value is on no card and in no message');
+  assert.ok(!w.slack.calls.slice(from).some(([, b]) => JSON.stringify(b.blocks ?? []).includes(R.allow)), 'no card was made');
+  assert.equal(w.providers.tool.calls.length, before2, 'nothing was sent');
+  from = w.slack.calls.length;
+  const args = { title: 'hi @channel <!here> <@U9> `tick`', body: 'ok' };
   const pending = call(token, args);
   const shown = JSON.stringify((await card(from))[1].blocks);
-  assert.ok(!shown.includes('hunter2-not-for-show'), 'a secret-looking value is not on the card');
   assert.ok(!/<!here>|<!channel>|<@U9>/.test(shown), 'a mention on the card would ping someone');
   await w.press(SAM, R.allow);
   await (await pending).json();
-  assert.deepEqual(w.providers.tool.calls.slice(before2).map((c) => c.arguments), [args], 'what was approved is what was sent, secret included');
+  assert.deepEqual(w.providers.tool.calls.slice(before2).map((c) => c.arguments), [args], 'what was approved is what was sent');
 });
 
 scenario('RL12 a bot has at most 3 calls waiting; the next is refused and nothing is sent', { needs }, async () => {
