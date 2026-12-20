@@ -6,7 +6,7 @@ import { createHmac, randomBytes } from 'node:crypto';
  * allowed: who archie may hear and answer, for createSlack({ ...fake }). Unless `strangers`, whoever the fake makes
  * something for is added to it, as if they were on the list; admit() adds others.
  */
-export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize', 'im:history', 'im:write'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
+export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize', 'im:history', 'im:write', 'reactions:write'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
   const messages = []; // { channel, ts, thread, text, only?, blocks?, edits }
   const calls = [];
   let n = 0;
@@ -31,6 +31,7 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
     /** What Slack answers when it is not shown: for example invalid_thread_ts, or method_not_supported_for_channel_type. */
     statusError: 'not_allowed_token_type',
     statuses: [],
+    reactions: [], // { channel, ts, name }
     event(event, more) {
       return sign(JSON.stringify({ type: 'event_callback', api_app_id: appId, team_id: teamId, event_id: `Ev${randomBytes(6).toString('hex')}`,
         authorizations: [{ team_id: teamId, user_id: botUserId, is_bot: true }], event: { ts: ts(), team: teamId, ...event }, ...more }), 'application/json');
@@ -65,6 +66,12 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
         const m = { channel: body.channel, ts: ts(), thread: body.thread_ts ?? null, text: body.text, edits: [], ...(body.user ? { only: body.user } : {}), ...(body.blocks ? { blocks: body.blocks } : {}), ...(body.username ? { from: body.username, icon: body.icon_emoji, iconUrl: body.icon_url, icon_url: body.icon_url } : {}) };
         messages.push(m);
         return answer({ ok: true, ts: m.ts });
+      }
+      if (method === 'reactions.add') {
+        if (!slack.scopes.includes('reactions:write')) return answer({ ok: false, error: 'missing_scope', needed: 'reactions:write', provided: slack.scopes.join(',') });
+        if (!/^[a-z0-9_+-]+$/.test(body.name ?? '')) return answer({ ok: false, error: 'invalid_name' });
+        slack.reactions.push({ channel: body.channel, ts: body.timestamp, name: body.name });
+        return answer({ ok: true });
       }
       if (method === 'chat.update') {
         const m = messages.find((x) => x.channel === body.channel && x.ts === body.ts);

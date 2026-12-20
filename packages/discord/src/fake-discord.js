@@ -45,7 +45,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
 
   const fake = {
     appId, self, botToken, publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
-    messages, calls, channels, commands, sessions, seen, sign, dmOf,
+    reactions: [], messages, calls, channels, commands, sessions, seen, sign, dmOf,
     /** What only that person sees after a command or press: `request` as command() or press() made it. */
     answerTo: (request) => answers.get(JSON.parse(request.body).token)?.content ?? null,
     texts: (channel) => messages.filter((m) => m.channel === channel).map((m) => m.text),
@@ -121,6 +121,12 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       if (typing) { if (!channels.has(typing[1])) return no(10003, 404); fake.typing.push({ channel: typing[1], at: Date.now() }); return new Response(null, { status: 204 }); }
       const hook = /^\/webhooks\/(\d+)\/(\w+)(\/messages\/@original)?$/.exec(path);
       if (hook) { if (body.content.length > 2000) return no(50035); answers.set(hook[2], body); return answer({ id: '1' }); }
+      const react = /^\/channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(path);
+      if (react) {
+        if (!channels.has(react[1])) return no(10003, 404);
+        fake.reactions.push({ channel: react[1], message: react[2], emoji: decodeURIComponent(react[3]) });
+        return new Response(null, { status: 204 });
+      }
       const [, channel, what, message, threads] = /^\/channels\/(\d+)(?:\/(messages)(?:\/(\d+)(\/threads)?)?)?$/.exec(path) ?? [];
       const c = channels.get(channel);
       if (!c) return no(10003, 404);

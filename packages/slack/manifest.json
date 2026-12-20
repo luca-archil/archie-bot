@@ -35,7 +35,8 @@
         "chat:write.customize",
         "commands",
         "im:history",
-        "im:write"
+        "im:write",
+        "reactions:write"
       ]
     }
   },
