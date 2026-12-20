@@ -66,7 +66,6 @@ if (entry === 'start') {
       const env = { ...forApp('worker', process.env, [], true), ARCHIE_RELEASE_PREP: `${entry} ${release}` };
       const child = fork(fileURLToPath(new URL('./drop.js', import.meta.url)), ['worker', fileURLToPath(import.meta.url)], { env });
       const [code] = await once(child, 'exit');
-      child.disconnect?.();
       if (code !== 0) { const stop = new Error('The backup or migration step failed'); said.add(stop); log('start: the backup or migration step failed'); throw stop; }
     }
     ({ start } = await import('./start.js'));

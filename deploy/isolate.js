@@ -2,8 +2,8 @@
 // container: it sets the owner and mode of the data disk's vault files, starts each program through drop.js (which gives
 // up root before any app code is loaded), and then the launcher gives it up too. Nothing keeps root or a capability.
 // If any step cannot be done, nothing starts: a gateway that could read the other programs' keys is worse than no gateway.
-import { chmod, chown, readFile, stat } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { chmod, chown, lchown, readdir, readFile, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 /** Fixed users. The gateway faces the internet and gets the least. */
 export const USERS = Object.freeze({
@@ -24,6 +24,18 @@ async function own(path, uid, gid, mode) {
   await chmod(path, mode);
 }
 
+/** Everything under path (path too) changes hands, modes stay as they are; links are never followed. What an earlier run as the image's user left (backups, logs) must be reachable by the new owners. */
+export async function ownTree(path, uid, gid) {
+  let info;
+  try { info = await stat(path); } catch (error) { if (missing(error)) return; throw error; }
+  await lchown(path, uid, gid);
+  if (!info.isDirectory()) return;
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) { await lchown(join(path, entry.name), uid, gid); continue; }
+    await ownTree(join(path, entry.name), uid, gid);
+  }
+}
+
 /**
  * As root, before anything starts. The data directory is searchable by everyone (so the gateway can reach the one file it may
  * read) but changeable only by web and worker; the connector vault is theirs alone; the Discord vault is read by the gateway too.
@@ -36,12 +48,14 @@ export async function prepare({ env, getuid = () => process.getuid() }) {
   if (!connector || !discord || dirname(connector) !== dirname(discord)) throw new Error('separate users need ARCHIE_VAULT_FILE and ARCHIE_DISCORD_FILE in one directory');
   if (env.ARCHIE_BACKUP_DIR) throw new Error('separate users do not support ARCHIE_BACKUP_DIR yet');
   const data = dirname(connector);
+  // What the image's user left on the disk (backups, failed.json, logs) goes to the worker, who runs the backup and migrations.
+  await ownTree(data, USERS.worker.uid, GROUPS.data);
   await own(data, 0, GROUPS.data, 0o771);
   await own(connector, USERS.web.uid, GROUPS.connector, 0o640);
   await own(`${connector}.lock`, USERS.web.uid, GROUPS.connector, 0o660);
   await own(discord, USERS.web.uid, GROUPS.discord, 0o640);
   await own(`${discord}.lock`, USERS.web.uid, GROUPS.discord, 0o660);
-  if (env.ARCHIE_LOG_DIR) await own(env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid, 0o700);
+  if (env.ARCHIE_LOG_DIR) { await ownTree(env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid); await own(env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid, 0o700); }
 }
 
 /** Give up root for good, then prove it: no way back, no capability left. @param {{uid:number,gid:number,groups:number[]}} to */

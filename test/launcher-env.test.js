@@ -145,3 +145,19 @@ test('release.js puts users first: isolation, then the backup and migration as t
   assert.ok(at('await prepare(') > 0 && at('await drop(USERS.node)') > at('await prepare('));
   assert.ok(at("forApp('worker'") > 0 && at("forApp('worker'") < at("({ start } = await import('./start.js'))"));
 });
+
+test('what an earlier run left on the disk changes hands, links are not followed', async () => {
+  const { ownTree } = await import('../deploy/isolate.js');
+  const { mkdtemp, mkdir, writeFile, symlink, stat, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'own-'));
+  try {
+    await mkdir(join(dir, 'backups/pre-a'), { recursive: true, mode: 0o700 });
+    await writeFile(join(dir, 'backups/pre-a/complete.json'), '{}', { mode: 0o600 });
+    await symlink('/etc/passwd', join(dir, 'link'));
+    await ownTree(dir, process.getuid(), process.getgid());
+    await ownTree(join(dir, 'missing'), 1, 1); // nothing there: nothing to do
+    assert.equal((await stat(join(dir, 'backups/pre-a'))).mode & 0o777, 0o700, 'modes stay');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
