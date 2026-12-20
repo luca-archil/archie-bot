@@ -6,6 +6,13 @@
 //  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
 import { createHash } from 'node:crypto';
 
+/** The same things the relay's own grant check needs, so a card is only sent while the approval could still be used. */
+const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
+    JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running'
+    JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
+    JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id
+    JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url
+    WHERE g.id = ${a}.grant_id AND g.run_id = ${a}.run_id AND g.revoked_at IS NULL AND g.expires_at > now())`;
 export const WAIT_MS = 10 * 60_000;
 export const MAX_PENDING = 5;          // per person
 export const MAX_PENDING_BOT = 3;      // per bot
@@ -34,6 +41,8 @@ const quote = (s) => JSON.stringify(String(s)).replace(/[`<>@&\p{Cc}\p{Cf}\p{Zl}
 export function show(args) {
   try { return showAll(args); } catch (err) { if (err instanceof Cant) return null; throw err; }
 }
+/** What kind of container, so that an empty object and an empty list never look alike or look like nothing. */
+const kind = (x) => (Array.isArray(x) ? (x.length ? `list of ${x.length}:` : '[] (an empty list)') : Object.keys(x).length ? 'object:' : '{} (an empty object)');
 function showAll(args) {
   const lines = [];
   let ok = true;
@@ -42,7 +51,7 @@ function showAll(args) {
     if (depth > 3) { ok = false; return; }
     if (Array.isArray(v)) {
       if (v.length > 20) { ok = false; return; }
-      v.forEach((x, i) => { if (x !== null && typeof x === 'object') { lines.push(`${indent}[${i}]`); walk(x, `${indent}  `, depth + 1); } else lines.push(`${indent}[${i}] ${scalar(x)}`); });
+      v.forEach((x, i) => { if (x !== null && typeof x === 'object') { lines.push(`${indent}[${i}] ${kind(x)}`); walk(x, `${indent}  `, depth + 1); } else lines.push(`${indent}[${i}] ${scalar(x)}`); });
     } else if (v && typeof v === 'object') {
       const keys = Object.keys(v);
       if (keys.length > 20) { ok = false; return; }
@@ -50,7 +59,7 @@ function showAll(args) {
         if (k.length > 60) { ok = false; return; }
         // Never approve blind: what looks private is not hidden from the owner, the call is not asked at all.
         if (HIDDEN.test(k)) { ok = false; return; }
-        if (v[k] !== null && typeof v[k] === 'object') { lines.push(`${indent}${quote(k)}:`); walk(v[k], `${indent}  `, depth + 1); } else lines.push(`${indent}${quote(k)}: ${scalar(v[k])}`);
+        if (v[k] !== null && typeof v[k] === 'object') { lines.push(`${indent}${quote(k)}: ${kind(v[k])}`); walk(v[k], `${indent}  `, depth + 1); } else lines.push(`${indent}${quote(k)}: ${scalar(v[k])}`);
       }
     }
   };
@@ -69,7 +78,7 @@ export function cardText({ tool, args, bot, connection }) {
   if (body === null) return null;
   let name;
   try { name = quote(tool); } catch { return null; }
-  const text = `${plain(bot ?? 'One of your bots')} wants to use ${name} on ${plain(connection.name)} (${plain(connection.host)}). It will send:\n${body}\nNothing is sent unless you press Allow, and only this once, in the next ${WAIT_MS / 60_000} minutes.`;
+  const text = `${plain(bot ?? 'One of your bots')} wants to use ${name} on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n${body}\nNothing is sent unless you press Allow, and only this once, in the next ${WAIT_MS / 60_000} minutes.`;
   return text.length <= MAX_CARD ? text : null;
 }
 export const cardButtons = (id) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, { action: `tool:no:${id}`, label: 'Decline' }];
@@ -85,12 +94,17 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
      */
     async request({ userId, botId, runId, connectionId, grantId, tool, args, connection }) {
       const argsJson = JSON.stringify(args);
+      // The endpoint as approved: where it goes, whole (no address that carries a password or a query, which can't be shown safely).
+      let url;
+      try { const u = new URL(connection?.url); url = u.username || u.password || u.search || u.hash || !/^https:$/.test(u.protocol) ? null : `${u.origin}${u.pathname}`; } catch { url = null; }
+      if (!url) return { refused: 'That tool\'s address can\'t be shown in full, so the call was not asked. Nothing was sent.' };
+      connection = { ...connection, url };
       if (cardText({ tool, args: JSON.parse(argsJson), bot: 'Your bot', connection }) === null) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
       const [row] = await rows(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, expires_at, shown)
         SELECT $1, $2, $3, $4, $5, $6, $7, $9, now() + $8 * interval '1 millisecond', $10
         WHERE (SELECT count(*) FROM tool_approvals WHERE user_id = $1 AND status = 'pending') < ${MAX_PENDING}
           AND (SELECT count(*) FROM tool_approvals WHERE bot_id = $2 AND status = 'pending') < ${MAX_PENDING_BOT} RETURNING id`,
-      [userId, botId, runId, connectionId, grantId, tool, argsJson, waitMs, hashOf(tool, argsJson), JSON.stringify({ name: String(connection?.name ?? '?'), host: String(connection?.host ?? '?') })]);
+      [userId, botId, runId, connectionId, grantId, tool, argsJson, waitMs, hashOf(tool, argsJson), JSON.stringify({ name: String(connection?.name ?? '?'), host: String(connection?.host ?? '?'), url })]);
       return row ? { id: row.id } : { refused: 'Too many calls are waiting for your answer already. Answer or decline them first.' };
     },
 
@@ -148,9 +162,7 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
       const [r] = await rows(`UPDATE tool_approvals a SET card_after = now() + interval '1 minute', card_tries = card_tries + 1
         WHERE a.id = (SELECT p.id FROM tool_approvals p JOIN users u ON u.id = p.user_id AND u.deleting_at IS NULL
           WHERE p.status = 'pending' AND p.card_ref IS NULL AND p.card_after <= now() AND p.card_tries < 5 AND p.expires_at > now()
-            AND EXISTS (SELECT 1 FROM runs r WHERE r.id = p.run_id AND r.status = 'running')
-            AND (p.grant_id IS NULL OR EXISTS (SELECT 1 FROM relay_grants g WHERE g.id = p.grant_id AND g.revoked_at IS NULL AND g.expires_at > now()))
-            AND p.shown IS NOT NULL
+            AND ${LIVE('p')} AND p.shown IS NOT NULL
           ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
         RETURNING a.id, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
@@ -160,7 +172,7 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
       return { id: r.id, try: r.try, to: r.to ?? [], text: cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection }), buttons: cardButtons(r.id) };
     },
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
-    stillToSend: async ({ id, try: n }) => (await rows("SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND EXISTS (SELECT 1 FROM runs r WHERE r.id = a.run_id AND r.status = 'running') AND (a.grant_id IS NULL OR EXISTS (SELECT 1 FROM relay_grants g WHERE g.id = a.grant_id AND g.revoked_at IS NULL AND g.expires_at > now()))", [id, n])).length > 0,
+    stillToSend: async ({ id, try: n }) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}`, [id, n])).length > 0,
     /** The card is out. Only if it still counts: it may already have been answered, or ended, while the chat service made us wait. */
     cardSent: async (id, n, surface, workspaceId, ref) => (await rows("UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_ref = $5 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now() RETURNING id", [id, n, surface, String(workspaceId ?? ''), JSON.stringify(ref)])).length > 0,
 
@@ -192,7 +204,7 @@ export const ENDED = {
 };
 
 /** The ENDED key for a used-up approval, by what happened to it; null for anything else. */
-const endedKey = ({ status, outcome }) => (status === 'consumed' ? outcome ?? 'unknown' : null);
+const endedKey = ({ status, outcome }) => (status === 'consumed' ? outcome ?? 'approved' : status === 'approved' ? 'approved' : null);
 /** What a card says once it is over, by how it ended. */
 export const closedText = ({ status, outcome }) => ENDED[endedKey({ status, outcome }) ?? status] ?? ENDED.over;
 

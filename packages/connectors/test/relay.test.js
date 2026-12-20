@@ -253,7 +253,7 @@ test('a write waits for the owner, shows the exact arguments, goes once, and onl
   assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T2' }), null, 'same ids, another workspace');
   assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'discord', workspaceId: 'T1' }), null, 'same ids, another service');
   assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' }), 'approved');
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1' }), 'over', 'a second press changes nothing');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1' }), 'approved', 'a second press changes nothing, and says it is being sent');
   const r = await done;
   assert.equal(r.status, 200);
   assert.equal(sent(w).length, 1);
@@ -376,4 +376,31 @@ test('a card is delivered only for a live request, and only the latest try may r
   await w.db.query("UPDATE tool_approvals SET card_after = now() WHERE id = $1", [row.id]);
   assert.equal(await w.approvals.takeCard(), null);
   await done;
+});
+
+test('empty containers are not confused; the endpoint is shown whole; a client that leaves during setup gets nothing sent', async (t) => {
+  const c = { name: 'n', host: 'h', url: 'https://h.test/mcp/v1' };
+  const card = (args) => cardText({ tool: 't', args, connection: c });
+  assert.notEqual(card({ a: {} }), card({ a: [] }));
+  assert.match(card({ a: {} }), /\{\} \(an empty object\)/);
+  assert.match(card({ a: [] }), /\[\] \(an empty list\)/);
+  assert.match(card({ a: [{}, []] }), /\[0\] \{\} \(an empty object\)\n.*\[1\] \[\] \(an empty list\)/);
+  assert.match(card({ a: 1 }), /h\.test\/mcp\/v1/);
+  const w = await asked(t);
+  for (const bad of ['https://u:p@h.test/x', 'https://h.test/x?token=1', 'http://h.test/x']) {
+    assert.match((await w.approvals.request({ userId: w.sam.id, botId: w.botId, runId: w.runId, connectionId: w.connId ?? null, grantId: null, tool: 't', args: {}, connection: { name: 'n', host: 'h', url: bad } })).refused ?? '', /address/);
+  }
+  // The client leaves while the tool session is being set up: after the approval, before the call goes out.
+  let gone = false;
+  const post = w.server.post;
+  const relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), approve: approveHook({ approvals: w.approvals }),
+    post: async (u, o) => { const r = await post(u, o); if (JSON.parse(o.body).method === 'initialize') gone = true; return r; } });
+  const done = relay.handle({ token: w.token, body: JSON.stringify(rpc('tools/call', { name: 'write_note', arguments: { a: 1 } }, 3)), gone: () => gone });
+  const row = await w.waitFor();
+  await w.deliver();
+  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' });
+  const r = await done;
+  assert.match(JSON.stringify(r.json), /Nothing was sent/);
+  assert.equal(sent(w).length, 0);
+  assert.equal((await w.db.query('SELECT outcome FROM tool_approvals WHERE id = $1', [row.id])).rows[0].outcome, 'not_sent');
 });
