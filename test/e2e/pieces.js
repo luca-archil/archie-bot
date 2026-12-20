@@ -19,7 +19,8 @@ export const PIECES = {
   M: { name: 'memory about the person', landed: () => migration('0007') && has('apps/worker/src/steps/outbox.js') },
   C: { name: 'connected tools', landed: () => migration('0008') && has('apps/web/src/api/connections.js') },
   L: { name: 'plan limits and expired logins for background runs', landed: () => migration('0009') && has('apps/worker/src/steps/limits.js') },
-  P: { name: 'per-bot personas', landed: () => migration('0015') && uses('apps/web/src/api', /persona/i) },
+  P: { name: 'per-bot personas', landed: () => migration('0015') && uses('apps/web/src/api', /\/api\/bots\/persona/) },
+  PI: { name: 'picture avatars for bots', landed: () => uses('apps/web/src/api', /\/api\/bots\/avatar/) },
   L2: { name: 'deleting an account', landed: () => has('apps/web/src/api/account.js', 'apps/worker/src/steps/delete-account.js') },
 };
 
@@ -37,13 +38,13 @@ export const wording = {
   gone: /Your archie account is gone\./,
   slow: /longer/i, // to the person, once, after 10 tries
   slowLog: /delet\w*[^\n]*(tries|attempts|longer)/i, // to the operator
-  // Per-bot personas (notes/feat-persona/tests-plan.md). PROPOSED names, not Builder's: correct them here once P lands.
+  // Per-bot personas (notes/feat-persona/tests-plan.md), as Builder's PR 103 has them. Pictures (piece PI) are my proposal.
   persona: {
-    set: '/api/bots/persona', // POST { bot, displayName?, personality?, instructions?, greeting? }
-    avatar: '/api/bots/avatar', // POST { bot, image: base64 }
-    edit: (bot, field, text) => `edit ${bot} ${field} "${text}"`, // /archie edit <bot> <field> "<text>"
-    fields: ['displayName', 'personality', 'instructions', 'greeting'],
-    chatField: { displayName: 'name', personality: 'personality', instructions: 'instructions', greeting: 'greeting' },
+    edit: '/api/bots/persona', // POST { bot, displayName?, personality?, greeting?, instructions? }; refusals: { error: code }
+    avatar: '/api/bots/avatar', // POST { bot, image: base64 of a PNG or JPEG }
+    chat: (bot, field, text) => `edit ${bot} ${field} "${text}"`, // /archie edit <bot> <name|personality|greeting|instructions> "<text>"; no avatar in chat
+    fields: ['displayName', 'personality', 'greeting', 'instructions'],
+    limits: { name: 40, personality: 4000, greeting: 500, instructions: 4000 },
     avatarPath: /\/avatar\/[A-Za-z0-9_-]{16,}\.png$/,
     refused: (r) => r.status >= 400 && r.status < 500,
   },

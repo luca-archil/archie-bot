@@ -36,7 +36,7 @@ const freePort = () => new Promise((resolve) => {
 });
 
 /** @param {{ people: string[] }} o  who may use archie, as slack:<id> or discord:<id> */
-export async function startWorld({ people }) {
+export async function startWorld({ people, machines }) {
   requireSealed();
   let watching = null; // see crashWhen
   const happened = () => watching?.();
@@ -60,7 +60,7 @@ export async function startWorld({ people }) {
   };
   // Nothing from this machine's environment goes in, so a real key here can't reach the app.
   const env = {
-    PATH: process.env.PATH, AVATAR_CGROUP_DIR: cgroup, HOME: base, PORT: String(port), ARCHIE_WEB_URL: origin, DATABASE_URL: database.url,
+    AVATAR_CGROUP_DIR: cgroup, ...(machines ? { ARCHIE_MAX_MACHINES: String(machines) } : {}), PATH: process.env.PATH, HOME: base, PORT: String(port), ARCHIE_WEB_URL: origin, DATABASE_URL: database.url,
     ARCHIL_API_KEY: secrets.archil, ARCHIL_REGION: 'aws-us-east-1', ARCHIE_SANDBOX_IMAGE_ID: archil.imageId, ARCHIE_GATE_PASSED_IMAGE_ID: archil.imageId,
     SLACK_APP_ID: slack.appId, SLACK_TEAM_ID: slack.teamId, SLACK_CLIENT_ID: 'slack-client', SLACK_CLIENT_SECRET: secrets.slackClient,
     SLACK_SIGNING_SECRET: secrets.slackSigning, SLACK_BOT_TOKEN: secrets.slackBot,
