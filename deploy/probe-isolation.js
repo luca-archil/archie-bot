@@ -4,6 +4,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { GROUPS, USERS, prepare } from './isolate.js';
 
@@ -44,6 +45,29 @@ export async function runProbe({ env, log }) {
     check('worker reads both vaults', read('worker', discord) && read('worker', vault));
     check('gateway does not write the data directory', !write('gateway', join(dir, 'g')));
     check('worker writes the data directory', write('worker', join(dir, 'w')));
+    // When a group-based check failed, say why, and repeat the same three on the local disk as a control. Notes are not checks: they only
+    // explain a FAIL (the error code the dropped program saw, and whether the same set-up works where groups are always honoured).
+    if (!results.slice(-6).every(Boolean)) {
+      const why = (name, op, file) => {
+        const code = op === 'read' ? `fs.readFileSync(${JSON.stringify(file)})` : `fs.writeFileSync(${JSON.stringify(file)}, 'x')`;
+        const r = spawnSync(process.execPath, ['--input-type=module', '-e',
+          `import { drop, USERS } from '${ISOLATE}'; await drop(USERS['${name}']); const fs = await import('node:fs'); try { ${code}; console.log('ok'); } catch (e) { console.log(e.code ?? 'error'); }`], { timeout: 20_000, encoding: 'utf8' });
+        return String(r.stdout ?? '').trim() || 'none';
+      };
+      const note = (label, base) => {
+        log(`probe: note ${label}: gateway reads Discord vault -> ${why('gateway', 'read', join(base, 'discord-keys.json'))}; worker reads Discord vault -> ${why('worker', 'read', join(base, 'discord-keys.json'))}; worker reads connector vault -> ${why('worker', 'read', join(base, 'vault.json'))}; worker writes directory -> ${why('worker', 'write', join(base, 'w2'))}`);
+      };
+      note('data disk', dir);
+      const local = join(tmpdir(), `archie-probe-ctl-${randomBytes(4).toString('hex')}`);
+      try {
+        mkdirSync(local, { recursive: true });
+        writeFileSync(join(local, 'vault.json'), 'dummy-connector');
+        writeFileSync(join(local, 'discord-keys.json'), 'dummy-discord');
+        chmodSync(local, 0o755);
+        await prepare({ env: { ARCHIE_VAULT_FILE: join(local, 'vault.json'), ARCHIE_DISCORD_FILE: join(local, 'discord-keys.json') }, getuid: () => 0 });
+        note('control, local disk', local);
+      } catch { log('probe: note control, local disk: could not be set up'); } finally { rmSync(local, { recursive: true, force: true }); }
+    }
     check('a dropped program cannot get root or any capability back', as('gateway', `let back = false; try { process.setuid(0); back = true; } catch {} const s = fs.readFileSync('/proc/self/status', 'utf8'); process.exit(back || /^Cap(Eff|Prm|Inh):\\s*[0-9a-f]*[1-9a-f]/m.test(s) ? 1 : 0);`) === 0);
 
     check('gateway does not write the Discord vault file', !write('gateway', discord));
