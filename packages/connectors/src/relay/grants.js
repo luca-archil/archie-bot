@@ -4,31 +4,38 @@
 // or deleting the bot or the account ends it at once.
 import { createHash, randomBytes } from 'node:crypto';
 
-export const GRANT_MS = 15 * 60_000; // a run lasts up to 10 minutes
+export const GRANT_MS = 45 * 60_000; // a run ends at 40 minutes at the latest (provision/clock.js), waits for cards included; the grant dies with its run, claim and lease long before that in practice
 const hash = (token) => createHash('sha256').update(token).digest('hex');
 export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 /** @param {{ db: { query: Function } }} o */
 export function createGrants({ db, ttlMs = GRANT_MS }) {
   return {
-    /** For the provisioner: a grant for this run and tool. Null if the run isn't running, or the bot may not use the tool. */
-    async mint({ userId, botId, runId, connectionId }) {
+    /**
+     * Every tool this bot may use, for one run under the claim the worker holds: one grant each, tokens returned only here.
+     * A tool the bot may no longer use, or a run that is not running under that claim and lease, gives nothing.
+     * @returns {Promise<{ connectionId: string, token: string, id: string }[]>}
+     */
+    async mintForRun({ userId, botId, runId, claimId }) {
+      const { rows } = await db.query(`SELECT bc.connection_id FROM bot_connections bc JOIN connections c ON c.id = bc.connection_id AND c.user_id = bc.user_id
+        WHERE bc.bot_id = $1 AND bc.user_id = $2 AND c.provider LIKE 'mcp:%' AND c.status = 'active' AND c.taken_off_at IS NULL ORDER BY c.created_at, c.id`, [botId, userId]);
+      const out = [];
+      for (const { connection_id: connectionId } of rows) {
+        const g = await this.mint({ userId, botId, runId, connectionId, claimId });
+        if (g) out.push({ connectionId, ...g });
+      }
+      return out;
+    },
+
+    /** For the worker, for the run it holds the claim of: a grant for this run and tool. Null if the run is not running under that claim and lease, or the bot may not use the tool. */
+    async mint({ userId, botId, runId, connectionId, claimId }) {
       const token = randomBytes(32).toString('base64url');
-      const make = () => db.query(`INSERT INTO relay_grants (token_hash, user_id, bot_id, run_id, connection_id, secret_ref, url, expires_at)
-        SELECT $1, r.user_id, r.bot_id, r.id, c.id, c.secret_ref, c.url, now() + $6 * interval '1 millisecond'
-        FROM runs r
-          JOIN bots b ON b.id = r.bot_id AND b.user_id = r.user_id AND b.deleted_at IS NULL
-          JOIN users u ON u.id = r.user_id AND u.deleting_at IS NULL
-          JOIN bot_connections bc ON bc.bot_id = r.bot_id AND bc.user_id = r.user_id
-          JOIN connections c ON c.id = bc.connection_id AND c.user_id = r.user_id AND c.provider LIKE 'mcp:%' AND c.status = 'active' AND c.taken_off_at IS NULL
-        WHERE r.id = $2 AND r.user_id = $3 AND r.bot_id = $4 AND r.status = 'running' AND c.id = $5 RETURNING id`, [hash(token), runId, userId, botId, connectionId, ttlMs]);
-      await db.query('UPDATE relay_grants SET revoked_at = now() WHERE run_id = $1 AND connection_id = $2 AND revoked_at IS NULL', [runId, connectionId]);
       let rows;
-      try { ({ rows } = await make()); } catch (err) {
-        if (err.code === '23505') return null; // another grant for this run and tool was made at the same moment: that one stands
+      try { ({ rows } = await db.query('SELECT mint_relay_grant($1, $2, $3, $4, $5, $6, $7) AS id', [hash(token), userId, botId, runId, connectionId, claimId, ttlMs])); } catch (err) {
+        if (err.code === '23505' || err.code === '22P02') return null; // another grant for this run and tool was made at the same moment (that one stands), or not an id
         throw err;
       }
-      return rows[0] ? { token, id: rows[0].id } : null;
+      return rows[0]?.id ? { token, id: rows[0].id } : null;
     },
 
     /** @returns {Promise<{ grantId: string, userId: string, botId: string, runId: string, connection: object }|null>} null for every reason alike */
@@ -36,10 +43,10 @@ export function createGrants({ db, ttlMs = GRANT_MS }) {
       if (typeof token !== 'string' || !TOKEN.test(token)) return null;
       const { rows: [r] } = await db.query(`SELECT g.id AS grant_id, g.user_id, g.bot_id, g.run_id, c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.expires_at
         FROM relay_grants g
-          JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running'
+          JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now()
           JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
           JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
-          JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id
+          JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
           JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL
             AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url
         WHERE g.token_hash = $1 AND g.revoked_at IS NULL AND g.expires_at > now()`, [hash(token)]);
@@ -48,6 +55,19 @@ export function createGrants({ db, ttlMs = GRANT_MS }) {
         connection: { id: r.id, name: r.name, url: r.url, host: r.host, auth: r.auth, secret_ref: r.secret_ref, expires_at: r.expires_at } };
     },
 
+    /** Of these grants, the ones that would still pass check: for the relay to let go of sessions whose run has ended. */
+    async liveIds(ids) {
+      if (!ids.length) return [];
+      const { rows } = await db.query(`SELECT g.id FROM relay_grants g
+          JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now()
+          JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
+          JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
+          JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
+          JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL
+            AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url
+        WHERE g.id = ANY($1::uuid[]) AND g.revoked_at IS NULL AND g.expires_at > now()`, [ids]);
+      return rows.map((r) => r.id);
+    },
     async revokeRun(runId) { await db.query('UPDATE relay_grants SET revoked_at = now() WHERE run_id = $1 AND revoked_at IS NULL', [runId]); },
     /** Old rows go. */
     async sweep() { await db.query("DELETE FROM relay_grants WHERE expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day'"); },

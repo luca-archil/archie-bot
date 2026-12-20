@@ -701,3 +701,25 @@ test('gate negative control: the probe run with no Bash sandbox reads the siblin
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('with cards, a run\'s own time stops while a card waits; without waiting it still ends at its time; the sandbox is told the longest', async () => {
+  const enc = new TextEncoder();
+  const exec = [];
+  const hang = () => ({ output: (async function* () { await new Promise((r) => setTimeout(r, 400)); yield { stream: 'stdout', data: enc.encode(lines({ type: 'result', status: 'succeeded' })) }; })(), wait: async () => ({ exitCode: 0 }) });
+  const make = async () => {
+    const w = await setup({ nBots: 1 });
+    await w.prov.provisionUser(w.userId);
+    await w.prov.addBot(w.userId, w.botIds[0]);
+    w.api.run = async (id, argv, o) => { if (argv[1] === 'end') return ended(0); exec.push({ argv, o }); return hang(); };
+    return w;
+  };
+  const a = await make();
+  await assert.rejects(a.prov.runBot(a.userId, a.botIds[0], { event: { kind: 'message', text: 'hi' }, maxMs: 60, waited: async () => 0, clockEveryMs: 10 }), { name: 'RunTimeout' });
+  const startA = exec.at(-1);
+  assert.equal(startA.argv[startA.argv.indexOf('--max-ms') + 1], String(40 * 60_000), 'the sandbox is told the longest time, not the working time');
+  assert.ok(startA.o.timeoutSeconds >= 40 * 60);
+  const b = await make();
+  const t0 = Date.now();
+  const out = await b.prov.runBot(b.userId, b.botIds[0], { event: { kind: 'message', text: 'hi' }, maxMs: 60, clockEveryMs: 10, waited: async () => Date.now() - t0 });
+  assert.equal(out.result.status, 'succeeded', 'all of it spent waiting for an answer: the working time never ran out');
+});

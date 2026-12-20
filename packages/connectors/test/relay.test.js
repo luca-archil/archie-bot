@@ -13,7 +13,9 @@ const KEYED = { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-s
 /** A tool that speaks MCP over POST, as answers: it counts what it was sent and can lie. */
 function fakeServer() {
   const s = { calls: [], session: 'sess-1', mode: 'json', status: null, tools: [{ name: 'read_note', description: 'reads', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }] };
-  s.post = async (url, { headers, body }) => {
+  s.deletes = [];
+  s.post = async (url, { headers, body, method }) => {
+    if (method === 'DELETE') { s.deletes.push({ url, headers }); return { status: 204, headers: {}, messages: [''] }; }
     const m = JSON.parse(body);
     s.calls.push({ url, headers, m });
     if (s.status) return { status: s.status, headers: {}, messages: [''] };
@@ -51,9 +53,10 @@ async function setup(t, { approve } = {}) {
   await w.c.add(w.sam.id, KEYED, back);
   await w.c.allow(w.sam.id, 'keyed', 'scout', true);
   w.conn = (await db.query("SELECT id FROM connections WHERE user_id = $1 AND name = 'keyed'", [w.sam.id])).rows[0].id;
-  w.run = async (who, bot, status = 'running') => (await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status) VALUES ($1, $2, 'message', $3) RETURNING id", [who.id, who.bots[bot], status])).rows[0].id;
+  w.run = async (who, bot, status = 'running') => (await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status, claim_id, lease_until) VALUES ($1, $2, 'message', $3, gen_random_uuid(), now() + interval '1 hour') RETURNING id", [who.id, who.bots[bot], status])).rows[0].id;
   w.runId = await w.run(w.sam, 'scout');
-  w.mint = async (o = {}) => (await w.grants.mint({ userId: w.sam.id, botId: w.sam.bots.scout, runId: w.runId, connectionId: w.conn, ...o }))?.token;
+  w.claimOf = async (runId) => (await db.query('SELECT claim_id FROM runs WHERE id = $1', [runId])).rows[0]?.claim_id;
+  w.mint = async (o = {}) => (await w.grants.mint({ userId: w.sam.id, botId: w.sam.bots.scout, runId: w.runId, connectionId: w.conn, claimId: await w.claimOf(o.runId ?? w.runId), ...o }))?.token;
   w.say = (token, message) => w.relay.handle({ token, body: typeof message === 'string' ? message : JSON.stringify(message) });
   w.token = await w.mint();
   return w;
@@ -302,9 +305,18 @@ test('what can\'t be shown whole is not asked; secrets are hidden; too many wait
   for (const key of ['api_key', 'password', 'Authorization', 'token']) assert.equal(cardText({ tool: 'w', args: { [key]: 'hunter2' }, connection: { name: 'n', host: 'h' } }), null, `${key}: not asked`);
   assert.match((await callOf(w, { api_key: 'x' })).json.result.content[0].text, /sensitive/);
   const ids = [];
-  for (let i = 0; i < 3; i++) { callOf(w, { i }).catch(() => {}); await new Promise((x) => setTimeout(x, 30)); }
-  assert.equal((await w.pending()).length, 3);
-  assert.match((await callOf(w, { i: 9 })).json.result.content[0].text, /Too many/);
+  let n = 0;
+  const other = async () => { // another bot of the same person, with its own run: one running run per bot
+    const bot = (await w.db.query('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [w.sam.id, `extra${++n}`])).rows[0].id;
+    await w.c.allow(w.sam.id, 'keyed', `extra${n}`, true);
+    const run = (await w.db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status, claim_id, lease_until) VALUES ($1, $2, 'message', 'running', gen_random_uuid(), now() + interval '1 hour') RETURNING id", [w.sam.id, bot])).rows[0].id;
+    return w.say(await w.mint({ runId: run, botId: bot }), rpc('tools/call', { name: 'write_note', arguments: { run } }, 7));
+  };
+  callOf(w, { i: 0 }).catch(() => {}); await new Promise((x) => setTimeout(x, 60));
+  assert.match((await callOf(w, { i: 1 })).json.result.content[0].text, /already has one waiting/, 'one waiting call per run');
+  for (let i = 0; i < 4; i++) { other().catch(() => {}); for (let k = 0; k < 100 && (await w.pending()).length < i + 2; k++) await new Promise((x) => setTimeout(x, 30)); }
+  assert.equal((await w.pending()).length, 5);
+  assert.match((await other()).json.result.content[0].text, /Too many/);
   await w.approvals.endAll();
   assert.equal((await w.pending()).length, 0);
   assert.equal(ids.length, 0);
@@ -502,4 +514,83 @@ test('the shared app changing ends an outstanding card for good: re-verifying th
   assert.notEqual(await w.approvals.decide(press), 'approved');
   assert.equal((await w.db.query('SELECT status FROM tool_approvals WHERE id = $1', [row.id])).rows[0].status, 'cancelled');
   await done;
+});
+
+test('a grant belongs to the exact claim and lease of its run, and to one generation of the bot\'s access to the tool', async (t) => {
+  const w = await setup(t);
+  assert.ok(w.token);
+  const live = async (token = w.token) => (await w.grants.check(token)) !== null;
+  assert.equal(await w.mint({ claimId: '00000000-0000-4000-8000-000000000000' }), undefined, 'not made for a claim that is not the run\'s');
+  await w.db.query("UPDATE runs SET lease_until = now() - interval '1 second' WHERE id = $1", [w.runId]);
+  assert.equal(await live(), false, 'the lease ran out');
+  assert.equal(await w.mint(), undefined, 'and none is made on a lapsed lease');
+  await w.db.query("UPDATE runs SET lease_until = now() + interval '1 hour' WHERE id = $1", [w.runId]);
+  assert.equal(await live(), true, 'the same claim, renewed');
+  await w.db.query('UPDATE runs SET claim_id = gen_random_uuid() WHERE id = $1', [w.runId]);
+  assert.equal(await live(), false, 'another worker took the run: the old grant is not good for it');
+  const fresh = await w.mint();
+  assert.ok(fresh);
+  assert.equal(await live(fresh), true);
+  assert.equal(await live(w.token), false, 'making one took the older away');
+  await w.db.query('DELETE FROM bot_connections WHERE bot_id = $1 AND connection_id = $2', [w.sam.bots.scout, w.conn]);
+  await w.db.query('INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3)', [w.sam.id, w.sam.bots.scout, w.conn]);
+  assert.equal(await live(fresh), false, 'access taken away and given back is a new generation: the old grant stays dead');
+  const again = await w.mint();
+  assert.ok(again);
+  assert.equal(await live(again), true);
+  const many = await Promise.all([w.mint(), w.mint(), w.mint()]);
+  assert.equal((await w.db.query('SELECT count(*)::int AS n FROM relay_grants WHERE run_id = $1 AND revoked_at IS NULL', [w.runId])).rows[0].n, 1, 'one live grant per run and tool, however many were asked at once');
+  assert.ok(many.filter(Boolean).length >= 1);
+});
+
+test('the caps on waiting calls hold when many ask at the same moment', async (t) => {
+  const w = await asked(t);
+  const runs = [];
+  for (let i = 0; i < 8; i++) {
+    const bot = (await w.db.query('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [w.sam.id, `race${i}`])).rows[0].id;
+    await w.c.allow(w.sam.id, 'keyed', `race${i}`, true);
+    const run = (await w.db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status, claim_id, lease_until) VALUES ($1, $2, 'message', 'running', gen_random_uuid(), now() + interval '1 hour') RETURNING id", [w.sam.id, bot])).rows[0].id;
+    runs.push({ bot, run, token: await w.mint({ runId: run, botId: bot }) });
+  }
+  const answers = runs.map((r) => w.say(r.token, rpc('tools/call', { name: 'write_note', arguments: { r: r.run } }, 7)).catch(() => null));
+  await new Promise((x) => setTimeout(x, 1500));
+  assert.equal((await w.pending()).length, 5, 'five at most for one person, not six or seven');
+  await w.approvals.endAll();
+  await Promise.allSettled(answers);
+});
+
+test('a run\'s session at the tool is closed when its grant ends, and the sessions we hold are bounded', async (t) => {
+  const w = await asked(t);
+  await w.say(w.token, rpc('initialize', {}, 1));
+  assert.equal(w.relay.size(), 1);
+  assert.equal(await w.relay.sweep(), 0, 'a live grant keeps its session');
+  assert.equal(w.server.deletes.length, 0);
+  await w.grants.revokeRun(w.runId);
+  assert.equal(await w.relay.sweep(), 1);
+  await new Promise((x) => setTimeout(x, 50));
+  assert.equal(w.relay.size(), 0);
+  assert.equal(w.server.deletes.length, 1, 'the tool was told the session is over');
+  assert.equal(w.server.deletes[0].headers['mcp-session-id'], 'sess-1');
+  assert.equal(w.server.deletes[0].headers.authorization, 'Bearer key-of-sam');
+  w.relay.stop();
+});
+
+test('the grants for a run: one for each tool the bot may use, for that claim only, and for two bots of one owner and a second owner nothing crosses', async (t) => {
+  const w = await asked(t);
+  const claim = await w.claimOf(w.runId);
+  const mine = await w.grants.mintForRun({ userId: w.sam.id, botId: w.sam.bots.scout, runId: w.runId, claimId: claim });
+  assert.equal(mine.length, 1);
+  assert.equal((await w.grants.check(mine[0].token)).runId, w.runId);
+  assert.deepEqual(await w.grants.mintForRun({ userId: w.sam.id, botId: w.sam.bots.scout, runId: w.runId, claimId: '00000000-0000-4000-8000-000000000000' }), [], 'not the run\'s claim');
+  // another bot of the same owner, with the tool not given to it
+  const other = (await w.db.query('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [w.sam.id, 'second'])).rows[0].id;
+  const run2 = (await w.db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status, claim_id, lease_until) VALUES ($1, $2, 'message', 'running', gen_random_uuid(), now() + interval '1 hour') RETURNING id, claim_id", [w.sam.id, other])).rows[0];
+  assert.deepEqual(await w.grants.mintForRun({ userId: w.sam.id, botId: other, runId: run2.id, claimId: run2.claim_id }), [], 'the second bot was not given the tool');
+  // the first bot's run, asked for as the second bot, or as another owner
+  assert.deepEqual(await w.grants.mintForRun({ userId: w.sam.id, botId: other, runId: w.runId, claimId: claim }), [], 'the run is not that bot\'s');
+  const stranger = (await w.db.query("INSERT INTO users (display_name) VALUES ('Stranger') RETURNING id")).rows[0].id;
+  assert.deepEqual(await w.grants.mintForRun({ userId: stranger, botId: w.sam.bots.scout, runId: w.runId, claimId: claim }), [], 'not that owner\'s');
+  // the first bot's grant does not pass for the second bot's run, and ending the run ends it
+  await w.db.query("UPDATE runs SET status = 'succeeded', lease_until = NULL WHERE id = $1", [w.runId]);
+  assert.equal(await w.grants.check(mine[0].token), null);
 });
