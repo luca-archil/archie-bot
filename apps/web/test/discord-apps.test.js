@@ -156,3 +156,32 @@ test('account deletion unlinks every app first, with new generations', async (t)
   await assert.rejects(fence(), { fenced: true });
   assert.deepEqual((await db.query('SELECT status FROM bot_discord_apps')).rows, [{ status: 'disabled' }]);
 });
+
+test('a save paused past the pending window cannot publish a token the sweep took: it is refused and cleaned up', async (t) => {
+  const { db, userId, sealed, apps, botId, vault } = await start(t);
+  const late = createDiscordApps({
+    db, log: () => {}, pendingMs: 0,
+    vault: { ...vault, set: async (k, v, o) => { const ok = await vault.set(k, v, o); await new Promise((r) => setTimeout(r, 5)); await late.sweep(userId); return ok; } },
+    inspect: async () => ({ appId: APP, botUserId: '222222222222222222', name: 'Scout app', isPublic: false }),
+  });
+  await assert.rejects(late.set(userId, 'scout', TOKEN), { code: 'changed' });
+  assert.equal((await db.query('SELECT 1 FROM bot_discord_apps')).rows.length, 0);
+  assert.equal(sealed.size, 0);
+  assert.equal((await db.query('SELECT 1 FROM discord_secrets')).rows.length, 0);
+  await apps.set(userId, 'scout', TOKEN); // and a fresh save still works
+  assert.equal(sealed.size, 1);
+  void botId;
+});
+
+test('the fence reads the owner and the bot live: an account that is going, or a bot that is gone, sends nothing', async (t) => {
+  const { db, userId, apps, botId } = await start(t);
+  await apps.set(userId, 'scout', TOKEN);
+  const id = await botId('scout');
+  const { rows: [{ version }] } = await db.query('SELECT version FROM bot_discord_apps');
+  await appFence(db, { botId: id, gen: version })();
+  await db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [userId]);
+  await assert.rejects(appFence(db, { botId: id, gen: version })(), { fenced: true });
+  await db.query('UPDATE users SET deleting_at = NULL WHERE id = $1', [userId]);
+  await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [id]);
+  await assert.rejects(appFence(db, { botId: id, gen: version })(), { fenced: true });
+});

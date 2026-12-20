@@ -30,7 +30,7 @@ export function openVault({ file, key, group }) {
   async function withLock(work) {
     const lock = await fs.open(`${file}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, group === undefined ? 0o600 : 0o660);
     try {
-      if (group !== undefined) await lock.chown(process.getuid(), group).catch(() => {});
+      if (group !== undefined) { await lock.chown(process.getuid(), group).catch(() => {}); await lock.chmod(0o660).catch(() => {}); } // the umask took group write off at creation
       // flock and Node share the open file description. The lock outlives
       // the helper and the kernel releases it when Node closes the handle.
       await new Promise((resolve, reject) => {

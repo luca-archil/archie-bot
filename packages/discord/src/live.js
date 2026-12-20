@@ -100,7 +100,8 @@ export function openLive({ address, token, intents, handle, store = null, expect
       if (wait) await pause(wait);
       if (stopped) return;
       loaded = true;
-      if (s) session = { ...s, done: s.seq };
+      // A saved session of another bot user is never resumed (a token that went to another bot of the same app, or a record left behind).
+      if (s && !(expectSelf && s.self !== expectSelf)) session = { ...s, done: s.seq };
     }
     await saving;
     if (beforeSend) { try { await beforeSend(); } catch { stopped = true; onHopeless('fenced'); return; } }

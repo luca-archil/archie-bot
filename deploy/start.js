@@ -50,8 +50,8 @@ export const GATEWAY_ENV = [
 const FAMILY = /^(ARCHIE_|ARCHIL_|SLACK_|DISCORD_|ANTHROPIC_|CLAUDE_)/;
 export const forApp = (name, env, more = [], separate = false) => {
   if (name !== 'gateway') {
-    if (!separate) return { ...env };
-    return Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || FAMILY.test(k) || more.includes(k)) && !k.startsWith('ARCHIE_SEPARATE') && v !== undefined));
+    if (!separate) return Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'ARCHIE_ISOLATED'));
+    return Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || FAMILY.test(k) || more.includes(k)) && !k.startsWith('ARCHIE_SEPARATE') && k !== 'ARCHIE_ISOLATED' && v !== undefined));
   }
   const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || more.includes(k)) && v !== undefined));
   if (env.ARCHIL_API_KEY) own.ARCHIL_API_KEY = 'set-in-the-launcher'; // only its being set is looked at
@@ -62,7 +62,7 @@ export const forApp = (name, env, more = [], separate = false) => {
  * @param {{ env?: Record<string, string|undefined>, gatewayEnv?: string[],  apps?: Record<'gateway'|'worker'|'web', string>, stopMs?: number, answerMs?: number, beatMs?: number, startupMs?: number, unhealthyMs?: number, firstHealthMs?: number, watchdogMs?: number, log?: (line: string) => void }} [o]
  * @returns {{ server: http.Server, stop(): void, done: Promise<number> }}   done: the exit code
  */
-export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, getuid = () => process.getuid?.(), unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
+export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, getuid = () => process.getuid?.(), launch = fork, dropTo = drop, unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
   // Users kept apart: only from root, and root is given up once the programs are started (below). Otherwise it does not start.
   const separate = isolated(env);
   if (separate && getuid() !== 0) throw new Error('ARCHIE_SEPARATE_USERS is on and the launcher did not start as root: refusing to start');
@@ -212,8 +212,11 @@ export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs 
     clearTimeout(firstHealth);
     clearInterval(logPrune);
     for (const request of waiting) request.cancel();
-    for (const child of running.values()) child.kill('SIGTERM');
-    const late = setTimeout(() => { for (const child of running.values()) child.kill('SIGKILL'); }, stopMs);
+    // With separate users this process cannot signal the programs (other users): it asks over the channel, and closing it ends them.
+    const ask = (child) => { if (separate) { if (child.connected) child.send('stop'); } else child.kill('SIGTERM'); };
+    const force = (child) => { if (separate) { if (child.connected) child.disconnect(); } else child.kill('SIGKILL'); };
+    for (const child of running.values()) ask(child);
+    const late = setTimeout(() => { for (const child of running.values()) force(child); }, stopMs);
     const stopped = [...running.values()].map((c) => new Promise((r) => { c.once('gone', r); }));
     Promise.all([...stopped, stopBackups?.()]).then(() => {
       clearTimeout(late);
@@ -250,8 +253,9 @@ export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs 
 
   for (const [name, file] of Object.entries(apps)) {
     // Each takes a free port, on this machine only, and says which one when it is up.
-    const child = fork(separate ? DROP : file, separate ? [name, file] : [], {
-      env: { ...forApp(name, env, gatewayEnv, separate), ...(separate ? { ARCHIE_VAULT_GROUP: String(GROUPS.connector), ARCHIE_DISCORD_GROUP: String(GROUPS.discord) } : {}), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
+    const child = launch(separate ? DROP : file, separate ? [name, file] : [], {
+      env: { ...forApp(name, env, gatewayEnv, separate), ...(!separate && env.ARCHIE_E2E_FAKE_ISOLATION === 'yes' && env.NODE_ENV !== 'production' ? { ARCHIE_ISOLATED: 'proven' } : {}), // the end-to-end run only, never hosted (the image sets NODE_ENV=production)
+      ...(separate ? { ARCHIE_VAULT_GROUP: String(GROUPS.connector), ARCHIE_DISCORD_GROUP: String(GROUPS.discord) } : {}), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
       ...(saveLog ? { stdio: ['inherit', 'pipe', 'pipe', 'ipc'] } : {}),
     });
     if (saveLog) {
@@ -277,7 +281,7 @@ export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs 
     child.on('error', (err) => { if (child.pid === undefined) gone(`could not start (${err.code})`); });
     child.on('exit', (status, signal) => gone(`ended (${signal ?? status})`));
   }
-  const unprivileged = separate ? drop(USERS.supervisor) : Promise.resolve();
+  const unprivileged = separate ? dropTo(USERS.supervisor) : Promise.resolve();
   if (env.ARCHIE_BACKUP_DIR) stopBackups = startBackups({
     directory: env.ARCHIE_BACKUP_DIR, databaseUrl: env.DATABASE_URL, vaultPath: env.ARCHIE_VAULT_FILE, log,
   });
@@ -301,7 +305,7 @@ const target = (url) => (/^\/(slack|discord)\//.test(url) ? 'gateway' : 'web');
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (isolated(process.env)) await prepare({ env: process.env });
-  else if (process.getuid?.() === 0) await drop(USERS.node); // the image starts as root: without separate users it runs as it always did
+  else if (process.getuid?.() === 0 && process.env.NODE_ENV === 'production') await drop(USERS.node); // the image only (it sets NODE_ENV); a root shell running the end-to-end suite stays as it is // the image starts as root: without separate users it runs as it always did
   const service = start();
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, service.stop);
   process.exitCode = await service.done;

@@ -43,11 +43,12 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
   async function broken(row) {
     const { rows } = await db.query(`UPDATE bot_discord_apps SET status = 'broken', updated_at = now() WHERE bot_id = $1 AND version = $2 AND status = 'ok' RETURNING user_id`, [row.bot_id, row.version]);
     log('discord app token no longer works', { bot: row.bot_id });
-    if (running.get(row.bot_id)?.version === row.version) await close(row.bot_id);
+    if (running.get(row.bot_id)?.version === row.version) await close(row.bot_id, { forget: true });
     if (!rows.length) return;
     const told = await db.query('UPDATE bot_discord_apps SET told = true WHERE bot_id = $1 AND version = $2 AND NOT told RETURNING user_id', [row.bot_id, row.version]);
     if (told.rows.length) await tellOwner(rows[0].user_id, row.name).catch((err) => log('could not tell the owner', { error: err.message }));
   }
+  const sessionId = (appId, gen) => `discord:${appId}#${gen}`;
   async function close(botId, { forget = false } = {}) {
     const one = running.get(botId);
     if (!one) return;
@@ -56,7 +57,8 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     waiting.delete(botId);
     tried.delete(botId);
     await one.stop().catch(() => {});
-    if (forget) await db.query('DELETE FROM live_sessions WHERE id = $1', [`discord:${one.appId}`]).catch(() => {});
+    // A saved session belongs to one installation (app and generation): a new token, or an unlink, leaves none to resume.
+    if (forget) await db.query('DELETE FROM live_sessions WHERE id = $1', [sessionId(one.appId, one.version)]).catch(() => {});
   }
   /** Only the owner is heard, and only in a direct message. Anything else is dropped with no answer at all, and so is anything for an installation that is over. */
   const gate = (row, entry) => async (m) => {
@@ -81,7 +83,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     });
     surfaces[`discord:${row.app_id}`] = surface;
     entry.surface = surface;
-    entry.stop = await surface.listen(gate(row, entry), liveSession(db, `discord:${row.app_id}`));
+    entry.stop = await surface.listen(gate(row, entry), liveSession(db, sessionId(row.app_id, row.version)));
     log('discord app connected', { bot: row.bot_id });
   }
 
@@ -120,7 +122,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     const live = new Map(rows.filter((r) => r.status === 'ok').map((r) => [r.bot_id, r]));
     for (const [botId, one] of [...running]) {
       const row = live.get(botId);
-      if (!row || row.version !== one.version) await close(botId, { forget: !row || row.app_id !== one.appId });
+      if (!row || row.version !== one.version) await close(botId, { forget: true });
     }
     for (const row of live.values()) {
       if (closed) return;

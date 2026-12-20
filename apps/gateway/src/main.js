@@ -26,7 +26,8 @@ const db = any ? await connectRuntime(config.databaseUrl) : null;
 const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), toolsAllowed: allowList(config.toolsPeople), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
 const server = createGateway(config, { surfaces, route, log });
 // Bots with their own Discord app: the gateway reads their tokens from the Discord vault (its own key), read only, and nowhere else.
-const discordVault = any && env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY }) : null;
+// Only where drop.js has proved this program runs as its own user: otherwise no own app connects.
+const discordVault = any && env.ARCHIE_ISOLATED === 'proven' && env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY }) : null;
 const vault = discordVault && { get: (name) => discordVault.get(name) }; // read only: it can't write or delete
 const own = vault ? manageOwnApps({ db, vault, surfaces, route, log }) : null;
 own?.tick();

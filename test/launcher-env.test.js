@@ -77,3 +77,71 @@ test('separate users: web and worker get a list too (families of names), and the
   assert.equal(forApp('gateway', env, [], true).ARCHIE_VAULT_KEY, undefined);
   assert.deepEqual(forApp('web', env), env, 'without separate users nothing changes');
 });
+
+test('separate users: the supervisor stops its programs over the channel, never by signal, and closing the channel is the last resort', async () => {
+  const { start } = await import('../deploy/start.js');
+  const { EventEmitter } = await import('node:events');
+  const kids = [];
+  const launch = (file, args) => {
+    const c = Object.assign(new EventEmitter(), { connected: true, sent: [], signals: [], file, args,
+      send(m) { this.sent.push(m); }, kill(s) { this.signals.push(s); }, disconnect() { this.connected = false; this.emit('exit', null, 'SIGKILL'); } });
+    kids.push(c);
+    return c;
+  };
+  const s = start({ env: { ARCHIE_SEPARATE_USERS: 'on', PORT: '0' }, getuid: () => 0, launch, dropTo: async () => {}, stopMs: 50, firstHealthMs: 60_000 });
+  assert.deepEqual(kids.map((k) => k.args[0]).sort(), ['gateway', 'web', 'worker'], 'each is started through drop.js with its own name');
+  assert.ok(kids.every((k) => k.file.endsWith('drop.js')));
+  s.stop();
+  assert.ok(kids.every((k) => k.sent[0] === 'stop' && k.signals.length === 0), 'asked, with no signal');
+  await s.done;
+  assert.ok(kids.every((k) => !k.connected && k.signals.length === 0), 'closed after the wait, still with no signal');
+});
+
+test('own apps are off unless the program has proved it runs as its own user: the launcher never passes that on from outside', async () => {
+  const { forApp } = await import('../deploy/start.js');
+  const env = { PATH: '/bin', ARCHIE_ISOLATED: 'proven', ARCHIE_DISCORD_KEY: 'k' };
+  for (const separate of [false, true]) {
+    for (const name of ['gateway', 'web', 'worker']) assert.equal(forApp(name, env, [], separate).ARCHIE_ISOLATED, undefined, `${name} ${separate}`);
+  }
+  const { createDiscordApps } = await import('../apps/web/src/discord-apps.js');
+  const off = createDiscordApps({ db: null, vault: {}, attach: false, inspect: async () => ({}) });
+  await assert.rejects(off.set('u', 'bot', 'token'), { code: 'discord_off' });
+});
+
+test('the end-to-end stand-in for isolation works only outside production', async () => {
+  const { start } = await import('../deploy/start.js');
+  const { EventEmitter } = await import('node:events');
+  const run = async (env) => {
+    const seen = [];
+    const launch = (file, args, o) => {
+      seen.push(o.env.ARCHIE_ISOLATED);
+      const c = Object.assign(new EventEmitter(), { connected: true, kill() { this.emit('exit', null, 'SIGTERM'); } });
+      return c;
+    };
+    const s = start({ env: { PORT: '0', ...env }, launch, stopMs: 20, firstHealthMs: 60_000 });
+    s.stop();
+    await s.done;
+    return seen[0];
+  };
+  assert.equal(await run({ ARCHIE_E2E_FAKE_ISOLATION: 'yes' }), 'proven');
+  assert.equal(await run({ ARCHIE_E2E_FAKE_ISOLATION: 'yes', NODE_ENV: 'production' }), undefined);
+  assert.equal(await run({}), undefined);
+});
+
+test('the real release entrypoint fails closed with separate users when it is not root, and never serves', async () => {
+  const { spawnSync } = await import('node:child_process');
+  if (process.getuid() === 0) return; // as root it would prepare real disks: only the refusal is tested here
+  const run = spawnSync(process.execPath, ['deploy/release.js', 'start', 'a'.repeat(64)], {
+    env: { PATH: process.env.PATH, ARCHIE_SEPARATE_USERS: 'on', PORT: '0' }, encoding: 'utf8', timeout: 60_000 });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr + run.stdout, /step failed|stopped before serving|root/);
+});
+
+test('release.js puts users first: isolation, then the backup and migration as the worker, then the launcher', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../deploy/release.js', import.meta.url), 'utf8');
+  const at = (text) => source.indexOf(text);
+  assert.ok(at("await import('./isolate.js')") > 0 && at("await import('./isolate.js')") < at("await import('@archie/db')"));
+  assert.ok(at('await prepare(') > 0 && at('await drop(USERS.node)') > at('await prepare('));
+  assert.ok(at("forApp('worker'") > 0 && at("forApp('worker'") < at("({ start } = await import('./start.js'))"));
+});

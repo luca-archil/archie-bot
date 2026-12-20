@@ -24,6 +24,6 @@ export async function createMachines({ config, env, db, log }) {
     ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), locks: createPgLocks(db), room: createPgRoom(db, { max: maxMachines }), imageId, approvedImageId: gatePassedImageId, claudeKey: claudeKeyFrom({ db, vault }), tools: connections }) : null;
   // Discord tokens have their own key and file. Only the web process writes there; the gateway and worker are given less.
   const discordVault = env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY, group: groupOf(env.ARCHIE_DISCORD_GROUP) }) : null;
-  const discordApps = createDiscordApps({ db, vault: discordVault, inspect: inspectToken, reserved: { appIds: config.discord.appId ? [String(config.discord.appId)] : [] }, log });
+  const discordApps = createDiscordApps({ db, vault: discordVault, attach: env.ARCHIE_ISOLATED === 'proven', inspect: inspectToken, reserved: { appIds: config.discord.appId ? [String(config.discord.appId)] : [] }, log });
   return { vault, discordVault, provisioner, connections, discordApps, onboarding: createOnboarding({ db, provisioner, vault, log }) };
 }

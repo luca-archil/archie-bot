@@ -611,6 +611,7 @@ test('each refused app install names its step with a code from the fixed list', 
     ['HEALTH_ENV_KEY', () => (options) => ({ ...options, env: { ...options.env, ARCHIL_REGION: 'aws-us-west-2' } })],
     ['HEALTH_ENV_NAMES', () => (options) => ({ ...options, env: { ...options.env, NODE_OPTIONS: '--inspect' } })],
     ['HEALTH_ENV_FILES', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_LOG_DIR: '/tmp' } })],
+    ['HEALTH_ENV_FILES', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_SEPARATE_USERS: 'off' } })],
     // The address the service gets differs from a fresh read of the recorded database.
     ['HEALTH_ENV_DATABASE_URL', (f) => () => { f.databases.get(f.record.entries.database.id).connectionString = 'postgres://moved'; }],
     ['DATABASE_CHECK', (f) => () => { f.databases.delete(f.record.entries.database.id); }],

@@ -120,6 +120,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       DATABASE_URL: database.connectionString,
       ARCHIE_VAULT_FILE: `${dataPath}/keys.json`,
       ARCHIE_DISCORD_FILE: `${dataPath}/discord-keys.json`,
+      ARCHIE_SEPARATE_USERS: 'on', // each program as its own user (deploy/isolate.js); own Discord apps stay off without it
       ARCHIE_LOG_DIR: `${dataPath}/logs`,
     };
     // No ARCHIE_BACKUP_DIR: without a second-disk mount the service has no independent place for archives, so the

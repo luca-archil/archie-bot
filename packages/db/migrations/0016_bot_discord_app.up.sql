@@ -28,12 +28,12 @@ CREATE INDEX bot_discord_apps_user_idx ON bot_discord_apps (user_id);
 
 -- Every token name that is, or is about to be, in the Discord vault: written before the token is, deleted after it is.
 -- pending: being saved (a sweep leaves it alone for a few minutes, then it is a leftover); active: a row points at it;
--- abandoned: the save lost to another change. closed: nothing may be written there any more. What no row points at is
+-- retired: a newer token or an unlink replaced it (a sweep deletes it). abandoned: the save lost to another change. closed: nothing may be written there any more. What no row points at is
 -- deleted by a sweep (not a young pending one), so a crash leaves nothing behind.
 CREATE TABLE discord_secrets (
   ref        text PRIMARY KEY,
   user_id    uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  state      text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'active', 'abandoned')),
+  state      text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'active', 'abandoned', 'retired')),
   closed     boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now()
 );
