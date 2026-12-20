@@ -2,6 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { migrateUp } from '@archie/db';
+import { tokenName } from '@archie/discord';
 import { manageOwnApps } from '../src/own-apps.js';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 
@@ -16,12 +17,12 @@ async function world({ withApp = true } = {}) {
   await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'discord', '', $2)", [user.id, `9${n}`]);
   const { rows: [bot] } = await db.query("INSERT INTO bots (user_id, name, job, display_name, ready_at) VALUES ($1, $2, 'x', 'Scout Bot', now()) RETURNING id", [user.id, `scout${n}`]);
   const appId = `55500000000000${String(n).padStart(4, '0')}`;
-  const ref = `discord/${user.id}/ref`;
-  if (withApp) await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, secret_ref) VALUES ($1, $2, $3, $4, 'App', $5)", [bot.id, user.id, appId, `66${appId}`, ref]);
+  const ref = tokenName({ userId: user.id, botId: bot.id, appId, gen: 1 });
+  if (withApp) await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, sync_profile) VALUES ($1, $2, $3, $4, 'App', true)", [bot.id, user.id, appId, `66${appId}`]);
   const w = { user, bot, appId, ref, made: [], stopped: [], profiles: [], dms: [], surfaces: {}, logged: [], token: 'sekret-value-1', nameError: null };
-  w.vault = { get: async (k) => (k === ref ? w.token : null) };
+  w.vault = { get: async (k) => (k === tokenName({ userId: user.id, botId: bot.id, appId, gen: w.gen ?? 1 }) ? w.token : null) };
   w.make = (o) => {
-    const surface = { opts: o, listen: async () => { w.made.push(o); return async () => { w.stopped.push(o.appId); }; }, profile: async (p) => { if (w.nameError && p.name) throw w.nameError; w.profiles.push(p); } };
+    const surface = { opts: o, listen: async (hear) => { w.made.push({ ...o, hear }); return async () => { w.stopped.push(o.appId); }; }, profile: async (p) => { if (w.nameError && p.name) throw w.nameError; w.profiles.push(p); } };
     return surface;
   };
   w.surfaces.discord = { dm: async (to, text) => { w.dms.push([to.externalUserId, text]); } };
@@ -36,8 +37,9 @@ test('an app is connected once, its surface is found by discord:<id>, and removi
   await m.tick();
   await m.tick();
   assert.equal(w.made.length, 1, 'one connection, however often it looks');
-  assert.deepEqual(w.made[0].own, { botId: w.bot.id });
+  assert.deepEqual([w.made[0].own.botId, w.made[0].own.userId, w.made[0].own.gen, typeof w.made[0].own.fence], [w.bot.id, w.user.id, 1, 'function']);
   assert.ok(w.surfaces[`discord:${w.appId}`]);
+  w.gen = 2;
   await db.query('UPDATE bot_discord_apps SET version = version + 1 WHERE bot_id = $1', [w.bot.id]);
   await m.tick();
   assert.equal(w.made.length, 2, 'a new token starts a new connection');
@@ -100,4 +102,48 @@ test('a token missing from the vault marks it broken instead of connecting', asy
   await m.tick();
   assert.equal(w.made.length, 0);
   assert.equal((await db.query('SELECT status FROM bot_discord_apps WHERE bot_id = $1', [w.bot.id])).rows[0].status, 'broken');
+});
+
+test('the profile is left alone until the owner has agreed to it', async (t) => {
+  const w = await world();
+  await db.query('UPDATE bot_discord_apps SET sync_profile = false WHERE bot_id = $1', [w.bot.id]);
+  const m = w.manager();
+  t.after(() => m.stop());
+  await m.tick();
+  assert.deepEqual(w.profiles, []);
+});
+
+test('only the owner is heard, and in a server only in a channel the owner approved', async (t) => {
+  const w = await world();
+  const heardBy = [];
+  const m = manageOwnApps({ db, vault: w.vault, surfaces: w.surfaces, route: async (x) => { heardBy.push(x); return {}; }, log: () => {}, make: w.make, pollMs: 3_600_000 });
+  t.after(() => m.stop());
+  await m.tick();
+  const hear = w.made[0].hear;
+  const base = { botId: w.bot.id, gen: 1, via: `discord:${w.appId}`, workspaceId: '', channelId: '555', kind: 'message', text: 'hi' };
+  const mine = `9${n}`;
+  await hear({ ...base, externalUserId: mine, private: true });
+  await hear({ ...base, externalUserId: 'x1', private: true });
+  await hear({ ...base, externalUserId: mine, private: false });
+  await db.query("INSERT INTO bot_discord_channels (bot_id, channel_id) VALUES ($1, '555')", [w.bot.id]);
+  await hear({ ...base, externalUserId: mine, private: false });
+  await hear({ ...base, externalUserId: 'x1', private: false });
+  await hear({ ...base, externalUserId: mine, private: true, gen: 0 });
+  assert.equal(heardBy.length, 2);
+  assert.deepEqual(heardBy.map((x) => [x.private, !!x.shared]), [[true, false], [false, true]]);
+});
+
+test('an app that will not start is tried again with a backoff, not at every look', async (t) => {
+  const w = await world();
+  let at = 1_000;
+  let tries = 0;
+  w.make = () => ({ listen: async () => { tries += 1; throw new Error('no network'); } });
+  const m = manageOwnApps({ db, vault: w.vault, surfaces: w.surfaces, route: async () => ({}), log: () => {}, make: w.make, pollMs: 3_600_000, now: () => at });
+  t.after(() => m.stop());
+  await m.tick();
+  await m.tick();
+  assert.equal(tries, 1);
+  at += 6_000;
+  await m.tick();
+  assert.equal(tries, 2);
 });

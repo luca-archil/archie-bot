@@ -15,6 +15,7 @@ const TRIES = 12;
  * @param {number} o.intents
  * @param {(type: string, data: object, self: string) => Promise<void>} o.handle   one at a time, in order; again if it fails
  * @param {(event: string, fields?: object) => void} [o.log]
+ * @param {string} [o.expectSelf]   the bot user this token must be: any other one in READY ends the connection for good
  * @param {(code: number) => void} [o.onHopeless]   called once when Discord refuses the token or settings for good
  * @param {{ load: () => Promise<{ session: object|null, wait: number }>, save: (session: object, resumingMs: number) => Promise<boolean> }} [o.store]   keeps the session
  *   for the next process. It may send again what was being handled when this one ended, so handling twice must be harmless.
@@ -23,7 +24,7 @@ const TRIES = 12;
  * @param {number} [o.resumeMs]   how long a newer process waits for this one when it is just going back to the session
  * @returns {() => Promise<void>} closes it
  */
-export function openLive({ address, token, intents, handle, store = null, log = () => {}, onHopeless = () => {}, now = Date.now, steady = () => performance.now(), tickMs = 1000, waitMs = 1000, resumeMs = 20_000 }) {
+export function openLive({ address, token, intents, handle, store = null, expectSelf = null, log = () => {}, onHopeless = () => {}, now = Date.now, steady = () => performance.now(), tickMs = 1000, waitMs = 1000, resumeMs = 20_000 }) {
   // { id, url, self, seq, done, hole }: seq is the last one received; up to done all are handled; hole: one after it wasn't
   let session = null;
   const bye = store ? KEEP : 1000; // also once it is someone else's: they may not have come back to it yet
@@ -154,6 +155,9 @@ export function openLive({ address, token, intents, handle, store = null, log = 
       const m = JSON.parse(data);
       if (m.op === 0) {
         moved = now(); // after a drop, what was missed comes before RESUMED
+        if (m.t === 'READY' && expectSelf && m.d.user?.id !== expectSelf) {
+          stopped = true; log('discord connected as another bot than the one recorded', {}); onHopeless('wrong_bot'); end(); ws.close(1000); return;
+        }
         if (m.t === 'READY') session = { id: m.d.session_id, url: m.d.resume_gateway_url, self: m.d.user.id, seq: m.s, done: m.s };
         else if (session) session.seq = m.s;
         if (m.t === 'READY' || m.t === 'RESUMED') { resuming = null; save(); } // a newer process may have come meanwhile

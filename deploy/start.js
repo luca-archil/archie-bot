@@ -27,6 +27,14 @@ const STARTUP_REQUESTS = 64;
 const SLACK_BODY_MAX = 256 * 1024;
 const STOP_MS = 27_000; // the worker takes up to 25 s to finish what it is doing; hosts usually allow 30 s
 
+/** Every process gets only the secrets it uses. The gateway faces the internet and gets no connector vault, no backup and no account key. */
+const NOT_FOR = {
+  gateway: ['ARCHIE_VAULT_KEY', 'ARCHIE_VAULT_FILE', 'ARCHIE_BACKUP_DIR', 'ARCHIE_BACKUP_KEY', 'ANTHROPIC_API_KEY'],
+  worker: [],
+  web: [],
+};
+export const forApp = (name, env) => Object.fromEntries(Object.entries(env).filter(([k]) => !(NOT_FOR[name] ?? []).includes(k)));
+
 /**
  * @param {{ env?: Record<string, string|undefined>, apps?: Record<'gateway'|'worker'|'web', string>, stopMs?: number, answerMs?: number, beatMs?: number, startupMs?: number, unhealthyMs?: number, firstHealthMs?: number, watchdogMs?: number, log?: (line: string) => void }} [o]
  * @returns {{ server: http.Server, stop(): void, done: Promise<number> }}   done: the exit code
@@ -213,7 +221,7 @@ export function start({ env = process.env, apps = APPS, stopMs = STOP_MS, answer
   for (const [name, file] of Object.entries(apps)) {
     // Each takes a free port, on this machine only, and says which one when it is up.
     const child = fork(file, {
-      env: { ...env, PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
+      env: { ...forApp(name, env), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
       ...(saveLog ? { stdio: ['inherit', 'pipe', 'pipe', 'ipc'] } : {}),
     });
     if (saveLog) {

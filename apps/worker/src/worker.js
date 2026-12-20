@@ -6,7 +6,7 @@
 // person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
-import { botIdentity, previewText, reactionNote, REACTIONS, takeReactions } from '@archie/core';
+import { botIdentity, previewText, reactionNote, sharedNote, REACTIONS, takeReactions } from '@archie/core';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
@@ -49,13 +49,13 @@ const NEW_BOT = {
  * @param {import('@archie/core').CreateStep[]} [o.steps]
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, profileWrites = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, discordVault = null, profileWrites = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
-  const surfaceOf = ownSurfaces({ db, vault, surfaces, log });
+  const surfaceOf = ownSurfaces({ db, vault: discordVault, surfaces, log });
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;
   const deleteAccount = createDeleteAccount({
-    db, provisioner, vault, revokers, log,
+    db, provisioner, vault, discordVault, revokers, log,
     tell: async (target, text) => surfaces[target.surface]?.dm(target, text),
   });
   const botsOn = !!provisioner?.approved && Object.keys(surfaces).length > 0;
@@ -273,7 +273,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
-    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event: reactable ? { ...run.event, text: `${run.event.text}${reactionNote()}` } : run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event: reactable || (to.shared && typeof run.event?.text === 'string') ? { ...run.event, text: `${run.event.text}${reactable ? reactionNote() : ''}${to.shared ? sharedNote() : ''}` } : run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
     let out;
     try {
       for (let i = 1; !out; i++) {
@@ -438,7 +438,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         await rows('UPDATE bots SET deleted_at = coalesce(deleted_at, now()), avatar_id = NULL, avatar_png = NULL WHERE id = $1 AND user_id = $2', [c.args.botId, c.user_id]);
         const dropped = await rows(`UPDATE runs SET status = 'cancelled', error = 'bot deleted', finished_at = now() WHERE bot_id = $1 AND status = 'queued' RETURNING ${RUN}`, [c.args.botId]);
         for (const run of dropped) await each('afterRun', run, { status: 'cancelled', reason: 'bot deleted' });
-        await discordApps?.drop(c.user_id, c.args.botId);
+        await discordApps?.disable(c.user_id, c.args.botId); // unlinked now; the web process deletes its token
         await provisioner.removeBot(c.user_id, c.args.botId, { claim: claim.check });
         text = `${name} is gone, with its memory and files.`;
       }

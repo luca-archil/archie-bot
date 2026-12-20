@@ -143,7 +143,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
-      const { rows } = await db.query(`SELECT name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, (SELECT json_build_object('name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note) FROM bot_discord_apps a WHERE a.bot_id = bots.id) AS "discordApp", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId]);
+      const { rows } = await db.query(`SELECT name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, (SELECT json_build_object('name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'channels', (SELECT coalesce(json_agg(c.channel_id ORDER BY c.created_at), '[]'::json) FROM bot_discord_channels c WHERE c.bot_id = a.bot_id)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId]);
       const { rows: chats } = await db.query('SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id" FROM identities WHERE user_id = $1 ORDER BY created_at, identities.id', [userId]);
       return {
         name: u.display_name,

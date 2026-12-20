@@ -12,6 +12,7 @@ export const REACTIONS_MAX = 2;
 const LINE = /^\[react:\s*([a-z0-9_]+)\s*\]\s*$/i;
 
 /** What a bot is told, in the message of a run that has a message to react to. */
+export const sharedNote = () => '\n\n(archie: this conversation is in a shared Discord channel, so other people can read your answer. Do not bring in anything from the owner\'s private chats, files or memory unless it was asked for here.)';
 export const reactionNote = () => `\n\n(archie: you may react to the message above, as a person would, by starting your reply with a line like [react: thumbsup]. At most ${REACTIONS_MAX} such lines, only when a person would react, and still write your reply. Names: ${Object.keys(REACTIONS).join(', ')}.)`;
 
 /**

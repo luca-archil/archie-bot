@@ -1,18 +1,21 @@
 // Bots with their own Discord app: one live connection each, started and stopped as tokens are added, changed or removed,
 // without restarting the gateway. Each app's surface is put in `surfaces` under discord:<app id>, which is where the router
 // and a message's `via` look for it. The tokens are read here from the vault, read only, and go nowhere else.
-import { createDiscord } from '@archie/discord';
+import { createDiscord, tokenName } from '@archie/discord';
+import { appFence } from '@archie/web';
 import { liveSession } from './live-session.js';
 import { listener } from './server.js';
 
 const RETRY_MS = 10 * 60_000; // before the name or picture of an app is tried again after Discord said no
+const BACKOFF_MS = [5_000, 30_000, 120_000, 600_000]; // before an app that would not start is tried again
+const MAX_APPS = 200; // at most this many connections from one gateway
 
 const BROKEN_TEXT = (name) => `The Discord app of your bot ${name} stopped working: Discord no longer accepts its token. Open the bot's page on archie web and paste a new token. Until then it can't hear you.`;
 
 /**
  * @param {object} o
  * @param {object} o.db
- * @param {{ get: (name: string) => Promise<string|null> }|null} o.vault
+ * @param {{ get: (name: string) => Promise<string|null> }|null} o.vault   the Discord vault, read only
  * @param {Record<string, object>} o.surfaces   shared with the router: apps are added and removed here
  * @param {(incoming: object) => Promise<object>} o.route
  * @param {(event: string, fields?: object) => void} o.log
@@ -26,6 +29,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
   const waiting = new Map(); // bot id -> when the profile may be tried again
   const tried = new Map(); // bot id -> the last name and picture asked for: not asked again until they change
   const hear = listener(route, log);
+  const failed = new Map(); // bot id -> { n, at }: apps that would not start, so they are not tried at every look
   let timer = null;
   let ticking = null;
   let closed = false;
@@ -39,7 +43,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
   async function broken(row) {
     const { rows } = await db.query(`UPDATE bot_discord_apps SET status = 'broken', updated_at = now() WHERE bot_id = $1 AND version = $2 AND status = 'ok' RETURNING user_id`, [row.bot_id, row.version]);
     log('discord app token no longer works', { bot: row.bot_id });
-    await close(row.bot_id);
+    if (running.get(row.bot_id)?.version === row.version) await close(row.bot_id);
     if (!rows.length) return;
     const told = await db.query('UPDATE bot_discord_apps SET told = true WHERE bot_id = $1 AND NOT told RETURNING user_id', [row.bot_id]);
     if (told.rows.length) await tellOwner(rows[0].user_id, row.name).catch((err) => log('could not tell the owner', { error: err.message }));
@@ -48,28 +52,45 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     const one = running.get(botId);
     if (!one) return;
     running.delete(botId);
-    delete surfaces[`discord:${one.appId}`];
+    if (surfaces[`discord:${one.appId}`] === one.surface) delete surfaces[`discord:${one.appId}`];
     waiting.delete(botId);
     tried.delete(botId);
     await one.stop().catch(() => {});
     if (forget) await db.query('DELETE FROM live_sessions WHERE id = $1', [`discord:${one.appId}`]).catch(() => {});
   }
+  /** Only the owner is heard, and only where the owner said: direct messages, and channels approved for this bot. Anything else is dropped, with no answer at all. */
+  const gate = (row, entry) => async (m) => {
+    if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
+    const { rows: [who] } = await db.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'discord' AND workspace_id = '' AND external_user_id = $2", [row.user_id, m.externalUserId]);
+    if (!who) return null;
+    if (!m.private) {
+      const { rows: [ok] } = await db.query('SELECT 1 FROM bot_discord_channels WHERE bot_id = $1 AND channel_id = $2', [row.bot_id, m.channelId]);
+      if (!ok) return null;
+    }
+    return hear({ ...m, ...(m.private ? {} : { shared: true }) });
+  };
   async function open(row) {
-    const token = await vault?.get(row.secret_ref).catch(() => null);
+    if (running.size >= MAX_APPS) { log('too many discord apps', {}); return; }
+    const token = await vault?.get(tokenName({ userId: row.user_id, botId: row.bot_id, appId: row.app_id, gen: row.version })).catch(() => null);
     if (!token) return broken(row);
-    const surface = make({ appId: row.app_id, botToken: token, own: { botId: row.bot_id }, log, fetch, live: { onHopeless: () => { broken(row).catch((err) => log('could not mark it broken', { error: err.message })); } } });
     const entry = { version: row.version, appId: row.app_id, stop: async () => {} };
     running.set(row.bot_id, entry);
+    const mine = () => running.get(row.bot_id) === entry; // a close handler of an older connection must not touch the new one
+    const surface = make({
+      appId: row.app_id, botToken: token, log, fetch,
+      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence: appFence(db, { botId: row.bot_id, gen: row.version }) },
+      live: { onHopeless: () => { if (mine()) broken(row).catch((err) => log('could not mark it broken', { error: err.message })); } },
+    });
     surfaces[`discord:${row.app_id}`] = surface;
     entry.surface = surface;
-    entry.stop = await surface.listen(hear, liveSession(db, `discord:${row.app_id}`));
+    entry.stop = await surface.listen(gate(row, entry), liveSession(db, `discord:${row.app_id}`));
     log('discord app connected', { bot: row.bot_id });
   }
 
   /** The app's own name and picture follow the bot's: only what changed, and not again soon after Discord said no. */
   async function sync(row) {
     const one = running.get(row.bot_id);
-    if (!one || one.version !== row.version || (waiting.get(row.bot_id) ?? 0) > now()) return;
+    if (!row.sync_profile || !one || one.version !== row.version || (waiting.get(row.bot_id) ?? 0) > now()) return;
     const name = String(row.display_name ?? row.name).slice(0, 32);
     const nameDue = name.length >= 2 && name !== row.synced_name && tried.get(row.bot_id)?.name !== name;
     const pictureDue = row.avatar_id && row.avatar_id !== row.synced_avatar && tried.get(row.bot_id)?.avatar !== row.avatar_id;
@@ -96,7 +117,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
   }
 
   async function look() {
-    const { rows } = await db.query(`SELECT a.bot_id, a.app_id, a.secret_ref, a.version, a.status, a.synced_name, a.synced_avatar, b.name, b.display_name, b.avatar_id, b.avatar_png
+    const { rows } = await db.query(`SELECT a.bot_id, a.user_id, a.app_id, a.bot_user_id, a.version, a.status, a.sync_profile, a.synced_name, a.synced_avatar, b.name, b.display_name, b.avatar_id, b.avatar_png
       FROM bot_discord_apps a JOIN bots b ON b.id = a.bot_id WHERE b.deleted_at IS NULL`);
     const live = new Map(rows.filter((r) => r.status === 'ok').map((r) => [r.bot_id, r]));
     for (const [botId, one] of [...running]) {
@@ -105,7 +126,14 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     }
     for (const row of live.values()) {
       if (closed) return;
-      if (!running.has(row.bot_id)) await open(row).catch(async (err) => { log('could not start a discord app', { bot: row.bot_id, error: err.message }); await close(row.bot_id); });
+      if (!running.has(row.bot_id) && (failed.get(row.bot_id)?.at ?? 0) <= now()) {
+        await open(row).then(() => failed.delete(row.bot_id), async (err) => {
+          const n = (failed.get(row.bot_id)?.n ?? 0) + 1;
+          failed.set(row.bot_id, { n, at: now() + BACKOFF_MS[Math.min(n - 1, BACKOFF_MS.length - 1)] });
+          log('could not start a discord app', { bot: row.bot_id, error: err.message });
+          await close(row.bot_id);
+        });
+      }
       await sync(row).catch((err) => log('profile sync failed', { bot: row.bot_id, error: err.message }));
     }
   }

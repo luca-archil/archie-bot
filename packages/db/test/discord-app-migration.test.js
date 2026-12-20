@@ -17,9 +17,9 @@ test('0016: down removes only bot_discord_apps, up again is clean, and deleting 
     const { rows: [user] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
     const { rows: [bot] } = await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'scout', 'x') RETURNING id", [user.id]);
     await migrateUp(db);
-    assert.deepEqual((await tables(db)).filter((t) => !without.includes(t)), ['bot_discord_apps']);
-    await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, secret_ref) VALUES ($1, $2, '111111111111111111', '222222222222222222', 'App', 'discord/x/1')", [bot.id, user.id]);
-    await assert.rejects(db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, secret_ref) VALUES ($1, $2, '111111111111111111', '3', 'App', 'discord/x/2')", [bot.id, user.id]));
+    assert.deepEqual((await tables(db)).filter((t) => !without.includes(t)), ['bot_discord_apps', 'bot_discord_channels', 'discord_secrets']);
+    await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name) VALUES ($1, $2, '111111111111111111', '222222222222222222', 'App')", [bot.id, user.id]);
+    await assert.rejects(db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name) VALUES ($1, $2, '111111111111111111', '3', 'App')", [bot.id, user.id]));
     await db.query('DELETE FROM bots WHERE id = $1', [bot.id]);
     assert.equal((await db.query('SELECT 1 FROM bot_discord_apps')).rows.length, 0);
     await migrateDown(db, { steps: later });

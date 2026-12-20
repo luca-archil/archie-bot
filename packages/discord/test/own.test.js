@@ -5,13 +5,15 @@ import { createDiscord, inspectToken } from '../src/index.js';
 import { createFakeDiscord } from '../src/fake-discord.js';
 
 const BOT = '0d0f0f0f-0000-4000-8000-000000000001';
+const OWNER = '0d0f0f0f-0000-4000-8000-000000000002';
+const own = (o = {}) => ({ botId: BOT, userId: OWNER, gen: 1, botUserId: '200', fence: async () => {}, ...o });
 const until = async (ok, what) => { for (let i = 0; i < 500; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail(`never happened: ${what}`); };
 
 test('own app: messages carry the bot and the app, answers have no name in front, and no slash command is registered', async (t) => {
   const fake = await createFakeDiscord({ appId: '321' }).start();
   t.after(() => fake.stop());
   const heard = [];
-  const d = createDiscord({ ...fake, publicKey: undefined, own: { botId: BOT }, live: { waitMs: 5, tickMs: 20 } });
+  const d = createDiscord({ ...fake, publicKey: undefined, own: own(), live: { waitMs: 5, tickMs: 20 } });
   assert.equal(d.via, 'discord:321');
   assert.deepEqual(d.paths, []);
   const stop = d.listen(async (m) => { heard.push(m); });
@@ -19,7 +21,7 @@ test('own app: messages carry the bot and the app, answers have no name in front
   await until(fake.connected, 'connected');
   fake.dmFrom('1', 'hello');
   await until(() => heard.length, 'a message');
-  assert.equal(heard[0].botId, BOT);
+  assert.deepEqual([heard[0].botId, heard[0].userId, heard[0].gen], [BOT, OWNER, 1]);
   assert.equal(heard[0].via, 'discord:321');
   assert.ok(heard[0].dedupeKey.startsWith('discord:321:message:'));
   assert.equal(fake.commands.size, 0, 'no /archie command from an own app');
@@ -30,7 +32,7 @@ test('own app: messages carry the bot and the app, answers have no name in front
 test('own app: the profile sets username and avatar; a name limit is a slow error and changes nothing', async (t) => {
   const fake = await createFakeDiscord().start();
   t.after(() => fake.stop());
-  const d = createDiscord({ ...fake, publicKey: undefined, own: { botId: BOT } });
+  const d = createDiscord({ ...fake, publicKey: undefined, own: own() });
   await d.profile({ name: 'Scout', png: Buffer.from('png') });
   assert.equal(fake.profiles[0].username, 'Scout');
   assert.equal(fake.profiles[0].avatar, `data:image/png;base64,${Buffer.from('png').toString('base64')}`);
@@ -48,6 +50,34 @@ test('inspectToken says which app and bot a token is for, and whether the app is
 });
 
 test('own app: a public key or a bot id that isn\'t one is refused up front', () => {
-  assert.throws(() => createDiscord({ appId: '1', botToken: 'x'.repeat(30), publicKey: 'aa', own: { botId: BOT } }));
-  assert.throws(() => createDiscord({ appId: '1', botToken: 'x'.repeat(30), own: { botId: 'a b' } }));
+  assert.throws(() => createDiscord({ appId: '1', botToken: 'x'.repeat(30), publicKey: 'aa', own: own() }));
+  assert.throws(() => createDiscord({ appId: '1', botToken: 'x'.repeat(30), own: own({ botId: 'a b' }) }));
+  assert.throws(() => createDiscord({ appId: '1', botToken: 'x'.repeat(30), own: { botId: BOT } }), /generation/);
+});
+
+test('own app: the fence is asked before every request, retries included, and a refusal stops it', async (t) => {
+  const fake = await createFakeDiscord().start();
+  t.after(() => fake.stop());
+  let open = true;
+  let asked = 0;
+  const d = createDiscord({ ...fake, publicKey: undefined, own: own({ fence: async () => { asked += 1; if (!open) throw Object.assign(new Error('fenced'), { refused: true }); } }) });
+  await d.profile({ name: 'One' });
+  await d.reply({ channelId: '300', threadId: '300' }, 'hi').catch(() => {});
+  assert.ok(asked >= 2);
+  open = false;
+  const before = fake.calls.length;
+  await assert.rejects(d.profile({ name: 'Two' }), { refused: true });
+  await assert.rejects(d.post({ channelId: '300' }, 'late'), { refused: true });
+  assert.equal(fake.calls.length, before, 'nothing reached Discord');
+});
+
+test('own app: a live connection that is another bot than the recorded one ends for good', async (t) => {
+  const fake = await createFakeDiscord({ self: '200' }).start();
+  t.after(() => fake.stop());
+  const hopeless = [];
+  const d = createDiscord({ ...fake, publicKey: undefined, own: own({ botUserId: '999' }), live: { waitMs: 5, tickMs: 20, onHopeless: (c) => hopeless.push(c) } });
+  const stop = d.listen(async () => {});
+  t.after(() => stop());
+  await until(() => hopeless.length, 'hopeless');
+  assert.deepEqual(hopeless, ['wrong_bot']);
 });

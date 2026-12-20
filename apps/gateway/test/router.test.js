@@ -242,7 +242,7 @@ test('a bot\'s own Discord app: no name needed, answers come back through it, an
   await person('discord', stranger);
   assert.deepEqual(await route(msg({ externalUserId: stranger, private: false })), {}, 'in a server: nothing');
   const dm = await route(msg({ externalUserId: stranger }));
-  await dm.later?.();
-  assert.deepEqual(said, [['reply', 'This bot belongs to someone else.']]);
+  assert.deepEqual(dm, {}, 'in a direct message too: nothing');
+  assert.deepEqual(said, []);
   assert.equal(await count('runs', 'bot_id = $1', [other]), 1);
 });

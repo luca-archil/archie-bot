@@ -22,6 +22,10 @@ const server = createWeb({
   onboarding, connections, discordApps,
   allowed: allowList(config.allowed),
 });
+// Tokens of unlinked or replaced apps are deleted when that happens; this finishes what a crash left, and on a schedule.
+const sweepApps = () => discordApps?.sweep().catch((err) => log('discord token sweep failed', { error: err.message }));
+sweepApps();
+setInterval(sweepApps, 10 * 60_000).unref();
 server.listen(config.web.port, config.host, () => {
   process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js
   console.log(`web listening on :${server.address().port} for ${origin}`);

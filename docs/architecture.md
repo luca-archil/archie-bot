@@ -255,28 +255,41 @@ interval (e.g. 15 min free, 1 min paid).
 
 By default every bot answers through the shared archie Discord bot. A person can give one bot its own Discord application:
 they make it in Discord's developer portal, add it to their server, and paste its bot token on the bot's page. The page
-checks the token with Discord (`GET /users/@me` and `/applications/@me`), shows the app's name, and seals the token in the
-vault. A bot without an app keeps using the shared one. "Back to the shared archie" deletes the row and the sealed token.
+checks the token with Discord (`GET /users/@me` and `/applications/@me`), shows the app's name, and seals the token in a
+separate vault. A bot without an app keeps using the shared one. "Back to the shared archie" disables the row, deletes the
+sealed token, then the row.
 
-- **Tables.** `bot_discord_apps` holds the app id, name, a status (`ok` or `broken`), a `version` that goes up with each
-  new token, what was last set on the app's profile (`synced_*`), a note for the page, and `told` (the owner was messaged
-  once about a broken token). The token itself is only in the vault, under `secret_ref`, and in `connection_secrets` so that
-  deleting an account finds it. The tool sweep skips these references.
+- **Two vaults.** The connector vault (`ARCHIE_VAULT_KEY`/`FILE`) is unchanged and stays with the web process and the
+  worker. Discord tokens are in their own vault (`ARCHIE_DISCORD_KEY`/`FILE`, same vault code). The web process writes it;
+  the gateway can only `get`; the worker can `get` and `delete` (account deletion and clean-up). The secret name is
+  `discord/<user>/<bot>/<app>/<generation>`, so a token can only be found by the owner, bot, app and generation it was made for.
+  `deploy/start.js` (`forApp`) gives each process only the variables it uses: the gateway, which faces the internet, gets
+  neither `ARCHIE_VAULT_KEY`/`FILE` nor the backup key. The Discord vault file is **not** in the backup yet (a lost file
+  means pasting the tokens again).
+- **Tables.** `bot_discord_apps` holds the app id and bot user id (both as Discord answered for the token), a status (`ok`,
+  `broken`, `disabled`), the `version` (the generation, up with each new token or re-attach), the profile choice
+  (`sync_profile`, off by default) and what was last set (`synced_*`), a note for the page, and `told`. `discord_secrets` is
+  the clean-up record of every token written (`closed` once it must be deleted). `bot_discord_channels` lists the server
+  channels the owner approved.
+- **Generation fence.** Every request to Discord from an app (retries, typing, edits, reactions, profile) first checks that
+  its generation is still the current one (`appFence`, cached for 3 seconds; the first "no" is final). Unlinking or
+  replacing a token closes the fence first, then deletes the secret. The shared archie's app id is reserved and refused.
 - **Gateway.** `apps/gateway/src/own-apps.js` looks at the table every 15 seconds and opens, replaces or closes one live
-  connection per app, so a new token needs no restart. Each app is in `surfaces` as `discord:<app id>`; its messages carry
-  `botId` and `via`, and the router sends them to that bot without parsing a name, and only for its owner. In a server,
-  anyone else gets no answer at all (so the bot can't be used to probe or spam); in a direct message they are told it
-  isn't theirs. **The gateway therefore holds the vault key now.** It only reads (`get`): it never writes the vault.
-  A token Discord refuses for good (close code 4004 and the like) marks the app `broken`, closes it, and the shared archie
-  sends the owner one direct message; the page shows it too.
-- **Profile.** The bot's name (and picture) are set on the app with `PATCH /users/@me`, only when they changed. Discord
-  limits name changes to a few an hour: on a 429 the old name stays, the page says so, and it is tried again after ten minutes.
-- **Public apps.** The page warns when the app has Public Bot on, because then anyone could add it to their server. It still
-  answers only its owner; the warning suggests turning Public Bot off in the portal.
-- **Worker.** A run's `reply_to` has the `via`. `apps/worker/src/own-surfaces.js` makes a REST-only surface from the vault
-  token and keeps it until the version changes. A removed or broken app has no surface: nothing falls back to the shared bot.
-- **Release.** 0016 needs its own release with the pre-migration backup, like 0015. The gateway and the worker both need
-  the vault key and file in their environment before they can use an app.
+  connection per app (at most 200, with a backoff after a failure). READY must show the bot user id that was recorded, or
+  the app is marked broken. Each app is in `surfaces` as `discord:<app id>`. A gate in front of the router drops, silently,
+  anything from a stale generation, from anyone but the owner (no whisper, no link, no DM reply), and, in a server, from a
+  channel the owner did not approve; the bot also needs to be mentioned there. Channel runs are marked `shared`, and the
+  worker adds a note telling the bot not to bring in the owner's private chats and memory (advice to the model, not a wall).
+  A token Discord refuses for good marks the app `broken`; the shared archie sends the owner one direct message.
+- **Profile.** Off until the owner turns it on, and the page says what it will change. Then the bot's name (and picture)
+  are set with `PATCH /users/@me`, only the fields that changed. On a 429 the old name stays and the page says so.
+- **Public apps.** The page warns when the app has Public Bot on and lists the permissions to give it (View Channel, Send
+  Messages, Send Messages in Threads, Read Message History, Add Reactions).
+- **Worker.** A run's `reply_to` carries `via`, `botId`, `gen` and `userId`. `apps/worker/src/own-surfaces.js` makes a
+  REST-only surface only if the row is still `ok` and all four match; otherwise there is none, and nothing falls back to
+  the shared bot. A `home_channel` post has no `via` and still goes through the shared bot.
+- **Release.** 0016 needs its own release with the pre-migration backup, like 0015, and two new secrets
+  (`ARCHIE_DISCORD_KEY`, `ARCHIE_DISCORD_FILE`) in the release secrets form.
 
 ## MVP (concrete)
 

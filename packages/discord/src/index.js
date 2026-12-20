@@ -42,10 +42,11 @@ const body = (content, more) => ({ content, allowed_mentions: NO_PINGS, flags: N
 
 
 /** Calls of Discord's web API as one bot. */
-function caller(botToken, fetch) {
-  /** check: called before it is sent again; stops that by throwing. */
+function caller(botToken, fetch, fence = null) {
+  /** check: called before it is sent again; stops that by throwing. fence: called before every request, retries too. */
   return async function call(method, path, json, { check } = {}) {
     for (let tries = 0; ; tries++) {
+      await fence?.();
       const res = await fetch(API + path, {
         method, redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: { authorization: `Bot ${botToken}`, 'user-agent': 'DiscordBot (archie, 1)', ...(json ? { 'content-type': 'application/json' } : {}) },
@@ -77,7 +78,7 @@ function caller(botToken, fetch) {
  */
 export function createDiscord({ appId, publicKey, botToken, own = null, fetch = globalThis.fetch, now = Date.now, log = () => {}, live = {}, typingMs = TYPING_MS }) {
   if (!appId || !botToken) throw new TypeError('Discord needs the app id and the bot token');
-  if (own && (publicKey || !/^[0-9a-f-]{36}$/.test(own.botId ?? ''))) throw new TypeError('an app of one bot has its bot id and no public key');
+  if (own && (publicKey || !/^[0-9a-f-]{36}$/.test(own.botId ?? '') || !/^[0-9a-f-]{36}$/.test(own.userId ?? '') || !Number.isInteger(own.gen) || typeof own.fence !== 'function' || !/^\d{1,20}$/.test(own.botUserId ?? ''))) throw new TypeError('an app of one bot has its bot, owner, generation, bot user and fence, and no public key');
   if (publicKey && !/^[0-9a-f]{64}$/i.test(publicKey)) throw new TypeError('DISCORD_PUBLIC_KEY must be the 64 characters Discord shows as the public key');
   const key = publicKey ? createPublicKey({ key: Buffer.from(`302a300506032b6570032100${publicKey}`, 'hex'), format: 'der', type: 'spki' }) : null;
 
@@ -89,7 +90,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     if (!/^[0-9a-f]{128}$/i.test(sig) || !verifySignature(null, Buffer.concat([Buffer.from(at), raw]), key, Buffer.from(sig, 'hex'))) throw new NotFromDiscord('bad signature');
   }
 
-  const call = caller(botToken, fetch);
+  const call = caller(botToken, fetch, own?.fence);
   const via = own ? `discord:${appId}` : null;
   const id = (x) => { if (!/^\d{1,20}$/.test(String(x))) throw Object.assign(new TypeError('not a Discord id'), { refused: true }); return x; };
   async function send(channelId, message, o) {
@@ -134,7 +135,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     const root = !dmed && !parent && answered?.author?.id === self && typeof answered.message_reference?.message_id === 'string' ? answered.message_reference.message_id : null;
     return {
       kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: dmed,
-      ...(own ? { botId: own.botId, via } : {}),
+      ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}),
       react: { channelId: m.channel_id, messageId: m.id },
       ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: root ?? m.id }),
       text: String(m.content ?? '').replace(new RegExp(`^\\s*<@!?${self}>[\\s,:]*`), '').trim().slice(0, TEXT_IN),
@@ -190,7 +191,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       // Adds /archie, or brings it up to date. Doing it again changes nothing.
       if (!own) call('POST', `/applications/${id(appId)}/commands`, COMMAND).catch((err) => log('could not set up /archie', { error: err.message }));
       return openLive({
-        ...live, log, store, token: botToken, intents: INTENTS, address: async () => (await call('GET', '/gateway/bot')).url,
+        ...live, log, store, expectSelf: own?.botUserId, token: botToken, intents: INTENTS, address: async () => (await call('GET', '/gateway/bot')).url,
         handle: async (type, data, self) => {
           const m = type === 'MESSAGE_CREATE' ? await message(data, self) : null;
           if (m) await onIncoming(m);
@@ -261,3 +262,6 @@ export async function inspectToken(botToken, { fetch = globalThis.fetch } = {}) 
   if (!/^\d{1,20}$/.test(String(app?.id)) || !/^\d{1,20}$/.test(String(user?.id)) || user.bot !== true) throw Object.assign(new TypeError('not a bot'), { refused: true });
   return { appId: String(app.id), botUserId: String(user.id), name: String(app.name ?? user.username ?? 'app').slice(0, 100), isPublic: app.bot_public === true };
 }
+
+/** Where the token of an app is in the Discord vault: the lookup needs the owner, the bot, the app and the generation to all agree. */
+export const tokenName = ({ userId, botId, appId, gen }) => `discord/${userId}/${botId}/${appId}/${gen}`;

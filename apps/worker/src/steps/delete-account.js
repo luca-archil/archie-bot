@@ -36,7 +36,7 @@ const needsProvisioner = `(u.sandbox_id IS NOT NULL OR u.profile_disk_id IS NOT 
       OR EXISTS (SELECT 1 FROM jsonb_each(l.runs) r WHERE (r.value)::numeric > extract(epoch FROM clock_timestamp()) * 1000))))`;
 
 /** Run under the worker's existing job claim. Connectors supply best-effort revokers. */
-export function createDeleteAccount({ db, provisioner, vault, revokers = [], tell, ownershipError = OwnershipError, revokeTimeoutMs = REVOCATION_TIMEOUT_MS, log = () => {} }) {
+export function createDeleteAccount({ db, provisioner, vault, discordVault = null, revokers = [], tell, ownershipError = OwnershipError, revokeTimeoutMs = REVOCATION_TIMEOUT_MS, log = () => {} }) {
   const query = (sql, params) => db.query(sql, params);
   return async (job, claim) => {
     const ids = [job.id, job.claim_id, job.user_id];
@@ -47,10 +47,12 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
         `SELECT ${needsProvisioner} AS resources,
           EXISTS (SELECT 1 FROM connections WHERE user_id = u.id
             AND (provider = 'anthropic' OR secret_ref IS NOT NULL))
-            OR EXISTS (SELECT 1 FROM connection_secrets WHERE user_id = u.id) AS saved
+            OR EXISTS (SELECT 1 FROM connection_secrets WHERE user_id = u.id) AS saved,
+          EXISTS (SELECT 1 FROM discord_secrets WHERE user_id = u.id) AS discord_saved
          FROM users u WHERE u.id = $1 AND u.deleting_at IS NOT NULL`, [job.user_id]);
       if (!owner) return;
       if (owner.saved && !vault) throw new Error('Vault unavailable for account deletion');
+      if (owner.discord_saved && !discordVault) throw new Error('Discord vault unavailable for account deletion');
       if (owner.resources && !provisioner) throw new Error('Provisioner unavailable for account deletion');
       await provisioner?.settle(job.user_id, { claim: claim.check, deleting: true });
       const { rows: unsettled } = await query('SELECT 1 FROM run_launches WHERE user_id = $1 LIMIT 1', [job.user_id]);
@@ -85,6 +87,11 @@ export function createDeleteAccount({ db, provisioner, vault, revokers = [], tel
           await vault.delete(name);
         }
       }
+      // The same for the tokens of its own Discord apps: closed first, so none is written after it was deleted.
+      await query('UPDATE discord_secrets SET closed = true WHERE user_id = $1', [job.user_id]);
+      const { rows: tokens } = await query('SELECT ref FROM discord_secrets WHERE user_id = $1', [job.user_id]);
+      if (tokens.length && !discordVault) throw new Error('Discord vault unavailable for account deletion');
+      for (const { ref } of tokens) { await claim.check(); await discordVault.delete(ref); }
       await claim.check();
       const { rows: gone } = await query(
         `WITH owner AS (

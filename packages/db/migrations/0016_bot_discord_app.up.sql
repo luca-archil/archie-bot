@@ -1,8 +1,11 @@
 -- A bot's own Discord app: its owner made the app in the Discord developer portal and pasted its bot token. The token is in
--- the vault under secret_ref (also on record in connection_secrets, so deleting the account finds it), never here.
--- version goes up with each new token; the gateway looks at it to start, restart or stop that bot's connection.
--- synced_name and synced_avatar: what the app's own profile was last set to (the bot's display name, and its avatar_id),
--- so it is only changed when the persona changed. sync_note: why it could not be, shown on the bot's page.
+-- its own vault (not the connector vault), under a name made from owner, bot, app and version, and never here.
+-- version is the generation: it goes up with each new token and with each unlink, and everything that talks to Discord for
+-- this app (the live connection, replies, typing, reactions, the profile) first checks that its generation is still the row's
+-- and the status is ok. disabled: unlinked, nothing may use it any more; the token is deleted next and then the row.
+-- bot_user_id: who Discord says the token is; the live connection must say the same.
+-- synced_name and synced_avatar: what the app's own profile was last set to, so it is only changed when the persona
+-- changed. sync_profile: the owner agreed that archie sets the app's name and picture. sync_note: why it could not be.
 -- told: the owner was told once that the token stopped working.
 CREATE TABLE bot_discord_apps (
   bot_id        uuid PRIMARY KEY REFERENCES bots (id) ON DELETE CASCADE,
@@ -10,10 +13,10 @@ CREATE TABLE bot_discord_apps (
   app_id        text NOT NULL UNIQUE CHECK (app_id ~ '^[0-9]{1,20}$'),
   bot_user_id   text NOT NULL CHECK (bot_user_id ~ '^[0-9]{1,20}$'),
   app_name      text NOT NULL CHECK (char_length(app_name) BETWEEN 1 AND 100),
-  secret_ref    text NOT NULL,
   is_public     boolean NOT NULL DEFAULT false,
-  status        text NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'broken')),
+  status        text NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'broken', 'disabled')),
   version       integer NOT NULL DEFAULT 1,
+  sync_profile  boolean NOT NULL DEFAULT false,
   synced_name   text,
   synced_avatar text,
   sync_note     text CHECK (sync_note IN ('name_rate_limited', 'failed')),
@@ -22,3 +25,20 @@ CREATE TABLE bot_discord_apps (
 );
 CREATE UNIQUE INDEX bot_discord_apps_bot_user_key ON bot_discord_apps (bot_user_id);
 CREATE INDEX bot_discord_apps_user_idx ON bot_discord_apps (user_id);
+
+-- Every token name that is, or is about to be, in the Discord vault: written before the token is, deleted after it is. closed:
+-- nothing may be written there any more. What no row points at any more is deleted by a sweep, so a crash leaves nothing behind.
+CREATE TABLE discord_secrets (
+  ref     text PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  closed  boolean NOT NULL DEFAULT false
+);
+CREATE INDEX discord_secrets_user_idx ON discord_secrets (user_id);
+
+-- The server channels where the owner lets a bot's own app answer, besides direct messages. Only when it is mentioned.
+CREATE TABLE bot_discord_channels (
+  bot_id     uuid NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+  channel_id text NOT NULL CHECK (channel_id ~ '^[0-9]{1,20}$'),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (bot_id, channel_id)
+);

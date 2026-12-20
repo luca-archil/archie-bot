@@ -48,7 +48,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (await seen(m)) return {};
     const surface = surfaces[m.via ?? m.surface]; // via: a bot's own app, which answers
     const no = refusal(m);
-    if (m.botId && no && !m.private) return {}; // in a server, a bot's own app says nothing to somebody who can't use it
+    if (m.botId && no) return {}; // a bot's own app says nothing to somebody who can't use it, wherever
     const user = no ? null : await userOf(m);
     /** Say it where they wrote, but so that only they see it. */
     const say = async (text) => {
@@ -59,7 +59,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (user?.deleting_at) return say(DELETING);
     const all = user ? await bots(user.id) : [];
     // A bot's own app answers its owner only: in a server others get nothing, so it can't be used to probe or spam.
-    if (m.botId && !all.some((b) => b.id === m.botId)) return m.private ? say('This bot belongs to someone else.') : {};
+    if (m.botId && !all.some((b) => b.id === m.botId)) return {}; // not theirs: no answer, no whisper, no link
     const ready = all.filter((b) => b.ready);
     if ((!user?.claude_signed_in && !user?.login_expired_at) || !all.length) {
       const url = await link(m); // before first(): if it fails, the event must still count as new when it is sent again
@@ -103,7 +103,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
            session_id = CASE WHEN threads.bot_id = excluded.bot_id THEN threads.session_id END)
        SELECT (SELECT count(*)::int FROM run) AS runs FROM event`,
       [user.id, bot.id, JSON.stringify({ kind: 'message', text }),
-        JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via } : {}) }), m.dedupeKey, MAX_QUEUED,
+        JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId, ...(m.shared ? { shared: true } : {}) } : {}) }), m.dedupeKey, MAX_QUEUED,
         m.surface, m.workspaceId, m.channelId, m.threadId]);
     if (!made.length || made[0].runs) return {}; // another delivery decided, or it is queued
     const full = 'Your bots have a lot waiting already. Try again when they have caught up.';
