@@ -1,0 +1,178 @@
+// Approve before write. A bot's tool call waits here until its owner presses Allow on a card in their direct messages.
+//  - The request (tool and arguments, as text) is stored once and never changes. The card is drawn from that text, a press
+//    approves that row, and what is sent is that same text. Nothing is built again from the request.
+//  - A press counts only from the owner, on the card that was sent for it, while it is pending and before it expires. One
+//    statement does that, and one statement consumes an approval, so each is used once, whatever the timing.
+//  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
+import { createHash } from 'node:crypto';
+
+export const WAIT_MS = 10 * 60_000;
+export const MAX_PENDING = 5;          // per person
+export const MAX_PENDING_BOT = 3;      // per bot
+const MAX_STRING = 600;
+const MAX_TEXT = 1800;
+const HIDDEN = /pass(word)?|secret|token|api[-_]?key|authorization|credential|cookie|private[-_]?key/i;
+
+/** For people, never code: nothing that would mention someone, break out of the line or hide in invisible characters. */
+const plain = (s) => String(s).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => (c === '\n' ? ' ⏎ ' : '')).replace(/`/g, "'").replace(/</g, '‹').replace(/>/g, '›').replace(/@/g, '@​').replace(/&/g, '＆');
+
+/**
+ * What the owner sees: the arguments exactly, escaped. Null when they can't be shown whole: too long, too deep, too many.
+ * @returns {string|null}
+ */
+export function show(args) {
+  const lines = [];
+  let ok = true;
+  const walk = (v, indent, depth) => {
+    if (!ok) return;
+    if (depth > 3) { ok = false; return; }
+    if (Array.isArray(v)) {
+      if (v.length > 20) { ok = false; return; }
+      v.forEach((x, i) => { if (x !== null && typeof x === 'object') { lines.push(`${indent}[${i}]`); walk(x, `${indent}  `, depth + 1); } else lines.push(`${indent}[${i}] ${scalar(x)}`); });
+    } else if (v && typeof v === 'object') {
+      const keys = Object.keys(v);
+      if (keys.length > 20) { ok = false; return; }
+      for (const k of keys) {
+        if (k.length > 60) { ok = false; return; }
+        if (HIDDEN.test(k)) { lines.push(`${indent}${plain(k)}: (hidden)`); continue; }
+        if (v[k] !== null && typeof v[k] === 'object') { lines.push(`${indent}${plain(k)}:`); walk(v[k], `${indent}  `, depth + 1); } else lines.push(`${indent}${plain(k)}: ${scalar(v[k])}`);
+      }
+    }
+  };
+  const scalar = (x) => {
+    if (typeof x === 'string') { if (x.length > MAX_STRING) ok = false; return `"${plain(x)}"`; }
+    return String(x);
+  };
+  walk(args, '  ', 0);
+  const text = lines.length ? lines.join('\n') : '  (no arguments)';
+  return ok && text.length <= MAX_TEXT ? text : null;
+}
+
+/** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string } }} o */
+export function cardText({ tool, args, bot, connection }) {
+  const body = show(args);
+  if (body === null) return null;
+  return `${plain(bot ?? 'One of your bots')} wants to use "${plain(tool)}" on ${plain(connection.name)} (${plain(connection.host)}). It will send:\n${body}\nNothing is sent unless you press Allow, and only this once, in the next ${WAIT_MS / 60_000} minutes.`;
+}
+export const cardButtons = (id) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, { action: `tool:no:${id}`, label: 'Decline' }];
+export const hashOf = (tool, argsJson) => createHash('sha256').update(`${tool}\n${argsJson}`).digest('hex');
+
+/** @param {{ db: { query: Function }, sleep?: (ms: number) => Promise<void>, pollMs?: number, waitMs?: number }} o */
+export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 500, waitMs = WAIT_MS }) {
+  const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
+  return {
+    /**
+     * Put a call to the owner. Refused (with plain words) when it can't be shown whole, or too many are waiting.
+     * @returns {Promise<{ id: string }|{ refused: string }>}
+     */
+    async request({ userId, botId, runId, connectionId, grantId, tool, args, connection }) {
+      const argsJson = JSON.stringify(args);
+      if (cardText({ tool, args: JSON.parse(argsJson), bot: 'Your bot', connection }) === null) return { refused: "That call is too long or too complicated to show you in full, so it was not asked. Try a smaller one." };
+      const [row] = await rows(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, expires_at)
+        SELECT $1, $2, $3, $4, $5, $6, $7, $9, now() + $8 * interval '1 millisecond'
+        WHERE (SELECT count(*) FROM tool_approvals WHERE user_id = $1 AND status = 'pending') < ${MAX_PENDING}
+          AND (SELECT count(*) FROM tool_approvals WHERE bot_id = $2 AND status = 'pending') < ${MAX_PENDING_BOT} RETURNING id`,
+      [userId, botId, runId, connectionId, grantId, tool, argsJson, waitMs, hashOf(tool, argsJson)]);
+      return row ? { id: row.id } : { refused: 'Too many calls are waiting for your answer already. Answer or decline them first.' };
+    },
+
+    /**
+     * Until the owner answers, it expires, or `live()` says the run or tool is gone.
+     * @returns {Promise<'approved'|'declined'|'expired'|'cancelled'>}
+     */
+    async wait(id, live = async () => true) {
+      for (;;) {
+        const [r] = await rows('SELECT status, expires_at < now() AS late FROM tool_approvals WHERE id = $1', [id]);
+        if (!r) return 'cancelled';
+        if (r.status !== 'pending') return r.status;
+        if (r.late) { await rows("UPDATE tool_approvals SET status = 'expired' WHERE id = $1 AND status = 'pending'", [id]); continue; }
+        if (!await live()) { await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE id = $1 AND status = 'pending'", [id]); continue; }
+        await sleep(pollMs);
+      }
+    },
+
+    /** Use an approval, once. @returns {Promise<{ tool: string, args: object }|null>} the stored text, parsed; null if it can't be used (again, or now) */
+    async consume(id) {
+      const [r] = await rows("UPDATE tool_approvals SET status = 'consumed', consumed_at = now() WHERE id = $1 AND status = 'approved' AND expires_at > now() RETURNING tool, args_json, digest", [id]);
+      // The stored text must still be what was approved.
+      return r && hashOf(r.tool, r.args_json) === r.digest ? { tool: r.tool, args: JSON.parse(r.args_json) } : null;
+    },
+
+    /**
+     * A press. Only the owner, only on the card that was sent for it, only while pending: otherwise nothing changes.
+     * @returns {Promise<'approved'|'declined'|'over'|null>} null: not theirs, or not that card
+     */
+    async decide({ userId, id, yes, message }) {
+      const [r] = await rows(`UPDATE tool_approvals SET status = CASE WHEN $3 THEN 'approved' ELSE 'declined' END, decided_at = now()
+        WHERE id = $1 AND user_id = $2 AND status = 'pending' AND expires_at > now() AND card_ref IS NOT NULL
+          AND card_ref->>'channelId' = $4 AND card_ref->>'messageId' = $5 RETURNING status`, [id, userId, yes, String(message?.channelId ?? ''), String(message?.messageId ?? '')]);
+      if (r) return r.status;
+      const [mine] = await rows("SELECT 1 FROM tool_approvals WHERE id = $1 AND user_id = $2 AND card_ref->>'channelId' = $3 AND card_ref->>'messageId' = $4", [id, userId, String(message?.channelId ?? ''), String(message?.messageId ?? '')]);
+      return mine ? 'over' : null;
+    },
+
+    /** The call was sent (or not). Until this is written an approval that was used counts as unknown. */
+    finish: (id, outcome) => rows("UPDATE tool_approvals SET outcome = $2 WHERE id = $1 AND status = 'consumed' AND outcome IS NULL", [id, outcome]),
+    /** A restarted service has no one waiting: what was pending or approved but unused ends, and a call that was sent without a receipt is unknown. Presses after it fail closed. */
+    async endAll() {
+      await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE status IN ('pending', 'approved')");
+      await rows("UPDATE tool_approvals SET outcome = 'unknown' WHERE status = 'consumed' AND outcome IS NULL");
+    },
+    async expire() { await rows("UPDATE tool_approvals SET status = 'expired' WHERE status = 'pending' AND expires_at < now()"); },
+    async cancelRun(runId) { await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE run_id = $1 AND status IN ('pending', 'approved')", [runId]); },
+
+    /** For the worker: the next card to send, with where and what. */
+    async takeCard() {
+      const [r] = await rows(`UPDATE tool_approvals a SET card_after = now() + interval '1 minute', card_tries = card_tries + 1
+        WHERE a.id = (SELECT p.id FROM tool_approvals p JOIN users u ON u.id = p.user_id AND u.deleting_at IS NULL
+          WHERE p.status = 'pending' AND p.card_ref IS NULL AND p.card_after <= now() AND p.card_tries < 5 AND p.expires_at > now()
+          ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
+        RETURNING a.id, a.card_tries AS try, a.tool, a.args_json,
+          (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
+          (SELECT jsonb_build_object('name', c.name, 'host', c.host) FROM connections c WHERE c.id = a.connection_id) AS connection,
+          (SELECT jsonb_agg(jsonb_build_object('surface', i.surface, 'workspaceId', i.workspace_id, 'externalUserId', i.external_user_id) ORDER BY i.created_at, i.id)
+             FROM identities i WHERE i.user_id = a.user_id) AS "to"`);
+      if (!r) return null;
+      return { id: r.id, try: r.try, to: r.to ?? [], text: cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection ?? { name: '?', host: '?' } }), buttons: cardButtons(r.id) };
+    },
+    /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
+    stillToSend: async ({ id, try: n }) => (await rows("SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now()", [id, n])).length > 0,
+    /** The card is out. Only if it still counts: it may already have been answered, or ended, while the chat service made us wait. */
+    cardSent: async (id, surface, ref) => (await rows("UPDATE tool_approvals SET card_surface = $2, card_ref = $3 WHERE id = $1 AND card_ref IS NULL RETURNING id", [id, surface, JSON.stringify(ref)])).length > 0,
+
+    /** Cards whose request is over but still show buttons. @returns {Promise<{ id: string, surface: string, ref: object, status: string }[]>} */
+    async toClose() {
+      return (await rows("SELECT id, card_surface AS surface, card_ref AS ref, status FROM tool_approvals WHERE card_ref IS NOT NULL AND card_closed_at IS NULL AND status IN ('expired', 'cancelled', 'consumed', 'declined', 'approved') AND (status <> 'approved' OR consumed_at IS NOT NULL OR expires_at < now()) LIMIT 20"));
+    },
+    closed: (id) => rows('UPDATE tool_approvals SET card_closed_at = now() WHERE id = $1', [id]),
+    /** Old rows go. */
+    sweep: () => rows("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days'"),
+  };
+}
+
+/** What a card says when it is over. */
+export const ENDED = {
+  approved: "Allowed. It's being sent, once.",
+  consumed: 'Allowed. It was sent once.',
+  declined: 'Declined. Nothing was sent.',
+  expired: 'No answer in time. Nothing was sent.',
+  cancelled: 'That request ended before you answered. Nothing was sent.',
+  over: 'That request is over. Nothing was sent.',
+};
+
+/**
+ * The relay's approve hook: ask, wait, then use the approval once and hand back the stored text to send.
+ * @param {{ approvals: ReturnType<typeof createApprovals>, log?: Function }} o
+ */
+export function approveHook({ approvals, log = () => {} }) {
+  const SAID = { declined: 'The person declined. Nothing was sent.', expired: 'The person did not answer in time. Nothing was sent.', cancelled: 'The request ended before it was answered. Nothing was sent.' };
+  return async ({ userId, botId, runId, grantId, connection, tool, args, live }) => {
+    const asked = await approvals.request({ userId, botId, runId, grantId, connectionId: connection.id, tool, args, connection });
+    if (asked.refused) return { ok: false, message: asked.refused };
+    const status = await approvals.wait(asked.id, live);
+    log('relay approval', { approval: asked.id, status });
+    if (status !== 'approved') return { ok: false, message: SAID[status] ?? SAID.cancelled };
+    const used = await approvals.consume(asked.id);
+    return used ? { ok: true, tool: used.tool, args: used.args, approval: asked.id, done: (outcome) => approvals.finish(asked.id, outcome) } : { ok: false, message: SAID.cancelled };
+  };
+}

@@ -1,6 +1,6 @@
 // The parts that work on people's machines, put together from the settings. archie web and the worker share them.
 import { allowList } from '@archie/core';
-import { createConnections, createGrants, createRelay } from '@archie/connectors';
+import { approveHook, createApprovals, createConnections, createGrants, createRelay } from '@archie/connectors';
 import { inspectToken } from '@archie/discord';
 import { createArchilApi, createPgLocks, createPgRoom, createPgStore, createProvisioner } from '@archie/provision';
 import { isInvited } from './access.js';
@@ -27,6 +27,9 @@ export async function createMachines({ config, env, db, log }) {
   const discordApps = createDiscordApps({ db, vault: discordVault, attach: env.ARCHIE_ISOLATED === 'proven', inspect: inspectToken, reserved: { appIds: config.discord.appId ? [String(config.discord.appId)] : [] }, log });
   // The tool relay: a run reaches a tool only through it. Grants are made by the provisioner (a later step); until then nothing passes and the route is off (ARCHIE_RELAY=on, set at the cut-over).
   const grants = createGrants({ db });
-  const relay = vault && env.ARCHIE_RELAY === 'on' ? createRelay({ grants, key: (row) => connections.key(row), log }) : null;
+  // Nothing is waiting after a restart: what was pending or approved but unused ends, and presses on those cards fail closed.
+  const approvals = createApprovals({ db });
+  const relay = vault && env.ARCHIE_RELAY === 'on' ? createRelay({ grants, key: (row) => connections.key(row), approve: approveHook({ approvals, log }), log }) : null;
+  if (relay) await approvals.endAll();
   return { vault, discordVault, provisioner, connections, discordApps, grants, relay, onboarding: createOnboarding({ db, provisioner, vault, log }) };
 }

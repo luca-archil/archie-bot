@@ -16,7 +16,7 @@ export const refuseCalls = async () => ({ ok: false, message: "That needs the pe
  * @param {{ check: Function }} o.grants
  * @param {(row: object) => Promise<string|null>} o.key  the tool's key, from the vault
  * @param {(url: string, o: object) => Promise<{ status: number, headers: object, messages: string[] }>} [o.post]
- * @param {(call: { userId: string, botId: string, runId: string, connection: object, tool: string, args: object, body: string }) => Promise<{ ok: boolean, message?: string }>} [o.approve]
+ * @param {(call: { userId: string, botId: string, runId: string, grantId: string, connection: object, tool: string, args: object, live: () => Promise<boolean> }) => Promise<{ ok: boolean, message?: string, tool?: string, args?: object }>} [o.approve]
  */
 export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, log = () => {} }) {
   const sessions = new Map(); // grant -> Promise<{ id: string|null }>: our own session with the tool for this run; never the bot's
@@ -120,14 +120,20 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       const { name, arguments: args = {} } = m.params;
       if (Object.keys(m.params).some((k) => !['name', 'arguments'].includes(k)) || typeof name !== 'string' || !name || name.length > 128
         || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refused(-32602, 'bad params', id);
-      const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, connection: row.connection, tool: name, args, body });
+      const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, grantId: row.grantId, connection: row.connection, tool: name, args,
+        live: async () => Boolean(await grants.check(token)) });
       if (!ok.ok) {
+        if (!await grants.check(token)) return { status: 401, json: { error: 'no' } };
         log('relay', { grant: row.grantId, call: 'declined' });
         return reply({ isError: true, content: [{ type: 'text', text: clip(ok.message, 300) }] });
       }
       // An approval can take minutes: the run and the tool must still be the ones it was for.
       if (!await grants.check(token)) return { status: 401, json: { error: 'no' } };
-      const a = await forward(row, { method: 'tools/call', params: { name, arguments: args } });
+      // What is sent is the approved copy, as it was stored: never the request again.
+      // If it throws, the tool may have taken the call: that is recorded as unknown, and it is never sent again.
+      const a = await forward(row, { method: 'tools/call', params: { name: ok.tool ?? name, arguments: ok.args ?? args } })
+        .catch(async (e) => { await ok.done?.('unknown').catch(() => {}); throw e; });
+      await ok.done?.(a.error ? 'failed' : 'sent').catch(() => {});
       log('relay', { grant: row.grantId, call: a.error ? 'error' : 'done' });
       return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: a.error } } : reply(a.result);
     } catch (err) {

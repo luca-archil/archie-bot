@@ -1,0 +1,46 @@
+// The cards that ask a person before a bot's tool call goes out, and the closing of them when the request is over.
+// The call itself waits in the web service (the relay); this only delivers and tidies the card. See packages/connectors/src/relay/approvals.js.
+import { createApprovals, ENDED } from '@archie/connectors';
+
+const EVERY_MS = 10_000;
+
+/** @type {import('@archie/core').CreateStep} */
+export default function createToolCardsStep({ db, surfaces, log, allowed }) {
+  const approvals = createApprovals({ db });
+  let busy = null;
+  let at = 0;
+
+  async function deliver() {
+    for (let f; (f = await approvals.takeCard());) {
+      const to = f.to.find((who) => surfaces[who.surface] && allowed(who));
+      if (!to || !f.text) continue;
+      const check = async () => { if (!await approvals.stillToSend(f)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
+      try {
+        // The person's own id, never a channel: the card is a direct message.
+        const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, externalUserId: to.externalUserId }, f.text, f.buttons, { check });
+        if (!await approvals.cardSent(f.id, to.surface, ref)) await surfaces[to.surface].edit(ref, ENDED.over).catch(() => {});
+      } catch (err) { log('tool card not delivered', { approval: f.id, error: err.name }); }
+    }
+  }
+
+  async function close() {
+    await approvals.expire();
+    for (const c of await approvals.toClose()) {
+      try {
+        await surfaces[c.surface]?.edit(c.ref, ENDED[c.status] ?? ENDED.over);
+        await approvals.closed(c.id);
+      } catch (err) { log('tool card not closed', { approval: c.id, error: err.name }); }
+    }
+  }
+
+  return {
+    name: 'tool-cards',
+    async tick() {
+      if (busy || Date.now() < at) return;
+      at = Date.now() + EVERY_MS / 5;
+      busy = (async () => { await deliver(); await close(); await approvals.sweep(); })()
+        .catch((err) => log('tool cards failed', { error: err.name }))
+        .finally(() => { busy = null; });
+    },
+  };
+}

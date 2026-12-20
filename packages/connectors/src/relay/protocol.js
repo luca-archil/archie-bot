@@ -60,7 +60,13 @@ export function strictJson(text) {
     i += m[0].length;
     const n = JSON.parse(m[0]);
     // A number that would lose digits or overflow is not what was written: refused, so what is shown is what is sent.
-    if (typeof n === 'number' && (!Number.isFinite(n) || (/^-?\d+$/.test(m[0]) && !Number.isSafeInteger(n)))) bad();
+    if (typeof n === 'number') {
+      const plainInt = /^-?\d+$/.test(m[0]);
+      const mantissa = m[0].split(/[eE]/)[0].replace(/^-/, '').replace('.', '').replace(/^0+/, '').replace(/0+$/, '');
+      if (!Number.isFinite(n)) bad();
+      if (mantissa && n === 0) bad(); // underflow: not zero as written
+      if (plainInt ? !Number.isSafeInteger(n) : mantissa.length > 15) bad(); // more digits than a double keeps: not what was written
+    }
     return n;
   }
   function string() {
