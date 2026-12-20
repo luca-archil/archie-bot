@@ -38,7 +38,6 @@ export const wording = {
   enable: (bot) => ['/api/connections/enable', { name: 'notebook', bot }],
   // The tool relay, steps 2 and 3 (notes/plan/tool-relay-design.md; button names from apps/gateway/src/presses/tool.js and the card).
   relay: { at: '/relay/v1', allow: 'Allow once', decline: 'Decline', env: { ARCHIE_RELAY: 'on' } },
-  // Discord own-app channels (notes/plan/channels-plan.md): the owner approves a channel for one bot.
   deleteAccount: ['/api/account/delete', (chats) => ({ confirm: 'delete my account', chats })],
   deleting: /Your account is being deleted/,
   gone: /Your archie account is gone\./,
