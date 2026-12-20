@@ -154,6 +154,9 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt });
     },
 
+    /** The tool's key, for the relay to add to its own requests. A row as the relay checked it. */
+    async key(row) { return row.auth === 'none' ? null : access(row); },
+
     /** Let one of their bots use it, or stop that. */
     async allow(userId, name, botName, on) {
       const t = await tool(userId, name);
