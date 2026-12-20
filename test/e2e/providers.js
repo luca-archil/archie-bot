@@ -84,7 +84,71 @@ function createFakeDiscord() {
   let sequence = 0;
   let sockets;
   let address;
+  const apps = new Map(); // bot token -> an app somebody made for one bot: its own name, messages and live connection
   const discord = {
+    apps,
+    /**
+     * A bot's own Discord app (what a person makes in Discord's developer portal): a token, an app, a bot user, its own
+     * live connection and its own messages. Everything the app sent is in `messages`, with the channel it went to.
+     */
+    addApp({ appId, botUserId, name = 'Own app' }) {
+      const token = `own-${appId}-${randomBytes(12).toString('hex')}`;
+      const live2 = new Set();
+      const sent = [];
+      const calls = [];
+      const profiles = [];
+      const heard = new Set(); // ids of messages in channels: Discord has no channel by such an id, until a thread is made on it
+      const threads = new Map(); // a thread's id (the message it grew from) -> its channel
+      const app = {
+        token, appId, botUserId, name, messages: sent, calls, profiles, rejectToken: false, rejected: 0,
+        threads,
+        /** What the app said in a channel, including the threads it started there. */
+        saidIn: (channel, from = 0) => sent.slice(from).filter((m) => m.channel === channel || threads.get(m.channel) === channel),
+        get connected() { return live2.size > 0; },
+        get connections() { return live2.size; },
+        /** Discord stops accepting this token (reset in the portal): REST says 401 and a new connection is refused. */
+        revoke() { app.rejectToken = true; for (const ws of live2) ws.close(4004); },
+        send(d) { for (const ws of live2) ws.send(JSON.stringify({ op: 0, t: 'MESSAGE_CREATE', s: ++sequence, d })); return live2.size; },
+        /** A direct message to the bot from a person. */
+        dmFrom(user, content) {
+          return app.send({ id: String(++n), channel_id: `9${user}`, author: { id: user, username: `person${user}`, bot: false }, content, mentions: [], type: 0, timestamp: new Date().toISOString() });
+        },
+        /** A message in a server channel; mention: whether it names the bot (Discord only sends the words of those that do). */
+        inChannel(channel, user, content, { mention = true } = {}) {
+          heard.add(String(n + 1));
+          return app.send({ id: String(++n), channel_id: channel, guild_id: '400', author: { id: user, username: `person${user}`, bot: false },
+            content: mention ? `<@${botUserId}> ${content}` : content, mentions: mention ? [{ id: botUserId }] : [], type: 0, timestamp: new Date().toISOString() });
+        },
+        attach(ws) { live2.add(ws); ws.on('close', () => live2.delete(ws)); },
+        rest(req, path2, body2) {
+          if (app.rejectToken) { app.rejected += 1; return { status: 401, json: { message: '401: Unauthorized', code: 0 } }; }
+          calls.push([req.method, path2]);
+          if (path2 === 'users/@me' && req.method === 'GET') return { id: botUserId, username: name, bot: true };
+          if (path2 === 'applications/@me') return { id: appId, name, bot_public: false };
+          if (path2 === 'users/@me' && req.method === 'PATCH') { const b = JSON.parse(body2); profiles.push({ username: b.username, avatar: Boolean(b.avatar) }); return { id: botUserId }; }
+          if (path2 === 'gateway/bot' || path2 === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
+          if (path2 === 'users/@me/channels') return { id: `9${JSON.parse(body2).recipient_id}`, type: 1 };
+          const channel = /^channels\/(\d+)$/.exec(path2);
+          if (channel && req.method === 'GET') return threads.has(channel[1]) ? { id: channel[1], type: 11, parent_id: threads.get(channel[1]) } : /^9/.test(channel[1]) ? { id: channel[1], type: 1 } : { id: channel[1], type: 0, guild_id: '400' };
+          const thread = /^channels\/(\d+)\/messages\/(\d+)\/threads$/.exec(path2);
+          if (thread && req.method === 'POST') { threads.set(thread[2], thread[1]); return { status: 201, json: { id: thread[2], type: 11, parent_id: thread[1] } }; }
+          const unknown = /^channels\/(\d+)\//.exec(path2);
+          if (unknown && heard.has(unknown[1]) && !threads.has(unknown[1]) && !/\/threads$/.test(path2)) return { status: 404, json: { message: 'Unknown Channel', code: 10003 } };
+          if (/^channels\/\d+\/typing$/.test(path2) && req.method === 'POST') return { status: 204, raw: '' };
+          const m = /^channels\/(\d+)\/messages(?:\/(\d+))?$/.exec(path2);
+          if (!m) return null;
+          const { content } = JSON.parse(body2);
+          if (content.length > 2000) return { status: 400, json: { message: 'Must be 2000 or fewer in length.' } };
+          if (req.method === 'POST') { const one = { channel: m[1], id: String(++n), text: content, edits: [] }; sent.push(one); return { id: one.id, channel_id: m[1] }; }
+          const one = sent.find((x) => x.id === m[2]);
+          if (!one) return { status: 404, json: { message: 'Unknown Message' } };
+          one.edits.push(content); one.text = content;
+          return { id: one.id, channel_id: m[1] };
+        },
+      };
+      apps.set(token, app);
+      return app;
+    },
     appId: '4000', clientSecret: randomBytes(12).toString('hex'), botToken: `discord-${randomBytes(12).toString('hex')}`, messages,
     publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
     get connected() { return live.size > 0; },
@@ -108,6 +172,14 @@ function createFakeDiscord() {
       // The answer to a command: no bot token, as the command's own token is in the address.
       const hook = /^webhooks\/(\d+)\/(\w+)\/messages\/@original$/.exec(path);
       if (hook && req.method === 'PATCH' && hook[1] === discord.appId && asked.has(hook[2])) { answers.set(hook[2], JSON.parse(body).content); return { id: String(++n) }; }
+      if (req.headers.authorization === `Bot ${discord.botToken}` && req.method === 'GET') {
+        if (path === 'users/@me') return { id: discord.appId, username: 'archie', bot: true };
+        if (path === 'applications/@me') return { id: discord.appId, name: 'archie', bot_public: true };
+      }
+      const own = discord.apps.get(String(req.headers.authorization ?? '').replace(/^Bot /, ''));
+      if (own) return own.rest(req, path, body);
+      // A token Discord does not know: refused, as it does (a person pasting a wrong token is a case, not a stand-in gap).
+      if (/^Bot /.test(req.headers.authorization ?? '') && req.headers.authorization !== `Bot ${discord.botToken}`) return { status: 401, json: { message: '401: Unauthorized', code: 0 } };
       if (req.headers.authorization !== `Bot ${discord.botToken}`) return null;
       if (path === `applications/${discord.appId}/commands` && req.method === 'POST') return { id: '1', ...JSON.parse(body) };
       if (path === 'gateway/bot' || path === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
@@ -133,7 +205,14 @@ function createFakeDiscord() {
         ws.on('message', (data) => {
           const { op, d } = JSON.parse(data);
           if (op === 1) ws.send(JSON.stringify({ op: 11 }));
-          if (op === 2 && d.token !== discord.botToken) ws.close(4004);
+          const own = op === 2 ? apps.get(d.token) : null;
+          if (own && !own.rejectToken) {
+            ws.send(JSON.stringify({ op: 0, s: ++sequence, t: 'READY', d: { v: 10, user: { id: own.botUserId }, session_id: `own-${own.appId}`, resume_gateway_url: `${address.replace('http:', 'ws:')}/discord-live`, guilds: [], application: { id: own.appId } } }));
+            own.attach(ws);
+          } else if (op === 6 && [...apps.values()].some((a) => String(d?.session_id) === `own-${a.appId}`)) {
+            const a = [...apps.values()].find((x) => String(d.session_id) === `own-${x.appId}`);
+            if (a.rejectToken) ws.close(4004); else { ws.send(JSON.stringify({ op: 0, s: ++sequence, t: 'RESUMED', d: {} })); a.attach(ws); }
+          } else if (op === 2 && d.token !== discord.botToken) ws.close(4004);
           else if (op === 2 || op === 6) {
             ws.send(JSON.stringify({ op: 0, s: ++sequence, ...(op === 6 ? { t: 'RESUMED', d: {} }
               : { t: 'READY', d: { v: 10, user: { id: discord.appId }, session_id: 'e2e', resume_gateway_url: `${address.replace('http:', 'ws:')}/discord-live`, guilds: [], application: { id: discord.appId } } }) }));
