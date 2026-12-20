@@ -29,3 +29,31 @@ test('without a relay the route is not there', async (t) => {
   const post = await serve(t, null);
   assert.equal((await post({ headers: { authorization: `Bearer ${TOKEN}` } })).status, 404);
 });
+
+test('a request that is being answered is not gone, and one whose client hung up is', async (t) => {
+  const states = [];
+  let hold;
+  const web = createWeb({ db: { query: async () => ({ rows: [] }) }, origin: 'https://archie.test', oauth: {}, onboarding: {},
+    relay: { admit: async () => true, handle: async ({ body, gone }) => {
+      const before = gone();
+      if (body === '{"wait":1}') await new Promise((r) => { hold = r; });
+      await new Promise((r) => setTimeout(r, 30));
+      states.push({ body, before, after: gone() });
+      return { status: 200, json: { jsonrpc: '2.0', id: 1, result: {} } };
+    } } });
+  await new Promise((r) => web.listen(0, '127.0.0.1', r));
+  t.after(() => web.close());
+  const url = `http://127.0.0.1:${web.address().port}/relay/v1`;
+  const headers = { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` };
+  assert.equal((await fetch(url, { method: 'POST', headers, body: '{"normal":1}' })).status, 200);
+  assert.deepEqual(states[0], { body: '{"normal":1}', before: false, after: false }, 'the body was read and nobody left');
+  const ctl = new AbortController();
+  const hung = fetch(url, { method: 'POST', headers, body: '{"wait":1}', signal: ctl.signal }).catch(() => {});
+  await new Promise((r) => setTimeout(r, 100));
+  ctl.abort();
+  await hung;
+  await new Promise((r) => setTimeout(r, 100));
+  hold();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(states[1], { body: '{"wait":1}', before: false, after: true }, 'the client hung up while it waited');
+});
