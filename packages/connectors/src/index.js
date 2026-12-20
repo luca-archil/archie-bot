@@ -3,3 +3,5 @@ export { createConnections, MAX_TOOLS } from './connections.js';
 export { ToolError, toolUrl } from './address.js';
 export { PRESETS } from './presets.js';
 export { safeFetch } from './safe-fetch.js';
+export { createGrants } from './relay/grants.js';
+export { createRelay } from './relay/relay.js';

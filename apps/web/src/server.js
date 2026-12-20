@@ -60,7 +60,7 @@ function cookies(req) {
  * @param {{ db: object, origin: string, oauth: object, onboarding: object, allowed?: (who: { surface: string, externalUserId: string }) => boolean, api?: Record<string, import('@archie/core').ApiHandler>, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
  *   allowed: allowList() in packages/core; without it, nobody
  */
-export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, relay = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS }) {
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
     'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
@@ -190,6 +190,23 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       return account ? send(res, 200, { id: account.id, surface: account.surface, name: offer.name }) : send(res, 409, { error: 'offer_over' });
     }
     if (req.method !== 'POST') return send(res, 404, { error: 'not_found' });
+    // The tool relay: from a bot's sandbox, with a grant and no cookie. Everything else about the request is the relay's to check.
+    if (at === 'POST /relay/v1') {
+      if (!relay) return send(res, 404, { error: 'not_found' });
+      const auth = /^Bearer ([\w-]{43})$/.exec(req.headers.authorization ?? '');
+      if (!/^application\/json(;|$)/i.test(req.headers['content-type'] ?? '')) return send(res, 415, { error: 'bad_request' });
+      const parts = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 256 * 1024) { req.destroy(); return undefined; }
+        parts.push(chunk);
+      }
+      const body = Buffer.concat(parts).toString('utf8');
+      const out = await relay.handle({ token: auth?.[1], body });
+      if (!out.json) { res.writeHead(out.status, headers); return res.end(); }
+      return send(res, out.status, out.json);
+    }
     if (req.headers.origin !== origin) return send(res, 403, { error: 'bad_request' });
     if (at === 'POST /api/connect') {
       const started = await startSignIn(db, (await json(req)).token);

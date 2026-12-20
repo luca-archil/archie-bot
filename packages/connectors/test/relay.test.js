@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { migrateUp } from '@archie/db';
+import { openTestDb } from '../../db/test/helpers.js';
+import { createConnections, createGrants, createRelay } from '../src/index.js';
+import { events } from '../src/relay/upstream.js';
+import { readRequest, strictJson } from '../src/relay/protocol.js';
+import { fakeTool } from './fake-tool.js';
+
+const back = { redirectUri: 'https://archie.test/tools/back' };
+const KEYED = { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' };
+
+/** A tool that speaks MCP over POST, as answers: it counts what it was sent and can lie. */
+function fakeServer() {
+  const s = { calls: [], session: 'sess-1', mode: 'json', status: null, tools: [{ name: 'read_note', description: 'reads', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }] };
+  s.post = async (url, { headers, body }) => {
+    const m = JSON.parse(body);
+    s.calls.push({ url, headers, m });
+    if (s.status) return { status: s.status, headers: {}, messages: [''] };
+    if (m.method === 'notifications/initialized') return { status: 202, headers: {}, messages: [''] };
+    let message;
+    if (m.method === 'initialize') message = { jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'x' } } };
+    else if (m.method === 'tools/list') message = { jsonrpc: '2.0', id: m.id, result: { tools: s.tools } };
+    else if (m.method === 'tools/call') message = { jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'ok' }] } };
+    else message = { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'no' } };
+    const out = [];
+    if (s.mode === 'lies') out.push(JSON.stringify({ jsonrpc: '2.0', id: 9999, method: 'sampling/createMessage', params: {} }), JSON.stringify({ jsonrpc: '2.0', id: 12345, result: { fake: true } }));
+    out.push(JSON.stringify(message));
+    return { status: 200, headers: m.method === 'initialize' ? { 'mcp-session-id': s.session } : {}, messages: out };
+  };
+  return s;
+}
+
+async function setup(t, { approve } = {}) {
+  const db = await openTestDb();
+  t.after(() => db.close());
+  await migrateUp(db);
+  const w = { db, sealed: new Map(), tool: fakeTool(), server: fakeServer() };
+  w.vault = { get: async (k) => w.sealed.get(k) ?? null, set: async (k, v, { allowed }) => { if (!await allowed()) return false; w.sealed.set(k, v); return true; }, delete: async (k) => { w.sealed.delete(k); } };
+  w.c = createConnections({ db, vault: w.vault, open: async () => true, fetch: w.tool.fetch, apply: async () => {} });
+  w.grants = createGrants({ db });
+  w.relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), post: w.server.post, ...(approve ? { approve } : {}) });
+  const person = async (name) => {
+    const { rows: [u] } = await db.query('INSERT INTO users (display_name) VALUES ($1) RETURNING id', [name]);
+    const bots = {};
+    for (const b of ['scout', 'writer']) bots[b] = (await db.query('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [u.id, b])).rows[0].id;
+    return { id: u.id, bots };
+  };
+  w.sam = await person('Sam');
+  w.kim = await person('Kim');
+  await w.c.add(w.sam.id, KEYED, back);
+  await w.c.allow(w.sam.id, 'keyed', 'scout', true);
+  w.conn = (await db.query("SELECT id FROM connections WHERE user_id = $1 AND name = 'keyed'", [w.sam.id])).rows[0].id;
+  w.run = async (who, bot, status = 'running') => (await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status) VALUES ($1, $2, 'message', $3) RETURNING id", [who.id, who.bots[bot], status])).rows[0].id;
+  w.runId = await w.run(w.sam, 'scout');
+  w.mint = async (o = {}) => (await w.grants.mint({ userId: w.sam.id, botId: w.sam.bots.scout, runId: w.runId, connectionId: w.conn, ...o }))?.token;
+  w.say = (token, message) => w.relay.handle({ token, body: typeof message === 'string' ? message : JSON.stringify(message) });
+  w.token = await w.mint();
+  return w;
+}
+const rpc = (method, params, id = 1) => ({ jsonrpc: '2.0', id, method, params });
+
+test('a grant gets a bot the tool list through archie; the tool sees archie\'s key and none of the bot\'s', async (t) => {
+  const w = await setup(t);
+  assert.ok(w.token);
+  assert.equal((await w.say(w.token, rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'bot' } }))).json.result.serverInfo.name, 'archie-relay');
+  const list = await w.say(w.token, rpc('tools/list', {}, 2));
+  assert.equal(list.status, 200);
+  assert.deepEqual(list.json.result.tools.map((x) => x.name), ['read_note']);
+  assert.equal(list.json.result.tools[0].annotations, undefined, 'the tool\'s own labels are not passed on');
+  for (const c of w.server.calls) {
+    assert.equal(c.url, KEYED.url);
+    assert.equal(c.headers.authorization, 'Bearer key-of-sam');
+    assert.notEqual(c.headers.authorization, `Bearer ${w.token}`);
+  }
+  assert.ok(w.server.calls.filter((c) => c.m.method === 'tools/list').every((c) => c.headers['mcp-session-id'] === 'sess-1'));
+});
+
+test('no grant, a wrong one or a grant of another run is turned away alike, and nothing reaches the tool', async (t) => {
+  const w = await setup(t);
+  for (const token of [undefined, '', 'x', 'A'.repeat(43), `${w.token}A`]) assert.deepEqual(await w.say(token, rpc('tools/list', {})), { status: 401, json: { error: 'no' } });
+  assert.equal(w.server.calls.length, 0);
+});
+
+test('a grant ends with the run, the bot\'s access, the connection, a new key, the bot or the account', async (t) => {
+  const ends = {
+    'the run ends': (w) => w.db.query("UPDATE runs SET status = 'succeeded', finished_at = now() WHERE id = $1", [w.runId]),
+    'the tool is taken off the bot': (w) => w.c.allow(w.sam.id, 'keyed', 'scout', false),
+    'the tool is disconnected': (w) => w.c.remove(w.sam.id, 'keyed'),
+    'the key is replaced': (w) => w.c.add(w.sam.id, { ...KEYED, key: 'newer-key' }, back),
+    'the bot is deleted': (w) => w.db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.sam.bots.scout]),
+    'the account is being deleted': (w) => w.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.sam.id]),
+    'it expires': (w) => w.db.query("UPDATE relay_grants SET expires_at = now() - interval '1 second'"),
+    'it is revoked': (w) => w.grants.revokeRun(w.runId),
+  };
+  for (const [why, end] of Object.entries(ends)) {
+    const w = await setup(t);
+    assert.equal((await w.say(w.token, rpc('tools/list', {}))).status, 200, why);
+    await end(w);
+    assert.equal((await w.say(w.token, rpc('tools/list', {}))).status, 401, why);
+  }
+});
+
+test('a grant is only made for a running run, a tool the bot may use, and the right owner', async (t) => {
+  const w = await setup(t);
+  const later = await w.run(w.sam, 'scout', 'queued');
+  assert.equal(await w.mint({ runId: later }), undefined, 'not running');
+  assert.equal(await w.mint({ botId: w.sam.bots.writer, runId: await w.run(w.sam, 'writer') }), undefined, 'not on for that bot');
+  assert.equal(await w.mint({ userId: w.kim.id }), undefined, 'not Kim\'s');
+  const second = await w.mint();
+  assert.equal((await w.say(w.token, rpc('tools/list', {}))).status, 401, 'a new grant for the same run and tool takes the old one away');
+  assert.equal((await w.say(second, rpc('tools/list', {}))).status, 200);
+});
+
+test('a call is declined unless the approval says yes to exactly it; only the name and arguments go on', async (t) => {
+  const w = await setup(t);
+  const declined = await w.say(w.token, rpc('tools/call', { name: 'write_note', arguments: { text: 'hi' } }));
+  assert.equal(declined.json.result.isError, true);
+  assert.equal(w.server.calls.filter((c) => c.m.method === 'tools/call').length, 0, 'the tool was never asked');
+  const seen = [];
+  const v = await setup(t, { approve: async (call) => { seen.push(call); return { ok: true }; } });
+  const done = await v.say(v.token, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'write_note', arguments: { text: 'hi' } } });
+  assert.deepEqual(done.json.result.content, [{ type: 'text', text: 'ok' }]);
+  const sent = v.server.calls.find((c) => c.m.method === 'tools/call').m;
+  assert.deepEqual(sent.params, { name: 'write_note', arguments: { text: 'hi' } });
+  assert.equal(seen[0].userId, v.sam.id);
+  assert.equal(seen[0].botId, v.sam.bots.scout);
+});
+
+test('only a short list of single, clear messages goes through', async (t) => {
+  const w = await setup(t);
+  const bad = [
+    JSON.stringify([rpc('tools/list', {})]),                                   // a batch
+    '{"jsonrpc":"2.0","id":1,"id":2,"method":"tools/list"}',                  // two ids
+    '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"__proto__":{}}}',
+    JSON.stringify({ ...rpc('tools/list', {}), extra: 1 }),
+    JSON.stringify(rpc('resources/read', {})),                                // not a method we pass
+    JSON.stringify(rpc('sampling/createMessage', {})),
+    JSON.stringify(rpc('tools/list', {}, 1.5)),
+    JSON.stringify(rpc('tools/list', {}, null)),
+    JSON.stringify({ jsonrpc: '2.0', method: 'tools/list' }),                 // a request without an id
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'notifications/initialized' }),
+    JSON.stringify(rpc('tools/list', { cursor: 5 })),
+    JSON.stringify(rpc('tools/list', { other: 1 })),
+    JSON.stringify(rpc('tools/call', { name: 'x', arguments: [], more: 1 })),
+    JSON.stringify(rpc('tools/call', { name: 'x', arguments: [] })),
+    '{"jsonrpc":"2.0","id":1,"method":"tools/list"} trailing',
+    'not json',
+  ];
+  for (const body of bad) {
+    const r = await w.say(w.token, body);
+    assert.ok(r.json?.error, body);
+  }
+  assert.equal(w.server.calls.length, 0, 'none of it reached the tool');
+});
+
+test('what the tool sends back that we did not ask for is dropped', async (t) => {
+  const w = await setup(t);
+  w.server.mode = 'lies'; // a request of its own to us, and an answer to a question nobody asked, before the real one
+  const r = await w.say(w.token, rpc('tools/list', {}, 7));
+  assert.equal(r.json.id, 7);
+  assert.deepEqual(r.json.result.tools.map((x) => x.name), ['read_note']);
+});
+
+test('a tool that refuses the key, fails, or lost the session is reported plainly; a list is retried once, a call never', async (t) => {
+  const w = await setup(t);
+  w.server.status = 401;
+  const r = await w.say(w.token, rpc('tools/list', {}));
+  assert.match(r.json.error.message, /sign in/);
+  assert.ok(!JSON.stringify(r).includes('key-of-sam'));
+  w.server.status = 500;
+  assert.match((await w.say(w.token, rpc('tools/list', {}))).json.error.message, /failed|did not/);
+  w.server.status = null;
+  assert.equal((await w.say(w.token, rpc('tools/list', {}))).status, 200);
+  // the tool forgets the session
+  const post = w.server.post;
+  let forgot = 1;
+  const v = await setup(t, { approve: async () => ({ ok: true }) });
+  v.relay = createRelay({ grants: v.grants, key: (row) => v.c.key(row), approve: async () => ({ ok: true }),
+    post: async (url, o) => { const m = JSON.parse(o.body); if (m.method !== 'initialize' && m.method !== 'notifications/initialized' && forgot) { forgot -= 1; v.server.calls.push({ gone: true }); return { status: 404, headers: {}, messages: [''] }; } return v.server.post(url, o); } });
+  assert.equal((await v.say(v.token, rpc('tools/list', {}))).status, 200, 'restarted once, then answered');
+  forgot = 1;
+  const call = await v.say(v.token, rpc('tools/call', { name: 'x', arguments: {} }));
+  assert.ok(call.json.error, 'a call is not sent again after a lost session');
+  assert.equal(v.server.calls.filter((c) => c.m?.method === 'tools/call').length, 0);
+  void post;
+});
+
+test('strict JSON and the event stream reader', () => {
+  assert.deepEqual({ ...strictJson('{"a":[1,{"b":null}],"c":"x\\n"}') }.c, 'x\n');
+  assert.throws(() => strictJson('{"a":1,"a":2}'));
+  assert.throws(() => strictJson('['.repeat(40) + ']'.repeat(40)));
+  assert.throws(() => readRequest('[]'));
+  assert.deepEqual(events('event: message\ndata: {"a":1}\n\ndata: {"b":\ndata: 2}\n\n'), ['{"a":1}', '{"b":\n2}']);
+});
