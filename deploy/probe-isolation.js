@@ -14,7 +14,7 @@ const DROP = new URL('./drop.js', import.meta.url).pathname;
 /** @param {{ env: NodeJS.ProcessEnv, log: (line: string) => void }} o  @returns {Promise<boolean>} true only when every check passed */
 export async function runProbe({ env, log }) {
   const results = [];
-  const check = (name, ok) => { results.push(!!ok); log(`probe: ${ok ? 'PASS' : 'FAIL'} ${name}`); };
+  const check = (name, ok) => { results.push(!!ok); log(`probe: ${ok ? 'PASS' : 'FAIL'} ${name}`); return !!ok; };
   if (process.getuid?.() !== 0) { check('started as root', false); return false; }
   if (!env.ARCHIE_VAULT_FILE || !env.ARCHIE_DISCORD_FILE) { check('the data disk paths are set', false); return false; }
   const dir = join(dirname(env.ARCHIE_VAULT_FILE), `archie-probe-${randomBytes(4).toString('hex')}`);
@@ -28,6 +28,7 @@ export async function runProbe({ env, log }) {
     writeFileSync(join(backups, 'old.sql'), 'dummy');
     writeFileSync(join(backups, 'old.log'), 'dummy');
     chmodSync(dir, 0o755);
+    const groupChecks = [];
     await prepare({ env: { ARCHIE_VAULT_FILE: vault, ARCHIE_DISCORD_FILE: discord }, getuid: () => 0 });
     const st = (p) => { const s = statSync(p); return { uid: s.uid, gid: s.gid, mode: s.mode & 0o7777 }; };
     check('the data disk keeps owners', st(vault).uid === USERS.web.uid && st(discord).gid === GROUPS.discord);
@@ -39,15 +40,15 @@ export async function runProbe({ env, log }) {
       `import { drop, USERS } from '${ISOLATE}'; await drop(USERS['${name}']); const fs = await import('node:fs'); ${code}`], { timeout: 20_000 }).status;
     const read = (name, file) => as(name, `try { fs.readFileSync(${JSON.stringify(file)}); process.exit(0); } catch { process.exit(1); }`) === 0;
     const write = (name, file) => as(name, `try { fs.writeFileSync(${JSON.stringify(file)}, 'x'); process.exit(0); } catch { process.exit(1); }`) === 0;
-    check('gateway reads the Discord vault', read('gateway', discord));
-    check('gateway does not read the connector vault', !read('gateway', vault));
-    check('web reads both vaults', read('web', discord) && read('web', vault));
-    check('worker reads both vaults', read('worker', discord) && read('worker', vault));
-    check('gateway does not write the data directory', !write('gateway', join(dir, 'g')));
-    check('worker writes the data directory', write('worker', join(dir, 'w')));
+    groupChecks.push(check('gateway reads the Discord vault', read('gateway', discord)));
+    groupChecks.push(check('gateway does not read the connector vault', !read('gateway', vault)));
+    groupChecks.push(check('web reads both vaults', read('web', discord) && read('web', vault)));
+    groupChecks.push(check('worker reads both vaults', read('worker', discord) && read('worker', vault)));
+    groupChecks.push(check('gateway does not write the data directory', !write('gateway', join(dir, 'g'))));
+    groupChecks.push(check('worker writes the data directory', write('worker', join(dir, 'w'))));
     // When a group-based check failed, say why, and repeat the same three on the local disk as a control. Notes are not checks: they only
     // explain a FAIL (the error code the dropped program saw, and whether the same set-up works where groups are always honoured).
-    if (!results.slice(-6).every(Boolean)) {
+    if (!groupChecks.every(Boolean)) {
       const why = (name, op, file) => {
         const code = op === 'read' ? `fs.readFileSync(${JSON.stringify(file)})` : `fs.writeFileSync(${JSON.stringify(file)}, 'x')`;
         const r = spawnSync(process.execPath, ['--input-type=module', '-e',
