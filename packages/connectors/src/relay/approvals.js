@@ -100,6 +100,8 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
       if (!url) return { refused: 'That tool\'s address can\'t be shown in full, so the call was not asked. Nothing was sent.' };
       connection = { ...connection, url };
       if (cardText({ tool, args: JSON.parse(argsJson), bot: 'Your bot', connection }) === null) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
+      // Never to a conversation that was not the person's own: only to a direct message they started with archie (owner_dms).
+      if (!(await rows('SELECT 1 FROM owner_dms WHERE user_id = $1 LIMIT 1', [userId])).length) return { refused: 'There is nowhere safe to ask the person yet. Ask them to send archie a direct message once (any message), then try again. Nothing was sent.' };
       const [row] = await rows(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, expires_at, shown)
         SELECT $1, $2, $3, $4, $5, $6, $7, $9, now() + $8 * interval '1 millisecond', $10
         WHERE (SELECT count(*) FROM tool_approvals WHERE user_id = $1 AND status = 'pending') < ${MAX_PENDING}
@@ -134,12 +136,12 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
      * A press. Only the owner, only on the card that was sent for it, only while pending: otherwise nothing changes.
      * @returns {Promise<'approved'|'declined'|'over'|null>} null: not theirs, or not that card
      */
-    async decide({ userId, id, yes, message, surface, workspaceId }) {
+    async decide({ userId, id, yes, message, surface, workspaceId, actor }) {
       const [r] = await rows(`UPDATE tool_approvals SET status = CASE WHEN $3 THEN 'approved' ELSE 'declined' END, decided_at = now()
         WHERE id = $1 AND user_id = $2 AND status = 'pending' AND expires_at > now() AND card_ref IS NOT NULL
-          AND card_surface = $6 AND card_workspace = $7 AND card_ref->>'channelId' = $4 AND card_ref->>'messageId' = $5 RETURNING status`, [id, userId, yes, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? '')]);
+          AND card_surface = $6 AND card_workspace = $7 AND card_actor = $8 AND card_ref->>'channelId' = $4 AND card_ref->>'messageId' = $5 RETURNING status`, [id, userId, yes, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? '')]);
       if (r) return r.status;
-      const [mine] = await rows("SELECT status, outcome FROM tool_approvals WHERE id = $1 AND user_id = $2 AND card_surface = $5 AND card_workspace = $6 AND card_ref->>'channelId' = $3 AND card_ref->>'messageId' = $4", [id, userId, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? '')]);
+      const [mine] = await rows("SELECT status, outcome FROM tool_approvals WHERE id = $1 AND user_id = $2 AND card_surface = $5 AND card_workspace = $6 AND card_actor = $7 AND card_ref->>'channelId' = $3 AND card_ref->>'messageId' = $4", [id, userId, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? '')]);
       return mine ? endedKey(mine) ?? 'over' : null;
     },
 
@@ -166,15 +168,15 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
           ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
         RETURNING a.id, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
-          (SELECT jsonb_agg(jsonb_build_object('surface', i.surface, 'workspaceId', i.workspace_id, 'externalUserId', i.external_user_id) ORDER BY i.created_at, i.id)
-             FROM identities i WHERE i.user_id = a.user_id) AS "to"`);
+          (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id) ORDER BY d.verified_at DESC)
+             FROM owner_dms d WHERE d.user_id = a.user_id) AS "to"`);
       if (!r) return null;
       return { id: r.id, try: r.try, to: r.to ?? [], text: cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection }), buttons: cardButtons(r.id) };
     },
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
     stillToSend: async ({ id, try: n }) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}`, [id, n])).length > 0,
     /** The card is out. Only if it still counts: it may already have been answered, or ended, while the chat service made us wait. */
-    cardSent: async (id, n, surface, workspaceId, ref) => (await rows("UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_ref = $5 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now() RETURNING id", [id, n, surface, String(workspaceId ?? ''), JSON.stringify(ref)])).length > 0,
+    cardSent: async (id, n, { surface, workspaceId, actor }, ref) => (await rows("UPDATE tool_approvals SET card_surface = $3, card_workspace = $4, card_actor = $5, card_ref = $6 WHERE id = $1 AND card_tries = $2 AND card_ref IS NULL AND status = 'pending' AND expires_at > now() RETURNING id", [id, n, surface, String(workspaceId ?? ''), String(actor ?? ''), JSON.stringify(ref)])).length > 0,
 
     /** Cards whose request is over but still show buttons. @returns {Promise<{ id: string, surface: string, ref: object, status: string }[]>} */
     async toClose() {

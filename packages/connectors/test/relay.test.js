@@ -229,10 +229,13 @@ async function asked(t, o = {}) {
   const w = await setup(t, { approve: undefined });
   w.approvals = createApprovals({ db: w.db, pollMs: 5, waitMs: o.waitMs, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
   w.relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), post: (u, o) => w.server.post(u, o), approve: approveHook({ approvals: w.approvals }) });
+  await w.db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'USAM')", [w.sam.id]);
+  w.dm = () => w.db.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id) VALUES ($1, 'slack', 'T1', 'USAM', 'D1') ON CONFLICT DO NOTHING", [w.sam.id]);
+  await w.dm();
   w.pending = async () => (await w.db.query("SELECT * FROM tool_approvals WHERE status = 'pending'")).rows;
   w.waitFor = async () => { for (let i = 0; i < 200; i++) { const r = await w.pending(); if (r.length) return r[0]; await new Promise((x) => setTimeout(x, 5)); } throw new Error('nothing pending'); };
   /** What the worker does: take the card, "send" it. */
-  w.deliver = async () => { const c = await w.approvals.takeCard(); await w.approvals.cardSent(c.id, c.try, 'slack', 'T1', msg); return c; };
+  w.deliver = async () => { const c = await w.approvals.takeCard(); await w.approvals.cardSent(c.id, c.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM' }, msg); return c; };
   return w;
 }
 const callOf = (w, args = { title: 'Fix it', n: 1e21 }) => w.say(w.token, rpc('tools/call', { name: 'write_note', arguments: args }, 7));
@@ -247,13 +250,13 @@ test('a write waits for the owner, shows the exact arguments, goes once, and onl
   assert.match(card.text, /"title": "Fix it"/);
   assert.match(card.text, /write_note/);
   assert.equal(card.buttons.length, 2);
-  assert.equal(await w.approvals.decide({ userId: w.kim.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' }), null, 'not Kim\'s');
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: { channelId: 'D1', messageId: 'other' }, surface: 'slack', workspaceId: 'T1' }), null, 'not that card');
+  assert.equal(await w.approvals.decide({ userId: w.kim.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), null, 'not Kim\'s');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: { channelId: 'D1', messageId: 'other' }, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), null, 'not that card');
   assert.equal((await w.pending()).length, 1);
   assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T2' }), null, 'same ids, another workspace');
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'discord', workspaceId: 'T1' }), null, 'same ids, another service');
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' }), 'approved');
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1' }), 'approved', 'a second press changes nothing, and says it is being sent');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'discord', workspaceId: 'T1', actor: 'USAM' }), null, 'same ids, another service');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'approved');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'approved', 'a second press changes nothing, and says it is being sent');
   const r = await done;
   assert.equal(r.status, 200);
   assert.equal(sent(w).length, 1);
@@ -267,7 +270,7 @@ test('declined, unanswered, or ended by the run: nothing is sent', async (t) => 
   const w = await asked(t, { waitMs: 150 });
   let d = callOf(w);
   let row = await w.waitFor(); await w.deliver();
-  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1' });
+  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
   assert.equal((await d).json.result.isError, true);
   d = callOf(w);
   await w.waitFor();
@@ -276,7 +279,7 @@ test('declined, unanswered, or ended by the run: nothing is sent', async (t) => 
   row = await w.waitFor(); await w.deliver();
   await w.db.query("UPDATE runs SET status = 'succeeded', finished_at = now() WHERE id = $1", [w.runId]);
   assert.equal((await d).status, 401);
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' }), 'over');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'over');
   assert.equal(sent(w).length, 0);
 });
 
@@ -287,7 +290,7 @@ test('an answer that comes after the tool was changed sends nothing', async (t) 
   await w.c.add(w.sam.id, { ...KEYED, key: 'newer-key' }, back);
   assert.equal((await d).status, 401);
   assert.equal(sent(w).length, 0);
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' }), 'over');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'over');
 });
 
 test('what can\'t be shown whole is not asked; secrets are hidden; too many waiting are refused; a restart ends them', async (t) => {
@@ -318,7 +321,7 @@ test('a call whose answer never came back is unknown, and is not sent again', as
   w.server.post = async (url, o) => { if (JSON.parse(o.body).method === 'tools/call') throw new Error('socket closed'); return real(url, o); };
   const d = callOf(w);
   const row = await w.waitFor(); await w.deliver();
-  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' });
+  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
   await d;
   assert.equal((await w.db.query('SELECT outcome FROM tool_approvals WHERE id = $1', [row.id])).rows[0].outcome, 'unknown');
   assert.equal(await w.approvals.consume(row.id), null);
@@ -344,7 +347,7 @@ test('the last check before sending: past its deadline after use, or a gone clie
   const done = callOf(w);
   const row = await w.waitFor();
   await w.deliver();
-  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' });
+  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
   // The approval's time runs out between its use and the send.
   const real = w.approvals.consume;
   w.approvals.consume = async (id) => { const used = await real(id); await w.db.query("UPDATE tool_approvals SET expires_at = now() - interval '1 second' WHERE id = $1", [id]); return used; };
@@ -369,7 +372,7 @@ test('a card is delivered only for a live request, and only the latest try may r
   const first = await w.approvals.takeCard();
   await w.db.query("UPDATE tool_approvals SET card_after = now() WHERE id = $1", [row.id]);
   const second = await w.approvals.takeCard();
-  assert.equal(await w.approvals.cardSent(first.id, first.try, 'slack', 'T1', msg), false, 'an older try records nothing');
+  assert.equal(await w.approvals.cardSent(first.id, first.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM' }, msg), false, 'an older try records nothing');
   // The run ends while the second card is being sent: nothing is recorded, and no new card is taken.
   await w.db.query("UPDATE runs SET status = 'cancelled' WHERE id = $1", [w.runId]);
   assert.equal(await w.approvals.stillToSend(second), false);
@@ -398,9 +401,30 @@ test('empty containers are not confused; the endpoint is shown whole; a client t
   const done = relay.handle({ token: w.token, body: JSON.stringify(rpc('tools/call', { name: 'write_note', arguments: { a: 1 } }, 3)), gone: () => gone });
   const row = await w.waitFor();
   await w.deliver();
-  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' });
+  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
   const r = await done;
   assert.match(JSON.stringify(r.json), /Nothing was sent/);
   assert.equal(sent(w).length, 0);
   assert.equal((await w.db.query('SELECT outcome FROM tool_approvals WHERE id = $1', [row.id])).rows[0].outcome, 'not_sent');
+});
+
+test('a person with no direct message to archie is not asked, with words for the bot; the card goes only there; another actor or channel is refused; unlinking removes it', async (t) => {
+  const w = await asked(t);
+  await w.db.query('DELETE FROM owner_dms');
+  const r = await callOf(w);
+  assert.match(JSON.stringify(r.json), /direct message once/);
+  assert.equal(sent(w).length, 0);
+  assert.equal((await w.db.query('SELECT count(*)::int AS n FROM tool_approvals')).rows[0].n, 0, 'no approval, so no card');
+  await w.dm();
+  const done = callOf(w);
+  const row = await w.waitFor();
+  const card = await w.deliver();
+  assert.deepEqual(card.to, [{ surface: 'slack', workspaceId: 'T1', externalUserId: 'USAM', channelId: 'D1' }]);
+  const press = (o) => w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM', ...o });
+  assert.equal(await press({ actor: 'UOTHER' }), null, 'same Archie person, another external account');
+  assert.equal(await press({ message: { channelId: 'C9', messageId: 'M1' } }), null, 'a press from another channel');
+  assert.equal(await press({}), 'approved');
+  await done;
+  await w.db.query("DELETE FROM identities WHERE external_user_id = 'USAM'");
+  assert.equal((await w.db.query('SELECT count(*)::int AS n FROM owner_dms')).rows[0].n, 0, 'unlinked: the row goes with it');
 });

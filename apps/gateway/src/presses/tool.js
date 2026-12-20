@@ -7,9 +7,9 @@ const ACTION = /^tool:(ok|no):([0-9a-f-]{36})$/;
 export const toolPress = {
   name: 'tool',
   handles: (action) => ACTION.test(action),
-  async run({ user, action, message, surface, workspaceId, db }) {
+  async run({ user, action, message, surface, workspaceId, actor, db }) {
     const [, what, id] = ACTION.exec(action);
-    const result = await createApprovals({ db }).decide({ userId: user.id, id, yes: what === 'ok', message, surface, workspaceId });
+    const result = await createApprovals({ db }).decide({ userId: user.id, id, yes: what === 'ok', message, surface, workspaceId, actor });
     // Not their card, or not that message: nothing changes and nothing is said.
     return result && ENDED[result];
   },

@@ -115,6 +115,15 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   const dm = async ({ externalUserId }, text, o) => send(await open(externalUserId, o), body(plain(text)), o);
 
   const channels = new Map(); // id -> the channel it is a thread of, or null
+  const direct = new Map(); // id -> is it a one-to-one direct message (not a group of people)?
+  async function oneToOne(channelId) {
+    if (!direct.has(channelId)) {
+      const c = await call('GET', `/channels/${id(channelId)}`).catch((err) => { if (err.refused && err.code) return null; throw err; });
+      if (direct.size >= 1000) direct.clear();
+      direct.set(channelId, c?.type === 1);
+    }
+    return direct.get(channelId);
+  }
   async function parentOf(channelId) {
     if (!channels.has(channelId)) {
       const c = await call('GET', `/channels/${id(channelId)}`).catch((err) => { if (err.refused && err.code) return null; throw err; }); // not for us to see
@@ -135,7 +144,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     const answered = m.referenced_message;
     const root = !dmed && !parent && answered?.author?.id === self && typeof answered.message_reference?.message_id === 'string' ? answered.message_reference.message_id : null;
     return {
-      kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: dmed,
+      kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: dmed && await oneToOne(m.channel_id),
       ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}),
       react: { channelId: m.channel_id, messageId: m.id },
       ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: root ?? m.id }),

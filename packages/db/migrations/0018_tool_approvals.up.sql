@@ -22,6 +22,7 @@ CREATE TABLE tool_approvals (
   card_tries     int NOT NULL DEFAULT 0,
   shown          jsonb,          -- the tool's name and host as they were when asked: the card shows these, not whatever the row says later
   card_surface   text,
+  card_actor     text,           -- the exact person it was sent to; only that person's press counts
   card_workspace text,           -- the workspace the card was sent in: a press must come from it
   dispatched_at  timestamptz,    -- set once, just before the call goes out, and only while the approval is still in time
   card_ref       jsonb,          -- the DM message that was sent: only a press on that message counts
@@ -32,3 +33,17 @@ CREATE TABLE tool_approvals (
 );
 CREATE INDEX tool_approvals_pending_idx ON tool_approvals (user_id, status);
 CREATE INDEX tool_approvals_card_idx ON tool_approvals (card_after) WHERE card_ref IS NULL AND status = 'pending';
+
+-- The direct message a person started with archie (the shared app), one per workspace. Written by the gateway only from a signed
+-- one-to-one DM from the person's own linked identity, never from a channel or a group. A call's approval card goes only to it, and
+-- is refused if there is none. Unlinking that identity, or deleting the account, deletes the row.
+CREATE TABLE owner_dms (
+  user_id           uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  surface           text NOT NULL,
+  workspace_id      text NOT NULL DEFAULT '',
+  external_user_id  text NOT NULL,
+  channel_id        text NOT NULL,
+  verified_at       timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, surface, workspace_id),
+  FOREIGN KEY (surface, workspace_id, external_user_id) REFERENCES identities (surface, workspace_id, external_user_id) ON DELETE CASCADE
+);
