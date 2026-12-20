@@ -236,6 +236,8 @@ function createBrowser(origin) {
   }
   const browser = {
     get: (at) => send('GET', at),
+    /** A DELETE whose answer may be a refusal. */
+    del: async (at, body) => { const r = await send('DELETE', at, body); return { status: r.status, body: await r.json().catch(() => null) }; },
     /** A POST whose answer may be a refusal. */
     try: async (at, body, from) => { const r = await send('POST', at, body, from); return { status: r.status, body: await r.json().catch(() => null) }; },
     async post(at, body) {

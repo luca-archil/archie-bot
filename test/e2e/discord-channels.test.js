@@ -23,7 +23,7 @@ let owl;
 playIn(() => w);
 before(async () => {
   if (missing(needs).length) return;
-  w = await startWorld({ machines: 8, people: [`discord:${OWNER}`, `discord:${OTHER}`] });
+  w = await startWorld({ env: C.env, machines: 8, people: [`discord:${OWNER}`, `discord:${OTHER}`] });
   owner = await discordPerson(OWNER);
   await discordPerson(OTHER); // a person of archie, who is not the owner of the bots
   await bot(OWNER, 'owl', 'Answer about owls');
@@ -60,7 +60,14 @@ const link = (browser, botName, app) => browser.try('/api/bots/discord-app', { b
 const code = (r) => (r.status === 200 ? 'ok' : r.body?.error ?? `HTTP ${r.status}`);
 const connected = (app) => until(() => app.connected, `the connection of ${app.name}`, 60_000);
 
-const approve = (browser, botName, channel, allow = true, guild = G1) => browser.try(C.at, C.body(botName, channel, allow, guild));
+/** The owner approves a channel: a preview (which refuses if they or the bot cannot see it), then the confirm it gives. */
+const approve = async (browser, botName, channel, allow = true) => {
+  if (!allow) return browser.del(C.at, { bot: botName, channel });
+  const look = await browser.try(`${C.at}/preview`, { bot: botName, channel });
+  if (look.status !== 200) return look;
+  assert.equal(look.body.channel === undefined, false, 'the preview names the channel');
+  return browser.try(C.at, { confirm: look.body.confirm });
+};
 const said = (channel, from = 0) => owl.saidIn(channel, from);
 /** What owl's calls to Discord were, apart from reading: a reaction or a typing sign is also "something said". */
 const touched = (from) => owl.calls.slice(from).filter(([method, path]) => method !== 'GET' && !/^channels\/\d+$/.test(path));
@@ -68,8 +75,8 @@ const lastRun = () => w.db.query('SELECT * FROM runs ORDER BY started_at DESC LI
 
 
 scenario('CH1 an approved channel: the owner mentioning the bot is answered, in the right server, by the right app', { needs }, async () => {
-  assert.equal(code(await approve(owner, 'owl', CHAN, true, G1)), 'ok');
-  assert.equal(code(await approve(owner, 'owl', CHAN2, true, G2)), 'ok');
+  assert.equal(code(await approve(owner, 'owl', CHAN, true)), 'ok');
+  assert.equal(code(await approve(owner, 'owl', CHAN2, true)), 'ok');
   for (const [channel, guild] of [[CHAN, G1], [CHAN2, G2]]) {
     const from = owl.messages.length;
     owl.inChannel(channel, OWNER, 'what is your job', { guild });
@@ -103,7 +110,7 @@ scenario('CH3 taking the channel away mid-run stops what the bot says there', { 
   const calls = owl.calls.length;
   owl.inChannel(CHAN, OWNER, 'take 8 seconds');
   await until(async () => (await lastRun())?.status === 'running', 'the run to be going');
-  assert.equal(code(await approve(owner, 'owl', CHAN, false)), 'ok');
+  assert.equal((await approve(owner, 'owl', CHAN, false)).status, 200);
   await until(async () => (await lastRun())?.finished_at, 'the run to be over', 60_000);
   assert.equal(said(CHAN, from).filter((m) => /take|waited|done/i.test(m.text)).length, 0, 'nothing was said in the channel after the revoke');
   assert.deepEqual(touched(calls).filter(([m, p]) => m === 'POST' && /messages$/.test(p) && p.includes(CHAN)), [], 'no post into it');
@@ -161,4 +168,14 @@ scenario('CH6 revoking the app or unlinking it stops the channels too, and the a
   mine.inChannel(CHAN, OWNER, 'what is your job');
   await new Promise((r) => { setTimeout(r, 3000); });
   assert.deepEqual(mine.calls.slice(calls).filter(([m]) => m !== 'GET'), []);
+});
+
+scenario('CH7 a channel the bot cannot see is refused, and a confirm is good once', { needs }, async () => {
+  owl.hide(OFF);
+  assert.notEqual((await owner.try(`${C.at}/preview`, { bot: 'owl', channel: OFF })).status, 200, 'refused: the bot has no access');
+  const look = await owner.try(`${C.at}/preview`, { bot: 'owl', channel: '5000000000000004' });
+  assert.equal(look.status, 200);
+  assert.equal((await owner.try(C.at, { confirm: look.body.confirm })).status, 200);
+  assert.notEqual((await owner.try(C.at, { confirm: look.body.confirm })).status, 200, 'the confirm works once');
+  assert.notEqual((await owner.try(C.at, { confirm: 'made-up' })).status, 200, 'and a made-up one never');
 });

@@ -97,6 +97,7 @@ function createFakeDiscord() {
       const sent = [];
       const calls = [];
       const profiles = [];
+      const hidden = new Set(); // channels the bot cannot see
       const gone = new Set(); // messages that were deleted in the channel
       const heard = new Set(); // ids of messages in channels: Discord has no channel by such an id, until a thread is made on it
       const threads = new Map(); // a thread's id (the message it grew from) -> its channel
@@ -104,6 +105,8 @@ function createFakeDiscord() {
         token, appId, botUserId, name, messages: sent, calls, profiles, rejectToken: false, rejected: 0,
         threads,
         /** The person deletes a message (the one the bot was about to answer). */
+        /** The bot cannot see this channel (no access). */
+        hide: (channel) => { hidden.add(String(channel)); },
         deleteMessage: (id) => { gone.add(String(id)); },
         /** The id of the last message put in a channel by inChannel. */
         get lastId() { return String(n); },
@@ -134,6 +137,7 @@ function createFakeDiscord() {
           if (path2 === 'gateway/bot' || path2 === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
           if (path2 === 'users/@me/channels') return { id: `9${JSON.parse(body2).recipient_id}`, type: 1 };
           const channel = /^channels\/(\d+)$/.exec(path2);
+          if (channel && req.method === 'GET' && hidden.has(channel[1])) return { status: 403, json: { message: 'Missing Access', code: 50001 } };
           if (channel && req.method === 'GET') return threads.has(channel[1]) ? { id: channel[1], type: 11, parent_id: threads.get(channel[1]) } : /^9/.test(channel[1]) ? { id: channel[1], type: 1 } : { id: channel[1], type: 0, guild_id: '400' };
           const thread = /^channels\/(\d+)\/messages\/(\d+)\/threads$/.exec(path2);
           if (thread && req.method === 'POST') { threads.set(thread[2], thread[1]); return { status: 201, json: { id: thread[2], type: 11, parent_id: thread[1] } }; }

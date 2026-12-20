@@ -36,7 +36,7 @@ export const wording = {
   disconnect: ['/api/connections/remove', { name: 'notebook' }],
   enable: (bot) => ['/api/connections/enable', { name: 'notebook', bot }],
   // Discord own-app channels (notes/plan/channels-plan.md): the owner approves a channel for one bot.
-  channels: { at: '/api/bots/discord-app/channel', body: (bot, channel, allow, guild = '400') => ({ bot, channel, guild, allow }) },
+  channels: { at: '/api/bots/discord-app/channels', env: { ARCHIE_DISCORD_CHANNELS: 'on' } }, // preview ({bot, channel}) then confirm ({confirm}); DELETE ({bot, channel}) revokes
   deleteAccount: ['/api/account/delete', (chats) => ({ confirm: 'delete my account', chats })],
   deleting: /Your account is being deleted/,
   gone: /Your archie account is gone\./,
