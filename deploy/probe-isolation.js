@@ -1,7 +1,7 @@
 // Rule-5 probe for separate system users, run inside the real service image on a rehearsal: ARCHIE_PROBE=isolation (release.js).
 // Needs root. Works only in a folder of its own on the data disk, with dummy files it makes; it reads no vault, key, backup, log,
 // database or network. It logs check names and PASS or FAIL, nothing else, and removes its folder.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -45,6 +45,29 @@ export async function runProbe({ env, log }) {
     check('gateway does not write the data directory', !write('gateway', join(dir, 'g')));
     check('worker writes the data directory', write('worker', join(dir, 'w')));
     check('a dropped program cannot get root or any capability back', as('gateway', `let back = false; try { process.setuid(0); back = true; } catch {} const s = fs.readFileSync('/proc/self/status', 'utf8'); process.exit(back || /^Cap(Eff|Prm|Inh):\\s*[0-9a-f]*[1-9a-f]/m.test(s) ? 1 : 0);`) === 0);
+
+    check('gateway does not write the Discord vault file', !write('gateway', discord));
+    check('worker does not write the connector vault file', !write('worker', vault));
+    check('worker does not write the Discord vault file', !write('worker', discord));
+    // The supplementary groups after the drop are exactly the listed ones, no others from root.
+    for (const name of ['gateway', 'web', 'worker']) {
+      const want = [...USERS[name].groups].sort((x, y) => x - y).join(',');
+      check(`${name} has exactly its listed groups`, as(name, `const g = /^Groups:\\s*(.*)$/m.exec(fs.readFileSync('/proc/self/status', 'utf8'))?.[1] ?? ''; const have = g.split(/\\s+/).filter(Boolean).map(Number).filter((n) => n !== ${USERS[name].gid}).sort((x, y) => x - y).join(','); process.exit(have === ${JSON.stringify(want)} || (${JSON.stringify(want)} === '' && have === '') ? 0 : 1);`) === 0);
+    }
+
+    // The point of it all: the gateway cannot read another program's environment. An idle process owned by the worker, with a dummy marker in
+    // its environment (started with the user set before it runs, as an ordinary process of that user). A worker-dropped reader is the control, so a FAIL means something.
+    const target = spawn(process.execPath, ['-e', "console.log('ready'); setTimeout(() => {}, 60000);"], { uid: USERS.worker.uid, gid: USERS.worker.gid, env: { PROBE_MARK: 'dummy-marker' }, stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      const up = await new Promise((resolve) => { const t = setTimeout(() => resolve(false), 10_000); target.stdout.once('data', () => { clearTimeout(t); resolve(true); }); target.once('error', () => resolve(false)); });
+      check('an idle worker process for the environment check started', up && !!target.pid);
+      if (up && target.pid) {
+        const environ = `/proc/${target.pid}/environ`;
+        check('control: a worker process can read its own program\'s environment', read('worker', environ));
+        check('the gateway cannot read the worker\'s environment', !read('gateway', environ));
+        check('the web program cannot read the worker\'s environment', !read('web', environ));
+      }
+    } finally { target.kill('SIGKILL'); }
 
     // Bounded shutdown: drop.js's program ends within 5 seconds of its launcher's channel closing.
     const idle = join(dir, 'idle.mjs');
