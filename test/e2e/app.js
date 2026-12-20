@@ -36,7 +36,7 @@ const freePort = () => new Promise((resolve) => {
 });
 
 /** @param {{ people: string[] }} o  who may use archie, as slack:<id> or discord:<id> */
-export async function startWorld({ people, machines }) {
+export async function startWorld({ people, machines, env: more = {} }) {
   requireSealed();
   let watching = null; // see crashWhen
   const happened = () => watching?.();
@@ -71,6 +71,7 @@ export async function startWorld({ people, machines }) {
     ARCHIE_E2E_FAKE_ISOLATION: 'yes', // stands in for the proof that separate system users are in place; the launcher accepts it only outside production
     ARCHIE_DISCORD_KEY: secrets.discordVault, ARCHIE_DISCORD_FILE: path.join(base, 'discord-vault.json'), // the vault of the bots' own Discord apps
     NODE_OPTIONS: `--import=${PRELOAD}?${new URLSearchParams({ providers: providers.url, archil: archil.url })}`,
+    ...more, // what one file switches on that the others don't (ARCHIE_RELAY, for the tool relay)
   };
 
   let log = '';
