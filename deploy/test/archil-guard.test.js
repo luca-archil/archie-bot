@@ -151,6 +151,15 @@ function fixture(overrides = {}) {
   };
 }
 
+test('the isolation probe switch is accepted on a test rehearsal only, with its one value', () => {
+  const ok = { ...FIXTURE, env: { ARCHIE_PROBE: 'isolation' } };
+  assert.deepEqual(parseHostingSettings(JSON.stringify(ok)), ok);
+  for (const bad of [{ env: { ARCHIE_PROBE: 'yes' } }, { env: { ARCHIE_PROBE: '' } }, { env: { ARCHIE_PROBE: 'isolation' }, mode: 'live', deployment: 'live', sealKey: Buffer.alloc(32, 1).toString('base64') },
+    { env: { ARCHIE_PROBE: 'isolation' }, healthOnly: true }]) {
+    assert.throws(() => parseHostingSettings(JSON.stringify({ ...FIXTURE, ...bad })), /Invalid private hosting settings/, JSON.stringify(Object.keys(bad)));
+  }
+});
+
 test('the settings and plan keep operator and runtime credentials separate and redact invalid input', async () => {
   assert.deepEqual(parseHostingSettings(JSON.stringify(FIXTURE)), FIXTURE);
   const prefixed = { ...FIXTURE, apiKey: `key-${FIXTURE.apiKey}`, runtimeApiKey: `key-${FIXTURE.runtimeApiKey}` };

@@ -216,7 +216,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
         } finally { clearTimeout(stop); }
         let body;
         try { body = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)); } catch { return send(res, 400, { error: 'bad_request' }); }
-        const out = await relay.handle({ token: auth[1], body });
+        const out = await relay.handle({ token: auth[1], body, gone: () => res.destroyed || req.destroyed });
         if (!out.json) { res.writeHead(out.status, headers); return res.end(); }
         return send(res, out.status, out.json);
       } finally { relaying -= 1; }

@@ -211,6 +211,8 @@ function createFakeDiscord() {
       if (path === `applications/${discord.appId}/commands` && req.method === 'POST') return { id: '1', ...JSON.parse(body) };
       if (path === 'gateway/bot' || path === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
       if (path === 'users/@me/channels') return { id: `9${JSON.parse(body).recipient_id}`, type: 1 };
+      const lookup = /^channels\/(9\d+)$/.exec(path); // every channel here is a one-to-one direct message
+      if (lookup && req.method === 'GET') return { id: lookup[1], type: 1 };
       if (/^channels\/\d+\/typing$/.test(path) && req.method === 'POST') return { status: 204, raw: '' };
       const m = /^channels\/(\d+)\/messages(?:\/(\d+))?$/.exec(path);
       if (!m) return null;

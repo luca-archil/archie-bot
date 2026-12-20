@@ -5,3 +5,4 @@ export { PRESETS } from './presets.js';
 export { safeFetch } from './safe-fetch.js';
 export { createGrants } from './relay/grants.js';
 export { createRelay } from './relay/relay.js';
+export { createApprovals, approveHook, cardText, cardButtons, closedText, ENDED } from './relay/approvals.js';

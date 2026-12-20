@@ -15,7 +15,7 @@ test('the relay route takes a bearer grant and a JSON body, from anywhere (no co
   const seen = [];
   const post = await serve(t, { admit: async (t) => t === TOKEN, handle: async (r) => { seen.push(r); return { status: 200, json: { ok: 1 } }; } });
   assert.equal((await post({ headers: { authorization: `Bearer ${TOKEN}` } })).status, 200);
-  assert.deepEqual(seen[0], { token: TOKEN, body: '{}' });
+  assert.deepEqual({ token: seen[0].token, body: seen[0].body, gone: typeof seen[0].gone }, { token: TOKEN, body: '{}', gone: 'function' });
   for (const authorization of ['Bearer short', `bearer ${TOKEN}`, `Bearer ${'B'.repeat(43)}`, undefined]) {
     const r = await post({ headers: { cookie: 'x=1', ...(authorization ? { authorization } : {}) } });
     assert.equal(r.status, 401, 'no live grant: turned away before anything is read, whatever the body or type');

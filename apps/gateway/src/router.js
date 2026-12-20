@@ -63,6 +63,14 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const all = user ? await bots(user.id) : [];
     // A bot's own app answers its owner only: in a server others get nothing, so it can't be used to probe or spam.
     if (m.botId && !all.some((b) => b.id === m.botId)) return {}; // not theirs: no answer, no whisper, no link
+    // A one-to-one direct message to archie from the person's own linked identity: where an approval card may be sent later. Never a channel or a group.
+    if (user && m.private === true && !m.via && !m.botId) {
+      await db.query(`INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app)
+        SELECT user_id, surface, workspace_id, external_user_id, $5, $6 FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3 AND external_user_id = $4
+        ON CONFLICT (user_id, surface, workspace_id) DO UPDATE SET external_user_id = excluded.external_user_id, channel_id = excluded.channel_id, app = excluded.app,
+          verif = CASE WHEN (owner_dms.external_user_id, owner_dms.channel_id, owner_dms.app) IS NOT DISTINCT FROM (excluded.external_user_id, excluded.channel_id, excluded.app) THEN owner_dms.verif ELSE gen_random_uuid() END, verified_at = now()`,
+      [user.id, m.surface, m.workspaceId, m.externalUserId, m.channelId, String(surface?.appId ?? '')]);
+    }
     const ready = all.filter((b) => b.ready);
     if ((!user?.claude_signed_in && !user?.login_expired_at) || !all.length) {
       const url = await link(m); // before first(): if it fails, the event must still count as new when it is sent again
@@ -158,7 +166,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (!user) return {};
     if (user.deleting_at) return { later: () => surfaces[m.surface].dm(m, DELETING) };
     if (!await first(m, null, user.id)) return {};
-    const text = await asked.run({ user, action: m.action, message: m.message, db });
+    const text = await asked.run({ user, action: m.action, message: m.message, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId, db });
     return text ? { later: () => surfaces[m.surface].edit(m.message, text) } : {};
   }
 

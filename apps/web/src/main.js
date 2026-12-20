@@ -10,7 +10,7 @@ const { env } = process;
 const log = (event, fields = {}) => console.log(['web:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
 const origin = config.web.origin ?? `http://localhost:${config.web.port}`;
 const db = await connectRuntime(config.databaseUrl);
-const { vault, provisioner, onboarding, connections, discordApps, relay } = await createMachines({ config, env, db, log });
+const { vault, provisioner, onboarding, connections, discordApps, relay } = await createMachines({ config, env, db, log, serves: true });
 
 const server = createWeb({
   db, origin, log,

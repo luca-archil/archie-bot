@@ -17,7 +17,7 @@ test('0016: down removes only bot_discord_apps, up again is clean, and deleting 
     const { rows: [user] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
     const { rows: [bot] } = await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'scout', 'x') RETURNING id", [user.id]);
     await migrateUp(db);
-    assert.deepEqual((await tables(db)).filter((t) => !without.includes(t)), ['bot_discord_apps', 'discord_secrets', 'relay_grants']);
+    assert.deepEqual((await tables(db)).filter((t) => !without.includes(t)), ['bot_discord_apps', 'discord_secrets', 'owner_dms', 'relay_grants', 'tool_approvals']);
     await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '111111111111111111', '222222222222222222', 'App', 1)", [bot.id, user.id]);
     await assert.rejects(db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '111111111111111111', '3', 'App', 2)", [bot.id, user.id]));
     const a = (await db.query("SELECT nextval('discord_app_generation')::int AS n")).rows[0].n;

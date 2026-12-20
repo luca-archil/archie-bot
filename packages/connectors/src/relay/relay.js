@@ -16,7 +16,7 @@ export const refuseCalls = async () => ({ ok: false, message: "That needs the pe
  * @param {{ check: Function }} o.grants
  * @param {(row: object) => Promise<string|null>} o.key  the tool's key, from the vault
  * @param {(url: string, o: object) => Promise<{ status: number, headers: object, messages: string[] }>} [o.post]
- * @param {(call: { userId: string, botId: string, runId: string, connection: object, tool: string, args: object, body: string }) => Promise<{ ok: boolean, message?: string }>} [o.approve]
+ * @param {(call: { userId: string, botId: string, runId: string, grantId: string, connection: object, tool: string, args: object, live: () => Promise<boolean> }) => Promise<{ ok: boolean, message?: string, tool?: string, args?: object }>} [o.approve]
  */
 export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, log = () => {} }) {
   const sessions = new Map(); // grant -> Promise<{ id: string|null }>: our own session with the tool for this run; never the bot's
@@ -34,6 +34,8 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
     const k = c.auth === 'none' ? null : await key(c);
     if (c.auth !== 'none' && !k) throw new Refused(-32002, 'The tool needs the person to sign in again.');
     await live(row);
+    // The last thing before the request leaves: whether it may still go (the client, the approval's deadline, once only). Nothing awaited after it.
+    if (message.gate && !await message.gate()) throw new Refused(-32004, 'It was not sent: the request ended or ran out of time.');
     const upId = (n += 1);
     const body = JSON.stringify({ jsonrpc: '2.0', ...(message.notification ? {} : { id: upId }), method: message.method, params: message.params });
     const res = await post(c.url, { headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
@@ -95,7 +97,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
    * @param {{ token: string|undefined, body: string }} req
    * @returns {Promise<{ status: number, json?: object }>}
    */
-  async function handle({ token, body }) {
+  async function handle({ token, body, gone }) {
     const row = await grants.check(token);
     if (!row) return { status: 401, json: { error: 'no' } };
     row.token = token;
@@ -120,14 +122,36 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       const { name, arguments: args = {} } = m.params;
       if (Object.keys(m.params).some((k) => !['name', 'arguments'].includes(k)) || typeof name !== 'string' || !name || name.length > 128
         || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refused(-32602, 'bad params', id);
-      const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, connection: row.connection, tool: name, args, body });
-      if (!ok.ok) {
+      const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, grantId: row.grantId, connection: row.connection, tool: name, args,
+        live: async () => !(gone?.() ?? false) && Boolean(await grants.check(token)) });
+      if (!ok.ok || typeof ok.tool !== 'string' || !ok.args) {
+        if (!await grants.check(token)) return { status: 401, json: { error: 'no' } };
         log('relay', { grant: row.grantId, call: 'declined' });
-        return reply({ isError: true, content: [{ type: 'text', text: clip(ok.message, 300) }] });
+        return reply({ isError: true, content: [{ type: 'text', text: clip(ok.message ?? 'Nothing was sent.', 300) }] });
       }
       // An approval can take minutes: the run and the tool must still be the ones it was for.
-      if (!await grants.check(token)) return { status: 401, json: { error: 'no' } };
-      const a = await forward(row, { method: 'tools/call', params: { name, arguments: args } });
+      if (!await grants.check(token)) { await ok.done?.('not_sent').catch(() => {}); return { status: 401, json: { error: 'no' } }; }
+      // What is sent is the approved copy, as it was stored: never the request again.
+      // If it throws, the tool may have taken the call: that is recorded as unknown, and it is never sent again.
+      // Whether the request could have left is known only at the last step (the gate): before it, nothing was sent; after it, an error means we can't tell.
+      let gated = false;
+      const gate = async () => {
+        if (gone?.()) return false;
+        if (ok.go && !await ok.go()) return false;
+        if (gone?.()) return false; // left while the decision was awaited: nothing is sent
+        gated = true;
+        return true;
+      };
+      let a;
+      try { a = await forward(row, { method: 'tools/call', params: { name: ok.tool, arguments: ok.args }, gate }); } catch (e) {
+        await ok.done?.(gated ? 'unknown' : 'not_sent').catch(() => {});
+        if (e.ended) throw e;
+        log('relay', { grant: row.grantId, call: gated ? 'unknown' : 'not_sent' });
+        const text = gated ? 'No answer came back, so it is not known whether the tool took it. Do not send it again unless the person asks.'
+          : `${e instanceof Refused ? e.message : 'Something went wrong.'} Nothing was sent.`;
+        return reply({ isError: true, content: [{ type: 'text', text: clip(text, 300) }] });
+      }
+      await ok.done?.(a.error ? 'failed' : 'sent').catch(() => {});
       log('relay', { grant: row.grantId, call: a.error ? 'error' : 'done' });
       return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: a.error } } : reply(a.result);
     } catch (err) {
