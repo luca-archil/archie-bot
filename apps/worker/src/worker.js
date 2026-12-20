@@ -6,7 +6,7 @@
 // person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
-import { botIdentity, previewText, reactionNote, sharedNote, REACTIONS, takeReactions } from '@archie/core';
+import { botIdentity, previewText, reactionNote, REACTIONS, takeReactions } from '@archie/core';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
@@ -175,7 +175,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         WHERE id = $1 AND claim_id = $2 AND status = 'running'`, [run.id, claim.id, at, decision.quotaEpoch ?? null]);
       return;
     }
-    const key = asked ? [to.surface, to.workspaceId, to.channelId, to.threadId, run.user_id] : [null, null, null, null, run.user_id];
+    const key = asked ? [to.surface, to.via ? `${to.via}#${to.gen}` : to.workspaceId, to.channelId, to.threadId, run.user_id] : [null, null, null, null, run.user_id];
     const THREAD = 'threads.surface = $1 AND threads.workspace_id = $2 AND threads.channel_id = $3 AND threads.thread_id = $4 AND threads.user_id = $5';
     const [thread] = await rows(`SELECT session_id FROM threads WHERE ${THREAD} AND bot_id = $6`, [...key, run.bot_id]);
 
@@ -273,7 +273,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
-    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event: reactable || (to.shared && typeof run.event?.text === 'string') ? { ...run.event, text: `${run.event.text}${reactable ? reactionNote() : ''}${to.shared ? sharedNote() : ''}` } : run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event: reactable ? { ...run.event, text: `${run.event.text}${reactionNote()}` } : run.event, runId: run.id, approvedOnly: true, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
     let out;
     try {
       for (let i = 1; !out; i++) {

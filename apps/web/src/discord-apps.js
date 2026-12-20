@@ -7,22 +7,18 @@
 import { tokenName } from '@archie/discord';
 import { Refused } from './onboarding.js';
 
-const FENCE_MS = 3_000; // how long "still the same generation" is believed
-
 /**
- * Asks, before something is sent to Discord for an app, whether its generation is still the current one.
- * The first no is for good: a generation does not come back.
+ * Asks, at the moment something is sent to Discord for an app (every request and retry, the live connection, every message
+ * taken in), whether its generation is still the current one. Nothing is remembered but a "no": that is for good.
  * @returns {() => Promise<void>}   throws a refusal when it is over
  */
-export function appFence(db, { botId, gen }, { ms = FENCE_MS, now = Date.now } = {}) {
-  let until = 0;
+export function appFence(db, { botId, gen }) {
   let over = false;
+  const refuse = () => Object.assign(new Error('this Discord app was changed or removed'), { refused: true, fenced: true });
   return async () => {
-    if (over) throw Object.assign(new Error('this Discord app was changed or removed'), { refused: true, fenced: true });
-    if (now() < until) return;
+    if (over) throw refuse();
     const { rows } = await db.query("SELECT 1 FROM bot_discord_apps WHERE bot_id = $1 AND version = $2 AND status = 'ok'", [botId, gen]);
-    if (!rows.length) { over = true; throw Object.assign(new Error('this Discord app was changed or removed'), { refused: true, fenced: true }); }
-    until = now() + ms;
+    if (!rows.length) { over = true; throw refuse(); }
   };
 }
 
@@ -34,12 +30,16 @@ export function appFence(db, { botId, gen }, { ms = FENCE_MS, now = Date.now } =
  * @param {{ appIds?: string[], botUserIds?: string[] }} [o.reserved]   the shared archie app: nobody's own app may be it
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createDiscordApps({ db, vault, inspect, reserved = {}, log = () => {} }) {
-  /** Delete every token that no live row points at any more. Closed first, so none is written after it was deleted. */
+export function createDiscordApps({ db, vault, inspect, reserved = {}, pendingMs = 5 * 60_000, log = () => {} }) {
+  /**
+   * Delete every token that no live row points at any more. Closed first, so none is written after it was deleted. One that
+   * is still being saved (pending, and young) is left alone: its row does not point at it yet.
+   */
   async function sweep(userId) {
-    const { rows } = await db.query(`UPDATE discord_secrets s SET closed = true WHERE ${userId ? 's.user_id = $1 AND' : 'true AND'}
+    const { rows } = await db.query(`UPDATE discord_secrets s SET closed = true WHERE ${userId ? 's.user_id = $1 AND' : '$1::uuid IS NULL AND'}
       NOT EXISTS (SELECT 1 FROM bot_discord_apps b WHERE b.status <> 'disabled' AND s.ref = 'discord/' || b.user_id || '/' || b.bot_id || '/' || b.app_id || '/' || b.version)
-      RETURNING ref, user_id`, userId ? [userId] : []);
+      AND (s.state <> 'pending' OR s.created_at < now() - $2 * interval '1 millisecond')
+      RETURNING ref, user_id`, [userId ?? null, pendingMs]);
     if (rows.length && !vault) throw new Refused('discord_off');
     for (const { ref } of rows) await vault.delete(ref);
     if (rows.length) await db.query('DELETE FROM discord_secrets WHERE ref = ANY($1::text[])', [rows.map((r) => r.ref)]);
@@ -50,9 +50,9 @@ export function createDiscordApps({ db, vault, inspect, reserved = {}, log = () 
     if (!bot) throw new Refused('no_such_bot');
     return bot.id;
   };
-  /** Unlinked first (every older generation stops), then the token is deleted, then the row. */
+  /** Unlinked first (every older generation stops, and none comes back: the next one is a new number), then the token is deleted, then the row. */
   async function drop(userId, botId, { sweeping = true } = {}) {
-    await db.query("UPDATE bot_discord_apps SET status = 'disabled', version = version + 1, updated_at = now() WHERE bot_id = $1 AND user_id = $2", [botId, userId]);
+    await db.query("UPDATE bot_discord_apps SET status = 'disabled', version = nextval('discord_app_generation'), updated_at = now() WHERE bot_id = $1 AND user_id = $2", [botId, userId]);
     if (sweeping) await sweep(userId);
   }
 
@@ -70,57 +70,57 @@ export function createDiscordApps({ db, vault, inspect, reserved = {}, log = () 
       }
       if (reserved.appIds?.includes(app.appId) || reserved.botUserIds?.includes(app.botUserId)) throw new Refused('reserved_app');
       const { rows: [was] } = await db.query('SELECT version, app_id, sync_profile FROM bot_discord_apps WHERE bot_id = $1 AND user_id = $2', [botId, userId]);
-      const gen = (was?.version ?? 0) + 1;
+      // A generation of its own for this attempt, never used before and never again, and so a name of its own in the vault.
+      const { rows: [{ gen }] } = await db.query("SELECT nextval('discord_app_generation')::int AS gen");
       const ref = tokenName({ userId, botId, appId: app.appId, gen });
-      // On record before it is in the vault, so a sweep or an account deletion finds it. Not used until the row points at it.
+      // Pending on record before it is in the vault, so an account deletion or a crash finds it. No row points at it yet.
       const { rows: [saved] } = await db.query(
-        'INSERT INTO discord_secrets (ref, user_id) SELECT $2, id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE ON CONFLICT (ref) DO UPDATE SET closed = false RETURNING 1', [userId, ref]);
+        "INSERT INTO discord_secrets (ref, user_id, state) SELECT $2, id, 'pending' FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE RETURNING 1", [userId, ref]);
       if (!saved) throw new Refused('changed');
+      const lose = async (code) => {
+        await db.query("UPDATE discord_secrets SET state = 'abandoned' WHERE ref = $1", [ref]);
+        await sweep(userId).catch((err) => log('discord token sweep failed', { error: err.message }));
+        throw new Refused(code);
+      };
       const written = await vault.set(ref, secret, { allowed: async () => (await db.query('SELECT 1 FROM discord_secrets WHERE ref = $1 AND NOT closed', [ref])).rows.length === 1 });
-      if (!written) { await sweep(userId); throw new Refused('changed'); }
+      if (!written) return lose('changed');
       let done;
       try {
-        // Only from the generation that was read: another change in between wins, and this one is undone.
+        // Only over the generation that was read: another save or an unlink in between wins, and this one is undone.
         done = was
           ? await db.query(`UPDATE bot_discord_apps SET app_id = $3, bot_user_id = $4, app_name = $5, is_public = $6, status = 'ok', told = false, sync_note = NULL,
-              sync_profile = CASE WHEN app_id = $3 THEN sync_profile ELSE false END,
+              sync_profile = CASE WHEN app_id = $3 AND status <> 'disabled' THEN sync_profile ELSE false END,
               synced_name = CASE WHEN app_id = $3 THEN synced_name END, synced_avatar = CASE WHEN app_id = $3 THEN synced_avatar END,
-              version = $7, updated_at = now() WHERE bot_id = $1 AND user_id = $2 AND version = $8`, [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen, was.version])
+              version = $7, updated_at = now() WHERE bot_id = $1 AND user_id = $2 AND version = $8
+              AND EXISTS (SELECT 1 FROM users WHERE id = $2 AND deleting_at IS NULL)`, [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen, was.version])
           : await db.query(`INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, is_public, version)
-              SELECT b.id, b.user_id, $3, $4, $5, $6, $7 FROM bots b WHERE b.id = $1 AND b.user_id = $2 AND b.deleted_at IS NULL ON CONFLICT (bot_id) DO NOTHING`,
+              SELECT b.id, b.user_id, $3, $4, $5, $6, $7 FROM bots b JOIN users u ON u.id = b.user_id
+              WHERE b.id = $1 AND b.user_id = $2 AND b.deleted_at IS NULL AND u.deleting_at IS NULL ON CONFLICT (bot_id) DO NOTHING`,
           [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen]);
       } catch (err) {
-        await sweep(userId);
-        if (err.code === '23505') throw new Refused('app_taken');
+        if (err.code === '23505') return lose('app_taken');
+        await lose('changed').catch(() => {});
         throw err;
       }
-      await sweep(userId);
-      if (!done.rowCount) throw new Refused('changed');
+      if (!done.rowCount) return lose('changed');
+      await db.query("UPDATE discord_secrets SET state = 'active' WHERE ref = $1", [ref]);
+      await sweep(userId).catch((err) => log('discord token sweep failed', { error: err.message })); // the one this replaced
       return { appName: app.name, isPublic: app.isPublic };
     },
-    /** Back to the shared archie. Its connection closes within a few seconds, and its token is deleted. */
+    /** Back to the shared archie. Its connection closes at once, and its token is deleted. */
     async remove(userId, botName) { await drop(userId, await botOf(userId, botName)); },
     /** For a bot that is gone as well. Only unlinks (the worker has no right to write the vault): sweep() finishes it. */
     async disable(userId, botId) { await drop(userId, botId, { sweeping: false }); },
+    /** For an account that is going: every app of the user is unlinked now, before anything else is done. */
+    async disableAll(userId) {
+      await db.query("UPDATE bot_discord_apps SET status = 'disabled', version = nextval('discord_app_generation'), updated_at = now() WHERE user_id = $1 AND status <> 'disabled'", [userId]);
+    },
     drop(userId, botId) { return drop(userId, botId); },
     /** The owner agrees, or doesn't, that archie sets the app's name and picture. */
     async syncProfile(userId, botName, on) {
       const botId = await botOf(userId, botName);
       const { rowCount } = await db.query("UPDATE bot_discord_apps SET sync_profile = $3, sync_note = NULL, updated_at = now() WHERE bot_id = $1 AND user_id = $2 AND status <> 'disabled'", [botId, userId, !!on]);
       if (!rowCount) throw new Refused('no_such_bot');
-    },
-    /** The server channels where the bot answers when it is mentioned, besides direct messages. */
-    async allowChannel(userId, botName, channelId) {
-      const botId = await botOf(userId, botName);
-      if (!/^\d{1,20}$/.test(String(channelId ?? '').trim())) throw new Refused('bad_channel');
-      const { rows: [n] } = await db.query('SELECT count(*)::int AS n FROM bot_discord_channels WHERE bot_id = $1', [botId]);
-      if (n.n >= 20) throw new Refused('too_many_channels');
-      const ok = await db.query("INSERT INTO bot_discord_channels (bot_id, channel_id) SELECT $1, $3 FROM bot_discord_apps WHERE bot_id = $1 AND user_id = $2 AND status <> 'disabled' ON CONFLICT DO NOTHING", [botId, userId, String(channelId).trim()]);
-      if (!ok.rowCount) { const { rows } = await db.query('SELECT 1 FROM bot_discord_channels WHERE bot_id = $1 AND channel_id = $2', [botId, String(channelId).trim()]); if (!rows.length) throw new Refused('no_such_bot'); }
-    },
-    async forbidChannel(userId, botName, channelId) {
-      const botId = await botOf(userId, botName);
-      await db.query('DELETE FROM bot_discord_channels WHERE bot_id = $1 AND channel_id = $2', [botId, String(channelId)]);
     },
   };
 }

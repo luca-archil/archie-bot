@@ -16,6 +16,7 @@ const TRIES = 12;
  * @param {(type: string, data: object, self: string) => Promise<void>} o.handle   one at a time, in order; again if it fails
  * @param {(event: string, fields?: object) => void} [o.log]
  * @param {string} [o.expectSelf]   the bot user this token must be: any other one in READY ends the connection for good
+ * @param {() => Promise<void>} [o.beforeSend]   asked before every connection, identify and resume; if it throws, the connection ends for good ('fenced')
  * @param {(code: number) => void} [o.onHopeless]   called once when Discord refuses the token or settings for good
  * @param {{ load: () => Promise<{ session: object|null, wait: number }>, save: (session: object, resumingMs: number) => Promise<boolean> }} [o.store]   keeps the session
  *   for the next process. It may send again what was being handled when this one ended, so handling twice must be harmless.
@@ -24,7 +25,7 @@ const TRIES = 12;
  * @param {number} [o.resumeMs]   how long a newer process waits for this one when it is just going back to the session
  * @returns {() => Promise<void>} closes it
  */
-export function openLive({ address, token, intents, handle, store = null, expectSelf = null, log = () => {}, onHopeless = () => {}, now = Date.now, steady = () => performance.now(), tickMs = 1000, waitMs = 1000, resumeMs = 20_000 }) {
+export function openLive({ address, token, intents, handle, store = null, expectSelf = null, beforeSend = null, log = () => {}, onHopeless = () => {}, now = Date.now, steady = () => performance.now(), tickMs = 1000, waitMs = 1000, resumeMs = 20_000 }) {
   // { id, url, self, seq, done, hole }: seq is the last one received; up to done all are handled; hole: one after it wasn't
   let session = null;
   const bye = store ? KEEP : 1000; // also once it is someone else's: they may not have come back to it yet
@@ -102,6 +103,7 @@ export function openLive({ address, token, intents, handle, store = null, expect
       if (s) session = { ...s, done: s.seq };
     }
     await saving;
+    if (beforeSend) { try { await beforeSend(); } catch { stopped = true; onHopeless('fenced'); return; } }
     const asked = { now: now(), steady: steady() };
     if (store && session) {
       resuming = asked;
@@ -176,8 +178,11 @@ export function openLive({ address, token, intents, handle, store = null, expect
         greeted = true;
         pulse(m.d.heartbeat_interval, m.d.heartbeat_interval * Math.random());
         if (store && session && since(asked) > resumeMs / 2) return end(); // too late to be sure nobody else has it
-        if (session) say(6, { token, session_id: session.id, seq: session.seq });
-        else say(2, { token, intents, properties: { os: 'linux', browser: 'archie', device: 'archie' } });
+        const resumed = session;
+        Promise.resolve().then(() => beforeSend?.()).then(() => {
+          if (resumed) say(6, { token, session_id: resumed.id, seq: resumed.seq });
+          else say(2, { token, intents, properties: { os: 'linux', browser: 'archie', device: 'archie' } });
+        }, () => { stopped = true; onHopeless('fenced'); end(); ws.close(1000); });
       } else if (m.op === 11) acked = true;
     };
     ws.onclose = ({ code }) => {

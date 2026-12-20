@@ -119,6 +119,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const baseEnv = {
       DATABASE_URL: database.connectionString,
       ARCHIE_VAULT_FILE: `${dataPath}/keys.json`,
+      ARCHIE_DISCORD_FILE: `${dataPath}/discord-keys.json`,
       ARCHIE_LOG_DIR: `${dataPath}/logs`,
     };
     // No ARCHIE_BACKUP_DIR: without a second-disk mount the service has no independent place for archives, so the

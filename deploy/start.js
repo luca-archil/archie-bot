@@ -13,9 +13,11 @@ import net from 'node:net';
 import { diskLogs } from './disk-log.js';
 import { fileURLToPath } from 'node:url';
 import { startBackups } from './backup.js';
+import { GROUPS, USERS, drop, isolated, prepare } from './isolate.js';
 import { startPeerChecks } from './keeper.js';
 
 const app = (name) => fileURLToPath(new URL(`../apps/${name}/src/main.js`, import.meta.url));
+const DROP = fileURLToPath(new URL('./drop.js', import.meta.url));
 const APPS = { gateway: app('gateway'), worker: app('worker'), web: app('web') };
 const LOCAL = '127.0.0.1';
 const ANSWER_MS = 2000; // a health check's patience with gateway and web; hosts give the whole check about 5 s
@@ -44,8 +46,13 @@ export const GATEWAY_ENV = [
   'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'SLACK_SIGNING_SECRET', 'SLACK_BOT_TOKEN',
   'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY', 'DISCORD_BOT_TOKEN', 'ARCHIE_DISCORD_KEY', 'ARCHIE_DISCORD_FILE',
 ];
-export const forApp = (name, env, more = []) => {
-  if (name !== 'gateway') return { ...env };
+// With separate users every program gets a list; web and worker use most of the system, so theirs is by family of names.
+const FAMILY = /^(ARCHIE_|ARCHIL_|SLACK_|DISCORD_|ANTHROPIC_|CLAUDE_)/;
+export const forApp = (name, env, more = [], separate = false) => {
+  if (name !== 'gateway') {
+    if (!separate) return { ...env };
+    return Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || FAMILY.test(k) || more.includes(k)) && !k.startsWith('ARCHIE_SEPARATE') && v !== undefined));
+  }
   const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || more.includes(k)) && v !== undefined));
   if (env.ARCHIL_API_KEY) own.ARCHIL_API_KEY = 'set-in-the-launcher'; // only its being set is looked at
   return own;
@@ -55,7 +62,10 @@ export const forApp = (name, env, more = []) => {
  * @param {{ env?: Record<string, string|undefined>, gatewayEnv?: string[],  apps?: Record<'gateway'|'worker'|'web', string>, stopMs?: number, answerMs?: number, beatMs?: number, startupMs?: number, unhealthyMs?: number, firstHealthMs?: number, watchdogMs?: number, log?: (line: string) => void }} [o]
  * @returns {{ server: http.Server, stop(): void, done: Promise<number> }}   done: the exit code
  */
-export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
+export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, getuid = () => process.getuid?.(), unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
+  // Users kept apart: only from root, and root is given up once the programs are started (below). Otherwise it does not start.
+  const separate = isolated(env);
+  if (separate && getuid() !== 0) throw new Error('ARCHIE_SEPARATE_USERS is on and the launcher did not start as root: refusing to start');
   const port = Number(env.PORT || 8080);
   const origin = env.ARCHIE_WEB_URL || `http://localhost:${port}`;
   // Live, the key is typed in the Archil console after create: until then the service starts and answers, with bots
@@ -64,7 +74,11 @@ export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs 
     log('bots off: no ARCHIL_API_KEY');
   }
   const stopPeer = env.ARCHIE_KEEPER_URL && startPeerChecks({ url: env.ARCHIE_KEEPER_URL, log });
-  const saveLog = diskLogs(env.ARCHIE_LOG_DIR, log);
+  const writeLog = diskLogs(env.ARCHIE_LOG_DIR, log);
+  // As the supervisor user the log files are its own: nothing is written until root is given up.
+  let rootless = !separate;
+  const held = [];
+  const saveLog = writeLog && ((...a) => { if (rootless) writeLog(...a); else if (a.length) held.push(a); });
   const ports = {}; // of the programs that are up; the worker has none
   let beatAt = -Infinity; // when the worker last spoke up
   const sockets = new Set(); // browsers' websockets, which the server no longer counts as its own
@@ -236,8 +250,8 @@ export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs 
 
   for (const [name, file] of Object.entries(apps)) {
     // Each takes a free port, on this machine only, and says which one when it is up.
-    const child = fork(file, {
-      env: { ...forApp(name, env, gatewayEnv), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
+    const child = fork(separate ? DROP : file, separate ? [name, file] : [], {
+      env: { ...forApp(name, env, gatewayEnv, separate), ...(separate ? { ARCHIE_VAULT_GROUP: String(GROUPS.connector), ARCHIE_DISCORD_GROUP: String(GROUPS.discord) } : {}), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
       ...(saveLog ? { stdio: ['inherit', 'pipe', 'pipe', 'ipc'] } : {}),
     });
     if (saveLog) {
@@ -263,11 +277,16 @@ export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs 
     child.on('error', (err) => { if (child.pid === undefined) gone(`could not start (${err.code})`); });
     child.on('exit', (status, signal) => gone(`ended (${signal ?? status})`));
   }
+  const unprivileged = separate ? drop(USERS.supervisor) : Promise.resolve();
   if (env.ARCHIE_BACKUP_DIR) stopBackups = startBackups({
     directory: env.ARCHIE_BACKUP_DIR, databaseUrl: env.DATABASE_URL, vaultPath: env.ARCHIE_VAULT_FILE, log,
   });
   server.on('error', (err) => failed(`can't listen on port ${port} (${err.code})`));
-  server.listen(port, '0.0.0.0', () => report(`start: listening on :${server.address().port} for ${origin}`));
+  unprivileged.then(() => {
+    rootless = true;
+    for (const a of held.splice(0)) writeLog?.(...a);
+    server.listen(port, '0.0.0.0', () => report(`start: listening on :${server.address().port} for ${origin}`));
+  }, (error) => failed(`could not give up root (${error.message})`));
   return { server, stop, done };
 }
 
@@ -281,6 +300,8 @@ function unavailable(res, status = 503) {
 const target = (url) => (/^\/(slack|discord)\//.test(url) ? 'gateway' : 'web');
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (isolated(process.env)) await prepare({ env: process.env });
+  else if (process.getuid?.() === 0) await drop(USERS.node); // the image starts as root: without separate users it runs as it always did
   const service = start();
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, service.stop);
   process.exitCode = await service.done;

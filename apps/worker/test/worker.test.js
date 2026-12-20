@@ -38,7 +38,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
     onRun: async ({ argv }) => {
       const opt = (name) => { const i = argv.indexOf(name); return i < 0 ? null : argv[i + 1]; };
       if (!argv.includes('archie-cc-run')) return {};
-      const r = { botId: opt('--bot-dir').split('/').at(-1), raw: JSON.parse(opt('--event')).text, text: JSON.parse(opt('--event')).text?.split('\n\n(archie: ')[0], resume: opt('--resume'), from: Date.now() };
+      const r = { botId: opt('--bot-dir').split('/').at(-1), raw: JSON.parse(opt('--event')).text, text: JSON.parse(opt('--event')).text?.split('\n\n(archie: you may react')[0], resume: opt('--resume'), from: Date.now() };
       runs.push(r);
       const out = [];
       const result = await bot({ ...r, say: (text) => out.push({ type: 'text', text }) });

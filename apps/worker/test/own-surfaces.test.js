@@ -13,7 +13,7 @@ after(() => db.close());
 test('the surface of discord:<app> is made from the vault token, kept until the token changes, and gone when it is removed', async () => {
   const { rows: [user] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
   const { rows: [bot] } = await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'scout', 'x') RETURNING id", [user.id]);
-  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name) VALUES ($1, $2, '888', '999', 'A')", [bot.id, user.id]);
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) VALUES ($1, $2, '888', '999', 'A', 1)", [bot.id, user.id]);
   const shared = { name: 'shared' };
   const surfaces = { discord: shared };
   const made = [];

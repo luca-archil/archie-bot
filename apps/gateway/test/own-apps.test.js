@@ -18,7 +18,7 @@ async function world({ withApp = true } = {}) {
   const { rows: [bot] } = await db.query("INSERT INTO bots (user_id, name, job, display_name, ready_at) VALUES ($1, $2, 'x', 'Scout Bot', now()) RETURNING id", [user.id, `scout${n}`]);
   const appId = `55500000000000${String(n).padStart(4, '0')}`;
   const ref = tokenName({ userId: user.id, botId: bot.id, appId, gen: 1 });
-  if (withApp) await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, sync_profile) VALUES ($1, $2, $3, $4, 'App', true)", [bot.id, user.id, appId, `66${appId}`]);
+  if (withApp) await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, sync_profile, version) VALUES ($1, $2, $3, $4, 'App', true, 1)", [bot.id, user.id, appId, `66${appId}`]);
   const w = { user, bot, appId, ref, made: [], stopped: [], profiles: [], dms: [], surfaces: {}, logged: [], token: 'sekret-value-1', nameError: null };
   w.vault = { get: async (k) => (k === tokenName({ userId: user.id, botId: bot.id, appId, gen: w.gen ?? 1 }) ? w.token : null) };
   w.make = (o) => {
@@ -113,7 +113,7 @@ test('the profile is left alone until the owner has agreed to it', async (t) => 
   assert.deepEqual(w.profiles, []);
 });
 
-test('only the owner is heard, and in a server only in a channel the owner approved', async (t) => {
+test('only the owner is heard, only in a direct message, and nothing once the installation is over', async (t) => {
   const w = await world();
   const heardBy = [];
   const m = manageOwnApps({ db, vault: w.vault, surfaces: w.surfaces, route: async (x) => { heardBy.push(x); return {}; }, log: () => {}, make: w.make, pollMs: 3_600_000 });
@@ -124,13 +124,13 @@ test('only the owner is heard, and in a server only in a channel the owner appro
   const mine = `9${n}`;
   await hear({ ...base, externalUserId: mine, private: true });
   await hear({ ...base, externalUserId: 'x1', private: true });
-  await hear({ ...base, externalUserId: mine, private: false });
-  await db.query("INSERT INTO bot_discord_channels (bot_id, channel_id) VALUES ($1, '555')", [w.bot.id]);
-  await hear({ ...base, externalUserId: mine, private: false });
-  await hear({ ...base, externalUserId: 'x1', private: false });
+  await hear({ ...base, externalUserId: mine, private: false }); // a server: not in this version
   await hear({ ...base, externalUserId: mine, private: true, gen: 0 });
-  assert.equal(heardBy.length, 2);
-  assert.deepEqual(heardBy.map((x) => [x.private, !!x.shared]), [[true, false], [false, true]]);
+  assert.equal(heardBy.length, 1);
+  // Unlinked in the database: the very next message is dropped, with no waiting for a cache to run out.
+  await db.query("UPDATE bot_discord_apps SET status = 'disabled' WHERE bot_id = $1", [w.bot.id]);
+  await hear({ ...base, externalUserId: mine, private: true });
+  assert.equal(heardBy.length, 1);
 });
 
 test('an app that will not start is tried again with a backoff, not at every look', async (t) => {

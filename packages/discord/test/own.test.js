@@ -82,7 +82,7 @@ test('own app: a live connection that is another bot than the recorded one ends 
   assert.deepEqual(hopeless, ['wrong_bot']);
 });
 
-test('own app: in a server a message that does not mention the bot is not heard at all', async (t) => {
+test('own app: only direct messages are heard: a server message, even one that mentions the bot, is dropped before anything is looked up', async (t) => {
   const fake = await createFakeDiscord({ appId: '321' }).start();
   t.after(() => fake.stop());
   const heard = [];
@@ -92,7 +92,28 @@ test('own app: in a server a message that does not mention the bot is not heard 
   await until(fake.connected, 'connected');
   fake.chat('1', 'just people talking');
   fake.mention('1', 'you there?');
-  await until(() => heard.length, 'the mention');
-  assert.equal(heard.length, 1);
-  assert.match(heard[0], /you there/);
+  fake.dmFrom('1', 'a direct one');
+  await until(() => heard.length, 'the direct message');
+  await new Promise((r) => { setTimeout(r, 100); });
+  assert.deepEqual(heard, ['a direct one']);
+});
+
+test('own app: an installation that is over is not connected, identified or heard: the fence is asked first', async (t) => {
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  const heard = [];
+  let open = true;
+  const asked = [];
+  const fence = async () => { asked.push(1); if (!open) throw Object.assign(new Error('over'), { fenced: true }); };
+  const hopeless = [];
+  const d = createDiscord({ ...fake, publicKey: undefined, own: own({ fence }), live: { waitMs: 5, tickMs: 20, onHopeless: (c) => hopeless.push(c) } });
+  const stop = d.listen(async (m) => { heard.push(m.text); });
+  t.after(() => stop());
+  await until(fake.connected, 'connected');
+  assert.ok(asked.length >= 1, 'asked before it connected');
+  open = false;
+  fake.dmFrom('1', 'too late');
+  await new Promise((r) => { setTimeout(r, 150); });
+  assert.deepEqual(heard, [], 'a message accepted for an installation that is over is dropped');
+  assert.ok(Array.isArray(hopeless));
 });

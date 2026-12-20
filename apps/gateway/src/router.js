@@ -24,6 +24,9 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
  * @param {import('@archie/core').Command[]} [o.commands]
  * @param {import('@archie/core').Press[]} [o.presses]
  */
+/** The place a conversation is kept under: an own app's is its own, and each generation of it, so none shares a Claude session with the shared app or an older one. */
+const here = (m) => (m.via ? `${m.via}#${m.gen}` : m.workspaceId);
+
 export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, watchAllowed = allowed, toolsAllowed = () => false, commands = COMMANDS, presses = PRESSES }) {
   const help = `You can write:\n${commands.map((c) => c.help).join('\n')}\nThen message me, starting with the bot's name.`;
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
@@ -81,7 +84,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (m.botId) bot = ready.find((b) => b.id === m.botId); // its own app: no name needed
     if (!bot && !m.botId) {
       const [t] = await rows('SELECT bot_id FROM threads WHERE surface = $1 AND workspace_id = $2 AND channel_id = $3 AND thread_id = $4 AND user_id = $5',
-        [m.surface, m.workspaceId, m.channelId, m.threadId, user.id]);
+        [m.surface, here(m), m.channelId, m.threadId, user.id]);
       bot = ready.find((b) => b.id === t?.bot_id) ?? (ready.length === 1 ? ready[0] : null);
     }
     if (!bot) return say(`Which bot? Start your message with its name: ${ready.map((b) => b.name).join(', ')}.`);
@@ -103,8 +106,8 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
            session_id = CASE WHEN threads.bot_id = excluded.bot_id THEN threads.session_id END)
        SELECT (SELECT count(*)::int FROM run) AS runs FROM event`,
       [user.id, bot.id, JSON.stringify({ kind: 'message', text }),
-        JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId, ...(m.shared ? { shared: true } : {}) } : {}) }), m.dedupeKey, MAX_QUEUED,
-        m.surface, m.workspaceId, m.channelId, m.threadId]);
+        JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId } : {}) }), m.dedupeKey, MAX_QUEUED,
+        m.surface, here(m), m.channelId, m.threadId]);
     if (!made.length || made[0].runs) return {}; // another delivery decided, or it is queued
     const full = 'Your bots have a lot waiting already. Try again when they have caught up.';
     return { later: () => (m.private ? surface.reply(m, full) : surface.whisper(m, full)) };

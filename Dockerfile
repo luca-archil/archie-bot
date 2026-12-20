@@ -23,6 +23,8 @@ COPY deploy/ deploy/
 RUN npm ci --omit=dev
 
 ENV NODE_ENV=production
-USER node
+# Starts as root only so that, with ARCHIE_SEPARATE_USERS=on, the launcher can run the three programs as separate users and then give root up
+# (deploy/isolate.js). Without that setting it drops to the node user itself.
+USER root
 EXPOSE 8080
 CMD ["node", "deploy/start.js"]

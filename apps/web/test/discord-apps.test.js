@@ -20,7 +20,7 @@ async function start(t, { reserved } = {}) {
   const apps = createDiscordApps({ db, vault, log: (...a) => logged.push(a), reserved,
     inspect: async (token) => { if (token !== TOKEN) throw Object.assign(new Error('no'), { refused: true }); return { appId: APP, botUserId: '222222222222222222', name: 'Scout app', isPublic: true }; } });
   const botId = async (name) => (await db.query('SELECT id FROM bots WHERE name = $1', [name])).rows[0].id;
-  return { db, userId, sealed, apps, logged, botId };
+  return { db, userId, sealed, apps, logged, botId, vault };
 }
 
 test('a good token is sealed under owner, bot, app and generation, and only its name and public flag come back', async (t) => {
@@ -52,7 +52,7 @@ test('a new token is a new generation: the old fence closes, the old secret goes
   const { db, userId, sealed, apps, botId } = await start(t);
   await apps.set(userId, 'scout', TOKEN);
   const id = await botId('scout');
-  const old = appFence(db, { botId: id, gen: 1 }, { ms: 0 });
+  const old = appFence(db, { botId: id, gen: 1 });
   await old();
   await apps.syncProfile(userId, 'scout', true);
   await db.query("UPDATE bot_discord_apps SET status = 'broken', synced_name = 'Scout'");
@@ -67,7 +67,7 @@ test('a new token is a new generation: the old fence closes, the old secret goes
 test('unlinking closes the fence first, then deletes the token, then the row', async (t) => {
   const { db, userId, sealed, apps, botId } = await start(t);
   await apps.set(userId, 'scout', TOKEN);
-  const fence = appFence(db, { botId: await botId('scout'), gen: 1 }, { ms: 0 });
+  const fence = appFence(db, { botId: await botId('scout'), gen: 1 });
   await apps.remove(userId, 'scout');
   assert.equal((await db.query('SELECT 1 FROM bot_discord_apps')).rows.length, 0);
   assert.equal(sealed.size, 0);
@@ -85,26 +85,74 @@ test('an unlink that crashed before the token was deleted is finished by a sweep
   assert.equal((await db.query('SELECT 1 FROM bot_discord_apps')).rows.length, 0);
 });
 
-test('channels are approved one by one, and need an app', async (t) => {
-  const { db, userId, apps } = await start(t);
-  await assert.rejects(apps.allowChannel(userId, 'scout', '123'), { code: 'no_such_bot' });
-  await apps.set(userId, 'scout', TOKEN);
-  await assert.rejects(apps.allowChannel(userId, 'scout', 'general'), { code: 'bad_channel' });
-  await apps.allowChannel(userId, 'scout', '123');
-  await apps.allowChannel(userId, 'scout', '123');
-  assert.deepEqual((await db.query('SELECT channel_id FROM bot_discord_channels')).rows, [{ channel_id: '123' }]);
-  await apps.forbidChannel(userId, 'scout', '123');
-  assert.equal((await db.query('SELECT 1 FROM bot_discord_channels')).rows.length, 0);
-});
-
-test('the fence believes "still current" only for a moment', async (t) => {
+test('the fence asks at every request: an unlink is felt by the very next one, with nothing remembered', async (t) => {
   const { db, userId, apps, botId } = await start(t);
   await apps.set(userId, 'scout', TOKEN);
-  let at = 0;
-  const fence = appFence(db, { botId: await botId('scout'), gen: 1 }, { ms: 1000, now: () => at });
+  const fence = appFence(db, { botId: await botId('scout'), gen: 1 });
   await fence();
-  await db.query("UPDATE bot_discord_apps SET version = 2");
-  await fence(); // inside the moment: believed
-  at = 1001;
+  await fence();
+  await db.query("UPDATE bot_discord_apps SET status = 'disabled'");
   await assert.rejects(fence(), { fenced: true });
+  await db.query("UPDATE bot_discord_apps SET status = 'ok'");
+  await assert.rejects(fence(), { fenced: true }, 'and a no stays a no');
+});
+
+test('a generation is never used again: unlink, then attach again, gives a larger one and another secret name', async (t) => {
+  const { db, userId, sealed, apps, botId } = await start(t);
+  await apps.set(userId, 'scout', TOKEN);
+  const id = await botId('scout');
+  const old = appFence(db, { botId: id, gen: 1 });
+  await apps.remove(userId, 'scout');
+  await apps.set(userId, 'scout', TOKEN);
+  const { rows: [row] } = await db.query('SELECT version FROM bot_discord_apps');
+  assert.ok(row.version > 1, `generation ${row.version} must be larger than the first`);
+  assert.deepEqual([...sealed.keys()], [`discord/${userId}/${id}/${APP}/${row.version}`]);
+  await assert.rejects(old(), { fenced: true }, 'the first installation stays over');
+});
+
+test('a token being saved is not swept before its row exists, and is swept once abandoned or old', async (t) => {
+  const { db, userId, sealed, apps } = await start(t);
+  const ref = `discord/${userId}/${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}/${APP}/99`;
+  sealed.set(ref, TOKEN);
+  await db.query("INSERT INTO discord_secrets (ref, user_id, state) VALUES ($1, $2, 'pending')", [ref, userId]);
+  await apps.sweep();
+  assert.equal(sealed.size, 1, 'a young pending secret is left alone');
+  assert.equal((await db.query('SELECT closed FROM discord_secrets')).rows[0].closed, false);
+  await db.query("UPDATE discord_secrets SET created_at = now() - interval '1 hour'");
+  await apps.sweep();
+  assert.equal(sealed.size, 0, 'an old pending one is a crashed save');
+});
+
+test('a sweep in the middle of a save does not take the new token, and the save still lands', async (t) => {
+  const { db, userId, sealed, apps, botId, vault } = await start(t);
+  const mid = createDiscordApps({
+    db, log: () => {},
+    vault: { ...vault, set: async (k, v, o) => { const ok = await vault.set(k, v, o); await apps.sweep(userId); return ok; } },
+    inspect: async () => ({ appId: APP, botUserId: '222222222222222222', name: 'Scout app', isPublic: false }),
+  });
+  await mid.set(userId, 'scout', TOKEN);
+  const { rows: [row] } = await db.query('SELECT version, status FROM bot_discord_apps');
+  assert.equal(row.status, 'ok');
+  assert.deepEqual([...sealed.keys()], [`discord/${userId}/${await botId('scout')}/${APP}/${row.version}`]);
+  assert.deepEqual((await db.query('SELECT state FROM discord_secrets')).rows, [{ state: 'active' }]);
+});
+
+test('two saves at once: one wins, the other is told it changed and its secret is cleaned up', async (t) => {
+  const { db, userId, sealed, apps, botId } = await start(t);
+  await apps.set(userId, 'scout', TOKEN);
+  const results = await Promise.allSettled([apps.set(userId, 'scout', TOKEN), apps.set(userId, 'scout', TOKEN)]);
+  assert.ok(results.filter((r) => r.status === 'fulfilled').length >= 1);
+  for (const r of results) if (r.status === 'rejected') assert.equal(r.reason.code, 'changed');
+  const { rows: [row] } = await db.query('SELECT version FROM bot_discord_apps');
+  assert.deepEqual([...sealed.keys()], [`discord/${userId}/${await botId('scout')}/${APP}/${row.version}`]);
+  assert.equal((await db.query("SELECT 1 FROM discord_secrets WHERE state <> 'active'")).rows.length, 0);
+});
+
+test('account deletion unlinks every app first, with new generations', async (t) => {
+  const { db, userId, apps, botId } = await start(t);
+  await apps.set(userId, 'scout', TOKEN);
+  const fence = appFence(db, { botId: await botId('scout'), gen: 1 });
+  await apps.disableAll(userId);
+  await assert.rejects(fence(), { fenced: true });
+  assert.deepEqual((await db.query('SELECT status FROM bot_discord_apps')).rows, [{ status: 'disabled' }]);
 });

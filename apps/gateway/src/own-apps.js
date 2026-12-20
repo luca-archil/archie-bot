@@ -45,7 +45,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     log('discord app token no longer works', { bot: row.bot_id });
     if (running.get(row.bot_id)?.version === row.version) await close(row.bot_id);
     if (!rows.length) return;
-    const told = await db.query('UPDATE bot_discord_apps SET told = true WHERE bot_id = $1 AND NOT told RETURNING user_id', [row.bot_id]);
+    const told = await db.query('UPDATE bot_discord_apps SET told = true WHERE bot_id = $1 AND version = $2 AND NOT told RETURNING user_id', [row.bot_id, row.version]);
     if (told.rows.length) await tellOwner(rows[0].user_id, row.name).catch((err) => log('could not tell the owner', { error: err.message }));
   }
   async function close(botId, { forget = false } = {}) {
@@ -58,27 +58,25 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     await one.stop().catch(() => {});
     if (forget) await db.query('DELETE FROM live_sessions WHERE id = $1', [`discord:${one.appId}`]).catch(() => {});
   }
-  /** Only the owner is heard, and only where the owner said: direct messages, and channels approved for this bot. Anything else is dropped, with no answer at all. */
+  /** Only the owner is heard, and only in a direct message. Anything else is dropped with no answer at all, and so is anything for an installation that is over. */
   const gate = (row, entry) => async (m) => {
-    if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
+    if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id || !m.private) return null;
+    try { await entry.fence(); } catch { return null; }
     const { rows: [who] } = await db.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'discord' AND workspace_id = '' AND external_user_id = $2", [row.user_id, m.externalUserId]);
     if (!who) return null;
-    if (!m.private) {
-      const { rows: [ok] } = await db.query('SELECT 1 FROM bot_discord_channels WHERE bot_id = $1 AND channel_id = $2', [row.bot_id, m.channelId]);
-      if (!ok) return null;
-    }
-    return hear({ ...m, ...(m.private ? {} : { shared: true }) });
+    return hear(m);
   };
   async function open(row) {
     if (running.size >= MAX_APPS) { log('too many discord apps', {}); return; }
     const token = await vault?.get(tokenName({ userId: row.user_id, botId: row.bot_id, appId: row.app_id, gen: row.version })).catch(() => null);
     if (!token) return broken(row);
-    const entry = { version: row.version, appId: row.app_id, stop: async () => {} };
+    const fence = appFence(db, { botId: row.bot_id, gen: row.version });
+    const entry = { version: row.version, appId: row.app_id, fence, stop: async () => {} };
     running.set(row.bot_id, entry);
     const mine = () => running.get(row.bot_id) === entry; // a close handler of an older connection must not touch the new one
     const surface = make({
       appId: row.app_id, botToken: token, log, fetch,
-      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence: appFence(db, { botId: row.bot_id, gen: row.version }) },
+      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence },
       live: { onHopeless: () => { if (mine()) broken(row).catch((err) => log('could not mark it broken', { error: err.message })); } },
     });
     surfaces[`discord:${row.app_id}`] = surface;

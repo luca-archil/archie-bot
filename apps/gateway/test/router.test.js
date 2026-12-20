@@ -246,3 +246,16 @@ test('a bot\'s own Discord app: no name needed, answers come back through it, an
   assert.deepEqual(said, []);
   assert.equal(await count('runs', 'bot_id = $1', [other]), 1);
 });
+
+test('a conversation belongs to one installation: the shared app, an own app and each generation of it never share a thread', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const user = await person('discord', who);
+  const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [user]);
+  const base = { kind: 'message', externalUserId: who, channelId: 'c', threadId: 't', private: true, text: 'hello' };
+  await w.toDiscord({ ...base, dedupeKey: `d:${who}:a` }); // the shared app
+  await w.toDiscord({ ...base, dedupeKey: `d:${who}:b`, via: 'discord:888', botId: bot.id, gen: 1, userId: user });
+  await w.toDiscord({ ...base, dedupeKey: `d:${who}:c`, via: 'discord:888', botId: bot.id, gen: 2, userId: user });
+  const { rows } = await db.query("SELECT workspace_id FROM threads WHERE user_id = $1 AND surface = 'discord' ORDER BY workspace_id", [user]);
+  assert.deepEqual(rows.map((r) => r.workspace_id), ['', 'discord:888#1', 'discord:888#2']);
+});

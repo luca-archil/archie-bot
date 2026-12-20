@@ -253,43 +253,18 @@ interval (e.g. 15 min free, 1 min paid).
 
 ### A bot's own Discord app (`bot_discord_apps`, migration 0016)
 
-By default every bot answers through the shared archie Discord bot. A person can give one bot its own Discord application:
-they make it in Discord's developer portal, add it to their server, and paste its bot token on the bot's page. The page
-checks the token with Discord (`GET /users/@me` and `/applications/@me`), shows the app's name, and seals the token in a
-separate vault. A bot without an app keeps using the shared one. "Back to the shared archie" disables the row, deletes the
-sealed token, then the row.
+Version 1 gives a bot its own Discord application, **for direct messages from its owner only**. Servers and channels stay with the shared archie bot; they come back as a second revision (an approved destination stored, rechecked on every outgoing action, private context enforced for channel runs).
 
-- **Two vaults.** The connector vault (`ARCHIE_VAULT_KEY`/`FILE`) is unchanged and stays with the web process and the
-  worker. Discord tokens are in their own vault (`ARCHIE_DISCORD_KEY`/`FILE`, same vault code). The web process writes it;
-  the gateway can only `get`; the worker can `get` and `delete` (account deletion and clean-up). The secret name is
-  `discord/<user>/<bot>/<app>/<generation>`, so a token can only be found by the owner, bot, app and generation it was made for.
-  `deploy/start.js` (`forApp`) gives each process only the variables it uses: the gateway, which faces the internet, gets
-  neither `ARCHIE_VAULT_KEY`/`FILE` nor the backup key. The Discord vault file is **not** in the backup yet (a lost file
-  means pasting the tokens again).
-- **Tables.** `bot_discord_apps` holds the app id and bot user id (both as Discord answered for the token), a status (`ok`,
-  `broken`, `disabled`), the `version` (the generation, up with each new token or re-attach), the profile choice
-  (`sync_profile`, off by default) and what was last set (`synced_*`), a note for the page, and `told`. `discord_secrets` is
-  the clean-up record of every token written (`closed` once it must be deleted). `bot_discord_channels` lists the server
-  channels the owner approved.
-- **Generation fence.** Every request to Discord from an app (retries, typing, edits, reactions, profile) first checks that
-  its generation is still the current one (`appFence`, cached for 3 seconds; the first "no" is final). Unlinking or
-  replacing a token closes the fence first, then deletes the secret. The shared archie's app id is reserved and refused.
-- **Gateway.** `apps/gateway/src/own-apps.js` looks at the table every 15 seconds and opens, replaces or closes one live
-  connection per app (at most 200, with a backoff after a failure). READY must show the bot user id that was recorded, or
-  the app is marked broken. Each app is in `surfaces` as `discord:<app id>`. A gate in front of the router drops, silently,
-  anything from a stale generation, from anyone but the owner (no whisper, no link, no DM reply), and, in a server, from a
-  channel the owner did not approve; the bot also needs to be mentioned there. Channel runs are marked `shared`, and the
-  worker adds a note telling the bot not to bring in the owner's private chats and memory (advice to the model, not a wall).
-  A token Discord refuses for good marks the app `broken`; the shared archie sends the owner one direct message.
-- **Profile.** Off until the owner turns it on, and the page says what it will change. Then the bot's name (and picture)
-  are set with `PATCH /users/@me`, only the fields that changed. On a 429 the old name stays and the page says so.
-- **Public apps.** The page warns when the app has Public Bot on and lists the permissions to give it (View Channel, Send
-  Messages, Send Messages in Threads, Read Message History, Add Reactions).
-- **Worker.** A run's `reply_to` carries `via`, `botId`, `gen` and `userId`. `apps/worker/src/own-surfaces.js` makes a
-  REST-only surface only if the row is still `ok` and all four match; otherwise there is none, and nothing falls back to
-  the shared bot. A `home_channel` post has no `via` and still goes through the shared bot.
-- **Release.** 0016 needs its own release with the pre-migration backup, like 0015, and two new secrets
-  (`ARCHIE_DISCORD_KEY`, `ARCHIE_DISCORD_FILE`) in the release secrets form.
+- **Two vaults.** The connector vault (`ARCHIE_VAULT_KEY`, `ARCHIE_VAULT_FILE`) is unchanged. Each bot's app token is sealed in a second one (`ARCHIE_DISCORD_KEY`, `ARCHIE_DISCORD_FILE`), named `discord/<user>/<bot>/<app>/<generation>`. Only the web program writes tokens; the gateway reads and the worker reads and deletes.
+- **Generations.** Every save takes the next number of a database sequence (`discord_app_generation`), so a number is never used twice, not after unlinking and attaching again either. `bot_discord_apps.version` is the generation that is live. Unlinking marks the row `disabled` with a new number; a sweep deletes the token and then the row.
+- **Saves.** A token is first recorded as `pending` in `discord_secrets`, then written to the vault, then the row is switched to it only if nothing changed meanwhile (`active`); a lost race or a failure leaves it `abandoned` and it is deleted. The sweep leaves a pending token alone for a few minutes, because its row does not point at it yet.
+- **Fence.** Anything that goes to Discord or is accepted from it first asks the database whether this generation is still `ok`: every request and retry, every connect, identify and resume of the live connection, and every message taken in. Nothing is remembered but a "no", which is final.
+- **Installation identity.** A conversation is kept under the installation (`discord:<app>#<generation>`, in the thread's workspace column), so the shared app, an own app and each generation never share a Claude session.
+- **Gate.** Only the owner, only in a direct message, only for the current generation; anything else is dropped with no answer and nothing looked up.
+- **Account deletion** unlinks every own app first, then deletes tokens (and fails if the vault is not there).
+- **Separate users** (`ARCHIE_SEPARATE_USERS=on`, `deploy/isolate.js`, `deploy/drop.js`). The image starts as root. The launcher sets the owner and mode of the vault files and data directory, starts each program through `drop.js` (its own uid and gid, groups cleared except the one it needs, root and capabilities given up and checked before any app code loads), then drops root itself. The Discord vault is written by web and group-readable by gateway and worker; the connector vault is web and worker only; each program has an environment list. It fails closed: not root at start, or any step that cannot be done, and nothing starts. Without the setting the launcher drops to the image's `node` user, as before.
+- **Rollout.** `ARCHIE_DISCORD_KEY` (typed with the other secrets) and `ARCHIE_DISCORD_FILE` (`discord-keys.json` on the data disk) are in the hosting settings and the console secret list. Before any release the separate users are proved on Archil with a security run (dummy secrets, root and setuid, and what each program can and cannot read).
+- **Backups.** The Discord vault is not in them. After a loss each app is reattached (paste its token again); stale database bindings stay inactive until verified.
 
 ## MVP (concrete)
 

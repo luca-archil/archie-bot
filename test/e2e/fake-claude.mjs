@@ -101,7 +101,7 @@ const me = /^# (.*)$/m.exec(agents)?.[1] ?? 'a bot without a name';
 const history = path.join(HOME, '.claude', 'projects', `${sessionId}.json`);
 if (flag('--resume') && !existsSync(history)) await fail(`No conversation found with session ID: ${sessionId}`);
 const before = json(history) ?? [];
-const said = /The user wrote:\n([\s\S]*)$/.exec(prompt)?.[1].split('\n\n(archie: ')[0].trim() ?? prompt; // the note about reactions is for the bot to read, not part of what was said
+const said = /The user wrote:\n([\s\S]*)$/.exec(prompt)?.[1].split('\n\n(archie: you may react')[0].trim() ?? prompt; // the note about reactions is for the bot to read, not part of what was said
 
 async function answer() {
   let m;

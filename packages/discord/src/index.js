@@ -127,6 +127,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   async function message(m, self) {
     if (![0, 19].includes(m.type) || !m.author?.id || m.author.bot || m.webhook_id) return null;
     const dmed = !m.guild_id;
+    if (own && !dmed) return null; // an own app answers direct messages only, and looks nothing up for anything else
     if (!dmed && !m.mentions?.some((u) => u.id === self)) return null;
     const parent = dmed ? null : await parentOf(m.channel_id);
     // Inline in a channel, a conversation is the message that began it: our answers reply to it, so a person who replies to
@@ -191,9 +192,10 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       // Adds /archie, or brings it up to date. Doing it again changes nothing.
       if (!own) call('POST', `/applications/${id(appId)}/commands`, COMMAND).catch((err) => log('could not set up /archie', { error: err.message }));
       return openLive({
-        ...live, log, store, expectSelf: own?.botUserId, token: botToken, intents: INTENTS, address: async () => (await call('GET', '/gateway/bot')).url,
+        ...live, log, store, expectSelf: own?.botUserId, beforeSend: own?.fence, token: botToken, intents: INTENTS, address: async () => (await call('GET', '/gateway/bot')).url,
         handle: async (type, data, self) => {
           const m = type === 'MESSAGE_CREATE' ? await message(data, self) : null;
+          if (m && own) { try { await own.fence(); } catch { return; } } // a message accepted for an installation that is over is dropped
           if (m) await onIncoming(m);
         },
       });

@@ -53,6 +53,8 @@ export function createDeleteAccount({ db, provisioner, vault, discordVault = nul
       if (!owner) return;
       if (owner.saved && !vault) throw new Error('Vault unavailable for account deletion');
       if (owner.discord_saved && !discordVault) throw new Error('Discord vault unavailable for account deletion');
+      // Every own Discord app of this person is over from the start: nothing more is sent through it while the rest is undone.
+      await query("UPDATE bot_discord_apps SET status = 'disabled', version = nextval('discord_app_generation'), updated_at = now() WHERE user_id = $1 AND status <> 'disabled'", [job.user_id]);
       if (owner.resources && !provisioner) throw new Error('Provisioner unavailable for account deletion');
       await provisioner?.settle(job.user_id, { claim: claim.check, deleting: true });
       const { rows: unsettled } = await query('SELECT 1 FROM run_launches WHERE user_id = $1 LIMIT 1', [job.user_id]);
