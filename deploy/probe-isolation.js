@@ -3,7 +3,7 @@
 // database or network. It logs check names and PASS or FAIL, nothing else, and removes its folder.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { GROUPS, USERS, prepare } from './isolate.js';
@@ -58,6 +58,14 @@ export async function runProbe({ env, log }) {
         log(`probe: note ${label}: gateway reads Discord vault -> ${why('gateway', 'read', join(base, 'discord-keys.json'))}; worker reads Discord vault -> ${why('worker', 'read', join(base, 'discord-keys.json'))}; worker reads connector vault -> ${why('worker', 'read', join(base, 'vault.json'))}; worker writes directory -> ${why('worker', 'write', join(base, 'w2'))}`);
       };
       note('data disk', dir);
+      // The layout that does not need extra groups: a file or folder whose group is the program's own main group.
+      const prim = (base) => {
+        const f = join(base, 'main-gid.txt'); const d = join(base, 'main-gid-dir');
+        writeFileSync(f, 'dummy'); chmodSync(f, 0o640); chownSync(f, 0, USERS.gateway.gid);
+        mkdirSync(d); chmodSync(d, 0o770); chownSync(d, 0, USERS.worker.gid);
+        log(`probe: note main-group access in ${base === dir ? 'data disk' : 'local disk'}: gateway reads a file of its main group -> ${why('gateway', 'read', f)}; worker writes a folder of its main group -> ${why('worker', 'write', join(d, 'x'))}; owner (web) reads its own 0600 file -> ${(() => { const o = join(base, 'own.txt'); writeFileSync(o, 'dummy'); chmodSync(o, 0o600); chownSync(o, USERS.web.uid, USERS.web.gid); return why('web', 'read', o); })()}`);
+      };
+      prim(dir);
       const local = join(tmpdir(), `archie-probe-ctl-${randomBytes(4).toString('hex')}`);
       try {
         mkdirSync(local, { recursive: true });
@@ -66,6 +74,7 @@ export async function runProbe({ env, log }) {
         chmodSync(local, 0o755);
         await prepare({ env: { ARCHIE_VAULT_FILE: join(local, 'vault.json'), ARCHIE_DISCORD_FILE: join(local, 'discord-keys.json') }, getuid: () => 0 });
         note('control, local disk', local);
+        prim(local);
       } catch { log('probe: note control, local disk: could not be set up'); } finally { rmSync(local, { recursive: true, force: true }); }
     }
     check('a dropped program cannot get root or any capability back', as('gateway', `let back = false; try { process.setuid(0); back = true; } catch {} const s = fs.readFileSync('/proc/self/status', 'utf8'); process.exit(back || /^Cap(Eff|Prm|Inh):\\s*[0-9a-f]*[1-9a-f]/m.test(s) ? 1 : 0);`) === 0);
