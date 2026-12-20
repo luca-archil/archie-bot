@@ -73,7 +73,8 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
    */
   async function sweep(userId) {
     const { rows } = await db.query(`UPDATE connection_secrets s SET closed = true WHERE user_id = $1
-      AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.secret_ref = s.ref AND c.status <> 'revoked') RETURNING ref`, [userId]);
+      AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.secret_ref = s.ref AND c.status <> 'revoked')
+      AND NOT EXISTS (SELECT 1 FROM bot_discord_apps b WHERE b.secret_ref = s.ref) RETURNING ref`, [userId]);
     if (!rows.length) return;
     needVault();
     for (const { ref } of rows) await vault.delete(ref);

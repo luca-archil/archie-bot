@@ -12,6 +12,17 @@ export const setup = {
     await onboarding.editBot(user.id, bot, changes);
     return { ok: true };
   },
+  // The bot's own Discord app: the token of an app its owner made in the developer portal. Only the app's name comes back.
+  'POST /api/bots/discord-app': async (user, { bot, token }, { discordApps }) => {
+    if (!discordApps) throw new Refused('discord_off');
+    const { appName, isPublic } = await discordApps.set(user.id, bot, token);
+    return { ok: true, appName, isPublic };
+  },
+  'POST /api/bots/discord-app/remove': async (user, { bot }, { discordApps }) => {
+    if (!discordApps) throw new Refused('discord_off');
+    await discordApps.remove(user.id, bot);
+    return { ok: true };
+  },
   // The picture comes as base64 of the file; what is kept is a 512x512 PNG made from it.
   'POST /api/bots/avatar': async (user, { bot, image }, { onboarding }) => {
     if (typeof image !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) throw new Refused('bad_image');

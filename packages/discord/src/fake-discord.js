@@ -45,7 +45,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
 
   const fake = {
     appId, self, botToken, publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
-    reactions: [], messages, calls, channels, commands, sessions, seen, sign, dmOf,
+    reactions: [], profiles: [], isPublic: false, nameLimit: false, messages, calls, channels, commands, sessions, seen, sign, dmOf,
     /** What only that person sees after a command or press: `request` as command() or press() made it. */
     answerTo: (request) => answers.get(JSON.parse(request.body).token)?.content ?? null,
     texts: (channel) => messages.filter((m) => m.channel === channel).map((m) => m.text),
@@ -114,6 +114,13 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       const no = (code, status = 400) => answer({ code, message: 'no' }, status);
       if (init.headers.authorization !== `Bot ${botToken}`) return no(0, 401);
       if (busy > 0) { busy--; return answer({ retry_after: 0, global: false }, 429); }
+      if (path === '/users/@me' && init.method === 'GET') return answer({ id: self, username: 'fake-bot', bot: true });
+      if (path === '/applications/@me') return answer({ id: appId, name: 'Fake app', bot_public: fake.isPublic });
+      if (path === '/users/@me' && init.method === 'PATCH') {
+        if (body.username && fake.nameLimit) return answer({ retry_after: 3600, global: false }, 429);
+        fake.profiles.push({ username: body.username, avatar: body.avatar });
+        return answer({ id: self });
+      }
       if (path === '/gateway/bot') return answer({ url: fake.url, shards: 1 });
       if (path === '/users/@me/channels') return answer({ id: dmOf(body.recipient_id), type: 1 });
       if (path === `/applications/${appId}/commands`) { commands.set(body.name, body); return answer({ id: '1', ...body }); }

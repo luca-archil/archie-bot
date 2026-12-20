@@ -60,7 +60,7 @@ function cookies(req) {
  * @param {{ db: object, origin: string, oauth: object, onboarding: object, allowed?: (who: { surface: string, externalUserId: string }) => boolean, api?: Record<string, import('@archie/core').ApiHandler>, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
  *   allowed: allowList() in packages/core; without it, nobody
  */
-export function createWeb({ db, origin, oauth, onboarding, connections = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS }) {
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
     'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
@@ -219,7 +219,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, a
     }
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });
-    return send(res, 200, await run({ id: user }, at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req), { db, onboarding, connections, origin }));
+    return send(res, 200, await run({ id: user }, at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req), { db, onboarding, connections, discordApps, origin }));
   }
 
   const server = http.createServer((req, res) => {

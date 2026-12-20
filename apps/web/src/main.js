@@ -10,7 +10,7 @@ const { env } = process;
 const log = (event, fields = {}) => console.log(['web:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
 const origin = config.web.origin ?? `http://localhost:${config.web.port}`;
 const db = await connectRuntime(config.databaseUrl);
-const { vault, provisioner, onboarding, connections } = await createMachines({ config, env, db, log });
+const { vault, provisioner, onboarding, connections, discordApps } = await createMachines({ config, env, db, log });
 
 const server = createWeb({
   db, origin, log,
@@ -19,7 +19,7 @@ const server = createWeb({
     slack: { clientId: config.slack.clientId, clientSecret: env.SLACK_CLIENT_SECRET },
     discord: { clientId: config.discord.appId, clientSecret: env.DISCORD_CLIENT_SECRET },
   }),
-  onboarding, connections,
+  onboarding, connections, discordApps,
   allowed: allowList(config.allowed),
 });
 server.listen(config.web.port, config.host, () => {

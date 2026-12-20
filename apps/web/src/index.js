@@ -4,3 +4,4 @@ export { openVault } from './vault.js';
 export { createMachines } from './machines.js';
 export { claudeKeyFrom, createOnboarding, Refused, MAX_BOTS, TEMPLATES } from './onboarding.js';
 export { createWeb } from './server.js';
+export { createDiscordApps } from './discord-apps.js';

@@ -1,8 +1,10 @@
 // The parts that work on people's machines, put together from the settings. archie web and the worker share them.
 import { allowList } from '@archie/core';
 import { createConnections } from '@archie/connectors';
+import { inspectToken } from '@archie/discord';
 import { createArchilApi, createPgLocks, createPgRoom, createPgStore, createProvisioner } from '@archie/provision';
 import { isInvited } from './access.js';
+import { createDiscordApps } from './discord-apps.js';
 import { claudeKeyFrom, createOnboarding } from './onboarding.js';
 import { openVault } from './vault.js';
 
@@ -17,5 +19,6 @@ export async function createMachines({ config, env, db, log }) {
   } });
   const provisioner = env.ARCHIL_API_KEY && region && imageId
     ? createProvisioner({ api: await createArchilApi({ region }), store: createPgStore(db), locks: createPgLocks(db), room: createPgRoom(db, { max: maxMachines }), imageId, approvedImageId: gatePassedImageId, claudeKey: claudeKeyFrom({ db, vault }), tools: connections }) : null;
-  return { vault, provisioner, connections, onboarding: createOnboarding({ db, provisioner, vault, log }) };
+  const discordApps = createDiscordApps({ db, vault, inspect: inspectToken, log });
+  return { vault, provisioner, connections, discordApps, onboarding: createOnboarding({ db, provisioner, vault, log }) };
 }
