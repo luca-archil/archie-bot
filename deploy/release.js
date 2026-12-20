@@ -1,6 +1,17 @@
 // Identifies the running process independently of the provider's service metadata.
-const [entry, release] = process.argv.slice(2);
+// ARCHIE_RELEASE_PREP is only ever set by this file, for the one step that runs as the worker's user (see below).
+const prep = process.env.ARCHIE_RELEASE_PREP !== undefined;
+const [entry, release] = prep ? process.env.ARCHIE_RELEASE_PREP.split(' ') : process.argv.slice(2);
 if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry)) throw new Error('Invalid release command');
+// The image starts as root. With separate users the disks get their owners and modes now, and the backup and migrations run
+// as the worker's user (they need the data disk and the database, nothing else); the launcher then starts the three
+// programs, each as its own user. Without them everything runs as the image's user, as it always did. Never as root.
+const { isolated, prepare, drop, ownTree, USERS } = await import('./isolate.js');
+const separate = isolated(process.env);
+if (!prep && process.getuid?.() === 0) {
+  if (entry === 'start' && separate) await prepare({ env: process.env });
+  else await drop(USERS.node);
+}
 if (entry === 'start') {
   // From its first line, a start writes to the data disk's day log as well as the console, so a start that stops
   // before the service runs still says why there (archil.js diagnose reads it). Codes and versions only.
@@ -33,6 +44,7 @@ if (entry === 'start') {
       said.add(stop);
       return stop;
     };
+    const steps = async () => {
     try {
       await preMigrationBackup({ databaseUrl: process.env.DATABASE_URL, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, dumpMajor, log });
     } catch (error) {
@@ -43,6 +55,21 @@ if (entry === 'start') {
     } catch (error) {
       throw await stopped('migrate', error, 'Migration on start failed');
     }
+    };
+    if (prep) { await steps(); process.exit(0); }
+    if (!separate) await steps();
+    else {
+      const { fork } = await import('node:child_process');
+      const { fileURLToPath } = await import('node:url');
+      const { once } = await import('node:events');
+      const { forApp } = await import('./start.js');
+      const env = { ...forApp('worker', process.env, [], true), ARCHIE_RELEASE_PREP: `${entry} ${release}` };
+      const child = fork(fileURLToPath(new URL('./drop.js', import.meta.url)), ['worker', fileURLToPath(import.meta.url)], { env });
+      const [code] = await once(child, 'exit');
+      if (code !== 0) { const stop = new Error('The backup or migration step failed'); said.add(stop); log('start: the backup or migration step failed'); throw stop; }
+    }
+    // This process wrote today's log as root: what it created goes to the supervisor, who writes it from here on.
+    if (separate) await ownTree(process.env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid).catch(() => {});
     ({ start } = await import('./start.js'));
   } catch (error) {
     // Anything else that stops a start before the service runs: a module that will not load, a missing setting.

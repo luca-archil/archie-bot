@@ -14,8 +14,8 @@ export class VaultWriteUncertain extends Error {
   }
 }
 
-/** @param {{ file: string, key: string }} o  key: 32 random bytes as base64 (ARCHIE_VAULT_KEY) */
-export function openVault({ file, key }) {
+/** @param {{ file: string, key: string, group?: number }} o  key: 32 random bytes as base64 (ARCHIE_VAULT_KEY); group: the group id that may read the file, kept on every new file */
+export function openVault({ file, key, group }) {
   const secret = Buffer.from(key, 'base64');
   if (secret.length !== 32) throw new Error('ARCHIE_VAULT_KEY must be 32 bytes in base64 (openssl rand -base64 32)');
   const load = async () => {
@@ -28,8 +28,9 @@ export function openVault({ file, key }) {
   };
   /** The sidecar inode stays put while each new vault file is renamed into place. */
   async function withLock(work) {
-    const lock = await fs.open(`${file}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+    const lock = await fs.open(`${file}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, group === undefined ? 0o600 : 0o660);
     try {
+      if (group !== undefined) { await lock.chown(process.getuid(), group).catch(() => {}); await lock.chmod(0o660).catch(() => {}); } // the umask took group write off at creation
       // flock and Node share the open file description. The lock outlives
       // the helper and the kernel releases it when Node closes the handle.
       await new Promise((resolve, reject) => {
@@ -64,8 +65,9 @@ export function openVault({ file, key }) {
     const tmp = `${file}.pending-write`;
     await unlink(tmp).catch((err) => { if (err.code !== 'ENOENT') throw err; });
     async function replace(value) {
-      const handle = await fs.open(tmp, 'wx', 0o600);
+      const handle = await fs.open(tmp, 'wx', group === undefined ? 0o600 : 0o640);
       try {
+        if (group !== undefined) { await handle.chown(process.getuid(), group); await handle.chmod(0o640); } // readable by the one group that may read it, and no one else
         await handle.writeFile(value);
         await handle.sync();
       } finally { await handle.close(); }

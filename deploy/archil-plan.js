@@ -8,7 +8,7 @@ const LIVE_NAMES = Object.freeze({
   app: 'archie', keeper: 'archie-keeper', restoreDisk: 'archie-restore-data', restoreDatabase: 'archie-restore-db',
 });
 const SERVICE_ENV = new Set([
-  'ARCHIE_VAULT_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
+  'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
   'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE',
 ]);
@@ -38,14 +38,15 @@ const IMAGE_ENV = ['ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID'];
 // placeholders. Luca types them after create, at the secrets command's hidden prompts or one-time form (the Archil
 // console has no env editor); releases send no env, so they stay (notes/plan/live-secrets-without-console.md).
 export const CONSOLE_SECRETS = Object.freeze(['ARCHIL_API_KEY', 'ARCHIE_VAULT_KEY', 'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET',
-  'SLACK_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN']);
+  'SLACK_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_DISCORD_KEY']);
 // The secrets a live Slack archie needs, typed by Luca at the secrets command's hidden prompts (the console has no env
 // editor). Discord adds its own two (DISCORD_SECRETS) when its ids are in the settings. Never in the settings, the record, the plan or any output.
 export const LIVE_SECRETS = Object.freeze(['ARCHIL_API_KEY', 'ARCHIE_VAULT_KEY', 'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET',
   'SLACK_BOT_TOKEN']);
 // Discord is optional: it is on when the settings carry its application id (and public key). Then its two secrets are typed
 // with the rest, at the same hidden prompts or form, and a Discord archie can't be set without them.
-export const DISCORD_SECRETS = Object.freeze(['DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET']);
+// ARCHIE_DISCORD_KEY seals the Discord vault, where each bot's own Discord app token lives: a key of its own, 32 bytes like the vault's.
+export const DISCORD_SECRETS = Object.freeze(['DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'ARCHIE_DISCORD_KEY']);
 export const discordOn = (cfg) => cfg.env?.DISCORD_APP_ID !== undefined;
 /** The names typed for these settings: the Slack set, plus Discord's two when Discord is on. */
 export const liveSecretNames = (cfg) => (discordOn(cfg) ? [...LIVE_SECRETS, ...DISCORD_SECRETS] : LIVE_SECRETS);
@@ -65,6 +66,7 @@ const SECRET_SHAPES = {
   DISCORD_CLIENT_SECRET: /^[A-Za-z0-9_-]{24,64}$/,
   ARCHIL_API_KEY: /^(key-)?[A-Za-z0-9_-]{20,200}$/,
   ARCHIE_VAULT_KEY: null, // 32 bytes as canonical base64, checked below
+  ARCHIE_DISCORD_KEY: null, // the same
   SLACK_SIGNING_SECRET: /^[A-Za-z0-9]{16,128}$/,
   SLACK_CLIENT_SECRET: /^[A-Za-z0-9]{16,128}$/,
   SLACK_BOT_TOKEN: /^xoxb-[A-Za-z0-9-]{10,250}$/,
@@ -79,7 +81,7 @@ export function liveSecretProblem(secrets, cfg) {
   for (const name of names) {
     const value = secrets[name];
     if (typeof value !== 'string') return name;
-    if (name === 'ARCHIE_VAULT_KEY' ? !sealKeyBytes(value) : !SECRET_SHAPES[name].test(value)) return name;
+    if (name === 'ARCHIE_VAULT_KEY' || name === 'ARCHIE_DISCORD_KEY' ? !sealKeyBytes(value) : !SECRET_SHAPES[name].test(value)) return name;
   }
   // In Spindle the operator key here is a placeholder, so this only catches a pasted placeholder (or, run elsewhere,
   // the operator key itself). It can't prove the runtime key is a separate key: Luca makes a new one for archie.

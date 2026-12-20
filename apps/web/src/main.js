@@ -11,7 +11,7 @@ const log = (event, fields = {}) => console.log(['web:', event, ...Object.entrie
 log('cgroup', cgroupFields()); // read-only: where this process sits and its memory and process numbers
 const origin = config.web.origin ?? `http://localhost:${config.web.port}`;
 const db = await connectRuntime(config.databaseUrl);
-const { vault, provisioner, onboarding, connections } = await createMachines({ config, env, db, log });
+const { vault, provisioner, onboarding, connections, discordApps } = await createMachines({ config, env, db, log });
 
 const server = createWeb({
   db, origin, log,
@@ -20,9 +20,13 @@ const server = createWeb({
     slack: { clientId: config.slack.clientId, clientSecret: env.SLACK_CLIENT_SECRET },
     discord: { clientId: config.discord.appId, clientSecret: env.DISCORD_CLIENT_SECRET },
   }),
-  onboarding, connections,
+  onboarding, connections, discordApps,
   allowed: allowList(config.allowed),
 });
+// Tokens of unlinked or replaced apps are deleted when that happens; this finishes what a crash left, and on a schedule.
+const sweepApps = () => discordApps?.sweep().catch((err) => log('discord token sweep failed', { error: err.message }));
+sweepApps();
+setInterval(sweepApps, 10 * 60_000).unref();
 server.listen(config.web.port, config.host, () => {
   process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js
   console.log(`web listening on :${server.address().port} for ${origin}`);

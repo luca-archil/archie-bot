@@ -46,10 +46,10 @@ jobs:
               pg_dump --format=custom --no-sync --no-password -h "$db-$major" -U postgres -d postgres -f /dev/null
             docker rm -f "$db-$major" >/dev/null
           done
-          # The image's own pg_dump, as the image's user, against this server over TLS: what the pre-migration backup runs.
+          # The image's own pg_dump, as the unprivileged user the start gives root up for (the image starts as root, see Dockerfile), against this server over TLS: what the pre-migration backup runs.
           # require only because this test server's certificate is self-signed; live runs verify-full with
           # sslrootcert=system (deploy/pg-tools.js psqlEnv).
-          docker run --rm --network "$network" -e DATABASE_URL archie-host:check sh -ec 'test "$(id -un)" = node; PGSSLMODE=require pg_dump --schema-only --no-password -d "$DATABASE_URL" >/dev/null'
+          docker run --rm --user node --network "$network" -e DATABASE_URL archie-host:check sh -ec 'test "$(id -un)" = node; PGSSLMODE=require pg_dump --schema-only --no-password -d "$DATABASE_URL" >/dev/null'
           # The live start command (archil.js), with a data disk the image's user owns at the live path: the start step
           # (pre-migration check, backup folder, migrate) runs before the service, and its day log says how it went.
           release=$(printf 'c%.0s' {1..64})

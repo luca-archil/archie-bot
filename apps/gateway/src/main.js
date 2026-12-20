@@ -2,7 +2,9 @@ import { loadConfig, allowList, stopWithLauncher, cgroupFields } from '@archie/c
 import { connectRuntime } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
+import { openVault } from '@archie/web';
 import { liveSession } from './live-session.js';
+import { manageOwnApps } from './own-apps.js';
 import { createRouter } from './router.js';
 import { createGateway, listener } from './server.js';
 
@@ -24,6 +26,12 @@ const any = Object.keys(surfaces).length > 0;
 const db = any ? await connectRuntime(config.databaseUrl) : null;
 const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), toolsAllowed: allowList(config.toolsPeople), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
 const server = createGateway(config, { surfaces, route, log });
+// Bots with their own Discord app: the gateway reads their tokens from the Discord vault (its own key), read only, and nowhere else.
+// Only where drop.js has proved this program runs as its own user: otherwise no own app connects.
+const discordVault = any && env.ARCHIE_ISOLATED === 'proven' && env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY }) : null;
+const vault = discordVault && { get: (name) => discordVault.get(name) }; // read only: it can't write or delete
+const own = vault ? manageOwnApps({ db, vault, surfaces, route, log }) : null;
+own?.tick();
 const stops = await Promise.all(Object.entries(surfaces).filter(([, s]) => s.listen)
   .map(([name, s]) => s.listen(listener(route, log), liveSession(db, `${name}:${config[name].appId}`))));
 server.listen(config.gateway.port, config.host, () => {
@@ -38,7 +46,7 @@ server.listen(config.gateway.port, config.host, () => {
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
   // Each stop also keeps where its connection was, for the process that comes next.
   const closed = new Promise((r) => { server.close(r); });
-  Promise.allSettled([closed, ...stops.map((stop) => stop())]).then(() => process.exit(0));
+  Promise.allSettled([closed, own?.stop(), ...stops.map((stop) => stop())]).then(() => process.exit(0));
 });
 
 /** Every reason bots are off, so the log names exactly what is still missing. */

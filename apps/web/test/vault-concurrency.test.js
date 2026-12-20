@@ -168,3 +168,15 @@ test('a deletion stays unconfirmed when both directory sync and rollback fail', 
   await vault.delete('owner');
   assert.equal(await vault.get('owner'), null);
 });
+
+test('with a group, a fresh lock and vault get their modes whatever the umask says', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vault-modes-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const before = process.umask(0o022);
+  try {
+    const vault = openVault({ file: join(dir, 'v.json'), key: fixtureKey, group: process.getgid() });
+    await vault.set('a/b', 'fixture');
+  } finally { process.umask(before); }
+  assert.equal((await fs.stat(join(dir, 'v.json.lock'))).mode & 0o777, 0o660);
+  assert.equal((await fs.stat(join(dir, 'v.json'))).mode & 0o777, 0o640);
+});
