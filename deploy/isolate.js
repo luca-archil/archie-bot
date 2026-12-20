@@ -2,7 +2,8 @@
 // container: it sets the owner and mode of the data disk's vault files, starts each program through drop.js (which gives
 // up root before any app code is loaded), and then the launcher gives it up too. Nothing keeps root or a capability.
 // If any step cannot be done, nothing starts: a gateway that could read the other programs' keys is worse than no gateway.
-import { chmod, chown, lchown, readdir, readFile, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lchown, open, readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 /** Fixed users. The gateway faces the internet and gets the least. */
@@ -18,22 +19,33 @@ export const GROUPS = Object.freeze({ discord: 10010, connector: 10011, data: 10
 export const isolated = (env) => env.ARCHIE_SEPARATE_USERS === 'on';
 
 const missing = (error) => error?.code === 'ENOENT';
+/** Opens without following a link at the last step: a link where a file or folder should be is an error, never followed. */
+async function openHere(path) {
+  try { return await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
+    if (missing(error)) return null;
+    if (error?.code === 'ELOOP') throw new Error(`refusing to prepare ${path}: it is a link`, { cause: error });
+    throw error;
+  }
+}
 async function own(path, uid, gid, mode) {
-  try { await stat(path); } catch (error) { if (missing(error)) return; throw error; }
-  await chown(path, uid, gid);
-  await chmod(path, mode);
+  const handle = await openHere(path);
+  if (!handle) return;
+  try { await handle.chown(uid, gid); await handle.chmod(mode); } finally { await handle.close(); }
 }
 
-/** Everything under path (path too) changes hands, modes stay as they are; links are never followed. What an earlier run as the image's user left (backups, logs) must be reachable by the new owners. */
+/** Everything under path (path too) changes hands, modes stay as they are. Nothing is followed through a link, and each step works on what it has open. What an earlier run as the image's user left (backups, logs) must be reachable by the new owners. */
 export async function ownTree(path, uid, gid) {
-  let info;
-  try { info = await stat(path); } catch (error) { if (missing(error)) return; throw error; }
-  await lchown(path, uid, gid);
-  if (!info.isDirectory()) return;
-  for (const entry of await readdir(path, { withFileTypes: true })) {
-    if (entry.isSymbolicLink()) { await lchown(join(path, entry.name), uid, gid); continue; }
-    await ownTree(join(path, entry.name), uid, gid);
-  }
+  const handle = await openHere(path);
+  if (!handle) return;
+  try {
+    await handle.chown(uid, gid);
+    if (!(await handle.stat()).isDirectory()) return;
+    const here = `/proc/self/fd/${handle.fd}`; // the folder as opened: swapping the path for a link afterwards changes nothing
+    for (const entry of await readdir(here, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) { await lchown(join(here, entry.name), uid, gid); continue; }
+      await ownTree(join(here, entry.name), uid, gid);
+    }
+  } finally { await handle.close(); }
 }
 
 /**

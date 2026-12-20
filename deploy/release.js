@@ -6,7 +6,7 @@ if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry
 // The image starts as root. With separate users the disks get their owners and modes now, and the backup and migrations run
 // as the worker's user (they need the data disk and the database, nothing else); the launcher then starts the three
 // programs, each as its own user. Without them everything runs as the image's user, as it always did. Never as root.
-const { isolated, prepare, drop, USERS } = await import('./isolate.js');
+const { isolated, prepare, drop, ownTree, USERS } = await import('./isolate.js');
 const separate = isolated(process.env);
 if (!prep && process.getuid?.() === 0) {
   if (entry === 'start' && separate) await prepare({ env: process.env });
@@ -68,6 +68,8 @@ if (entry === 'start') {
       const [code] = await once(child, 'exit');
       if (code !== 0) { const stop = new Error('The backup or migration step failed'); said.add(stop); log('start: the backup or migration step failed'); throw stop; }
     }
+    // This process wrote today's log as root: what it created goes to the supervisor, who writes it from here on.
+    if (separate) await ownTree(process.env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid).catch(() => {});
     ({ start } = await import('./start.js'));
   } catch (error) {
     // Anything else that stops a start before the service runs: a module that will not load, a missing setting.

@@ -161,3 +161,20 @@ test('what an earlier run left on the disk changes hands, links are not followed
     assert.equal((await stat(join(dir, 'backups/pre-a'))).mode & 0o777, 0o700, 'modes stay');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('preparing never follows a link: not as the root, not inside, not for a vault or lock path', async () => {
+  const { ownTree, prepare } = await import('../deploy/isolate.js');
+  const { mkdtemp, mkdir, writeFile, symlink, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'own-link-'));
+  try {
+    await mkdir(join(dir, 'target'));
+    await symlink(join(dir, 'target'), join(dir, 'root-link'));
+    await assert.rejects(ownTree(join(dir, 'root-link'), process.getuid(), process.getgid()), /link/);
+    await mkdir(join(dir, 'data'));
+    await writeFile(join(dir, 'real'), 'x');
+    await symlink(join(dir, 'real'), join(dir, 'data/keys.json'));
+    await assert.rejects(prepare({ env: { ARCHIE_VAULT_FILE: join(dir, 'data/keys.json'), ARCHIE_DISCORD_FILE: join(dir, 'data/d.json') }, getuid: () => 0 }), /link|EPERM/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
