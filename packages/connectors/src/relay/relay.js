@@ -122,16 +122,16 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refused(-32602, 'bad params', id);
       const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, grantId: row.grantId, connection: row.connection, tool: name, args,
         live: async () => Boolean(await grants.check(token)) });
-      if (!ok.ok) {
+      if (!ok.ok || typeof ok.tool !== 'string' || !ok.args) {
         if (!await grants.check(token)) return { status: 401, json: { error: 'no' } };
         log('relay', { grant: row.grantId, call: 'declined' });
-        return reply({ isError: true, content: [{ type: 'text', text: clip(ok.message, 300) }] });
+        return reply({ isError: true, content: [{ type: 'text', text: clip(ok.message ?? 'Nothing was sent.', 300) }] });
       }
       // An approval can take minutes: the run and the tool must still be the ones it was for.
       if (!await grants.check(token)) return { status: 401, json: { error: 'no' } };
       // What is sent is the approved copy, as it was stored: never the request again.
       // If it throws, the tool may have taken the call: that is recorded as unknown, and it is never sent again.
-      const a = await forward(row, { method: 'tools/call', params: { name: ok.tool ?? name, arguments: ok.args ?? args } })
+      const a = await forward(row, { method: 'tools/call', params: { name: ok.tool, arguments: ok.args } })
         .catch(async (e) => { await ok.done?.('unknown').catch(() => {}); throw e; });
       await ok.done?.(a.error ? 'failed' : 'sent').catch(() => {});
       log('relay', { grant: row.grantId, call: a.error ? 'error' : 'done' });

@@ -9,6 +9,7 @@ import { createGateway } from '@archie/gateway';
 import { createRouter } from '@archie/gateway/router';
 import { createSlack } from '@archie/slack';
 import { createFakeSlack } from '@archie/slack/fake';
+import { toolPress } from '../src/presses/tool.js';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -258,4 +259,55 @@ test('a conversation belongs to one installation: the shared app, an own app and
   await w.toDiscord({ ...base, dedupeKey: `d:${who}:c`, via: 'discord:888', botId: bot.id, gen: 2, userId: user });
   const { rows } = await db.query("SELECT workspace_id FROM threads WHERE user_id = $1 AND surface = 'discord' ORDER BY workspace_id", [user]);
   assert.deepEqual(rows.map((r) => r.workspace_id), ['', 'discord:888#1', 'discord:888#2']);
+});
+
+/** A tool call waiting for its owner, with its card already sent to `ref` on `surface`. */
+async function waiting(userId, surface, ref) {
+  const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [userId]);
+  const { rows: [run] } = await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status) VALUES ($1, $2, 'message', 'queued') RETURNING id", [userId, bot.id]);
+  const { rows: [c] } = await db.query("INSERT INTO connections (user_id, provider, secret_ref) VALUES ($1, $2, 'x') RETURNING id", [userId, `p${id()}`]);
+  const { rows: [a] } = await db.query(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, card_surface, card_ref)
+    VALUES ($1, $2, $3, $4, 'write', '{}', 'd', now() + interval '5 minutes', $5, $6) RETURNING id`, [userId, bot.id, run.id, c.id, surface, JSON.stringify(ref)]);
+  return a.id;
+}
+const status = async (aid) => (await db.query('SELECT status FROM tool_approvals WHERE id = $1', [aid])).rows[0].status;
+
+test('Allow once on a tool card: only the owner, on that card, on that service; once (Slack and Discord)', async (t) => {
+  const w = await start(t, { presses: [toolPress] });
+  // Slack
+  const who = `U${id()}`;
+  const user = await person('slack', who);
+  const card = { channel: `D${who}`, ts: '2.2', thread: null, text: 'Allow?', edits: [], blocks: [{}] };
+  w.fake.messages.push(card);
+  const aid = await waiting(user, 'slack', { channelId: card.channel, messageId: card.ts });
+  const other = `U${id()}`;
+  await person('slack', other);
+  await w.toSlack(w.fake.press(other, `tool:ok:${aid}`, card));
+  await new Promise((r) => { setTimeout(r, 100); });
+  assert.equal(await status(aid), 'pending', 'someone else pressing the owner\'s card changes nothing');
+  const elsewhere = { ...card, ts: '9.9' };
+  w.fake.messages.push(elsewhere);
+  await w.toSlack(w.fake.press(who, `tool:ok:${aid}`, elsewhere));
+  await new Promise((r) => { setTimeout(r, 100); });
+  assert.equal(await status(aid), 'pending', 'the owner pressing a copy of the card changes nothing');
+  await w.toSlack(w.fake.press(who, `tool:ok:${aid}`, card));
+  await until(async () => await status(aid) === 'approved');
+  await w.toSlack(w.fake.press(who, `tool:no:${aid}`, card));
+  await new Promise((r) => { setTimeout(r, 100); });
+  assert.equal(await status(aid), 'approved', 'a later press does not change it');
+  // Discord: the same card, pressed as Slack
+  const dwho = id();
+  const duser = await person('discord', dwho);
+  const did = await waiting(duser, 'discord', { channelId: `dm-${dwho}`, messageId: '7' });
+  const press = (action, message) => ({ kind: 'press', dedupeKey: `d:${id()}`, externalUserId: dwho, action, message });
+  await w.toDiscord(press(`tool:ok:${did}`, { channelId: `dm-${dwho}`, messageId: '8' }));
+  await new Promise((r) => { setTimeout(r, 100); });
+  assert.equal(await status(did), 'pending', 'not that message');
+  await w.toDiscord(press(`tool:no:${did}`, { channelId: `dm-${dwho}`, messageId: '7' }));
+  await until(async () => await status(did) === 'declined');
+  // A Slack card id pressed on Discord, or the other way, does nothing
+  const sid = await waiting(user, 'slack', { channelId: 'DX', messageId: '1' });
+  await w.toDiscord({ kind: 'press', dedupeKey: `d:${id()}`, externalUserId: dwho, action: `tool:ok:${sid}`, message: { channelId: 'DX', messageId: '1' } });
+  await new Promise((r) => { setTimeout(r, 100); });
+  assert.equal(await status(sid), 'pending');
 });

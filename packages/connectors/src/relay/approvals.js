@@ -34,7 +34,8 @@ export function show(args) {
       if (keys.length > 20) { ok = false; return; }
       for (const k of keys) {
         if (k.length > 60) { ok = false; return; }
-        if (HIDDEN.test(k)) { lines.push(`${indent}${plain(k)}: (hidden)`); continue; }
+        // Never approve blind: what looks private is not hidden from the owner, the call is not asked at all.
+        if (HIDDEN.test(k)) { ok = false; return; }
         if (v[k] !== null && typeof v[k] === 'object') { lines.push(`${indent}${plain(k)}:`); walk(v[k], `${indent}  `, depth + 1); } else lines.push(`${indent}${plain(k)}: ${scalar(v[k])}`);
       }
     }
@@ -67,7 +68,7 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
      */
     async request({ userId, botId, runId, connectionId, grantId, tool, args, connection }) {
       const argsJson = JSON.stringify(args);
-      if (cardText({ tool, args: JSON.parse(argsJson), bot: 'Your bot', connection }) === null) return { refused: "That call is too long or too complicated to show you in full, so it was not asked. Try a smaller one." };
+      if (cardText({ tool, args: JSON.parse(argsJson), bot: 'Your bot', connection }) === null) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
       const [row] = await rows(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, grant_id, tool, args_json, digest, expires_at)
         SELECT $1, $2, $3, $4, $5, $6, $7, $9, now() + $8 * interval '1 millisecond'
         WHERE (SELECT count(*) FROM tool_approvals WHERE user_id = $1 AND status = 'pending') < ${MAX_PENDING}
@@ -102,12 +103,12 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
      * A press. Only the owner, only on the card that was sent for it, only while pending: otherwise nothing changes.
      * @returns {Promise<'approved'|'declined'|'over'|null>} null: not theirs, or not that card
      */
-    async decide({ userId, id, yes, message }) {
+    async decide({ userId, id, yes, message, surface }) {
       const [r] = await rows(`UPDATE tool_approvals SET status = CASE WHEN $3 THEN 'approved' ELSE 'declined' END, decided_at = now()
         WHERE id = $1 AND user_id = $2 AND status = 'pending' AND expires_at > now() AND card_ref IS NOT NULL
-          AND card_ref->>'channelId' = $4 AND card_ref->>'messageId' = $5 RETURNING status`, [id, userId, yes, String(message?.channelId ?? ''), String(message?.messageId ?? '')]);
+          AND card_surface = $6 AND card_ref->>'channelId' = $4 AND card_ref->>'messageId' = $5 RETURNING status`, [id, userId, yes, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? '')]);
       if (r) return r.status;
-      const [mine] = await rows("SELECT 1 FROM tool_approvals WHERE id = $1 AND user_id = $2 AND card_ref->>'channelId' = $3 AND card_ref->>'messageId' = $4", [id, userId, String(message?.channelId ?? ''), String(message?.messageId ?? '')]);
+      const [mine] = await rows("SELECT 1 FROM tool_approvals WHERE id = $1 AND user_id = $2 AND card_surface = $5 AND card_ref->>'channelId' = $3 AND card_ref->>'messageId' = $4", [id, userId, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? '')]);
       return mine ? 'over' : null;
     },
 
@@ -172,6 +173,8 @@ export function approveHook({ approvals, log = () => {} }) {
     const status = await approvals.wait(asked.id, live);
     log('relay approval', { approval: asked.id, status });
     if (status !== 'approved') return { ok: false, message: SAID[status] ?? SAID.cancelled };
+    // Still the same run and tool? Checked before the approval is used up, so a call that does not go leaves no used approval.
+    if (!await live()) { await approvals.cancelRun(runId); return { ok: false, message: SAID.cancelled }; }
     const used = await approvals.consume(asked.id);
     return used ? { ok: true, tool: used.tool, args: used.args, approval: asked.id, done: (outcome) => approvals.finish(asked.id, outcome) } : { ok: false, message: SAID.cancelled };
   };
