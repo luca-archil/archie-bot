@@ -234,6 +234,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
         let out;
         try { out = await relay.handle({ token: auth[1], body, gone: () => left }); } finally { clearTimeout(begin); clearInterval(beat); }
         if (streaming) {
+          if (!out.json?.jsonrpc) log('relay', { stream: 'ended', status: String(out.status) }); // the stream has no status to carry it
           const json = out.json?.jsonrpc ? out.json : { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'ended' } };
           if (out.status === 202) return res.end();
           return res.end(`event: message\ndata: ${JSON.stringify(json)}\n\n`);
