@@ -122,6 +122,8 @@ async function answer() {
     const tools = /outside tools the user connected for you are folders in (\S+)\. /.exec(system)?.[1];
     return tools ? tool('Bash', { command: `'${tools}/${m[1]}/tools/echo' --text ${m[2]}` }) ?? 'That tool did not work.' : 'I have no tools.';
   }
+  // A reply made as asked, for the reactions: "reply raw: [react: fire]\nhello" gives exactly that (\n is a new line).
+  if ((m = /^reply raw: (.+)$/is.exec(said))) return m[1].replaceAll('\\n', '\n');
   if ((m = /^take (\d+) seconds/i.exec(said))) await new Promise((r) => { setTimeout(r, m[1] * 1000); });
   return `${me} here. You said: ${said}`;
 }
