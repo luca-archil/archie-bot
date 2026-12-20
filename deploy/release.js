@@ -8,6 +8,14 @@ if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry
 // programs, each as its own user. Without them everything runs as the image's user, as it always did. Never as root.
 const { isolated, prepare, drop, ownTree, USERS } = await import('./isolate.js');
 const separate = isolated(process.env);
+// The rule-5 probe (deploy/probe-isolation.js): on a rehearsal only, as root, before anything else. It logs check names and
+// PASS or FAIL, then the process ends: zero when every check passed, non-zero otherwise. Nothing else of the service starts.
+if (!prep && entry === 'start' && process.env.ARCHIE_PROBE !== undefined) {
+  const { runProbe } = await import('./probe-isolation.js');
+  const passed = process.env.ARCHIE_PROBE === 'isolation' && await runProbe({ env: process.env, log: (line) => console.log(line) });
+  console.log(passed ? 'probe: ALL PASS' : 'probe: FAILED');
+  process.exit(passed ? 0 : 1);
+}
 if (!prep && process.getuid?.() === 0) {
   if (entry === 'start' && separate) await prepare({ env: process.env });
   else await drop(USERS.node);
