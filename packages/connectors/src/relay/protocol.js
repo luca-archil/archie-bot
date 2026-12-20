@@ -58,7 +58,10 @@ export function strictJson(text) {
     const m = /^(-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?|true|false|null)/.exec(text.slice(i, i + 64));
     if (!m) bad();
     i += m[0].length;
-    return JSON.parse(m[0]);
+    const n = JSON.parse(m[0]);
+    // A number that would lose digits or overflow is not what was written: refused, so what is shown is what is sent.
+    if (typeof n === 'number' && (!Number.isFinite(n) || (/^-?\d+$/.test(m[0]) && !Number.isSafeInteger(n)))) bad();
+    return n;
   }
   function string() {
     const start = i;

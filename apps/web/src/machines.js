@@ -25,8 +25,8 @@ export async function createMachines({ config, env, db, log }) {
   // Discord tokens have their own key and file. Only the web process writes there; the gateway and worker are given less.
   const discordVault = env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY, group: groupOf(env.ARCHIE_DISCORD_GROUP) }) : null;
   const discordApps = createDiscordApps({ db, vault: discordVault, attach: env.ARCHIE_ISOLATED === 'proven', inspect: inspectToken, reserved: { appIds: config.discord.appId ? [String(config.discord.appId)] : [] }, log });
-  // The tool relay: a run reaches a tool only through it. Grants are made by the provisioner (a later step); until then nothing passes.
+  // The tool relay: a run reaches a tool only through it. Grants are made by the provisioner (a later step); until then nothing passes and the route is off (ARCHIE_RELAY=on, set at the cut-over).
   const grants = createGrants({ db });
-  const relay = vault ? createRelay({ grants, key: (row) => connections.key(row), log }) : null;
+  const relay = vault && env.ARCHIE_RELAY === 'on' ? createRelay({ grants, key: (row) => connections.key(row), log }) : null;
   return { vault, discordVault, provisioner, connections, discordApps, grants, relay, onboarding: createOnboarding({ db, provisioner, vault, log }) };
 }

@@ -60,7 +60,11 @@ function cookies(req) {
  * @param {{ db: object, origin: string, oauth: object, onboarding: object, allowed?: (who: { surface: string, externalUserId: string }) => boolean, api?: Record<string, import('@archie/core').ApiHandler>, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
  *   allowed: allowList() in packages/core; without it, nobody
  */
+const RELAY_AT_ONCE = 32;
+const RELAY_BODY_MS = 10_000;
+
 export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, relay = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS }) {
+  let relaying = 0; // relay requests being read or answered
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
     'content-security-policy': `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self' ${origin.replace(/^http/, 'ws')}; `
@@ -194,18 +198,28 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     if (at === 'POST /relay/v1') {
       if (!relay) return send(res, 404, { error: 'not_found' });
       const auth = /^Bearer ([\w-]{43})$/.exec(req.headers.authorization ?? '');
+      // Nothing is read from someone without a live grant, and only a few at once from those who have one.
+      if (!auth || !await relay.admit(auth[1])) { res.writeHead(401, { ...headers, connection: 'close', 'content-type': 'application/json' }); return res.end('{"error":"no"}'); }
       if (!/^application\/json(;|$)/i.test(req.headers['content-type'] ?? '')) return send(res, 415, { error: 'bad_request' });
-      const parts = [];
-      let size = 0;
-      for await (const chunk of req) {
-        size += chunk.length;
-        if (size > 256 * 1024) { req.destroy(); return undefined; }
-        parts.push(chunk);
-      }
-      const body = Buffer.concat(parts).toString('utf8');
-      const out = await relay.handle({ token: auth?.[1], body });
-      if (!out.json) { res.writeHead(out.status, headers); return res.end(); }
-      return send(res, out.status, out.json);
+      if (relaying >= RELAY_AT_ONCE) return send(res, 429, { error: 'busy' });
+      relaying += 1;
+      try {
+        const parts = [];
+        let size = 0;
+        const stop = setTimeout(() => req.destroy(), RELAY_BODY_MS);
+        try {
+          for await (const chunk of req) {
+            size += chunk.length;
+            if (size > 256 * 1024) { req.destroy(); return undefined; }
+            parts.push(chunk);
+          }
+        } finally { clearTimeout(stop); }
+        let body;
+        try { body = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)); } catch { return send(res, 400, { error: 'bad_request' }); }
+        const out = await relay.handle({ token: auth[1], body });
+        if (!out.json) { res.writeHead(out.status, headers); return res.end(); }
+        return send(res, out.status, out.json);
+      } finally { relaying -= 1; }
     }
     if (req.headers.origin !== origin) return send(res, 403, { error: 'bad_request' });
     if (at === 'POST /api/connect') {

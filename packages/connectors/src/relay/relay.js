@@ -22,14 +22,24 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   const sessions = new Map(); // grant -> Promise<{ id: string|null }>: our own session with the tool for this run; never the bot's
   let n = 0;
 
+  /** Still this run, this bot, this tool, this key? Asked before every request to the tool, and again once the key is in hand. */
+  async function live(row) {
+    const now = await grants.check(row.token);
+    if (!now || now.grantId !== row.grantId) { sessions.delete(row.grantId); throw Object.assign(new Refused(-32001, 'ended'), { ended: true }); }
+  }
+
   async function send(row, message, session) {
-    const k = row.auth === 'none' ? null : await key(row);
-    if (row.auth !== 'none' && !k) throw new Refused(-32002, 'The tool needs the person to sign in again.');
+    await live(row);
+    const c = row.connection;
+    const k = c.auth === 'none' ? null : await key(c);
+    if (c.auth !== 'none' && !k) throw new Refused(-32002, 'The tool needs the person to sign in again.');
+    await live(row);
     const upId = (n += 1);
     const body = JSON.stringify({ jsonrpc: '2.0', ...(message.notification ? {} : { id: upId }), method: message.method, params: message.params });
-    const res = await post(row.url, { headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+    const res = await post(c.url, { headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
       ...(k ? { authorization: `Bearer ${k}` } : {}), ...(session?.id ? { 'mcp-session-id': session.id } : {}), ...(session?.id || message.method !== 'initialize' ? { 'mcp-protocol-version': VERSION } : {}) }, body })
       .catch(() => { throw new Refused(-32003, 'The tool did not answer.'); });
+    await live(row); // ended while we waited: nothing of the answer is used
     if (res.status === 401 || res.status === 403) throw new Refused(-32002, 'The tool needs the person to sign in again.');
     if (res.status === 404 && session?.id) throw Object.assign(new Refused(-32003, 'The tool ended the session.'), { again: true });
     if (res.status < 200 || res.status >= 300) throw new Refused(-32003, 'The tool failed.');
@@ -47,10 +57,12 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
     let s = sessions.get(row.grantId);
     if (!s) {
       s = (async () => {
-        const first = await send(row.connection, { method: 'initialize', params: { protocolVersion: VERSION, capabilities: {}, clientInfo: { name: 'archie', version: '1' } } }, null);
+        const first = await send(row, { method: 'initialize', params: { protocolVersion: VERSION, capabilities: {}, clientInfo: { name: 'archie', version: '1' } } }, null);
         if (first.answer.error) throw new Refused(-32003, 'The tool failed.');
-        const next = { id: typeof first.headers['mcp-session-id'] === 'string' ? first.headers['mcp-session-id'] : null };
-        await send(row.connection, { method: 'notifications/initialized', notification: true }, next);
+        const sid = first.headers['mcp-session-id'];
+        if (sid !== undefined && !(typeof sid === 'string' && /^[\x21-\x7e]{1,128}$/.test(sid))) throw new Refused(-32003, 'The tool answered in a way we do not use.');
+        const next = { id: sid ?? null };
+        await send(row, { method: 'notifications/initialized', notification: true }, next);
         return next;
       })();
       sessions.set(row.grantId, s);
@@ -62,7 +74,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   async function forward(row, message) {
     for (let again = 0; ; again += 1) {
       const s = await session(row);
-      try { return (await send(row.connection, message, s)).answer; } catch (err) {
+      try { return (await send(row, message, s)).answer; } catch (err) {
         if (!err.again || again || message.method === 'tools/call') throw err; // a call is never sent twice by us
         sessions.delete(row.grantId); // ended on their side: one fresh start
       }
@@ -76,7 +88,6 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
     if (!Array.isArray(result.tools) || result.tools.length > 500) throw new Refused(-32003, 'The tool answered in a way we do not use.');
     const out = { tools: result.tools.filter((t) => t && typeof t.name === 'string' && t.name.length <= 128).map((t) => ({
       name: t.name, description: clip(t.description, 2000), inputSchema: schema(t.inputSchema) })) };
-    if (typeof result.nextCursor === 'string' && result.nextCursor.length <= 512) out.nextCursor = result.nextCursor;
     return out;
   }
 
@@ -87,6 +98,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   async function handle({ token, body }) {
     const row = await grants.check(token);
     if (!row) return { status: 401, json: { error: 'no' } };
+    row.token = token;
     let id = null;
     try {
       const m = readRequest(body);
@@ -99,10 +111,10 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         return reply({ protocolVersion: VERSION, capabilities: { tools: {} }, serverInfo: { name: 'archie-relay', version: '1' } });
       }
       if (m.method === 'tools/list') {
-        const keys = Object.keys(m.params);
-        if (keys.some((k) => k !== 'cursor') || ('cursor' in m.params && (typeof m.params.cursor !== 'string' || m.params.cursor.length > 512))) throw new Refused(-32602, 'bad params', id);
-        const a = await forward(row, { method: 'tools/list', params: m.params });
-        return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: a.error } } : reply(tools(a.result));
+        // First page only: a cursor from the bot would be an argument we did not choose, sent under the person's key.
+        if (Object.keys(m.params).length) throw new Refused(-32602, 'bad params', id);
+        const a = await forward(row, { method: 'tools/list', params: {} });
+        return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: 'The tool could not list its tools.' } } } : reply(tools(a.result));
       }
       // tools/call: the name and the arguments, and nothing else, go on, and only if the person said yes to exactly this.
       const { name, arguments: args = {} } = m.params;
@@ -119,10 +131,14 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       log('relay', { grant: row.grantId, call: a.error ? 'error' : 'done' });
       return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: a.error } } : reply(a.result);
     } catch (err) {
+      if (err.ended) return { status: 401, json: { error: 'no' } };
       if (!(err instanceof Refused)) { log('relay', { grant: row.grantId, call: 'failed', error: err?.name ?? 'error' }); return { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32603, message: 'Something went wrong.' } } }; }
       return { status: err.code === -32700 || err.code === -32600 ? 400 : 200, json: { jsonrpc: '2.0', id: err.id ?? id, error: { code: err.code, message: err.message } } };
     }
   }
 
-  return { handle, forget: (grantId) => sessions.delete(grantId) };
+  /** Before any body is read: is this a live grant at all? */
+  const admit = async (token) => Boolean(await grants.check(token));
+
+  return { handle, admit, forget: (grantId) => sessions.delete(grantId) };
 }

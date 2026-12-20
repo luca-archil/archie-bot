@@ -140,7 +140,9 @@ test('only a short list of single, clear messages goes through', async (t) => {
     JSON.stringify(rpc('tools/list', {}, null)),
     JSON.stringify({ jsonrpc: '2.0', method: 'tools/list' }),                 // a request without an id
     JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'notifications/initialized' }),
-    JSON.stringify(rpc('tools/list', { cursor: 5 })),
+    JSON.stringify(rpc('tools/list', { cursor: 'abc' })),
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":{"n":12345678901234567890}}}',
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":{"n":1e999}}}',
     JSON.stringify(rpc('tools/list', { other: 1 })),
     JSON.stringify(rpc('tools/call', { name: 'x', arguments: [], more: 1 })),
     JSON.stringify(rpc('tools/call', { name: 'x', arguments: [] })),
@@ -201,4 +203,22 @@ test('an oversize schema is replaced; the run ending during an approval stops th
   const v = await setup(t, { approve: async () => { await v.db.query("UPDATE runs SET status = 'cancelled' WHERE id = $1", [v.runId]); return { ok: true }; } });
   assert.equal((await v.say(v.token, rpc('tools/call', { name: 'x', arguments: {} }))).status, 401);
   assert.equal(v.server.calls.filter((c) => c.m.method === 'tools/call').length, 0);
+});
+
+test('a grant ended while the relay waits (on the key, or on the tool) gets nothing more sent and nothing of the answer', async (t) => {
+  const w = await setup(t);
+  let ended = false;
+  const post = w.server.post;
+  const relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), post: async (url, o) => {
+    const r = await post(url, o);
+    if (JSON.parse(o.body).method === 'initialize' && !ended) { ended = true; await w.grants.revokeRun(w.runId); }
+    return r;
+  } });
+  const out = await relay.handle({ token: w.token, body: JSON.stringify(rpc('tools/list', {})) });
+  assert.equal(out.status, 401);
+  assert.deepEqual(w.server.calls.map((c) => c.m.method), ['initialize'], 'neither the initialized notice nor the list went out');
+  const v = await setup(t);
+  const slow = createRelay({ grants: v.grants, key: async (row) => { await v.grants.revokeRun(v.runId); return v.c.key(row); }, post: v.server.post });
+  assert.equal((await slow.handle({ token: v.token, body: JSON.stringify(rpc('tools/list', {})) })).status, 401);
+  assert.equal(v.server.calls.length, 0, 'revoked while the key was fetched: nothing was sent');
 });

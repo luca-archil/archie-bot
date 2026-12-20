@@ -13,15 +13,16 @@ const TOKEN = 'A'.repeat(43);
 
 test('the relay route takes a bearer grant and a JSON body, from anywhere (no cookie, no origin), and nothing else', async (t) => {
   const seen = [];
-  const post = await serve(t, { handle: async (r) => { seen.push(r); return { status: 200, json: { ok: 1 } }; } });
+  const post = await serve(t, { admit: async (t) => t === TOKEN, handle: async (r) => { seen.push(r); return { status: 200, json: { ok: 1 } }; } });
   assert.equal((await post({ headers: { authorization: `Bearer ${TOKEN}` } })).status, 200);
   assert.deepEqual(seen[0], { token: TOKEN, body: '{}' });
-  await post({ headers: { authorization: 'Bearer short' } });
-  assert.equal(seen[1].token, undefined, 'a token of the wrong shape is no token');
-  await post({ headers: { cookie: 'x=1', authorization: `bearer ${TOKEN}` } });
-  assert.equal(seen[2].token, undefined);
+  for (const authorization of ['Bearer short', `bearer ${TOKEN}`, `Bearer ${'B'.repeat(43)}`, undefined]) {
+    const r = await post({ headers: { cookie: 'x=1', ...(authorization ? { authorization } : {}) } });
+    assert.equal(r.status, 401, 'no live grant: turned away before anything is read, whatever the body or type');
+  }
   assert.equal((await post({ headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'text/plain' } })).status, 415);
-  assert.equal(seen.length, 3);
+  assert.equal((await post({ headers: { authorization: `Bearer ${TOKEN}` }, body: Buffer.from([0x7b, 0xff, 0x7d]) })).status, 400, 'invalid UTF-8 is not quietly repaired');
+  assert.equal(seen.length, 1);
 });
 
 test('without a relay the route is not there', async (t) => {
