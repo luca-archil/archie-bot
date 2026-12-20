@@ -87,7 +87,8 @@ scenario('RL2 a decline gives the bot an error and nothing is sent', { needs }, 
   await card(from);
   await w.press(SAM, R.decline);
   const answer = await (await pending).json();
-  assert.ok(answer.error || answer.result?.isError, 'the bot is told no');
+  assert.equal(answer.result?.isError, true, 'the bot is told no, as a normal result');
+  assert.match(JSON.stringify(answer), /The person declined\. Nothing was sent\./);
   assert.equal(w.providers.tool.calls.length, before2, 'the tool heard nothing');
 });
 
@@ -154,6 +155,7 @@ scenario('RL7 a call is never retried, and an unclear outcome is reported', { ne
   await w.press(SAM, R.allow);
   const answer = await (await pending).json();
   assert.ok(answer.error || answer.result?.isError, 'the bot is told it could not be confirmed');
+  assert.ok(['failed', 'unknown'].includes((await w.db.query('SELECT outcome FROM tool_approvals ORDER BY created_at DESC LIMIT 1')).rows[0].outcome), 'recorded as not confirmed');
   assert.equal(w.providers.tool.calls.length - before2, 1, 'asked once, never again');
 });
 
