@@ -12,7 +12,7 @@ CREATE TABLE tool_approvals (
   tool           text NOT NULL,
   args_json      text NOT NULL,
   digest         text NOT NULL,   -- sha256 of the tool name and the stored text; checked again when the approval is used
-  outcome        text CHECK (outcome IN ('sent', 'failed', 'unknown')),  -- unknown: the tool may have taken it; never sent again
+  outcome        text CHECK (outcome IN ('sent', 'failed', 'unknown', 'not_sent')),  -- unknown: the tool may have taken it, never sent again; not_sent: it was used up but stopped before going out
   status         text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'declined', 'expired', 'cancelled', 'consumed')),
   created_at     timestamptz NOT NULL DEFAULT now(),
   expires_at     timestamptz NOT NULL,
@@ -20,7 +20,10 @@ CREATE TABLE tool_approvals (
   consumed_at    timestamptz,
   card_after     timestamptz NOT NULL DEFAULT now(),
   card_tries     int NOT NULL DEFAULT 0,
+  shown          jsonb,          -- the tool's name and host as they were when asked: the card shows these, not whatever the row says later
   card_surface   text,
+  card_workspace text,           -- the workspace the card was sent in: a press must come from it
+  dispatched_at  timestamptz,    -- set once, just before the call goes out, and only while the approval is still in time
   card_ref       jsonb,          -- the DM message that was sent: only a press on that message counts
   card_closed_at timestamptz,    -- its buttons are gone
   FOREIGN KEY (run_id, user_id) REFERENCES runs (id, user_id) ON DELETE CASCADE,

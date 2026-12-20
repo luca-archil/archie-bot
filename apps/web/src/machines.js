@@ -12,7 +12,7 @@ import { openVault } from './vault.js';
 const groupOf = (v) => (/^\d+$/.test(v ?? '') ? Number(v) : undefined);
 
 /** Secrets come from env here and nowhere else. Each one that is unset turns off only what needs it. */
-export async function createMachines({ config, env, db, log }) {
+export async function createMachines({ config, env, db, log, serves = false }) {
   const vault = env.ARCHIE_VAULT_KEY && env.ARCHIE_VAULT_FILE ? openVault({ file: env.ARCHIE_VAULT_FILE, key: env.ARCHIE_VAULT_KEY, group: groupOf(env.ARCHIE_VAULT_GROUP) }) : null;
   const { region, imageId, gatePassedImageId, maxMachines } = config.archil;
   const toolsAllowed = allowList(config.toolsPeople);
@@ -30,6 +30,7 @@ export async function createMachines({ config, env, db, log }) {
   // Nothing is waiting after a restart: what was pending or approved but unused ends, and presses on those cards fail closed.
   const approvals = createApprovals({ db });
   const relay = vault && env.ARCHIE_RELAY === 'on' ? createRelay({ grants, key: (row) => connections.key(row), approve: approveHook({ approvals, log }), log }) : null;
-  if (relay) await approvals.endAll();
+  // Only the process that serves the relay ends what was waiting on it: the worker starting again must not end approvals the web process is still holding.
+  if (relay && serves) await approvals.endAll();
   return { vault, discordVault, provisioner, connections, discordApps, grants, relay, onboarding: createOnboarding({ db, provisioner, vault, log }) };
 }

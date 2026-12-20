@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
-import { approveHook, createApprovals, createConnections, createGrants, createRelay, cardText } from '../src/index.js';
+import { approveHook, createApprovals, createConnections, createGrants, createRelay, cardText, closedText } from '../src/index.js';
 import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
 import { fakeTool } from './fake-tool.js';
@@ -183,7 +183,7 @@ test('a tool that refuses the key, fails, or lost the session is reported plainl
   assert.equal((await v.say(v.token, rpc('tools/list', {}))).status, 200, 'restarted once, then answered');
   forgot = 1;
   const call = await v.say(v.token, rpc('tools/call', { name: 'x', arguments: {} }));
-  assert.ok(call.json.error, 'a call is not sent again after a lost session');
+  assert.ok(call.json.error || call.json.result?.isError, 'a call is not sent again after a lost session');
   assert.equal(v.server.calls.filter((c) => c.m?.method === 'tools/call').length, 0);
   void post;
 });
@@ -232,7 +232,7 @@ async function asked(t, o = {}) {
   w.pending = async () => (await w.db.query("SELECT * FROM tool_approvals WHERE status = 'pending'")).rows;
   w.waitFor = async () => { for (let i = 0; i < 200; i++) { const r = await w.pending(); if (r.length) return r[0]; await new Promise((x) => setTimeout(x, 5)); } throw new Error('nothing pending'); };
   /** What the worker does: take the card, "send" it. */
-  w.deliver = async () => { const c = await w.approvals.takeCard(); await w.approvals.cardSent(c.id, 'slack', msg); return c; };
+  w.deliver = async () => { const c = await w.approvals.takeCard(); await w.approvals.cardSent(c.id, c.try, 'slack', 'T1', msg); return c; };
   return w;
 }
 const callOf = (w, args = { title: 'Fix it', n: 1e21 }) => w.say(w.token, rpc('tools/call', { name: 'write_note', arguments: args }, 7));
@@ -244,14 +244,16 @@ test('a write waits for the owner, shows the exact arguments, goes once, and onl
   const row = await w.waitFor();
   assert.equal(sent(w).length, 0, 'nothing is sent while it waits');
   const card = await w.deliver();
-  assert.match(card.text, /title: "Fix it"/);
+  assert.match(card.text, /"title": "Fix it"/);
   assert.match(card.text, /write_note/);
   assert.equal(card.buttons.length, 2);
-  assert.equal(await w.approvals.decide({ userId: w.kim.id, id: row.id, yes: true, message: msg, surface: 'slack' }), null, 'not Kim\'s');
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: { channelId: 'D1', messageId: 'other' }, surface: 'slack' }), null, 'not that card');
+  assert.equal(await w.approvals.decide({ userId: w.kim.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' }), null, 'not Kim\'s');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: { channelId: 'D1', messageId: 'other' }, surface: 'slack', workspaceId: 'T1' }), null, 'not that card');
   assert.equal((await w.pending()).length, 1);
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack' }), 'approved');
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: false, message: msg, surface: 'slack' }), 'over', 'a second press changes nothing');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T2' }), null, 'same ids, another workspace');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'discord', workspaceId: 'T1' }), null, 'same ids, another service');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' }), 'approved');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1' }), 'over', 'a second press changes nothing');
   const r = await done;
   assert.equal(r.status, 200);
   assert.equal(sent(w).length, 1);
@@ -265,7 +267,7 @@ test('declined, unanswered, or ended by the run: nothing is sent', async (t) => 
   const w = await asked(t, { waitMs: 150 });
   let d = callOf(w);
   let row = await w.waitFor(); await w.deliver();
-  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: false, message: msg, surface: 'slack' });
+  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: false, message: msg, surface: 'slack', workspaceId: 'T1' });
   assert.equal((await d).json.result.isError, true);
   d = callOf(w);
   await w.waitFor();
@@ -274,7 +276,7 @@ test('declined, unanswered, or ended by the run: nothing is sent', async (t) => 
   row = await w.waitFor(); await w.deliver();
   await w.db.query("UPDATE runs SET status = 'succeeded', finished_at = now() WHERE id = $1", [w.runId]);
   assert.equal((await d).status, 401);
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack' }), 'over');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' }), 'over');
   assert.equal(sent(w).length, 0);
 });
 
@@ -285,7 +287,7 @@ test('an answer that comes after the tool was changed sends nothing', async (t) 
   await w.c.add(w.sam.id, { ...KEYED, key: 'newer-key' }, back);
   assert.equal((await d).status, 401);
   assert.equal(sent(w).length, 0);
-  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack' }), 'over');
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' }), 'over');
 });
 
 test('what can\'t be shown whole is not asked; secrets are hidden; too many waiting are refused; a restart ends them', async (t) => {
@@ -306,7 +308,7 @@ test('what can\'t be shown whole is not asked; secrets are hidden; too many wait
 });
 
 test('numbers that a double would change are refused; the ones that are exact pass through unchanged', () => {
-  for (const bad of ['9007199254740993', '1e400', '1e-400', '0.1234567890123456789', '12345678901234567890e5', '1.00000000000000001']) assert.throws(() => strictJson(`{"n":${bad}}`), undefined, bad);
+  for (const bad of ['9007199254740993', '1e400', '1e-400', '0.1234567890123456789', '12345678901234567890e5', '1.00000000000000001', '4e-324', '-0', '-0.0', '1.7976931348623159e308']) assert.throws(() => strictJson(`{"n":${bad}}`), undefined, bad);
   for (const ok of ['0', '-0.5', '1e21', '1.5e-7', '9007199254740991', '123456789012345e3', '0.000']) assert.doesNotThrow(() => strictJson(`{"n":${ok}}`), ok);
 });
 
@@ -316,11 +318,62 @@ test('a call whose answer never came back is unknown, and is not sent again', as
   w.server.post = async (url, o) => { if (JSON.parse(o.body).method === 'tools/call') throw new Error('socket closed'); return real(url, o); };
   const d = callOf(w);
   const row = await w.waitFor(); await w.deliver();
-  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack' });
+  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' });
   await d;
   assert.equal((await w.db.query('SELECT outcome FROM tool_approvals WHERE id = $1', [row.id])).rows[0].outcome, 'unknown');
   assert.equal(await w.approvals.consume(row.id), null);
   await w.db.query("UPDATE tool_approvals SET outcome = NULL WHERE id = $1", [row.id]);
   await w.approvals.endAll();
   assert.equal((await w.db.query('SELECT outcome FROM tool_approvals WHERE id = $1', [row.id])).rows[0].outcome, 'unknown', 'a restart with no receipt');
+});
+
+test('what the card shows is unambiguous, whole, and within the platform limit; odd characters are written out, not dropped', () => {
+  const a = cardText({ tool: 't', args: { x: 'a‮b' }, connection: { name: 'n', host: 'h' } });
+  const b = cardText({ tool: 't', args: { x: 'ab' }, connection: { name: 'n', host: 'h' } });
+  assert.notEqual(a, b);
+  assert.match(a, /\\u202e/);
+  assert.notEqual(cardText({ tool: 't', args: { x: 'a\u0001b' }, connection: { name: 'n', host: 'h' } }), cardText({ tool: 't', args: { x: 'ab' }, connection: { name: 'n', host: 'h' } }));
+  assert.match(cardText({ tool: 't', args: { x: '@everyone `x` <b>' }, connection: { name: 'n', host: 'h' } }), /\\u0040everyone \\u0060x\\u0060 \\u003cb\\u003e/);
+  assert.equal(cardText({ tool: 't', args: { x: '\u{E0041}' }, connection: { name: 'n', host: 'h' } }), null, 'a character that cannot be written out is refused');
+  const big = cardText({ tool: 't', args: { a: 'x'.repeat(590), b: 'y'.repeat(590), c: 'z'.repeat(590) }, connection: { name: 'n', host: 'h' } });
+  assert.equal(big, null, 'too long to show whole, with the buttons, in one message');
+});
+
+test('the last check before sending: past its deadline after use, or a gone client, is not sent and says so; a restart tells unused from unknown', async (t) => {
+  const w = await asked(t);
+  const done = callOf(w);
+  const row = await w.waitFor();
+  await w.deliver();
+  await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1' });
+  // The approval's time runs out between its use and the send.
+  const real = w.approvals.consume;
+  w.approvals.consume = async (id) => { const used = await real(id); await w.db.query("UPDATE tool_approvals SET expires_at = now() - interval '1 second' WHERE id = $1", [id]); return used; };
+  const r = await done;
+  assert.equal(sent(w).length, 0, 'nothing went out after the deadline');
+  assert.match(JSON.stringify(r.json), /not sent|Nothing was sent/);
+  const [after] = (await w.db.query('SELECT status, outcome, args_json FROM tool_approvals WHERE id = $1', [row.id])).rows;
+  assert.deepEqual([after.status, after.outcome, after.args_json], ['consumed', 'not_sent', ''], 'what was asked is dropped once it is over');
+  assert.match(closedText(after), /was not sent/);
+  // Used and marked as going out, no answer, then a restart: unknown, and the card says so.
+  await w.db.query("UPDATE tool_approvals SET outcome = NULL, dispatched_at = now() WHERE id = $1", [row.id]);
+  await w.approvals.endAll();
+  const [unk] = (await w.db.query('SELECT status, outcome FROM tool_approvals WHERE id = $1', [row.id])).rows;
+  assert.equal(unk.outcome, 'unknown');
+  assert.match(closedText(unk), /can't tell whether it went through/);
+});
+
+test('a card is delivered only for a live request, and only the latest try may record its card', async (t) => {
+  const w = await asked(t);
+  const done = callOf(w);
+  const row = await w.waitFor();
+  const first = await w.approvals.takeCard();
+  await w.db.query("UPDATE tool_approvals SET card_after = now() WHERE id = $1", [row.id]);
+  const second = await w.approvals.takeCard();
+  assert.equal(await w.approvals.cardSent(first.id, first.try, 'slack', 'T1', msg), false, 'an older try records nothing');
+  // The run ends while the second card is being sent: nothing is recorded, and no new card is taken.
+  await w.db.query("UPDATE runs SET status = 'cancelled' WHERE id = $1", [w.runId]);
+  assert.equal(await w.approvals.stillToSend(second), false);
+  await w.db.query("UPDATE tool_approvals SET card_after = now() WHERE id = $1", [row.id]);
+  assert.equal(await w.approvals.takeCard(), null);
+  await done;
 });

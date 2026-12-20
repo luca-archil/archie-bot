@@ -266,8 +266,8 @@ async function waiting(userId, surface, ref) {
   const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [userId]);
   const { rows: [run] } = await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, status) VALUES ($1, $2, 'message', 'queued') RETURNING id", [userId, bot.id]);
   const { rows: [c] } = await db.query("INSERT INTO connections (user_id, provider, secret_ref) VALUES ($1, $2, 'x') RETURNING id", [userId, `p${id()}`]);
-  const { rows: [a] } = await db.query(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, card_surface, card_ref)
-    VALUES ($1, $2, $3, $4, 'write', '{}', 'd', now() + interval '5 minutes', $5, $6) RETURNING id`, [userId, bot.id, run.id, c.id, surface, JSON.stringify(ref)]);
+  const { rows: [a] } = await db.query(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, card_surface, card_workspace, card_ref)
+    VALUES ($1, $2, $3, $4, 'write', '{}', 'd', now() + interval '5 minutes', $5, $6, $7) RETURNING id`, [userId, bot.id, run.id, c.id, surface, surface === 'slack' ? 'T1' : '', JSON.stringify(ref)]);
   return a.id;
 }
 const status = async (aid) => (await db.query('SELECT status FROM tool_approvals WHERE id = $1', [aid])).rows[0].status;

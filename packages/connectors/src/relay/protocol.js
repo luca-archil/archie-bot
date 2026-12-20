@@ -1,6 +1,26 @@
 // What a bot may say to a tool through the relay. One JSON-RPC message per request, from a short list of methods.
 // Anything else is refused here, before it can reach the tool: batches, notifications we don't know, ambiguous JSON.
 
+/** A decimal as digits and a power of ten, so "1e21", "1000e18" and String(1e21) compare equal. Zero is "0". */
+function canon(text) {
+  const m = /^(-?)(\d*)\.?(\d*)(?:[eE]([+-]?\d+))?$/.exec(text);
+  if (!m) return null;
+  let digits = m[2] + m[3];
+  let exp = Number(m[4] ?? 0) - m[3].length;
+  const lead = /^0*/.exec(digits)[0].length;
+  digits = digits.slice(lead);
+  const trail = /0*$/.exec(digits)[0].length;
+  digits = digits.slice(0, digits.length - trail);
+  exp += trail;
+  return digits === '' ? '0' : `${m[1]}${digits}e${exp}`;
+}
+/** Does the double hold exactly the number that was written? (More digits than it keeps, overflow, underflow, a subnormal and negative zero all say no.) */
+export function exact(literal, n) {
+  if (!Number.isFinite(n) || Object.is(n, -0)) return false;
+  const a = canon(literal);
+  return a !== null && a === canon(String(n));
+}
+
 export class Refused extends Error {
   constructor(code, message, id = null) { super(message); this.name = 'Refused'; this.code = code; this.id = id; }
 }
@@ -60,13 +80,7 @@ export function strictJson(text) {
     i += m[0].length;
     const n = JSON.parse(m[0]);
     // A number that would lose digits or overflow is not what was written: refused, so what is shown is what is sent.
-    if (typeof n === 'number') {
-      const plainInt = /^-?\d+$/.test(m[0]);
-      const mantissa = m[0].split(/[eE]/)[0].replace(/^-/, '').replace('.', '').replace(/^0+/, '').replace(/0+$/, '');
-      if (!Number.isFinite(n)) bad();
-      if (mantissa && n === 0) bad(); // underflow: not zero as written
-      if (plainInt ? !Number.isSafeInteger(n) : mantissa.length > 15) bad(); // more digits than a double keeps: not what was written
-    }
+    if (typeof n === 'number' && !exact(m[0], n)) bad(); // not the number as written: refused, so what is shown, stored and sent is the same
     return n;
   }
   function string() {

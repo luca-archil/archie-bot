@@ -158,7 +158,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (!user) return {};
     if (user.deleting_at) return { later: () => surfaces[m.surface].dm(m, DELETING) };
     if (!await first(m, null, user.id)) return {};
-    const text = await asked.run({ user, action: m.action, message: m.message, surface: m.surface, db });
+    const text = await asked.run({ user, action: m.action, message: m.message, surface: m.surface, workspaceId: m.workspaceId, db });
     return text ? { later: () => surfaces[m.surface].edit(m.message, text) } : {};
   }
 
