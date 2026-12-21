@@ -94,16 +94,15 @@ export function createDeleteAccount({ db, provisioner, vault, discordVault = nul
       const { rows: tokens } = await query('SELECT ref FROM discord_secrets WHERE user_id = $1', [job.user_id]);
       if (tokens.length && !discordVault) throw new Error('Discord vault unavailable for account deletion');
       for (const { ref } of tokens) { await claim.check(); await discordVault.delete(ref); }
-      // The gateway's own copy of those tokens: the account is not deleted until a copy whose look began after they were deleted is in place and
-      // holds none of this person's. A copy that is not being kept (nothing acknowledged in the last two minutes) leaves nothing to wait for.
+      // The gateway's own copy of those tokens: while any run of the web program may still hold this person's tokens in its copy (it records that
+      // before it writes, and clears it only when a later write that leaves them out is confirmed, or the run is retired), the account stays.
+      // A missing or old heartbeat is not read as "gone": only a cleared record is. With no record at all, no copy was ever written.
       if (tokens.length) {
-        const { rows: [cut] } = await query('SELECT clock_timestamp() AS at');
         for (let waited = 0; ; waited += copyPollMs) {
           await claim.check();
-          const { rows: [ack] } = await query(`SELECT (snapshot_at > $1 AND NOT ($2::uuid = ANY(owners))) AS done, beat_at > clock_timestamp() - interval '2 minutes' AS alive
-            FROM gateway_copy_ack WHERE id = 1`, [cut.at, job.user_id]);
-          if (!ack || !ack.alive || ack.done) break;
-          if (waited >= copyWaitMs) throw new Error('The gateway copy of the tokens has not been refreshed yet');
+          const { rows: held } = await query('SELECT 1 FROM gateway_copy_ack WHERE $1::uuid = ANY(holds) LIMIT 1', [job.user_id]);
+          if (!held.length) break;
+          if (waited >= copyWaitMs) throw new Error('The gateway copy of the tokens has not been cleared yet');
           await new Promise((resolve) => setTimeout(resolve, copyPollMs));
         }
       }

@@ -6,7 +6,7 @@
 // Where it lives: a folder only web may write, which the gateway reaches through its own main group (deploy/isolate.js makes it:
 // the owner is web, the group the gateway's, mode 0710, under a parent that is root's). The file inside has mode 0644: it is the
 // folder that closes it, so web never needs to change a file's group. A new copy is staged in that folder and renamed into place.
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs, { readFile, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -80,21 +80,29 @@ export function createPublisher({ dir, key, db, vault, log = () => {}, everyMs =
     return rows;
   };
   const same = (x, y) => x.length === y.length && x.every((r, i) => r.user_id === y[i].user_id && r.bot_id === y[i].bot_id && r.app_id === y[i].app_id && r.version === y[i].version);
+  const runtime = randomUUID();
+  let registered = false;
+  /** This run's row; a start retires the rows of earlier runs (their folder and key are gone with them). */
+  async function register() {
+    if (registered) return;
+    await db.query('INSERT INTO gateway_copy_ack (runtime, holds) VALUES ($1, \'{}\') ON CONFLICT (runtime) DO NOTHING', [runtime]);
+    await db.query('DELETE FROM gateway_copy_ack WHERE runtime <> $1', [runtime]);
+    registered = true;
+  }
   async function once() {
+    await register();
     const began = (await db.query('SELECT clock_timestamp() AS at')).rows[0].at;
     let rows = await snapshot();
     const names = (list) => list.map((r) => tokenName({ userId: r.user_id, botId: r.bot_id, appId: r.app_id, gen: r.version }));
+    const owners = (list) => [...new Set(list.map((r) => r.user_id))];
     const signature = names(rows).join('\n');
-    if (signature === last && now() - wroteAt < beatMs) {
-      // Nothing changed, so the copy still shows what a look now would: that is said too, so a deletion waiting for a newer look need not wait for the beat.
-      await db.query('UPDATE gateway_copy_ack SET snapshot_at = $1, beat_at = clock_timestamp() WHERE id = 1 AND snapshot_at <= $1', [began]);
-      return false;
-    }
+    if (signature === last && now() - wroteAt < beatMs) return false;
     let tokens;
     let missing;
     let left;
-    // The tokens are read after the look at the apps; if the apps changed meanwhile (an app removed, a token rotated, an owner deleted), what was
-    // read may be what should no longer be there, so the look is taken again (a few times) before anything is written.
+    // The tokens are read after the look at the apps, and what may be in the file is recorded (holds) before the file is written. Then the apps
+    // are looked at once more: if they changed, the look is taken again. So a person whose account deletion began before that last look is
+    // never written; and one whose deletion began after it is in `holds`, which the deletion waits on.
     for (let tries = 0; ; tries++) {
       tokens = {};
       missing = [];
@@ -104,6 +112,8 @@ export function createPublisher({ dir, key, db, vault, log = () => {}, everyMs =
         try { token = await vault.get(name); } catch { left = true; continue; } // one name that cannot be read is left out, so the gateway waits for it; the rest still go
         if (token) tokens[name] = token; else missing.push(name);
       }
+      const { rowCount } = await db.query(`UPDATE gateway_copy_ack SET holds = ARRAY(SELECT DISTINCT x FROM unnest(holds || $2::uuid[]) x), beat_at = clock_timestamp() WHERE runtime = $1`, [runtime, owners(rows)]);
+      if (!rowCount) { registered = false; await register(); await db.query('UPDATE gateway_copy_ack SET holds = $2::uuid[] WHERE runtime = $1', [runtime, owners(rows)]); }
       const again = await snapshot();
       if (same(rows, again)) break;
       if (tries >= 3) throw new Error('the apps keep changing');
@@ -118,11 +128,8 @@ export function createPublisher({ dir, key, db, vault, log = () => {}, everyMs =
       await handle.sync();
     } finally { await handle.close(); }
     await rename(stage, join(dir, FILE));
-    // The acknowledgment: this copy was looked at from `began` on and holds these owners' tokens. A look that began earlier than one already
-    // acknowledged never replaces it (a late, slow publish cannot show an older view as the newest).
-    await db.query(`INSERT INTO gateway_copy_ack (id, snapshot_at, beat_at, owners) VALUES (1, $1, clock_timestamp(), $2::uuid[])
-      ON CONFLICT (id) DO UPDATE SET snapshot_at = EXCLUDED.snapshot_at, beat_at = EXCLUDED.beat_at, owners = EXCLUDED.owners
-      WHERE gateway_copy_ack.snapshot_at <= EXCLUDED.snapshot_at`, [began, [...new Set(rows.map((r) => r.user_id))]]);
+    // Confirmed: the file holds exactly these owners now. If this does not get through, `holds` stays what it was (a superset) and the next look writes again.
+    await db.query('UPDATE gateway_copy_ack SET holds = $2::uuid[], confirmed_at = $3, beat_at = clock_timestamp() WHERE runtime = $1', [runtime, owners(rows), began]);
     last = left ? '' : signature; // a name that could not be read is tried again at the next look
     wroteAt = now();
     return true;
@@ -134,6 +141,15 @@ export function createPublisher({ dir, key, db, vault, log = () => {}, everyMs =
       const loop = () => { timer = setTimeout(async () => { await look(); if (!closed) loop(); }, everyMs); timer.unref?.(); };
       look().finally(() => { if (!closed) loop(); });
     },
-    async stop() { closed = true; clearTimeout(timer); await running; },
+    /** The file is removed first; only then does this run stop holding anyone. If it cannot be removed, the row stays. */
+    async stop() {
+      closed = true; clearTimeout(timer); await running;
+      if (!registered) return;
+      try {
+        await unlink(join(dir, FILE)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+        await unlink(join(dir, STAGE)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+        await db.query('DELETE FROM gateway_copy_ack WHERE runtime = $1', [runtime]);
+      } catch (error) { log('could not retire the gateway copy', { error: error.message }); }
+    },
   };
 }

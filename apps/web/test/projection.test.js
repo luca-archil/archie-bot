@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,8 +20,10 @@ async function setup(t, rows, tokens) {
   const db = { query: async (sql, params) => {
     if (/bot_discord_apps/.test(sql)) return { rows: state.rows };
     if (/AS at$/.test(sql.trim())) return { rows: [{ at: new Date(state.clock) }] };
+    if (/confirmed_at/.test(sql) && state.failConfirm) throw new Error('the database went away');
     state.acks.push({ sql, params });
-    return { rows: [] };
+    if (/SET holds = ARRAY/.test(sql)) state.fileAtWriteAhead = existsSync(join(dir, FILE)) ? 'there' : 'not yet';
+    return { rows: [], rowCount: 1 };
   } };
   const vault = { get: async (name) => { state.reads += 1; if (state.fail) throw new Error('vault unreadable'); return state.tokens[name] ?? null; } };
   const publisher = createPublisher({ dir, key: k, db, vault, now: () => state.clock });
@@ -109,7 +112,7 @@ test('apps that change while the tokens are being read are looked at again befor
   assert.ok(!text.includes('token-b'));
 });
 
-test('one name the vault cannot read leaves out only that name, and what is published is acknowledged with its owners and the time its look began', async (t) => {
+test('one name the vault cannot read leaves out only that name; the rest are published', async (t) => {
   const a = row(1); const b = row(2);
   const s = await setup(t, [a, b], { [nameOf(a)]: 'token-a', [nameOf(b)]: 'token-b' });
   const real = s.state.tokens;
@@ -117,10 +120,39 @@ test('one name the vault cannot read leaves out only that name, and what is publ
   await s.publisher.publish();
   assert.equal(await s.reader.get(nameOf(a)), 'token-a', 'the other owner is not held up');
   await assert.rejects(s.reader.get(nameOf(b)), ProjectionUnavailable, 'the one that failed waits');
-  const ack = s.state.acks.at(-1);
-  assert.match(ack.sql, /INSERT INTO gateway_copy_ack/);
-  assert.equal(ack.params[0].getTime(), s.state.clock);
-  assert.deepEqual(ack.params[1].sort(), ['u1', 'u2']);
+});
+
+test('what may be in the file is recorded before the file is written, and cleared only by a confirmed write; a write whose confirmation fails clears nothing', async (t) => {
+  const a = row(1); const b = row(2);
+  const s = await setup(t, [a, b], { [nameOf(a)]: 'token-a', [nameOf(b)]: 'token-b' });
+  await s.publisher.publish();
+  assert.equal(s.state.fileAtWriteAhead, 'not yet', 'both owners were recorded as held before any file existed');
+  const wrote = s.state.acks.filter((x) => /SET holds = ARRAY/.test(x.sql));
+  assert.deepEqual(wrote.at(-1).params[1].sort(), ['u1', 'u2']);
+  const confirmed = s.state.acks.filter((x) => /confirmed_at/.test(x.sql));
+  assert.deepEqual(confirmed.at(-1).params[1].sort(), ['u1', 'u2']);
+  // The second owner is removed and the file is renamed, but the confirmation does not get through: the file is there, nothing was cleared.
+  s.state.rows = [a]; s.state.failConfirm = true;
+  const before = s.state.acks.length;
+  assert.equal(await s.publisher.publish(), false);
+  assert.ok(!s.state.acks.slice(before).some((x) => /confirmed_at/.test(x.sql)), 'no clearing statement ran');
+  assert.equal(await s.reader.get(nameOf(a)), 'token-a', 'the new file is in place');
+  // The next look writes again and confirms with only the first owner.
+  s.state.failConfirm = false;
+  assert.equal(await s.publisher.publish(), true, 'tried again at once, not after the beat');
+  assert.deepEqual(s.state.acks.filter((x) => /confirmed_at/.test(x.sql)).at(-1).params[1], ['u1']);
+});
+
+test('a start retires the rows of earlier runs; a stop removes the file before it stops holding anyone', async (t) => {
+  const a = row(1);
+  const s = await setup(t, [a], { [nameOf(a)]: 'token-a' });
+  await s.publisher.publish();
+  const retire = s.state.acks.find((x) => /DELETE FROM gateway_copy_ack WHERE runtime <>/.test(x.sql));
+  assert.ok(retire, 'earlier runs are retired at the first look');
+  await s.publisher.stop();
+  await assert.rejects(readFile(join(s.dir, FILE)), /ENOENT/, 'the file is gone');
+  const gone = s.state.acks.at(-1);
+  assert.match(gone.sql, /DELETE FROM gateway_copy_ack WHERE runtime = \$1/);
 });
 
 test('the key must be 32 bytes', () => {

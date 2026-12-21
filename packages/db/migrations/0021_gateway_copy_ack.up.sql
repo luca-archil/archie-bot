@@ -1,9 +1,10 @@
--- What the gateway's copy of the Discord tokens last held. The web program writes it after each successful publish: the database clock
--- at the moment its look at the apps began (snapshot_at), the last time it wrote (beat_at), and the owners whose tokens were in it.
--- Deleting an account waits for a copy whose look began after that person's tokens were deleted and that does not hold them.
+-- What a run of the web program may have put in the gateway's copy of the Discord tokens, one row per run of the launcher (a run has its own
+-- folder and its own key). `holds` is written before the file is: the owners whose tokens may be in it now, a superset until a later write is
+-- confirmed. Deleting an account waits while any run still holds that person. A row goes when its run is stopped (the file removed first)
+-- or when a newer run starts (the earlier run's key is gone with it; one launcher instance runs at a time).
 CREATE TABLE gateway_copy_ack (
-  id          integer PRIMARY KEY CHECK (id = 1),
-  snapshot_at timestamptz NOT NULL,
-  beat_at     timestamptz NOT NULL,
-  owners      uuid[] NOT NULL DEFAULT '{}'
+  runtime      text PRIMARY KEY,
+  holds        uuid[] NOT NULL DEFAULT '{}',
+  confirmed_at timestamptz,
+  beat_at      timestamptz NOT NULL DEFAULT clock_timestamp()
 );

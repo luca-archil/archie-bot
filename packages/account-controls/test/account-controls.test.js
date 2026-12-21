@@ -12,39 +12,33 @@ import { accountRoutes } from '../../../apps/web/src/api/account.js';
 import { createDeleteAccount } from '../../../apps/worker/src/steps/delete-account.js';
 import { createLimitNotifier, createLimitStep, quotaReset } from '../../../apps/worker/src/steps/limits.js';
 
-test('deletion waits for the gateway\'s copy of the person\'s Discord tokens to be replaced by a newer one without them, and never for one that is not kept', async (t) => {
-  for (const [why, ack, ends] of [
-    ['a copy still holds them and none newer comes: the account stays', 'held', false],
-    ['a newer copy without them comes while it waits: it goes on', 'held', true],
-    ['an older look that was written late does not count', 'older', false],
-    ['no copy is being kept: nothing to wait for', 'none', true],
-    ['the last copy was written long ago, so it cannot be read any more: nothing to wait for', 'dead', true],
+test('deletion waits while any run still holds the person in the gateway\'s copy, however old its heartbeat; a cleared record, a retired run or no record lets it go', async (t) => {
+  for (const [why, setup, ends] of [
+    ['a run holds them and nothing clears it: the account stays', [['user'], '0 seconds'], false],
+    ['a run holds them and its heartbeat is old: still not read as gone', [['user'], '1 day'], false],
+    ['a run holds only someone else: it goes on', [['other'], '0 seconds'], true],
+    ['a run holds them and then a confirmed write leaves them out while it waits: it goes on', [['user', 'other'], '0 seconds'], 'cleared'],
+    ['a run holds them and is retired while it waits: it goes on', [['user'], '0 seconds'], 'retired'],
+    ['no run ever wrote a copy: nothing to wait for', null, true],
   ]) {
     const f = await fixture(t);
     await f.rows("INSERT INTO discord_secrets (ref, user_id, state) VALUES ('tok-1', $1, 'active')", [f.user]);
     await f.route(confirmation);
-    const gone = new Set(['tok-1']);
-    const shown = async (snap, beat, owners) => f.rows(`INSERT INTO gateway_copy_ack (id, snapshot_at, beat_at, owners) VALUES (1, ${snap}, ${beat}, $1::uuid[])
-      ON CONFLICT (id) DO UPDATE SET snapshot_at = EXCLUDED.snapshot_at, beat_at = EXCLUDED.beat_at, owners = EXCLUDED.owners`, [owners]);
-    if (ack === 'held') await shown("now() - interval '1 minute'", 'now()', [f.user, f.other]);
-    if (ack === 'older') await shown("now() - interval '1 minute'", 'now()', [f.user]);
-    if (ack === 'dead') await shown("now() - interval '1 hour'", "now() - interval '1 hour'", [f.user]);
+    if (setup) await f.rows("INSERT INTO gateway_copy_ack (runtime, holds, beat_at) VALUES ('r1', $1::uuid[], now() - $2::interval)", [setup[0].map((who) => f[who]), setup[1]]);
     const remove = createDeleteAccount({
       db: f.db,
       provisioner: { async settle() {}, async deleteUser() {} },
       vault: { async delete() {} },
-      discordVault: { async delete(ref) { gone.delete(ref); } },
+      discordVault: { async delete() {} },
       tell: async () => {},
-      copyWaitMs: 300,
+      copyWaitMs: 400,
       copyPollMs: 20,
     });
-    const later = ack === 'held' && ends ? setTimeout(() => shown('clock_timestamp()', 'clock_timestamp()', [f.other]), 120) : null;
-    const job = await f.take();
-    await remove(job, claim).catch(() => {}); // a refusal to finish is put back for another try, not thrown
+    const later = ends === 'cleared' ? setTimeout(() => f.rows("UPDATE gateway_copy_ack SET holds = ARRAY[$1::uuid], confirmed_at = now() WHERE runtime = 'r1'", [f.other]), 120)
+      : ends === 'retired' ? setTimeout(() => f.rows("DELETE FROM gateway_copy_ack WHERE runtime = 'r1'"), 120) : null;
+    await remove(await f.take(), claim).catch(() => {}); // a refusal to finish is put back for another try, not thrown
     clearTimeout(later);
-    assert.equal(gone.has('tok-1'), false, `${why}: the token itself was deleted first`);
-    const left = await f.rows('SELECT 1 FROM users WHERE id = $1', [f.user]);
-    assert.equal(left.length, ends ? 0 : 1, why);
+    assert.equal((await f.rows('SELECT 1 FROM users WHERE id = $1', [f.user])).length, ends ? 0 : 1, why);
     assert.equal((await f.rows('SELECT 1 FROM users WHERE id = $1', [f.other])).length, 1, `${why}: the other person is untouched`);
   }
 });
