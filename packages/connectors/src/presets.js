@@ -22,8 +22,8 @@ export const PRESETS = Object.freeze([
   { name: 'supabase', label: 'Supabase', url: 'https://mcp.supabase.com/mcp', how: 'sign_in' },
   // https://docs.honeycomb.io/integrations/mcp/configuration-guide (EU accounts can enter https://mcp.eu1.honeycomb.io/mcp)
   { name: 'honeycomb', label: 'Honeycomb', url: 'https://mcp.honeycomb.io/mcp', how: 'sign_in' },
-  // https://exa.ai/docs/get-started/exa-mcp#authentication
-  { name: 'exa', label: 'Exa', url: 'https://mcp.exa.ai/mcp?login', how: 'sign_in' },
+  // https://github.com/exa-labs/exa-mcp-server#authentication
+  { name: 'exa', label: 'Exa', url: 'https://mcp.exa.ai/mcp/oauth', how: 'sign_in' },
   // https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server
   { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', how: 'key',
     key: 'A personal access token: on GitHub, Settings, Developer settings, Personal access tokens. A fine-grained one, for only the repositories your bots need.' },
