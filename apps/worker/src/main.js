@@ -13,7 +13,7 @@ log('cgroup', cgroupFields()); // read-only: where this process sits and its mem
 const { appId, teamId } = config.slack;
 // Each chat service that is set up. A new one is one line here.
 const surfaces = {};
-if (appId && teamId && env.SLACK_BOT_TOKEN) surfaces.slack = createSlack({ appId, teamId, allowed: config.allowed, botToken: env.SLACK_BOT_TOKEN });
+if (appId && teamId && env.SLACK_BOT_TOKEN) surfaces.slack = createSlack({ appId, teamId, allowed: config.allowed, botToken: env.SLACK_BOT_TOKEN, log });
 if (config.discord.appId && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ appId: config.discord.appId, botToken: env.DISCORD_BOT_TOKEN });
 const db = await connectRuntime(config.databaseUrl, {
   defaultMax: 5,

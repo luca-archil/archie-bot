@@ -121,6 +121,35 @@ test('in a one-to-one direct message on Discord, connect and sign-in can be type
   assert.deepEqual(await say(5, 'connect the dots please', { private: false }), []);
   assert.deepEqual(await say(6, 'connect', { private: false }), []);
   assert.equal(await count('runs', 'user_id = $1', [user]), 2);
+
+test('in a channel, a message that names no bot goes to the one they last used there within ten minutes, unless it is a reply or names another', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const user = await person('discord', who);
+  await db.query("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, 'ideas', 'be ideas', now())", [user]);
+  const botOf = async (text) => (await db.query("SELECT b.name FROM runs r JOIN bots b ON b.id = r.bot_id WHERE r.user_id = $1 AND r.event->>'text' = $2", [user, text])).rows.map((r) => r.name);
+  let n = 0;
+  const say = async (text, extra = {}) => {
+    n++;
+    await w.toDiscord({ kind: 'message', dedupeKey: `d:${who}:ch${n}`, externalUserId: who, channelId: 'chan', threadId: `m${n}`, private: false, text, ...extra });
+  };
+  await say('ideas: first');
+  assert.deepEqual(await botOf('first'), ['ideas']);
+  await say('second');
+  assert.deepEqual(await botOf('second'), ['ideas'], 'the same bot, no name needed');
+  await say('third', { inReply: true });
+  assert.deepEqual(await botOf('third'), [], 'a reply to some other message is not carried over');
+  await say('notes: fourth');
+  assert.deepEqual(await botOf('fourth'), ['notes'], 'a name always wins');
+  await say('fifth');
+  assert.deepEqual(await botOf('fifth'), ['notes'], 'and becomes the last one');
+  await db.query("UPDATE threads SET updated_at = now() - interval '11 minutes' WHERE user_id = $1", [user]);
+  await say('sixth');
+  assert.deepEqual(await botOf('sixth'), [], 'after ten minutes it asks which');
+  // Another channel and another person do not share it.
+  await say('ideas: seventh');
+  await w.toDiscord({ kind: 'message', dedupeKey: `d:${who}:other`, externalUserId: who, channelId: 'chan2', threadId: 'x1', private: false, text: 'eighth' });
+  assert.deepEqual(await botOf('eighth'), []);
 });
 
 test('a press reaches its handler once even when sent twice, and an unsigned one is refused', async (t) => {

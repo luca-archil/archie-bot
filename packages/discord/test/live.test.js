@@ -38,6 +38,19 @@ test('live: direct messages, mentions and threads are normalized; the rest is ig
   assert.deepEqual(fake.commands.get('archie').options[0].name, 'text');
 });
 
+test('live: a reply to a message is marked as one; a reply to our answer with the ping turned off is not a mention, so it is not heard', async (t) => {
+  const { fake, heard } = await start(t);
+  await until(fake.connected, 'connected');
+  const answer = { id: 'A1', author: { id: fake.self ?? 'x' }, message_reference: { message_id: 'R0' } };
+  fake.chat('2', 'no ping, a reply to our answer', { message_reference: { message_id: 'A1' }, referenced_message: answer });
+  const plain = fake.mention('2', 'a fresh one');
+  const reply = fake.mention('2', 'a reply', { message_reference: { message_id: 'Z9' }, referenced_message: { id: 'Z9', author: { id: '7' } } });
+  await until(() => heard.length === 2, 'two');
+  assert.deepEqual(heard.map((x) => [x.text, x.inReply]), [['a fresh one', undefined], ['a reply', true]]);
+  assert.equal(heard[0].dedupeKey, `discord:message:${plain.id}`);
+  assert.ok(reply.id);
+});
+
 test('live: a dropped connection neither loses nor doubles a message', async (t) => {
   const { fake, texts, logged } = await start(t);
   await until(fake.connected, 'connected');

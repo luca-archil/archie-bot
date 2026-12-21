@@ -150,6 +150,17 @@ test('slack: a bot\'s messages show "archie · name" and its icon once the insta
   }
 });
 
+test('slack: the install says once, in the log, whether it has chat:write.customize, and nothing else about it', async () => {
+  for (const [scopes, want] of [[['chat:write', 'chat:write.customize'], true], [['chat:write'], false]]) {
+    const fake = createFakeSlack({ scopes });
+    const logged = [];
+    const slack = createSlack({ ...fake, fetch: fake.fetch, log: (...x) => logged.push(x) });
+    await slack.post({ channelId: 'C7', as: { name: 'notes', icon: 'owl' } }, 'a');
+    await slack.post({ channelId: 'C7' }, 'b');
+    assert.deepEqual(logged, [['slack install', { customize: want }]]);
+  }
+});
+
 test('slack: without chat:write.customize bots\' messages go out as archie, and a refusal for that scope is followed by an ordinary reply', async () => {
   const fake = createFakeSlack({ scopes: ['chat:write', 'im:history', 'im:write'] });
   const slack = createSlack({ ...fake, fetch: fake.fetch });

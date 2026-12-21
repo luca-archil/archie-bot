@@ -31,7 +31,7 @@ const CONVERSATION = /^[CDG][A-Z0-9]+$/;
  * @param {{ appId: string, teamId: string, allowed: readonly string[], signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
  *   allowed: config.allowed, like ['slack:U0123ABC']; the gateway needs both secrets, the worker only the token
  */
-export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000 }) {
+export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = () => {} }) {
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
   if (!Array.isArray(allowed)) throw new TypeError('Slack needs the list of allowed people');
 
@@ -64,6 +64,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
   // adapter, shared by concurrent posts; if it fails or shows no header, posts go out as archie until a later answer's
   // header says otherwise.
   let customize = null;
+  let told = false;
   let probe = null;
   async function canCustomize(o) {
     if (customize === null) {
@@ -92,7 +93,10 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
         continue;
       }
       const scopes = res.headers.get('x-oauth-scopes');
-      if (typeof scopes === 'string') customize = scopes.split(',').map((s) => s.trim()).includes('chat:write.customize');
+      if (typeof scopes === 'string') {
+        customize = scopes.split(',').map((s) => s.trim()).includes('chat:write.customize');
+        if (!told) { told = true; log('slack install', { customize }); } // a yes or no, never the scopes' owner or any token
+      }
       const answer = await res.json().catch(() => null);
       // refused: Slack said no, so nothing was posted. Without that, it may have been.
       const said = answer?.ok === false && /^[a-z_]{1,60}$/.test(answer.error ?? '') && !['internal_error', 'fatal_error', 'request_timeout', 'service_unavailable'].includes(answer.error);
@@ -190,7 +194,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');
       return {
         kind: 'message', dedupeKey: `slack:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user,
-        channelId: e.channel, threadId: e.thread_ts ?? e.ts, private: dm, text: unescape(said).trim().slice(0, TEXT_IN),
+        channelId: e.channel, threadId: e.thread_ts ?? e.ts, ...(e.thread_ts && e.thread_ts !== e.ts ? { inReply: true } : {}), private: dm, text: unescape(said).trim().slice(0, TEXT_IN),
         react: { channelId: e.channel, messageId: e.ts },
       };
     },

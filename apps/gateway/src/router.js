@@ -93,7 +93,15 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (!bot && !m.botId) {
       const [t] = await rows('SELECT bot_id FROM threads WHERE surface = $1 AND workspace_id = $2 AND channel_id = $3 AND thread_id = $4 AND user_id = $5',
         [m.surface, here(m), m.channelId, m.threadId, user.id]);
-      bot = ready.find((b) => b.id === t?.bot_id) ?? (ready.length === 1 ? ready[0] : null);
+      bot = ready.find((b) => b.id === t?.bot_id);
+      // A fresh message in a channel that names nobody, from someone who has just been talking to one of their bots there:
+      // the same bot, for ten minutes. Never for a reply to some other message, and a name always wins.
+      if (!bot && m.private !== true && !m.inReply) {
+        const [last] = await rows(`SELECT bot_id FROM threads WHERE surface = $1 AND workspace_id = $2 AND channel_id = $3 AND user_id = $4
+          AND updated_at > now() - interval '10 minutes' ORDER BY updated_at DESC LIMIT 1`, [m.surface, here(m), m.channelId, user.id]);
+        bot = ready.find((b) => b.id === last?.bot_id);
+      }
+      bot ??= ready.length === 1 ? ready[0] : null;
     }
     if (!bot) return say(`Which bot? Start your message with its name: ${ready.map((b) => b.name).join(', ')}.`);
     const text = named ? rest : m.text;
