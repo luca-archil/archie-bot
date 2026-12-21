@@ -171,6 +171,19 @@ test('slack: the install says once, at startup and before any post, whether it h
     assert.deepEqual(logged, [['slack install', { customize: 'unknown' }]]);
     assert.deepEqual(order.slice(0, 3), ['auth.test', 'log', 'chat.postMessage']);
   }
+  // A post waiting on the startup check looks at its claim again afterwards: a claim lost meanwhile means nothing is sent.
+  {
+    const fake = createFakeSlack();
+    let release; const held = new Promise((r) => { release = r; });
+    let sent = 0;
+    const slowFetch = async (...a) => { if (String(a[0]).endsWith('auth.test')) await held; else sent++; return fake.fetch(...a); };
+    const slack = createSlack({ ...fake, fetch: slowFetch, log: () => {} });
+    let mine = true;
+    const p = slack.reply({ channelId: 'C1', threadId: '1.6' }, 'stale', { check: async () => { if (!mine) throw new Error('not yours any more'); } });
+    mine = false; release();
+    await assert.rejects(p, /not yours/);
+    assert.equal(sent, 0);
+  }
   const down = [];
   createSlack({ ...createFakeSlack(), fetch: async () => { throw new Error('down'); }, log: (...x) => down.push(x) });
   for (let i = 0; i < 100 && !down.length; i++) await new Promise((r) => { setTimeout(r, 10); });
