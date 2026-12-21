@@ -46,9 +46,8 @@ export const LIVE_SECRETS = Object.freeze(['ARCHIL_API_KEY', 'ARCHIE_VAULT_KEY',
   'SLACK_BOT_TOKEN']);
 // Discord is optional: it is on when the settings carry its application id (and public key). Then its two secrets are typed
 // with the rest, at the same hidden prompts or form, and a Discord archie can't be set without them.
-// ARCHIE_DISCORD_KEY seals the Discord vault, where each bot's own Discord app token lives. It is no longer typed: the launcher derives it
-// from ARCHIE_VAULT_KEY with a fixed label (deploy/live-settings.js), and a typed one, if the environment has it, is used instead.
-export const DISCORD_SECRETS = Object.freeze(['DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET']);
+// ARCHIE_DISCORD_KEY seals the Discord vault, where each bot's own Discord app token lives: a key of its own, 32 bytes like the vault's.
+export const DISCORD_SECRETS = Object.freeze(['DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'ARCHIE_DISCORD_KEY']);
 export const discordOn = (cfg) => cfg.env?.DISCORD_APP_ID !== undefined;
 /** The names typed for these settings: the Slack set, plus Discord's two when Discord is on. */
 export const liveSecretNames = (cfg) => (discordOn(cfg) ? [...LIVE_SECRETS, ...DISCORD_SECRETS] : LIVE_SECRETS);
