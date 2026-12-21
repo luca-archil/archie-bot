@@ -105,6 +105,26 @@ test('a token missing from the vault marks it broken instead of connecting', asy
   assert.equal((await db.query('SELECT status FROM bot_discord_apps WHERE bot_id = $1', [w.bot.id])).rows[0].status, 'broken');
 });
 
+test('a copy of the tokens that is not there yet or is out of date is waited for: the app is not marked broken, and connects when the copy comes', async (t) => {
+  const w = await world();
+  const { ProjectionUnavailable } = await import('@archie/web/projection');
+  let ready = false;
+  const get = w.vault.get;
+  w.vault = { get: async (k) => { if (!ready) throw new ProjectionUnavailable('not published yet'); return get(k); } };
+  const m = w.manager();
+  t.after(() => m.stop());
+  await m.tick();
+  assert.equal(w.made.length, 0);
+  assert.equal((await db.query('SELECT status FROM bot_discord_apps WHERE bot_id = $1', [w.bot.id])).rows[0].status, 'ok', 'still installed');
+  ready = true;
+  await db.query('UPDATE bot_discord_apps SET status = status WHERE bot_id = $1', [w.bot.id]);
+  // The first failure backs the app off for a few seconds; a manager started after it connects at once.
+  const later = w.manager();
+  t.after(() => later.stop());
+  await later.tick();
+  assert.equal(w.made.length, 1);
+});
+
 test('the profile is left alone until the owner has agreed to it', async (t) => {
   const w = await world();
   await db.query('UPDATE bot_discord_apps SET sync_profile = false WHERE bot_id = $1', [w.bot.id]);

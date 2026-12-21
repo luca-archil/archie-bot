@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.js",
-    "./access": "./src/access.js"
+    "./access": "./src/access.js",
+    "./projection": "./src/projection.js"
   },
   "dependencies": {
     "@archie/connectors": "0.0.0",

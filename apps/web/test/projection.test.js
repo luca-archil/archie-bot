@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { tokenName } from '@archie/discord';
+import { FILE, ProjectionUnavailable, createPublisher, openProjection } from '../src/projection.js';
+
+const key = () => randomBytes(32).toString('base64');
+const row = (n, version = 1) => ({ user_id: `u${n}`, bot_id: `b${n}`, app_id: `a${n}`, version });
+const nameOf = (r) => tokenName({ userId: r.user_id, botId: r.bot_id, appId: r.app_id, gen: r.version });
+async function setup(t, rows, tokens) {
+  const dir = await mkdtemp(join(tmpdir(), 'projection-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const k = key();
+  const state = { rows, tokens, clock: 1_000_000, reads: 0 };
+  const db = { query: async () => ({ rows: state.rows }) };
+  const vault = { get: async (name) => { state.reads += 1; if (state.fail) throw new Error('vault unreadable'); return state.tokens[name] ?? null; } };
+  const publisher = createPublisher({ dir, key: k, db, vault, now: () => state.clock });
+  const reader = openProjection({ dir, key: k, now: () => state.clock });
+  return { dir, k, state, publisher, reader };
+}
+
+test('the gateway gets the token of an installed app, and nothing of the others', async (t) => {
+  const a = row(1); const b = row(2);
+  const s = await setup(t, [a], { [nameOf(a)]: 'token-a', [nameOf(b)]: 'token-b', 'connector/x': 'secret' });
+  await s.publisher.publish();
+  assert.equal(await s.reader.get(nameOf(a)), 'token-a');
+  await assert.rejects(s.reader.get(nameOf(b)), ProjectionUnavailable, 'an app that is not in the copy is "wait", not "gone"');
+  await assert.rejects(s.reader.get('connector/x'), ProjectionUnavailable);
+  const text = await readFile(join(s.dir, FILE), 'utf8');
+  assert.ok(!text.includes('token-a') && !text.includes('token-b'), 'sealed on the disk');
+  assert.deepEqual((await readdir(s.dir)).sort(), [FILE], 'no staged copy is left behind');
+  assert.equal((await stat(join(s.dir, FILE))).mode & 0o777, 0o644);
+});
+
+test('a token the vault does not have is said to be missing, but a vault that cannot be read says nothing', async (t) => {
+  const a = row(1);
+  const s = await setup(t, [a], {});
+  await s.publisher.publish();
+  assert.equal(await s.reader.get(nameOf(a)), null, 'fresh copy, no token: the app is broken');
+  const b = row(2);
+  s.state.rows = [a, b]; s.state.fail = true;
+  await s.publisher.publish();
+  await assert.rejects(s.reader.get(nameOf(b)), ProjectionUnavailable, 'nothing new was written: wait');
+  s.state.fail = false;
+  s.state.tokens[nameOf(b)] = 'token-b';
+  await s.publisher.publish();
+  assert.equal(await s.reader.get(nameOf(b)), 'token-b');
+});
+
+test('a new generation, a removed app and a deleted account change the copy; an unchanged one is only rewritten now and then', async (t) => {
+  const a = row(1); const a2 = row(1, 2);
+  const s = await setup(t, [a], { [nameOf(a)]: 'old', [nameOf(a2)]: 'new' });
+  assert.equal(await s.publisher.publish(), true);
+  s.state.reads = 0;
+  assert.equal(await s.publisher.publish(), false, 'nothing changed');
+  assert.equal(s.state.reads, 0, 'and the vault was not read');
+  s.state.rows = [a2];
+  assert.equal(await s.publisher.publish(), true);
+  assert.equal(await s.reader.get(nameOf(a2)), 'new');
+  await assert.rejects(s.reader.get(nameOf(a)), ProjectionUnavailable, 'the old generation is not in it');
+  s.state.rows = [];
+  await s.publisher.publish();
+  await assert.rejects(s.reader.get(nameOf(a2)), ProjectionUnavailable, 'removed: not there');
+  s.state.clock += 31_000;
+  assert.equal(await s.publisher.publish(), true, 'rewritten after the beat');
+});
+
+test('a copy that is too old, cut, not ours or from another run is refused', async (t) => {
+  const a = row(1);
+  const s = await setup(t, [a], { [nameOf(a)]: 'token-a' });
+  await s.publisher.publish();
+  s.state.clock += 91_000;
+  await assert.rejects(s.reader.get(nameOf(a)), /out of date/, 'web is not alive: the gateway waits');
+  s.state.clock -= 91_000;
+  assert.equal(await s.reader.get(nameOf(a)), 'token-a');
+  const other = openProjection({ dir: s.dir, key: key(), now: () => s.state.clock });
+  await assert.rejects(other.get(nameOf(a)), ProjectionUnavailable, 'another key');
+  const text = await readFile(join(s.dir, FILE), 'utf8');
+  await writeFile(join(s.dir, FILE), text.slice(0, -6));
+  await assert.rejects(s.reader.get(nameOf(a)), ProjectionUnavailable, 'cut');
+  await rm(join(s.dir, FILE));
+  await assert.rejects(s.reader.get(nameOf(a)), /not published yet/);
+});
+
+test('the key must be 32 bytes', () => {
+  assert.throws(() => openProjection({ dir: '/x', key: 'short' }), /32 bytes/);
+  assert.throws(() => createPublisher({ dir: '/x', key: '', db: {}, vault: {} }), /32 bytes/);
+});

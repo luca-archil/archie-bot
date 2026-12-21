@@ -3,19 +3,22 @@
 // up root before any app code is loaded), and then the launcher gives it up too. Nothing keeps root or a capability.
 // If any step cannot be done, nothing starts: a gateway that could read the other programs' keys is worse than no gateway.
 import { constants } from 'node:fs';
-import { lchown, open, readdir, readFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { lchown, mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 
 /** Fixed users. The gateway faces the internet and gets the least. */
 export const USERS = Object.freeze({
   node: { uid: 1000, gid: 1000, groups: [] }, // the image's own user, for a start without separate users
   supervisor: { uid: 10000, gid: 10000, groups: [] },
-  gateway: { uid: 10001, gid: 10001, groups: [10010] },
-  web: { uid: 10002, gid: 10002, groups: [10010, 10011, 10012] },
-  worker: { uid: 10003, gid: 10003, groups: [10010, 10011, 10012] },
+  gateway: { uid: 10001, gid: 10001, groups: [] },
+  web: { uid: 10002, gid: 10020, groups: [] },
+  worker: { uid: 10003, gid: 10020, groups: [] },
 });
-/** 10010 may read the Discord vault, 10011 the connector vault, 10012 may change the data directory (web and worker). */
-export const GROUPS = Object.freeze({ discord: 10010, connector: 10011, data: 10012 });
+// No program has extra groups: the Archil data disk decides by user and main group only and ignores the rest (probe, Dec 21). Web and
+// worker share one main group (app), with their own user ids, so each file's owner and mode still tell them apart; the gateway has its own.
+export const GROUPS = Object.freeze({ app: 10020 });
+/** The folder web writes and the gateway reads (projection.js), inside a parent that only root may change. */
+export const GATEWAY_PUB = 'gateway-pub';
 export const isolated = (env) => env.ARCHIE_SEPARATE_USERS === 'on';
 
 const missing = (error) => error?.code === 'ENOENT';
@@ -49,9 +52,9 @@ export async function ownTree(path, uid, gid) {
 }
 
 /**
- * As root, before anything starts. The data directory is searchable by everyone (so the gateway can reach the one file it may
- * read) but changeable only by web and worker; the connector vault is theirs alone; the Discord vault is read by the gateway too.
- * The vault code (vault.js) keeps these owners and modes when it writes a new file.
+ * As root, before anything starts. The data directory is searchable by everyone but changeable only by web and worker (their shared
+ * group); the vaults are theirs alone, and the gateway can read neither. The vault code (vault.js) keeps these owners and modes
+ * when it writes a new file. The gateway gets only what web publishes for it in ARCHIE_GATEWAY_DIR (root's, never on the data disk).
  */
 export async function prepare({ env, getuid = () => process.getuid() }) {
   if (getuid() !== 0) throw new Error('ARCHIE_SEPARATE_USERS is on and the launcher did not start as root: refusing to start');
@@ -61,13 +64,27 @@ export async function prepare({ env, getuid = () => process.getuid() }) {
   if (env.ARCHIE_BACKUP_DIR) throw new Error('separate users do not support ARCHIE_BACKUP_DIR yet');
   const data = dirname(connector);
   // What the image's user left on the disk (backups, failed.json, logs) goes to the worker, who runs the backup and migrations.
-  await ownTree(data, USERS.worker.uid, GROUPS.data);
-  await own(data, 0, GROUPS.data, 0o771);
-  await own(connector, USERS.web.uid, GROUPS.connector, 0o640);
-  await own(`${connector}.lock`, USERS.web.uid, GROUPS.connector, 0o660);
-  await own(discord, USERS.web.uid, GROUPS.discord, 0o640);
-  await own(`${discord}.lock`, USERS.web.uid, GROUPS.discord, 0o660);
+  await ownTree(data, USERS.worker.uid, GROUPS.app);
+  await own(data, 0, GROUPS.app, 0o771);
+  await own(connector, USERS.web.uid, GROUPS.app, 0o640);
+  await own(`${connector}.lock`, USERS.web.uid, GROUPS.app, 0o660);
+  await own(discord, USERS.web.uid, GROUPS.app, 0o640);
+  await own(`${discord}.lock`, USERS.web.uid, GROUPS.app, 0o660);
+  if (env.ARCHIE_GATEWAY_DIR) await preparePublication(env.ARCHIE_GATEWAY_DIR, data);
   if (env.ARCHIE_LOG_DIR) { await ownTree(env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid); await own(env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid, 0o700); }
+}
+
+/** The parent is root's and can be searched; the folder in it is web's, with the gateway's main group, and closed to everyone else. A copy left by an earlier start goes. */
+async function preparePublication(parent, data) {
+  if (!isAbsolute(parent)) throw new Error('ARCHIE_GATEWAY_DIR must be an absolute path');
+  const inside = relative(data, parent);
+  if (inside === '' || (!inside.startsWith('..') && !isAbsolute(inside))) throw new Error('ARCHIE_GATEWAY_DIR must not be inside the data directory: web and worker can change that');
+  await mkdir(parent, { recursive: true, mode: 0o755 });
+  await own(parent, 0, 0, 0o755);
+  const pub = join(parent, GATEWAY_PUB);
+  await rm(pub, { recursive: true, force: true });
+  await mkdir(pub, { mode: 0o710 });
+  await own(pub, USERS.web.uid, USERS.gateway.gid, 0o710);
 }
 
 /** Give up root for good, then prove it: no way back, no capability left. @param {{uid:number,gid:number,groups:number[]}} to */

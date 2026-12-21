@@ -38,14 +38,15 @@ test('separate users: the launcher refuses to start unless it is root, and says 
   await assert.rejects(prepare({ env: { ARCHIE_VAULT_FILE: '/a/keys.json', ARCHIE_DISCORD_FILE: '/a/d.json', ARCHIE_BACKUP_DIR: '/x' }, getuid: () => 0 }), /BACKUP_DIR/);
 });
 
-test('separate users: each program has its own user and group, only the gateway is missing the connector group, and none shares', async () => {
+test('separate users: every program has its own user; the gateway has its own group and no extra groups at all, web and worker share one main group', async () => {
   const { USERS, GROUPS } = await import('../deploy/isolate.js');
   const names = ['gateway', 'web', 'worker', 'supervisor'];
   assert.equal(new Set(names.map((n) => USERS[n].uid)).size, 4);
-  assert.equal(new Set(names.map((n) => USERS[n].gid)).size, 4);
-  assert.deepEqual(USERS.gateway.groups, [GROUPS.discord], 'the gateway reads the Discord vault and nothing else');
-  assert.deepEqual(USERS.supervisor.groups, []);
-  for (const n of ['web', 'worker']) assert.deepEqual([...USERS[n].groups].sort(), [GROUPS.discord, GROUPS.connector, GROUPS.data].sort());
+  assert.equal(new Set(names.map((n) => USERS[n].gid)).size, 3);
+  assert.equal(USERS.web.gid, GROUPS.app);
+  assert.equal(USERS.worker.gid, GROUPS.app);
+  assert.notEqual(USERS.gateway.gid, GROUPS.app);
+  for (const n of names) assert.deepEqual(USERS[n].groups, [], `${n}: the data disk ignores extra groups, so none are relied on`);
 });
 
 test('separate users: giving up root is proved (no way back, no capability), and a failure stops everything', async () => {
@@ -197,4 +198,16 @@ test('the day log is never written through a link', async () => {
     assert.equal(await readFile(target, 'utf8'), 'keep');
     assert.ok(said.length >= 1);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('separate users: the gateway gets the key and folder of web\'s copy and not the Discord vault; only web and the gateway get the key', async () => {
+  const { forApp } = await import('../deploy/start.js');
+  const env = { PATH: '/bin', ARCHIE_DISCORD_KEY: 'k1', ARCHIE_DISCORD_FILE: '/d/discord.json', ARCHIE_GATEWAY_KEY: 'k2', ARCHIE_GATEWAY_DIR: '/tmp/gw', ARCHIE_VAULT_KEY: 'k3' };
+  const gateway = forApp('gateway', env, [], true);
+  assert.deepEqual([gateway.ARCHIE_GATEWAY_KEY, gateway.ARCHIE_GATEWAY_DIR], ['k2', '/tmp/gw']);
+  assert.ok(!('ARCHIE_DISCORD_KEY' in gateway) && !('ARCHIE_DISCORD_FILE' in gateway) && !('ARCHIE_VAULT_KEY' in gateway));
+  assert.equal(forApp('web', env, [], true).ARCHIE_GATEWAY_KEY, 'k2');
+  assert.ok(!('ARCHIE_GATEWAY_KEY' in forApp('worker', env, [], true)), 'the worker cannot read the copy, so it does not get the key either');
+  assert.equal(forApp('web', env, [], true).ARCHIE_DISCORD_KEY, 'k1');
+  assert.equal(forApp('gateway', env, [], false).ARCHIE_DISCORD_KEY, 'k1', 'without separate users nothing changes');
 });

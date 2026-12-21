@@ -3,6 +3,7 @@ import { connectRuntime, dbError } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { openVault } from '@archie/web';
+import { openProjection } from '@archie/web/projection';
 import { liveSession } from './live-session.js';
 import { manageOwnApps } from './own-apps.js';
 import { createRouter } from './router.js';
@@ -33,8 +34,10 @@ const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allow
 const server = createGateway(config, { surfaces, route, log });
 // Bots with their own Discord app: the gateway reads their tokens from the Discord vault (its own key), read only, and nowhere else.
 // Only where drop.js has proved this program runs as its own user: otherwise no own app connects.
-const discordVault = any && env.ARCHIE_ISOLATED === 'proven' && env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY }) : null;
-const vault = discordVault && { get: (name) => discordVault.get(name) }; // read only: it can't write or delete
+// With separate users it reads web's copy of the current tokens (apps/web/src/projection.js) and cannot read the vault at all; otherwise the vault itself.
+const copy = any && env.ARCHIE_ISOLATED === 'proven' && env.ARCHIE_GATEWAY_DIR && env.ARCHIE_GATEWAY_KEY ? openProjection({ dir: `${env.ARCHIE_GATEWAY_DIR}/gateway-pub`, key: env.ARCHIE_GATEWAY_KEY }) : null;
+const discordVault = copy ? null : any && env.ARCHIE_ISOLATED === 'proven' && env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY }) : null;
+const vault = copy ?? (discordVault && { get: (name) => discordVault.get(name) }); // read only: it can't write or delete
 const own = vault ? manageOwnApps({ db, vault, surfaces, route, log }) : null;
 own?.tick();
 const stops = await Promise.all(Object.entries(surfaces).filter(([, s]) => s.listen)

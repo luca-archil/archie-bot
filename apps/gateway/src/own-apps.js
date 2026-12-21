@@ -71,7 +71,8 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
   };
   async function open(row) {
     if (running.size >= MAX_APPS) { log('too many discord apps', {}); return; }
-    const token = await vault?.get(tokenName({ userId: row.user_id, botId: row.bot_id, appId: row.app_id, gen: row.version })).catch(() => null);
+    // A copy that is not there, too old or without this app yet is not "no token": the app is tried again later, never marked broken.
+    const token = await vault?.get(tokenName({ userId: row.user_id, botId: row.bot_id, appId: row.app_id, gen: row.version })).catch((error) => { if (error?.name === 'ProjectionUnavailable') throw error; return null; });
     if (!token) return broken(row);
     const fence = appFence(db, { botId: row.bot_id, gen: row.version });
     const entry = { version: row.version, appId: row.app_id, fence, stop: async () => {} };
