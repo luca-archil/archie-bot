@@ -6,6 +6,7 @@ import { approveHook, createApprovals, createConnections, createGrants, createRe
 import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
 import { fakeTool } from './fake-tool.js';
+import { PRESETS } from '../src/presets.js';
 
 const back = { redirectUri: 'https://archie.test/tools/back' };
 const KEYED = { name: 'keyed', url: 'https://keyed.docs.dev/mcp', key: 'key-of-sam' };
@@ -267,6 +268,28 @@ test('a write waits for the owner, shows the exact arguments, goes once, and onl
   assert.deepEqual(sent(w)[0].m.params.arguments, JSON.parse(row.args_json));
   assert.equal(await w.approvals.consume(row.id), null, 'an approval is used once');
   assert.equal((await w.db.query('SELECT outcome FROM tool_approvals WHERE id = $1', [row.id])).rows[0].outcome, 'sent');
+});
+
+test('the Exa preset shows its complete endpoint for approval before calling the tool', async (t) => {
+  const w = await asked(t);
+  const exa = PRESETS.find((p) => p.name === 'exa');
+  // The keyed fixture supplies a stand-in credential. Use the actual preset endpoint for the stored grant and card.
+  await w.db.query(`UPDATE connections SET provider = 'mcp:' || $2, name = $2, url = $3, host = $4 WHERE id = $1`,
+    [w.conn, exa.name, exa.url, new URL(exa.url).hostname]);
+  w.token = await w.mint();
+
+  const done = callOf(w);
+  const row = await Promise.race([
+    w.waitFor(),
+    done.then((response) => assert.fail(`call completed before approval: ${JSON.stringify(response.json)}`)),
+  ]);
+  assert.deepEqual(row.shown, { name: 'exa', host: 'mcp.exa.ai', url: exa.url });
+  assert.equal(sent(w).length, 0);
+  const card = await w.deliver();
+  assert.ok(card.text.includes(exa.url));
+  assert.equal(await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' }), 'approved');
+  assert.equal((await done).status, 200);
+  assert.deepEqual(sent(w).map((c) => c.url), [exa.url]);
 });
 
 test('declined, unanswered, or ended by the run: nothing is sent', async (t) => {

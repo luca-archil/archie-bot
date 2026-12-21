@@ -1,6 +1,6 @@
 // Well-known tools the Tools page offers as one-click picks. A pick only fills in the form: the address goes through
 // the same toolUrl check as a typed one, so this list widens nothing. Every address is the one the company's own docs
-// give (link above each). how says what worked when we read the tool's public sign-in details on Dec 19, 2026:
+// give (link above each). how says what worked when we checked the tool's public sign-in details:
 // sign_in: it lets new apps register and says where you come back from, as archie's sign-in requires (sign-in.js);
 // key: it doesn't, and it takes a key or token from its settings instead, sent as a bearer token. key says where to make one.
 // Left out, because they let only apps they approved in advance sign in and take no key archie can use: Asana,
@@ -20,6 +20,10 @@ export const PRESETS = Object.freeze([
   { name: 'cloudflare', label: 'Cloudflare', url: 'https://mcp.cloudflare.com/mcp', how: 'sign_in' },
   // https://supabase.com/docs/guides/getting-started/mcp
   { name: 'supabase', label: 'Supabase', url: 'https://mcp.supabase.com/mcp', how: 'sign_in' },
+  // https://docs.honeycomb.io/integrations/mcp/configuration-guide (EU accounts can enter https://mcp.eu1.honeycomb.io/mcp)
+  { name: 'honeycomb', label: 'Honeycomb', url: 'https://mcp.honeycomb.io/mcp', how: 'sign_in' },
+  // https://github.com/exa-labs/exa-mcp-server#authentication
+  { name: 'exa', label: 'Exa', url: 'https://mcp.exa.ai/mcp/oauth', how: 'sign_in' },
   // https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server
   { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', how: 'key',
     key: 'A personal access token: on GitHub, Settings, Developer settings, Personal access tokens. A fine-grained one, for only the repositories your bots need.' },
