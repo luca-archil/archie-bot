@@ -35,14 +35,14 @@ export function slackChildEnv(role, env) {
  * until every file is in place, and a failure part-way removes the folder it made. Returns { parent, paths } and sets each
  * ARCHIE_SLACK_<ROLE>_FILE in `env` only on success.
  */
-export async function prepareSlackSecrets({ env, secrets, dataDir, runtime = tmpdir(), getuid = () => process.getuid() }) {
+export async function prepareSlackSecrets({ env, secrets, dataDir, runtime = tmpdir(), getuid = () => process.getuid(), remove = rm, trusted = requireTrusted, chownParent = chown }) {
   if (getuid() !== 0) throw new Error('Slack program files can only be prepared as root: refusing');
   if (typeof dataDir !== 'string' || !dataDir) throw new Error('the data disk folder must be named, to keep the files off it');
   if ((await stat(runtime)).dev === (await stat(dataDir)).dev) throw new Error('the runtime folder is on the data disk: refusing');
-  await requireTrusted(runtime);
+  await trusted(runtime);
   const parent = await mkdtemp(join(runtime, 'archie-slack-'));
   try {
-    await chown(parent, 0, 0);
+    await chownParent(parent, 0, 0);
     await chmod(parent, 0o711);
     const paths = {};
     for (const [role, name] of Object.entries(SLACK_ROLES)) {
@@ -54,7 +54,12 @@ export async function prepareSlackSecrets({ env, secrets, dataDir, runtime = tmp
     for (const [role, file] of Object.entries(paths)) env[fileVar(role)] = file;
     return { parent, paths };
   } catch (error) {
-    await rm(parent, { recursive: true, force: true }).catch(() => {});
+    try {
+      await remove(parent, { recursive: true, force: true });
+    } catch (cleanup) {
+      // Plaintext may still be on disk: say so, and name the exact folder this call made (never its contents) for the operator to remove.
+      throw Object.assign(new Error(`Slack program files: setup failed and cleanup is incomplete, remove ${parent}`), { cause: error, leftover: parent, cleanupError: cleanup });
+    }
     throw error;
   }
 }

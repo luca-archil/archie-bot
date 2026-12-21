@@ -56,7 +56,7 @@ export const forApp = (name, env, more = [], separate = false) => {
     return Object.fromEntries(Object.entries(env).filter(([k, v]) => (k !== 'ARCHIE_GATEWAY_KEY' || name === 'web') && !SLACK_PROGRAM.test(k) && (GATEWAY_ENV.includes(k) || FAMILY.test(k) || more.includes(k)) && !k.startsWith('ARCHIE_SEPARATE') && k !== 'ARCHIE_ISOLATED' && v !== undefined));
   }
   // With separate users the gateway does not get the Discord vault's key or place: it reads web's copy.
-  const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || more.includes(k)) && v !== undefined && !(separate && (k === 'ARCHIE_DISCORD_KEY' || k === 'ARCHIE_DISCORD_FILE'))));
+  const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || more.includes(k)) && !SLACK_PROGRAM.test(k) && v !== undefined && !(separate && (k === 'ARCHIE_DISCORD_KEY' || k === 'ARCHIE_DISCORD_FILE'))));
   if (env.ARCHIL_API_KEY) own.ARCHIL_API_KEY = 'set-in-the-launcher'; // only its being set is looked at
   return own;
 };

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { USERS } from '../isolate.js';
 import { forApp } from '../start.js';
 import { SLACK_ROLES, databaseVar, fileVar, prepareSlackSecrets, slackChildEnv } from '../slack-coloc.js';
@@ -57,4 +59,32 @@ test('web and worker never get the Slack programs\' file paths or database login
     }
   }
   assert.ok('ARCHIE_VAULT_KEY' in forApp('web', env, [], true), 'the filter removes only the Slack programs\' names');
+});
+
+test('the gateway never gets a Slack program\'s names, even when they are listed as extras', () => {
+  const env = { ...ALL, ARCHIE_VAULT_KEY: 'v' };
+  const extras = Object.keys(ALL).filter((k) => /^ARCHIE_SLACK_/.test(k));
+  assert.ok(extras.length);
+  for (const separate of [false, true]) {
+    const got = forApp('gateway', env, extras, separate);
+    assert.deepEqual(Object.keys(got).filter((k) => /^ARCHIE_SLACK_(RECEIVER|SENDER|MANAGER)_/.test(k)), [], `separate=${separate}`);
+  }
+});
+
+test('a failed setup removes what it made; if that fails too, it says so and names the folder', async () => {
+  const runtime = await mkdtemp(join(tmpdir(), 'coloc-test-'));
+  const data = '/dev/shm'; // another device than the runtime folder, as the data disk is
+  try {
+    const base = { env: {}, secrets: { receiver: 'a', sender: 'b', manager: 'c' }, dataDir: data, runtime, getuid: () => 0, trusted: async () => {}, chownParent: async () => {} };
+    // As a non-root user the owner change of the first file fails: the later step that fails.
+    const env = {};
+    await assert.rejects(prepareSlackSecrets({ ...base, env }), (e) => !e.leftover);
+    assert.deepEqual(await readdir(runtime), [], 'removed');
+    assert.deepEqual(env, {}, 'no path is published');
+    const err = await prepareSlackSecrets({ ...base, remove: async () => { throw new Error('busy'); } }).catch((e) => e);
+    assert.match(err.message, /cleanup is incomplete, remove /);
+    assert.equal(err.leftover, join(runtime, (await readdir(runtime))[0]));
+    assert.ok(err.cause, 'the first error is kept');
+    assert.ok(!err.message.includes('a') || !/secret-value/.test(err.message));
+  } finally { await rm(runtime, { recursive: true, force: true }); }
 });
