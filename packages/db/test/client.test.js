@@ -21,6 +21,7 @@ async function standIn(t) {
   let accepts = 0;
   let online = true;
   let startupHook;
+  let failAtReady = false;
   const ready = message('Z', Buffer.from('I'));
   const server = createServer((socket) => {
     const session = ++accepts;
@@ -43,7 +44,10 @@ async function standIn(t) {
         buffer = buffer.subarray(end);
         if (startup) {
           startup = false;
-          const greet = () => socket.write(Buffer.concat([message('R', Buffer.alloc(4)), ready]));
+          const greet = () => socket.write(Buffer.concat([
+            message('R', Buffer.alloc(4)), ready,
+            ...(failAtReady ? [message('E', Buffer.from('SFATAL\0C57P01\0Mserver shut down\0\0'))] : []),
+          ]));
           if (startupHook) startupHook(greet);
           else greet();
         } else if (type === 'Q'.charCodeAt(0)) {
@@ -72,6 +76,7 @@ async function standIn(t) {
     holdQuery: () => new Promise((resolve) => { queryHook = resolve; }),
     accepts: () => accepts,
     online: (value) => { online = value; },
+    failAtReady: () => { failAtReady = true; },
     holdStartup: () => new Promise((resolve) => { startupHook = resolve; }),
     drop: async () => {
       await Promise.all([...sockets].map((socket) => {
@@ -282,9 +287,40 @@ test('dbError summarizes SQLSTATE and omits SQL, values, URLs and arbitrary meta
     code: '23505', constraint: 'identities_pkey', table: 'identities', error: 'Unique constraint violation',
   });
   error.constraint = dsn;
-  error.table = value;
+  error.table = 'unstructuredsecret';
   assert.deepEqual(dbError(error), { code: '23505', error: 'Unique constraint violation' });
+  error.table = 'identities';
+  error.constraint = 'identities_unstructuredsecret';
+  assert.deepEqual(dbError(error), { code: '23505', table: 'identities', error: 'Unique constraint violation' });
   assert.deepEqual(dbError(Object.assign(new Error(dsn), { code: value, cause: error })), {
     error: 'Operation failed', kind: 'Error',
   });
+});
+
+test('a shutdown in ReadyForQuery is a normal startup error for both handle types', async (t) => {
+  const fake = await standIn(t);
+  fake.failAtReady();
+  await assert.rejects(connectRuntime(fake.url), { code: '57P01' });
+  await assert.rejects(connect(fake.url), { code: '57P01' });
+});
+
+test('a shutdown in a replacement checkout fails the caller without sending SQL', async (t) => {
+  const fake = await standIn(t);
+  const db = await connectRuntime(fake.url, { max: 1 });
+  t.after(() => db.close());
+  await assert.rejects(db.query('drop during query'));
+  fake.failAtReady();
+  await assert.rejects(retryQuery(db, 'unsent write'), { code: '57P01' });
+  assert.deepEqual(fake.statements, ['drop during query']);
+});
+
+test('runtime transactions hold the same client through rollback, then discard it', async (t) => {
+  const fake = await standIn(t);
+  const db = await connectRuntime(fake.url, { max: 2 });
+  t.after(() => db.close());
+  await assert.rejects(db.transaction(async (tx) => {
+    await tx.query('duplicate');
+  }), { code: '23505' });
+  await db.query('SELECT 1');
+  assert.deepEqual(fake.sessions, [[1, 'BEGIN ISOLATION LEVEL READ COMMITTED'], [1, 'duplicate'], [1, 'ROLLBACK'], [2, 'SELECT 1']]);
 });

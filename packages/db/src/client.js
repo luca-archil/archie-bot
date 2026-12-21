@@ -22,6 +22,42 @@ function poolOptions(databaseUrl, connectTimeoutMs) {
   };
 }
 
+// pg-pool removes its idle listener before invoking the checkout callback. Install
+// the checked-out listener in that callback, before returning to the socket reader.
+function checkout(pool, onError = () => {}) {
+  return new Promise((resolve, reject) => {
+    pool.connect((error, client, release) => {
+      if (error) { reject(error); return; }
+      let failure;
+      const failed = (err) => {
+        failure ??= err;
+        onError(err);
+      };
+      client.on('error', failed);
+      resolve({
+        client,
+        get failure() { return failure; },
+        release(error) {
+          release(error ?? failure);
+          client.off('error', failed);
+        },
+      });
+    });
+  });
+}
+
+async function inTransaction(query, fn) {
+  await query('BEGIN ISOLATION LEVEL READ COMMITTED');
+  try {
+    const result = await fn({ query });
+    await query('COMMIT');
+    return result;
+  } catch (error) {
+    await query('ROLLBACK').catch(() => {});
+    throw error;
+  }
+}
+
 /**
  * Reserve one connection for work that uses advisory locks, transactions or snapshots.
  * Callers close the session in finally, which also rolls back any open transaction.
@@ -31,7 +67,7 @@ export async function connect(databaseUrl, { connectTimeoutMs, statementTimeoutM
     throw new Error('statementTimeoutMs must be a positive whole number of milliseconds');
   }
   const pool = new pg.Pool({ ...poolOptions(databaseUrl, connectTimeoutMs), max: 1 });
-  let client;
+  let lease;
   let closing;
   let markLost;
   const lost = new Promise((_, reject) => { markLost = reject; });
@@ -40,26 +76,27 @@ export async function connect(databaseUrl, { connectTimeoutMs, statementTimeoutM
   const close = () => {
     if (!closing) {
       // This session may still hold a transaction or lock. Always discard it.
-      const removed = client ? once(pool, 'remove') : undefined;
-      client?.release(true);
-      client?.off('error', markLost);
+      const removed = lease ? once(pool, 'remove') : undefined;
+      lease?.release(true);
       closing = Promise.all([removed, pool.end()]).then(() => {});
     }
     return closing;
   };
   try {
-    client = await pool.connect();
-    client.on('error', markLost);
+    lease = await checkout(pool, markLost);
+    if (lease.failure) throw lease.failure;
+    const query = (sql, params) => lease.client.query(sql, params);
     if (statementTimeoutMs) {
       // Set server-side limits so work ends even if the caller already hung up.
-      await client.query(`SET statement_timeout = ${statementTimeoutMs}; SET lock_timeout = ${statementTimeoutMs}; `
+      await query(`SET statement_timeout = ${statementTimeoutMs}; SET lock_timeout = ${statementTimeoutMs}; `
         + `SET idle_in_transaction_session_timeout = ${statementTimeoutMs}`);
     }
     return {
       lost,
-      query: (sql, params) => client.query(sql, params),
+      query,
+      transaction: (fn) => inTransaction(query, fn),
       // Multi-statement SQL (migration files) goes through the simple query protocol.
-      exec: async (sql) => { await client.query(sql); },
+      exec: async (sql) => { await query(sql); },
       close,
     };
   } catch (error) {
@@ -68,8 +105,12 @@ export async function connect(databaseUrl, { connectTimeoutMs, statementTimeoutM
   }
 }
 
+export function validPoolSize(value) {
+  return (typeof value === 'string' || typeof value === 'number') && /^(?:[1-9]|[1-4][0-9]|50)$/.test(String(value));
+}
+
 function poolSize(value) {
-  if (!/^[1-9][0-9]?$/.test(String(value)) || Number(value) > 50) {
+  if (!validPoolSize(value)) {
     throw Object.assign(new Error('ARCHIE_DB_POOL_MAX must be a whole number from 1 to 50'), { code: 'DB_POOL_SIZE' });
   }
   return Number(value);
@@ -113,60 +154,63 @@ export async function connectRuntime(databaseUrl, {
   });
   try {
     // Keep startup eager so the service doesn't announce readiness before Postgres answers.
-    const client = await pool.connect();
-    client.release();
+    const lease = await checkout(pool);
+    lease.release();
+    if (lease.failure) throw lease.failure;
   } catch (error) {
     await pool.end();
     throw error;
   }
 
-  return {
-    async query(sql, params) {
-      if (closing) throw closed;
-      if (pool.totalCount === 0 && Date.now() < nextAttemptAt) throw Object.assign(new Error('Database reconnect is backed off'), { code: 'DB_BACKOFF' });
+  async function run(fn) {
+    if (closing) throw closed;
+    if (pool.totalCount === 0 && Date.now() < nextAttemptAt) throw Object.assign(new Error('Database reconnect is backed off'), { code: 'DB_BACKOFF' });
 
-      const expiresAt = performance.now() + queryTimeoutMs;
-      const timeout = Object.assign(new Error('Database query timed out'), { code: 'DB_QUERY_TIMEOUT' });
-      let fail;
-      const stopped = new Promise((_, reject) => { fail = reject; });
-      let cancellation;
-      const stop = (error) => {
-        cancellation ??= error;
-        fail(cancellation);
-      };
-      stopQueries.add(stop);
-      const timer = setTimeout(() => stop(timeout), queryTimeoutMs);
-      let client;
-      let discard;
-      let broken = false;
-      const onError = (error) => { broken = true; stop(error); };
-      try {
-        const acquiring = pool.connect().then((acquired) => {
-          if (cancellation || performance.now() >= expiresAt) {
-            acquired.release();
-            throw cancellation ?? timeout;
-          }
-          client = acquired;
-          client.on('error', onError);
-          return client;
-        });
-        await Promise.race([acquiring, stopped]);
-        // An expired write must never be sent, even when checkout won the race with the timer.
-        if (cancellation || performance.now() >= expiresAt) throw cancellation ?? timeout;
-        return await Promise.race([client.query(sql, params), stopped]);
-      } catch (error) {
-        discard = error;
-        throw error;
-      } finally {
-        clearTimeout(timer);
-        stopQueries.delete(stop);
-        if (client) {
-          client.release(discard);
-          client.off('error', onError);
+    const expiresAt = performance.now() + queryTimeoutMs;
+    const timeout = Object.assign(new Error('Database query timed out'), { code: 'DB_QUERY_TIMEOUT' });
+    let fail;
+    const stopped = new Promise((_, reject) => { fail = reject; });
+    let cancellation;
+    const stop = (error) => {
+      cancellation ??= error;
+      fail(cancellation);
+    };
+    stopQueries.add(stop);
+    const timer = setTimeout(() => stop(timeout), queryTimeoutMs);
+    let lease;
+    let discard;
+    const canceled = () => cancellation ?? (performance.now() >= expiresAt ? timeout : null);
+    try {
+      const acquiring = checkout(pool, stop).then((acquired) => {
+        const failure = canceled();
+        if (failure) {
+          acquired.release();
+          throw failure;
         }
-        if (discard && (!client || broken || discard === timeout)) backOffIfEmpty();
-      }
-    },
+        lease = acquired;
+      });
+      await Promise.race([acquiring, stopped]);
+      // A timed-out transaction must not submit any more SQL, including a late commit.
+      const query = async (sql, params) => {
+        const failure = canceled();
+        if (failure) throw failure;
+        return lease.client.query(sql, params);
+      };
+      return await Promise.race([fn(query), stopped]);
+    } catch (error) {
+      discard = error;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      stopQueries.delete(stop);
+      lease?.release(discard);
+      if (discard && (!lease || lease.failure || discard === timeout)) backOffIfEmpty();
+    }
+  }
+
+  return {
+    query: (sql, params) => run((query) => query(sql, params)),
+    transaction: (fn) => run((query) => inTransaction(query, fn)),
     close() {
       if (!closing) {
         closing = pool.end();

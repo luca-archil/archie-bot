@@ -47,7 +47,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     if (running.get(row.bot_id)?.version === row.version) await close(row.bot_id, { forget: true });
     if (!rows.length) return;
     const told = await db.query('UPDATE bot_discord_apps SET told = true WHERE bot_id = $1 AND version = $2 AND NOT told RETURNING user_id', [row.bot_id, row.version]);
-    if (told.rows.length) await tellOwner(rows[0].user_id, row.name).catch((err) => log('could not tell the owner', { error: err.message }));
+    if (told.rows.length) await tellOwner(rows[0].user_id, row.name).catch((err) => log('could not tell the owner', dbError(err)));
   }
   const sessionId = (appId, gen) => `discord:${appId}#${gen}`;
   async function close(botId, { forget = false } = {}) {
@@ -100,7 +100,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     const set = async (what, done, value) => {
       try { await one.surface.profile(what); await db.query(done, [row.bot_id, row.version, value]); } catch (err) {
         waiting.set(row.bot_id, now() + RETRY_MS);
-        log('could not set the app profile', { bot: row.bot_id, error: err.message });
+        log('could not set the app profile', { bot: row.bot_id, ...dbError(err) });
         return err;
       }
       return null;
@@ -131,7 +131,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
         await open(row).then(() => failed.delete(row.bot_id), async (err) => {
           const n = (failed.get(row.bot_id)?.n ?? 0) + 1;
           failed.set(row.bot_id, { n, at: now() + BACKOFF_MS[Math.min(n - 1, BACKOFF_MS.length - 1)] });
-          log('could not start a discord app', { bot: row.bot_id, error: err.message });
+          log('could not start a discord app', { bot: row.bot_id, ...dbError(err) });
           await close(row.bot_id);
         });
       }

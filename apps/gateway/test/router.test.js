@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { allowList, assertImplements, loadConfig, NotFromSurface, SURFACE_METHODS } from '@archie/core';
 import { migrateUp } from '@archie/db';
 import { createGateway } from '@archie/gateway';
-import { createRouter } from '@archie/gateway/router';
+import { createRouter, MAX_QUEUED } from '@archie/gateway/router';
 import { createSlack } from '@archie/slack';
 import { createFakeSlack } from '@archie/slack/fake';
 import { toolPress } from '../src/presses/tool.js';
@@ -332,4 +332,29 @@ test('the owner\'s one-to-one DM is remembered as where approval cards may go; a
   await w.toSlack(w.fake.dmFrom(who, 'hello'), 'events');
   await until(async () => (await rowsOf()).length === 1);
   assert.deepEqual(await rowsOf(), [{ surface: 'slack', workspace_id: 'T1', external_user_id: who, channel_id: `D${who}` }]);
+});
+
+test('concurrent messages compete for one remaining queue slot without leaving a thread for the refusal', async () => {
+  const who = id();
+  const user = await person('discord', who);
+  await db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, event)
+    SELECT user_id, id, 'message', '{}'::jsonb FROM bots CROSS JOIN generate_series(1, $2::int) WHERE user_id = $1`,
+  [user, MAX_QUEUED - 1]);
+  const surface = fakeDiscord();
+  const route = createRouter({ db, surfaces: { discord: surface }, botsOn: true, allowed: () => true });
+  const message = (n) => ({
+    kind: 'message', surface: 'discord', workspaceId: '', externalUserId: who, channelId: 'c',
+    threadId: `t${n}`, dedupeKey: `d:${who}:${n}`, private: false, text: 'hello',
+  });
+  // Both gateway operations run together. With native PostgreSQL each transaction uses its own connection.
+  const results = await Promise.all([route(message(1)), route(message(2))]);
+  const refused = results.filter((result) => result.later);
+  assert.equal(refused.length, 1);
+  await refused[0].later();
+  assert.match(surface.posted[0].text, /a lot waiting/);
+  assert.equal(await count('runs', "user_id = $1 AND status = 'queued'", [user]), MAX_QUEUED);
+  assert.equal(await count('surface_events', 'user_id = $1', [user]), 2);
+  assert.equal(await count('threads', 'user_id = $1', [user]), 1);
+  assert.deepEqual(await route(message(1)), {});
+  assert.deepEqual(await route(message(2)), {});
 });

@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { validPoolSize } from '@archie/db';
 import { HostingRefusal } from './hosting-reason.js';
 
 const LIVE_NAMES = Object.freeze({
@@ -123,6 +124,7 @@ export function parseHostingSettings(raw) {
           && !/[\r\n\0]/.test(v) && !includesArchilKey(v))
         // The isolation probe (deploy/probe-isolation.js) runs on a test rehearsal only; live never accepts it.
         || (cfg.env?.ARCHIE_PROBE !== undefined && (cfg.mode !== 'test' || cfg.env.ARCHIE_PROBE !== 'isolation' || cfg.healthOnly))
+        || (cfg.env.ARCHIE_DB_POOL_MAX !== undefined && !validPoolSize(cfg.env.ARCHIE_DB_POOL_MAX))
         || toolsPeopleProblem(cfg.env) || discordSettingsProblem(cfg.env)
         || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey))
         || !['live', 'test'].includes(cfg.mode)

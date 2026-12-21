@@ -92,7 +92,13 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (ok) from = Math.max(from, asked);
       return ok;
     };
-    const check = async () => { if (lost.signal.aborted || !await renew().catch(() => false) || lost.signal.aborted || late()) throw gone(); };
+    const check = async () => {
+      const verified = !lost.signal.aborted && await renew().catch((err) => {
+        log('work claim check failed', { id, ...dbError(err) });
+        return false;
+      });
+      if (!verified || lost.signal.aborted || late()) throw gone();
+    };
     const beat = setInterval(() => {
       if (late()) gone();
       else renew().then((ok) => { if (!ok) gone(); }, () => {});
@@ -248,7 +254,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     /** Before the answer: Discord would show typing under it until the next repeat. */
     const stopWorking = async () => { const stop = working.stop; working.stop = null; await stop?.(); };
-    const tell = async (text) => { try { await answer(text); return null; } catch (err) { if (err instanceof ClaimLost) throw err; log('reply not delivered', { run: run.id, error: err.message }); return 'reply not delivered'; } };
+    const tell = async (text) => { try { await answer(text); return null; } catch (err) { if (err instanceof ClaimLost) throw err; log('reply not delivered', { run: run.id, ...dbError(err) }); return 'reply not delivered'; } };
 
     /** Something on the way to the answer: it may fail, but isn't sent for a run that is someone else's by now. */
     const aside = async (send) => {
@@ -297,10 +303,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         const [{ status }] = await rows('SELECT wait_for_room($1, $2, $3, $4) AS status', [run.id, claim.id, run.trigger_id, roomDelay(err, run.waits)]);
         if (!status) throw new ClaimLost();
         if (status === 'cancelled') await each('afterRun', run, { status, reason: 'wake cancelled' });
-        else if (shown) await surface.edit(shown, SAY.no_room).catch((e) => log('could not tell', { run: run.id, error: e.message }));
+        else if (shown) await surface.edit(shown, SAY.no_room).catch((e) => log('could not tell', { run: run.id, ...dbError(e) }));
         else if (working.stop && !run.waits) {
           await stopWorking(); // the run is put back already, so not with the claim: as the edit above
-          await surface.reply(to, SAY.no_room).catch((e) => log('could not tell', { run: run.id, error: e.message }));
+          await surface.reply(to, SAY.no_room).catch((e) => log('could not tell', { run: run.id, ...dbError(e) }));
         }
         return;
       }
@@ -323,7 +329,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       const link = ['old_machine', 'key_pending'].includes(why);
       await tell(link ? "I can't work right now. I've sent you a direct message about it." : SAY[why]);
       if (link) await claim.check();
-      if (link) await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', { error: e.message }); });
+      if (link) await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', dbError(e)); });
       await end(run, claim, { status: 'failed', reason: why });
       return;
     }
@@ -337,7 +343,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // [react: name] lines at the start of the reply: reacted to if the run worked, and never part of what is posted.
     const taken = short ? { names: [], text: '' } : takeReactions(result?.reply);
     if (reactable && result?.status === 'succeeded') {
-      for (const name of taken.names) await aside(() => surface.react(to.react, name, claim).catch((err) => { log('reaction not added', { run: run.id, error: err.message }); throw err; }));
+      for (const name of taken.names) await aside(() => surface.react(to.react, name, claim).catch((err) => { log('reaction not added', { run: run.id, ...dbError(err) }); throw err; }));
     }
     const words = taken.text || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
     const undelivered = short ? (asked ? await tell(short) : null) : await tell(words || SAY.failed);
@@ -382,7 +388,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const closed = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id]);
     if (!closed.length) return;
-    if (await surfaceOf(run.to ?? {})) await post(run.to, SAY.interrupted).catch((err) => log('could not tell', { run: run.id, error: err.message }));
+    if (await surfaceOf(run.to ?? {})) await post(run.to, SAY.interrupted).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
     await each('afterRun', run, { status: 'failed', reason: 'interrupted' });
   }
 
@@ -455,7 +461,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (full) {
         const waits = await rows(`UPDATE chores SET status = 'queued', attempts = attempts - 1, waits = waits + 1, not_before = now() + $3 * interval '1 millisecond', lease_until = NULL
           WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1`, [c.id, claim.id, roomDelay(full, c.waits)]);
-        if (waits.length && !c.waits) await surfaces[c.tell.surface].dm(c.tell, SAY.no_room).catch((e) => log('could not tell', { chore: c.id, error: e.message }));
+        if (waits.length && !c.waits) await surfaces[c.tell.surface].dm(c.tell, SAY.no_room).catch((e) => log('could not tell', { chore: c.id, ...dbError(e) }));
         return;
       }
       if (code === 'name_taken' && c.attempts > 1) text = `${name} is ready. Write "${name}" and then what you need.`; // made just before a crash
@@ -471,7 +477,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       }
     }
     if (!(await rows("UPDATE chores SET status = $3, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [c.id, claim.id, status])).length) return;
-    await surfaces[c.tell.surface].dm(c.tell, text).catch((err) => log('could not tell', { chore: c.id, error: err.message }));
+    await surfaces[c.tell.surface].dm(c.tell, text).catch((err) => log('could not tell', { chore: c.id, ...dbError(err) }));
   }
 
   function start(table, job, from, work) {

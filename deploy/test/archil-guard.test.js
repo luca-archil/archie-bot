@@ -160,6 +160,14 @@ test('the isolation probe switch is accepted on a test rehearsal only, with its 
   }
 });
 
+test('hosting settings only admit pool limits that the service can start with', () => {
+  const settings = (size) => JSON.stringify({ ...FIXTURE, env: { ...FIXTURE.env, ARCHIE_DB_POOL_MAX: size } });
+  for (const size of ['1', '10', '50']) assert.equal(parseHostingSettings(settings(size)).env.ARCHIE_DB_POOL_MAX, size);
+  for (const size of ['', '0', '01', '51', '1.5', '5 ', '5\n', 5]) {
+    assert.throws(() => parseHostingSettings(settings(size)), /Invalid private hosting settings/);
+  }
+});
+
 test('the settings and plan keep operator and runtime credentials separate and redact invalid input', async () => {
   assert.deepEqual(parseHostingSettings(JSON.stringify(FIXTURE)), FIXTURE);
   const prefixed = { ...FIXTURE, apiKey: `key-${FIXTURE.apiKey}`, runtimeApiKey: `key-${FIXTURE.runtimeApiKey}` };

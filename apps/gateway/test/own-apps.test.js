@@ -1,6 +1,7 @@
 // Bots with their own Discord app: connections follow the table, a refused token is marked and told once, the profile follows the bot.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import pg from 'pg';
 import { migrateUp } from '@archie/db';
 import { tokenName } from '@archie/discord';
 import { manageOwnApps } from '../src/own-apps.js';
@@ -146,4 +147,22 @@ test('an app that will not start is tried again with a backoff, not at every loo
   at += 6_000;
   await m.tick();
   assert.equal(tries, 2);
+});
+
+test('a profile write failure logs SQLSTATE without the raw database message', async (t) => {
+  const w = await world();
+  const secret = 'postgres://example:private-value@db.example/archie';
+  const error = Object.assign(new pg.DatabaseError(secret, 0, 'error'), { code: '23514', table: 'bot_discord_apps' });
+  const query = db.query;
+  t.mock.method(db, 'query', (sql, params) => {
+    if (sql.includes('SET synced_name')) throw error;
+    return query(sql, params);
+  });
+  const m = w.manager();
+  t.after(() => m.stop());
+  await m.tick();
+  const fields = w.logged.find(([event]) => event === 'could not set the app profile')[1];
+  assert.equal(fields.code, '23514');
+  assert.equal(fields.table, 'bot_discord_apps');
+  assert.ok(!JSON.stringify(w.logged).includes(secret));
 });
