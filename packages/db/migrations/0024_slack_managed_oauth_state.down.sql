@@ -4,10 +4,18 @@ DECLARE v_super boolean;
 BEGIN
   SELECT rolsuper INTO v_super FROM pg_roles WHERE rolname = current_user;
   PERFORM set_config('archie.lent_0024', 'no', true);
-  IF NOT v_super AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'slack_managed_owner') AND NOT pg_has_role(current_user, 'slack_managed_owner', 'USAGE') THEN
-    EXECUTE format('GRANT slack_managed_owner TO %I', current_user);
-    PERFORM set_config('archie.lent_0024', 'yes', true);
-    IF NOT pg_has_role(current_user, 'slack_managed_owner', 'USAGE') THEN RAISE EXCEPTION 'slack managed: the migrator cannot use the owner role'; END IF;
+  -- Decided from the catalogs alone. The migrator must be able to USE the owner role's privileges and SET ROLE to it (ownership transfer needs both;
+  -- before PostgreSQL 16 membership is both). A migrator with no membership at all is lent it here and returned after; one with a membership that
+  -- lacks SET is refused, not changed: its existing grant is not ours to alter. Supported delegation: GRANT slack_managed_owner TO <migrator> WITH INHERIT TRUE, SET TRUE.
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'slack_managed_owner') AND NOT v_super THEN
+    IF NOT pg_has_role(current_user, 'slack_managed_owner', 'MEMBER') THEN
+      EXECUTE format('GRANT slack_managed_owner TO %I', current_user);
+      PERFORM set_config('archie.lent_0024', 'yes', true);
+    END IF;
+    IF NOT pg_has_role(current_user, 'slack_managed_owner', 'USAGE')
+       OR NOT pg_has_role(current_user, 'slack_managed_owner', CASE WHEN current_setting('server_version_num')::int >= 160000 THEN 'SET' ELSE 'MEMBER' END) THEN
+      RAISE EXCEPTION 'slack managed: the migrator needs the owner role with INHERIT and SET to hand over the objects';
+    END IF;
   END IF;
 END
 $lend$;

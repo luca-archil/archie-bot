@@ -10,12 +10,17 @@ DECLARE v_super boolean;
 BEGIN
   SELECT rolsuper INTO v_super FROM pg_roles WHERE rolname = current_user;
   PERFORM set_config('archie.lent_0024', 'no', true);
-  -- decided from the catalogs alone: the ready marker itself belongs to the owner and cannot be read before the role is usable
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'slack_managed_owner') AND NOT v_super AND NOT pg_has_role(current_user, 'slack_managed_owner', 'USAGE') THEN
-    EXECUTE format('GRANT slack_managed_owner TO %I', current_user);
-    PERFORM set_config('archie.lent_0024', 'yes', true);
-    IF NOT pg_has_role(current_user, 'slack_managed_owner', 'USAGE') OR NOT pg_has_role(current_user, 'slack_managed_owner', 'MEMBER') THEN
-      RAISE EXCEPTION 'slack managed: the migrator cannot use the owner role (needs INHERIT), so 0024 cannot hand over its objects';
+  -- Decided from the catalogs alone. The migrator must be able to USE the owner role's privileges and SET ROLE to it (ownership transfer needs both;
+  -- before PostgreSQL 16 membership is both). A migrator with no membership at all is lent it here and returned after; one with a membership that
+  -- lacks SET is refused, not changed: its existing grant is not ours to alter. Supported delegation: GRANT slack_managed_owner TO <migrator> WITH INHERIT TRUE, SET TRUE.
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'slack_managed_owner') AND NOT v_super THEN
+    IF NOT pg_has_role(current_user, 'slack_managed_owner', 'MEMBER') THEN
+      EXECUTE format('GRANT slack_managed_owner TO %I', current_user);
+      PERFORM set_config('archie.lent_0024', 'yes', true);
+    END IF;
+    IF NOT pg_has_role(current_user, 'slack_managed_owner', 'USAGE')
+       OR NOT pg_has_role(current_user, 'slack_managed_owner', CASE WHEN current_setting('server_version_num')::int >= 160000 THEN 'SET' ELSE 'MEMBER' END) THEN
+      RAISE EXCEPTION 'slack managed: the migrator needs the owner role with INHERIT and SET to hand over the objects';
     END IF;
   END IF;
 END
@@ -91,7 +96,14 @@ BEGIN
   SELECT * INTO b FROM slack_managed_executions WHERE id = p_begin AND kind = 'begin';
   IF NOT FOUND THEN RAISE EXCEPTION 'slack managed: no such operation' USING ERRCODE = '42501'; END IF;
   SELECT * INTO c FROM slack_managed_children WHERE id = b.child_id FOR UPDATE;
-  IF c.pending_op IS DISTINCT FROM p_begin OR c.state <> 'creating' OR c.app_id IS NOT NULL THEN RAISE EXCEPTION 'slack managed: that operation is not a pending create' USING ERRCODE = '40001'; END IF;
+  IF c.app_id IS NOT NULL THEN RAISE EXCEPTION 'slack managed: the child already has an app id' USING ERRCODE = '40001'; END IF;
+  -- the operation is pending, or recovery has already abandoned this very create (a late reply): then only the id is attached, to the child that
+  -- is waiting in create_unknown with no id, for the same generation. Nothing is resent and no state moves except create_unknown stays.
+  IF NOT ((c.pending_op IS NOT DISTINCT FROM p_begin AND c.state = 'creating')
+       OR (c.pending_op IS NULL AND c.state = 'create_unknown' AND c.generation = b.generation
+           AND b.approval_id = (SELECT e.approval_id FROM slack_managed_executions e WHERE e.child_id = c.id AND e.kind = 'begin' AND e.state_from = 'creating' ORDER BY e.created_at DESC, e.id DESC LIMIT 1)
+           AND EXISTS (SELECT 1 FROM slack_managed_executions r WHERE r.child_id = c.id AND r.kind = 'result' AND r.approval_id = b.approval_id AND r.outcome = 'unknown')))
+  THEN RAISE EXCEPTION 'slack managed: that operation is not a create waiting for its id' USING ERRCODE = '40001'; END IF;
   INSERT INTO slack_managed_executions (child_id, approval_id, kind, generation, state_from, state_to, provider_write_possible, outcome, app_id, receipt)
     VALUES (c.id, b.approval_id, 'result', b.generation, c.state, 'create_unknown', true, 'unknown', p_app_id, '{}'::jsonb) RETURNING id INTO v_exec;
   UPDATE slack_managed_children SET state = 'create_unknown', app_id = p_app_id, pending_op = NULL WHERE id = c.id;
@@ -109,7 +121,8 @@ BEGIN
   -- a manager of another environment, workspace or app spends nothing: neither the state nor the approval
   -- the child is locked first, as in issue and fence, so a replacement racing the callback cannot deadlock with it
   SELECT * INTO c FROM slack_managed_children WHERE id = p_child FOR UPDATE;
-  IF NOT FOUND OR c.environment <> p_env OR c.workspace_id <> p_workspace OR c.manager_app_id <> p_manager_app THEN
+  IF NOT FOUND OR p_env IS NULL OR p_workspace IS NULL OR p_manager_app IS NULL
+     OR c.environment IS DISTINCT FROM p_env OR c.workspace_id IS DISTINCT FROM p_workspace OR c.manager_app_id IS DISTINCT FROM p_manager_app THEN
     RETURN jsonb_build_object('reason', 'not_approved');
   END IF;
   DELETE FROM slack_managed_oauth_states WHERE state_hash = p_hash RETURNING * INTO s;

@@ -19,7 +19,7 @@ const NEXT = `SELECT a.id AS approval_id, a.approver_slack_user_id, i.id AS inte
     AND ($7::boolean OR NOT (i.action = 'request_install' AND c.state = 'verifying_install'))
   ORDER BY a.created_at, a.id LIMIT 1`;
 
-const INSTALLED = `SELECT 1 AS x FROM slack_managed_executions e JOIN slack_managed_children c ON c.id = e.child_id WHERE e.kind = 'result' AND e.outcome = 'installed' AND e.approval_id = $1 AND c.state = 'active'`;
+const INSTALLED = `SELECT 1 AS x FROM slack_managed_executions e JOIN slack_managed_children c ON c.id = e.child_id WHERE e.kind = 'result' AND e.outcome = 'installed' AND e.approval_id = $1`;
 const BY_APPROVAL = `SELECT a.id AS approval_id, a.approver_slack_user_id, i.id AS intent_id, i.action, i.artifact, i.manifest_digest, i.icon_digest,
     c.id AS child_id, c.state, c.generation, c.app_id, c.route_id, c.manifest_digest AS child_manifest_digest
   FROM slack_managed_approvals a JOIN slack_managed_intents i ON i.id = a.intent_id JOIN slack_managed_children c ON c.id = a.child_id WHERE a.id = $1 AND c.environment = $2 AND c.workspace_id = $3 AND c.manager_app_id = $4`;
@@ -41,6 +41,7 @@ const BY_APPROVAL = `SELECT a.id AS approval_id, a.approver_slack_user_id, i.id 
  * @param {number} [o.leaseSeconds]  how long a started operation may stay pending before recover() treats its owner as gone
  */
 export function createManager({ db, admin, clock = Date, log = () => {}, environment, workspaceId, managerAppId, storeCredentials, storeInstall, commitInstall, discardInstall, stagedInstalls, botToken, credentials, leaseSeconds = 300 }) {
+  for (const [k, v] of Object.entries({ environment, workspaceId, managerAppId })) if (typeof v !== 'string' || !v) throw new Error(`the manager needs its ${k}`);
   const skipped = new Set(); // approvals that cannot be used (a changed artifact): not tried again by this process
   const receipt = (e) => ({ observed_at: new Date(clock.now()).toISOString(), ...(e?.code && NAME.test(e.code) ? { error_code: e.code } : {}) });
   const one = async (sql, params) => (await db.query(sql, params)).rows[0];
@@ -237,6 +238,7 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
     try { began = await beginInstall({ db, state, childId, environment, workspaceId, managerAppId }); } catch (e) { if (e instanceof StateError) return fail(e.reason); throw e; }
     const begin = began.begin;
     const row = await one(BY_APPROVAL, [began.approvalId, environment, workspaceId, managerAppId]);
+    if (!row) { await db.query('SELECT slack_managed_abandon($1)', [begin]).catch(() => {}); return fail('not_approved'); } // before any credential is read
     let oauth = null; let revoked = false; let verified = false; // verified: Slack itself says this token is the expected workspace's bot of this app
     const discard = async () => { if (discardInstall) { try { await discardInstall({ childId, attempt: begin }); } catch { log(`manager: staged token of ${childId} not discarded`); } } };
     // A refusal is recorded; a token from this exchange is revoked when the evidence says it is ours (the app's own credentials were used)
@@ -255,7 +257,7 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
     if (!creds || typeof code !== 'string' || !code) return refuse('no_credentials');
     // Anything awaited since the checkpoint (the credential read) may have let a deletion or replacement commit: the attempt must still
     // hold the child, unfenced, immediately before the code is sent. (The post-exchange check below still guards staging.)
-    const still = await one(`SELECT 1 AS x FROM slack_managed_children WHERE id = $1 AND pending_op = $2 AND fenced_at IS NULL AND generation = $3 AND state = 'verifying_install'`, [childId, begin, row.generation]).catch(() => undefined);
+    const still = await one(`SELECT 1 AS x FROM slack_managed_children c JOIN slack_managed_approvals a ON a.id = $4 WHERE c.id = $1 AND c.pending_op = $2 AND c.fenced_at IS NULL AND c.generation = $3 AND c.state = 'verifying_install' AND a.expires_at > now()`, [childId, begin, row.generation, row.approval_id]).catch(() => undefined);
     if (!still) { await abandon(begin); return fail('child_changed'); }
     try {
       oauth = await admin.exchangeCode({ clientId: creds.clientId, clientSecret: creds.clientSecret, code, redirectUri: creds.redirectUri });
@@ -322,13 +324,19 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
     if (!(await current(first))) { log(`manager: the staged token of ${childId} was not made live`); return false; }
     // commitInstall gets the exact install it may publish and must itself refuse, atomically with its own write (one transaction that
     // locks the child), unless the child is still active, unfenced and at this generation with this app: a check here cannot be atomic.
-    for (let i = 0; i < 2; i++) {
-      try { await commitInstall({ childId, attempt, generation: first.generation, appId: first.app_id, approvalId }); } catch { continue; }
-      // Belt and braces: if a deletion committed while the token was being published, it is withdrawn and not reported live.
-      if (await current(await read().catch(() => null))) return true;
-      if (discardInstall) { try { await discardInstall({ childId, attempt }); } catch { log(`manager: a token published across a fence for ${childId} could not be withdrawn`); } }
-      log(`manager: the install of ${childId} was fenced while its token was published; withdrawn`);
-      return false;
+    let acknowledged = false;
+    for (let i = 0; i < 2 && !acknowledged; i++) {
+      // A write that committed and lost its reply looks like a failure: whatever it returned, the database is read afterwards.
+      try { await commitInstall({ childId, attempt, generation: first.generation, appId: first.app_id, approvalId }); acknowledged = true; } catch { /* read, then maybe tried again */ }
+      const now = await read().catch(() => undefined);
+      if (now === undefined) break; // unknown: nothing is withdrawn on a guess, and nothing is reported live
+      if (!(await current(now).catch(() => false))) {
+        // fenced or changed: whatever the store holds for this attempt, live or not, is withdrawn
+        if (discardInstall) { try { await discardInstall({ childId, attempt }); } catch { log(`manager: a token published across a fence for ${childId} could not be withdrawn`); } }
+        log(`manager: the install of ${childId} was fenced while its token was published; withdrawn`);
+        return false;
+      }
+      if (acknowledged) return true;
     }
     log(`manager: install of ${childId} is active but its token is not live yet`);
     return false;
