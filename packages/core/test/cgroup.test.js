@@ -45,11 +45,12 @@ test('memory view: v2 layout with a root that has no limit files', () => {
 
 test('memory view: v1 layout, readable files say yes and never show their content; odd names are dropped', () => {
   const v = memoryView({ ...fake({
-    '/proc/self/cgroup': '4:memory:/x\n3:cpu,cpuacct:/x\n2:ev il;:/x\n',
+    '/proc/self/cgroup': '4:memory:/x\n3:cpu,cpuacct:/x\n2:ev il;:/x\n1:name=secret-label:/x\n',
     '/sys/fs/cgroup/memory/memory.limit_in_bytes': 'SECRET=abc\n', '/sys/fs/cgroup/memory/memory.usage_in_bytes': '5\n',
   }), node: { ...none, limit: () => 2048 } });
   assert.equal(v.v2_line, 'no');
   assert.equal(v.v1_controllers, 'memory+cpu,cpuacct');
+  assert.ok(!JSON.stringify(v).includes('secret-label'), 'a custom hierarchy name is not printed');
   assert.equal(v.v1_limit, 'yes');
   assert.equal(v.v1_usage, 'yes');
   assert.equal(v.node_limit, '2048');

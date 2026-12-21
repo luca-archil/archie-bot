@@ -41,7 +41,7 @@ export function memoryView({ root = '', read = (p) => readFileSync(p, 'utf8'), n
   const get = (p) => { try { return read(root + p); } catch { return null; } };
   const lines = (get('/proc/self/cgroup') ?? '').split('\n').filter(Boolean);
   const v2 = lines.find((l) => l.startsWith('0::'));
-  const v1 = lines.filter((l) => !l.startsWith('0::')).map((l) => l.split(':')[1] ?? '').filter((n) => /^[a-z_=,]+$/.test(n));
+  const v1 = lines.filter((l) => !l.startsWith('0::')).map((l) => l.split(':')[1] ?? '').filter((n) => /^[a-z_,]+$/.test(n)); // a custom hierarchy (name=...) is left out: its label is not ours to print
   const own = v2 ? v2.slice(3).trim() : null;
   const ownDir = own && /^[\w./@:-]*$/.test(own) ? `/sys/fs/cgroup${own === '/' ? '' : own}` : null;
   const ctl = get('/sys/fs/cgroup/cgroup.controllers');
