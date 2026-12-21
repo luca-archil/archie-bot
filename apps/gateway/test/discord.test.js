@@ -76,7 +76,7 @@ test('a validly signed but malformed command is ignored: no crash and nothing re
   const w = await start(t, async (m) => { calls.push(m); return { answer: 'x' }; });
   const base = JSON.parse(w.fake.command('1', 'hi').body);
   const command = (options) => ({ ...base, type: 2, data: { type: 1, name: 'archie', options } });
-  for (const what of [command([null]), command({}), command('x'), command([{ name: 'text', value: true }]), command([{ name: 'text', value: { a: 1 } }]), { ...base, type: 3, data: null }]) {
+  for (const what of [command([null]), command({}), command('x'), command([{ name: 'text', value: true }]), command([{ name: 'text', value: { a: 1 } }]), command(null), command([{ name: 'text' }]), command([{ name: 'text', value: 'a' }, { name: 'text', value: 7 }]), { ...base, type: 3, data: null }]) {
     const r = w.fake.sign(JSON.stringify(what));
     const res = await fetch(w.url, { ...r, signal: AbortSignal.timeout(2000) });
     assert.notEqual(res.status, 500, JSON.stringify(what));

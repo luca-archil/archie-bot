@@ -35,6 +35,7 @@ test('discord: a signed ping for another application is refused, a malformed sig
   for (const what of [
     { type: 3, data: null }, { type: 3, data: 'x' }, command('x'), command({}), command([null]), command([[]]), command([1]),
     command([{ name: 'text', value: true }]), command([{ name: 'text', value: { a: 1 } }]), command([{ name: 'text', value: 5 }]),
+    command(null), command([{ name: 'text' }]), command([{ name: 'text', value: 'a' }, { name: 'text', value: 7 }]), command([{ name: 'text', value: 'a' }, { name: 'text', value: 'b' }]), command([{ name: 'other', value: 'a' }]),
   ]) {
     // Not an error and not routed: nothing comes out for the router to act on.
     assert.equal(await receive(discord, fake.sign(JSON.stringify({ ...base, ...what }))), null, JSON.stringify(what));
