@@ -89,7 +89,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const [, word = '', rest = ''] = m.botId ? [] : /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
     const named = m.botId ? null : ready.find((b) => b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase());
     // Naming a bot that is still being set up is not "no name": it must not go to a different bot.
-    const unfinished = !m.botId && !named ? all.find((b) => !b.ready && b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase()) : null;
+    const unfinished = !m.botId && !named && m.private !== true ? all.find((b) => !b.ready && b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase()) : null;
     if (unfinished) return say(`${unfinished.name} isn't ready yet. Give it a minute, or finish making it with /archie new.`);
     let bot = named;
     if (m.botId) bot = ready.find((b) => b.id === m.botId); // its own app: no name needed

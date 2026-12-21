@@ -65,22 +65,25 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
   // header says otherwise.
   let customize = null;
   let told = false;
+  let toldUnknown = false;
   let probe = null;
   async function canCustomize(o) {
     if (customize === null) {
-      probe ??= call('auth.test', {}).catch(() => { if (!told) log?.('slack install', { customize: 'unknown' }); });
+      probe ??= call('auth.test', {}).catch(() => {});
       await probe;
+      if (customize === null && !toldUnknown) { toldUnknown = true; log?.('slack install', { customize: 'unknown' }); } // answered, but with no scopes header
       await o?.check?.(); // the caller's claim may have gone while we waited
     }
     return customize === true;
   }
 
   // With a log given (the services, not most tests), ask once at startup so the line is there before any post.
-  if (log && botToken) queueMicrotask(() => { canCustomize().catch(() => {}); });
+  const started = log && botToken ? Promise.resolve().then(() => canCustomize()).catch(() => {}) : null;
 
   /** check: called before it is sent again; stops that by throwing. */
   async function call(method, body, { check } = {}) {
     if (!botToken) throw new Error('no Slack bot token');
+    if (started && method !== 'auth.test') await started; // the startup check, and its log line, come before any other call
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
     if (method !== 'conversations.open' && method !== 'auth.test' && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {

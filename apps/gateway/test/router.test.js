@@ -156,6 +156,10 @@ test('in a channel, a message that names no bot goes to the one they last used t
   await say('later: eleventh');
   assert.deepEqual(await botOf('eleventh'), [], 'not sent to another bot');
   assert.ok(w.discord.posted.some((p) => /later isn't ready yet/.test(p.text)));
+  // In a direct message the words are the words: "later this afternoon" is for not a missing "later" bot (it is asked which bot, as before).
+  await w.toDiscord({ kind: 'message', dedupeKey: `d:${who}:dmx`, externalUserId: who, channelId: 'dmc', threadId: 'dmc', private: true, text: 'later this afternoon' });
+  await new Promise((r) => { setTimeout(r, 200); });
+  assert.ok(!w.discord.posted.some((p) => p.how === 'reply' && /^later isn't ready/.test(p.text) && p.to.channelId === 'dmc'));
   // Another channel and another person do not share it.
   await say('ideas: seventh');
   await w.toDiscord({ kind: 'message', dedupeKey: `d:${who}:other`, externalUserId: who, channelId: 'chan2', threadId: 'x1', private: false, text: 'eighth' });

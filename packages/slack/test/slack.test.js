@@ -160,6 +160,17 @@ test('slack: the install says once, at startup and before any post, whether it h
     await slack.post({ channelId: 'C7', as: { name: 'notes', icon: 'owl' } }, 'a');
     assert.equal(logged.length, 1);
   }
+  // An answer with no scopes header is unknown too; and a post made at once waits for the line.
+  {
+    const fake = createFakeSlack();
+    const logged = [];
+    const order = [];
+    const bare = async (...a) => { const r = await fake.fetch(...a); order.push(String(a[0]).split('/').pop()); const h = new Headers(r.headers); h.delete('x-oauth-scopes'); return new Response(await r.text(), { status: r.status, headers: h }); };
+    const slack = createSlack({ ...fake, fetch: bare, log: (...x) => { logged.push(x); order.push('log'); } });
+    await slack.post({ channelId: 'C7' }, 'a');
+    assert.deepEqual(logged, [['slack install', { customize: 'unknown' }]]);
+    assert.deepEqual(order.slice(0, 3), ['auth.test', 'log', 'chat.postMessage']);
+  }
   const down = [];
   createSlack({ ...createFakeSlack(), fetch: async () => { throw new Error('down'); }, log: (...x) => down.push(x) });
   for (let i = 0; i < 100 && !down.length; i++) await new Promise((r) => { setTimeout(r, 10); });

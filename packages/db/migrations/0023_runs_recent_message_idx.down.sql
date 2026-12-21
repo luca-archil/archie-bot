@@ -1,0 +1,1 @@
+DROP INDEX runs_user_recent_message_idx;
