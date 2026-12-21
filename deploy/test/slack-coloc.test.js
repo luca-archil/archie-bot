@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { USERS } from '../isolate.js';
+import { forApp } from '../start.js';
 import { SLACK_ROLES, databaseVar, fileVar, prepareSlackSecrets, slackChildEnv } from '../slack-coloc.js';
 import { runProbe } from '../probe-slack-coloc.js';
 
@@ -30,7 +32,11 @@ test('a program is started with its own file path and database login and nothing
 
 test('the files are prepared only as root, and the probe fails closed without it', async () => {
   const env = {};
-  await assert.rejects(prepareSlackSecrets({ env, secrets: {}, getuid: () => 1000 }), /only be prepared as root/);
+  await assert.rejects(prepareSlackSecrets({ env, secrets: {}, dataDir: tmpdir(), getuid: () => 1000 }), /only be prepared as root/);
+  assert.deepEqual(env, {});
+  // As if root: on the same device as the data disk it is refused before anything is made, and nothing is set.
+  await assert.rejects(prepareSlackSecrets({ env, secrets: {}, dataDir: tmpdir(), runtime: tmpdir(), getuid: () => 0 }), /on the data disk/);
+  await assert.rejects(prepareSlackSecrets({ env, secrets: {}, getuid: () => 0 }), /must be named/);
   assert.deepEqual(env, {});
   if (process.getuid?.() !== 0) {
     const lines = [];
@@ -40,4 +46,15 @@ test('the files are prepared only as root, and the probe fails closed without it
     assert.equal(r.status, 1);
     assert.match(r.stdout, /probe: FAILED/);
   }
+});
+
+test('web and worker never get the Slack programs\' file paths or database logins, with users separated or not', () => {
+  const env = { ...ALL, ARCHIE_SECRET_OTHER: 'x', ARCHIE_VAULT_KEY: 'v' };
+  for (const separate of [false, true]) {
+    for (const name of ['web', 'worker', 'gateway']) {
+      const got = forApp(name, env, [], separate);
+      assert.deepEqual(Object.keys(got).filter((k) => /^ARCHIE_SLACK_(RECEIVER|SENDER|MANAGER)_/.test(k)), [], `${name} separate=${separate}`);
+    }
+  }
+  assert.ok('ARCHIE_VAULT_KEY' in forApp('web', env, [], true), 'the filter removes only the Slack programs\' names');
 });

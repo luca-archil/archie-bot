@@ -48,10 +48,12 @@ export const GATEWAY_ENV = [
 ];
 // With separate users every program gets a list; web and worker use most of the system, so theirs is by family of names.
 const FAMILY = /^(ARCHIE_|ARCHIL_|SLACK_|DISCORD_|ANTHROPIC_|CLAUDE_)/;
+// The Slack per-bot programs' own file paths and database logins (deploy/slack-coloc.js): never for gateway, web or worker.
+const SLACK_PROGRAM = /^ARCHIE_SLACK_(RECEIVER|SENDER|MANAGER)_/;
 export const forApp = (name, env, more = [], separate = false) => {
   if (name !== 'gateway') {
-    if (!separate) return Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'ARCHIE_ISOLATED'));
-    return Object.fromEntries(Object.entries(env).filter(([k, v]) => (k !== 'ARCHIE_GATEWAY_KEY' || name === 'web') && (GATEWAY_ENV.includes(k) || FAMILY.test(k) || more.includes(k)) && !k.startsWith('ARCHIE_SEPARATE') && k !== 'ARCHIE_ISOLATED' && v !== undefined));
+    if (!separate) return Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'ARCHIE_ISOLATED' && !SLACK_PROGRAM.test(k)));
+    return Object.fromEntries(Object.entries(env).filter(([k, v]) => (k !== 'ARCHIE_GATEWAY_KEY' || name === 'web') && !SLACK_PROGRAM.test(k) && (GATEWAY_ENV.includes(k) || FAMILY.test(k) || more.includes(k)) && !k.startsWith('ARCHIE_SEPARATE') && k !== 'ARCHIE_ISOLATED' && v !== undefined));
   }
   // With separate users the gateway does not get the Discord vault's key or place: it reads web's copy.
   const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || more.includes(k)) && v !== undefined && !(separate && (k === 'ARCHIE_DISCORD_KEY' || k === 'ARCHIE_DISCORD_FILE'))));

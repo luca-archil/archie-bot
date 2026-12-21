@@ -3,6 +3,7 @@
 // folder. It logs check names and PASS or FAIL. Not wired into release.js yet: run by hand, `node deploy/probe-slack-coloc.js`, as root.
 import { spawn, spawnSync } from 'node:child_process';
 import { rmSync, statSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { USERS } from './isolate.js';
 import { SLACK_ROLES, fileVar, prepareSlackSecrets, slackChildEnv } from './slack-coloc.js';
@@ -14,19 +15,22 @@ export async function runProbe({ env = process.env, log }) {
   const results = [];
   const check = (name, ok) => { results.push(!!ok); log(`probe: ${ok ? 'PASS' : 'FAIL'} ${name}`); return !!ok; };
   if (process.getuid?.() !== 0) { check('started as root', false); return false; }
+  if (!env.ARCHIE_VAULT_FILE) { check('the data disk path is set (to keep the files off it)', false); return false; }
+  const dataDir = dirname(env.ARCHIE_VAULT_FILE);
   const roles = Object.keys(SLACK_ROLES);
-  const work = { ...env };
+  const work = {}; // the files' paths only: nothing of the real environment is copied, here or into any reader
   const secrets = Object.fromEntries(roles.map((r) => [r, `dummy-${r}-secret`]));
   let parent;
   try {
-    ({ parent } = await prepareSlackSecrets({ env: work, secrets }));
+    ({ parent } = await prepareSlackSecrets({ env: work, secrets, dataDir }));
     const st = (p) => { const s = statSync(p); return { uid: s.uid, gid: s.gid, mode: s.mode & 0o7777 }; };
+    check('the folder is on another device than the data disk', statSync(parent).dev !== statSync(dataDir).dev);
     check('the folder is root\'s, searchable and not listable', st(parent).uid === 0 && st(parent).mode === 0o711);
     check('each file is its program\'s own, mode 0400', roles.every((r) => st(work[fileVar(r)]).uid === USERS[SLACK_ROLES[r]].uid && st(work[fileVar(r)]).mode === 0o400));
 
     const J = JSON.stringify;
     const spawnAs = (name, body) => spawnSync(process.execPath, ['--input-type=module', '-e',
-      `import { drop, USERS } from '${ISOLATE}'; await drop(USERS['${name}']); const fs = await import('node:fs'); const refused = (e) => process.exit(e?.code === 'EACCES' || e?.code === 'EPERM' ? 13 : 14); ${body}`], { timeout: 10_000, encoding: 'utf8' });
+      `import { drop, USERS } from '${ISOLATE}'; await drop(USERS['${name}']); const fs = await import('node:fs'); if (Object.keys(process.env).some((k) => k !== 'PATH' && k !== 'PROBE_DUMMY')) process.exit(15); const refused = (e) => process.exit(e?.code === 'EACCES' || e?.code === 'EPERM' ? 13 : 14); ${body}`], { timeout: 10_000, encoding: 'utf8', env: { PATH: process.env.PATH, PROBE_DUMMY: 'dummy' } }); // an environment of dummy names only: a reader that sees any other name is 'broken', so a check cannot pass on it
     const outcome = (r) => (r.error || r.signal || r.status === null ? 'broken' : r.status === 0 ? 'ok' : r.status === 13 ? 'denied' : 'broken');
     const doit = (name, act) => outcome(spawnAs(name, `try { ${act}; process.exit(0); } catch (e) { refused(e); }`));
     const yes = (o) => o === 'ok';
@@ -35,7 +39,7 @@ export async function runProbe({ env = process.env, log }) {
 
     for (const r of roles) {
       const me = SLACK_ROLES[r];
-      check(`${r} reads its own file`, yes(read(me, work[fileVar(r)])));
+      check(`${r} reads its own file, and it holds its own dummy value`, yes(doit(me, `if (fs.readFileSync(${J(work[fileVar(r)])}, 'utf8') !== ${J(secrets[r])}) throw new Error('not its own')`)));
       check(`${r} cannot read any other program's file`, roles.filter((o) => o !== r).every((o) => no(read(me, work[fileVar(o)]))));
       check(`${r} cannot list, add to, rename or remove in the folder`, [`fs.readdirSync(${J(parent)})`, `fs.writeFileSync(${J(parent + '/x')}, 'x')`, `fs.renameSync(${J(work[fileVar(r)])}, ${J(parent + '/moved')})`, `fs.unlinkSync(${J(work[fileVar(r)])})`].every((act) => no(doit(me, act))));
     }
@@ -45,7 +49,7 @@ export async function runProbe({ env = process.env, log }) {
 
     // Environment: what each program is started with holds its own file path and nothing of the others'. The supervisor's own environment
     // carries every path (as the launcher builds them), so this checks the allowlist, not the launcher's.
-    const sentinel = { ...work, ARCHIE_VAULT_KEY: 'dummy-vault', SLACK_SIGNING_SECRET: 'dummy-signing', ARCHIE_SLACK_MANAGER_DATABASE_URL: 'dummy-db-manager' };
+    const sentinel = { ...work, ARCHIE_VAULT_KEY: 'dummy-vault', SLACK_SIGNING_SECRET: 'dummy-signing', ...Object.fromEntries(roles.map((r) => [`ARCHIE_SLACK_${r.toUpperCase()}_DATABASE_URL`, `dummy-db-${r}`])) };
     check('a program\'s environment has only its own file path and database login', roles.every((r) => {
       const e = slackChildEnv(r, sentinel);
       const mine = new Set([fileVar(r), `ARCHIE_SLACK_${r.toUpperCase()}_DATABASE_URL`]);
@@ -66,6 +70,7 @@ export async function runProbe({ env = process.env, log }) {
         }
       } finally { target.kill('SIGKILL'); }
     }
+    log('probe: scope: users, file modes and owners, the folder\'s device, and process environments only. Not proven here: the launcher\'s real start path, the database logins and their grants, descriptors or messages between programs.');
     check('a dropped program cannot get root or any capability back', roles.every((r) => spawnAs(SLACK_ROLES[r], `let back = false; try { process.setuid(0); back = true; } catch {} process.exit(back ? 1 : 0);`).status === 0));
   } catch {
     check('the probe ran without an error', false);
