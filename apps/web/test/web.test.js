@@ -105,7 +105,13 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
   const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise((r) => { server.close(r); server.closeAllConnections(); }));
+  const terminals = new Set();
+  t.after(() => new Promise((r) => {
+    // closeAllConnections does not close upgraded WebSocket connections.
+    for (const ws of terminals) ws.terminate();
+    server.close(r);
+    server.closeAllConnections();
+  }));
 
   const post = (p, body, { cookie, from = origin, type = 'application/json' } = {}) => fetch(origin + p, {
     method: 'POST', body: JSON.stringify(body), headers: { 'content-type': type, ...(from ? { origin: from } : {}), ...(cookie ? { cookie } : {}) } });
@@ -137,7 +143,9 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
   };
   const terminal = async (me, { from = origin, type = LOGIN_CODE } = {}) => {
     const ws = new WebSocket(`${origin.replace('http', 'ws')}/api/terminal`, { headers: { ...me, origin: from } });
-    const out = { printed: '', messages: [], status: null, ws };
+    terminals.add(ws);
+    const firstMessage = Promise.withResolvers();
+    const out = { printed: '', messages: [], status: null, ws, firstMessage: firstMessage.promise };
     ws.on('error', () => {}); // a refused one is reported by its status
     ws.on('unexpected-response', (_req, res) => { out.status = res.statusCode; res.resume(); ws.terminate(); });
     ws.on('open', () => ws.send(JSON.stringify({ cols: 80, rows: 24 })));
@@ -145,9 +153,16 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
       if (binary) { out.printed += data; return; }
       const msg = JSON.parse(data);
       out.messages.push(msg);
+      firstMessage.resolve(msg);
       if (msg.opened && type) for (const ch of `${type}\r`) ws.send(Buffer.from(ch));
     });
-    out.closed = new Promise((r) => { ws.on('close', r); });
+    out.closed = new Promise((resolve) => {
+      ws.once('close', () => {
+        terminals.delete(ws);
+        firstMessage.resolve();
+        resolve();
+      });
+    });
     if (type) await out.closed;
     return out;
   };
@@ -444,7 +459,7 @@ test('an account that is not invited is not offered', async (t) => {
   assert.equal((await w.back({ state: b.state, cookie: `${b.cookie}; ${me.cookie}` }, 'code..778899')).to, '/?problem=not_invited');
 });
 
-test('only people on the list get in, and someone taken off it is out at once, terminal included', async (t) => {
+test('only people on the list get in, and someone taken off it is out at once, terminal included', { timeout: 10_000 }, async (t) => {
   const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex').toUpperCase()}` };
   const people = new Set([`slack:${who.externalUserId}`]);
   const w = await start(t, { recheckMs: 20, allowed: (p) => people.has(`${p.surface}:${p.externalUserId}`) });
@@ -456,8 +471,7 @@ test('only people on the list get in, and someone taken off it is out at once, t
   const me = await w.signIn(who);
   await w.machine(me);
   const open = await w.terminal(me, { type: '' });
-  await sleep(100);
-  assert.deepEqual(open.messages, [{ opened: true }]);
+  assert.deepEqual(await open.firstMessage, { opened: true });
   people.clear();
   await open.closed;
   assert.deepEqual(open.messages.at(-1), { error: 'signed_out' });
