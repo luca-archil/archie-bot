@@ -152,3 +152,20 @@ test('icon: an aborted job is refused and frees its slot', async () => {
   await assert.rejects(prepareIcon(makePng(20, 20), { signal: ac.signal }), (e) => e.code === 'icon_decode_failed');
   await prepareIcon(makePng(20, 20));
 });
+
+test('a second PNG header and an interlaced image that inflates past its size are refused', async () => {
+  const { deflateSync } = await import('node:zlib');
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length); head.write(type, 4, 'latin1');
+    return Buffer.concat([head, data, Buffer.alloc(4)]); // the parsers here do not get as far as the checksum
+  };
+  const header = (width, height, interlace) => {
+    const d = Buffer.alloc(13);
+    d.writeUInt32BE(width); d.writeUInt32BE(height, 4); d[8] = 8; d[9] = 6; d[12] = interlace;
+    return chunk('IHDR', d);
+  };
+  const png = (...chunks) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), ...chunks, chunk('IEND', Buffer.alloc(0))]);
+  await refuses(png(header(8, 8, 0), header(20000, 20000, 1), chunk('IDAT', deflateSync(Buffer.alloc(64)))), 'icon_decode_failed');
+  await refuses(png(header(8, 8, 1), chunk('IDAT', deflateSync(Buffer.alloc(8_000_000)))), 'icon_decode_failed');
+});

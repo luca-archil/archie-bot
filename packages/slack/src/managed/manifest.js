@@ -67,12 +67,30 @@ export function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
+const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+
 /**
- * sha256 hex over the canonical JSON of the manifest as stored, with the revision and template version recorded beside it
- * (Slack's manifest has no field for them).
+ * The exact text that is reviewed, stored on the intent and digested: the canonical JSON of the manifest with the revision
+ * and template version recorded beside it (Slack's manifest has no field for them).
  * @param {object} manifest  @param {{ revision: number, templateVersion: number }} record
  */
-export function manifestDigest(manifest, { revision, templateVersion } = {}) {
+export function manifestArtifact(manifest, { revision, templateVersion } = {}) {
   for (const n of [revision, templateVersion]) if (!Number.isSafeInteger(n) || n < 1) throw new TypeError('revision and templateVersion must be positive integers');
-  return createHash('sha256').update(canonicalJson({ manifest, revision, templateVersion })).digest('hex');
+  return canonicalJson({ manifest, revision, templateVersion });
+}
+
+/** sha256 hex of manifestArtifact. */
+export function manifestDigest(manifest, record) {
+  return sha256(manifestArtifact(manifest, record));
+}
+
+/**
+ * For the manager, immediately before it uses an approved intent: the artifact and icon still are the ones the digests name.
+ * @param {{ artifact: string, manifest_digest: string, icon_digest: string|null }} intent  @param {Uint8Array} [iconPng]
+ * @returns {{ manifest: object, revision: number, templateVersion: number }}
+ */
+export function openArtifact(intent, iconPng) {
+  if (sha256(intent.artifact) !== intent.manifest_digest) throw new Error('the manifest is not the approved one');
+  if (intent.icon_digest ? !iconPng || sha256(iconPng) !== intent.icon_digest : iconPng !== undefined) throw new Error('the icon is not the approved one');
+  return JSON.parse(intent.artifact);
 }

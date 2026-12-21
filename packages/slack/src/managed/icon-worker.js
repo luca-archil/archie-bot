@@ -1,5 +1,6 @@
 // Runs inside prepareIcon's worker thread: decode, crop to a centered square, resize to 512x512, re-encode.
 import { parentPort, workerData } from 'node:worker_threads';
+import { inflateSync } from 'node:zlib';
 import { PNG } from 'pngjs';
 import jpeg from 'jpeg-js';
 
@@ -65,8 +66,27 @@ function squareIcon({ width, height, data }) {
   return out;
 }
 
+/**
+ * pngjs inflates an interlaced image without any limit. Inflate it here first, to no more than its header allows
+ * (every pass together, with a filter byte and a padding byte per pass row).
+ */
+function boundPng(b) {
+  const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[b[25]];
+  if (!channels) throw new Error('bad color type');
+  const width = b.readUInt32BE(16);
+  const height = b.readUInt32BE(20);
+  const data = [];
+  for (let at = 8; at + 12 <= b.length; at += 12 + b.readUInt32BE(at)) {
+    const type = b.toString('latin1', at + 4, at + 8);
+    if (type === 'IEND') break;
+    if (type === 'IDAT') data.push(b.subarray(at + 8, at + 8 + b.readUInt32BE(at)));
+  }
+  inflateSync(Buffer.concat(data), { maxOutputLength: Math.ceil((width * height * channels * b[24]) / 8) + 4 * height + 64 });
+}
+
 try {
   const bytes = Buffer.from(workerData.bytes);
+  if (workerData.kind === 'png') boundPng(bytes);
   const image = workerData.kind === 'png'
     ? PNG.sync.read(bytes)
     : jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true, maxResolutionInMP: 16, maxMemoryUsageInMB: 256 });

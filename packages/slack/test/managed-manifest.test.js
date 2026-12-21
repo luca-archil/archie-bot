@@ -90,3 +90,15 @@ test('manifest: persona is checked, host, route id and revision are validated', 
   }
   for (const rev of [0, -1, 1.5, '1', NaN, undefined]) assert.throws(() => buildManifest({ ...base(), revision: rev }), TypeError, String(rev));
 });
+
+test('an approved intent opens only with the artifact and icon its digests name', async () => {
+  const { createHash } = await import('node:crypto');
+  const { manifestArtifact, manifestDigest, openArtifact } = await import('../src/managed/manifest.js');
+  const sha = (v) => createHash('sha256').update(v).digest('hex');
+  const record = { revision: 2, templateVersion: 1 };
+  const intent = { artifact: manifestArtifact({ a: 1 }, record), manifest_digest: manifestDigest({ a: 1 }, record), icon_digest: sha('icon') };
+  assert.deepEqual(openArtifact(intent, Buffer.from('icon')), { manifest: { a: 1 }, ...record });
+  assert.throws(() => openArtifact({ ...intent, artifact: manifestArtifact({ a: 2 }, record) }, Buffer.from('icon')), /not the approved/);
+  assert.throws(() => openArtifact(intent, Buffer.from('other')), /icon is not/);
+  assert.throws(() => openArtifact(intent), /icon is not/);
+});

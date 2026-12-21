@@ -20,18 +20,23 @@ function fail(code, message = code) {
   return Object.assign(new Error(message), { code });
 }
 
-/** Width and height from a PNG header, refusing animated PNGs. Reads nothing past the chunk headers. */
+/**
+ * Width and height from a PNG, walking every chunk up to IEND: exactly one IHDR, first (a second one would change the
+ * size after these limits were checked), and no animation. The worker bounds the inflated size by these.
+ */
 function pngHeader(b) {
   if (b.length < 33 || b.readUInt32BE(8) !== 13 || b.toString('latin1', 12, 16) !== 'IHDR') throw fail('icon_decode_failed', 'bad PNG header');
   const out = { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
-  for (let at = 8; at + 8 <= b.length;) {
+  for (let at = 8; ;) {
+    if (at + 12 > b.length) throw fail('icon_decode_failed', 'truncated PNG');
     const len = b.readUInt32BE(at);
     const type = b.toString('latin1', at + 4, at + 8);
+    if (at + 12 + len > b.length) throw fail('icon_decode_failed', 'truncated PNG');
     if (type === 'acTL') throw fail('icon_bad_format', 'animated PNG');
-    if (type === 'IDAT' || type === 'IEND') break;
+    if (type === 'IHDR' && at !== 8) throw fail('icon_decode_failed', 'second PNG header');
+    if (type === 'IEND') return out;
     at += 12 + len;
   }
-  return out;
 }
 
 /** Width and height from the first start-of-frame marker of a JPEG. */
@@ -74,8 +79,8 @@ function runWorker(kind, bytes, signal) {
       done = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      worker.terminate();
-      fn(value);
+      // settle only once the thread is gone, so its job slot is not free while its memory is still held
+      worker.terminate().finally(() => fn(value));
     };
     const timer = setTimeout(() => finish(reject, fail('icon_decode_failed', 'timed out')), TIMEOUT_MS);
     const onAbort = () => finish(reject, fail('icon_decode_failed', 'aborted'));
