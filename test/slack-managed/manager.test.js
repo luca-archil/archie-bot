@@ -27,8 +27,8 @@ async function world() {
   const w = { raw, admin: as('slack_managed_admin'), mgr: as('slack_managed_manager'), fake: createFakeAdmin({ workspaceId: WS }), stored: [], installs: [], logs: [], close: () => raw.close() };
   w.manager = createManager({
     db: w.mgr, admin: w.fake.admin, environment: 'dev', workspaceId: WS, managerAppId: MGR, log: (...x) => w.logs.push(x),
-    storeCredentials: async (x) => { w.stored.push(x); }, storeInstall: async (x) => { w.installs.push(x); },
-    botToken: async () => w.installs.at(-1)?.botToken ?? null,
+    storeCredentials: async (x) => { w.stored.push(x); }, storeInstall: async (x) => { w.installs.push(x); }, commitInstall: async () => {}, discardInstall: async () => {},
+    botToken: async (childId) => w.installs.findLast((i) => i.childId === childId)?.botToken ?? null,
     credentials: async (childId) => { const x = w.stored.find((q) => q.childId === childId); return x ? { clientId: x.credentials.clientId, clientSecret: x.credentials.clientSecret } : null; },
   });
   w.child = async (id) => (await raw.query('SELECT * FROM slack_managed_children WHERE id = $1', [id])).rows[0];
@@ -51,11 +51,12 @@ async function world() {
     const childId = made.outcome.childId;
     await w.request(bot, 'request_install');
     await w.manager.runOnce();
-    const state = await issueState({ db: w.admin, childId });
-    await w.request(bot, 'request_install');
+    const intent = await w.request(bot, 'request_install'); // the install this link is for: the state is tied to this approval
+    const approvalId = (await raw.query('SELECT id FROM slack_managed_approvals WHERE intent_id = $1', [intent])).rows[0].id;
+    const state = await issueState({ db: w.admin, childId, approvalId });
     const appId = (await w.child(childId)).app_id;
     const done = await w.manager.verifyInstall({ childId, state, code: w.fake.code(appId) });
-    assert.deepEqual(done, { ok: true, state: 'active' });
+    assert.deepEqual(done, { ok: true, state: 'active', live: true });
     return childId;
   };
   return w;

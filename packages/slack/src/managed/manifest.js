@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 import { checkPersona } from './persona.js';
 
 export const MANIFEST_TEMPLATE_VERSION = 1;
+/** The only bot scopes a managed app asks for: the install is checked against exactly these. */
+export const BOT_SCOPES = Object.freeze(['assistant:write', 'chat:write', 'im:history']);
 
 const HOST = /^(?=.{3,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const ROUTE_ID = /^[a-z0-9]{26,64}$/;
@@ -42,7 +44,7 @@ export function buildManifest(input) {
       app_home: { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false },
       bot_user: { display_name: name, always_online: true },
     },
-    oauth_config: { scopes: { bot: ['assistant:write', 'chat:write', 'im:history'] } },
+    oauth_config: { scopes: { bot: [...BOT_SCOPES] } },
     settings: {
       event_subscriptions: {
         request_url: `https://${routeHost}/slack/managed/events/${routeId}`,

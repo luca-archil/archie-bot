@@ -31,7 +31,7 @@ const created = { ok: true, app_id: 'A0QA', credentials: { client_id: 'c1', clie
 describe('slack managed: admin client', { skip }, () => {
   test('exposes only the listed calls, frozen', () => {
     const admin = createAdminClient({ fetch: stub(created).fetch, token: TOKEN });
-    assert.deepEqual(Object.keys(admin).sort(), ['authTest', 'canSetIcon', 'createApp', 'deleteApp', 'exchangeCode', 'findApp', 'revoke', 'setIcon', 'updateApp', 'validateManifest']);
+    assert.deepEqual(Object.keys(admin).sort(), ['authTest', 'canSetIcon', 'createApp', 'deleteApp', 'exchangeCode', 'findApp', 'revoke', 'setIcon', 'uninstall', 'updateApp', 'validateManifest']);
     assert.throws(() => { admin.postMessage = () => {}; }); // frozen: a caller cannot add a method
   });
 
