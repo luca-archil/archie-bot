@@ -69,11 +69,14 @@ export function createAdminClient({ fetch: doFetch, token, timeoutMs = TIMEOUT_M
   return Object.freeze({
     async createApp({ manifest }) {
       const j = await call('apps.manifest.create', { body: { manifest: manifestText(manifest) } });
+      // The app's id is trustworthy on its own: it is returned even when the secrets are missing or malformed (then credentials is null),
+      // so the manager can record it before anything else can fail.
       const out = { appId: str(j.app_id, 'app_id') };
+      const c = j.credentials;
+      const ok = c && [c.client_id, c.client_secret, c.signing_secret].every((v) => typeof v === 'string' && v);
       // Not enumerable: JSON.stringify, spread, console.log and error text never show it.
-      Object.defineProperty(out, 'credentials', { enumerable: false, value: Object.freeze({
-        clientId: str(j.credentials?.client_id, 'credentials'), clientSecret: str(j.credentials?.client_secret, 'credentials'), signingSecret: str(j.credentials?.signing_secret, 'credentials'),
-      }) });
+      Object.defineProperty(out, 'credentials', { enumerable: false, value: ok
+        ? Object.freeze({ clientId: c.client_id, clientSecret: c.client_secret, signingSecret: c.signing_secret }) : null });
       return out;
     },
     async updateApp({ appId, manifest }) { await call('apps.manifest.update', { body: { app_id: appId, manifest: manifestText(manifest) } }); return { ok: true }; },

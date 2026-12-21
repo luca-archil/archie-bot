@@ -520,6 +520,37 @@ test('a manager of another scope cannot spend the state or the approval; a fence
   } finally { await w.close(); }
 });
 
+test('a deletion during the credential read stops the exchange; a deletion during publication is withdrawn; a create without secrets keeps its app id', async () => {
+  const w = await world();
+  try {
+    const b = await w.verifying();
+    const fence = () => w.raw.query('UPDATE slack_managed_children SET fenced_at = now() WHERE id = $1', [b.childId]);
+    const slow = w.managerWith({ credentials: async () => { await fence(); return { clientId: 'x.y', clientSecret: 'z' }; } });
+    const r = await slow.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) });
+    assert.deepEqual([r.ok, r.reason], [false, 'child_changed']);
+    assert.equal(w.fake.requests.filter((q) => q.method === 'oauth.v2.access').length, 0, 'no code was sent for a deleted account');
+    // publication: the store's commit lets a fence through; the manager withdraws and does not report live
+    const c = await w.verifying();
+    const withdrawn = [];
+    const pub = w.managerWith({
+      commitInstall: async (x) => { await w.raw.query('UPDATE slack_managed_children SET fenced_at = now() WHERE id = $1', [x.childId]); },
+      discardInstall: async (x) => { withdrawn.push(x.childId); },
+    });
+    const res = await pub.verifyInstall({ childId: c.childId, state: c.state, code: w.code(c) });
+    assert.deepEqual([res.ok, res.live], [true, false]);
+    assert.deepEqual(withdrawn, [c.childId]);
+    // a successful create reply with an app id and no secrets
+    const d = await w.bot();
+    await w.request(d, 'create');
+    const bare = { ...w.fake.admin, createApp: async (x) => { const o = await w.fake.admin.createApp(x); const n = { appId: o.appId }; Object.defineProperty(n, 'credentials', { value: null }); return n; } };
+    const r3 = await w.managerWith({ admin: bare }).runOnce({ action: 'create' });
+    const kept = await w.child(r3.outcome.childId);
+    assert.ok(kept.app_id, 'the app id reached the record');
+    assert.equal(kept.state, 'awaiting_install_approval');
+    assert.deepEqual([r3.outcome.result, r3.outcome.reason], ['unknown', 'credentials_not_stored']);
+  } finally { await w.close(); }
+});
+
 test('the manager refuses to start in production without an isolated login', async () => {
   const { requireSlackManagedLogin } = await import('@archie/db');
   const { startManager } = await import('../src/managed/start-manager.js');

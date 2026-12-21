@@ -107,7 +107,8 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE s slack_managed_oauth_states%ROWTYPE; c slack_managed_children%ROWTYPE; a slack_managed_approvals%ROWTYPE; v_exec uuid;
 BEGIN
   -- a manager of another environment, workspace or app spends nothing: neither the state nor the approval
-  SELECT * INTO c FROM slack_managed_children WHERE id = p_child;
+  -- the child is locked first, as in issue and fence, so a replacement racing the callback cannot deadlock with it
+  SELECT * INTO c FROM slack_managed_children WHERE id = p_child FOR UPDATE;
   IF NOT FOUND OR c.environment <> p_env OR c.workspace_id <> p_workspace OR c.manager_app_id <> p_manager_app THEN
     RETURN jsonb_build_object('reason', 'not_approved');
   END IF;

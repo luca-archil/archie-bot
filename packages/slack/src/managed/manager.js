@@ -35,7 +35,7 @@ const BY_APPROVAL = `SELECT a.id AS approval_id, a.approver_slack_user_id, i.id 
  * @param {(o: { childId: string, appId: string, botUserId: string, botToken: string, scopes: string[], attempt: string }) => Promise<void>} [o.storeInstall]  required to activate: STAGES the token under this attempt, not live
  * @param {(o: { childId: string, attempt: string }) => Promise<void>} [o.commitInstall]  required with storeInstall: makes the staged token of that exact attempt live, after the database says the install is active
  * @param {() => Promise<{ childId: string, attempt: string }[]>} [o.stagedInstalls]  the staged, not-yet-live tokens, for recoverInstalls(); botToken(childId) may also answer from a staged token for a fenced child, so a retire can still uninstall it
- * @param {(o: { childId: string, attempt: string }) => Promise<void>} [o.discardInstall]  removes a staged token that never became live
+ * @param {(o: { childId: string, attempt: string }) => Promise<void>} [o.discardInstall]  withdraws the attempt's token, staged or already live  removes a staged token that never became live
  * @param {(childId: string) => Promise<string|null>} [o.botToken]  to uninstall; without it a retire stops before that step
  * @param {(childId: string) => Promise<{ clientId: string, clientSecret: string, redirectUri?: string }|null>} [o.credentials]  the child's own app credentials, to exchange an install code
  * @param {number} [o.leaseSeconds]  how long a started operation may stay pending before recover() treats its owner as gone
@@ -80,6 +80,7 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
       let problem = null;
       try {
         if (!storeCredentials) throw new Error('no place for the new app\'s secrets');
+        if (!made.credentials) throw new Error('Slack returned no secrets');
         await storeCredentials({ childId: row.child_id, appId: made.appId, credentials: made.credentials });
       } catch { problem = 'credentials_not_stored'; log(`manager: app ${made.appId} was created but its secrets were not stored`); }
       return { recorded: true, to: 'awaiting_install_approval', problem };
@@ -252,6 +253,10 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
     };
     const creds = credentials ? await credentials(childId) : null;
     if (!creds || typeof code !== 'string' || !code) return refuse('no_credentials');
+    // Anything awaited since the checkpoint (the credential read) may have let a deletion or replacement commit: the attempt must still
+    // hold the child, unfenced, immediately before the code is sent. (The post-exchange check below still guards staging.)
+    const still = await one(`SELECT 1 AS x FROM slack_managed_children WHERE id = $1 AND pending_op = $2 AND fenced_at IS NULL AND generation = $3 AND state = 'verifying_install'`, [childId, begin, row.generation]).catch(() => undefined);
+    if (!still) { await abandon(begin); return fail('child_changed'); }
     try {
       oauth = await admin.exchangeCode({ clientId: creds.clientId, clientSecret: creds.clientSecret, code, redirectUri: creds.redirectUri });
     } catch (e) {
@@ -311,9 +316,20 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
 
   // Makes a staged token live, only while the install is still the current, unfenced one the database recorded.
   async function publish({ childId, attempt, approvalId }) {
-    const cur = await one(`SELECT c.state, c.fenced_at, c.pending_op FROM slack_managed_children c WHERE c.id = $1 AND c.environment = $2 AND c.workspace_id = $3 AND c.manager_app_id = $4`, [childId, environment, workspaceId, managerAppId]);
-    if (!cur || cur.state !== 'active' || cur.fenced_at || cur.pending_op || !(await one(INSTALLED, [approvalId]))) { log(`manager: the staged token of ${childId} was not made live`); return false; }
-    for (let i = 0; i < 2; i++) { try { await commitInstall({ childId, attempt }); return true; } catch { /* tried again once */ } }
+    const read = () => one(`SELECT c.state, c.fenced_at, c.pending_op, c.generation, c.app_id FROM slack_managed_children c WHERE c.id = $1 AND c.environment = $2 AND c.workspace_id = $3 AND c.manager_app_id = $4`, [childId, environment, workspaceId, managerAppId]);
+    const current = async (c) => !!c && c.state === 'active' && !c.fenced_at && !c.pending_op && !!(await one(INSTALLED, [approvalId]));
+    const first = await read();
+    if (!(await current(first))) { log(`manager: the staged token of ${childId} was not made live`); return false; }
+    // commitInstall gets the exact install it may publish and must itself refuse, atomically with its own write (one transaction that
+    // locks the child), unless the child is still active, unfenced and at this generation with this app: a check here cannot be atomic.
+    for (let i = 0; i < 2; i++) {
+      try { await commitInstall({ childId, attempt, generation: first.generation, appId: first.app_id, approvalId }); } catch { continue; }
+      // Belt and braces: if a deletion committed while the token was being published, it is withdrawn and not reported live.
+      if (await current(await read().catch(() => null))) return true;
+      if (discardInstall) { try { await discardInstall({ childId, attempt }); } catch { log(`manager: a token published across a fence for ${childId} could not be withdrawn`); } }
+      log(`manager: the install of ${childId} was fenced while its token was published; withdrawn`);
+      return false;
+    }
     log(`manager: install of ${childId} is active but its token is not live yet`);
     return false;
   }
