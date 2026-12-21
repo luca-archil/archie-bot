@@ -15,6 +15,10 @@ export const USERS = Object.freeze({
   gateway: { uid: 10001, gid: 10001, groups: [] },
   web: { uid: 10002, gid: 10020, groups: [] },
   worker: { uid: 10003, gid: 10020, groups: [] },
+  // The three programs of the Slack per-bot apps (phase 0 skeleton, deploy/slack-coloc.js): each its own user and its own main group.
+  slackReceiver: { uid: 10004, gid: 10004, groups: [] },
+  slackSender: { uid: 10005, gid: 10005, groups: [] },
+  slackManager: { uid: 10006, gid: 10006, groups: [] },
 });
 // No program has extra groups: the Archil data disk decides by user and main group only and ignores the rest (probe, Dec 21). Web and
 // worker share one main group (app), with their own user ids, so each file's owner and mode still tell them apart; the gateway has its own.
