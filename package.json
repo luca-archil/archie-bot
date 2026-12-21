@@ -23,7 +23,7 @@
   ],
   "scripts": {
     "start": "node deploy/start.js",
-    "test": "node --test --test-concurrency=1 \"packages/*/test/*.test.js\" \"apps/*/test/*.test.js\" \"deploy/test/*.test.js\" \"runtime/test/*.test.js\" \"runtime-cc/test/*.test.js\" \"test/surface-contract/*.test.js\"",
+    "test": "node --test --test-concurrency=1 \"packages/*/test/*.test.js\" \"apps/*/test/*.test.js\" \"deploy/test/*.test.js\" \"runtime/test/*.test.js\" \"runtime-cc/test/*.test.js\" \"test/surface-contract/*.test.js\" \"test/slack-managed/*.test.js\"",
     "test:e2e": "node test/e2e/run.js",
     "lint": "eslint .",
     "migrate": "node --env-file-if-exists=.env packages/db/bin/migrate.js up",
