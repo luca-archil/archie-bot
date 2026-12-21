@@ -29,9 +29,9 @@ const created = { ok: true, app_id: 'A0QA', credentials: { client_id: 'c1', clie
   oauth_authorize_url: 'https://slack.com/oauth/v2/authorize?client_id=c1' };
 
 describe('slack managed: admin client', { skip }, () => {
-  test('exposes only the seven allowed calls', () => {
+  test('exposes only the listed calls, frozen', () => {
     const admin = createAdminClient({ fetch: stub(created).fetch, token: TOKEN });
-    assert.deepEqual(Object.keys(admin).sort(), ['createApp', 'deleteApp', 'exchangeCode', 'revoke', 'setIcon', 'updateApp', 'validateManifest']);
+    assert.deepEqual(Object.keys(admin).sort(), ['authTest', 'canSetIcon', 'createApp', 'deleteApp', 'exchangeCode', 'findApp', 'revoke', 'setIcon', 'updateApp', 'validateManifest']);
     assert.throws(() => { admin.postMessage = () => {}; }); // frozen: a caller cannot add a method
   });
 
@@ -108,7 +108,7 @@ describe('slack managed: admin client', { skip }, () => {
     }
   });
 
-  test('exchangeCode returns the grant fields and sends the secret only in the request body or Basic header', async () => {
+  test('exchangeCode returns the grant fields', async () => {
     const { fetch, calls } = stub({ ok: true, app_id: 'A0QA', team: { id: 'T1' }, bot_user_id: 'U0BOT', access_token: 'xoxb-qa-bot-token',
       scope: 'chat:write,im:history', is_enterprise_install: false, authed_user: { id: 'U1' } });
     const admin = createAdminClient({ fetch, token: TOKEN });
@@ -124,13 +124,65 @@ describe('slack managed: admin client', { skip }, () => {
     await assert.rejects(admin.exchangeCode({ clientId: 'c1', clientSecret: SECRET, code: 'used', redirectUri: 'https://x.example/cb' }), (e) => e.refused === true);
   });
 
-  test('setIcon sends only the bytes it was given for that app', async () => {
+  test('setIcon is not available against real Slack: it refuses without any request', async () => {
     const { fetch, calls } = stub({ ok: true });
     const admin = createAdminClient({ fetch, token: TOKEN });
-    const png = Buffer.from('89504e470d0a1a0a', 'hex');
-    assert.deepEqual(await admin.setIcon({ appId: 'A0QA', png }), { ok: true });
-    assert.equal(calls.length, 1);
-    assert.match(new URL(calls[0].url).pathname, /\/api\/apps\.icon\.set$/);
-    await assert.rejects(admin.setIcon({ appId: 'A0QA', png: 'not bytes' }));
+    assert.equal(admin.canSetIcon, false);
+    await assert.rejects(admin.setIcon({ appId: 'A0QA', png: Buffer.from('89504e470d0a1a0a', 'hex') }), (e) => e.refused === true && e.code === 'icon_unsupported');
+    assert.equal(calls.length, 0);
+  });
+
+  test('findApp never proves anything against real Slack', async () => {
+    const admin = createAdminClient({ fetch: stub({ ok: true }).fetch, token: TOKEN });
+    await assert.rejects(admin.findApp({ appId: 'A0QA' }), (e) => e.unknown === true && !e.refused);
+  });
+
+  test('an error name Slack does not list as definite is unknown, a listed one is refused', async () => {
+    for (const [name, flag] of [['fatal_error', 'unknown'], ['internal_error', 'unknown'], ['service_unavailable', 'unknown'], ['name_taken', 'refused'], ['invalid_manifest', 'refused']]) {
+      const admin = createAdminClient({ fetch: stub({ ok: false, error: name }).fetch, token: TOKEN });
+      await assert.rejects(admin.createApp({ manifest }), (e) => e[flag] === true && !e[flag === 'refused' ? 'unknown' : 'refused']);
+    }
+  });
+
+  test('a body that is not Slack JSON is unknown, and so is a success that lacks the ids', async () => {
+    const notJson = () => ({ ok: true, status: 200, headers: new Headers(), json: async () => { throw new SyntaxError('x'); } });
+    for (const next of [notJson, () => reply({ ok: true })]) {
+      const admin = createAdminClient({ fetch: stub(next).fetch, token: TOKEN });
+      await assert.rejects(admin.createApp({ manifest }), (e) => e.unknown === true);
+    }
+  });
+
+  test('retryAfter is capped at 30 seconds', async () => {
+    const admin = createAdminClient({ fetch: stub(() => reply({ ok: false }, { status: 429, headers: { 'retry-after': '9999' } })).fetch, token: TOKEN });
+    await assert.rejects(admin.createApp({ manifest }), (e) => e.refused === true && e.retryAfter <= 30);
+  });
+
+  test('exchangeCode: a user token or user scope means not bot-only; org-wide or unclear means enterprise; the bot token is hidden', async () => {
+    const base = { ok: true, app_id: 'A0QA', team: { id: 'T1' }, bot_user_id: 'U0BOT', access_token: 'xoxb-qa-bot-token', token_type: 'bot', scope: 'chat:write',
+      is_enterprise_install: false, enterprise: null, authed_user: { id: 'U1' } };
+    const run = async (patch) => createAdminClient({ fetch: stub({ ...base, ...patch }).fetch, token: TOKEN })
+      .exchangeCode({ clientId: 'c1', clientSecret: SECRET, code: 'code', redirectUri: 'https://x.example/cb' });
+    const clean = await run({});
+    assert.equal(clean.botOnly, true); assert.equal(clean.isEnterpriseInstall, false);
+    assert.equal(clean.botToken, 'xoxb-qa-bot-token');
+    assert.ok(!JSON.stringify(clean).includes('xoxb-qa-bot-token'), 'the bot token is not in JSON');
+    assert.equal((await run({ authed_user: { id: 'U1', access_token: 'xoxp-user', scope: 'chat:write' } })).botOnly, false);
+    assert.equal((await run({ authed_user: { id: 'U1', scope: 'channels:read' } })).botOnly, false);
+    assert.equal((await run({ is_enterprise_install: true })).isEnterpriseInstall, true);
+    assert.equal((await run({ is_enterprise_install: undefined })).isEnterpriseInstall, true, 'a missing flag counts as org-wide');
+    assert.equal((await run({ enterprise: { id: 'E1' } })).isEnterpriseInstall, true);
+  });
+
+  test('revoke is proven only by revoked: true', async () => {
+    assert.deepEqual(await createAdminClient({ fetch: stub({ ok: true, revoked: true }).fetch, token: TOKEN }).revoke({ token: 'xoxb-qa-bot-token' }), { ok: true });
+    await assert.rejects(createAdminClient({ fetch: stub({ ok: true, revoked: false }).fetch, token: TOKEN }).revoke({ token: 'xoxb-qa-bot-token' }), (e) => e.unknown === true);
+  });
+
+  test('the secret and the code are sent in the Basic header and the form body, never the URL', async () => {
+    const { fetch, calls } = stub({ ok: true, app_id: 'A0QA', team: { id: 'T1' }, bot_user_id: 'U0BOT', access_token: 'xoxb-q', token_type: 'bot', scope: 'chat:write', is_enterprise_install: false, authed_user: { id: 'U1' } });
+    await createAdminClient({ fetch, token: TOKEN }).exchangeCode({ clientId: 'c1', clientSecret: SECRET, code: 'code-1', redirectUri: 'https://x.example/cb' });
+    const [{ url, init }] = calls;
+    assert.ok(!url.includes(SECRET) && !url.includes('code-1'));
+    assert.ok(!String(init.body).includes(SECRET), 'the secret is not in the body');
   });
 });
