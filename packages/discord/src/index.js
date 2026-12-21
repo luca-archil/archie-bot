@@ -166,16 +166,26 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       verify(headers, raw);
       let i;
       try { i = JSON.parse(raw.toString('utf8')); } catch { throw new NotFromDiscord('not JSON'); }
-      if (i?.type === 1) return { type: 1 };
+      // A signed test ping that names another application is not ours: refusing it makes Discord's endpoint check fail
+      // when the public key belongs to one application and the id to another, instead of looking healthy.
+      if (i?.type === 1) {
+        if (i.application_id !== undefined && i.application_id !== appId) throw new NotFromDiscord('another application');
+        return { type: 1 };
+      }
       const who = i?.member?.user?.id ?? i?.user?.id;
       if (i?.application_id !== appId || !i.id || !who) return null;
       const from = { surface: 'discord', workspaceId: '', externalUserId: who };
       if (i.type === 2 && i.data?.type === 1 && i.data.name === COMMAND.name) {
-        const said = i.data.options?.find((x) => x.name === 'text')?.value;
+        // Validly signed, but only what our own command declares is routed: no options, an empty list, or exactly one string option called text.
+        const { options } = i.data;
+        if (options !== undefined && (!Array.isArray(options) || options.length > 1)) return null;
+        const only = options?.[0];
+        if (only !== undefined && (!only || typeof only !== 'object' || Array.isArray(only) || only.name !== 'text' || typeof only.value !== 'string')) return null;
+        const said = only?.value;
         return remember({ kind: 'command', dedupeKey: `discord:command:${i.id}`, ...from, text: String(said ?? '').trim().slice(0, TEXT_IN) }, i.token);
       }
       const action = i.data?.custom_id;
-      if (i.type !== 3 || i.data.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
+      if (i.type !== 3 || i.data?.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
       return remember({ kind: 'press', dedupeKey: `discord:press:${i.id}`, ...from, action, message: { channelId: i.message.channel_id, messageId: i.message.id, card: true } }, i.token);
     },
     /** Only for what we ignore. The rest has three seconds to be answered, so that is done first. */

@@ -14,7 +14,7 @@ test('discord: only requests Discord signed in the last five minutes are read, a
   const at = Math.floor(Date.now() / 1000);
   const bad = {
     'another body': { ...good, body: good.body.replace('list', 'lust') },
-    'another time': { ...good, headers: { ...good.headers, 'x-signature-timestamp': String(at - 1) } },
+    'another time': { ...good, headers: { ...good.headers, 'x-signature-timestamp': String(Number(good.headers['x-signature-timestamp']) - 1) } },
     'another key': fake.sign(good.body, at, generateKeyPairSync('ed25519').privateKey),
     old: fake.sign(good.body, at - 301), early: fake.sign(good.body, at + 302),
     'no signature': { ...good, headers: {} }, 'half a signature': { ...good, headers: { ...good.headers, 'x-signature-ed25519': 'ab' } },
@@ -23,6 +23,25 @@ test('discord: only requests Discord signed in the last five minutes are read, a
   for (const [what, r] of Object.entries(bad)) await assert.rejects(receive(discord, r), NotFromDiscord, what);
   assert.throws(() => createDiscord({ ...fake, publicKey: 'abc' }), /DISCORD_PUBLIC_KEY/);
   await assert.rejects(receive(createDiscord({ ...fake, publicKey: null }), good), /no Discord public key/);
+});
+
+test('discord: a signed ping for another application is refused, a malformed signed request is ignored, not a crash', async () => {
+  const { fake, discord } = pair();
+  await assert.rejects(receive(discord, fake.sign(JSON.stringify({ type: 1, application_id: '999' }))), NotFromDiscord);
+  assert.deepEqual(await receive(discord, fake.sign(JSON.stringify({ type: 1 }))), { type: 1 }, 'a minimal signed ping is still answered');
+  const ours = fake.command('1', 'list');
+  const base = JSON.parse(ours.body);
+  const command = (options) => ({ type: 2, data: { type: 1, name: 'archie', options } });
+  for (const what of [
+    { type: 3, data: null }, { type: 3, data: 'x' }, command('x'), command({}), command([null]), command([[]]), command([1]),
+    command([{ name: 'text', value: true }]), command([{ name: 'text', value: { a: 1 } }]), command([{ name: 'text', value: 5 }]),
+    command(null), command([{ name: 'text' }]), command([{ name: 'text', value: 'a' }, { name: 'text', value: 7 }]), command([{ name: 'text', value: 'a' }, { name: 'text', value: 'b' }]), command([{ name: 'other', value: 'a' }]),
+  ]) {
+    // Not an error and not routed: nothing comes out for the router to act on.
+    assert.equal(await receive(discord, fake.sign(JSON.stringify({ ...base, ...what }))), null, JSON.stringify(what));
+  }
+  assert.equal((await receive(discord, fake.sign(JSON.stringify({ ...base, ...command([]) })))).text, '', 'no text given: an empty command, as before');
+  assert.equal(await receive(discord, fake.sign(JSON.stringify({ ...base, type: 3, data: null }))), null);
 });
 
 test('discord: commands and presses say who, what and where; other kinds and other apps are ignored', async () => {
