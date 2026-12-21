@@ -117,7 +117,7 @@ contain it.
 /archie connect
 ```
 
-archie sends a private link, in a direct message only. It works once, for 15 minutes. On that page you pick a tool
+archie sends a private link as a reply only you can see (a private reply to the command, with a direct message as fallback). It works once, for 15 minutes. On that page you pick a tool
 (a preset such as Linear, Notion or GitHub, or your own MCP server address) and choose which of your bots may use it.
 **Keys are never typed in chat.** They go on that page and are stored sealed.
 
@@ -136,6 +136,7 @@ What the card covers, exactly:
   ping anyone or hide anything; what is sent is the same call (the tool's name and its arguments).
 - **Allow once** allows at most one matching call. It can still go unsent: if the run ends, or the 10 minutes pass,
   before it is sent. The card then says it was not sent.
+- The 10 minutes start when archie records the request, not when the card arrives, so a late card can leave you less time.
 - **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.
 - Setting up a tool is not covered by the card: when a tool is connected, archie can already contact it with its
   credential to start up and list what it offers. The card guards the calls a bot makes with it.

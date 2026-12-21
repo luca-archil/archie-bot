@@ -26,17 +26,20 @@ record files. Where a value is a secret, it is written `<like-this>`.
 
 Run from a clean checkout of the commit you are releasing. `SETTINGS` and `RECORD` are your own files:
 
+Actions: `create`, `update`, `clear-pending`, `adopt`, `secrets` and `restore`. In the examples below, replace `ACTION` with
+exactly one of `create`, `update`, `clear-pending` or `adopt`; never type the choices together.
+
 ```sh
 # offline plan (reads nothing from Archil; takes the local record lock)
-node --use-system-ca deploy/archil-cli.js plan SETTINGS RECORD create|update|clear-pending|adopt
+node --use-system-ca deploy/archil-cli.js plan SETTINGS RECORD ACTION
 node --use-system-ca deploy/archil-cli.js plan SETTINGS RECORD restore BACKUP
 node --use-system-ca deploy/archil-cli.js plan SETTINGS RECORD secrets
 
 # run it, with the fingerprint the plan printed
-node --use-system-ca deploy/archil-cli.js create|update|clear-pending|adopt SETTINGS RECORD --confirm FINGERPRINT
+node --use-system-ca deploy/archil-cli.js ACTION SETTINGS RECORD --confirm FINGERPRINT
 node --use-system-ca deploy/archil-cli.js restore SETTINGS RECORD BACKUP --confirm FINGERPRINT
-node --use-system-ca deploy/archil-cli.js secrets SETTINGS RECORD --confirm FINGERPRINT           # hidden terminal prompt
-node --use-system-ca deploy/archil-cli.js secrets SETTINGS RECORD --form PORT --confirm FINGERPRINT # no terminal: a local form
+node --use-system-ca deploy/archil-cli.js secrets SETTINGS RECORD --confirm FINGERPRINT            # hidden terminal prompt
+node --use-system-ca deploy/archil-cli.js secrets SETTINGS RECORD --form PORT --confirm FINGERPRINT  # no terminal: web form
 
 # read only
 node --use-system-ca deploy/archil-cli.js status   SETTINGS RECORD
@@ -45,6 +48,10 @@ node --use-system-ca deploy/archil-cli.js diagnose SETTINGS RECORD IMAGE_ID
 
 `BACKUP` is a completed backup's name (a UTC timestamp like `2026-01-02T03-04-05-678Z`). The backup name or the
 `--form PORT` goes right after the record file, before `--confirm`. Without a terminal, `secrets` needs `--form`.
+
+**Prefer the hidden prompts on a local terminal.** The `--form` fallback serves plain HTTP on all IPv4 interfaces by default.
+The form code limits submissions but gives no transport encryption. Reach it only through the authenticated Spindle
+Preview's protected HTTPS entry, and keep the raw port off public or untrusted networks.
 
 **The first live create is not the end of setup.** It can pass its health check before any secrets are set. Signing in
 is enabled only by a separate, confirmed `secrets` action afterwards. Don't tell users archie is open until that is done.
@@ -72,8 +79,11 @@ Before any release, in this order:
 4. **Two members other than the runner confirm** the plan is safe, by fingerprint.
 5. **Check the channel and the last result** (day log, previous diagnose) so you don't run on top of something else.
 6. **Run it once** with `--confirm`. If it stops, don't rerun it blind: read the status first.
-7. **Check afterwards.** Read `status`: the serving image is the one you meant, the service answers its health check, and
-   the day log shows a clean start.
+7. **Check afterwards.** `status` gives the recorded image, the live app status and its address; it does not show which
+   image is serving. After an interrupted update the record can name the old image while the new one is serving. So use
+   `status` to find the app's origin, then check that its HTTPS `/healthz` returns `ok: true` and the
+   `x-archie-release` header of the image you intended (`diagnose` gives the expected release for a recorded image).
+   Then check the day log shows a clean start.
 8. **Hand it to the owner to try.** Don't release the next feature until they say it's good.
 
 How an update protects data, and what it does not:
@@ -85,7 +95,9 @@ How an update protects data, and what it does not:
   only thing `restore` accepts.
 - If the new start fails, the controller **tries** to put the old image and command back. That attempt, or its health
   check, can fail too. **Check the serving revision and health before you say it recovered.**
-- Putting the old image back does **not** reverse database migrations. Only a restore of a completed backup does.
+- Putting the old image back does **not** reverse database migrations. `restore` does not undo them on the running
+  database either: it restores a completed backup into a **separate recorded disk and database**, leaves the active
+  database alone, and does not switch the app to it.
 
 ## Rule-5 probe runs (security runs)
 
@@ -139,7 +151,8 @@ whole list.
 
 1. Work from the **record files**, not from a search of the account. Every ID comes from the record made at creation.
 2. Put the oldest and abandoned rehearsals first, and say which are still running on purpose.
-3. Preview: `node --use-system-ca deploy/archil-cleanup.js plan SETTINGS RECORD`. Read the services it will delete.
+3. Preview: `node --use-system-ca deploy/archil-cleanup.js plan SETTINGS RECORD`. The preview lists records, not a labeled
+   delete set. Find the recorded **keeper and app** rows: those are the only service slots apply can remove.
 4. Get two members other than the runner to confirm the fingerprint.
 5. Apply once: `node --use-system-ca deploy/archil-cleanup.js apply SETTINGS RECORD --confirm FINGERPRINT`.
 6. **Read back and record the retained IDs** (disks, database, images), and what was deleted, by ID.
@@ -150,6 +163,6 @@ Clean-up is not part of a security run.
 ## When something goes wrong
 
 - Stop. Don't retry the same action blind.
-- Read `status`, then `diagnose`, and save the output to notes.
+- Read `status`, then `diagnose`, and keep the raw output in a private file as described above, not in shared notes.
 - Report the exact message to the lead and the builder. Never fake a result.
 - A rehearsal that is "stuck" is not a reason to touch a resource that isn't in the record.
