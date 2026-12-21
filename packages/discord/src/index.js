@@ -149,7 +149,11 @@ export function createDiscord({ appId, publicKey, botToken, fetch = globalThis.f
       if (i?.application_id !== appId || !i.id || !who) return null;
       const from = { surface: 'discord', workspaceId: '', externalUserId: who };
       if (i.type === 2 && i.data?.type === 1 && i.data.name === COMMAND.name) {
-        const said = (Array.isArray(i.data.options) ? i.data.options : []).find((x) => x.name === 'text')?.value;
+        // Validly signed, but only what Discord's own shape allows is routed: options is an array of objects, and the text is a string.
+        const options = i.data.options ?? [];
+        if (!Array.isArray(options) || options.some((x) => !x || typeof x !== 'object' || Array.isArray(x))) return null;
+        const said = options.find((x) => x.name === 'text')?.value;
+        if (said !== undefined && typeof said !== 'string') return null;
         return remember({ kind: 'command', dedupeKey: `discord:command:${i.id}`, ...from, text: String(said ?? '').trim().slice(0, TEXT_IN) }, i.token);
       }
       const action = i.data?.custom_id;
