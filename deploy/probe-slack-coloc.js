@@ -1,6 +1,6 @@
 // Rule-5 probe for the Slack per-bot programs (receiver, sender, manager) as three separate users, step F. Run as root inside the real service
 // image on a rehearsal, with dummy files it makes itself in a folder of its own: it reads no vault, key, database or network, and removes its
-// folder. It logs check names and PASS or FAIL. Not wired into release.js yet: run by hand, `node deploy/probe-slack-coloc.js`, as root.
+// folder. It logs check names and PASS or FAIL. On a rehearsal it runs from release.js with ARCHIE_PROBE=slack-coloc (or by hand, `node deploy/probe-slack-coloc.js`, as root).
 import { spawn, spawnSync } from 'node:child_process';
 import { rmSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';

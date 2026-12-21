@@ -112,7 +112,7 @@ How to run it:
 1. Start from **fresh full-test settings**: a rehearsal namespace nobody has used, a **new record file**, the approved
    rehearsal operator key, and a separate **inert dummy runtime value and dummy backup key**. It refuses live mode and
    health-only mode. Keep the keeper off.
-2. Build the settings from a commit at or after the probe's merge, set `ARCHIE_PROBE=isolation`, and change nothing else
+2. Build the settings from a commit at or after the probe's merge, set `ARCHIE_PROBE=isolation` (or `ARCHIE_PROBE=slack-coloc` for the Slack per-bot co-location probe; exactly those values), and change nothing else
    that affects the start.
 3. Make the plan, get the lead's OK on the fingerprint, then create.
 4. **A nonzero exit after about 12 minutes is expected only if the app really reached the probe**: the probe never
