@@ -164,28 +164,36 @@ Clean-up is not part of a security run.
 
 *Applies once the gateway copy change (PR 121) is released. The `gateway_copy_ack` table doesn't exist before that.*
 
-**When:** an account deletion keeps retrying with "The gateway copy of the tokens has not been cleared yet" for more than
-a few minutes, and the web program is running normally. A running web program clears its own holds within seconds, so a
-stuck one belongs to a run that is no longer running: the launcher crashed, or the machine was replaced.
+**When:** an account deletion keeps retrying with "The gateway copy of the tokens has not been cleared yet", and the row
+that holds the person belongs to a run that has not cleared it. A running web program clears its own holds within
+seconds. A row that stays is from a run that did not stop cleanly (a launcher crash) or from a second run that is still
+alive. Decide which before anything else.
 
-This is a manual database change on the live app, done on purpose. A missing folder, or a machine with the same name,
-does not prove that another run's copy and key are gone, so nothing clears these rows automatically. A launcher crash
-therefore holds account deletions until an operator does this.
+**An old heartbeat, a restart of the service, or a missing folder is NOT proof that the run is gone.** Don't retire a
+row on any of those.
 
-1. **Find the rows that hold the person**, in the app database:
+This is a manual database change on the live app, on purpose: nothing in the code can tell that another run's copy and
+key are gone, so nothing clears these rows automatically. A launcher crash therefore holds account deletions until an
+operator does this.
+
+1. **Find the rows**, in the app database:
    `SELECT runtime, host, dir, beat_at, cardinality(holds) AS people FROM gateway_copy_ack ORDER BY beat_at;`
-   The current run's row has a recent `beat_at` (updated at least every 30 seconds). Rows with an old `beat_at` belong to
-   runs that are gone.
-2. **Make sure that run is stopped.** Its launcher must not be running anywhere (check the service's run history; if the
-   service was restarted or replaced, it is stopped). If it might still be running, **do nothing**: deleting its row
-   while it lives lets deletions finish while its copy can still be read.
-3. **Remove its folder** if it is still on this machine: the path in `dir` (a `gateway-pub` folder under a `gateway-`
-   temp folder). Its key lived only in that launcher's memory, so once the run is stopped the copy can't be read;
-   removing the folder makes that certain.
-4. **Delete exactly that row:** `DELETE FROM gateway_copy_ack WHERE runtime = '<runtime from step 1>';`
-   One row at a time, and never the current run's row. A live publisher whose row is removed removes its own copy and
-   stops writing, so a mistake fails safe, but don't rely on it.
-5. The waiting deletion finishes at its next retry.
+2. **Get proof for the exact run** you want to retire (its `runtime` id), each from the place that runs it:
+   - a. its launcher process has exited;
+   - b. its web process has exited;
+   - c. its gateway process has exited;
+   - d. its projection is gone: the file called `current` (and any `.next`) in its folder (`dir`, on the machine in `host`)
+     is removed. Remove it yourself if it is still there, then look again.
+
+   The run's own record of what it started (launcher log lines, the service's process list on that machine) is the
+   evidence. **If you can't show all four for that exact runtime, leave the hold in place.** Waiting is the safe choice:
+   an account deletion that waits loses nothing, while a hold removed too early lets a deleted person's token stay readable.
+3. **Only then delete exactly that row:** `DELETE FROM gateway_copy_ack WHERE runtime = '<runtime id>';`
+   One row, never the current run's row.
+4. The waiting deletion finishes at its next retry.
+
+Don't count on the program to protect you if you remove a live run's row. It does remove its own copy and stops writing,
+but the window before it notices is not safe, and this runbook makes no promise about it.
 
 ## When something goes wrong
 
