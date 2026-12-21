@@ -36,7 +36,7 @@ const needsProvisioner = `(u.sandbox_id IS NOT NULL OR u.profile_disk_id IS NOT 
       OR EXISTS (SELECT 1 FROM jsonb_each(l.runs) r WHERE (r.value)::numeric > extract(epoch FROM clock_timestamp()) * 1000))))`;
 
 /** Run under the worker's existing job claim. Connectors supply best-effort revokers. */
-export function createDeleteAccount({ db, provisioner, vault, discordVault = null, revokers = [], tell, ownershipError = OwnershipError, revokeTimeoutMs = REVOCATION_TIMEOUT_MS, log = () => {} }) {
+export function createDeleteAccount({ db, provisioner, vault, discordVault = null, revokers = [], tell, ownershipError = OwnershipError, revokeTimeoutMs = REVOCATION_TIMEOUT_MS, copyWaitMs = 45_000, copyPollMs = 500, log = () => {} }) {
   const query = (sql, params) => db.query(sql, params);
   return async (job, claim) => {
     const ids = [job.id, job.claim_id, job.user_id];
@@ -94,6 +94,18 @@ export function createDeleteAccount({ db, provisioner, vault, discordVault = nul
       const { rows: tokens } = await query('SELECT ref FROM discord_secrets WHERE user_id = $1', [job.user_id]);
       if (tokens.length && !discordVault) throw new Error('Discord vault unavailable for account deletion');
       for (const { ref } of tokens) { await claim.check(); await discordVault.delete(ref); }
+      // The gateway's own copy of those tokens: while any run of the web program may still hold this person's tokens in its copy (it records that
+      // before it writes, and clears it only when a later write that leaves them out is confirmed, or the run is retired), the account stays.
+      // A missing or old heartbeat is not read as "gone": only a cleared record is. The record is checked whether or not canonical token rows remain (an earlier unlink deletes those first). With no record at all, no copy was ever written.
+      {
+        for (let waited = 0; ; waited += copyPollMs) {
+          await claim.check();
+          const { rows: held } = await query('SELECT 1 FROM gateway_copy_ack WHERE $1::uuid = ANY(holds) LIMIT 1', [job.user_id]);
+          if (!held.length) break;
+          if (waited >= copyWaitMs) throw new Error('The gateway copy of the tokens has not been cleared yet');
+          await new Promise((resolve) => setTimeout(resolve, copyPollMs));
+        }
+      }
       await claim.check();
       const { rows: gone } = await query(
         `WITH owner AS (

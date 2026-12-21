@@ -38,14 +38,15 @@ test('separate users: the launcher refuses to start unless it is root, and says 
   await assert.rejects(prepare({ env: { ARCHIE_VAULT_FILE: '/a/keys.json', ARCHIE_DISCORD_FILE: '/a/d.json', ARCHIE_BACKUP_DIR: '/x' }, getuid: () => 0 }), /BACKUP_DIR/);
 });
 
-test('separate users: each program has its own user and group, only the gateway is missing the connector group, and none shares', async () => {
+test('separate users: every program has its own user; the gateway has its own group and no extra groups at all, web and worker share one main group', async () => {
   const { USERS, GROUPS } = await import('../deploy/isolate.js');
   const names = ['gateway', 'web', 'worker', 'supervisor'];
   assert.equal(new Set(names.map((n) => USERS[n].uid)).size, 4);
-  assert.equal(new Set(names.map((n) => USERS[n].gid)).size, 4);
-  assert.deepEqual(USERS.gateway.groups, [GROUPS.discord], 'the gateway reads the Discord vault and nothing else');
-  assert.deepEqual(USERS.supervisor.groups, []);
-  for (const n of ['web', 'worker']) assert.deepEqual([...USERS[n].groups].sort(), [GROUPS.discord, GROUPS.connector, GROUPS.data].sort());
+  assert.equal(new Set(names.map((n) => USERS[n].gid)).size, 3);
+  assert.equal(USERS.web.gid, GROUPS.app);
+  assert.equal(USERS.worker.gid, GROUPS.app);
+  assert.notEqual(USERS.gateway.gid, GROUPS.app);
+  for (const n of names) assert.deepEqual(USERS[n].groups, [], `${n}: the data disk ignores extra groups, so none are relied on`);
 });
 
 test('separate users: giving up root is proved (no way back, no capability), and a failure stops everything', async () => {
@@ -197,4 +198,46 @@ test('the day log is never written through a link', async () => {
     assert.equal(await readFile(target, 'utf8'), 'keep');
     assert.ok(said.length >= 1);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('separate users: the gateway gets the key and folder of web\'s copy and not the Discord vault; only web and the gateway get the key', async () => {
+  const { forApp } = await import('../deploy/start.js');
+  const env = { PATH: '/bin', ARCHIE_DISCORD_KEY: 'k1', ARCHIE_DISCORD_FILE: '/d/discord.json', ARCHIE_GATEWAY_KEY: 'k2', ARCHIE_GATEWAY_DIR: '/tmp/gw', ARCHIE_VAULT_KEY: 'k3' };
+  const gateway = forApp('gateway', env, [], true);
+  assert.deepEqual([gateway.ARCHIE_GATEWAY_KEY, gateway.ARCHIE_GATEWAY_DIR], ['k2', '/tmp/gw']);
+  assert.ok(!('ARCHIE_DISCORD_KEY' in gateway) && !('ARCHIE_DISCORD_FILE' in gateway) && !('ARCHIE_VAULT_KEY' in gateway));
+  assert.equal(forApp('web', env, [], true).ARCHIE_GATEWAY_KEY, 'k2');
+  assert.ok(!('ARCHIE_GATEWAY_KEY' in forApp('worker', env, [], true)), 'the worker cannot read the copy, so it does not get the key either');
+  assert.equal(forApp('web', env, [], true).ARCHIE_DISCORD_KEY, 'k1');
+  assert.equal(forApp('gateway', env, [], false).ARCHIE_DISCORD_KEY, 'k1', 'without separate users nothing changes');
+});
+
+test('both entrypoints (the image\'s and the hosted release) reach the one routine that makes the gateway folder and key, before root is given up and before any program starts', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const release = await readFile(new URL('../deploy/release.js', import.meta.url), 'utf8');
+  const start = await readFile(new URL('../deploy/start.js', import.meta.url), 'utf8');
+  for (const [name, source] of [['release.js', release], ['start.js', start]]) {
+    assert.match(source, /await prepare\(\{ env: process\.env \}\)/, `${name} prepares with the real environment, so what prepare sets reaches the programs`);
+    assert.ok(source.indexOf('await prepare(') < source.indexOf('start()'), `${name}: before the programs start`);
+  }
+  assert.ok(!/ARCHIE_GATEWAY_KEY\s*=\s*randomBytes|ARCHIE_GATEWAY_DIR\s*\?\?=/.test(start), 'one place makes them (isolate.js), not the launcher block as well');
+  const isolate = await readFile(new URL('../deploy/isolate.js', import.meta.url), 'utf8');
+  assert.match(isolate, /env\.ARCHIE_GATEWAY_DIR = parent;\s*env\.ARCHIE_GATEWAY_KEY = randomBytes\(32\)/, 'fresh at every start, replacing anything set outside');
+  assert.ok(!/rm\(/.test(isolate.slice(isolate.indexOf('async function preparePublication'))), 'nothing is cleared at a configured path: the parent is new');
+});
+
+test('the folder for the gateway\'s copy is only made under a path whose every folder is root\'s and cannot be changed by others', async () => {
+  const { mkdtemp, symlink, mkdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { requireTrusted } = await import('../deploy/isolate.js');
+  await assert.rejects(requireTrusted('relative/path'), /absolute/);
+  const base = await mkdtemp(join(tmpdir(), 'trusted-'));
+  try {
+    await mkdir(join(base, 'real'));
+    await symlink(join(base, 'real'), join(base, 'link'));
+    await assert.rejects(requireTrusted(join(base, 'link')), /link or file|not root's|others can change/, 'a link on the way');
+    await assert.rejects(requireTrusted(join(base, 'real')), /not root's/, 'a folder of an ordinary user on the way (this test runs as one)');
+  } finally { await rm(base, { recursive: true, force: true }); }
+  if (process.getuid() !== 0) await assert.rejects(requireTrusted('/mnt/archil/home'), /./, 'the data disk and the home disk are not root\'s');
 });

@@ -12,6 +12,38 @@ import { accountRoutes } from '../../../apps/web/src/api/account.js';
 import { createDeleteAccount } from '../../../apps/worker/src/steps/delete-account.js';
 import { createLimitNotifier, createLimitStep, quotaReset } from '../../../apps/worker/src/steps/limits.js';
 
+test('deletion waits while any run still holds the person in the gateway\'s copy, however old its heartbeat; a cleared record, a retired run or no record lets it go', async (t) => {
+  for (const [why, setup, ends, extra] of [
+    ['a run holds them and nothing clears it: the account stays', [['user'], '0 seconds'], false],
+    ['a run holds them and its heartbeat is old: still not read as gone', [['user'], '1 day'], false],
+    ['a run holds only someone else: it goes on', [['other'], '0 seconds'], true],
+    ['a run holds them and then a confirmed write leaves them out while it waits: it goes on', [['user', 'other'], '0 seconds'], 'cleared'],
+    ['a run holds them and is retired while it waits: it goes on', [['user'], '0 seconds'], 'retired'],
+    ['the person unlinked their apps first (no token rows left) but the copy still holds them: the account stays', [['user'], '0 seconds'], false, 'no tokens'],
+    ['no run ever wrote a copy: nothing to wait for', null, true],
+  ]) {
+    const f = await fixture(t);
+    if (extra !== 'no tokens') await f.rows("INSERT INTO discord_secrets (ref, user_id, state) VALUES ('tok-1', $1, 'active')", [f.user]);
+    await f.route(confirmation);
+    if (setup) await f.rows("INSERT INTO gateway_copy_ack (runtime, holds, beat_at) VALUES ('r1', $1::uuid[], now() - $2::interval)", [setup[0].map((who) => f[who]), setup[1]]);
+    const remove = createDeleteAccount({
+      db: f.db,
+      provisioner: { async settle() {}, async deleteUser() {} },
+      vault: { async delete() {} },
+      discordVault: { async delete() {} },
+      tell: async () => {},
+      copyWaitMs: 400,
+      copyPollMs: 20,
+    });
+    const later = ends === 'cleared' ? setTimeout(() => f.rows("UPDATE gateway_copy_ack SET holds = ARRAY[$1::uuid], confirmed_at = now() WHERE runtime = 'r1'", [f.other]), 120)
+      : ends === 'retired' ? setTimeout(() => f.rows("DELETE FROM gateway_copy_ack WHERE runtime = 'r1'"), 120) : null;
+    await remove(await f.take(), claim).catch(() => {}); // a refusal to finish is put back for another try, not thrown
+    clearTimeout(later);
+    assert.equal((await f.rows('SELECT 1 FROM users WHERE id = $1', [f.user])).length, ends ? 0 : 1, why);
+    assert.equal((await f.rows('SELECT 1 FROM users WHERE id = $1', [f.other])).length, 1, `${why}: the other person is untouched`);
+  }
+});
+
 async function fixture(t) {
   const db = await openTestDb();
   t.after(() => db.close());

@@ -2,6 +2,7 @@ import { allowList, loadConfig, stopWithLauncher } from '@archie/core';
 import { connectRuntime, dbError } from '@archie/db';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
+import { createPublisher } from './projection.js';
 import { createWeb } from './server.js';
 
 stopWithLauncher();
@@ -15,7 +16,7 @@ const db = await connectRuntime(config.databaseUrl, {
   log('database unavailable', dbError(err));
   process.exit(1);
 });
-const { vault, provisioner, onboarding, connections, discordApps, relay } = await createMachines({ config, env, db, log, serves: true });
+const { vault, discordVault, provisioner, onboarding, connections, discordApps, relay } = await createMachines({ config, env, db, log, serves: true });
 
 const server = createWeb({
   db, origin, log,
@@ -31,6 +32,9 @@ const server = createWeb({
 const sweepApps = () => discordApps?.sweep().catch((err) => log('discord token sweep failed', dbError(err)));
 sweepApps();
 setInterval(sweepApps, 10 * 60_000).unref();
+// With separate users the gateway does not read the Discord vault: it reads this copy (see projection.js).
+const publisher = env.ARCHIE_GATEWAY_DIR && env.ARCHIE_GATEWAY_KEY && discordVault ? createPublisher({ dir: `${env.ARCHIE_GATEWAY_DIR}/gateway-pub`, key: env.ARCHIE_GATEWAY_KEY, db, vault: discordVault, log }) : null;
+publisher?.start();
 server.listen(config.web.port, config.host, () => {
   process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js
   console.log(`web listening on :${server.address().port} for ${origin}`);
@@ -38,4 +42,5 @@ server.listen(config.web.port, config.host, () => {
   if (provisioner && !provisioner.approved) console.log("Claude sign-in is off: the sandbox image in use hasn't passed the step 4 gate");
   if (!vault) console.log('own API keys are off: set ARCHIE_VAULT_KEY and ARCHIE_VAULT_FILE');
 });
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(async () => { await db.close(); process.exit(0); }); server.closeAllConnections(); });
+// The gateway copy is removed before its record is, and both before the database is closed.
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(async () => { await publisher?.stop(); await db.close(); process.exit(0); }); server.closeAllConnections(); });

@@ -3,10 +3,10 @@
 // database or network. It logs check names and PASS or FAIL, nothing else, and removes its folder.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, chownSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { GROUPS, USERS, prepare } from './isolate.js';
+import { GATEWAY_PUB, GROUPS, USERS, prepare } from './isolate.js';
 
 const ISOLATE = new URL('./isolate.js', import.meta.url).href;
 const DROP = new URL('./drop.js', import.meta.url).pathname;
@@ -21,6 +21,8 @@ export async function runProbe({ env, log }) {
   const vault = join(dir, 'vault.json');
   const discord = join(dir, 'discord-keys.json');
   const backups = join(dir, 'backups');
+  let pubParent; // the gateway's folder is made by prepare() on local disk, never on the data disk
+  let pub;
   try {
     mkdirSync(backups, { recursive: true });
     writeFileSync(vault, 'dummy-connector');
@@ -28,61 +30,63 @@ export async function runProbe({ env, log }) {
     writeFileSync(join(backups, 'old.sql'), 'dummy');
     writeFileSync(join(backups, 'old.log'), 'dummy');
     chmodSync(dir, 0o755);
-    const groupChecks = [];
-    await prepare({ env: { ARCHIE_VAULT_FILE: vault, ARCHIE_DISCORD_FILE: discord }, getuid: () => 0 });
+    const prepared = { ARCHIE_VAULT_FILE: vault, ARCHIE_DISCORD_FILE: discord };
+    await prepare({ env: prepared, getuid: () => 0 });
+    pubParent = prepared.ARCHIE_GATEWAY_DIR;
+    pub = join(pubParent, GATEWAY_PUB);
+    check('prepare made the gateway folder and a key of its own', !!pubParent && pubParent.startsWith(tmpdir()) && Buffer.from(prepared.ARCHIE_GATEWAY_KEY ?? '', 'base64').length === 32);
     const st = (p) => { const s = statSync(p); return { uid: s.uid, gid: s.gid, mode: s.mode & 0o7777 }; };
-    check('the data disk keeps owners', st(vault).uid === USERS.web.uid && st(discord).gid === GROUPS.discord);
+    check('the data disk keeps owners', st(vault).uid === USERS.web.uid && st(discord).gid === GROUPS.app && st(vault).gid === GROUPS.app);
     check('the data disk keeps modes', st(vault).mode === 0o640 && st(dir).mode === 0o771);
     check('earlier backups and logs belong to the worker after the hand-over', st(join(backups, 'old.sql')).uid === USERS.worker.uid && st(join(backups, 'old.log')).uid === USERS.worker.uid);
 
-    // One child per user, started the real way: root, then drop() as that user, then one action. Nothing but its exit code is read.
-    const as = (name, code) => spawnSync(process.execPath, ['--input-type=module', '-e',
-      `import { drop, USERS } from '${ISOLATE}'; await drop(USERS['${name}']); const fs = await import('node:fs'); ${code}`], { timeout: 20_000 }).status;
-    const read = (name, file) => as(name, `try { fs.readFileSync(${JSON.stringify(file)}); process.exit(0); } catch { process.exit(1); }`) === 0;
-    const write = (name, file) => as(name, `try { fs.writeFileSync(${JSON.stringify(file)}, 'x'); process.exit(0); } catch { process.exit(1); }`) === 0;
-    groupChecks.push(check('gateway reads the Discord vault', read('gateway', discord)));
-    groupChecks.push(check('gateway does not read the connector vault', !read('gateway', vault)));
-    groupChecks.push(check('web reads both vaults', read('web', discord) && read('web', vault)));
-    groupChecks.push(check('worker reads both vaults', read('worker', discord) && read('worker', vault)));
-    groupChecks.push(check('gateway does not write the data directory', !write('gateway', join(dir, 'g'))));
-    groupChecks.push(check('worker writes the data directory', write('worker', join(dir, 'w'))));
-    // When a group-based check failed, say why, and repeat the same three on the local disk as a control. Notes are not checks: they only
-    // explain a FAIL (the error code the dropped program saw, and whether the same set-up works where groups are always honoured).
-    if (!groupChecks.every(Boolean)) {
-      const why = (name, op, file) => {
-        const code = op === 'read' ? `fs.readFileSync(${JSON.stringify(file)})` : `fs.writeFileSync(${JSON.stringify(file)}, 'x')`;
-        const r = spawnSync(process.execPath, ['--input-type=module', '-e',
-          `import { drop, USERS } from '${ISOLATE}'; await drop(USERS['${name}']); const fs = await import('node:fs'); try { ${code}; console.log('ok'); } catch (e) { console.log(e.code ?? 'error'); }`], { timeout: 20_000, encoding: 'utf8' });
-        return String(r.stdout ?? '').trim() || 'none';
-      };
-      const note = (label, base) => {
-        log(`probe: note ${label}: gateway reads Discord vault -> ${why('gateway', 'read', join(base, 'discord-keys.json'))}; worker reads Discord vault -> ${why('worker', 'read', join(base, 'discord-keys.json'))}; worker reads connector vault -> ${why('worker', 'read', join(base, 'vault.json'))}; worker writes directory -> ${why('worker', 'write', join(base, 'w2'))}`);
-      };
-      note('data disk', dir);
-      // The layout that does not need extra groups: a file or folder whose group is the program's own main group.
-      const prim = (base) => {
-        const f = join(base, 'main-gid.txt'); const d = join(base, 'main-gid-dir');
-        writeFileSync(f, 'dummy'); chmodSync(f, 0o640); chownSync(f, 0, USERS.gateway.gid);
-        mkdirSync(d); chmodSync(d, 0o770); chownSync(d, 0, USERS.worker.gid);
-        log(`probe: note main-group access in ${base === dir ? 'data disk' : 'local disk'}: gateway reads a file of its main group -> ${why('gateway', 'read', f)}; worker writes a folder of its main group -> ${why('worker', 'write', join(d, 'x'))}; owner (web) reads its own 0600 file -> ${(() => { const o = join(base, 'own.txt'); writeFileSync(o, 'dummy'); chmodSync(o, 0o600); chownSync(o, USERS.web.uid, USERS.web.gid); return why('web', 'read', o); })()}`);
-      };
-      prim(dir);
-      const local = join(tmpdir(), `archie-probe-ctl-${randomBytes(4).toString('hex')}`);
-      try {
-        mkdirSync(local, { recursive: true });
-        writeFileSync(join(local, 'vault.json'), 'dummy-connector');
-        writeFileSync(join(local, 'discord-keys.json'), 'dummy-discord');
-        chmodSync(local, 0o755);
-        await prepare({ env: { ARCHIE_VAULT_FILE: join(local, 'vault.json'), ARCHIE_DISCORD_FILE: join(local, 'discord-keys.json') }, getuid: () => 0 });
-        note('control, local disk', local);
-        prim(local);
-      } catch { log('probe: note control, local disk: could not be set up'); } finally { rmSync(local, { recursive: true, force: true }); }
-    }
+    // One child per user, started the real way: root, then drop() as that user, then one action. A refusal only counts as one when the
+    // child saw EACCES or EPERM from the action itself: a child that could not start, did not drop, was killed or timed out is 'broken'.
+    const J = JSON.stringify;
+    const spawnAs = (name, body) => spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import { drop, USERS } from '${ISOLATE}'; await drop(USERS['${name}']); const fs = await import('node:fs'); const refused = (e) => process.exit(e?.code === 'EACCES' || e?.code === 'EPERM' ? 13 : 1); ${body}`], { timeout: 20_000, encoding: 'utf8' });
+    const outcome = (r) => (r.error || r.signal || r.status === null ? 'broken' : r.status === 0 ? 'ok' : r.status === 13 ? 'denied' : 'broken');
+    const as = (name, code) => spawnAs(name, code).status;
+    const doit = (name, act) => outcome(spawnAs(name, `try { ${act}; process.exit(0); } catch (e) { refused(e); }`));
+    const yes = (o) => o === 'ok';
+    const no = (o) => o === 'denied';
+    const read = (name, file) => doit(name, `fs.readFileSync(${J(file)})`);
+    const write = (name, file) => doit(name, `fs.writeFileSync(${J(file)}, 'x')`);
+    const list = (name, folder) => doit(name, `fs.readdirSync(${J(folder)})`);
+    // The layout relies on user and main group only (the data disk ignores extra groups): web and worker share a main group, the gateway has its own.
+    check('gateway does not read the Discord vault', no(read('gateway', discord)));
+    check('gateway does not read the connector vault', no(read('gateway', vault)));
+    check('web reads both vaults', yes(read('web', discord)) && yes(read('web', vault)));
+    check('worker reads both vaults', yes(read('worker', discord)) && yes(read('worker', vault)));
+    check('gateway does not write the data directory', no(write('gateway', join(dir, 'g'))));
+    check('worker writes the data directory', yes(write('worker', join(dir, 'w'))));
+    check('web writes the data directory', yes(write('web', join(dir, 'x'))));
+    // What the vault code does: a new file in the folder, given to the program's own main group, renamed over the old one.
+    const swap = (name, file) => doit(name, `const t = ${J(file + '.pending-write')}; fs.writeFileSync(t, 'x', { mode: 0o640 }); fs.chownSync(t, process.getuid(), process.getgid()); fs.chmodSync(t, 0o640); fs.renameSync(t, ${J(file)})`);
+    check('web replaces a vault file by rename and the other program still reads it', yes(swap('web', discord)) && yes(read('worker', discord)) && yes(read('web', discord)));
+    check('worker replaces a vault file by rename and web still reads it', yes(swap('worker', vault)) && yes(read('web', vault)) && yes(read('worker', vault)));
+    check('the gateway still cannot read a vault file after it was replaced', no(read('gateway', discord)) && no(read('gateway', vault)));
+
+    // The gateway's folder (projection.js): web's, with the gateway's main group, mode 0710, under a parent that is root's, made by prepare() itself.
+    const known = join(pub, 'current');
+    const publish = (name) => doit(name, `const t = ${J(join(pub, '.next'))}; fs.rmSync(t, { force: true }); fs.writeFileSync(t, 'dummy-' + process.getuid(), { mode: 0o644 }); fs.chmodSync(t, 0o644); fs.renameSync(t, ${J(known)})`);
+    const text = (name, file) => spawnAs(name, `try { process.stdout.write(fs.readFileSync(${J(file)}, 'utf8')); } catch { process.exit(1); }`);
+    check('the gateway folder is web\'s, in the gateway\'s group, closed to others, and its parent is root\'s', st(pub).uid === USERS.web.uid && st(pub).gid === USERS.gateway.gid && st(pub).mode === 0o710 && st(pubParent).uid === 0 && st(pubParent).mode === 0o755);
+    check('web publishes a file there by staging and rename', yes(publish('web')));
+    check('the gateway reads it by its known name', text('gateway', known).stdout === `dummy-${USERS.web.uid}`);
+    check('the gateway cannot list the folder', no(list('gateway', pub)));
+    check('the gateway cannot write, replace or stage anything there', no(write('gateway', known)) && no(write('gateway', join(pub, 'g'))) && no(publish('gateway')));
+    check('the worker cannot read the file, list the folder or write there', no(read('worker', known)) && no(list('worker', pub)) && no(write('worker', join(pub, 'w'))) && no(publish('worker')));
+    check('the supervisor and the image user cannot read the published file', no(read('supervisor', known)) && no(read('node', known)));
+    // Beside the folder, in its parent: each of the three moves is tried on its own and must be refused by the permissions.
+    const meddle = (name) => [`fs.renameSync(${J(pub)}, ${J(pub + '-x')})`, `fs.rmdirSync(${J(pub)})`, `fs.mkdirSync(${J(join(pubParent, 'extra'))})`].map((act) => doit(name, act));
+    check('neither the worker nor web nor the gateway can move, remove or add beside the folder in its parent', ['worker', 'web', 'gateway'].every((who) => meddle(who).every(no)));
+    check('after all that web can still publish and the gateway still reads the new copy', yes(publish('web')) && text('gateway', known).stdout === `dummy-${USERS.web.uid}`);
     check('a dropped program cannot get root or any capability back', as('gateway', `let back = false; try { process.setuid(0); back = true; } catch {} const s = fs.readFileSync('/proc/self/status', 'utf8'); process.exit(back || /^Cap(Eff|Prm|Inh):\\s*[0-9a-f]*[1-9a-f]/m.test(s) ? 1 : 0);`) === 0);
 
-    check('gateway does not write the Discord vault file', !write('gateway', discord));
-    check('worker does not write the connector vault file', !write('worker', vault));
-    check('worker does not write the Discord vault file', !write('worker', discord));
+    check('gateway does not write the Discord vault file', no(write('gateway', discord)));
+    check('worker does not write the connector vault file', no(write('worker', vault)));
+    check('worker does not write the Discord vault file', no(write('worker', discord)));
     // The supplementary groups after the drop are exactly the listed ones, no others from root.
     for (const name of ['gateway', 'web', 'worker']) {
       const want = [...USERS[name].groups].sort((x, y) => x - y).join(',');
@@ -97,9 +101,9 @@ export async function runProbe({ env, log }) {
       check('an idle worker process for the environment check started', up && !!target.pid);
       if (up && target.pid) {
         const environ = `/proc/${target.pid}/environ`;
-        check('control: a worker process can read its own program\'s environment', read('worker', environ));
-        check('the gateway cannot read the worker\'s environment', !read('gateway', environ));
-        check('the web program cannot read the worker\'s environment', !read('web', environ));
+        check('control: a worker process can read its own program\'s environment', yes(read('worker', environ)));
+        check('the gateway cannot read the worker\'s environment', no(read('gateway', environ)));
+        check('the web program cannot read the worker\'s environment', no(read('web', environ)));
       }
     } finally { target.kill('SIGKILL'); }
 
@@ -116,6 +120,7 @@ export async function runProbe({ env, log }) {
     check('the probe ran without an error', false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    if (pubParent) rmSync(pubParent, { recursive: true, force: true });
   }
   return results.length > 0 && results.every(Boolean);
 }

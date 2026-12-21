@@ -44,16 +44,17 @@ export const GATEWAY_ENV = [
   'ARCHIE_ALLOWED_PEOPLE', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_WATCH_PEOPLE', 'ARCHIE_EFFORT', 'ARCHIE_MODEL', 'ARCHIE_MAX_MACHINES',
   'ARCHIE_PROFILE_WRITES', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIL_REGION',
   'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'SLACK_SIGNING_SECRET', 'SLACK_BOT_TOKEN',
-  'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY', 'DISCORD_BOT_TOKEN', 'ARCHIE_DISCORD_KEY', 'ARCHIE_DISCORD_FILE',
+  'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY', 'DISCORD_BOT_TOKEN', 'ARCHIE_DISCORD_KEY', 'ARCHIE_DISCORD_FILE', 'ARCHIE_GATEWAY_DIR', 'ARCHIE_GATEWAY_KEY',
 ];
 // With separate users every program gets a list; web and worker use most of the system, so theirs is by family of names.
 const FAMILY = /^(ARCHIE_|ARCHIL_|SLACK_|DISCORD_|ANTHROPIC_|CLAUDE_)/;
 export const forApp = (name, env, more = [], separate = false) => {
   if (name !== 'gateway') {
     if (!separate) return Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'ARCHIE_ISOLATED'));
-    return Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || FAMILY.test(k) || more.includes(k)) && !k.startsWith('ARCHIE_SEPARATE') && k !== 'ARCHIE_ISOLATED' && v !== undefined));
+    return Object.fromEntries(Object.entries(env).filter(([k, v]) => (k !== 'ARCHIE_GATEWAY_KEY' || name === 'web') && (GATEWAY_ENV.includes(k) || FAMILY.test(k) || more.includes(k)) && !k.startsWith('ARCHIE_SEPARATE') && k !== 'ARCHIE_ISOLATED' && v !== undefined));
   }
-  const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || more.includes(k)) && v !== undefined));
+  // With separate users the gateway does not get the Discord vault's key or place: it reads web's copy.
+  const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || more.includes(k)) && v !== undefined && !(separate && (k === 'ARCHIE_DISCORD_KEY' || k === 'ARCHIE_DISCORD_FILE'))));
   if (env.ARCHIL_API_KEY) own.ARCHIL_API_KEY = 'set-in-the-launcher'; // only its being set is looked at
   return own;
 };
@@ -255,7 +256,7 @@ export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs 
     // Each takes a free port, on this machine only, and says which one when it is up.
     const child = launch(separate ? DROP : file, separate ? [name, file] : [], {
       env: { ...forApp(name, env, gatewayEnv, separate), ...(!separate && env.ARCHIE_E2E_FAKE_ISOLATION === 'yes' && env.NODE_ENV !== 'production' ? { ARCHIE_ISOLATED: 'proven' } : {}), // the end-to-end run only, never hosted (the image sets NODE_ENV=production)
-      ...(separate ? { ARCHIE_VAULT_GROUP: String(GROUPS.connector), ARCHIE_DISCORD_GROUP: String(GROUPS.discord) } : {}), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
+      ...(separate ? { ARCHIE_VAULT_GROUP: String(GROUPS.app), ARCHIE_DISCORD_GROUP: String(GROUPS.app) } : {}), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
       ...(saveLog ? { stdio: ['inherit', 'pipe', 'pipe', 'ipc'] } : {}),
     });
     if (saveLog) {
@@ -304,7 +305,10 @@ function unavailable(res, status = 503) {
 const target = (url) => (/^\/(slack|discord)\//.test(url) ? 'gateway' : 'web');
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  if (isolated(process.env)) await prepare({ env: process.env });
+  if (isolated(process.env)) {
+    // prepare() also makes the gateway's folder and the key for its copy of the Discord tokens, fresh for this run (given to web and the gateway only).
+    await prepare({ env: process.env });
+  }
   else if (process.getuid?.() === 0 && process.env.NODE_ENV === 'production') await drop(USERS.node); // the image only (it sets NODE_ENV); a root shell running the end-to-end suite stays as it is // the image starts as root: without separate users it runs as it always did
   const service = start();
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, service.stop);
