@@ -32,8 +32,11 @@ const RED = [220, 20, 20], GREEN = [20, 200, 20], BLUE = [20, 20, 220], WHITE = 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 /** The colour of the output at x, y is near `want` (JPEG is not exact). */
 function near(out, x, y, want) {
-  const { data, width } = require('pngjs').PNG.sync.read(out.png);
+  const { data, width, height } = require('pngjs').PNG.sync.read(out.png);
+  assert.deepEqual([width, height], [512, 512]);
+  assert.ok(x >= 0 && x < width && y >= 0 && y < height, `no pixel at ${x},${y}`); // a sample off the canvas would pass the colour test
   const got = [...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3)];
+  assert.equal(got.length, 3);
   assert.ok(got.every((v, i) => Math.abs(v - want[i]) < 40), `at ${x},${y}: ${got}, not ${want}`);
 }
 
