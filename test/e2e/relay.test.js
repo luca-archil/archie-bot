@@ -48,7 +48,8 @@ const newRun = async (who, bot, seconds) => {
 async function runWithGrant(seconds = 90, who = SAM, bot = 'notes') {
   const run = await newRun(who, bot, seconds);
   const ids = await idOf(who, bot);
-  const minted = await grants().mint({ userId: ids.user, botId: ids.bot, runId: run.id, connectionId: await connectionOf(ids.user) });
+  const claimId = (await w.db.query('SELECT claim_id FROM runs WHERE id = $1', [run.id])).rows[0].claim_id; // the claim the worker holds (a grant belongs to it)
+  const minted = await grants().mint({ userId: ids.user, botId: ids.bot, runId: run.id, connectionId: await connectionOf(ids.user), claimId });
   assert.ok(minted, 'a grant for a running run');
   return { run: run.id, token: minted.token, ids };
 }
@@ -192,16 +193,16 @@ scenario('RL11 what the card shows is what is sent: long or secret-looking calls
   assert.deepEqual(w.providers.tool.calls.slice(before2).map((c) => c.arguments), [args], 'what was approved is what was sent');
 });
 
-scenario('RL12 a bot has at most 3 calls waiting; the next is refused and nothing is sent', { needs }, async () => {
+scenario('RL12 a run has at most one call waiting; the next is refused and nothing is sent', { needs }, async () => {
   const { token, run } = await runWithGrant();
   const before2 = w.providers.tool.calls.length;
-  const waiting = [1, 2, 3].map((n) => call(token, { title: `t${n}`, body: 'b' }));
-  await until(async () => (await approvals(run)).length === 3, 'three calls to be waiting');
-  const fourth = await (await call(token, { title: 't4', body: 'b' })).json();
-  assert.ok(fourth.error || fourth.result?.isError, 'the fourth is refused with plain words');
-  assert.equal((await approvals(run)).length, 3, 'no fourth row');
+  const waiting = call(token, { title: 't1', body: 'b' });
+  await until(async () => (await approvals(run)).length === 1, 'one call to be waiting');
+  const second = await (await call(token, { title: 't2', body: 'b' })).json();
+  assert.ok(second.error || second.result?.isError, 'the second is refused with plain words');
+  assert.equal((await approvals(run)).length, 1, 'no second row');
   await finishRun(run);
-  await Promise.allSettled(waiting);
+  await Promise.allSettled([waiting]);
   assert.equal(w.providers.tool.calls.length, before2, 'nothing was sent');
 });
 
