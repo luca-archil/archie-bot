@@ -64,6 +64,7 @@ CREATE TABLE slack_managed_steps (
 INSERT INTO slack_managed_steps (action, from_state, to_state, outcome) VALUES
   ('create', 'creating', 'awaiting_install_approval', 'created'),
   ('create', 'creating', 'create_unknown', 'unknown'),
+  ('create', 'creating', 'create_unknown', 'refused'),
   ('create', 'creating', 'retired', 'proven_absent'),
   ('update', 'awaiting_install_approval', 'awaiting_install_approval', 'updated'),
   ('update', 'active', 'active', 'updated'),
@@ -400,7 +401,7 @@ BEGIN
     RAISE EXCEPTION 'slack managed: the child changed under this operation' USING ERRCODE = '40001';
   END IF;
   SELECT n.* INTO i FROM slack_managed_approvals a JOIN slack_managed_intents n ON n.id = a.intent_id WHERE a.id = b.approval_id;
-  IF NOT coalesce((p_to_state = c.state AND p_outcome IN ('unknown', 'failed_before_send', 'refused') AND NOT (i.action = 'create' AND p_outcome = 'unknown'))
+  IF NOT coalesce((p_to_state = c.state AND p_outcome IN ('unknown', 'failed_before_send', 'refused') AND NOT (i.action = 'create' AND p_outcome IN ('unknown', 'refused')))
       OR (c.fenced_at IS NOT NULL AND i.action = 'request_install' AND p_to_state = c.state AND p_outcome = 'installed')
       OR EXISTS (SELECT 1 FROM slack_managed_steps s WHERE s.action = i.action AND s.from_state = c.state AND s.to_state = p_to_state AND s.outcome = p_outcome), false) THEN
     RAISE EXCEPTION 'slack managed: % cannot go from % to % with %', i.action, c.state, p_to_state, p_outcome USING ERRCODE = '42501';

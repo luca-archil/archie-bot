@@ -465,6 +465,7 @@ test('a lost checkpoint is abandoned: a create must then be proven before anythi
     const owner = await db.user(); const bot = await db.bot(owner);
     const begin = await db.start(owner, bot, { key: 'lost' });
     assert.equal((await db.finish(begin, 'creating', 1, 'unknown', 'creating')).code, '42501');
+    assert.equal((await db.finish(begin, 'creating', 1, 'refused', 'creating')).code, '42501', 'a refusal may still have written');
     assert.ok((await db.finish(begin, 'creating', 1, 'unknown', 'create_unknown')).rows);
     assert.equal((await db.create(owner, bot, { key: 'lost' })).code, '23505');
 
