@@ -43,7 +43,8 @@ test('manifest: optional redirect must be https on the route host', () => {
 });
 
 test('manifest: digest follows name, description, route, host and revision, not key order', () => {
-  const d = (o) => manifestDigest(buildManifest(o));
+  const d = (o) => manifestDigest(JSON.parse(JSON.stringify(buildManifest(o))), { revision: o.revision, templateVersion: MANIFEST_TEMPLATE_VERSION });
+  assert.throws(() => manifestDigest(buildManifest(base())), TypeError, 'never digested without its revision');
   const ref = d(base());
   assert.match(ref, /^[0-9a-f]{64}$/);
   assert.equal(d(base()), ref);

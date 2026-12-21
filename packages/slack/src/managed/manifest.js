@@ -55,8 +55,6 @@ export function buildManifest(input) {
     },
   };
   if (redirectUrl !== undefined) manifest.oauth_config.redirect_urls = [redirect(redirectUrl, routeHost)];
-  // Slack's manifest has no field for the revision, so it rides along unseen (not enumerable, not in JSON) and only the digest uses it.
-  Object.defineProperty(manifest, 'revision', { value: revision, enumerable: false });
   return manifest;
 }
 
@@ -69,9 +67,12 @@ export function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
-/** sha256 hex over the canonical JSON, plus the revision when the manifest came from buildManifest. */
-export function manifestDigest(manifest) {
-  const rev = Object.getOwnPropertyDescriptor(manifest, 'revision')?.value;
-  const body = rev === undefined ? canonicalJson(manifest) : `${canonicalJson(manifest)}#r${rev}`;
-  return createHash('sha256').update(body).digest('hex');
+/**
+ * sha256 hex over the canonical JSON of the manifest as stored, with the revision and template version recorded beside it
+ * (Slack's manifest has no field for them).
+ * @param {object} manifest  @param {{ revision: number, templateVersion: number }} record
+ */
+export function manifestDigest(manifest, { revision, templateVersion } = {}) {
+  for (const n of [revision, templateVersion]) if (!Number.isSafeInteger(n) || n < 1) throw new TypeError('revision and templateVersion must be positive integers');
+  return createHash('sha256').update(canonicalJson({ manifest, revision, templateVersion })).digest('hex');
 }

@@ -375,7 +375,11 @@ END
 $f$;
 CREATE FUNCTION slack_managed_fence_user() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $f$
 BEGIN
-  IF TG_OP = 'DELETE' OR NEW.deleting_at IS NOT NULL THEN PERFORM slack_managed_fence(NULL, OLD.id); END IF;
+  IF TG_OP = 'DELETE' THEN
+    PERFORM slack_managed_fence(NULL, OLD.id);
+    RETURN OLD; -- this one runs BEFORE DELETE, where returning NULL would silently keep the account
+  END IF;
+  IF NEW.deleting_at IS NOT NULL THEN PERFORM slack_managed_fence(NULL, OLD.id); END IF;
   RETURN NULL;
 END
 $f$;

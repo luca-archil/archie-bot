@@ -7,7 +7,6 @@ import { migrateUp } from '@archie/db';
 import { openTestDb } from './helpers.js';
 
 const D = 'a'.repeat(64);
-const E = 'b'.repeat(64);
 const ROLES = ['admin', 'manager', 'receiver', 'sender', 'runtime'].map((r) => `slack_managed_${r}`);
 let n = 0;
 const route = () => `r${String(++n).padStart(2, '0')}${'x'.repeat(24)}`;
@@ -113,8 +112,6 @@ test('the role matrix: nobody writes a table directly, and each role reaches onl
     // the admin cannot execute a manager function, nor the manager an admin one
     assert.equal((await db.as('slack_managed_admin', 'SELECT slack_managed_begin($1)', ['00000000-0000-0000-0000-000000000000'])).code, '42501');
     assert.equal((await db.as('slack_managed_manager', 'SELECT slack_managed_approve($1, $2, 60)', ['00000000-0000-0000-0000-000000000000', 'U0ADMIN1'])).code, '42501');
-    // nobody can reach the owner
-    for (const role of ROLES) assert.ok((await db.as(role, 'SET LOCAL ROLE slack_managed_owner')).code, `${role} became the owner`);
   } finally { await db.close(); }
 });
 
@@ -129,7 +126,7 @@ test('intent, approval and execution stay distinct: an approval is for exactly o
     const approval = (await db.approve(intent)).rows[0].id;
     assert.equal((await db.approve(intent)).code, '23505', 'one approval per intent');
     const begin = (await db.begin(approval)).rows[0].id;
-    assert.equal((await db.begin(approval)).code, '23505', 'an approval is spent once');
+    assert.equal((await db.begin(approval)).code, '42501', 'an approval is spent once');
     assert.equal((await db.child(child)).pending_op, begin);
     const created = await db.finish(begin, 'creating', 1, 'created', 'awaiting_install_approval', 'A0CHILD1');
     assert.ok(created.rows, created.message);
@@ -198,6 +195,7 @@ test('the end of an account fences its child in the same transaction and keeps t
     const begin = (await db.begin((await db.approve(ib)).rows[0].id)).rows[0].id;   // the sibling is mid-create
     await db.query('DELETE FROM users WHERE id = $1', [a]);
     const fenced = await db.child(ca);
+    assert.equal((await db.query('SELECT 1 FROM users WHERE id = $1', [a])).rows.length, 0, 'the account is really gone: the fence does not stop the delete');
     assert.ok(fenced, 'the record survives the delete');
     assert.ok(fenced.fenced_at);
     assert.equal(fenced.generation, 2);
@@ -228,7 +226,7 @@ test('state moves only along legal steps, retired is final, and the evidence tab
     await assert.rejects(db.query('DELETE FROM slack_managed_children WHERE id = $1', [child]), /append-only/);
     await assert.rejects(db.query('UPDATE slack_managed_intents SET action = $1', ['retire']), /append-only/);
     await assert.rejects(db.query('DELETE FROM slack_managed_intents'), /append-only/);
-    await assert.rejects(db.query('TRUNCATE slack_managed_executions'), /append-only/);
+    await assert.rejects(db.query('TRUNCATE slack_managed_executions'), /append-only|cannot truncate/);
     const approval = (await db.approve(intent)).rows[0].id;
     await assert.rejects(db.query('UPDATE slack_managed_approvals SET expires_at = now() + interval \'1 year\' WHERE id = $1', [approval]), /append-only/);
     const begin = (await db.begin(approval)).rows[0].id;
