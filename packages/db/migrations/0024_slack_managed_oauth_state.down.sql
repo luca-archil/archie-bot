@@ -7,6 +7,7 @@ BEGIN
   IF NOT v_super AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'slack_managed_owner') AND NOT pg_has_role(current_user, 'slack_managed_owner', 'USAGE') THEN
     EXECUTE format('GRANT slack_managed_owner TO %I', current_user);
     PERFORM set_config('archie.lent_0024', 'yes', true);
+    IF NOT pg_has_role(current_user, 'slack_managed_owner', 'USAGE') THEN RAISE EXCEPTION 'slack managed: the migrator cannot use the owner role'; END IF;
   END IF;
 END
 $lend$;
@@ -49,8 +50,9 @@ BEGIN
 END
 $f$;
 DO $p$ BEGIN EXECUTE format('ALTER FUNCTION slack_managed_finish(uuid, text, integer, text, text, text, jsonb) SET search_path TO %I, pg_temp', current_schema()); END $p$;
-DROP FUNCTION slack_managed_begin_install(text, uuid);
+DROP FUNCTION slack_managed_begin_install(text, uuid, text, text, text);
 DROP FUNCTION slack_managed_issue_state(uuid, text, integer, uuid);
+DROP FUNCTION slack_managed_abandon_known(uuid, text);
 DROP FUNCTION slack_managed_begin_at(uuid, text, integer, text);
 DROP FUNCTION slack_managed_retiring(uuid);
 DROP TABLE slack_managed_install_links;

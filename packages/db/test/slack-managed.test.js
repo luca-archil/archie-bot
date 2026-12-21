@@ -111,7 +111,7 @@ test('the role matrix: nobody writes a table directly, and each role reaches onl
       }
     }
     const exec = {
-      admin: ['put_icon', 'request_intent', 'approve', 'login_isolated', 'issue_state'], manager: ['begin', 'finish', 'reconcile', 'release_slot', 'abandon', 'login_isolated', 'begin_install', 'begin_at'],
+      admin: ['put_icon', 'request_intent', 'approve', 'login_isolated', 'issue_state'], manager: ['begin', 'finish', 'reconcile', 'release_slot', 'abandon', 'login_isolated', 'begin_install', 'begin_at', 'abandon_known'],
       receiver: ['login_isolated'], sender: ['login_isolated'], runtime: ['login_isolated'],
     };
     const { rows: fns } = await db.query(`SELECT p.oid::regprocedure::text AS sig, p.proname FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.proname LIKE 'slack_managed_%'`);

@@ -19,10 +19,10 @@ export async function issueState({ db, childId, approvalId, ttlSeconds = STATE_T
 }
 
 /** Spends the state and writes the checkpoint of the approval it was issued for. @returns {Promise<{ begin: string, approvalId: string }>} throws StateError */
-export async function beginInstall({ db, state, childId }) {
+export async function beginInstall({ db, state, childId, environment, workspaceId, managerAppId }) {
   if (typeof state !== 'string' || state.length < 16 || state.length > 128) throw new StateError('replayed_code');
   try {
-    const { rows } = await db.query('SELECT slack_managed_begin_install($1, $2) AS r', [hash(state), childId]);
+    const { rows } = await db.query('SELECT slack_managed_begin_install($1, $2, $3, $4, $5) AS r', [hash(state), childId, environment, workspaceId, managerAppId]);
     const r = rows[0].r;
     if (r?.begin) return { begin: r.begin, approvalId: r.approval };
     throw new StateError(typeof r?.reason === 'string' ? r.reason : 'not_approved');

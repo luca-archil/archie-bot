@@ -200,14 +200,14 @@ test('the install: only exactly the approved one activates, and a state is used 
     assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'wrong_workspace' });
     // that attempt spent the approval and its token was revoked: nothing was stored, and a replay needs a new approval
     assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'replayed_code' });
-    assert.equal(w.fake.tokens.size, 0);
+    assert.equal(w.fake.tokens.size, 1, 'a token of another workspace is not revoked on our own say-so: it is recorded as cleanup pending');
     assert.equal((await w.child(b.childId)).state, 'verifying_install');
     assert.equal((await w.child(b.childId)).pending_op, null);
     const again = await w.link(b);
     assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'replayed_code' }); // the state was spent too
     assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: again.state, code: w.code(b) }), { ok: true, state: 'active', live: true });
     assert.equal(w.installs.length, 1);
-    assert.equal(w.fake.tokens.size, 1);
+    assert.equal(w.fake.tokens.size, 2);
     assert.equal((await w.child(b.childId)).state, 'active');
   } finally { await w.close(); }
 });
@@ -230,7 +230,7 @@ test('every way an install can be wrong is refused, by name, its token revoked, 
       assert.equal((await w.child(b.childId)).state, 'verifying_install', reason);
     }
     assert.equal(w.installs.length, 0);
-    assert.equal(w.fake.tokens.size, 0, 'every token Slack issued for a refused install was revoked');
+    assert.equal(w.fake.tokens.size, 2, 'a verified token that fails a policy check is revoked; the wrong-workspace and org-wide ones are left, cleanup pending');
     // a state for a different child, one that ran out, a code Slack refuses, and no approval at all
     const d = await w.verifying();
     const other = await w.verifying();
@@ -460,11 +460,20 @@ test('a created app id is recorded before secrets can fail, a failed record keep
     // the first write itself fails: the id Slack gave is still kept
     const c = await w.bot();
     await w.request(c, 'create');
-    let failed = false;
-    const flaky = w.managerWith({ db: { query: async (sql, p) => { if (!failed && /slack_managed_finish/.test(sql)) { failed = true; throw new Error('db down'); } return w.mgr.query(sql, p); } } });
+    const flaky = w.managerWith({ db: { query: async (sql, p) => { if (/slack_managed_finish/.test(sql)) throw new Error('db down'); return w.mgr.query(sql, p); } } });
     const r2 = await flaky.runOnce({ action: 'create' });
     assert.equal(r2.outcome.result, 'unknown');
-    assert.ok((await w.child(r2.outcome.childId)).app_id, 'the app id was kept');
+    const kept = await w.child(r2.outcome.childId);
+    assert.ok(kept.app_id && kept.state === 'create_unknown' && kept.pending_op === null, 'the app id was kept in one statement');
+    assert.equal(await w.manager.reconcile(r2.outcome.childId), 'found');
+    assert.equal((await w.child(r2.outcome.childId)).state, 'awaiting_install_approval');
+    // a first write that committed but lost its reply is found by its receipt, and the secrets are still stored
+    const d = await w.bot();
+    await w.request(d, 'create');
+    const lossy = w.managerWith({ db: { query: async (sql, p) => { const r = await w.mgr.query(sql, p); if (/slack_managed_finish/.test(sql)) throw new Error('lost'); return r; } } });
+    const r3 = await lossy.runOnce({ action: 'create' });
+    assert.equal(r3.outcome.result, 'done');
+    assert.equal(w.stored.filter((x) => x.childId === r3.outcome.childId).length, 1);
   } finally { await w.close(); }
 });
 
@@ -480,6 +489,34 @@ test('an artwork write that does not land leaves the last confirmed icon registe
     const c = await w.child(b.childId);
     assert.equal(c.manifest_revision, 2);
     assert.equal(c.icon_digest, null, 'the icon was not confirmed, so none is registered');
+  } finally { await w.close(); }
+});
+
+test('a manager of another scope cannot spend the state or the approval; a fenced child gets no live token; an unreadable receipt revokes nothing', async () => {
+  const w = await world();
+  try {
+    const b = await w.verifying();
+    const other = createManager({ db: w.mgr, admin: w.fake.admin, environment: 'dev', workspaceId: WS, managerAppId: 'A0OTHER1', log: () => {}, storeInstall: async () => {}, commitInstall: async () => {}, credentials: async () => ({ clientId: 'x.y', clientSecret: 'z' }) });
+    assert.equal((await other.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) })).reason, 'not_approved');
+    assert.equal(w.fake.requests.filter((q) => q.method === 'oauth.v2.access').length, 0);
+    assert.equal((await w.raw.query('SELECT count(*)::int AS n FROM slack_managed_oauth_states')).rows[0].n, 1, 'the state is still there for the right manager');
+    const unreadable = w.managerWith({ db: { query: async (sql, p) => { if (/slack_managed_finish/.test(sql)) { await w.mgr.query(sql, p); throw new Error('lost'); } if (/FROM slack_managed_executions e JOIN/.test(sql)) throw new Error('read failed'); return w.mgr.query(sql, p); } } });
+    assert.deepEqual(await unreadable.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'unknown' });
+    assert.equal(w.fake.tokens.size, 1, 'nothing was revoked');
+    assert.equal(w.staged.length, 1, 'the token stays staged');
+    // after the crash, recovery publishes it, because the database says the install is active
+    const staged = w.staged[0];
+    const rec = w.managerWith({ stagedInstalls: async () => w.staged.map((x) => ({ childId: x.childId, attempt: x.attempt })) });
+    assert.deepEqual(await rec.recoverInstalls(), { published: 1, pending: 0 });
+    assert.equal(w.installs.at(-1).attempt, staged.attempt);
+    // a fenced child's staged token is not made live
+    const c = await w.verifying();
+    const before = w.installs.length;
+    const fencing = w.managerWith({ db: { query: async (sql, p) => { const r = await w.mgr.query(sql, p); if (/slack_managed_finish/.test(sql)) await w.raw.query('UPDATE slack_managed_children SET fenced_at = now() WHERE id = $1', [c.childId]); return r; } } });
+    const res = await fencing.verifyInstall({ childId: c.childId, state: c.state, code: w.code(c) });
+    assert.deepEqual([res.ok, res.live], [true, false]);
+    assert.equal(w.installs.length, before, 'the token of a child fenced after activation is not made live');
+    assert.equal(w.staged.length, 1, 'it stays staged, so a retire can still uninstall it');
   } finally { await w.close(); }
 });
 

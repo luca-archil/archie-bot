@@ -6,14 +6,17 @@
 -- the handover at the end needs it). It is arranged first and given back last. If it cannot be arranged, the migration stops: there is no
 -- half-set-up state with a ready marker that promises grants that are not there.
 DO $lend$
-DECLARE v_super boolean; v_ready boolean;
+DECLARE v_super boolean;
 BEGIN
   SELECT rolsuper INTO v_super FROM pg_roles WHERE rolname = current_user;
-  SELECT ready INTO v_ready FROM slack_managed_meta;
   PERFORM set_config('archie.lent_0024', 'no', true);
-  IF v_ready AND NOT v_super AND NOT pg_has_role(current_user, 'slack_managed_owner', 'USAGE') THEN
+  -- decided from the catalogs alone: the ready marker itself belongs to the owner and cannot be read before the role is usable
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'slack_managed_owner') AND NOT v_super AND NOT pg_has_role(current_user, 'slack_managed_owner', 'USAGE') THEN
     EXECUTE format('GRANT slack_managed_owner TO %I', current_user);
     PERFORM set_config('archie.lent_0024', 'yes', true);
+    IF NOT pg_has_role(current_user, 'slack_managed_owner', 'USAGE') OR NOT pg_has_role(current_user, 'slack_managed_owner', 'MEMBER') THEN
+      RAISE EXCEPTION 'slack managed: the migrator cannot use the owner role (needs INHERIT), so 0024 cannot hand over its objects';
+    END IF;
   END IF;
 END
 $lend$;
@@ -79,13 +82,35 @@ BEGIN
 END
 $f$;
 
+-- manager: a create whose result could not be recorded, but whose app id Slack gave: abandon the operation and keep the id, in one statement.
+CREATE FUNCTION slack_managed_abandon_known(p_begin uuid, p_app_id text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE b slack_managed_executions%ROWTYPE; c slack_managed_children%ROWTYPE; v_exec uuid;
+BEGIN
+  IF p_app_id IS NULL OR p_app_id !~ '^[A-Z0-9]{3,32}$' THEN RAISE EXCEPTION 'slack managed: not an app id' USING ERRCODE = '22023'; END IF;
+  SELECT * INTO b FROM slack_managed_executions WHERE id = p_begin AND kind = 'begin';
+  IF NOT FOUND THEN RAISE EXCEPTION 'slack managed: no such operation' USING ERRCODE = '42501'; END IF;
+  SELECT * INTO c FROM slack_managed_children WHERE id = b.child_id FOR UPDATE;
+  IF c.pending_op IS DISTINCT FROM p_begin OR c.state <> 'creating' OR c.app_id IS NOT NULL THEN RAISE EXCEPTION 'slack managed: that operation is not a pending create' USING ERRCODE = '40001'; END IF;
+  INSERT INTO slack_managed_executions (child_id, approval_id, kind, generation, state_from, state_to, provider_write_possible, outcome, app_id, receipt)
+    VALUES (c.id, b.approval_id, 'result', b.generation, c.state, 'create_unknown', true, 'unknown', p_app_id, '{}'::jsonb) RETURNING id INTO v_exec;
+  UPDATE slack_managed_children SET state = 'create_unknown', app_id = p_app_id, pending_op = NULL WHERE id = c.id;
+  RETURN v_exec;
+END
+$f$;
+
 -- manager: the install callback's first step. Spends the state (raises 'replayed_code' if there is none), and in the same transaction checks
 -- that the approval it was issued for is still unspent, current and for the manifest the child has registered, and writes the checkpoint.
 -- Returns {"begin": <operation id>, "approval": <approval id>} or {"reason": "expired_state" | "wrong_app" | "not_approved" | "wrong_manifest"} (the state is spent either way).
-CREATE FUNCTION slack_managed_begin_install(p_hash text, p_child uuid)
+CREATE FUNCTION slack_managed_begin_install(p_hash text, p_child uuid, p_env text, p_workspace text, p_manager_app text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE s slack_managed_oauth_states%ROWTYPE; c slack_managed_children%ROWTYPE; a slack_managed_approvals%ROWTYPE; v_exec uuid;
 BEGIN
+  -- a manager of another environment, workspace or app spends nothing: neither the state nor the approval
+  SELECT * INTO c FROM slack_managed_children WHERE id = p_child;
+  IF NOT FOUND OR c.environment <> p_env OR c.workspace_id <> p_workspace OR c.manager_app_id <> p_manager_app THEN
+    RETURN jsonb_build_object('reason', 'not_approved');
+  END IF;
   DELETE FROM slack_managed_oauth_states WHERE state_hash = p_hash RETURNING * INTO s;
   IF s.state_hash IS NULL THEN RAISE EXCEPTION 'replayed_code' USING ERRCODE = '42501'; END IF;
   IF s.expires_at <= now() THEN RETURN jsonb_build_object('reason', 'expired_state'); END IF;
@@ -146,7 +171,7 @@ DO $path$
 DECLARE f text;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure::text FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace
-           AND p.proname IN ('slack_managed_issue_state', 'slack_managed_begin_install', 'slack_managed_retiring', 'slack_managed_begin_at', 'slack_managed_finish') LOOP
+           AND p.proname IN ('slack_managed_issue_state', 'slack_managed_begin_install', 'slack_managed_retiring', 'slack_managed_begin_at', 'slack_managed_finish', 'slack_managed_abandon_known') LOOP
     EXECUTE format('ALTER FUNCTION %s SET search_path TO %I, pg_temp', f, current_schema());
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
   END LOOP;
@@ -162,13 +187,14 @@ BEGIN
   IF v_ready THEN
     EXECUTE format('GRANT CREATE ON SCHEMA %I TO slack_managed_owner', current_schema());
     GRANT EXECUTE ON FUNCTION slack_managed_issue_state(uuid, text, integer, uuid) TO slack_managed_admin;
-    GRANT EXECUTE ON FUNCTION slack_managed_begin_install(text, uuid), slack_managed_begin_at(uuid, text, integer, text) TO slack_managed_manager;
+    GRANT EXECUTE ON FUNCTION slack_managed_begin_install(text, uuid, text, text, text), slack_managed_begin_at(uuid, text, integer, text), slack_managed_abandon_known(uuid, text) TO slack_managed_manager;
     GRANT SELECT ON slack_managed_install_links TO slack_managed_manager;
     ALTER TABLE slack_managed_oauth_states OWNER TO slack_managed_owner;
     ALTER TABLE slack_managed_install_links OWNER TO slack_managed_owner;
     ALTER FUNCTION slack_managed_begin_at(uuid, text, integer, text) OWNER TO slack_managed_owner;
     ALTER FUNCTION slack_managed_issue_state(uuid, text, integer, uuid) OWNER TO slack_managed_owner;
-    ALTER FUNCTION slack_managed_begin_install(text, uuid) OWNER TO slack_managed_owner;
+    ALTER FUNCTION slack_managed_begin_install(text, uuid, text, text, text) OWNER TO slack_managed_owner;
+    ALTER FUNCTION slack_managed_abandon_known(uuid, text) OWNER TO slack_managed_owner;
     ALTER FUNCTION slack_managed_retiring(uuid) OWNER TO slack_managed_owner;
     EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM slack_managed_owner', current_schema());
   END IF;
