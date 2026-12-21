@@ -528,9 +528,11 @@ test('a deletion during the credential read stops the exchange; a deletion durin
     const b = await w.verifying();
     const fence = () => w.raw.query('UPDATE slack_managed_children SET fenced_at = now() WHERE id = $1', [b.childId]);
     const slow = w.managerWith({ credentials: async () => { await fence(); return { clientId: 'x.y', clientSecret: 'z' }; } });
+    const sent = () => w.fake.requests.filter((q) => q.method === 'oauth.v2.access').length;
+    const before = sent();
     const r = await slow.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) });
     assert.deepEqual([r.ok, r.reason], [false, 'child_changed']);
-    assert.equal(w.fake.requests.filter((q) => q.method === 'oauth.v2.access').length, 0, 'no code was sent for a deleted account');
+    assert.equal(sent(), before, 'an approval that lapsed sends no code');
     // publication: the store's commit lets a fence through; the manager withdraws and does not report live
     const c = await w.verifying();
     const withdrawn = [];
@@ -558,6 +560,17 @@ test('an approval that expires during the credential read sends nothing; a lost 
   try {
     assert.throws(() => createManager({ db: w.mgr, admin: w.fake.admin, environment: 'dev', workspaceId: WS, managerAppId: undefined }), /managerAppId/);
     await assert.rejects(beginInstall({ db: w.mgr, state: 'x'.repeat(40), childId: '00000000-0000-0000-0000-000000000000' }), /not_approved|reason/);
+    // a receipt that cannot be read after the commit withdraws nothing
+    const e = await w.verifying();
+    let committed = 0; const gone = [];
+    const blind = w.managerWith({
+      commitInstall: async () => { committed++; },
+      discardInstall: async (x) => { gone.push(x.childId); },
+      db: { query: async (sql, p) => { if (committed && /e.kind = 'result' AND e.outcome = 'installed'/.test(sql)) throw new Error('read failed'); return w.mgr.query(sql, p); } },
+    });
+    const bl = await blind.verifyInstall({ childId: e.childId, state: e.state, code: w.code(e) });
+    assert.deepEqual([bl.ok, bl.live], [true, false]);
+    assert.deepEqual(gone, [], 'a valid token is not withdrawn because a read failed');
     // recovery abandons a create while Slack's reply is in flight: the late reply still keeps the id
     const g = await w.bot();
     await w.request(g, 'create');
@@ -572,9 +585,11 @@ test('an approval that expires during the credential read sends nothing; a lost 
     let lapsed = false;
     const slow = w.managerWith({ credentials: async () => { lapsed = true; return { clientId: 'x.y', clientSecret: 'z' }; },
       db: { query: async (sql, p) => w.mgr.query(lapsed ? sql.replace('a.expires_at > now()', "a.expires_at > now() + interval '1000 years'") : sql, p) } });
+    const exchanges = () => w.fake.requests.filter((q) => q.method === 'oauth.v2.access').length;
+    const before = exchanges();
     const r = await slow.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) });
     assert.deepEqual([r.ok, r.reason], [false, 'child_changed']);
-    assert.equal(w.fake.requests.filter((q) => q.method === 'oauth.v2.access').length, 0, 'no code was sent for a deleted account');
+    assert.equal(exchanges(), before, 'an approval that lapsed sends no code');
     // publication: the store's commit lets a fence through; the manager withdraws and does not report live
     const c = await w.verifying();
     const withdrawn = [];

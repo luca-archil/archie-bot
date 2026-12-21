@@ -328,9 +328,10 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
     for (let i = 0; i < 2 && !acknowledged; i++) {
       // A write that committed and lost its reply looks like a failure: whatever it returned, the database is read afterwards.
       try { await commitInstall({ childId, attempt, generation: first.generation, appId: first.app_id, approvalId }); acknowledged = true; } catch { /* read, then maybe tried again */ }
-      const now = await read().catch(() => undefined);
-      if (now === undefined) break; // unknown: nothing is withdrawn on a guess, and nothing is reported live
-      if (!(await current(now).catch(() => false))) {
+      let verdict; // true: still ours and live-able; false: the database says it is not; undefined: could not be read
+      try { const now = await read(); verdict = await current(now); } catch { verdict = undefined; }
+      if (verdict === undefined) { log(`manager: the state of ${childId} could not be read after its token was published; nothing is withdrawn`); return false; } // retried by recoverInstalls
+      if (!verdict) {
         // fenced or changed: whatever the store holds for this attempt, live or not, is withdrawn
         if (discardInstall) { try { await discardInstall({ childId, attempt }); } catch { log(`manager: a token published across a fence for ${childId} could not be withdrawn`); } }
         log(`manager: the install of ${childId} was fenced while its token was published; withdrawn`);
