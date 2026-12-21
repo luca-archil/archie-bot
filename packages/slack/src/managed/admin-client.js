@@ -6,7 +6,11 @@
 // No message holds a token, a secret or a response body.
 
 const HOST = 'https://slack.com/api/';
-const METHODS = Object.freeze(['apps.manifest.create', 'apps.manifest.update', 'apps.manifest.delete', 'apps.manifest.validate', 'oauth.v2.access', 'auth.revoke']);
+const METHODS = Object.freeze(['apps.manifest.create', 'apps.manifest.update', 'apps.manifest.delete', 'apps.manifest.validate', 'oauth.v2.access', 'auth.revoke', 'auth.test']);
+// Only these Slack error names mean "nothing happened". Any other name (fatal_error, internal_error, service_unavailable, ...) may follow a write.
+const DEFINITE = new Set(['invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive', 'not_allowed_token_type', 'missing_scope', 'name_taken',
+  'app_not_found', 'invalid_manifest', 'invalid_arguments', 'invalid_arg_name', 'invalid_form_data', 'invalid_post_type', 'invalid_code', 'bad_client_secret', 'bad_redirect_uri',
+  'invalid_client_id', 'code_already_used', 'ratelimited', 'access_denied', 'no_permission', 'team_access_not_granted', 'invalid_app_id']);
 const TIMEOUT_MS = 15_000;
 const RETRY_CAP = 30;
 const NAME = /^[a-z0-9_]{1,64}$/;
@@ -51,8 +55,11 @@ export function createAdminClient({ fetch: doFetch, token, timeoutMs = TIMEOUT_M
     if (res.status >= 500) throw failure('unknown', 'server_error');
     let json;
     try { json = await res.json(); } catch { throw failure('unknown', 'not_json'); }
-    if (!json || typeof json !== 'object') throw failure('unknown', 'not_json');
-    if (json.ok !== true) throw failure('refused', typeof json.error === 'string' && NAME.test(json.error) ? json.error : 'refused');
+    if (!json || typeof json !== 'object' || typeof json.ok !== 'boolean') throw failure('unknown', 'not_json');
+    if (json.ok !== true) {
+      const name = typeof json.error === 'string' && NAME.test(json.error) ? json.error : 'unnamed';
+      throw failure(DEFINITE.has(name) ? 'refused' : 'unknown', name);
+    }
     return json;
   }
 
@@ -62,7 +69,7 @@ export function createAdminClient({ fetch: doFetch, token, timeoutMs = TIMEOUT_M
   return Object.freeze({
     async createApp({ manifest }) {
       const j = await call('apps.manifest.create', { body: { manifest: manifestText(manifest) } });
-      const out = { appId: str(j.app_id, 'app_id'), oauthAuthorizeUrl: typeof j.oauth_authorize_url === 'string' ? j.oauth_authorize_url : null };
+      const out = { appId: str(j.app_id, 'app_id') };
       // Not enumerable: JSON.stringify, spread, console.log and error text never show it.
       Object.defineProperty(out, 'credentials', { enumerable: false, value: Object.freeze({
         clientId: str(j.credentials?.client_id, 'credentials'), clientSecret: str(j.credentials?.client_secret, 'credentials'), signingSecret: str(j.credentials?.signing_secret, 'credentials'),
@@ -72,7 +79,8 @@ export function createAdminClient({ fetch: doFetch, token, timeoutMs = TIMEOUT_M
     async updateApp({ appId, manifest }) { await call('apps.manifest.update', { body: { app_id: appId, manifest: manifestText(manifest) } }); return { ok: true }; },
     async deleteApp({ appId }) { await call('apps.manifest.delete', { body: { app_id: appId } }); return { ok: true }; },
     async validateManifest({ manifest }) { await call('apps.manifest.validate', { body: { manifest: manifestText(manifest) } }); return { ok: true }; },
-    /** Slack documents no way to set an app's icon through its API. Refused until one is established and named here. */
+    /** Not established for the manager's credential: the manager refuses an approved icon before its first change while this is false. */
+    canSetIcon: false,
     async setIcon() { throw failure('refused', 'icon_unsupported'); },
     async exchangeCode({ clientId, clientSecret, code, redirectUri }) {
       const j = await call('oauth.v2.access', {
@@ -81,13 +89,26 @@ export function createAdminClient({ fetch: doFetch, token, timeoutMs = TIMEOUT_M
       });
       const out = {
         ok: true, appId: str(j.app_id, 'app_id'), teamId: str(j.team?.id, 'team'), botUserId: str(j.bot_user_id, 'bot_user_id'),
-        scopes: String(j.scope ?? '').split(',').filter(Boolean), isEnterpriseInstall: j.is_enterprise_install === true, installerUserId: str(j.authed_user?.id, 'user'),
+        scopes: String(j.scope ?? '').split(',').filter(Boolean), installerUserId: str(j.authed_user?.id, 'user'),
+        // Anything but an explicit `false` is treated as an organization-wide install, and any user credential or scope as not bot-only.
+        isEnterpriseInstall: j.is_enterprise_install !== false || (j.enterprise !== null && j.enterprise !== undefined),
+        botOnly: j.token_type === 'bot' && !j.authed_user?.access_token && !String(j.authed_user?.scope ?? '') && !j.authed_user?.token_type,
         userScopes: String(j.authed_user?.scope ?? '').split(',').filter(Boolean),
       };
       Object.defineProperty(out, 'botToken', { enumerable: false, value: str(j.access_token, 'token') });
       return out;
     },
-    async revoke({ token: botToken }) { await call('auth.revoke', { auth: `Bearer ${str(botToken, 'token')}`, form: {} }); return { ok: true }; },
+    /** `revoked: true` is the only proof a token is gone; anything else is not. */
+    async revoke({ token: botToken }) {
+      const j = await call('auth.revoke', { auth: `Bearer ${str(botToken, 'token')}`, form: {} });
+      if (j.revoked !== true) throw failure('unknown', 'not_revoked');
+      return { ok: true };
+    },
+    /** What Slack says a bot token belongs to, for checking an install independently of the exchange. */
+    async authTest({ token: botToken }) {
+      const j = await call('auth.test', { auth: `Bearer ${str(botToken, 'token')}`, form: {} });
+      return { teamId: str(j.team_id, 'team'), botUserId: str(j.user_id, 'user'), isEnterpriseInstall: j.is_enterprise_install !== false };
+    },
     /** Whether an app made for this route exists. Slack documents no lookup, so the real client never proves anything. */
     async findApp() { throw failure('unknown', 'lookup_unsupported'); },
   });

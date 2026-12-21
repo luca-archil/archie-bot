@@ -22,6 +22,7 @@ export async function consumeState({ db, state }) {
   if (typeof state !== 'string' || state.length < 16 || state.length > 128) throw new StateError('replayed_code');
   try {
     const { rows } = await db.query('SELECT slack_managed_consume_state($1) AS child', [hash(state)]);
+    if (!rows[0].child) throw new StateError('expired_state'); // ran out, or the child is no longer allowed to install
     return { childId: rows[0].child };
   } catch (e) {
     const reason = /expired_state/.test(e.message) ? 'expired_state' : /replayed_code/.test(e.message) ? 'replayed_code' : null;

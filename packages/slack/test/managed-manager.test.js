@@ -26,7 +26,12 @@ async function world() {
     db: w.mgr, admin: w.fake.admin, environment: 'dev', workspaceId: WS, managerAppId: MGR, log: () => {},
     storeCredentials: async (x) => { w.stored.push(x); },
     storeInstall: async (x) => { w.installs.push(x); },
-    botToken: async () => 'xoxb-fake-for-revoke',
+    botToken: async () => w.installs.at(-1)?.botToken ?? null,
+    credentials: async (childId) => { const x = w.stored.find((q) => q.childId === childId); return x ? { clientId: x.credentials.clientId, clientSecret: x.credentials.clientSecret } : null; },
+  });
+  w.managerWith = (over) => createManager({
+    db: w.mgr, admin: w.fake.admin, environment: 'dev', workspaceId: WS, managerAppId: MGR, log: () => {},
+    storeCredentials: async (x) => { w.stored.push(x); }, storeInstall: async (x) => { w.installs.push(x); }, botToken: async () => w.installs.at(-1)?.botToken ?? null, ...over,
   });
   w.child = async (id) => (await raw.query('SELECT * FROM slack_managed_children WHERE id = $1', [id])).rows[0];
   w.bot = async () => {
@@ -59,10 +64,7 @@ async function world() {
     const appId = (await w.child(b.childId)).app_id;
     return { ...b, state, appId };
   };
-  w.exchange = async (b) => {
-    const s = w.fake.secretsOf(b.appId);
-    return createAdminClient({ fetch: w.fake.fetch }).exchangeCode({ clientId: s.clientId, clientSecret: s.clientSecret, code: w.fake.code(b.appId) });
-  };
+  w.code = (b) => w.fake.code(b.appId);
   return w;
 }
 
@@ -72,7 +74,7 @@ test('the admin client: fixed host, no redirects, named outcomes, secrets out of
   const manifest = buildManifest({ persona: { name: 'Helper', description: 'Answers questions' }, routeHost: 'archie.example.com', routeId: 'r'.repeat(26), revision: 1 });
   const made = await client.createApp({ manifest });
   assert.match(made.appId, /^A0FAKE/);
-  assert.deepEqual(Object.keys(made).sort(), ['appId', 'oauthAuthorizeUrl']); // credentials are not enumerable
+  assert.deepEqual(Object.keys(made).sort(), ['appId']); // credentials are not enumerable
   assert.ok(!JSON.stringify(made).includes(made.credentials.clientSecret) && !String(made.credentials.signingSecret).includes('[object'));
   assert.ok(made.credentials.clientSecret);
   assert.deepEqual(fake.requests.map((r) => [r.method, r.hasAuth]), [['apps.manifest.create', true]]);
@@ -90,6 +92,11 @@ test('the admin client: fixed host, no redirects, named outcomes, secrets out of
   assert.ok(fake.requests.every((r) => r.path.startsWith('/api/')));
   assert.throws(() => createAdminClient({}), /fetch is required/);
   await assert.rejects(createAdminClient({ fetch: fake.fetch }).deleteApp({ appId: 'A0FAKE01' }), /no configuration token/);
+  for (const name of ['fatal_error', 'internal_error', 'something_new']) {
+    const e = await outcome({ slack: name }, create);
+    assert.deepEqual([e.unknown, e.refused], [true, undefined], name); // only names that mean "nothing happened" are refusals
+  }
+  assert.equal(client.canSetIcon, false);
   assert.equal((await client.setIcon({}).catch((e) => e)).code, 'icon_unsupported');
   assert.equal((await client.findApp({}).catch((e) => e)).unknown, true); // never proves anything on the real API
 });
@@ -185,57 +192,63 @@ test('the install: only exactly the approved one activates, and a state is used 
   const w = await world();
   try {
     const b = await w.verifying();
-    const oauth = await w.exchange(b);
-    assert.ok(!JSON.stringify(oauth).includes('xoxb'));
-    const bad = await w.manager.verifyInstall({ childId: b.childId, oauth: { ...oauth, teamId: 'T0OTHER' }, state: b.state });
-    assert.deepEqual(bad, { ok: false, reason: 'wrong_workspace' });
-    // the state was spent by that attempt: a replay is refused, not retried
-    assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, oauth, state: b.state }), { ok: false, reason: 'replayed_code' });
+    w.fake.script({ exchange: { teamId: 'T0OTHER' } });
+    assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'wrong_workspace' });
+    // that attempt spent the approval and its token was revoked: nothing was stored, and a replay needs a new approval
+    assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'not_approved' });
+    assert.equal(w.fake.tokens.size, 0);
     assert.equal((await w.child(b.childId)).state, 'verifying_install');
+    assert.equal((await w.child(b.childId)).pending_op, null);
+    await w.request(b, 'request_install');
+    assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'replayed_code' }); // the state was spent too
     const again = await issueState({ db: w.admin, childId: b.childId });
-    const ok = await w.manager.verifyInstall({ childId: b.childId, oauth, state: again });
-    assert.deepEqual(ok, { ok: true, state: 'active' });
+    assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: again, code: w.code(b) }), { ok: true, state: 'active' });
     assert.equal(w.installs.length, 1);
-    assert.equal(w.installs[0].botToken, oauth.botToken);
+    assert.equal(w.fake.tokens.size, 1);
     assert.equal((await w.child(b.childId)).state, 'active');
   } finally { await w.close(); }
 });
 
-test('every way an install can be wrong is refused, by name, and changes nothing', async () => {
+test('every way an install can be wrong is refused, by name, its token revoked, and nothing changes', async () => {
   const w = await world();
   try {
     const cases = [
       ['wrong_user', { exchange: { userId: 'U0OTHER1' } }],
       ['wrong_workspace', { exchange: { teamId: 'T0OTHER' } }],
       ['org_wide', { exchange: { orgWide: true } }],
+      ['not_bot_only', { exchange: { userToken: true } }],
       ['extra_scope', { exchange: { scopes: ['assistant:write', 'chat:write', 'im:history', 'files:read'] } }],
       ['missing_scope', { exchange: { scopes: ['chat:write', 'im:history'] } }],
     ];
     for (const [reason, script] of cases) {
       const b = await w.verifying();
       w.fake.script(script);
-      const s = w.fake.secretsOf(b.appId);
-      const oauth = await createAdminClient({ fetch: w.fake.fetch }).exchangeCode({ clientId: s.clientId, clientSecret: s.clientSecret, code: w.fake.code(b.appId) });
-      assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, oauth, state: b.state }), { ok: false, reason }, reason);
+      assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason }, reason);
       assert.equal((await w.child(b.childId)).state, 'verifying_install', reason);
     }
     assert.equal(w.installs.length, 0);
-    // another child's app, a user-scope grant, a state for a different child, one that ran out, and no approval at all
-    const b = await w.verifying();
-    const o = await w.exchange(b);
-    assert.equal((await w.manager.verifyInstall({ childId: b.childId, oauth: { ...o, appId: 'A0OTHER1' }, state: b.state })).reason, 'wrong_app');
-    const c = await w.verifying();
-    const oc = await w.exchange(c);
-    assert.equal((await w.manager.verifyInstall({ childId: c.childId, oauth: { ...oc, userScopes: ['identity.basic'] }, state: c.state })).reason, 'not_bot_only');
+    assert.equal(w.fake.tokens.size, 0, 'every token Slack issued for a refused install was revoked');
+    // a state for a different child, one that ran out, a code Slack refuses, and no approval at all
     const d = await w.verifying();
-    const od = await w.exchange(d);
     const other = await w.verifying();
-    assert.equal((await w.manager.verifyInstall({ childId: d.childId, oauth: od, state: other.state })).reason, 'wrong_app');
+    assert.equal((await w.manager.verifyInstall({ childId: d.childId, state: other.state, code: w.code(d) })).reason, 'wrong_app');
     const e = await w.verifying();
     await w.raw.query(`UPDATE slack_managed_oauth_states SET expires_at = now() - interval '1 minute' WHERE child_id = $1`, [e.childId]);
-    assert.equal((await w.manager.verifyInstall({ childId: e.childId, oauth: await w.exchange(e), state: e.state })).reason, 'expired_state');
+    assert.equal((await w.manager.verifyInstall({ childId: e.childId, state: e.state, code: w.code(e) })).reason, 'expired_state');
+    const g = await w.verifying();
+    assert.equal((await w.manager.verifyInstall({ childId: g.childId, state: g.state, code: 'not-a-code' })).reason, 'invalid_code');
     const f = await w.created();
-    assert.equal((await w.manager.verifyInstall({ childId: f.childId, oauth: {}, state: 'x'.repeat(40) })).reason, 'not_approved');
+    assert.equal((await w.manager.verifyInstall({ childId: f.childId, state: 'x'.repeat(40), code: 'c' })).reason, 'not_approved');
+  } finally { await w.close(); }
+});
+
+test('an approval for other manifest bytes does not activate the child', async () => {
+  const w = await world();
+  try {
+    const b = await w.verifying({ revision: 2, name: 'Another name' });
+    assert.equal((await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) })).reason, 'wrong_manifest');
+    assert.equal(w.fake.requests.filter((q) => q.method === 'oauth.v2.access').length, 0, 'nothing was exchanged');
+    assert.equal((await w.child(b.childId)).state, 'verifying_install');
   } finally { await w.close(); }
 });
 
@@ -258,8 +271,7 @@ test('retiring goes one approved step at a time down to a deleted app and a free
   const w = await world();
   try {
     const b = await w.verifying();
-    const oauth = await w.exchange(b);
-    await w.manager.verifyInstall({ childId: b.childId, oauth, state: b.state });
+    assert.equal((await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) })).ok, true);
     const seen = [];
     for (let i = 0; i < 6 && (await w.child(b.childId)).state !== 'retired'; i++) {
       await w.request(b, 'retire');
@@ -270,6 +282,106 @@ test('retiring goes one approved step at a time down to a deleted app and a free
     assert.deepEqual(seen, ['disabled', 'uninstall_pending', 'delete_pending', 'retired']);
     assert.deepEqual(w.fake.requests.slice(-2).map((q) => q.method), ['auth.revoke', 'apps.manifest.delete']);
     assert.equal(w.fake.apps.get(b.appId).deleted, true);
+    assert.notEqual((await w.raw.query('SELECT released_at FROM slack_managed_slots WHERE child_id = $1', [b.childId])).rows[0].released_at, null);
+  } finally { await w.close(); }
+});
+
+test('a retire fences the child: no install link, no approved install, no activation afterwards', async () => {
+  const w = await world();
+  try {
+    const b = await w.verifying(); // a link was issued and a second install approval is waiting
+    const before = (await w.child(b.childId)).generation;
+    await w.request(b, 'retire');
+    assert.equal((await w.manager.runOnce({ action: 'retire' })).outcome.state, 'disabled');
+    const c = await w.child(b.childId);
+    assert.ok(c.fenced_at && c.generation === before + 1);
+    assert.equal((await w.raw.query('SELECT count(*)::int AS n FROM slack_managed_oauth_states')).rows[0].n, 0);
+    await assert.rejects(issueState({ db: w.admin, childId: b.childId }), /not waiting for an install/);
+    assert.equal((await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) })).reason, 'not_approved');
+    assert.equal((await w.manager.runOnce({ action: 'request_install' })).handled, 0);
+    assert.equal(w.fake.requests.filter((q) => q.method === 'oauth.v2.access').length, 0);
+  } finally { await w.close(); }
+});
+
+test('a token that is only rejected is not proof of an uninstall; an app that was never installed is deleted straight away', async () => {
+  const w = await world();
+  try {
+    const b = await w.verifying();
+    await w.request(b, 'request_install');
+    await w.manager.verifyInstall({ childId: b.childId, state: await issueState({ db: w.admin, childId: b.childId }), code: w.code(b) });
+    for (const state of ['disabled', 'uninstall_pending']) {
+      await w.request(b, 'retire');
+      assert.equal((await w.manager.runOnce({ action: 'retire' })).outcome.state, state);
+    }
+    for (const script of [{ slack: 'invalid_auth' }, { slack: 'fatal_error' }]) {
+      w.fake.script(script);
+      await w.request(b, 'retire');
+      const r = await w.manager.runOnce({ action: 'retire' });
+      assert.notEqual(r.outcome.state, 'delete_pending');
+      assert.equal((await w.child(b.childId)).state, 'uninstall_pending');
+    }
+    assert.equal(w.fake.requests.filter((q) => q.method === 'apps.manifest.delete').length, 0);
+    // no link was ever shown for this one: nothing could have been installed
+    const c = await w.created();
+    await w.request(c, 'retire');
+    assert.equal((await w.manager.runOnce({ action: 'retire' })).outcome.state, 'delete_pending');
+    // one whose link was shown goes the long way, through a proof of uninstall
+    const d = await w.verifying();
+    await w.request(d, 'retire');
+    await w.manager.runOnce({ action: 'retire' });
+    assert.equal((await w.child(d.childId)).state, 'disabled');
+  } finally { await w.close(); }
+});
+
+test('a pending operation left by a crash is settled by recovery without sending again', async () => {
+  const w = await world();
+  try {
+    const b = await w.bot();
+    await w.request(b, 'create');
+    const NEXTROW = (await w.mgr.query(`SELECT a.id, c.state, c.generation, c.app_id FROM slack_managed_approvals a JOIN slack_managed_children c ON c.id = a.child_id`)).rows[0];
+    // a manager that wrote its checkpoint and died
+    await w.mgr.query('SELECT slack_managed_begin_at($1, $2, $3, $4)', [NEXTROW.id, NEXTROW.state, NEXTROW.generation, NEXTROW.app_id]);
+    assert.equal((await w.manager.runOnce()).handled, 0);
+    assert.deepEqual(await w.managerWith({ leaseSeconds: 3600 }).recover(), { abandoned: 0, released: 0 }); // the owner may still be alive
+    assert.deepEqual(await w.managerWith({ leaseSeconds: 0 }).recover(), { abandoned: 1, released: 0 });
+    const c = await w.raw.query('SELECT id, state, pending_op FROM slack_managed_children');
+    assert.deepEqual([c.rows[0].state, c.rows[0].pending_op], ['create_unknown', null]);
+    assert.equal(w.fake.requests.length, 0);
+    assert.equal(await w.manager.reconcile(c.rows[0].id), 'absent');
+  } finally { await w.close(); }
+});
+
+test('a stale read cannot spend an approval, and a created app whose secrets are not kept stays known', async () => {
+  const w = await world();
+  try {
+    const b = await w.created();
+    await w.request(b, 'retire');
+    const a = (await w.mgr.query(`SELECT a.id FROM slack_managed_approvals a JOIN slack_managed_intents i ON i.id = a.intent_id WHERE i.action = 'retire' AND a.child_id = $1`, [b.childId])).rows[0];
+    await assert.rejects(w.mgr.query('SELECT slack_managed_begin_at($1, $2, $3, $4)', [a.id, 'verifying_install', 1, null]), /changed since it was read/);
+    assert.equal((await w.raw.query('SELECT count(*)::int AS n FROM slack_managed_consumptions WHERE approval_id = $1', [a.id])).rows[0].n, 0);
+    const c = await w.bot();
+    await w.request(c, 'create');
+    const r = await w.managerWith({ storeCredentials: async () => { throw new Error('disk full'); } }).runOnce({ action: 'create' });
+    assert.deepEqual([r.outcome.result, r.outcome.reason, r.outcome.state], ['unknown', 'credentials_not_stored', 'awaiting_install_approval']);
+    const row = await w.raw.query('SELECT app_id, pending_op FROM slack_managed_children WHERE id = $1', [r.outcome.childId]);
+    assert.ok(row.rows[0].app_id && row.rows[0].pending_op === null, 'the app id Slack gave is kept');
+  } finally { await w.close(); }
+});
+
+test('a retired child whose slot could not be freed is freed by recovery', async () => {
+  const w = await world();
+  try {
+    const b = await w.created();
+    const flaky = w.managerWith({ db: { query: (sql, p) => (/release_slot/.test(sql) ? Promise.reject(new Error('lost connection')) : w.mgr.query(sql, p)) } });
+    const seen = [];
+    for (let i = 0; i < 4 && (await w.child(b.childId)).state !== 'retired'; i++) {
+      await w.request(b, 'retire');
+      const r = await flaky.runOnce({ action: 'retire' });
+      seen.push(r.outcome.state);
+    }
+    assert.equal(seen.at(-1), 'retired');
+    assert.equal((await w.raw.query('SELECT released_at FROM slack_managed_slots WHERE child_id = $1', [b.childId])).rows[0].released_at, null);
+    assert.equal((await w.manager.recover()).released, 1);
     assert.notEqual((await w.raw.query('SELECT released_at FROM slack_managed_slots WHERE child_id = $1', [b.childId])).rows[0].released_at, null);
   } finally { await w.close(); }
 });

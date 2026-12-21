@@ -18,6 +18,7 @@ export function createFakeAdmin({ configToken = 'xoxe-fake-config', workspaceId 
   const queue = [];
   const codes = new Map(); // code -> { appId, used }
   const secrets = new Map(); // appId -> { clientId, clientSecret }
+  const tokens = new Map(); // bot token -> { appId, teamId, botUserId }
   let n = 0;
 
   const reply = (json, { status = 200, headers = {}, redirected = false } = {}) => ({
@@ -76,11 +77,20 @@ export function createFakeAdmin({ configToken = 'xoxe-fake-config', workspaceId 
       const a = apps.get(c.appId);
       if (!a || a.deleted) return reply({ ok: false, error: 'app_not_found' });
       a.installed = grant;
-      out = { ok: true, app_id: c.appId, team: { id: grant.teamId }, bot_user_id: `U0BOT${String(n).padStart(3, '0')}`, access_token: `xoxb-fake-${randomBytes(4).toString('hex')}`,
-        scope: grant.scopes.join(','), is_enterprise_install: o.orgWide === true, authed_user: { id: grant.userId } };
+      const botUserId = `U0BOT${String(n).padStart(3, '0')}`;
+      const token = `xoxb-fake-${randomBytes(4).toString('hex')}`;
+      tokens.set(token, { appId: c.appId, teamId: grant.teamId, botUserId });
+      out = { ok: true, app_id: c.appId, team: { id: grant.teamId }, bot_user_id: botUserId, access_token: token, token_type: o.userToken ? 'user' : 'bot',
+        scope: grant.scopes.join(','), is_enterprise_install: o.orgWide === true, authed_user: { id: grant.userId, ...(o.userToken ? { access_token: 'xoxp-fake', scope: 'identity.basic' } : {}) } };
     } else if (method === 'auth.revoke') {
-      if (!/^Bearer xoxb-fake-/.test(auth)) return reply({ ok: false, error: 'invalid_auth' });
+      const t = tokens.get(auth.replace(/^Bearer /, ''));
+      if (!t) return reply({ ok: false, error: 'invalid_auth' });
+      tokens.delete(auth.replace(/^Bearer /, ''));
       out = { ok: true, revoked: true };
+    } else if (method === 'auth.test') {
+      const t = tokens.get(auth.replace(/^Bearer /, ''));
+      if (!t) return reply({ ok: false, error: 'invalid_auth' });
+      out = { ok: true, team_id: t.teamId, user_id: t.botUserId, is_enterprise_install: false };
     } else {
       return reply({ ok: false, error: 'unknown_method' });
     }
@@ -99,8 +109,10 @@ export function createFakeAdmin({ configToken = 'xoxe-fake-config', workspaceId 
   };
   const client = createAdminClient({ fetch, token: configToken });
   /** A ready client, and a lookup by route that the real one cannot do: it can prove absence. */
+  fake.tokens = tokens;
   fake.admin = Object.freeze({
     ...client,
+    canSetIcon: true,
     async setIcon({ appId, png }) { const a = apps.get(appId); if (!a) { const e = new Error('slack refused: app_not_found'); e.refused = true; throw e; } a.iconDigest = fake.digest(png); return { ok: true }; },
     async findApp({ routeId }) {
       const hit = [...apps.entries()].find(([, a]) => a.routeId === routeId && !a.deleted);

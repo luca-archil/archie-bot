@@ -95,10 +95,10 @@ test('the migration records that the roles exist and none of them can log in, ow
 test('the role matrix: nobody writes a table directly, and each role reaches only its own functions and views', async () => {
   const db = await setup();
   try {
-    const tables = ['children', 'intents', 'approvals', 'consumptions', 'executions', 'slots', 'settings', 'transitions', 'steps', 'icons', 'meta', 'oauth_states'].map((t) => `slack_managed_${t}`);
+    const tables = ['children', 'intents', 'approvals', 'consumptions', 'executions', 'slots', 'settings', 'transitions', 'steps', 'icons', 'meta', 'oauth_states', 'install_links'].map((t) => `slack_managed_${t}`);
     const select = {
       slack_managed_admin: ['children', 'intents', 'approvals', 'icons'],
-      slack_managed_manager: ['children', 'intents', 'approvals', 'consumptions', 'executions', 'slots', 'settings', 'transitions', 'steps', 'icons'],
+      slack_managed_manager: ['children', 'intents', 'approvals', 'consumptions', 'executions', 'slots', 'settings', 'transitions', 'steps', 'icons', 'install_links'],
       slack_managed_receiver: [], slack_managed_sender: [], slack_managed_runtime: [],
     };
     for (const role of ROLES) {
@@ -111,7 +111,7 @@ test('the role matrix: nobody writes a table directly, and each role reaches onl
       }
     }
     const exec = {
-      admin: ['put_icon', 'request_intent', 'approve', 'login_isolated', 'issue_state'], manager: ['begin', 'finish', 'reconcile', 'release_slot', 'abandon', 'login_isolated', 'consume_state'],
+      admin: ['put_icon', 'request_intent', 'approve', 'login_isolated', 'issue_state'], manager: ['begin', 'finish', 'reconcile', 'release_slot', 'abandon', 'login_isolated', 'consume_state', 'begin_at'],
       receiver: ['login_isolated'], sender: ['login_isolated'], runtime: ['login_isolated'],
     };
     const { rows: fns } = await db.query(`SELECT p.oid::regprocedure::text AS sig, p.proname FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.proname LIKE 'slack_managed_%'`);
