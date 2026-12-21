@@ -62,7 +62,7 @@ test('the migration records that the roles exist and none of them can log in, ow
     for (const f of fns) {
       assert.equal(f.owner, 'slack_managed_owner', f.proname);
       assert.equal(f.public_exec, false, `${f.proname} must not be executable by PUBLIC`);
-      if (f.prosecdef) assert.ok((f.proconfig ?? []).some((c) => c.startsWith('search_path=')), `${f.proname} pins its search path`);
+      assert.deepEqual(f.proconfig, [`search_path=${db.schema}, pg_temp`], `${f.proname} names its schema and puts temporary objects last`);
     }
   } finally { await db.close(); }
 });
@@ -212,6 +212,30 @@ test('the end of an account fences its child in the same transaction and keeps t
     const cc = await intentChild(db, (await db.create(c, botC)).rows[0].id);
     await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [botC]);
     assert.ok((await db.child(cc)).fenced_at);
+    // and a hard delete of a bot goes through and fences too (the sibling's, now: all three creation slots are taken)
+    await db.query('DELETE FROM bots WHERE id = $1', [botB]);
+    assert.equal((await db.query('SELECT 1 FROM bots WHERE id = $1', [botB])).rows.length, 0);
+    assert.ok((await db.child(cb)).fenced_at);
+  } finally { await db.close(); }
+});
+
+test('a temporary table of the same name does not shadow the real one inside the privileged functions', async () => {
+  const db = await setup();
+  try {
+    const owner = await db.user(); const bot = await db.bot(owner);
+    const intent = (await db.create(owner, bot)).rows[0].id;
+    const approval = (await db.approve(intent)).rows[0].id;
+    let shadowed;
+    await db.transaction(async (tx) => {
+      await tx.query('SET LOCAL ROLE slack_managed_manager');
+      const names = ['children', 'intents', 'approvals', 'consumptions', 'executions', 'slots', 'transitions'].map((x) => `slack_managed_${x}`);
+      for (const name of names) await tx.query(`CREATE TEMP TABLE ${name} (LIKE ${db.schema}.${name}) ON COMMIT DROP`);
+      await tx.query('SELECT slack_managed_begin($1)', [approval]);
+      shadowed = 0;
+      for (const name of names) shadowed += (await tx.query(`SELECT count(*)::int AS n FROM pg_temp.${name}`)).rows[0].n;
+    });
+    assert.equal(shadowed, 0, 'nothing was written to the temporary tables');
+    assert.equal((await db.query('SELECT 1 FROM slack_managed_consumptions WHERE approval_id = $1', [approval])).rows.length, 1, 'the real table changed');
   } finally { await db.close(); }
 });
 

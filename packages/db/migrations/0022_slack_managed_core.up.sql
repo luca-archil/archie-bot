@@ -230,12 +230,12 @@ END
 $f$;
 CREATE TRIGGER slack_managed_children_guard BEFORE INSERT OR UPDATE ON slack_managed_children FOR EACH ROW EXECUTE FUNCTION slack_managed_children_guard();
 
--- Operations: every write goes through one of these (SECURITY DEFINER, owner-owned, pinned search path) --------
+-- Operations: every write goes through one of these (SECURITY DEFINER, owner-owned; search path set below) --------
 
 -- admin: an owner's request. A create also takes the child record, the name reservation and a quota slot.
 CREATE FUNCTION slack_managed_request_intent(p_owner uuid, p_bot uuid, p_env text, p_workspace text, p_manager_app text, p_action text,
     p_route_id text, p_name_key text, p_revision integer, p_manifest_digest text, p_icon_digest text, p_requested_by uuid)
-RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $f$
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE c slack_managed_children%ROWTYPE; v_intent uuid; v_open integer; v_max integer;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('slack_managed:' || p_env || ':' || p_workspace));
@@ -261,7 +261,7 @@ $f$;
 
 -- admin: a Slack admin's decision on exactly that intent at the child's current generation.
 CREATE FUNCTION slack_managed_approve(p_intent uuid, p_approver text, p_ttl_seconds integer)
-RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $f$
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE i slack_managed_intents%ROWTYPE; c slack_managed_children%ROWTYPE; v_id uuid;
 BEGIN
   SELECT * INTO i FROM slack_managed_intents WHERE id = p_intent;
@@ -280,7 +280,7 @@ $f$;
 
 -- manager: spend the approval and write the checkpoint in one transaction, before any provider call.
 CREATE FUNCTION slack_managed_begin(p_approval uuid)
-RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $f$
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE a slack_managed_approvals%ROWTYPE; c slack_managed_children%ROWTYPE; v_exec uuid;
 BEGIN
   SELECT * INTO a FROM slack_managed_approvals WHERE id = p_approval;
@@ -302,7 +302,7 @@ $f$;
 -- of the provider outcome only go through with an outcome that is proof.
 CREATE FUNCTION slack_managed_finish(p_begin uuid, p_expect_state text, p_expect_generation integer, p_outcome text, p_to_state text,
     p_app_id text, p_receipt jsonb)
-RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $f$
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE b slack_managed_executions%ROWTYPE; c slack_managed_children%ROWTYPE; t slack_managed_transitions%ROWTYPE; v_exec uuid;
 BEGIN
   SELECT * INTO b FROM slack_managed_executions WHERE id = p_begin AND kind = 'begin';
@@ -328,7 +328,7 @@ $f$;
 
 -- manager: settle a create_unknown child from a read-only lookup that proved the outcome (no pending operation needed).
 CREATE FUNCTION slack_managed_reconcile(p_child uuid, p_outcome text, p_app_id text, p_receipt jsonb)
-RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $f$
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE c slack_managed_children%ROWTYPE; v_to text; v_exec uuid;
 BEGIN
   SELECT * INTO c FROM slack_managed_children WHERE id = p_child FOR UPDATE;
@@ -345,7 +345,7 @@ $f$;
 
 -- manager: free a slot, only once the child is retired or its create is proven absent.
 CREATE FUNCTION slack_managed_release_slot(p_child uuid)
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $f$
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE v_proof uuid;
 BEGIN
   SELECT e.id INTO v_proof FROM slack_managed_executions e
@@ -356,7 +356,7 @@ END
 $f$;
 
 -- The account's end fences its child in the same transaction: no ingress, no sends, a retire intent waits for the manager.
-CREATE FUNCTION slack_managed_fence(p_bot uuid, p_owner uuid) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $f$
+CREATE FUNCTION slack_managed_fence(p_bot uuid, p_owner uuid) RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE r slack_managed_children%ROWTYPE;
 BEGIN
   FOR r IN SELECT * FROM slack_managed_children
@@ -367,13 +367,13 @@ BEGIN
   END LOOP;
 END
 $f$;
-CREATE FUNCTION slack_managed_fence_bot() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $f$
+CREATE FUNCTION slack_managed_fence_bot() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
 BEGIN
   IF TG_OP = 'DELETE' OR NEW.deleted_at IS NOT NULL THEN PERFORM slack_managed_fence(OLD.id, NULL); END IF;
   RETURN NULL;
 END
 $f$;
-CREATE FUNCTION slack_managed_fence_user() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $f$
+CREATE FUNCTION slack_managed_fence_user() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
 BEGIN
   IF TG_OP = 'DELETE' THEN
     PERFORM slack_managed_fence(NULL, OLD.id);
@@ -390,7 +390,17 @@ CREATE TRIGGER slack_managed_fence_user_del BEFORE DELETE ON users FOR EACH ROW 
 CREATE TRIGGER slack_managed_fence_user_soft AFTER UPDATE OF deleting_at ON users FOR EACH ROW WHEN (NEW.deleting_at IS NOT NULL AND OLD.deleting_at IS NULL) EXECUTE FUNCTION slack_managed_fence_user();
 
 ALTER FUNCTION slack_managed_children_guard() SECURITY DEFINER;
-ALTER FUNCTION slack_managed_children_guard() SET search_path FROM CURRENT;
+
+-- Every function looks in this schema first and in temporary objects last. Unless pg_temp is named, PostgreSQL searches it
+-- before everything else for tables, so a caller's temporary table would stand in for the real one. -------------------------
+DO $path$
+DECLARE f text;
+BEGIN
+  FOR f IN SELECT p.oid::regprocedure::text FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.proname LIKE 'slack\_managed\_%' LOOP
+    EXECUTE format('ALTER FUNCTION %s SET search_path TO %I, pg_temp', f, current_schema());
+  END LOOP;
+END
+$path$;
 
 -- Nobody gets EXECUTE by default ----------------------------------------------------------------------------
 REVOKE ALL ON FUNCTION slack_managed_request_intent(uuid, uuid, text, text, text, text, text, text, integer, text, text, uuid) FROM PUBLIC;
