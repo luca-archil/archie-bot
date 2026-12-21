@@ -15,7 +15,7 @@ This guide covers what you do as a person using archie. If you run the service, 
 archie is invite only. Your operator adds your Slack account to the allowed list first.
 
 1. Send archie a direct message. If you are allowed and have no account yet, archie replies with a **one-time
-   connect link**. It works once, for 15 minutes, and only for your Slack account.
+   connect link** in that direct message. It works once, for 15 minutes, and only for your Slack account.
 2. Open the link and **sign in with Slack**. A two-hour session starts.
 3. **Sign in to Claude.** Choose one:
    - Sign in with your Claude account. A terminal on the page runs the sign-in in your own sandbox. It can run only
@@ -24,7 +24,8 @@ archie is invite only. Your operator adds your Slack account to the allowed list
      (`claude setup-token`) are refused.
 4. Make your first bot (section 2).
 
-Links go only to your direct messages. Never paste a link you were sent in a public channel.
+Links go only to your direct messages, or to the private reply to your own slash command (shown only to you in Slack or
+Discord). Never forward a link or paste it in a public channel.
 
 A second chat account (for example your Discord account) joins the same archie when you open a connect link made
 for it in a browser that is signed in already. The page names the account and asks you to confirm.
@@ -43,8 +44,10 @@ Talk to a bot:
 
 - **Direct message archie** and start with the bot's name: `shopper add milk`.
 - If you have only one bot, you can leave the name off. If you have several and don't say which, archie asks.
-- In a channel, mention archie in every message. A bot already working in a thread keeps that thread.
-- archie posts one message that it edits while the bot works, then holds the reply. People only ever reach their
+- In a channel, mention archie in every message. Channel mentions work only if archie's Slack install subscribes to them;
+  a direct-message-only install does not. A thread that already has a bot keeps it, even if you have several.
+- archie usually posts one message that it edits while the bot works, then holds the reply. A long reply can be split into
+  several posts, and the progress preview is optional. People only ever reach their
   own bots, also in someone else's thread.
 
 Other bot commands:
@@ -54,7 +57,7 @@ Other bot commands:
 | `/archie list` | Lists your bots and says if one isn't ready yet. |
 | `/archie delete <name>` | Asks first. Add `yes` to go ahead. It deletes the bot, everything it remembers and all its files. |
 | `/archie sign-in` | Sends a link to sign in to Claude again. |
-| `/archie delete-account` | Deletes your account. |
+| `/archie delete-account` | Sends a private link to a page where you review and confirm the deletion. Nothing is deleted when you type it. |
 
 Each bot runs one message at a time, oldest first. Up to 20 messages can wait per person. If a bot is interrupted,
 archie tells you it may have done only part of the work and does not repeat it. Send it again if you still need it.
@@ -101,7 +104,10 @@ A schedule repeats, a task runs once at a set time, and a watch wakes the bot wh
 /archie forget <code or fact>        remove one of those facts
 ```
 
-Your bots share this profile of you, so each one gets more useful over time.
+Your bots share this profile of you, so each one gets more useful over time. Suggestions a bot makes about you are
+pending and are not part of the shared profile until you save them. `/archie forget` removes a fact from the profile. A
+bot that is already starting or working can still use it, and a bot's own notes or earlier conversations can still
+contain it.
 
 ## 7. Connect a tool and approve a tool call
 
@@ -119,16 +125,22 @@ A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
 
 **Approve a tool call.** When a bot wants to use a tool, archie does not just send it. It posts a card in your direct
-messages:
+messages. To receive cards, you must already have sent a direct message to the shared archie, so it can deliver them.
 
 > *<bot> wants to use <tool> on <connection> (<address>). It will send: … Nothing is sent unless you press Allow, and
 > only this once, in the next 10 minutes.*
 
-- **Allow once** sends exactly the text shown on the card, once.
-- **Decline** sends nothing.
-- If you do nothing for 10 minutes, nothing is sent.
+What the card covers, exactly:
+
+- It is for **one tool invocation** and the argument values the card shows. The card shows them escaped so they can't
+  ping anyone or hide anything; what is sent is the same call (the tool's name and its arguments).
+- **Allow once** allows at most one matching call. It can still go unsent: if the run ends, or the 10 minutes pass,
+  before it is sent. The card then says it was not sent.
+- **Decline** sends nothing. If you do nothing for 10 minutes, nothing is sent.
+- Setting up a tool is not covered by the card: when a tool is connected, archie can already contact it with its
+  credential to start up and list what it offers. The card guards the calls a bot makes with it.
 - Only you can press the buttons. A card that can't be shown whole and safely isn't sent: the call is refused instead.
-- At most 5 calls can wait for you at a time (3 per bot).
+- At most 5 calls can wait for you at a time (3 per bot, and 1 per run).
 
 After you press Allow the card says whether it was sent once, whether the tool answered with an error, or that archie
 can't tell if it went through. In that last case, check the tool before you try again.
