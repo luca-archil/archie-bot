@@ -38,9 +38,12 @@ describe('slack managed: persona names', { skip }, () => {
   });
   test('an existing name cannot be taken by a look-alike', () => {
     for (const n of ['Mira', 'mira', 'M i r a', 'Mіra' /* Cyrillic і */, 'M1ra']) refused(n, n, {}, { existingNames: ['Mira'] });
+    assert.equal(check('Juno', {}, { existingNames: ['Mira'], reserved: ['Acme'] }).ok, true, 'another name still passes');
+    refused('Acme', 'a caller\'s reserved name', {}, { reserved: ['Acme'] });
   });
   test('the description is bounded and cannot hide text', () => {
-    refused('Mira', 'long description', { description: 'd'.repeat(141) });
+    assert.equal(check('Mira', { description: 'd'.repeat(80) }).ok, true, '80 is allowed');
+    refused('Mira', 'long description', { description: 'd'.repeat(81) });
     refused('Mira', 'bidi in description', { description: 'safe ‮ txt' });
   });
 });
