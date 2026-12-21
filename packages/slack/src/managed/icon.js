@@ -6,7 +6,10 @@ import { Worker } from 'node:worker_threads';
 
 export const ICON_SIZE = 512;
 export const MAX_BYTES = 2 * 1024 * 1024;
-export const MAX_PIXELS = 16_000_000;
+/** Also bounds the decoded RGBA (36 MB at 8 bits), however small the file. */
+export const MAX_PIXELS = 9_000_000;
+/** A PNG's pixel data once inflated, whatever its depth: two jobs at once must fit beside the service. */
+export const MAX_INFLATED = 40 * 1024 * 1024;
 export const MAX_SIDE = 8192;
 export const MAX_JOBS = 2;
 export const TIMEOUT_MS = 10_000;
@@ -27,6 +30,11 @@ function fail(code, message = code) {
 function pngHeader(b) {
   if (b.length < 33 || b.readUInt32BE(8) !== 13 || b.toString('latin1', 12, 16) !== 'IHDR') throw fail('icon_decode_failed', 'bad PNG header');
   const out = { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+  const [depth, color, compression, filter, interlace] = b.subarray(24, 29);
+  const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[color];
+  const depths = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] }[color];
+  if (!depths?.includes(depth) || compression !== 0 || filter !== 0 || interlace > 1) throw fail('icon_decode_failed', 'bad PNG header');
+  out.inflated = Math.ceil((out.width * out.height * channels * depth) / 8) + 4 * out.height + 64;
   for (let at = 8; ;) {
     if (at + 12 > b.length) throw fail('icon_decode_failed', 'truncated PNG');
     const len = b.readUInt32BE(at);
@@ -61,16 +69,17 @@ function inspect(bytes) {
   if (b.length >= 8 && b.subarray(0, 8).equals(PNG_MAGIC)) { kind = 'png'; head = pngHeader(b); }
   else if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) { kind = 'jpeg'; head = jpegHeader(b); }
   else throw fail('icon_bad_format');
-  const { width, height } = head;
+  const { width, height, inflated = 0 } = head;
   if (!width || !height) throw fail('icon_decode_failed', 'empty image');
   if (width > MAX_SIDE || height > MAX_SIDE || width * height > MAX_PIXELS) throw fail('icon_too_many_pixels');
-  return kind;
+  if (inflated > MAX_INFLATED) throw fail('icon_too_many_pixels');
+  return { kind, inflated };
 }
 
-function runWorker(kind, bytes, signal) {
+function runWorker(kind, bytes, inflated, signal) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(WORKER, {
-      workerData: { kind, bytes: Uint8Array.from(bytes) },
+      workerData: { kind, inflated, bytes: Uint8Array.from(bytes) },
       resourceLimits: { maxOldGenerationSizeMb: 192, maxYoungGenerationSizeMb: 32 },
     });
     let done = false;
@@ -96,12 +105,12 @@ function runWorker(kind, bytes, signal) {
  * @returns {Promise<{png: Buffer, digest: string, width: 512, height: 512}>}
  */
 export async function prepareIcon(bytes, { signal } = {}) {
-  const kind = inspect(bytes); // throws before anything is decoded
+  const { kind, inflated } = inspect(bytes); // throws before anything is decoded
   if (signal?.aborted) throw fail('icon_decode_failed', 'aborted');
   if (active >= MAX_JOBS) throw fail('icon_busy');
   active++;
   try {
-    const png = await runWorker(kind, bytes, signal);
+    const png = await runWorker(kind, bytes, inflated, signal);
     return { png, digest: createHash('sha256').update(png).digest('hex'), width: ICON_SIZE, height: ICON_SIZE };
   } finally {
     active--;

@@ -14,7 +14,8 @@ DROP TRIGGER slack_managed_fence_user_soft ON users;
 DROP VIEW slack_managed_routes;
 DROP TABLE slack_managed_slots, slack_managed_consumptions, slack_managed_executions, slack_managed_approvals, slack_managed_intents,
   slack_managed_children, slack_managed_icons, slack_managed_steps, slack_managed_transitions, slack_managed_settings, slack_managed_meta;
-DROP FUNCTION slack_managed_login_isolated();
+DROP FUNCTION slack_managed_login_isolated(text);
+DROP FUNCTION slack_managed_abandon(uuid);
 DROP FUNCTION slack_managed_put_icon(bytea);
 DROP FUNCTION slack_managed_lock_account(uuid);
 DROP FUNCTION slack_managed_live(uuid, uuid);

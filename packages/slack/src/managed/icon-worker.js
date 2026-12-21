@@ -71,17 +71,14 @@ function squareIcon({ width, height, data }) {
  * (every pass together, with a filter byte and a padding byte per pass row).
  */
 function boundPng(b) {
-  const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[b[25]];
-  if (!channels) throw new Error('bad color type');
-  const width = b.readUInt32BE(16);
-  const height = b.readUInt32BE(20);
   const data = [];
   for (let at = 8; at + 12 <= b.length; at += 12 + b.readUInt32BE(at)) {
     const type = b.toString('latin1', at + 4, at + 8);
     if (type === 'IEND') break;
     if (type === 'IDAT') data.push(b.subarray(at + 8, at + 8 + b.readUInt32BE(at)));
   }
-  inflateSync(Buffer.concat(data), { maxOutputLength: Math.ceil((width * height * channels * b[24]) / 8) + 4 * height + 64 });
+  // the limit was worked out from a header already checked, before this thread started
+  inflateSync(Buffer.concat(data), { maxOutputLength: workerData.inflated });
 }
 
 try {

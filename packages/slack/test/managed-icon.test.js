@@ -169,3 +169,19 @@ test('a second PNG header and an interlaced image that inflates past its size ar
   await refuses(png(header(8, 8, 0), header(20000, 20000, 1), chunk('IDAT', deflateSync(Buffer.alloc(64)))), 'icon_decode_failed');
   await refuses(png(header(8, 8, 1), chunk('IDAT', deflateSync(Buffer.alloc(8_000_000)))), 'icon_decode_failed');
 });
+
+test('a PNG header no decoder supports, or too much pixel data, is refused before decoding', async () => {
+  const png = (width, height, depth, color, interlace = 0) => {
+    const ihdr = Buffer.alloc(25);
+    ihdr.writeUInt32BE(13); ihdr.write('IHDR', 4, 'latin1'); ihdr.writeUInt32BE(width, 8); ihdr.writeUInt32BE(height, 12);
+    ihdr[16] = depth; ihdr[17] = color; ihdr[20] = interlace;
+    const end = Buffer.alloc(12); end.write('IEND', 4, 'latin1');
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), ihdr, end]);
+  };
+  for (const [depth, color, interlace] of [[255, 6, 0], [3, 0, 0], [4, 2, 0], [16, 3, 0], [8, 5, 0], [8, 6, 2]]) {
+    await refuses(png(4000, 4000, depth, color, interlace), 'icon_decode_failed');
+  }
+  await refuses(png(4000, 4000, 16, 6), 'icon_too_many_pixels');
+  await refuses(png(3000, 3000, 16, 2), 'icon_too_many_pixels');
+  await refuses(png(3001, 3000, 8, 0), 'icon_too_many_pixels');
+});

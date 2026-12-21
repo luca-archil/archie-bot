@@ -400,7 +400,7 @@ BEGIN
     RAISE EXCEPTION 'slack managed: the child changed under this operation' USING ERRCODE = '40001';
   END IF;
   SELECT n.* INTO i FROM slack_managed_approvals a JOIN slack_managed_intents n ON n.id = a.intent_id WHERE a.id = b.approval_id;
-  IF NOT coalesce((p_to_state = c.state AND p_outcome IN ('unknown', 'failed_before_send', 'refused'))
+  IF NOT coalesce((p_to_state = c.state AND p_outcome IN ('unknown', 'failed_before_send', 'refused') AND NOT (i.action = 'create' AND p_outcome = 'unknown'))
       OR (c.fenced_at IS NOT NULL AND i.action = 'request_install' AND p_to_state = c.state AND p_outcome = 'installed')
       OR EXISTS (SELECT 1 FROM slack_managed_steps s WHERE s.action = i.action AND s.from_state = c.state AND s.to_state = p_to_state AND s.outcome = p_outcome), false) THEN
     RAISE EXCEPTION 'slack managed: % cannot go from % to % with %', i.action, c.state, p_to_state, p_outcome USING ERRCODE = '42501';
@@ -421,6 +421,25 @@ BEGIN
     UPDATE slack_managed_children SET manifest_revision = i.manifest_revision, manifest_digest = i.manifest_digest, icon_digest = i.icon_digest WHERE id = c.id;
   END IF;
   UPDATE slack_managed_children SET state = p_to_state, app_id = coalesce(app_id, p_app_id), pending_op = NULL WHERE id = c.id;
+  RETURN v_exec;
+END
+$f$;
+
+-- manager: the result of the pending operation is lost (the process died, or the account ended under it). Nothing is
+-- claimed about the provider: it may have happened. A create goes to create_unknown, to be reconciled by a lookup;
+-- anything else stays where it is. A fenced child stays fenced and every slot stays held.
+CREATE FUNCTION slack_managed_abandon(p_begin uuid)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE b slack_managed_executions%ROWTYPE; c slack_managed_children%ROWTYPE; v_to text; v_exec uuid;
+BEGIN
+  SELECT * INTO b FROM slack_managed_executions WHERE id = p_begin AND kind = 'begin';
+  IF NOT FOUND THEN RAISE EXCEPTION 'slack managed: no such operation' USING ERRCODE = '42501'; END IF;
+  SELECT * INTO c FROM slack_managed_children WHERE id = b.child_id FOR UPDATE;
+  IF c.pending_op IS DISTINCT FROM p_begin THEN RAISE EXCEPTION 'slack managed: that operation is not pending' USING ERRCODE = '40001'; END IF;
+  v_to := CASE WHEN c.state = 'creating' THEN 'create_unknown' ELSE c.state END;
+  INSERT INTO slack_managed_executions (child_id, approval_id, kind, generation, state_from, state_to, provider_write_possible, outcome, receipt)
+    VALUES (c.id, b.approval_id, 'result', b.generation, c.state, v_to, true, 'unknown', '{}'::jsonb) RETURNING id INTO v_exec;
+  UPDATE slack_managed_children SET state = v_to, pending_op = NULL WHERE id = c.id;
   RETURN v_exec;
 END
 $f$;
@@ -459,6 +478,8 @@ $f$;
 CREATE FUNCTION slack_managed_fence(p_bot uuid, p_owner uuid) RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE r slack_managed_children%ROWTYPE;
 BEGIN
+  -- with an older snapshot this would not see a child made just before, and leave it unfenced
+  IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'slack managed: accounts and bots are removed in read committed' USING ERRCODE = '25001'; END IF;
   PERFORM slack_managed_lock_account(p_owner);
   FOR r IN SELECT * FROM slack_managed_children
            WHERE state <> 'retired' AND fenced_at IS NULL AND owner_id = p_owner AND (p_bot IS NULL OR bot_id = p_bot) FOR UPDATE LOOP
@@ -494,15 +515,31 @@ CREATE TRIGGER slack_managed_fence_user_soft AFTER UPDATE OF deleting_at ON user
 
 ALTER FUNCTION slack_managed_children_guard() SECURITY DEFINER;
 
--- For a service to call before it turns the feature on: true only when its own login could not get around the roles.
-CREATE FUNCTION slack_managed_login_isolated() RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE r pg_roles%ROWTYPE;
+-- For a service to call before it turns the feature on, naming the one role it should be. True only when its own login
+-- is a member of exactly that role and of nothing else, and can do to the managed objects no more than the role can.
+CREATE FUNCTION slack_managed_login_isolated(p_role text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE r pg_roles%ROWTYPE; v_schema oid;
 BEGIN
-  IF NOT (SELECT ready FROM slack_managed_meta) THEN RETURN false; END IF;
+  IF NOT (SELECT ready FROM slack_managed_meta) OR p_role IS NULL OR p_role NOT IN
+      ('slack_managed_admin', 'slack_managed_manager', 'slack_managed_receiver', 'slack_managed_sender', 'slack_managed_runtime') THEN
+    RETURN false;
+  END IF;
   SELECT * INTO r FROM pg_roles WHERE rolname = session_user;
-  RETURN NOT (r.rolsuper OR r.rolcreaterole OR r.rolbypassrls
-    OR pg_has_role(session_user, 'slack_managed_owner', 'MEMBER')
-    OR has_schema_privilege(session_user, (SELECT pronamespace FROM pg_proc WHERE oid = 'slack_managed_login_isolated()'::regprocedure), 'CREATE'));
+  IF r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication THEN RETURN false; END IF;
+  IF NOT pg_has_role(session_user, p_role, 'USAGE') OR EXISTS (SELECT 1 FROM pg_roles g
+      WHERE g.rolname NOT IN (session_user, p_role) AND pg_has_role(session_user, g.oid, 'MEMBER')) THEN
+    RETURN false;
+  END IF;
+  SELECT pronamespace INTO v_schema FROM pg_proc WHERE oid = 'slack_managed_login_isolated(text)'::regprocedure;
+  IF has_schema_privilege(session_user, v_schema, 'CREATE') THEN RETURN false; END IF;
+  -- grants made to the login itself, or to PUBLIC, on top of what the role has
+  IF EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = v_schema AND c.relname LIKE 'slack\_managed\_%' AND c.relkind IN ('r', 'v') AND (
+      has_table_privilege(session_user, c.oid, 'DELETE, TRUNCATE, TRIGGER') OR has_any_column_privilege(session_user, c.oid, 'INSERT, UPDATE, REFERENCES')
+      OR (has_any_column_privilege(session_user, c.oid, 'SELECT') AND NOT has_table_privilege(p_role, c.oid, 'SELECT')))) THEN
+    RETURN false;
+  END IF;
+  RETURN NOT EXISTS (SELECT 1 FROM pg_proc f WHERE f.pronamespace = v_schema AND f.proname LIKE 'slack\_managed\_%'
+    AND has_function_privilege(session_user, f.oid, 'EXECUTE') AND NOT has_function_privilege(p_role, f.oid, 'EXECUTE'));
 END
 $f$;
 
@@ -568,8 +605,8 @@ BEGIN
     GRANT SELECT (id, user_id, deleted_at) ON bots TO slack_managed_owner;
     GRANT SELECT (id, deleting_at) ON users TO slack_managed_owner;
     GRANT EXECUTE ON FUNCTION slack_managed_put_icon(bytea), slack_managed_request_intent(uuid, uuid, text, text, text, text, text, text, text, text, uuid), slack_managed_approve(uuid, text, integer) TO slack_managed_admin;
-    GRANT EXECUTE ON FUNCTION slack_managed_begin(uuid), slack_managed_finish(uuid, text, integer, text, text, text, jsonb), slack_managed_reconcile(uuid, text, text, jsonb), slack_managed_release_slot(uuid) TO slack_managed_manager;
-    GRANT EXECUTE ON FUNCTION slack_managed_login_isolated() TO slack_managed_admin, slack_managed_manager, slack_managed_receiver, slack_managed_sender, slack_managed_runtime;
+    GRANT EXECUTE ON FUNCTION slack_managed_begin(uuid), slack_managed_finish(uuid, text, integer, text, text, text, jsonb), slack_managed_reconcile(uuid, text, text, jsonb), slack_managed_release_slot(uuid), slack_managed_abandon(uuid) TO slack_managed_manager;
+    GRANT EXECUTE ON FUNCTION slack_managed_login_isolated(text) TO slack_managed_admin, slack_managed_manager, slack_managed_receiver, slack_managed_sender, slack_managed_runtime;
     GRANT SELECT ON slack_managed_children, slack_managed_intents, slack_managed_approvals, slack_managed_icons TO slack_managed_admin;
     GRANT SELECT ON slack_managed_children, slack_managed_intents, slack_managed_approvals, slack_managed_consumptions, slack_managed_executions, slack_managed_slots, slack_managed_settings, slack_managed_transitions, slack_managed_steps, slack_managed_icons TO slack_managed_manager;
     GRANT SELECT ON slack_managed_routes TO slack_managed_receiver, slack_managed_sender, slack_managed_runtime;

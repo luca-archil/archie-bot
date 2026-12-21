@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { requireSlackManagedLogin } from '@archie/db';
 import { migrateUp } from '@archie/db';
 import { openTestDb } from './helpers.js';
 
@@ -110,7 +111,7 @@ test('the role matrix: nobody writes a table directly, and each role reaches onl
       }
     }
     const exec = {
-      admin: ['put_icon', 'request_intent', 'approve', 'login_isolated'], manager: ['begin', 'finish', 'reconcile', 'release_slot', 'login_isolated'],
+      admin: ['put_icon', 'request_intent', 'approve', 'login_isolated'], manager: ['begin', 'finish', 'reconcile', 'release_slot', 'abandon', 'login_isolated'],
       receiver: ['login_isolated'], sender: ['login_isolated'], runtime: ['login_isolated'],
     };
     const { rows: fns } = await db.query(`SELECT p.oid::regprocedure::text AS sig, p.proname FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.proname LIKE 'slack_managed_%'`);
@@ -376,7 +377,7 @@ test('when the setup cannot be trusted the feature stays off and accounts can st
     assert.match(meta.detail, /anyone can create/);
     const { rows: owned } = await db.query(`SELECT 1 FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relname LIKE 'slack_managed_%' AND pg_get_userbyid(relowner) = 'slack_managed_owner'`);
     assert.equal(owned.length, 0, 'nothing was handed over');
-    assert.equal((await db.query('SELECT slack_managed_login_isolated() AS ok')).rows[0].ok, false);
+    assert.equal((await db.query('SELECT slack_managed_login_isolated($1) AS ok', ['slack_managed_admin'])).rows[0].ok, false);
     const user = await db.user(); await db.bot(user);
     await db.query('DELETE FROM users WHERE id = $1', [user]);
     assert.equal((await db.query('SELECT 1 FROM users WHERE id = $1', [user])).rows.length, 0);
@@ -408,13 +409,105 @@ test('a request and the end of its account on two connections never leave an unf
   } finally { await one.close(); await two.close(); await db.close(); }
 });
 
+test('a login counts as isolated only for its one role, with nothing granted beside it', async () => {
+  const db = await setup();
+  const suffix = Math.random().toString(16).slice(2, 10);
+  const names = [];
+  const login = async (memberOf) => {
+    const name = `sm_test_${suffix}_${names.length}`;
+    names.push(name);
+    await db.exec(`CREATE ROLE ${name} LOGIN`);
+    for (const role of memberOf) await db.exec(`GRANT ${role} TO ${name}`);
+    return name;
+  };
+  const { rows: [{ me }] } = await db.query('SELECT session_user AS me');
+  const isolated = async (name, role) => {
+    await db.exec(`SET SESSION AUTHORIZATION ${name}`);
+    // by name: PGlite ignores RESET SESSION AUTHORIZATION
+    try { return (await db.query('SELECT slack_managed_login_isolated($1) AS ok', [role])).rows[0].ok; } finally { await db.exec(`SET SESSION AUTHORIZATION "${me}"`); }
+  };
+  try {
+    const admin = await login(['slack_managed_admin']);
+    const both = await login(['slack_managed_admin', 'slack_managed_manager']);
+    const outside = await login(['slack_managed_admin', 'pg_read_all_data']);
+    // the login the services share today: its own grants on the core tables, no managed role
+    const legacy = await login([]);
+    await db.exec(`GRANT USAGE ON SCHEMA ${db.schema} TO ${legacy}`);
+    await db.exec(`GRANT ALL ON bots, users TO ${legacy}`);
+    const extras = [];
+    for (const grant of ['UPDATE ON slack_managed_children', 'SELECT ON slack_managed_executions', 'UPDATE (state) ON slack_managed_children',
+      'EXECUTE ON FUNCTION slack_managed_begin(uuid)']) {
+      const extra = await login(['slack_managed_admin']);
+      await db.exec(`GRANT ${grant} TO ${extra}`);
+      extras.push([grant, extra]);
+    }
+    assert.equal(await isolated(admin, 'slack_managed_admin'), true);
+    assert.equal(await isolated(admin, 'slack_managed_manager'), false, 'another service');
+    assert.equal(await isolated(admin, 'slack_managed_owner'), false);
+    assert.equal(await isolated(both, 'slack_managed_admin'), false, 'two roles');
+    assert.equal(await isolated(outside, 'slack_managed_admin'), false, 'a role outside');
+    // it may not even ask, which requireSlackManagedLogin treats the same: it throws
+    for (const role of ROLES) await assert.rejects(isolated(legacy, role), /permission denied/);
+    for (const [grant, extra] of extras) assert.equal(await isolated(extra, 'slack_managed_admin'), false, grant);
+  } finally {
+    for (const name of names) {
+      await db.exec(`DROP OWNED BY ${name}`).catch(() => {});
+      await db.exec(`DROP ROLE IF EXISTS ${name}`).catch(() => {});
+    }
+    await db.close();
+  }
+});
+
+test('a lost checkpoint is abandoned: a create must then be proven before anything is sent again', async () => {
+  const db = await setup();
+  try {
+    // the manager says it does not know: the child leaves creating, and no further create is admitted
+    const owner = await db.user(); const bot = await db.bot(owner);
+    const begin = await db.start(owner, bot, { key: 'lost' });
+    assert.equal((await db.finish(begin, 'creating', 1, 'unknown', 'creating')).code, '42501');
+    assert.ok((await db.finish(begin, 'creating', 1, 'unknown', 'create_unknown')).rows);
+    assert.equal((await db.create(owner, bot, { key: 'lost' })).code, '23505');
+
+    // no receipt at all, and the account ends: abandon, look it up, retire or keep for cleanup
+    for (const [outcome, app, state] of [['proven_absent', null, 'retired'], ['proven_present', 'A0FOUND1', 'awaiting_install_approval']]) {
+      const gone = await db.user(); const its = await db.bot(gone);
+      const lost = await db.start(gone, its);
+      const { rows: [{ child_id: child }] } = await db.query('SELECT child_id FROM slack_managed_executions WHERE id = $1', [lost]);
+      await db.query('DELETE FROM users WHERE id = $1', [gone]);
+      const abandoned = await db.manage('SELECT slack_managed_abandon($1)', [lost]);
+      assert.ok(abandoned.rows, abandoned.message);
+      let row = await db.child(child);
+      assert.deepEqual([row.state, row.pending_op], ['create_unknown', null]);
+      assert.ok(row.fenced_at);
+      assert.equal((await db.manage('SELECT slack_managed_release_slot($1)', [child])).code, '42501', 'still held');
+      assert.equal((await db.manage('SELECT slack_managed_abandon($1)', [lost])).code, '40001', 'once');
+      assert.equal((await db.finish(lost, 'create_unknown', 1, 'unknown', 'create_unknown')).code, '40001', 'a later receipt is not taken');
+      assert.ok((await db.manage('SELECT slack_managed_reconcile($1, $2, $3, $4)', [child, outcome, app, '{}'])).rows);
+      row = await db.child(child);
+      assert.deepEqual([row.state, row.app_id], [state, app]);
+      assert.ok(row.fenced_at);
+    }
+  } finally { await db.close(); }
+});
+
+test('an account is not removed from a transaction that could miss its newest child', async () => {
+  const db = await setup();
+  try {
+    const owner = await db.user(); await db.create(owner, await db.bot(owner));
+    await db.exec('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    await assert.rejects(db.query('DELETE FROM users WHERE id = $1', [owner]), /read committed/);
+    await db.exec('ROLLBACK');
+    await db.query('DELETE FROM users WHERE id = $1', [owner]);
+  } finally { await db.close(); }
+});
+
 test('real logins, one per service role, reach their role only and count as isolated', { skip: !process.env.TEST_DATABASE_URL, timeout: 60_000 }, async () => {
   const { connect } = await import('@archie/db');
   const db = await setup();
   const url = new URL(process.env.TEST_DATABASE_URL);
   const names = [];
   try {
-    assert.equal((await db.query('SELECT slack_managed_login_isolated() AS ok')).rows[0].ok, false, 'the migrating login is not isolated');
+    assert.equal((await db.query('SELECT slack_managed_login_isolated($1) AS ok', [ROLES[0]])).rows[0].ok, false, 'the migrating login is not isolated');
     for (const role of ROLES) {
       const name = `sm_test_${Math.random().toString(16).slice(2, 10)}`;
       names.push(name);
@@ -424,7 +517,8 @@ test('real logins, one per service role, reach their role only and count as isol
       const c = await connect(url.toString(), { statementTimeoutMs: 20_000 });
       try {
         await c.exec(`SET search_path TO ${db.schema}`);
-        assert.equal((await c.query('SELECT slack_managed_login_isolated() AS ok')).rows[0].ok, true, role);
+        await requireSlackManagedLogin(c, role.slice('slack_managed_'.length));
+        for (const other of ROLES) if (other !== role) await assert.rejects(requireSlackManagedLogin(c, other.slice('slack_managed_'.length)), /not an isolated/);
         await assert.rejects(c.query('UPDATE slack_managed_children SET fenced_at = NULL'), /permission denied/);
         await assert.rejects(c.query('SET ROLE slack_managed_owner'), /permission denied/);
         for (const other of ROLES) if (other !== role) await assert.rejects(c.query(`SET ROLE ${other}`), /permission denied/);
