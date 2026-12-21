@@ -108,3 +108,14 @@ test('every preset passes the same checks as a typed address, once each, and say
   assert.ok(Object.isFrozen(PRESETS));
   assert.equal(new Set(PRESETS.map((p) => p.name)).size, PRESETS.length);
 });
+
+
+test('Honeycomb and Exa fill in their official OAuth endpoints', async () => {
+  const { PRESETS } = await import('../src/presets.js');
+  for (const preset of [
+    { name: 'honeycomb', label: 'Honeycomb', url: 'https://mcp.honeycomb.io/mcp', how: 'sign_in' },
+    { name: 'exa', label: 'Exa', url: 'https://mcp.exa.ai/mcp?login', how: 'sign_in' },
+  ]) {
+    assert.deepEqual(PRESETS.find((p) => p.name === preset.name), preset);
+  }
+});
