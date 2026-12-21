@@ -5,9 +5,15 @@
   "type": "module",
   "exports": {
     ".": "./src/index.js",
-    "./fake": "./src/fake-slack.js"
+    "./fake": "./src/fake-slack.js",
+    "./managed/persona": "./src/managed/persona.js",
+    "./managed/manifest": "./src/managed/manifest.js",
+    "./managed/icon": "./src/managed/icon.js",
+    "./managed/fake-admin": "./src/managed/fake-admin.js"
   },
   "dependencies": {
-    "@archie/core": "0.0.0"
+    "@archie/core": "0.0.0",
+    "jpeg-js": "0.4.4",
+    "pngjs": "7.0.0"
   }
 }

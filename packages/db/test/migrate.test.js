@@ -7,8 +7,7 @@ import { migrateUp, migrateDown, listMigrations, appliedVersions, MIGRATIONS_DIR
 import { TRIGGER_KINDS, RUN_STATUSES, SURFACES, USAGE_KINDS } from '@archie/core';
 import { openTestDb, tableNames } from './helpers.js';
 
-const TABLES = ['background_run_days', 'bot_connections', 'bot_discord_apps', 'bots', 'chores', 'connect_links', 'connection_secrets', 'connections', 'discord_secrets', 'gateway_copy_ack', 'identities', 'live_sessions', 'machine_slots', 'oauth_states', 'owner_dms', 'profile_facts', 'profiles', 'relay_grants', 'run_launches', 'runs', 'schema_migrations', 'surface_events', 'threads', 'tool_approvals', 'triggers',
-  'usage_events', 'user_locks', 'users', 'wake_command_results', 'web_sessions'];
+const TABLES = ['background_run_days', 'bot_connections', 'bot_discord_apps', 'bots', 'chores', 'connect_links', 'connection_secrets', 'connections', 'discord_secrets', 'gateway_copy_ack', 'identities', 'live_sessions', 'machine_slots', 'oauth_states', 'owner_dms', 'profile_facts', 'profiles', 'relay_grants', 'run_launches', 'runs', 'schema_migrations', 'slack_managed_approvals', 'slack_managed_children', 'slack_managed_consumptions', 'slack_managed_executions', 'slack_managed_icons', 'slack_managed_intents', 'slack_managed_meta', 'slack_managed_settings', 'slack_managed_slots', 'slack_managed_steps', 'slack_managed_transitions', 'surface_events', 'threads', 'tool_approvals', 'triggers', 'usage_events', 'user_locks', 'users', 'wake_command_results', 'web_sessions'];
 
 test('schema migrates up, down and up again', async () => {
   const db = await openTestDb();
