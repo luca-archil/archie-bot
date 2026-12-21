@@ -12,14 +12,15 @@ export async function make() {
   const fake = await createFakeDiscord().start();
   let broken = 0;
   const fetch = async (url, init) => (broken > 0 ? (broken--, new Response('{}', { status: 500 })) : fake.fetch(url, init));
-  const surface = createDiscord({ ...fake, fetch, live: { waitMs: 5, tickMs: 20, resumeMs: 400 } });
   const heard = [];
-  const stopListening = surface.listen(async (m) => { heard.push(m); });
-  try { await until(fake.connected, 'connected'); } catch (e) { // nothing may stay open if setup fails
-    await Promise.resolve(stopListening()).catch(() => {});
-    await fake.stop().catch(() => {});
-    throw e;
-  }
+  let surface; let stopListening = async () => {};
+  const close = async () => { try { await stopListening(); } finally { await fake.stop(); } };
+  try { // nothing may stay open if setup fails, whatever fails
+    surface = createDiscord({ ...fake, fetch, typingMs: 30, live: { waitMs: 5, tickMs: 20, resumeMs: 400 } });
+    stopListening = surface.listen(async (m) => { heard.push(m); });
+    await until(fake.connected, 'connected');
+  } catch (e) { await close().catch(() => {}); throw e; }
+  const requests = new WeakMap();
   const get = (r) => surface.receive({ headers: r.headers, raw: Buffer.from(r.body) });
   const find = (ref) => fake.messages.find((m) => m.channel === ref.channelId && m.id === ref.messageId);
   let n = 0;
@@ -27,7 +28,7 @@ export async function make() {
 
   return {
     surface,
-    async stop() { await stopListening(); await fake.stop(); },
+    stop: close,
     user: () => String(5000 + ++n),
     room: { channelId: '300' },
     get fake() { return fake; },
@@ -49,7 +50,8 @@ export async function make() {
     async hearInThread({ user, text }) {
       const { m: root } = await hearOne(() => fake.mention(user, 'start'));
       fake.channels.set(root.id, { id: root.id, type: 11, parent_id: '300' });
-      return (await hearOne(() => fake.mention(user, text, { channel_id: root.id }))).incoming;
+      const { incoming } = await hearOne(() => fake.mention(user, text, { channel_id: root.id }));
+      return { incoming, expected: { channelId: '300', threadId: root.id } };
     },
     handshake: { request: () => fake.ping(), check: (r) => r.type === 1 },
     async hear(what, { user, text }) {
@@ -58,7 +60,8 @@ export async function make() {
       // The same event once more, as after a dropped connection.
       return { incoming, request: null, again: async () => { const before = heard.length; fake.again(m); await until(() => heard.length > before, 'heard again'); return heard[before]; } };
     },
-    async press(user, action, ref) { return get(fake.press(user, action, { id: ref.messageId, channel: ref.channelId })); },
+    async press(user, action, ref) { const request = fake.press(user, action, { id: ref.messageId, channel: ref.channelId }); const incoming = await get(request); if (incoming) requests.set(incoming, request); return incoming; },
+    pressAgain: (m) => get(requests.get(m)),
     ignored: {
       'a message from a bot': () => nothing(() => fake.dmFrom('9', 'x', { author: { id: '9', bot: true } })),
       'a message from a webhook': () => nothing(() => fake.dmFrom('9', 'x', { webhook_id: '4' })),
@@ -81,13 +84,22 @@ export async function make() {
     pinging: { text: 'hi @everyone @here <@1>', pinged: () => fake.messages.some((m) => m.pings === 'all' || (m.pings?.parse?.length ?? 0) > 0) },
     shown: (request) => [fake.answerTo(request)],
     /** The acknowledgement a deferred command gets is private (flag 64), and so is its answer. */
-    shownPrivately: () => true, // an answer edits the private acknowledgement: it is private if that is
+    /** Every follow-up (a new message) after the acknowledgement is private; an edit of the original is as private as it. */
+    shownPrivately: (request) => {
+      const token = JSON.parse(request.body).token;
+      const hooks = fake.calls.filter(([, path]) => path.startsWith(`/webhooks/${fake.appId}/${token}`));
+      return hooks.length > 0 && hooks.every(([method, , body]) => method === 'PATCH' || (body.flags & 64) === 64);
+    },
+    mark: () => fake.calls.length,
+    toldPrivately: (mark) => { const hooks = fake.calls.slice(mark).filter(([, path]) => path.startsWith('/webhooks/')); return hooks.length > 0 && hooks.every(([method, , body]) => method === 'PATCH' || (body.flags & 64) === 64); },
+    opens: () => fake.calls.filter(([method, path]) => method === 'POST' && path === '/users/@me/channels').length,
     ephemeral: (body) => ((body.data?.flags ?? 0) & 64) === 64 || body.type === 6, // 6: nothing shown
     sends: () => fake.calls.filter(([method, path]) => method === 'POST' && /^\/channels\/\d+\/messages$/.test(path)).length,
     breakNext(times = 1) { broken = times; },
     statusTrace: () => fake.typing.map(() => 'typing'),
-    stoppedWorking: () => true,
-    can: { mention: true, handshake: true, forged: true, retry: true, refusesEmptyCards: true, working: true, pinging: true },
+    /** Typing is sent again every 30 ms while it is on: once stopped, no more come. */
+    stoppedWorking: async () => { const n = fake.typing.length; await pause(120); return fake.typing.length === n; },
+    can: { mention: true, handshake: true, forged: true, retry: true, refusesEmptyCards: true, working: true, pinging: true, maxActionId: true },
     allow() {},
     showStatus() {},
   };

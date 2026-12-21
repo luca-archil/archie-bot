@@ -56,13 +56,20 @@ Tests marked `todo` are findings: the contract is silent and surfaces differ. Th
    | `shown(request, user)` | what that person saw of a deferred answer to the command |
    | `showStatus()` | turn on whatever lets `working()` succeed |
 
-   `can`: `{ mention, handshake, forged, retry, refusesEmptyCards, working, pinging }`, each `true` when the service has it. A surface
-   with only a live connection (no web paths) can leave `forged`, `handshake` and `forged()` out. Minimal adapter: `surface`,
-   `stop`, `user`, `allow`, `room`, `hear('dm')`, `hear('command')`, `press`, `ignored`, `seen`, `inConversation`,
-   `topLevel`, `audiences`, `count`, `sends`, `ghost`, `breakNext`, `ephemeral`, `shown`, `shownPrivately`, with `can` empty.
-   Also: `sends()` counts requests that post (rate-limited ones too), `breakNext(n)` makes the next requests fail with
-   an unclear outcome (a 500), `ephemeral(body)` says an answer is shown to nobody else, `shownPrivately(request)` that the
-   deferred answer was made for that person alone, `statusTrace()` / `stoppedWorking()` what `working()` showed.
+   `can`: `{ mention, handshake, forged, retry, refusesEmptyCards, working, pinging, plainCommand, maxActionId }`, each `true` when the
+   service has it; left out means off, and those checks show as skipped. **Minimal adapter** (`can: {}`, see
+   `slack-minimal.test.js`): `surface`, `stop`, `user`, `allow`, `room` (a channel the bot can post in), `hear('dm')`,
+   `hear('command')`, `press`, `pressAgain`, `ignored`, `seen`, `inConversation`, `topLevel`, `audiences`, `count`,
+   `sends`, `opens`, `ghost`, `breakNext`, `mark`, `toldPrivately`, `ephemeral`, `shown`, `shownPrivately`,
+   `statusTrace`, `stoppedWorking`. The suite always needs a channel to post in, and direct messages; a surface with
+   neither is not covered yet. Hooks beyond the table:
+   `sends()` counts requests that post (rate-limited ones too), `opens()` those that open a direct message, `breakNext(n)`
+   makes the next requests fail with an unclear outcome (a 500), `ephemeral(body)` says an answer is shown to nobody
+   else, `shownPrivately(request)` that the deferred answer and its follow-ups were made for that person alone,
+   `mark()` / `toldPrivately(mark, user)` that what was said after the mark went to that person alone,
+   `pressAgain(incoming)` delivers the same press once more, `statusTrace()` / `stoppedWorking()` what `working()` showed.
+   `hearInThread` returns `{ incoming, expected: { channelId, threadId } }` from the raw fixture. `hear('command', { plain: true })`
+   is a command the service answers in place (no deferred answer), when `can.plainCommand`.
 
 2. Add `test/surface-contract/<name>.test.js`:
 

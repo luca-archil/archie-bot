@@ -6,7 +6,8 @@ const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, 
 const unesc = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 const buttonsOf = (m) => (m.blocks ?? []).filter((b) => b.type === 'actions').flatMap((b) => b.elements.map((e) => ({ action: e.action_id, label: e.text.text })));
 
-export async function make() {
+/** minimal: what an adapter must give at least (no rooms' mentions, threads, signed web requests, ...): `can` is empty. */
+export async function make({ minimal = false } = {}) {
   const fake = createFakeSlack();
   const hooks = []; // what was posted to a command's response_url: { url, body }
   let broken = 0;
@@ -17,10 +18,11 @@ export async function make() {
   };
   const surface = createSlack({ ...fake, fetch });
   const urls = new WeakMap(); // request -> its response_url
+  const requests = new WeakMap(); // press incoming -> the request it came in
   const get = (r) => surface.receive({ headers: r.headers, raw: Buffer.from(r.body) });
   const find = (ref) => fake.messages.find((m) => m.channel === ref.channelId && m.ts === ref.messageId);
   let n = 0;
-  const press = async (user, action, ref) => { const m = find(ref); return get(fake.press(user, action, { channel: m.channel, ts: m.ts, thread: m.thread })); };
+  const press = async (user, action, ref) => { const m = find(ref); const request = fake.press(user, action, { channel: m.channel, ts: m.ts, thread: m.thread }); const incoming = await get(request); if (incoming) requests.set(incoming, request); return incoming; };
 
   return {
     surface,
@@ -48,15 +50,18 @@ export async function make() {
     },
     receive: get,
     /** A message in a thread that already exists, in a room. */
-    async hearInThread({ user, text }) {
-      const root = await get(fake.mention(user, 'start'));
-      return get(fake.mention(user, text, { thread_ts: root.threadId }));
+    hearInThread: minimal ? undefined : async ({ user, text }) => {
+      const root = fake.mention(user, 'start');
+      const ts = JSON.parse(root.body).event.ts; // the raw thread it starts
+      await get(root);
+      return { incoming: await get(fake.mention(user, text, { thread_ts: ts })), expected: { channelId: 'C1', threadId: ts } };
     },
     handshake: { request: () => fake.sign(JSON.stringify({ type: 'url_verification', challenge: 'c-1' }), 'application/json'), check: (r) => r.challenge === 'c-1' },
     /** what: dm | mention | command. Returns the incoming, the request, and a way to deliver the same event again. */
-    async hear(what, { user, text }) {
+    async hear(what, { user, text, plain }) {
+      if (minimal && what === 'mention') throw new Error('this adapter has no rooms to mention in');
       const url = `https://hooks.slack.com/commands/T1/${++n}/secret`;
-      const command = () => fake.sign(new URLSearchParams({ api_app_id: fake.appId, team_id: fake.teamId, command: '/archie', user_id: user, channel_id: 'C1', text, trigger_id: `t${++n}`, response_url: url }).toString(), 'application/x-www-form-urlencoded');
+      const command = () => fake.sign(new URLSearchParams({ api_app_id: fake.appId, team_id: fake.teamId, command: '/archie', user_id: user, channel_id: 'C1', text, trigger_id: `t${++n}`, ...(plain ? {} : { response_url: url }) }).toString(), 'application/x-www-form-urlencoded');
       fake.admit(user);
       const request = { dm: () => fake.dmFrom(user, esc(text)), mention: () => fake.mention(user, esc(text)), command }[what]();
       urls.set(request, url);
@@ -82,7 +87,11 @@ export async function make() {
     /** Where a text went: 'room', 'dm:<user>' or 'only:<user>' (seen by that person alone, in the room). */
     audiences: (text) => fake.messages.filter((m) => unesc(m.text).includes(text)).map((m) => (m.only ? `only:${m.only}` : /^D/.test(m.channel) ? `dm:${m.channel.slice(1)}` : 'room')),
     reactionsOn: (at) => fake.reactions.filter((r) => r.channel === at.channelId && r.ts === at.messageId).map((r) => r.name),
-    can: { mention: true, handshake: true, forged: true, retry: true, refusesEmptyCards: true, working: true, pinging: true },
+    can: minimal ? {} : { mention: true, handshake: true, forged: true, retry: true, refusesEmptyCards: true, working: true, pinging: true, plainCommand: true, maxActionId: true },
+    pressAgain: (m) => get(requests.get(m)),
+    opens: () => fake.calls.filter(([m]) => m === 'conversations.open').length,
+    mark: () => fake.messages.length,
+    toldPrivately: (mark, user) => { const now = fake.messages.slice(mark); return now.length > 0 && now.every((m) => m.only === user || m.channel === `D${user}`); },
     count: () => fake.messages.length,
     slowDown: (times) => fake.slowDown(times),
     ghost: (room) => ({ channelId: room.channelId, messageId: '1.999999' }),

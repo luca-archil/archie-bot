@@ -9,6 +9,12 @@ const BUTTONS = [{ action: 'x:ok', label: 'Yes', style: 'primary' }, { action: '
 const long = (n) => Array.from({ length: n }, (_, i) => `line ${i} of a long text`).join('\n');
 const KINDS = ['message', 'command', 'press'];
 /** A check that needs something the contract leaves optional: a visible skip, never a pass. */
+/** The pieces, in order, are the text: only white space where it was cut may be missing. */
+function rebuilds(text, pieces) {
+  let rest = text;
+  for (const p of pieces) { const at = rest.indexOf(p); if (at < 0 || rest.slice(0, at).trim() !== '') return false; rest = rest.slice(at + p.length); }
+  return rest.trim() === '';
+}
 const needs = (t, ok, why) => { if (!ok) t.skip(why); return !ok; };
 
 export function contract(label, make) {
@@ -16,12 +22,12 @@ export function contract(label, make) {
     let h; let s; let user; let seq = 0;
     const word = () => `w${Date.now().toString(36)}${++seq}`;
     /** A conversation to answer in: someone talks to the bot in a room, and the Incoming is what the core would hold. */
-    const kinds = () => (h.can?.mention === false ? ['dm', 'command'] : ['dm', 'mention', 'command']);
-    const conversation = async (what = h.can?.mention === false ? 'dm' : 'mention') => (await h.hear(what, { user, text: `hello ${word()}` })).incoming;
+    const kinds = () => (h.can?.mention ? ['dm', 'mention', 'command'] : ['dm', 'command']); // one default: rooms are optional
+    const conversation = async (what = h.can?.mention ? 'mention' : 'dm') => (await h.hear(what, { user, text: `hello ${word()}` })).incoming;
     const room = () => ({ ...h.room });
 
     before(async () => { h = await make(); s = h.surface; user = h.user(); h.allow(user); });
-    after(async () => { await h.stop(); });
+    after(async () => { await h?.stop(); });
 
     describe('shape', () => {
       test('it has every method of the contract, a name and its paths', () => {
@@ -44,7 +50,7 @@ export function contract(label, make) {
         const pieces = s.parts(text);
         assert.ok(pieces.length > 1);
         assert.ok(pieces.every((p) => typeof p === 'string' && p.length > 0));
-        assert.equal(pieces.join('\n').replace(/\s+/g, ' ').trim(), text.replace(/\s+/g, ' ').trim(), 'only the white space where it was cut may differ');
+        assert.ok(rebuilds(text, pieces), 'in order, nothing lost or changed: only white space at a cut may go');
         const at = await conversation();
         for (const p of pieces) await s.reply(at, p); // each is of a size the service takes
       });
@@ -121,8 +127,9 @@ export function contract(label, make) {
 
       test('a message in a thread that exists stays in that thread, in the same channel as the room', async (t) => {
         if (needs(t, h.hearInThread, 'no threads')) return;
-        const m = await h.hearInThread({ user, text: `in a thread ${word()}` });
-        assert.ok(m.threadId && m.channelId);
+        const { incoming: m, expected } = await h.hearInThread({ user, text: `in a thread ${word()}` });
+        assert.equal(m.channelId, expected.channelId, 'the room, as the fixture made it');
+        assert.equal(m.threadId, expected.threadId, 'the thread, as the fixture made it');
         assert.notEqual(m.threadId, m.react.messageId, 'the thread is the one it is in, not the message itself');
         const ref = await s.reply(m, `answer ${word()}`);
         assert.ok(h.inConversation(ref, m));
@@ -157,7 +164,7 @@ export function contract(label, make) {
         const second = await h.press(user, 'x:ok', card);
         assert.notEqual(first.dedupeKey, second.dedupeKey, 'a second click is a second press');
         assert.deepEqual(JSON.parse(JSON.stringify(first)), first);
-        if (h.pressAgain) assert.equal((await h.pressAgain(first)).dedupeKey, first.dedupeKey, 'the same delivery twice is one press');
+        assert.equal((await h.pressAgain(first)).dedupeKey, first.dedupeKey, 'the same delivery twice is one press');
       });
 
       test('an Incoming holds data only: it survives JSON, so it can be queued', async () => {
@@ -207,7 +214,7 @@ export function contract(label, make) {
         const m = await h.press(user, 'x:ok', card);
         if (s.defer) { const d = s.defer(m); assert.ok(d === null || typeof d === 'object'); }
         assert.equal(await h.press(user, 'x'.repeat(ACTION_MAX + 1), card), null);
-        assert.equal((await h.press(user, 'x'.repeat(ACTION_MAX), card))?.action.length, ACTION_MAX);
+        if (h.can?.maxActionId) assert.equal((await h.press(user, 'x'.repeat(ACTION_MAX), card))?.action.length, ACTION_MAX);
       });
     });
 
@@ -236,13 +243,34 @@ export function contract(label, make) {
         assert.deepEqual(h.audiences(text), [], 'no copy anywhere else: not in the room, not in another message');
       });
 
+      test('an answer given in place (no defer) is the exact text, shown to that person only', async (t) => {
+        if (needs(t, h.can?.plainCommand, 'every command of this service is deferred')) return;
+        const text = `plain ${word()}`;
+        const { incoming } = await h.hear('command', { user, text: 'link', plain: true });
+        assert.equal(s.defer?.(incoming) ?? null, null);
+        const body = s.answer(text, incoming);
+        assert.ok(h.ephemeral(body));
+        assert.ok(JSON.stringify(body).includes(text), 'the exact text');
+        assert.deepEqual(h.audiences(text), [], 'and nobody else was told');
+      });
+
       test('a command that failed tells the person, and only them', async () => {
         if (!s.finish) return;
         const { incoming, request } = await h.hear('command', { user, text: 'link' });
         if (!s.defer?.(incoming)) return;
         await s.finish(incoming, null, true);
         assert.ok(h.shown(request, user).some((t) => typeof t === 'string' && t.length > 0), 'a failure is told');
-        assert.equal(h.shownPrivately(request), true);
+        assert.equal(h.shownPrivately(request), true, 'and as a private message, not a public follow-up');
+      });
+
+      test('a press that failed tells the person privately', async () => {
+        if (!s.finish) return;
+        const card = await s.card(room(), 'Do it?', BUTTONS);
+        const m = await h.press(user, 'x:ok', card);
+        if (!s.defer?.(m)) return;
+        const mark = h.mark();
+        await s.finish(m, null, true);
+        assert.equal(h.toldPrivately(mark, user), true, 'told, and not in public');
       });
 
       test('finish() on a press with nothing to say adds no message', async () => {
@@ -266,7 +294,7 @@ export function contract(label, make) {
         assert.equal(h.seen(ref).text, text);
         assert.equal(ref.channelId, at.channelId, 'in the channel it was said in');
         assert.ok(h.inConversation(ref, at), 'in place: the thread (Slack), or inline / the thread there is (Discord)');
-        assert.deepEqual(h.audiences(text), ['room']);
+        assert.deepEqual(h.audiences(text), h.can?.mention ? ['room'] : [`dm:${user}`]);
       });
 
       test('reply() in a direct message answers there', async () => {
@@ -290,7 +318,9 @@ export function contract(label, make) {
         const refs = [];
         for (const p of s.parts(long(300))) refs.push(await s.reply(at, p));
         assert.ok(refs.length > 1);
-        assert.equal(refs.map((r) => h.seen(r).text).join('\n').replace(/\s+/g, ' ').trim(), long(300).replace(/\s+/g, ' ').trim());
+        const sent = refs.map((r) => h.seen(r).text);
+        assert.deepEqual(sent, s.parts(long(300)), 'each part as it was cut');
+        assert.ok(rebuilds(long(300), sent));
       });
 
       test('edit() replaces the text of a message of ours and nothing else', async () => {
@@ -360,6 +390,19 @@ export function contract(label, make) {
         assert.equal(h.count(), count);
       });
 
+      test('a claim lost while the direct message is being opened stops it before anything is posted', async () => {
+        for (const send of [(o) => s.dm({ externalUserId: user }, 'never', o), (o) => s.card({ externalUserId: user }, 'never', BUTTONS, o)]) {
+          const opens = h.opens();
+          const before = h.sends();
+          const stop = new Error('the claim has gone');
+          let late = false;
+          const check = async () => { if (h.opens() > opens) { late = true; throw stop; } }; // fine until the service has opened it
+          await assert.rejects(send({ check }), (e) => e === stop);
+          assert.equal(late, true, 'check() was asked after the open');
+          assert.equal(h.sends() - before, 0);
+        }
+      });
+
       test('an error with an unclear outcome does not say "refused": the message may be there', async () => {
         const at = await conversation();
         const ref = await s.reply(at, `unclear ${word()}`);
@@ -409,7 +452,7 @@ export function contract(label, make) {
       });
 
       test('card() with single and a text too long for one message: whole in one message, or refused with nothing sent', async () => {
-        const text = long(400);
+        const text = `${word()}\n${long(400)}`;
         const before = h.sends();
         const count = h.count();
         let ref = null;
@@ -417,7 +460,8 @@ export function contract(label, make) {
         if (ref) {
           const m = h.seen(ref);
           assert.equal(m.text, text, 'never a clipped card: what is approved is all there');
-          assert.deepEqual(m.buttons.map((b) => b.action), ['x:ok', 'x:no']);
+          assert.deepEqual(m.buttons, BUTTONS.map(({ action, label }) => ({ action, label })));
+          assert.deepEqual(h.audiences(text), [`dm:${user}`], 'to that person alone');
           assert.equal(h.count(), count + 1);
         } else {
           assert.equal(h.count(), count);
@@ -425,13 +469,13 @@ export function contract(label, make) {
         }
       });
 
-      test('a card with an id over ACTION_MAX, or none, is refused before anything is sent; an id of ACTION_MAX is fine', async () => {
+      test('a card with an id over ACTION_MAX, or none, is refused before anything is sent; an id of exactly ACTION_MAX is fine where the service takes it', async () => {
         const count = h.count();
         if (h.can?.refusesEmptyCards) await assert.rejects(s.card(room(), 'x', []));
         await assert.rejects(s.card(room(), 'x', [{ action: 'x'.repeat(ACTION_MAX + 1), label: 'Long' }]));
         await assert.rejects(s.card(room(), 'x', [{ action: '', label: 'No id' }]));
         assert.equal(h.count(), count);
-        assert.ok((await s.card(room(), 'x', [{ action: 'x'.repeat(ACTION_MAX), label: 'Longest' }])).messageId);
+        if (h.can?.maxActionId) assert.ok((await s.card(room(), 'x', [{ action: 'x'.repeat(ACTION_MAX), label: 'Longest' }])).messageId);
       });
     });
 
@@ -469,8 +513,8 @@ export function contract(label, make) {
     describe('react and working (optional)', () => {
       test('react() puts the named reaction on the message that started the run, and on no other', async (t) => {
         if (needs(t, s.react, 'no reactions')) return;
-        const { incoming } = await h.hear(kinds()[1] === 'mention' ? 'mention' : 'dm', { user, text: `react ${word()}` });
-        const { incoming: other } = await h.hear(kinds()[1] === 'mention' ? 'mention' : 'dm', { user, text: `not this ${word()}` });
+        const { incoming } = await h.hear(h.can?.mention ? 'mention' : 'dm', { user, text: `react ${word()}` });
+        const { incoming: other } = await h.hear(h.can?.mention ? 'mention' : 'dm', { user, text: `not this ${word()}` });
         await s.react(incoming.react, 'thumbsup');
         assert.deepEqual(h.reactionsOn(incoming.react), ['thumbsup']);
         assert.deepEqual(h.reactionsOn(other.react), []);
@@ -493,7 +537,7 @@ export function contract(label, make) {
         assert.equal(typeof stop, 'function');
         assert.ok(h.statusTrace().length > seen, 'the indicator was asked for');
         await stop();
-        assert.equal(h.stoppedWorking(), true, 'and taken away again');
+        assert.equal(await h.stoppedWorking(), true, 'and taken away again');
         await stop();
       });
     });
