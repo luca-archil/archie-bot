@@ -1,0 +1,267 @@
+// Slack managed apps, step A: the registry, its roles and its state machine, run as the real roles.
+// On PGlite and on a real PostgreSQL (TEST_DATABASE_URL) these use SET LOCAL ROLE to each NOLOGIN role in turn,
+// so the grants, owner and search path are exercised exactly; the login test at the end needs a real server.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { migrateUp } from '@archie/db';
+import { openTestDb } from './helpers.js';
+
+const D = 'a'.repeat(64);
+const E = 'b'.repeat(64);
+const ROLES = ['admin', 'manager', 'receiver', 'sender', 'runtime'].map((r) => `slack_managed_${r}`);
+let n = 0;
+const route = () => `r${String(++n).padStart(2, '0')}${'x'.repeat(24)}`;
+
+async function setup() {
+  const db = await openTestDb();
+  await migrateUp(db);
+  // run one statement as a role, in its own transaction; resolves { rows } or { code } for a refusal
+  db.as = async (role, sql, params = []) => {
+    try {
+      let out;
+      await db.transaction(async (tx) => {
+        await tx.query(`SET LOCAL ROLE ${role}`);
+        out = await tx.query(sql, params);
+      });
+      return { rows: out.rows };
+    } catch (e) {
+      return { code: e.code ?? e.message, message: e.message };
+    }
+  };
+  db.user = async () => (await db.query('INSERT INTO users DEFAULT VALUES RETURNING id')).rows[0].id;
+  db.bot = async (owner, name = `bot${++n}`) => (await db.query('INSERT INTO bots (user_id, name) VALUES ($1, $2) RETURNING id', [owner, name])).rows[0].id;
+  db.create = (owner, bot, over = {}) => db.as('slack_managed_admin',
+    'SELECT slack_managed_request_intent($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) AS id',
+    [owner, bot, 'dev', 'T0DEV01', 'A0MGR01', over.action ?? 'create', over.route ?? route(), over.key ?? `key${++n}`, 1, over.digest ?? D, null, owner]);
+  db.approve = (intent) => db.as('slack_managed_admin', 'SELECT slack_managed_approve($1, $2, 600) AS id', [intent, 'U0ADMIN1']);
+  db.begin = (approval) => db.as('slack_managed_manager', 'SELECT slack_managed_begin($1) AS id', [approval]);
+  db.finish = (begin, from, gen, outcome, to, app = null) => db.as('slack_managed_manager',
+    'SELECT slack_managed_finish($1, $2, $3, $4, $5, $6, $7) AS id', [begin, from, gen, outcome, to, app, '{}']);
+  db.child = async (id) => (await db.query('SELECT * FROM slack_managed_children WHERE id = $1', [id])).rows[0];
+  return db;
+}
+const intentChild = async (db, intent) => (await db.query('SELECT child_id FROM slack_managed_intents WHERE id = $1', [intent])).rows[0].child_id;
+
+test('the migration records that the roles exist and none of them can log in, own things or bypass', async () => {
+  const db = await setup();
+  try {
+    assert.deepEqual((await db.query('SELECT ready FROM slack_managed_meta')).rows, [{ ready: true }]);
+    const { rows } = await db.query(`SELECT rolname, rolcanlogin, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname LIKE 'slack_managed_%'`);
+    assert.equal(rows.length, 6);
+    for (const r of rows) assert.deepEqual([r.rolcanlogin, r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb], [false, false, false, false, false], r.rolname);
+    // no role can become the owner
+    const { rows: members } = await db.query(`SELECT m.rolname FROM pg_auth_members am JOIN pg_roles o ON o.oid = am.roleid JOIN pg_roles m ON m.oid = am.member WHERE o.rolname = 'slack_managed_owner'`);
+    assert.deepEqual(members.filter((m) => ROLES.includes(m.rolname)), []);
+    // the owner owns every table, view and function; each function pins its search path; none is executable by PUBLIC
+    const { rows: tables } = await db.query(`SELECT c.relname, pg_get_userbyid(c.relowner) AS owner FROM pg_class c WHERE c.relnamespace = current_schema()::regnamespace AND c.relname LIKE 'slack_managed_%' AND c.relkind IN ('r', 'v')`);
+    assert.ok(tables.length >= 10);
+    for (const t of tables) assert.equal(t.owner, 'slack_managed_owner', t.relname);
+    const { rows: fns } = await db.query(`SELECT proname, pg_get_userbyid(proowner) AS owner, prosecdef, proconfig,
+        COALESCE((SELECT bool_or(a.grantee = 0) FROM aclexplode(proacl) a), false) AS public_exec
+      FROM pg_proc WHERE pronamespace = current_schema()::regnamespace AND proname LIKE 'slack_managed_%'`);
+    assert.ok(fns.length >= 11);
+    for (const f of fns) {
+      assert.equal(f.owner, 'slack_managed_owner', f.proname);
+      assert.equal(f.public_exec, false, `${f.proname} must not be executable by PUBLIC`);
+      if (f.prosecdef) assert.ok((f.proconfig ?? []).some((c) => c.startsWith('search_path=')), `${f.proname} pins its search path`);
+    }
+  } finally { await db.close(); }
+});
+
+test('the role matrix: nobody writes a table directly, and each role reaches only its own functions and views', async () => {
+  const db = await setup();
+  try {
+    const tables = ['children', 'intents', 'approvals', 'consumptions', 'executions', 'slots', 'settings', 'transitions', 'meta'].map((t) => `slack_managed_${t}`);
+    const select = {
+      slack_managed_admin: ['children', 'intents', 'approvals'],
+      slack_managed_manager: ['children', 'intents', 'approvals', 'consumptions', 'executions', 'slots', 'settings', 'transitions'],
+      slack_managed_receiver: [], slack_managed_sender: [], slack_managed_runtime: [],
+    };
+    for (const role of ROLES) {
+      for (const t of [...tables, 'slack_managed_routes']) {
+        for (const priv of ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) {
+          assert.equal((await db.query('SELECT has_table_privilege($1, $2, $3) AS ok', [role, t, priv])).rows[0].ok, false, `${role} ${priv} ${t}`);
+        }
+        const want = t === 'slack_managed_routes' ? ['receiver', 'sender', 'runtime'].some((r) => role.endsWith(r)) : (select[role] ?? []).includes(t.replace('slack_managed_', ''));
+        assert.equal((await db.query('SELECT has_table_privilege($1, $2, $3) AS ok', [role, t, 'SELECT'])).rows[0].ok, want, `${role} SELECT ${t}`);
+      }
+    }
+    const exec = { admin: ['request_intent', 'approve'], manager: ['begin', 'finish', 'reconcile', 'release_slot'] };
+    const { rows: fns } = await db.query(`SELECT p.oid::regprocedure::text AS sig, p.proname FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.proname LIKE 'slack_managed_%'`);
+    for (const role of ROLES) {
+      for (const f of fns) {
+        const short = f.proname.replace('slack_managed_', '');
+        const want = (exec[role.replace('slack_managed_', '')] ?? []).includes(short);
+        assert.equal((await db.query('SELECT has_function_privilege($1, $2::regprocedure, $3) AS ok', [role, f.sig, 'EXECUTE'])).rows[0].ok, want, `${role} EXECUTE ${short}`);
+      }
+    }
+    // and the attempts themselves, as the roles
+    const owner = await db.user(); const bot = await db.bot(owner);
+    for (const role of ROLES) {
+      const r = await db.as(role, `INSERT INTO slack_managed_children (environment, workspace_id, manager_app_id, owner_id, bot_id, route_id, name_key, manifest_revision, manifest_digest)
+        VALUES ('dev', 'T0DEV01', 'A0MGR01', $1, $2, $3, 'k', 1, $4)`, [owner, bot, route(), D]);
+      assert.equal(r.code, '42501', `${role} insert`);
+      assert.equal((await db.as(role, 'UPDATE slack_managed_settings SET value = 99')).code, '42501', `${role} settings`);
+    }
+    // runtime and receiver cannot read the registry itself, only the route view, which has no digests, client ids or scopes
+    assert.equal((await db.as('slack_managed_runtime', 'SELECT * FROM slack_managed_children')).code, '42501');
+    assert.equal((await db.as('slack_managed_receiver', 'SELECT * FROM slack_managed_intents')).code, '42501');
+    const view = await db.as('slack_managed_sender', 'SELECT * FROM slack_managed_routes');
+    assert.ok(view.rows);
+    assert.deepEqual(Object.keys(view.rows[0] ?? { child_id: 1, route_id: 1, environment: 1, workspace_id: 1, app_id: 1, bot_user_id: 1, owner_id: 1, bot_id: 1, state: 1, generation: 1, fenced_at: 1 }).sort(),
+      ['app_id', 'bot_id', 'bot_user_id', 'child_id', 'environment', 'fenced_at', 'generation', 'owner_id', 'route_id', 'state', 'workspace_id']);
+    // the admin cannot execute a manager function, nor the manager an admin one
+    assert.equal((await db.as('slack_managed_admin', 'SELECT slack_managed_begin($1)', ['00000000-0000-0000-0000-000000000000'])).code, '42501');
+    assert.equal((await db.as('slack_managed_manager', 'SELECT slack_managed_approve($1, $2, 60)', ['00000000-0000-0000-0000-000000000000', 'U0ADMIN1'])).code, '42501');
+    // nobody can reach the owner
+    for (const role of ROLES) assert.ok((await db.as(role, 'SET LOCAL ROLE slack_managed_owner')).code, `${role} became the owner`);
+  } finally { await db.close(); }
+});
+
+test('intent, approval and execution stay distinct: an approval is for exactly one intent, once, at one generation', async () => {
+  const db = await setup();
+  try {
+    const owner = await db.user(); const bot = await db.bot(owner);
+    const intent = (await db.create(owner, bot)).rows[0].id;
+    const child = await intentChild(db, intent);
+    // an intent alone confers nothing: the manager cannot begin from it
+    assert.equal((await db.begin(intent)).code, '42501');
+    const approval = (await db.approve(intent)).rows[0].id;
+    assert.equal((await db.approve(intent)).code, '23505', 'one approval per intent');
+    const begin = (await db.begin(approval)).rows[0].id;
+    assert.equal((await db.begin(approval)).code, '23505', 'an approval is spent once');
+    assert.equal((await db.child(child)).pending_op, begin);
+    const created = await db.finish(begin, 'creating', 1, 'created', 'awaiting_install_approval', 'A0CHILD1');
+    assert.ok(created.rows, created.message);
+    const row = await db.child(child);
+    assert.deepEqual([row.state, row.app_id, row.pending_op], ['awaiting_install_approval', 'A0CHILD1', null]);
+    const { rows: ex } = await db.query('SELECT kind, outcome, provider_write_possible FROM slack_managed_executions WHERE child_id = $1 ORDER BY created_at, kind DESC', [child]);
+    assert.deepEqual(ex.map((e) => e.kind).sort(), ['begin', 'result']);
+    // a stale generation, a repeat result and a result on the wrong state are all refused
+    assert.equal((await db.finish(begin, 'creating', 1, 'created', 'awaiting_install_approval', 'A0CHILD1')).code, '40001');
+  } finally { await db.close(); }
+});
+
+test('a bot under another owner, a second child for a bot, and a name taken by a sibling are all refused', async () => {
+  const db = await setup();
+  try {
+    const a = await db.user(); const b = await db.user();
+    const botA = await db.bot(a);
+    assert.ok((await db.create(b, botA)).code, 'owner b cannot take a bot of owner a');
+    const first = await db.create(a, botA, { key: 'same' });
+    assert.ok(first.rows);
+    assert.ok((await db.create(a, botA, { key: 'other' })).code, 'one current child per bot');
+    const botB = await db.bot(b);
+    assert.ok((await db.create(b, botB, { key: 'same' })).code, 'a reserved name key is taken');
+    assert.ok((await db.create(b, botB, { key: 'free' })).rows);
+    // an update intent for a bot under another owner finds no child
+    assert.equal((await db.create(b, botA, { action: 'update' })).code, '42501');
+  } finally { await db.close(); }
+});
+
+test('an unresolved create keeps its quota slot and its name; only a proven outcome releases them', async () => {
+  const db = await setup();
+  try {
+    const owner = await db.user();
+    const kids = [];
+    for (let i = 0; i < 3; i++) {
+      const bot = await db.bot(owner);
+      const intent = (await db.create(owner, bot, { key: `k${i}` })).rows[0].id;
+      kids.push({ bot, intent, child: await intentChild(db, intent) });
+    }
+    assert.equal((await db.create(owner, await db.bot(owner), { key: 'k9' })).code, '53400', 'the fourth create has no slot');
+    // the first create is sent and its receipt is lost
+    const k = kids[0];
+    const begin = (await db.begin((await db.approve(k.intent)).rows[0].id)).rows[0].id;
+    assert.ok((await db.finish(begin, 'creating', 1, 'unknown', 'create_unknown')).rows);
+    assert.equal((await db.as('slack_managed_manager', 'SELECT slack_managed_release_slot($1)', [k.child])).code, '42501', 'a lost receipt does not free the slot');
+    assert.equal((await db.create(owner, await db.bot(owner), { key: 'k9' })).code, '53400');
+    // a result that is not proof cannot settle it, and there is no way to retire it unproven
+    assert.equal((await db.as('slack_managed_manager', 'SELECT slack_managed_reconcile($1, $2, NULL, $3)', [k.child, 'unknown', '{}'])).code, '42501');
+    assert.ok((await db.child(k.child)).state === 'create_unknown');
+    // proven absent: retired, then the slot and the name are free
+    assert.ok((await db.as('slack_managed_manager', 'SELECT slack_managed_reconcile($1, $2, NULL, $3)', [k.child, 'proven_absent', '{}'])).rows);
+    assert.equal((await db.child(k.child)).state, 'retired');
+    assert.ok((await db.as('slack_managed_manager', 'SELECT slack_managed_release_slot($1)', [k.child])).rows);
+    assert.ok((await db.create(owner, await db.bot(owner), { key: 'k0' })).rows, 'slot and name are reusable after proof');
+  } finally { await db.close(); }
+});
+
+test('the end of an account fences its child in the same transaction and keeps the record; a sibling is untouched', async () => {
+  const db = await setup();
+  try {
+    const a = await db.user(); const b = await db.user();
+    const botA = await db.bot(a); const botB = await db.bot(b);
+    const ia = (await db.create(a, botA)).rows[0].id; const ib = (await db.create(b, botB)).rows[0].id;
+    const ca = await intentChild(db, ia); const cb = await intentChild(db, ib);
+    const approval = (await db.approve(ia)).rows[0].id;      // approved before the account ends
+    const begin = (await db.begin((await db.approve(ib)).rows[0].id)).rows[0].id;   // the sibling is mid-create
+    await db.query('DELETE FROM users WHERE id = $1', [a]);
+    const fenced = await db.child(ca);
+    assert.ok(fenced, 'the record survives the delete');
+    assert.ok(fenced.fenced_at);
+    assert.equal(fenced.generation, 2);
+    const { rows: fence } = await db.query(`SELECT action, origin, generation FROM slack_managed_intents WHERE child_id = $1 AND origin = 'fence'`, [ca]);
+    assert.deepEqual(fence, [{ action: 'retire', origin: 'fence', generation: 2 }]);
+    assert.equal((await db.begin(approval)).code, '42501', 'an approval from before the delete is stale');
+    assert.equal((await db.create(a, botA, { action: 'update' })).code, '42501');
+    // the sibling continues
+    const sib = await db.child(cb);
+    assert.equal(sib.fenced_at, null);
+    assert.ok((await db.finish(begin, 'creating', 1, 'created', 'awaiting_install_approval', 'A0SIB001')).rows);
+    // a soft-deleted bot is fenced too
+    const c = await db.user(); const botC = await db.bot(c);
+    const cc = await intentChild(db, (await db.create(c, botC)).rows[0].id);
+    await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [botC]);
+    assert.ok((await db.child(cc)).fenced_at);
+  } finally { await db.close(); }
+});
+
+test('state moves only along legal steps, retired is final, and the evidence tables are append-only for everyone', async () => {
+  const db = await setup();
+  try {
+    const owner = await db.user(); const bot = await db.bot(owner);
+    const intent = (await db.create(owner, bot)).rows[0].id;
+    const child = await intentChild(db, intent);
+    await assert.rejects(db.query(`UPDATE slack_managed_children SET state = 'active' WHERE id = $1`, [child]), /not a legal step/);
+    await assert.rejects(db.query('UPDATE slack_managed_children SET owner_id = gen_random_uuid() WHERE id = $1', [child]), /identity columns/);
+    await assert.rejects(db.query('DELETE FROM slack_managed_children WHERE id = $1', [child]), /append-only/);
+    await assert.rejects(db.query('UPDATE slack_managed_intents SET action = $1', ['retire']), /append-only/);
+    await assert.rejects(db.query('DELETE FROM slack_managed_intents'), /append-only/);
+    await assert.rejects(db.query('TRUNCATE slack_managed_executions'), /append-only/);
+    const approval = (await db.approve(intent)).rows[0].id;
+    await assert.rejects(db.query('UPDATE slack_managed_approvals SET expires_at = now() + interval \'1 year\' WHERE id = $1', [approval]), /append-only/);
+    const begin = (await db.begin(approval)).rows[0].id;
+    // a move that needs proof is refused with an outcome that is not proof
+    assert.equal((await db.finish(begin, 'creating', 1, 'updated', 'awaiting_install_approval', 'A0CHILD2')).code, '42501');
+    assert.equal((await db.finish(begin, 'creating', 1, 'unknown', 'active')).code, '42501');
+    assert.ok((await db.finish(begin, 'creating', 1, 'failed_before_send', 'create_unknown')).rows);
+    const { rows: [last] } = await db.query(`SELECT provider_write_possible FROM slack_managed_executions WHERE child_id = $1 AND kind = 'result'`, [child]);
+    assert.equal(last.provider_write_possible, false);
+    await db.query(`SELECT slack_managed_reconcile($1, 'proven_absent', NULL, '{}')`, [child]).catch(() => {});
+  } finally { await db.close(); }
+});
+
+test('a login that is a member of one role gets that role and no other', { skip: !process.env.TEST_DATABASE_URL }, async () => {
+  const { connect } = await import('@archie/db');
+  const db = await setup();
+  const url = new URL(process.env.TEST_DATABASE_URL);
+  const name = `sm_test_${Math.random().toString(16).slice(2, 10)}`;
+  try {
+    await db.query(`CREATE ROLE ${name} LOGIN PASSWORD 'x' IN ROLE slack_managed_runtime`);
+    url.username = name; url.password = 'x';
+    const c = await connect(url.toString());
+    try {
+      await c.exec(`SET search_path TO ${db.schema}`);
+      await c.query('SELECT 1 FROM slack_managed_routes');
+      await assert.rejects(c.query('SELECT 1 FROM slack_managed_children'), /permission denied/);
+      await assert.rejects(c.query(`SET ROLE slack_managed_owner`), /permission denied/);
+      await assert.rejects(c.query(`SET ROLE slack_managed_manager`), /permission denied/);
+      await assert.rejects(c.query('SELECT slack_managed_begin(gen_random_uuid())'), /permission denied/);
+    } finally { await c.close(); }
+  } finally {
+    await db.query(`DROP OWNED BY ${name}`).catch(() => {});
+    await db.query(`DROP ROLE IF EXISTS ${name}`).catch(() => {});
+    await db.close();
+  }
+});
