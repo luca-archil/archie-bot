@@ -34,7 +34,7 @@ export function createFakeAdmin({ configToken = 'xoxe-fake-config', workspaceId 
     const method = u.pathname.slice(5);
     const body = parse(init);
     const auth = init.headers?.authorization ?? '';
-    requests.push({ method, path: u.pathname, hasAuth: auth !== '', body: { ...body, ...(body.manifest ? { manifest: '[manifest]' } : {}), code: body.code ? '[code]' : undefined } });
+    requests.push({ method, path: u.pathname, hasAuth: auth !== '', body: { ...body, ...(body.manifest ? { manifest: '[manifest]' } : {}), code: body.code ? '[code]' : undefined, ...(body.token ? { token: '[token]' } : {}), ...(body.client_secret ? { client_secret: '[secret]' } : {}) } });
     const next = queue.shift();
     if (next === 'lost') throw new TypeError('fetch failed');
     if (next && typeof next === 'object' && next.status === 429) return reply({ ok: false, error: 'ratelimited' }, { status: 429, headers: { 'retry-after': String(next.retryAfter ?? 1) } });
