@@ -724,11 +724,12 @@ test('account deletion that begins while the key is being fetched for the close 
 test('the last gate before a call is sent: an owner who is being deleted, or who left the lists since the answer, sends nothing', async (t) => {
   for (const [why, change] of [
     ['being deleted', (w) => w.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.sam.id])],
-    ['no longer on the lists', (w) => { w.listed = false; }],
+    ['no longer on the lists (a function)', (w) => { w.listed = false; }],
+    ['the identity that qualified is removed (decided in the same statement)', (w) => { w.useLists = true; return w.db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.sam.id]); }],
   ]) {
     const w = await asked(t);
     w.listed = true;
-    w.approvals = createApprovals({ db: w.db, pollMs: 5, eligible: async () => w.listed });
+    w.approvals = createApprovals({ db: w.db, pollMs: 5, eligible: async () => w.listed, lists: why.includes('same statement') ? [['slack:USAM']] : [] });
     w.relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), post: (u, o) => w.server.post(u, o), approve: approveHook({ approvals: w.approvals }) });
     const done = callOf(w);
     const row = await w.waitFor();
@@ -740,4 +741,17 @@ test('the last gate before a call is sent: an owner who is being deleted, or who
     assert.equal(sent(w).length, 0, `${why}: nothing went out`);
     assert.ok(r.json.error || r.json.result?.isError, `${why}: the bot is told it failed`);
   }
+});
+
+test('the identity that qualified the owner is looked at in the same statement as the rest, at the close', async (t) => {
+  const w = await asked(t);
+  const grants = createGrants({ db: w.db, lists: [['slack:USAM'], ['slack:USAM']] });
+  const closing = createRelay({ grants, key: (row) => w.c.key(row), post: (u, o) => w.server.post(u, o) });
+  await closing.handle({ token: w.token, body: JSON.stringify(rpc('initialize', {}, 1)) });
+  await w.db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.sam.id]);
+  await w.grants.revokeRun(w.runId);
+  await closing.sweep();
+  await new Promise((x) => setTimeout(x, 80));
+  assert.equal(w.server.deletes.length, 0, 'nothing sent once the identity is gone');
+  closing.stop();
 });

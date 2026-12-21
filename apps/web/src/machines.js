@@ -29,9 +29,10 @@ export async function createMachines({ config, env, db, log, serves = false }) {
   // A grant is only good for someone still on both lists: the people archie serves, and the people who may connect tools.
   const generalAllowed = allowList(config.allowed);
   const eligible = async (user) => await isInvited(db, user, generalAllowed) && await isInvited(db, user, toolsAllowed);
-  const grants = createGrants({ db, eligible });
+  const lists = [config.allowed ?? [], config.toolsPeople ?? []]; // the same two lists, for the checks that are made inside one SQL statement
+  const grants = createGrants({ db, eligible, lists });
   // Nothing is waiting after a restart: what was pending or approved but unused ends, and presses on those cards fail closed.
-  const approvals = createApprovals({ db, eligible }); // the last gate before a call is sent asks again
+  const approvals = createApprovals({ db, eligible, lists }); // the last gate before a call is sent asks again
   const relay = vault && env.ARCHIE_RELAY === 'on' ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), log }) : null;
   // Only the process that serves the relay ends what was waiting on it: the worker starting again must not end approvals the web process is still holding.
   if (relay && serves) await approvals.endAll();

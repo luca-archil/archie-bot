@@ -5,6 +5,7 @@
 //    statement does that, and one statement consumes an approval, so each is used once, whatever the timing.
 //  - Anything that can't be shown whole and safely is not asked: the call is refused instead.
 import { createHash } from 'node:crypto';
+import { listedSql } from './grants.js';
 
 /** The same things the relay's own grant check needs, so a card is only sent while the approval could still be used. */
 const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
@@ -88,7 +89,7 @@ export const cardButtons = (id) => [{ action: `tool:ok:${id}`, label: 'Allow onc
 export const hashOf = (tool, argsJson) => createHash('sha256').update(`${tool}\n${argsJson}`).digest('hex');
 
 /** @param {{ db: { query: Function }, sleep?: (ms: number) => Promise<void>, pollMs?: number, waitMs?: number }} o */
-export function createApprovals({ db, eligible = async () => true, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 500, waitMs = WAIT_MS }) {
+export function createApprovals({ db, eligible = async () => true, lists = [], sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 500, waitMs = WAIT_MS }) {
   const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
   return {
     /**
@@ -151,9 +152,9 @@ export function createApprovals({ db, eligible = async () => true, sleep = (ms) 
     /** The last gate before the call is sent: the owner is not being deleted and is still on the lists, as of now. Still consumed, still in time, and only once. False: do not send. */
     async dispatch(id) {
       const [owner] = await rows('SELECT a.user_id FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1', [id]);
-      if (!owner || !await eligible(owner.user_id)) return false;
+      if (!owner || (!lists.length && !await eligible(owner.user_id))) return false;
       return (await rows(`UPDATE tool_approvals SET dispatched_at = now() WHERE id = $1 AND status = 'consumed' AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now()
-      AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) AND ${LIVE('tool_approvals')} AND ${RECIPIENT('tool_approvals')} RETURNING id`, [id])).length > 0;
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id = tool_approvals.user_id AND u.deleting_at IS NULL) AND ${LIVE('tool_approvals')} AND ${RECIPIENT('tool_approvals')}${listedSql('tool_approvals.user_id', 2, lists.length)} RETURNING id`, [id, ...lists])).length > 0; // the identities are looked at in this same statement
     },
     /** A restarted service has no one waiting: what was pending or approved but unused ends, and a call that was sent without a receipt is unknown. Presses after it fail closed. */
     /** How long this run has spent waiting for the person's answer on cards, ms: from the card's receipt to the moment the approval left pending, never past its deadline (run_waited_ms in the database, shared with the worker). */

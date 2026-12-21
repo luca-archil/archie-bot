@@ -14,7 +14,14 @@ export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
  *   eligible: is this person still on the list of people archie serves AND on the list for connected tools? Asked at every mint and every
  *   check, so someone taken off either list loses what their bots hold at once, even with the bot's access in place. Without it: everyone.
  */
-export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true }) {
+/**
+ * "This person still has an identity on every one of these lists", as SQL, so it is decided in the same statement as the rest.
+ * Each list is an array of 'surface:external id' (the same entries allowList() takes). Parameters from `first` on, one per list.
+ */
+export const listedSql = (user, first, count) => Array.from({ length: count }, (_, n) =>
+  ` AND EXISTS (SELECT 1 FROM identities li WHERE li.user_id = ${user} AND li.surface || ':' || li.external_user_id = ANY($${first + n}::text[]))`).join('');
+
+export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true, lists = [] }) {
   return {
     /**
      * Every tool this bot may use, for one run under the claim the worker holds: one grant each, tokens returned only here.
@@ -94,8 +101,8 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
           JOIN bots b ON b.id = $2 AND b.user_id = c.user_id AND b.deleted_at IS NULL
           JOIN bot_connections bc ON bc.bot_id = b.id AND bc.connection_id = c.id AND bc.user_id = c.user_id AND bc.access_gen = $3
         WHERE c.id = $4 AND c.user_id = $1 AND c.status = 'active' AND c.taken_off_at IS NULL AND c.conn_gen = $5
-          AND c.secret_ref IS NOT DISTINCT FROM $6 AND c.url = $7`, [userId, botId, accessGen, connection.id, connection.conn_gen, connection.secret_ref, connection.url]);
-      return rows.length > 0 && await eligible(userId);
+          AND c.secret_ref IS NOT DISTINCT FROM $6 AND c.url = $7${listedSql('c.user_id', 8, lists.length)}`, [userId, botId, accessGen, connection.id, connection.conn_gen, connection.secret_ref, connection.url, ...lists]);
+      return rows.length > 0 && (lists.length > 0 || await eligible(userId)); // with the lists, the identities were looked at in that same statement
     },
     async revokeRun(runId) { await db.query('UPDATE relay_grants SET revoked_at = now() WHERE run_id = $1 AND revoked_at IS NULL', [runId]); },
     /** Old rows go. */
