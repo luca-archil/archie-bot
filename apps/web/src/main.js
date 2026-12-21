@@ -42,4 +42,5 @@ server.listen(config.web.port, config.host, () => {
   if (provisioner && !provisioner.approved) console.log("Claude sign-in is off: the sandbox image in use hasn't passed the step 4 gate");
   if (!vault) console.log('own API keys are off: set ARCHIE_VAULT_KEY and ARCHIE_VAULT_FILE');
 });
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(async () => { await db.close(); process.exit(0); }); server.closeAllConnections(); });
+// The gateway copy is removed before its record is, and both before the database is closed.
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(async () => { await publisher?.stop(); await db.close(); process.exit(0); }); server.closeAllConnections(); });

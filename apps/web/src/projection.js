@@ -6,9 +6,10 @@
 // Where it lives: a folder only web may write, which the gateway reaches through its own main group (deploy/isolate.js makes it:
 // the owner is web, the group the gateway's, mode 0710, under a parent that is root's). The file inside has mode 0644: it is the
 // folder that closes it, so web never needs to change a file's group. A new copy is staged in that folder and renamed into place.
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import fs, { readFile, rename, unlink } from 'node:fs/promises';
+import fs, { lstat, readFile, rename, unlink } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { tokenName } from '@archie/discord';
 
@@ -80,16 +81,28 @@ export function createPublisher({ dir, key, db, vault, log = () => {}, everyMs =
     return rows;
   };
   const same = (x, y) => x.length === y.length && x.every((r, i) => r.user_id === y[i].user_id && r.bot_id === y[i].bot_id && r.app_id === y[i].app_id && r.version === y[i].version);
-  const runtime = randomUUID();
+  // One launcher run has one folder and one key; the web program restarting under it keeps both, so it keeps its record (and what it holds).
+  const runtime = createHash('sha256').update(key).digest('hex').slice(0, 32);
+  const host = hostname();
   let registered = false;
-  /** This run's row; a start retires the rows of earlier runs (their folder and key are gone with them). */
+  let lost = false;
+  /**
+   * This run's record. Another run's record is dropped only with evidence that its copy cannot exist: it was made on this machine and its
+   * folder is gone from it. Anything else (another machine, a folder still there) is kept, and account deletion waits on it.
+   */
   async function register() {
     if (registered) return;
-    await db.query('INSERT INTO gateway_copy_ack (runtime, holds) VALUES ($1, \'{}\') ON CONFLICT (runtime) DO NOTHING', [runtime]);
-    await db.query('DELETE FROM gateway_copy_ack WHERE runtime <> $1', [runtime]);
+    await db.query('INSERT INTO gateway_copy_ack (runtime, holds, host, dir) VALUES ($1, \'{}\', $2, $3) ON CONFLICT (runtime) DO NOTHING', [runtime, host, dir]);
+    const { rows: others } = await db.query('SELECT runtime, host, dir FROM gateway_copy_ack WHERE runtime <> $1', [runtime]);
+    for (const other of others) {
+      if (other.host !== host || !other.dir) continue;
+      const gone = await lstat(other.dir).then(() => false, (error) => error.code === 'ENOENT');
+      if (gone) await db.query('DELETE FROM gateway_copy_ack WHERE runtime = $1', [other.runtime]);
+    }
     registered = true;
   }
   async function once() {
+    if (lost) throw new Error('the record of this copy is gone: another run retired it');
     await register();
     const began = (await db.query('SELECT clock_timestamp() AS at')).rows[0].at;
     let rows = await snapshot();
@@ -113,7 +126,11 @@ export function createPublisher({ dir, key, db, vault, log = () => {}, everyMs =
         if (token) tokens[name] = token; else missing.push(name);
       }
       const { rowCount } = await db.query(`UPDATE gateway_copy_ack SET holds = ARRAY(SELECT DISTINCT x FROM unnest(holds || $2::uuid[]) x), beat_at = clock_timestamp() WHERE runtime = $1`, [runtime, owners(rows)]);
-      if (!rowCount) { registered = false; await register(); await db.query('UPDATE gateway_copy_ack SET holds = $2::uuid[] WHERE runtime = $1', [runtime, owners(rows)]); }
+      if (!rowCount) { // never re-made quietly (that would clear what others hold); this run stops writing, and takes its copy away
+        lost = true;
+        await unlink(join(dir, FILE)).catch(() => {});
+        throw new Error('the record of this copy is gone: another run retired it');
+      }
       const again = await snapshot();
       if (same(rows, again)) break;
       if (tries >= 3) throw new Error('the apps keep changing');

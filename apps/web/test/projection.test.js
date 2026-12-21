@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { tokenName } from '@archie/discord';
@@ -21,9 +21,10 @@ async function setup(t, rows, tokens) {
     if (/bot_discord_apps/.test(sql)) return { rows: state.rows };
     if (/AS at$/.test(sql.trim())) return { rows: [{ at: new Date(state.clock) }] };
     if (/confirmed_at/.test(sql) && state.failConfirm) throw new Error('the database went away');
+    if (/SELECT runtime, host, dir/.test(sql)) return { rows: state.others ?? [] };
     state.acks.push({ sql, params });
     if (/SET holds = ARRAY/.test(sql)) state.fileAtWriteAhead = existsSync(join(dir, FILE)) ? 'there' : 'not yet';
-    return { rows: [], rowCount: 1 };
+    return { rows: [], rowCount: state.noRow && /SET holds = ARRAY/.test(sql) ? 0 : 1 };
   } };
   const vault = { get: async (name) => { state.reads += 1; if (state.fail) throw new Error('vault unreadable'); return state.tokens[name] ?? null; } };
   const publisher = createPublisher({ dir, key: k, db, vault, now: () => state.clock });
@@ -143,16 +144,37 @@ test('what may be in the file is recorded before the file is written, and cleare
   assert.deepEqual(s.state.acks.filter((x) => /confirmed_at/.test(x.sql)).at(-1).params[1], ['u1']);
 });
 
-test('a start retires the rows of earlier runs; a stop removes the file before it stops holding anyone', async (t) => {
+test('another run\'s record is dropped only when its folder is gone from this machine; a stop removes the file before its own record', async (t) => {
+  const a = row(1);
+  const there = await mkdtemp(join(tmpdir(), 'other-run-'));
+  t.after(() => rm(there, { recursive: true, force: true }));
+  const s = await setup(t, [a], { [nameOf(a)]: 'token-a' });
+  const me = hostname();
+  s.state.others = [
+    { runtime: 'alive', host: me, dir: there },
+    { runtime: 'elsewhere', host: 'another-machine', dir: join(tmpdir(), 'not-here-1') },
+    { runtime: 'gone', host: me, dir: join(tmpdir(), 'not-here-2') },
+    { runtime: 'unknown', host: me, dir: null },
+  ];
+  await s.publisher.publish();
+  const dropped = s.state.acks.filter((x) => /DELETE FROM gateway_copy_ack WHERE runtime = \$1/.test(x.sql)).map((x) => x.params[0]);
+  assert.deepEqual(dropped, ['gone'], 'a second run does not clear the hold of one whose folder and key may still work');
+  await s.publisher.stop();
+  await assert.rejects(readFile(join(s.dir, FILE)), /ENOENT/, 'the file is gone');
+  const last = s.state.acks.at(-1);
+  assert.match(last.sql, /DELETE FROM gateway_copy_ack WHERE runtime = \$1/);
+  assert.notEqual(last.params[0], 'gone');
+});
+
+test('a run whose record is gone does not make a new one quietly', async (t) => {
   const a = row(1);
   const s = await setup(t, [a], { [nameOf(a)]: 'token-a' });
   await s.publisher.publish();
-  const retire = s.state.acks.find((x) => /DELETE FROM gateway_copy_ack WHERE runtime <>/.test(x.sql));
-  assert.ok(retire, 'earlier runs are retired at the first look');
-  await s.publisher.stop();
-  await assert.rejects(readFile(join(s.dir, FILE)), /ENOENT/, 'the file is gone');
-  const gone = s.state.acks.at(-1);
-  assert.match(gone.sql, /DELETE FROM gateway_copy_ack WHERE runtime = \$1/);
+  s.state.noRow = true; s.state.rows = [a, row(2)]; s.state.tokens[nameOf(row(2))] = 'b';
+  assert.equal(await s.publisher.publish(), false, 'it did not write');
+  await assert.rejects(readFile(join(s.dir, FILE)), /ENOENT/, 'and took its copy away');
+  s.state.noRow = false;
+  assert.equal(await s.publisher.publish(), false, 'and stays stopped');
 });
 
 test('the key must be 32 bytes', () => {

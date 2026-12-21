@@ -96,8 +96,8 @@ export function createDeleteAccount({ db, provisioner, vault, discordVault = nul
       for (const { ref } of tokens) { await claim.check(); await discordVault.delete(ref); }
       // The gateway's own copy of those tokens: while any run of the web program may still hold this person's tokens in its copy (it records that
       // before it writes, and clears it only when a later write that leaves them out is confirmed, or the run is retired), the account stays.
-      // A missing or old heartbeat is not read as "gone": only a cleared record is. With no record at all, no copy was ever written.
-      if (tokens.length) {
+      // A missing or old heartbeat is not read as "gone": only a cleared record is. The record is checked whether or not canonical token rows remain (an earlier unlink deletes those first). With no record at all, no copy was ever written.
+      {
         for (let waited = 0; ; waited += copyPollMs) {
           await claim.check();
           const { rows: held } = await query('SELECT 1 FROM gateway_copy_ack WHERE $1::uuid = ANY(holds) LIMIT 1', [job.user_id]);
