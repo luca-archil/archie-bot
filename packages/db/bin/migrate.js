@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Usage: migrate.js up | status | down [--steps N | --all]
 import { loadConfig } from '@archie/core';
-import { connect, migrateUp, migrateDown, listMigrations, appliedVersions } from '@archie/db';
+import { connect, dbError, migrateUp, migrateDown, listMigrations, appliedVersions } from '@archie/db';
 import { parseMigrateArgs } from '../src/cli-args.js';
 
 let args;
@@ -13,8 +13,9 @@ try {
 }
 
 const { databaseUrl } = loadConfig();
-const db = await connect(databaseUrl);
+let db;
 try {
+  db = await connect(databaseUrl);
   if (args.cmd === 'up') {
     const applied = await migrateUp(db);
     console.log(applied.length ? `applied: ${applied.join(', ')}` : 'up to date');
@@ -26,8 +27,8 @@ try {
     for (const m of await listMigrations()) console.log(`${done.has(m.version) ? '[x]' : '[ ]'} ${m.version}_${m.name}`);
   }
 } catch (err) {
-  console.error(err.message);
+  console.error('migration failed', JSON.stringify(dbError(err)));
   process.exitCode = 1;
 } finally {
-  await db.close();
+  await db?.close();
 }

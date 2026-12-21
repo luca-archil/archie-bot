@@ -1,0 +1,203 @@
+# archie operator runbook
+
+For the person or agent that runs archie's hosting on Archil. Users should read [user-guide.md](user-guide.md). The design is
+in [architecture.md](architecture.md).
+
+This runbook has no keys, no IDs of real resources and no personal details, on purpose. Use your own settings and
+record files. Where a value is a secret, it is written `<like-this>`.
+
+## The rules that shape every step
+
+- **Only touch what the team created, by the exact IDs recorded at creation.** Never change or delete anything that already
+  existed on the shared account. The hosting code refuses anything not recorded as ours.
+- **Plan first, then confirm.** Every hosting action has an offline `plan` that prints a fingerprint. The action runs only
+  with `--confirm <that fingerprint>`. The fingerprint changes if anything about the action changes, so a plan is never
+  reused.
+- **Who must agree.** Setup, update, restore, clean-up and release need two members other than the runner to confirm it is
+  safe. A security run (a probe or gate run, retain only, on a rehearsal key) needs only the lead's OK.
+- **One Archil action at a time.** Never run a release, a secrets form, a clear-pending, a rehearsal, a gate run or a
+  security run at the same time as another.
+- **One feature at a time.** When a feature is live, hand it to the owner to test. Don't release the next one until they
+  say it is good. Building it on a branch is fine.
+- **Never print secrets.** That covers the vault keys, record seal, API keys, backup key, database addresses, passwords
+  and chat tokens. Never ask for them in chat. A secrets form code goes only through the private need channel.
+
+## The hosting commands
+
+Run from a clean checkout of the commit you are releasing. `SETTINGS` and `RECORD` are your own files:
+
+Actions: `create`, `update`, `clear-pending`, `adopt`, `secrets` and `restore`. In the examples below, replace `ACTION` with
+exactly one of `create`, `update`, `clear-pending` or `adopt`; never type the choices together.
+
+```sh
+# offline plan (reads nothing from Archil; takes the local record lock)
+node --use-system-ca deploy/archil-cli.js plan SETTINGS RECORD ACTION
+node --use-system-ca deploy/archil-cli.js plan SETTINGS RECORD restore BACKUP
+node --use-system-ca deploy/archil-cli.js plan SETTINGS RECORD secrets
+
+# run it, with the fingerprint the plan printed
+node --use-system-ca deploy/archil-cli.js ACTION SETTINGS RECORD --confirm FINGERPRINT
+node --use-system-ca deploy/archil-cli.js restore SETTINGS RECORD BACKUP --confirm FINGERPRINT
+node --use-system-ca deploy/archil-cli.js secrets SETTINGS RECORD --confirm FINGERPRINT            # hidden terminal prompt
+node --use-system-ca deploy/archil-cli.js secrets SETTINGS RECORD --form PORT --confirm FINGERPRINT  # no terminal: web form
+
+# read only
+node --use-system-ca deploy/archil-cli.js status   SETTINGS RECORD
+node --use-system-ca deploy/archil-cli.js diagnose SETTINGS RECORD IMAGE_ID
+```
+
+`BACKUP` is a completed backup's name (a UTC timestamp like `2026-01-02T03-04-05-678Z`). The backup name or the
+`--form PORT` goes right after the record file, before `--confirm`. Without a terminal, `secrets` needs `--form`.
+
+**Prefer the hidden prompts on a local terminal.** The `--form` fallback serves plain HTTP on all IPv4 interfaces by default.
+The form code limits submissions but gives no transport encryption. Reach it only through the authenticated Spindle
+Preview's protected HTTPS entry, and keep the raw port off public or untrusted networks.
+
+**The first live create is not the end of setup.** It can pass its health check before any secrets are set. Signing in
+is enabled only by a separate, confirmed `secrets` action afterwards. Don't tell users archie is open until that is done.
+
+Things that catch people:
+
+- Settings and record must be **outside the checkout** and private: mode `0600` for the settings file and `0700` for the
+  record folder is recommended. The code rejects any group or other access (it checks permission bits, not the exact mode),
+  or `plan` refuses with reason `UNCODED`.
+- `update` needs a record whose `configured` is true (set only after the service's ready check passes), a backup key and a
+  `migrationPolicy` of `backward-compatible`.
+- The live service's environment changes only through `secrets`. It resends the whole environment, because reads never
+  return it. `update` sends only the image and command.
+- Keep the settings and record files off any shared channel.
+
+## The release check
+
+Before any release, in this order:
+
+1. **Main is green.** CI on the commit passed, including the service image build. Read the image digest from the build.
+2. **Build the plan offline.** Run `plan` with the settings for that digest. Read the fingerprint, the action, the image
+   and what it says will change.
+3. **Re-make the plan on the day.** Every update changes the record, so a plan made earlier is stale. Make it again and
+   sign the new fingerprint.
+4. **Two members other than the runner confirm** the plan is safe, by fingerprint.
+5. **Check the channel and the last result** (day log, previous diagnose) so you don't run on top of something else.
+6. **Run it once** with `--confirm`. If it stops, don't rerun it blind: read the status first.
+7. **Check afterwards.** `status` gives the recorded image, the live app status and its address; it does not show which
+   image is serving. After an interrupted update the record can name the old image while the new one is serving. So use
+   `status` to find the app's origin, then check that its HTTPS `/healthz` returns `ok: true` and the
+   `x-archie-release` header of the image you intended (`diagnose` gives the expected release for a recorded image).
+   Then check the day log shows a clean start.
+8. **Hand it to the owner to try.** Don't release the next feature until they say it's good.
+
+How an update protects data, and what it does not:
+
+- The update needs a backup key and a backward-compatible migration policy. The service's start makes a **pre-migration
+  backup** of an existing database, using the `pg_dump` bundled in the new service image, **before** it applies pending
+  migrations. That happens after the controller has already switched the image.
+- That pre-migration copy lives on the data disk. It is **not** the same as a completed backup archive, which is the
+  only thing `restore` accepts.
+- If the new start fails, the controller **tries** to put the old image and command back. That attempt, or its health
+  check, can fail too. **Check the serving revision and health before you say it recovered.**
+- Putting the old image back does **not** reverse database migrations. `restore` does not undo them on the running
+  database either: it restores a completed backup into a **separate recorded disk and database**, leaves the active
+  database alone, and does not switch the app to it.
+
+## Rule-5 probe runs (security runs)
+
+The isolation probe checks that the separate-users setup works on Archil before own Discord apps are released. The probe
+process uses only dummy files in a folder next to the vault file on the data disk. But `create` itself provisions real
+(rehearsal) resources: disks, a database, an image and a service. So a probe run is a full test create.
+
+How to run it:
+
+1. Start from **fresh full-test settings**: a rehearsal namespace nobody has used, a **new record file**, the approved
+   rehearsal operator key, and a separate **inert dummy runtime value and dummy backup key**. It refuses live mode and
+   health-only mode. Keep the keeper off.
+2. Build the settings from a commit at or after the probe's merge, set `ARCHIE_PROBE=isolation`, and change nothing else
+   that affects the start.
+3. Make the plan, get the lead's OK on the fingerprint, then create.
+4. **A nonzero exit after about 12 minutes is expected only if the app really reached the probe**: the probe never
+   answers the health check, so the ready check times out. A failure for any other reason (a refused plan, a failed
+   provision) is just a failed run. The record is then not `configured`, so `update` on it is refused; use a fresh create
+   for the next run.
+5. **Count a run only when the terminal probe line is in the recorded image's logs.** Read it with `diagnose` (next
+   section): one line per check, `probe: PASS <check>` or `probe: FAIL <check>`, then `probe: ALL PASS` or
+   `probe: FAILED`. No terminal line, no result.
+6. **Retain only.** The SDK cannot stop a service, only update or delete it. The probe services stay running until a
+   later clean-up, which has its own approval by two members other than the runner.
+7. If any check fails, own Discord apps stay off and their release is held. A failed group check also prints the error
+   codes and a control run on a local disk, so you can tell the data disk from the code.
+
+Record the lines (check names and PASS or FAIL only) in the run's result note.
+
+## Where the logs and diagnose output are
+
+- The service writes **day logs on its data disk**: `logs/YYYY-MM-DD.log`, kept for a week. The release opens them before
+  the pre-migration backup, so a start that stops early still says why.
+- **`diagnose SETTINGS RECORD IMAGE_ID`** reads the recorded state and logs, read-only. It prints JSON with the image,
+  release, any failure marker and log lines: **up to 200 scrubbed lines per day**, for the day the recorded image was
+  created and the day after, when they exist. The scrubber is pattern-based, so it can miss things.
+- **Save raw diagnose output only in a private file outside the checkout** and share checked excerpts, never the whole
+  output, and not in a PR. A whole-account inventory stays private.
+- The console cannot be read from the CLI. If a program writes only to the console, diagnose won't see it; the program
+  has to write to the day log.
+- `status` shows what the record says exists, and reads the recorded app to report its live status and address.
+
+## Clean-up, by recorded ids only
+
+Clean-up accepts only a **test rehearsal** and needs an unambiguous test record.
+
+**What it deletes, and what it keeps.** It deletes **recorded services only**: the keeper first, then the app. It checks
+for unrecorded services on the disks we own and refuses if it finds any. It **retains every disk, database and image.**
+The preview lists recorded resources, so **not every item the preview lists is deleted**; read the delete set, not the
+whole list.
+
+1. Work from the **record files**, not from a search of the account. Every ID comes from the record made at creation.
+2. Put the oldest and abandoned rehearsals first, and say which are still running on purpose.
+3. Preview: `node --use-system-ca deploy/archil-cleanup.js plan SETTINGS RECORD`. The preview lists records, not a labeled
+   delete set. Find the recorded **keeper and app** rows: those are the only service slots apply can remove.
+4. Get two members other than the runner to confirm the fingerprint.
+5. Apply once: `node --use-system-ca deploy/archil-cleanup.js apply SETTINGS RECORD --confirm FINGERPRINT`.
+6. **Read back and record the retained IDs** (disks, database, images), and what was deleted, by ID.
+
+Never delete a disk, service, sandbox or image because it "looks like ours". If it isn't in a record, leave it.
+Clean-up is not part of a security run.
+
+## A stuck account deletion (gateway copy record)
+
+*Applies once the gateway copy change (PR 121) is released. The `gateway_copy_ack` table doesn't exist before that.*
+
+**When:** an account deletion keeps retrying with "The gateway copy of the tokens has not been cleared yet", and the row
+that holds the person belongs to a run that has not cleared it. A running web program clears its own holds within
+seconds. A row that stays is from a run that did not stop cleanly (a launcher crash) or from a second run that is still
+alive. Decide which before anything else.
+
+**An old heartbeat, a restart of the service, or a missing folder is NOT proof that the run is gone.** Don't retire a
+row on any of those.
+
+This is a manual database change on the live app, on purpose: nothing in the code can tell that another run's copy and
+key are gone, so nothing clears these rows automatically. A launcher crash therefore holds account deletions until an
+operator does this.
+
+1. **Find the rows**, in the app database:
+   `SELECT runtime, host, dir, beat_at, cardinality(holds) AS people FROM gateway_copy_ack ORDER BY beat_at;`
+2. **Get proof for the exact run** you want to retire (its `runtime` id), each from the place that runs it:
+   - a. its launcher process has exited;
+   - b. its web process has exited;
+   - c. its gateway process has exited;
+   - d. its projection is gone: the file called `current` (and any `.next`) in its folder (`dir`, on the machine in `host`)
+     is removed. Remove it yourself if it is still there, then look again.
+
+   The run's own record of what it started (launcher log lines, the service's process list on that machine) is the
+   evidence. **If you can't show all four for that exact runtime, leave the hold in place.** Waiting is the safe choice:
+   an account deletion that waits loses nothing, while a hold removed too early lets a deleted person's token stay readable.
+3. **Only then delete exactly that row:** `DELETE FROM gateway_copy_ack WHERE runtime = '<runtime id>';`
+   One row, never the current run's row.
+4. The waiting deletion finishes at its next retry.
+
+Don't count on the program to protect you if you remove a live run's row. It does remove its own copy and stops writing,
+but the window before it notices is not safe, and this runbook makes no promise about it.
+
+## When something goes wrong
+
+- Stop. Don't retry the same action blind.
+- Read `status`, then `diagnose`, and keep the raw output in a private file as described above, not in shared notes.
+- Report the exact message to the lead and the builder. Never fake a result.
+- A rehearsal that is "stuck" is not a reason to touch a resource that isn't in the record.

@@ -1,3 +1,4 @@
+import { dbError } from '@archie/db';
 import { createConnectLink } from '@archie/web/access';
 
 const RETRY_UNKNOWN_MS = 15 * 60_000;
@@ -99,7 +100,7 @@ export function createLimitStep({ db, notify, log = () => {}, clock = Date.now }
       const now = clock();
       if (!checking && now >= noticesAt) {
         noticesAt = now + 1000;
-        checking = pendingNotices(now).catch((err) => log('Claude notice check failed', { error: err.name }))
+        checking = pendingNotices(now).catch((err) => log('Claude notice check failed', dbError(err)))
           .finally(() => { checking = null; });
       }
     },

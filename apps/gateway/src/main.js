@@ -1,5 +1,5 @@
 import { loadConfig, allowList, stopWithLauncher } from '@archie/core';
-import { connectRuntime } from '@archie/db';
+import { connectRuntime, dbError } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { openVault } from '@archie/web';
@@ -22,7 +22,13 @@ if (appId && teamId && env.SLACK_SIGNING_SECRET && env.SLACK_BOT_TOKEN) {
 }
 if (config.discord.appId && config.discord.publicKey && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ ...config.discord, botToken: env.DISCORD_BOT_TOKEN, log });
 const any = Object.keys(surfaces).length > 0;
-const db = any ? await connectRuntime(config.databaseUrl) : null;
+const db = any ? await connectRuntime(config.databaseUrl, {
+  defaultMax: 5,
+  onIdleError: (err) => log('database connection lost', dbError(err)),
+}).catch((err) => {
+  log('database unavailable', dbError(err));
+  process.exit(1);
+}) : null;
 const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), toolsAllowed: allowList(config.toolsPeople), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
 const server = createGateway(config, { surfaces, route, log });
 // Bots with their own Discord app: the gateway reads their tokens from the Discord vault (its own key), read only, and nowhere else.
@@ -45,7 +51,7 @@ server.listen(config.gateway.port, config.host, () => {
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
   // Each stop also keeps where its connection was, for the process that comes next.
   const closed = new Promise((r) => { server.close(r); });
-  Promise.allSettled([closed, own?.stop(), ...stops.map((stop) => stop())]).then(() => process.exit(0));
+  Promise.allSettled([closed, own?.stop(), ...stops.map((stop) => stop())]).then(() => db?.close()).then(() => process.exit(0));
 });
 
 /** Every reason bots are off, so the log names exactly what is still missing. */

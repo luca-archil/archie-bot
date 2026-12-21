@@ -159,6 +159,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
 
   return {
     name: 'slack',
+    appId,
     paths: ['/slack/events', '/slack/commands', '/slack/interactions'],
 
     /**
@@ -249,9 +250,10 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
     },
     async card({ workspaceId, channelId, threadId, externalUserId, as }, text, buttons, o) {
       // A user id means someone else, or nobody, in another workspace.
-      if (!channelId && workspaceId !== undefined && workspaceId !== teamId) throw Object.assign(new Error('Slack: not our workspace'), { refused: true });
+      if (workspaceId !== undefined && workspaceId !== teamId) throw Object.assign(new Error('Slack: not our workspace'), { refused: true });
       const blocks = blocksOf(text, buttons);
       const to = channelId ?? await open(externalUserId, o);
+      await o?.check?.(); // immediately before the first send, not only before a retry
       const { ts } = await send(to, channelId ? threadId : null, text, o, blocks, as);
       return { channelId: to, messageId: ts, card: true };
     },

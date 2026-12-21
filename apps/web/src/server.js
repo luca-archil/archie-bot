@@ -1,3 +1,4 @@
+import { dbError } from '@archie/db';
 // archie web: the page where a person connects their chat account, signs in to Claude on their own machine and makes
 // a first bot.
 //
@@ -62,8 +63,9 @@ function cookies(req) {
  */
 const RELAY_AT_ONCE = 32;
 const RELAY_BODY_MS = 10_000;
+const RELAY_STREAM = { afterMs: 10_000, everyMs: 15_000 };
 
-export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, relay = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, relay = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
   let relaying = 0; // relay requests being read or answered
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
@@ -120,7 +122,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     try {
       who = await oauth.identify(link.surface, code);
     } catch (err) {
-      log('identify failed', { surface: link.surface, error: err.name });
+      log('identify failed', { surface: link.surface, ...dbError(err) });
       return back('provider_failed');
     }
     // The link is for one account. Anyone else who gets hold of it stops here, and it stays usable for its owner.
@@ -152,7 +154,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     try {
       await connections.finish(user, { state, code, iss, redirectUri: `${origin}${url.pathname}` });
     } catch (err) {
-      if (!(err instanceof ToolError)) log('tool sign-in failed', { error: err.name });
+      if (!(err instanceof ToolError)) log('tool sign-in failed', dbError(err));
       return back(err instanceof ToolError ? err.code : 'failed');
     }
     log('tool connected', { user });
@@ -203,6 +205,8 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (!/^application\/json(;|$)/i.test(req.headers['content-type'] ?? '')) return send(res, 415, { error: 'bad_request' });
       if (relaying >= RELAY_AT_ONCE) return send(res, 429, { error: 'busy' });
       relaying += 1;
+      let left = false;
+      res.on('close', () => { left = !res.writableFinished; });
       try {
         const parts = [];
         let size = 0;
@@ -216,7 +220,26 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
         } finally { clearTimeout(stop); }
         let body;
         try { body = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)); } catch { return send(res, 400, { error: 'bad_request' }); }
-        const out = await relay.handle({ token: auth[1], body });
+        // Gone is the client leaving before it was answered. (req.destroyed is true as soon as the body is read, so it says nothing.)
+        // An answer can wait minutes for the person (a card). Past a few seconds the reply becomes an event stream with a comment
+        // line now and then, so nothing between here and the sandbox takes the quiet for a dead connection. A stream has no status
+        // any more: an ended grant is told as an error in the stream.
+        let streaming = false;
+        let beat = null;
+        const begin = setTimeout(() => {
+          streaming = true;
+          res.writeHead(200, { ...headers, 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+          res.write(': waiting\n\n');
+          beat = setInterval(() => res.write(': keepalive\n\n'), relayStream.everyMs);
+        }, relayStream.afterMs);
+        let out;
+        try { out = await relay.handle({ token: auth[1], body, gone: () => left }); } finally { clearTimeout(begin); clearInterval(beat); }
+        if (streaming) {
+          if (!out.json?.jsonrpc) log('relay', { stream: 'ended', status: String(out.status) }); // the stream has no status to carry it
+          const json = out.json?.jsonrpc ? out.json : { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'ended' } };
+          if (out.status === 202) return res.end();
+          return res.end(`event: message\ndata: ${JSON.stringify(json)}\n\n`);
+        }
         if (!out.json) { res.writeHead(out.status, headers); return res.end(); }
         return send(res, out.status, out.json);
       } finally { relaying -= 1; }
@@ -258,7 +281,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (res.headersSent) { res.destroy(); return; }
       if (err instanceof Refused) send(res, err.code === 'bad_request' ? 400 : 409, { error: err.code }, { connection: 'close' });
       else {
-        log('request failed', { error: err.name });
+        log('request failed', dbError(err));
         send(res, 500, { error: 'failed' }, { connection: 'close' });
       }
     });

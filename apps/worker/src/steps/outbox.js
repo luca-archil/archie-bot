@@ -1,3 +1,4 @@
+import { dbError } from '@archie/db';
 // What bots suggest about their person, and the person's profile disk. A run's suggestions are put on record when it is
 // over; the person is asked privately; and what they saved is written to the disk that all their bots read.
 import { createMemoryStore, suggestionCard, LIMITS } from '@archie/memory';
@@ -56,13 +57,13 @@ export default function createOutboxStep({ db, surfaces, provisioner, log, allow
       if (Date.now() >= expireAt) {
         expireAt = Date.now() + EXPIRE_EVERY_MS;
         // Account deletion comes after this in the same poll, so a failure here may not stop it.
-        try { if (await store.expire()) expireAt = 0; } catch (err) { log('old suggestions not dropped', { error: err.name }); }
+        try { if (await store.expire()) expireAt = 0; } catch (err) { log('old suggestions not dropped', dbError(err)); }
       }
     },
     async tick() {
       if (!profileWrites) return;
       // Neither is waited for: runs would have to wait too.
-      asking ??= ask().catch((err) => log('suggestions not read', { error: err.name })).finally(() => { asking = null; });
+      asking ??= ask().catch((err) => log('suggestions not read', dbError(err))).finally(() => { asking = null; });
       for (const userId of await store.behind()) write(userId);
     },
     /**
@@ -76,7 +77,7 @@ export default function createOutboxStep({ db, surfaces, provisioner, log, allow
         if (profileWrites && (await store.behind(run.user_id)).length) await write(run.user_id);
         // Off: a disk never written can't show a removed fact. One written while they were on still may, so it holds.
         shows = await store.showsRemoved(run.user_id) && (profileWrites || await store.everWritten(run.user_id));
-      } catch (err) { log('profile not checked', { run: run.id, error: err.name }); }
+      } catch (err) { log('profile not checked', { run: run.id, ...dbError(err) }); }
       if (!shows) return null;
       return run.reply_to ? { reply: HELD } : { notBefore: new Date(Date.now() + HOLD_MS) };
     },

@@ -86,13 +86,13 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   });
 
   /** A token that lasts the coming run, or null if the person has to sign in again. */
-  async function access(row) {
+  async function access(row, refresh = true) {
     const sealed = await vault?.get(row.secret_ref);
     if (!sealed) return null;
     const secret = JSON.parse(sealed);
     if (row.auth !== 'sign_in' || !row.expires_at || new Date(row.expires_at).getTime() - now() > FRESH_MS) return secret.access;
     const left = new Date(row.expires_at).getTime() > now() ? secret.access : null;
-    if (!secret.refresh) return left;
+    if (!secret.refresh || !refresh) return left;
     let fresh;
     try { fresh = await signIn.refresh(secret); } catch (err) {
       if (err.code !== 'sign_in_over') return left;
@@ -155,7 +155,8 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     },
 
     /** The tool's key, for the relay to add to its own requests. A row as the relay checked it. */
-    async key(row) { return row.auth === 'none' ? null : access(row); },
+    /** @param {{ refresh?: boolean }} [o] refresh: false never signs in again with a refresh token: what is in hand and still good, or nothing */
+    async key(row, { refresh = true } = {}) { return row.auth === 'none' ? null : access(row, refresh); },
 
     /** Let one of their bots use it, or stop that. */
     async allow(userId, name, botName, on) {

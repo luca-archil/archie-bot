@@ -3,8 +3,9 @@
 Personal bots that sleep, wake on a message, a schedule, a task or a watched change, and live in Slack and
 Discord. Each bot has its own Archil disk and shares a profile of its user with the user's other bots.
 See [docs/architecture.md](docs/architecture.md) for the design and the decisions behind it.
+People using archie: [docs/user-guide.md](docs/user-guide.md). People running it: [docs/operator-runbook.md](docs/operator-runbook.md).
 
-Status: build step 3. `archie-cc-run` runs one bot event through Claude Code on the user's own login ([runtime-cc/README.md](runtime-cc/README.md)); no chat surfaces or provisioning yet. The step-2 runtime ([runtime/README.md](runtime/README.md)) is frozen.
+Status: chat in Slack and Discord, sign-in, provisioning, tool connections, shared memory and schedules are in the code (`apps/gateway`, `apps/worker`, `apps/web`, `packages/*`). `archie-cc-run` runs one bot event through Claude Code on the user's own login ([runtime-cc/README.md](runtime-cc/README.md)). The step-2 runtime ([runtime/README.md](runtime/README.md)) is frozen. Which features are switched on in the hosted service depends on its release; see the operator runbook.
 
 ## Run it
 
@@ -80,9 +81,8 @@ entries. Tools (Linear, GitHub and the like) stay Slack-only until the same `dis
 `ARCHIE_TOOLS_PEOPLE`, and that entry is refused unless the person is already allowed. Joining a Discord account to a
 Slack one's profile is a separate step through the web page's add-account flow, not covered here.
 
-## Not configured yet
+## Settings left empty
 
-Archil account/region, the Postgres host, the Slack app, the Discord application and billing are still
-undecided. Their settings are empty placeholders in `.env.example`; services start without them, and
-`/healthz` lists which are missing (names only, never values). Keys are never read from files in deployed
-environments: they're injected at egress.
+The Archil region and the Slack and Discord application ids are empty in `.env.example`; the Archil key is not in the file at all (it comes from Spindle Keys), and the database address defaults to a local Postgres.
+Services start without them, and `/healthz` lists which are missing (names only, never values). Keys are
+never read from files in deployed environments: they're injected at egress.

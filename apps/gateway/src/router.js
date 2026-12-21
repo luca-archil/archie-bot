@@ -63,6 +63,14 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const all = user ? await bots(user.id) : [];
     // A bot's own app answers its owner only: in a server others get nothing, so it can't be used to probe or spam.
     if (m.botId && !all.some((b) => b.id === m.botId)) return {}; // not theirs: no answer, no whisper, no link
+    // A one-to-one direct message to archie from the person's own linked identity: where an approval card may be sent later. Never a channel or a group.
+    if (user && m.private === true && !m.via && !m.botId) {
+      await db.query(`INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app)
+        SELECT user_id, surface, workspace_id, external_user_id, $5, $6 FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3 AND external_user_id = $4
+        ON CONFLICT (user_id, surface, workspace_id) DO UPDATE SET external_user_id = excluded.external_user_id, channel_id = excluded.channel_id, app = excluded.app,
+          verif = CASE WHEN (owner_dms.external_user_id, owner_dms.channel_id, owner_dms.app) IS NOT DISTINCT FROM (excluded.external_user_id, excluded.channel_id, excluded.app) THEN owner_dms.verif ELSE gen_random_uuid() END, verified_at = now()`,
+      [user.id, m.surface, m.workspaceId, m.externalUserId, m.channelId, String(surface?.appId ?? '')]);
+    }
     const ready = all.filter((b) => b.ready);
     if ((!user?.claude_signed_in && !user?.login_expired_at) || !all.length) {
       const url = await link(m); // before first(): if it fails, the event must still count as new when it is sent again
@@ -91,23 +99,27 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const text = named ? rest : m.text;
     if (!text) return say(`What should ${bot.name} do? Write it after the name.`);
 
-    // One statement, so a message either has its run and its thread, or nothing of it is on record and the service sends it again.
-    const made = await rows(
-      `WITH active AS (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE),
-       event AS (INSERT INTO surface_events (dedupe_key, user_id) SELECT $5, id FROM active ON CONFLICT DO NOTHING RETURNING 1),
-       run AS (
-         INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to)
-         SELECT $1, $2, 'message', $3::jsonb, $4::jsonb FROM event
-         WHERE (SELECT count(*) FROM runs WHERE user_id = $1 AND status = 'queued') < $6 RETURNING id),
-       thread AS (
-         INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id)
-         SELECT $7, $8, $9, $10, $1, $2 FROM run
-         ON CONFLICT (surface, workspace_id, channel_id, thread_id, user_id) DO UPDATE SET updated_at = now(), bot_id = excluded.bot_id,
-           session_id = CASE WHEN threads.bot_id = excluded.bot_id THEN threads.session_id END)
-       SELECT (SELECT count(*)::int FROM run) AS runs FROM event`,
-      [user.id, bot.id, JSON.stringify({ kind: 'message', text }),
-        JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId } : {}) }), m.dedupeKey, MAX_QUEUED,
-        m.surface, here(m), m.channelId, m.threadId]);
+    // Wait for any earlier admission by this user. The next statement takes a fresh snapshot
+    // under READ COMMITTED, and event, run and thread are still written atomically.
+    const made = await db.transaction(async (tx) => {
+      const active = await tx.query('SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE', [user.id]);
+      if (!active.rows.length) return [];
+      return (await tx.query(
+        `WITH event AS (INSERT INTO surface_events (dedupe_key, user_id) VALUES ($5, $1) ON CONFLICT DO NOTHING RETURNING 1),
+         run AS (
+           INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to)
+           SELECT $1, $2, 'message', $3::jsonb, $4::jsonb FROM event
+           WHERE (SELECT count(*) FROM runs WHERE user_id = $1 AND status = 'queued') < $6 RETURNING id),
+         thread AS (
+           INSERT INTO threads (surface, workspace_id, channel_id, thread_id, user_id, bot_id)
+           SELECT $7, $8, $9, $10, $1, $2 FROM run
+           ON CONFLICT (surface, workspace_id, channel_id, thread_id, user_id) DO UPDATE SET updated_at = now(), bot_id = excluded.bot_id,
+             session_id = CASE WHEN threads.bot_id = excluded.bot_id THEN threads.session_id END)
+         SELECT (SELECT count(*)::int FROM run) AS runs FROM event`,
+        [user.id, bot.id, JSON.stringify({ kind: 'message', text }),
+          JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId } : {}) }), m.dedupeKey, MAX_QUEUED,
+          m.surface, here(m), m.channelId, m.threadId])).rows;
+    });
     if (!made.length || made[0].runs) return {}; // another delivery decided, or it is queued
     const full = 'Your bots have a lot waiting already. Try again when they have caught up.';
     return { later: () => (m.private ? surface.reply(m, full) : surface.whisper(m, full)) };
@@ -158,7 +170,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (!user) return {};
     if (user.deleting_at) return { later: () => surfaces[m.surface].dm(m, DELETING) };
     if (!await first(m, null, user.id)) return {};
-    const text = await asked.run({ user, action: m.action, message: m.message, db });
+    const text = await asked.run({ user, action: m.action, message: m.message, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId, db });
     return text ? { later: () => surfaces[m.surface].edit(m.message, text) } : {};
   }
 

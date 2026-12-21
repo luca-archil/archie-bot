@@ -115,6 +115,15 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   const dm = async ({ externalUserId }, text, o) => send(await open(externalUserId, o), body(plain(text)), o);
 
   const channels = new Map(); // id -> the channel it is a thread of, or null
+  const direct = new Map(); // id -> is it a one-to-one direct message (not a group of people)?
+  async function oneToOne(channelId) {
+    if (!direct.has(channelId)) {
+      const c = await call('GET', `/channels/${id(channelId)}`).catch((err) => { if (err.refused && err.code) return null; throw err; });
+      if (direct.size >= 1000) direct.clear();
+      direct.set(channelId, c?.type === 1);
+    }
+    return direct.get(channelId);
+  }
   async function parentOf(channelId) {
     if (!channels.has(channelId)) {
       const c = await call('GET', `/channels/${id(channelId)}`).catch((err) => { if (err.refused && err.code) return null; throw err; }); // not for us to see
@@ -135,7 +144,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     const answered = m.referenced_message;
     const root = !dmed && !parent && answered?.author?.id === self && typeof answered.message_reference?.message_id === 'string' ? answered.message_reference.message_id : null;
     return {
-      kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: dmed,
+      kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: dmed && await oneToOne(m.channel_id),
       ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}),
       react: { channelId: m.channel_id, messageId: m.id },
       ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: root ?? m.id }),
@@ -148,6 +157,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
 
   return {
     name: 'discord',
+    appId,
     paths: own ? [] : ['/discord/interactions'],
     via,
 
@@ -238,8 +248,10 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       const to = channelId ?? await open(externalUserId, o);
       const put = (message) => (channelId && threadId ? sendInThread({ channelId, threadId }, message, o) : send(to, message, o));
       const all = parts(text);
-      for (const part of all.slice(0, -1)) { await put(body(plain(part))); await o?.check?.(); }
+      if (o?.single && all.length !== 1) throw Object.assign(new TypeError('a card is one message'), { refused: true }); // before anything is sent: the buttons must be on all of it
+      for (const part of all.slice(0, -1)) { await o?.check?.(); await put(body(plain(part))); }
       const components = [{ type: 1, components: buttons.map((b) => ({ type: 2, custom_id: b.action, label: b.label, style: { primary: 1, danger: 4 }[b.style] ?? 2 })) }];
+      await o?.check?.(); // immediately before the first and every later part, not only before a retry
       return { ...await put(body(plain(all.at(-1)), { components })), card: true };
     },
     async edit({ channelId, messageId, card }, text, o) {

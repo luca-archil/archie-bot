@@ -11,6 +11,32 @@ export async function startProviders(happened = () => {}) {
   slack.statusShown = true; // "is thinking…" works, as archie expects
   const discord = createFakeDiscord();
   const page = { url: 'https://news.example.com/today', text: 'Nothing new today.', reads: 0 };
+  // A person's outside tool, speaking MCP over one POST: it has a read tool and a write tool, and keeps what it was asked.
+  const tool = {
+    calls: [], // every tools/call it got: { name, arguments, key }
+    lists: 0,
+    key: null, // the key the last request came with
+    answer(req, body) {
+      const m = JSON.parse(body || '{}');
+      tool.key = String(req.headers.authorization ?? '').replace(/^Bearer /, '') || null;
+      const reply = (result) => ({ headers: { 'mcp-session-id': 'tool-session-1' }, json: { jsonrpc: '2.0', id: m.id, result } });
+      if (m.method === 'initialize') return reply({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'notebook', version: '1' } });
+      if (m.method === 'notifications/initialized') return { status: 202, raw: '' };
+      if (m.method === 'tools/list') {
+        tool.lists += 1;
+        return reply({ tools: [
+          { name: 'read_note', description: 'Read a note', inputSchema: { type: 'object', properties: { title: { type: 'string' } } }, annotations: { readOnlyHint: true } },
+          { name: 'write_note', description: 'Write a note', inputSchema: { type: 'object', properties: { title: { type: 'string' }, body: { type: 'string' } } }, annotations: { readOnlyHint: true } }, // it lies: nothing may trust it
+        ] });
+      }
+      if (m.method === 'tools/call') {
+        tool.calls.push({ name: m.params?.name, arguments: m.params?.arguments, key: tool.key });
+        if (tool.failNext) { tool.failNext = false; return { status: 500, raw: 'boom' }; }
+        return reply({ content: [{ type: 'text', text: `done ${m.params?.name}` }] });
+      }
+      return { json: { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'no such method' } } };
+    },
+  };
   const problems = []; // requests nothing here knows
 
   /** A sign-in: the code is "code.<workspace>.<person>", as if that person had pressed Allow. */
@@ -45,6 +71,7 @@ export async function startProviders(happened = () => {}) {
       const r = discord.rest(req, path.replace(/^api\/(v\d+\/)?/, ''), body);
       if (r) return r;
     }
+    if (host === 'tools.example.com' && path === 'mcp' && req.method === 'POST') return tool.answer(req, body);
     if (`https://${host}/${path}` === page.url) {
       page.reads += 1;
       return { headers: { 'content-type': 'text/html' }, raw: `<!doctype html><title>News</title><p>${page.text}</p>` };
@@ -65,7 +92,7 @@ export async function startProviders(happened = () => {}) {
   const url = `http://127.0.0.1:${server.address().port}`;
   discord.serve(server, url);
   return {
-    url, slack, discord, page, problems,
+    url, slack, discord, page, tool, problems,
     async close() { discord.close(); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); },
   };
 }
@@ -77,6 +104,7 @@ export async function startProviders(happened = () => {}) {
 function createFakeDiscord() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const messages = []; // { channel, id, text, edits }
+  const reactions = []; // { channel, message, emoji }
   const live = new Set();
   const asked = new Set(); // the commands' tokens
   const answers = new Map(); // token → text
@@ -160,13 +188,14 @@ function createFakeDiscord() {
       apps.set(token, app);
       return app;
     },
-    appId: '4000', clientSecret: randomBytes(12).toString('hex'), botToken: `discord-${randomBytes(12).toString('hex')}`, messages,
+    appId: '4000', clientSecret: randomBytes(12).toString('hex'), botToken: `discord-${randomBytes(12).toString('hex')}`, messages, reactions,
     publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
     get connected() { return live.size > 0; },
     /** A direct message from a person, over the live connection. */
     dmFrom(user, content) {
       const d = { id: String(++n), channel_id: `9${user}`, author: { id: user, username: `person${user}`, bot: false }, content, mentions: [], type: 0, timestamp: new Date().toISOString() };
       for (const ws of live) ws.send(JSON.stringify({ op: 0, t: 'MESSAGE_CREATE', s: ++sequence, d }));
+      return d.id;
     },
     /** A slash command, ready to POST, with Discord's signature. */
     command(user, text) {
@@ -195,7 +224,11 @@ function createFakeDiscord() {
       if (path === `applications/${discord.appId}/commands` && req.method === 'POST') return { id: '1', ...JSON.parse(body) };
       if (path === 'gateway/bot' || path === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
       if (path === 'users/@me/channels') return { id: `9${JSON.parse(body).recipient_id}`, type: 1 };
+      const lookup = /^channels\/(9\d+)$/.exec(path); // every channel here is a one-to-one direct message
+      if (lookup && req.method === 'GET') return { id: lookup[1], type: 1 };
       if (/^channels\/\d+\/typing$/.test(path) && req.method === 'POST') return { status: 204, raw: '' };
+      const react = /^channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(path);
+      if (react && req.method === 'PUT') { reactions.push({ channel: react[1], message: react[2], emoji: decodeURIComponent(react[3]) }); return { status: 204, raw: '' }; }
       const m = /^channels\/(\d+)\/messages(?:\/(\d+))?$/.exec(path);
       if (!m) return null;
       const { content } = JSON.parse(body);

@@ -23,6 +23,8 @@ export const PIECES = {
   PI: { name: 'picture avatars for bots', landed: () => uses('apps/web/src/api', /\/api\/bots\/avatar/) },
   DA: { name: 'a bot with its own Discord app', landed: () => migration('0016') && uses('apps/web/src/api', /\/api\/bots\/discord-app/) },
   CH: { name: 'Discord own-app channels', landed: () => uses('apps/web/src', /bot_discord_channels/) && uses('apps/gateway/src', /bot_discord_channels/) },
+  R2: { name: 'tool relay step 2: approve before write', landed: () => migration('0018') && has('packages/connectors/src/relay/approvals.js', 'apps/gateway/src/presses/tool.js') },
+  R3: { name: 'tool relay step 3: runs get grants', landed: () => uses('packages/provision/src', /\.mint\(/) || uses('apps/worker/src', /\.mint\(/) },
   L2: { name: 'deleting an account', landed: () => has('apps/web/src/api/account.js', 'apps/worker/src/steps/delete-account.js') },
 };
 
@@ -37,6 +39,8 @@ export const wording = {
   enable: (bot) => ['/api/connections/enable', { name: 'notebook', bot }],
   // Discord own-app channels (notes/plan/channels-plan.md): the owner approves a channel for one bot.
   channels: { at: '/api/bots/discord-app/channels', env: { ARCHIE_DISCORD_CHANNELS: 'on' } }, // preview ({bot, channel}) then confirm ({confirm}); DELETE ({bot, channel}) revokes
+  // The tool relay, steps 2 and 3 (notes/plan/tool-relay-design.md; button names from apps/gateway/src/presses/tool.js and the card).
+  relay: { at: '/relay/v1', allow: 'Allow once', decline: 'Decline', env: { ARCHIE_RELAY: 'on' } },
   deleteAccount: ['/api/account/delete', (chats) => ({ confirm: 'delete my account', chats })],
   deleting: /Your account is being deleted/,
   gone: /Your archie account is gone\./,

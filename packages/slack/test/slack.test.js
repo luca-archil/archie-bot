@@ -294,3 +294,15 @@ test('slack: a reaction is put on one message with an allowed name, and only the
   const other = createSlack({ ...bare, fetch: bare.fetch });
   await assert.rejects(other.react({ channelId: 'C1', messageId: '9.9' }, 'tada'), (e) => e.refused === true && e.needed === 'reactions:write');
 });
+
+test('slack: a card whose recipient check fails sends nothing, not even the first time', async () => {
+  const before = fake.calls.length;
+  await assert.rejects(slack.card({ channelId: 'D7' }, 'sure?', [{ action: 'yes', label: 'Yes' }], { check: async () => { throw new Error('stale'); } }), /stale/);
+  assert.equal(fake.calls.length, before);
+});
+
+test('slack: a card for a channel in another workspace is refused before anything is sent', async () => {
+  const before = fake.calls.length;
+  await assert.rejects(slack.card({ workspaceId: 'T-other', channelId: 'D7' }, 'sure?', [{ action: 'yes', label: 'Yes' }]), /workspace/);
+  assert.equal(fake.calls.length, before);
+});

@@ -1,3 +1,4 @@
+import { dbError } from '@archie/db';
 // A bot's own Discord app: its owner makes the app in Discord's developer portal and pastes its bot token here. The token
 // is sealed in its own vault (ARCHIE_DISCORD_KEY, not the connector vault) under a name made from owner, bot, app and
 // generation. Only this process writes there. Nothing here returns the token, and nothing logs it.
@@ -91,7 +92,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       if (!saved) throw new Refused('changed');
       const lose = async (code) => {
         await db.query("UPDATE discord_secrets SET state = 'abandoned' WHERE ref = $1", [ref]);
-        await sweep(userId).catch((err) => log('discord token sweep failed', { error: err.message }));
+        await sweep(userId).catch((err) => log('discord token sweep failed', dbError(err)));
         throw new Refused(code);
       };
       const written = await vault.set(ref, secret, { allowed: async () => (await db.query('SELECT 1 FROM discord_secrets WHERE ref = $1 AND NOT closed', [ref])).rows.length === 1 });
@@ -123,7 +124,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
         throw err;
       }
       if (!done?.n) return lose('changed');
-      await sweep(userId).catch((err) => log('discord token sweep failed', { error: err.message })); // the one this replaced
+      await sweep(userId).catch((err) => log('discord token sweep failed', dbError(err))); // the one this replaced
       return { appName: app.name, isPublic: app.isPublic };
     },
     /** Back to the shared archie. Its connection closes at once, and its token is deleted. */

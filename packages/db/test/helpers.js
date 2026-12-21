@@ -17,6 +17,7 @@ export async function openTestDb() {
     db = {
       query: (sql, params) => pg.query(sql, params),
       exec: async (sql) => { await pg.exec(sql); },
+      transaction: (fn) => pg.transaction(fn),
       close: () => pg.close(),
     };
   }
@@ -26,6 +27,15 @@ export async function openTestDb() {
     schema,
     query: db.query,
     exec: db.exec,
+    transaction: url ? async (fn) => {
+      const session = await connect(url);
+      try {
+        await session.exec(`SET search_path TO ${schema}`);
+        return await session.transaction(fn);
+      } finally {
+        await session.close();
+      }
+    } : db.transaction,
     async close() {
       try {
         await db.exec(`DROP SCHEMA IF EXISTS ${schema} CASCADE;`);

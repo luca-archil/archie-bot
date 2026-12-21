@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { loadConfig, defaultIcon } from '@archie/core';
+import pg from 'pg';
 import { migrateUp } from '@archie/db';
 import { createGateway, listener } from '@archie/gateway';
 import { createRouter } from '@archie/gateway/router';
@@ -1035,4 +1036,32 @@ test('a run nobody asked for has no message to react to: no note, and a directiv
   await idle();
   assert.deepEqual(w.fake.reactions, []);
   assert.equal(w.runs[0].text, 'tick');
+});
+
+test('a database failure checking the claim during delivery is logged safely and prevents the reply', async (t) => {
+  const w = await start(t);
+  const { who } = await w.person('notes');
+  const privateValue = 'postgres://example:private-value@db.example/archie';
+  const error = Object.assign(new pg.DatabaseError(privateValue, 0, 'error'), { code: '57P01' });
+  let delivering = false;
+  const failingDb = {
+    query(sql, params) {
+      if (delivering && sql.startsWith('UPDATE runs SET lease_until')) {
+        delivering = false;
+        throw error;
+      }
+      return db.query(sql, params);
+    },
+  };
+  w.surfaces.slack.reply = async (_, __, claim) => {
+    delivering = true;
+    try { await claim.check(); } finally { delivering = false; }
+    assert.fail('a database failure must prevent delivery');
+  };
+  await w.work({ db: failingDb, steps: [() => ({ name: 'answer', beforeRun: () => ({ reply: 'fixed answer' }) })] });
+  await w.send(w.fake.dmFrom(who, 'hello', { ts: '98.1' }));
+  const logged = await until(() => w.logged.find((line) => line.startsWith('work claim check failed ')));
+  assert.match(logged, /57P01/);
+  assert.ok(!w.logged.some((line) => line.includes(privateValue)));
+  assert.deepEqual(w.fake.texts(`D${who}`, '98.1'), []);
 });
