@@ -26,7 +26,9 @@ export async function createMachines({ config, env, db, log, serves = false }) {
   const discordVault = env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY, group: groupOf(env.ARCHIE_DISCORD_GROUP) }) : null;
   const discordApps = createDiscordApps({ db, vault: discordVault, attach: env.ARCHIE_ISOLATED === 'proven', inspect: inspectToken, reserved: { appIds: config.discord.appId ? [String(config.discord.appId)] : [] }, log });
   // The tool relay: a run reaches a tool only through it. Grants are made by the provisioner (a later step); until then nothing passes and the route is off (ARCHIE_RELAY=on, set at the cut-over).
-  const grants = createGrants({ db });
+  // A grant is only good for someone still on both lists: the people archie serves, and the people who may connect tools.
+  const generalAllowed = allowList(config.allowed);
+  const grants = createGrants({ db, eligible: async (user) => await isInvited(db, user, generalAllowed) && await isInvited(db, user, toolsAllowed) });
   // Nothing is waiting after a restart: what was pending or approved but unused ends, and presses on those cards fail closed.
   const approvals = createApprovals({ db });
   const relay = vault && env.ARCHIE_RELAY === 'on' ? createRelay({ grants, key: (row) => connections.key(row), approve: approveHook({ approvals, log }), log }) : null;

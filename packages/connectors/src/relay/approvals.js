@@ -11,7 +11,7 @@ const LIVE = (a) => `EXISTS (SELECT 1 FROM relay_grants g
     JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now()
     JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
     JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
-    JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url
+    JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
     WHERE g.id = ${a}.grant_id AND g.run_id = ${a}.run_id AND g.revoked_at IS NULL AND g.expires_at > now())`;
 /** The card went to, and a press or use comes from, the person's recorded DM still: same owner, identity, app (surface and workspace), recipient and channel. */
 const RECIPIENT = (a) => `EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = ${a}.user_id AND d.surface = ${a}.card_surface AND d.workspace_id = ${a}.card_workspace
@@ -152,10 +152,9 @@ export function createApprovals({ db, sleep = (ms) => new Promise((r) => setTime
     async dispatch(id) { return (await rows(`UPDATE tool_approvals SET dispatched_at = now() WHERE id = $1 AND status = 'consumed' AND outcome IS NULL AND dispatched_at IS NULL AND expires_at > now()
       AND ${LIVE('tool_approvals')} AND ${RECIPIENT('tool_approvals')} RETURNING id`, [id])).length > 0; },
     /** A restarted service has no one waiting: what was pending or approved but unused ends, and a call that was sent without a receipt is unknown. Presses after it fail closed. */
-    /** How long this run has spent waiting for the person's answer on cards, ms: decided ones to their answer, one still open to now (never past its deadline). */
+    /** How long this run has spent waiting for the person's answer on cards, ms: from the card's receipt to the moment the approval left pending, never past its deadline (run_waited_ms in the database, shared with the worker). */
     async waitedMs(runId) {
-      const [r] = await rows(`SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (COALESCE(decided_at, LEAST(now(), expires_at)) - created_at)) * 1000), 0)::float8 AS ms
-        FROM tool_approvals WHERE run_id = $1`, [runId]);
+      const [r] = await rows('SELECT run_waited_ms($1) AS ms', [runId]);
       return Math.max(0, r?.ms ?? 0);
     },
 
