@@ -88,3 +88,12 @@ test('a failed setup removes what it made; if that fails too, it says so and nam
     assert.ok(!err.message.includes('a') || !/secret-value/.test(err.message));
   } finally { await rm(runtime, { recursive: true, force: true }); }
 });
+
+test('the probe reports an incomplete cleanup with the folder to remove, and fails', async () => {
+  const { runProbe } = await import('../probe-slack-coloc.js');
+  const lines = [];
+  const prepare = async () => { throw Object.assign(new Error('Slack program files: setup failed and cleanup is incomplete, remove /run/archie-slack-x'), { leftover: '/run/archie-slack-x' }); };
+  const ok = await runProbe({ env: { ARCHIE_VAULT_FILE: '/data/vault.json' }, log: (l) => lines.push(l), getuid: () => 0, prepare });
+  assert.equal(ok, false);
+  assert.ok(lines.some((l) => l.includes('/run/archie-slack-x') && /cleanup is incomplete/.test(l)), lines.join('\n'));
+});

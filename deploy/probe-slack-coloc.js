@@ -10,11 +10,11 @@ import { SLACK_ROLES, fileVar, prepareSlackSecrets, slackChildEnv } from './slac
 
 const ISOLATE = new URL('./isolate.js', import.meta.url).href;
 
-/** @param {{ env?: NodeJS.ProcessEnv, log: (line: string) => void }} o  @returns {Promise<boolean>} true only when every check passed */
-export async function runProbe({ env = process.env, log }) {
+/** @param {{ env?: NodeJS.ProcessEnv, log: (line: string) => void, getuid?: () => number|undefined, prepare?: typeof prepareSlackSecrets }} o  (the last two are for tests)  @returns {Promise<boolean>} true only when every check passed */
+export async function runProbe({ env = process.env, log, getuid = () => process.getuid?.(), prepare = prepareSlackSecrets }) {
   const results = [];
   const check = (name, ok) => { results.push(!!ok); log(`probe: ${ok ? 'PASS' : 'FAIL'} ${name}`); return !!ok; };
-  if (process.getuid?.() !== 0) { check('started as root', false); return false; }
+  if (getuid() !== 0) { check('started as root', false); return false; }
   if (!env.ARCHIE_VAULT_FILE) { check('the data disk path is set (to keep the files off it)', false); return false; }
   const dataDir = dirname(env.ARCHIE_VAULT_FILE);
   const roles = Object.keys(SLACK_ROLES);
@@ -22,7 +22,7 @@ export async function runProbe({ env = process.env, log }) {
   const secrets = Object.fromEntries(roles.map((r) => [r, `dummy-${r}-secret`]));
   let parent;
   try {
-    ({ parent } = await prepareSlackSecrets({ env: work, secrets, dataDir }));
+    ({ parent } = await prepare({ env: work, secrets, dataDir }));
     const st = (p) => { const s = statSync(p); return { uid: s.uid, gid: s.gid, mode: s.mode & 0o7777 }; };
     check('the folder is on another device than the data disk', statSync(parent).dev !== statSync(dataDir).dev);
     check('the folder is root\'s, searchable and not listable', st(parent).uid === 0 && st(parent).mode === 0o711);
@@ -72,10 +72,15 @@ export async function runProbe({ env = process.env, log }) {
     }
     log('probe: scope: users, file modes and owners, the folder\'s device, and process environments only. Not proven here: the launcher\'s real start path, the database logins and their grants, descriptors or messages between programs.');
     check('a dropped program cannot get root or any capability back', roles.every((r) => spawnAs(SLACK_ROLES[r], `let back = false; try { process.setuid(0); back = true; } catch {} process.exit(back ? 1 : 0);`).status === 0));
-  } catch {
-    check('the probe ran without an error', false);
+  } catch (e) {
+    // an incomplete cleanup names the folder to remove: a generic failure would leave the operator to hunt for it
+    if (e?.leftover) log(`probe: FAIL setup failed and cleanup is incomplete: remove ${e.leftover} by hand`);
+    else check('the probe ran without an error', false);
+    results.push(false);
   } finally {
-    if (parent) rmSync(parent, { recursive: true, force: true });
+    if (parent) {
+      try { rmSync(parent, { recursive: true, force: true }); } catch { check(`its folder was removed (remove ${parent} by hand)`, false); }
+    }
   }
   return results.length > 0 && results.every(Boolean);
 }
