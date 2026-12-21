@@ -150,15 +150,20 @@ test('slack: a bot\'s messages show "archie · name" and its icon once the insta
   }
 });
 
-test('slack: the install says once, in the log, whether it has chat:write.customize, and nothing else about it', async () => {
+test('slack: the install says once, at startup and before any post, whether it has chat:write.customize; a failed check says unknown', async () => {
   for (const [scopes, want] of [[['chat:write', 'chat:write.customize'], true], [['chat:write'], false]]) {
     const fake = createFakeSlack({ scopes });
     const logged = [];
     const slack = createSlack({ ...fake, fetch: fake.fetch, log: (...x) => logged.push(x) });
+    for (let i = 0; i < 100 && !logged.length; i++) await new Promise((r) => { setTimeout(r, 10); });
+    assert.deepEqual(logged, [['slack install', { customize: want }]], 'before any post');
     await slack.post({ channelId: 'C7', as: { name: 'notes', icon: 'owl' } }, 'a');
-    await slack.post({ channelId: 'C7' }, 'b');
-    assert.deepEqual(logged, [['slack install', { customize: want }]]);
+    assert.equal(logged.length, 1);
   }
+  const down = [];
+  createSlack({ ...createFakeSlack(), fetch: async () => { throw new Error('down'); }, log: (...x) => down.push(x) });
+  for (let i = 0; i < 100 && !down.length; i++) await new Promise((r) => { setTimeout(r, 10); });
+  assert.deepEqual(down, [['slack install', { customize: 'unknown' }]]);
 });
 
 test('slack: without chat:write.customize bots\' messages go out as archie, and a refusal for that scope is followed by an ordinary reply', async () => {

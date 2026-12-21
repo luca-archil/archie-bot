@@ -144,9 +144,18 @@ test('in a channel, a message that names no bot goes to the one they last used t
   assert.deepEqual(await botOf('fourth'), ['notes'], 'a name always wins');
   await say('fifth');
   assert.deepEqual(await botOf('fifth'), ['notes'], 'and becomes the last one');
-  await db.query("UPDATE threads SET updated_at = now() - interval '11 minutes' WHERE user_id = $1", [user]);
+  await db.query("UPDATE runs SET created_at = created_at - interval '11 minutes' WHERE user_id = $1", [user]);
   await say('sixth');
   assert.deepEqual(await botOf('sixth'), [], 'after ten minutes it asks which');
+  // A slow answer finishing does not change or renew the choice; a name that is still being set up is not "no name".
+  await db.query("UPDATE threads SET updated_at = now() WHERE user_id = $1 AND bot_id = (SELECT id FROM bots WHERE user_id = $1 AND name = 'ideas')", [user]);
+  await say('ninth');
+  assert.deepEqual(await botOf('ninth'), [], 'a finished answer is not a message: the choice is still ten minutes old');
+  await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'later', 'be later')", [user]);
+  await say('notes: tenth');
+  await say('later: eleventh');
+  assert.deepEqual(await botOf('eleventh'), [], 'not sent to another bot');
+  assert.ok(w.discord.posted.some((p) => /later isn't ready yet/.test(p.text)));
   // Another channel and another person do not share it.
   await say('ideas: seventh');
   await w.toDiscord({ kind: 'message', dedupeKey: `d:${who}:other`, externalUserId: who, channelId: 'chan2', threadId: 'x1', private: false, text: 'eighth' });

@@ -31,7 +31,7 @@ const CONVERSATION = /^[CDG][A-Z0-9]+$/;
  * @param {{ appId: string, teamId: string, allowed: readonly string[], signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
  *   allowed: config.allowed, like ['slack:U0123ABC']; the gateway needs both secrets, the worker only the token
  */
-export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = () => {} }) {
+export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = null }) {
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
   if (!Array.isArray(allowed)) throw new TypeError('Slack needs the list of allowed people');
 
@@ -68,12 +68,15 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
   let probe = null;
   async function canCustomize(o) {
     if (customize === null) {
-      probe ??= call('auth.test', {}).catch(() => {});
+      probe ??= call('auth.test', {}).catch(() => { if (!told) log?.('slack install', { customize: 'unknown' }); });
       await probe;
       await o?.check?.(); // the caller's claim may have gone while we waited
     }
     return customize === true;
   }
+
+  // With a log given (the services, not most tests), ask once at startup so the line is there before any post.
+  if (log && botToken) queueMicrotask(() => { canCustomize().catch(() => {}); });
 
   /** check: called before it is sent again; stops that by throwing. */
   async function call(method, body, { check } = {}) {
@@ -95,7 +98,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       const scopes = res.headers.get('x-oauth-scopes');
       if (typeof scopes === 'string') {
         customize = scopes.split(',').map((s) => s.trim()).includes('chat:write.customize');
-        if (!told) { told = true; log('slack install', { customize }); } // a yes or no, never the scopes' owner or any token
+        if (!told) { told = true; log?.('slack install', { customize }); } // a yes or no, never the scopes' owner or any token
       }
       const answer = await res.json().catch(() => null);
       // refused: Slack said no, so nothing was posted. Without that, it may have been.

@@ -17,6 +17,10 @@
  * @property {string} [channelId]         messages only, as are the next two
  * @property {string} [threadId]          the thread it is in, or starts
  * @property {boolean} [private]          nobody else can read that channel
+ * @property {boolean} [inReply]          messages only: true when the person wrote it as a reply to some message (a Discord
+ *   reply, a Slack thread reply). Leave it out for a fresh message. The router lets a fresh channel message that names no
+ *   bot go to the bot used there in the last ten minutes, and never does that for a reply, so an adapter that cannot tell
+ *   must set it rather than leave it out
  * @property {{ channelId: string, messageId: string }} [react]   messages only: where this very message is, for react()
  */
 
