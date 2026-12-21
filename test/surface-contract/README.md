@@ -3,7 +3,7 @@
 Every chat platform plugs in behind `Surface` (`packages/core/src/interfaces.js`). `contract.js` is one suite that any
 implementation must pass. It knows nothing of Slack or Discord: an **adapter** tells it how to send a signed event into
 the surface and how to look at what the surface posted. It runs on the surface's own fake, with no keys, no network
-and no database (`npm test` includes it).
+and no database (`npm test` includes it). No call leaves the machine: Discord's fake listens on loopback.
 
 Today: `slack.test.js` and `discord.test.js`.
 
@@ -26,6 +26,8 @@ Today: `slack.test.js` and `discord.test.js`.
 - **whisper** (to one person only, a DM if `whispersByDm`), **dm**, optional **react** (only `REACTIONS`) and
   **working** (`stop()` never throws).
 - beyond the written contract: a text cannot ping everyone.
+
+Checks that need something the contract leaves optional (signed web requests, the service's own check, rooms and mentions, threads, rate-limit answers, refusing an empty card, reactions, `working`, a way to see pings) run only when the adapter says it can (`can`, below); otherwise they show as **skipped**, never as passed. Invariants every surface must meet always run.
 
 Tests marked `todo` are findings: the contract is silent and surfaces differ. They show in the report, but do not fail.
 
@@ -53,6 +55,14 @@ Tests marked `todo` are findings: the contract is silent and surfaces differ. Th
    | `pinging` | `{ text, pinged() }` a text that would ping people on this service, and whether any message did |
    | `shown(request, user)` | what that person saw of a deferred answer to the command |
    | `showStatus()` | turn on whatever lets `working()` succeed |
+
+   `can`: `{ mention, handshake, forged, retry, refusesEmptyCards, working, pinging }`, each `true` when the service has it. A surface
+   with only a live connection (no web paths) can leave `forged`, `handshake` and `forged()` out. Minimal adapter: `surface`,
+   `stop`, `user`, `allow`, `room`, `hear('dm')`, `hear('command')`, `press`, `ignored`, `seen`, `inConversation`,
+   `topLevel`, `audiences`, `count`, `sends`, `ghost`, `breakNext`, `ephemeral`, `shown`, `shownPrivately`, with `can` empty.
+   Also: `sends()` counts requests that post (rate-limited ones too), `breakNext(n)` makes the next requests fail with
+   an unclear outcome (a 500), `ephemeral(body)` says an answer is shown to nobody else, `shownPrivately(request)` that the
+   deferred answer was made for that person alone, `statusTrace()` / `stoppedWorking()` what `working()` showed.
 
 2. Add `test/surface-contract/<name>.test.js`:
 

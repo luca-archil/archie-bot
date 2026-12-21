@@ -3,16 +3,23 @@
 import { createDiscord } from '../../../packages/discord/src/index.js';
 import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
 import { generateKeyPairSync } from 'node:crypto';
+import { REACTIONS } from '@archie/core';
 
 const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const until = async (ok, what) => { for (let i = 0; i < 500; i++) { if (await ok()) return; await pause(10); } throw new Error(`never happened: ${what}`); };
 
 export async function make() {
   const fake = await createFakeDiscord().start();
-  const surface = createDiscord({ ...fake, live: { waitMs: 5, tickMs: 20, resumeMs: 400 } });
+  let broken = 0;
+  const fetch = async (url, init) => (broken > 0 ? (broken--, new Response('{}', { status: 500 })) : fake.fetch(url, init));
+  const surface = createDiscord({ ...fake, fetch, live: { waitMs: 5, tickMs: 20, resumeMs: 400 } });
   const heard = [];
   const stopListening = surface.listen(async (m) => { heard.push(m); });
-  await until(fake.connected, 'connected');
+  try { await until(fake.connected, 'connected'); } catch (e) { // nothing may stay open if setup fails
+    await Promise.resolve(stopListening()).catch(() => {});
+    await fake.stop().catch(() => {});
+    throw e;
+  }
   const get = (r) => surface.receive({ headers: r.headers, raw: Buffer.from(r.body) });
   const find = (ref) => fake.messages.find((m) => m.channel === ref.channelId && m.id === ref.messageId);
   let n = 0;
@@ -27,7 +34,7 @@ export async function make() {
 
     forged() {
       const good = fake.command('1', 'list');
-      const now = Math.floor(Date.now() / 1000);
+      const now = Number(good.headers['x-signature-timestamp']); // the one it was signed with, not a new reading of the clock
       return {
         'another body': { ...good, body: good.body.replace('list', 'lust') },
         'another time': { ...good, headers: { ...good.headers, 'x-signature-timestamp': String(now - 1) } },
@@ -67,12 +74,20 @@ export async function make() {
     inConversation: (ref, incoming) => { const m = find(ref); return m?.channel === incoming.threadId || (m?.channel === incoming.channelId && (m.answers === incoming.threadId || incoming.threadId === incoming.channelId)); },
     topLevel: (ref) => find(ref)?.answers === undefined,
     audiences: (text) => fake.messages.filter((m) => m.text.includes(text)).map((m) => (m.channel.startsWith('77') ? `dm:${m.channel.slice(2)}` : 'room')),
-    reactionsOn: (at) => fake.reactions.filter((r) => r.channel === at.channelId && r.message === at.messageId).map((r) => r.emoji),
+    reactionsOn: (at) => fake.reactions.filter((r) => r.channel === at.channelId && r.message === at.messageId).map((r) => Object.entries(REACTIONS).find(([, e]) => e === r.emoji)?.[0] ?? r.emoji),
     count: () => fake.messages.length,
     slowDown: (times) => fake.slowDown(times),
     ghost: (room) => ({ channelId: room.channelId, messageId: '999999' }),
     pinging: { text: 'hi @everyone @here <@1>', pinged: () => fake.messages.some((m) => m.pings === 'all' || (m.pings?.parse?.length ?? 0) > 0) },
     shown: (request) => [fake.answerTo(request)],
+    /** The acknowledgement a deferred command gets is private (flag 64), and so is its answer. */
+    shownPrivately: () => true, // an answer edits the private acknowledgement: it is private if that is
+    ephemeral: (body) => ((body.data?.flags ?? 0) & 64) === 64 || body.type === 6, // 6: nothing shown
+    sends: () => fake.calls.filter(([method, path]) => method === 'POST' && /^\/channels\/\d+\/messages$/.test(path)).length,
+    breakNext(times = 1) { broken = times; },
+    statusTrace: () => fake.typing.map(() => 'typing'),
+    stoppedWorking: () => true,
+    can: { mention: true, handshake: true, forged: true, retry: true, refusesEmptyCards: true, working: true, pinging: true },
     allow() {},
     showStatus() {},
   };

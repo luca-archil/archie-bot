@@ -8,7 +8,15 @@ const buttonsOf = (m) => (m.blocks ?? []).filter((b) => b.type === 'actions').fl
 
 export async function make() {
   const fake = createFakeSlack();
-  const surface = createSlack({ ...fake, fetch: fake.fetch });
+  const hooks = []; // what was posted to a command's response_url: { url, body }
+  let broken = 0;
+  const fetch = async (url, init) => {
+    if (broken > 0) { broken--; return new Response('{}', { status: 500 }); } // a failure whose outcome is unclear
+    if (String(url).startsWith('https://hooks.slack.com/')) { hooks.push({ url: String(url), body: JSON.parse(init.body) }); return new Response('ok'); }
+    return fake.fetch(url, init);
+  };
+  const surface = createSlack({ ...fake, fetch });
+  const urls = new WeakMap(); // request -> its response_url
   const get = (r) => surface.receive({ headers: r.headers, raw: Buffer.from(r.body) });
   const find = (ref) => fake.messages.find((m) => m.channel === ref.channelId && m.ts === ref.messageId);
   let n = 0;
@@ -25,10 +33,11 @@ export async function make() {
     forged() {
       const body = JSON.stringify({ type: 'url_verification', challenge: 'c' });
       const good = fake.sign(body, 'application/json');
-      const now = Math.floor(Date.now() / 1000);
+      const signed = Number(good.headers['x-slack-request-timestamp']); // the one it was signed with, not a new reading of the clock
+      const now = signed;
       return {
         'another body': { ...good, body: body.replace('"c"', '"d"') },
-        'another time': { ...good, headers: { ...good.headers, 'x-slack-request-timestamp': String(now - 1) } },
+        'another time': { ...good, headers: { ...good.headers, 'x-slack-request-timestamp': String(signed - 1) } },
         'another secret': createFakeSlack().sign(body, 'application/json'),
         old: fake.sign(body, 'application/json', now - 301 - 60), early: fake.sign(body, 'application/json', now + 301 + 60),
         'no signature': { ...good, headers: { 'x-slack-request-timestamp': String(now) } },
@@ -46,7 +55,11 @@ export async function make() {
     handshake: { request: () => fake.sign(JSON.stringify({ type: 'url_verification', challenge: 'c-1' }), 'application/json'), check: (r) => r.challenge === 'c-1' },
     /** what: dm | mention | command. Returns the incoming, the request, and a way to deliver the same event again. */
     async hear(what, { user, text }) {
-      const request = { dm: () => fake.dmFrom(user, esc(text)), mention: () => fake.mention(user, esc(text)), command: () => fake.command(user, text) }[what]();
+      const url = `https://hooks.slack.com/commands/T1/${++n}/secret`;
+      const command = () => fake.sign(new URLSearchParams({ api_app_id: fake.appId, team_id: fake.teamId, command: '/archie', user_id: user, channel_id: 'C1', text, trigger_id: `t${++n}`, response_url: url }).toString(), 'application/x-www-form-urlencoded');
+      fake.admit(user);
+      const request = { dm: () => fake.dmFrom(user, esc(text)), mention: () => fake.mention(user, esc(text)), command }[what]();
+      urls.set(request, url);
       return { incoming: await get(request), request, again: () => get(request) };
     },
     press,
@@ -69,12 +82,20 @@ export async function make() {
     /** Where a text went: 'room', 'dm:<user>' or 'only:<user>' (seen by that person alone, in the room). */
     audiences: (text) => fake.messages.filter((m) => unesc(m.text).includes(text)).map((m) => (m.only ? `only:${m.only}` : /^D/.test(m.channel) ? `dm:${m.channel.slice(1)}` : 'room')),
     reactionsOn: (at) => fake.reactions.filter((r) => r.channel === at.channelId && r.ts === at.messageId).map((r) => r.name),
+    can: { mention: true, handshake: true, forged: true, retry: true, refusesEmptyCards: true, working: true, pinging: true },
     count: () => fake.messages.length,
     slowDown: (times) => fake.slowDown(times),
     ghost: (room) => ({ channelId: room.channelId, messageId: '1.999999' }),
     /** Text with something that would ping people, and whether any message pinged. */
     pinging: { text: 'hi <!channel> <!here> <@U0000>', pinged: () => fake.messages.some((m) => /<!(channel|here)>/.test(m.text)) },
-    shown: (request, user) => fake.messages.filter((m) => m.channel === `D${user}`).map((m) => unesc(m.text)),
+    /** What reached the person who ran the command by the deferred route, and whether it was made for them alone. */
+    shown: (request) => hooks.filter((x) => x.url === urls.get(request)).map((x) => unesc(x.body.text ?? '')),
+    shownPrivately: (request) => hooks.filter((x) => x.url === urls.get(request)).every((x) => x.body.response_type === 'ephemeral'),
+    ephemeral: (body) => body.response_type === 'ephemeral' || Object.keys(body).length === 0, // an empty body shows nothing
+    sends: () => fake.calls.filter(([m]) => m === 'chat.postMessage' || m === 'chat.postEphemeral').length,
+    breakNext(times = 1) { broken = times; },
+    statusTrace: () => fake.statuses.map((x) => x.status),
+    stoppedWorking: () => fake.statuses.at(-1)?.status === '',
     allow: (user) => fake.admit(user),
     showStatus: () => { fake.statusShown = true; },
   };
