@@ -7,6 +7,7 @@ import { checkPreMigrationMarker, createArchilDeployment, deploymentRecord } fro
 import { preMigrationMarkerKey } from '../pre-migration-backup.js';
 import { psqlEnv } from '../pg-tools.js';
 import { HostingRefusal, describeFailure } from '../hosting-reason.js';
+import { PRE_LOADER_HOST_IMAGES } from '../archil-plan.js';
 
 const image = (digit) => `ghcr.io/example/archie@sha256:${digit.repeat(64)}`;
 
@@ -211,6 +212,43 @@ test('update never connects to the database, leaves service settings intact, and
   await f.make().update(update);
   assert.equal((await f.make().status()).origin, 'https://archie.example.com');
   assert.equal((await f.record.read()).image, image('b'));
+});
+
+test('the release file revision only goes up, and a failed update never advances it', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 2 });
+  assert.equal((await f.record.read()).settingsRevision, 2);
+  const before = f.updates.length;
+  // An older file (a lower revision) is refused before any service change.
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 1 }), { reason: 'RELEASE_SETTINGS_OLD' });
+  assert.equal(f.updates.length, before);
+  // A failed readiness rolls back to the old image and leaves the recorded revision where it was.
+  f.stale(f.services.get('svc-archie').command.at(-1));
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 3 }), /old image was restored/);
+  assert.equal((await f.record.read()).settingsRevision, 2);
+  f.stale(null);
+  f.healthy(image('b'));
+  await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 3 });
+  assert.equal((await f.record.read()).settingsRevision, 3);
+  // The same revision again is fine (a release that only changes code).
+  f.healthy(image('c'));
+  await f.make().update({ source: image('c'), migrationPolicy: 'backward-compatible', releaseRevision: 3 });
+});
+
+test('rollback floor: once a loader release is recorded, an update never goes on from a pre-loader image; the first loader release may still roll back to today\'s', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false });
+  const old = `ghcr.io/example/archie@sha256:${PRE_LOADER_HOST_IMAGES[0]}`;
+  // No revision recorded yet: the first loader release rolls back to the old image as before (nothing is revoked yet).
+  f.stale(f.services.get('svc-archie').command.at(-1));
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 1 }), /old image was restored/);
+  assert.equal((await f.record.read()).settingsRevision, undefined);
+  f.stale(null);
+  // A record with a revision whose current image is from before the loader cannot be rolled back to: refused before any change.
+  await f.record.write({ ...(await f.record.read()), source: old, settingsRevision: 1 });
+  const before = f.updates.length;
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 1 }), { reason: 'ROLLBACK_FLOOR' });
+  assert.equal(f.updates.length, before);
 });
 
 test('update reads only the new release\'s marker and rolls back when migrations ran without a backup', async (t) => {

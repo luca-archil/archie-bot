@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn } from 'node:child_process';
 import { Archil } from 'disk';
 import { postgres } from '@archildata/postgres';
+import { readReleaseSettings, withReleaseSettings } from './live-settings.js';
 import { readHostingSettings, authenticatedRecord, hostingPlan, confirmHostingPlan } from './archil-plan.js';
 import { createDiskControl } from './archil-disk-control.js';
 import { createImageControl } from './archil-image-control.js';
@@ -47,7 +48,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       || ((await stat(settings)).mode & 0o077) || ((await stat(journalFolder)).mode & 0o077)) {
     throw new Error('Keep the private settings and deployment record outside the checkout');
   }
-  const cfg = await readHostingSettings(settings);
+  const cfg = withReleaseSettings(await readHostingSettings(settings), readReleaseSettings());
   const storage = deploymentRecord(recordFile);
   const record = authenticatedRecord(storage, cfg);
   const lock = await open(`${recordFile}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);

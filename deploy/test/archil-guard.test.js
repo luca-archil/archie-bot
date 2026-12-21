@@ -202,6 +202,18 @@ test('the settings and plan keep operator and runtime credentials separate and r
   confirmHostingPlan(plan, plan.fingerprint);
 });
 
+test('release file values read for the plan are not sent as environment, and the plan shows which file it read', () => {
+  const images = { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_TOOLS_PEOPLE: 'slack:U01ABCDEFGH' };
+  const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'), env: images };
+  assert.deepEqual(serviceEnv({ ...live, releaseSettings: 'f'.repeat(64) }), { ARCHIE_TOOLS_PEOPLE: 'slack:U01ABCDEFGH', ARCHIL_REGION: FIXTURE.region }, 'only the people list stays');
+  const base = { action: 'create', state: {}, recordFile: '/private/test.json', revision: 'fixture' };
+  assert.equal(hostingPlan({ ...base, cfg: live }).releaseSettings, 'none');
+  const withFile = hostingPlan({ ...base, cfg: { ...live, releaseSettings: 'f'.repeat(64), releaseRevision: 4 } });
+  assert.equal(withFile.releaseSettings, 'f'.repeat(64));
+  assert.equal(withFile.releaseRevision, 4);
+  assert.notEqual(withFile.fingerprint, hostingPlan({ ...base, cfg: live }).fingerprint, 'the file is bound by the fingerprint');
+});
+
 test('plan floor: a live plan refuses an image from before the settings loader, a rehearsal may use it', () => {
   const images = { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID };
   const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'), env: images };
@@ -282,7 +294,7 @@ test('a health-only setup names no runtime key, and its plan shows and binds the
   ]) {
     assert.throws(() => parseHostingSettings(JSON.stringify(bad)), /Invalid private hosting settings/);
   }
-  assert.deepEqual(serviceEnv(HEALTH_ONLY), {});
+  assert.deepEqual(serviceEnv(HEALTH_ONLY), { ARCHIE_SETTINGS: 'env' });
   assert.deepEqual(serviceEnv(FIXTURE), { ARCHIL_API_KEY: FIXTURE.runtimeApiKey, ARCHIL_REGION: FIXTURE.region, ARCHIE_SETTINGS: 'env' }, 'a test rehearsal keeps its own settings');
 
   const args = { action: 'create', state: {}, recordFile: '/private/test.json', revision: 'fixture' };
@@ -652,6 +664,9 @@ test('each refused app install names its step with a code from the fixed list', 
     ['HEALTH_ENV_KEY', () => (options) => ({ ...options, env: { ...options.env, ARCHIL_REGION: 'aws-us-west-2' } })],
     ['HEALTH_ENV_NAMES', () => (options) => ({ ...options, env: { ...options.env, NODE_OPTIONS: '--inspect' } })],
     ['HEALTH_ENV_FILES', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_LOG_DIR: '/tmp' } })],
+    // A rehearsal's marker is exactly 'env' and always present; a missing or other marker is refused.
+    ['HEALTH_ENV_SETTINGS', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_SETTINGS: 'file' } })],
+    ['HEALTH_ENV_SETTINGS', () => (options) => ({ ...options, env: Object.fromEntries(Object.entries(options.env).filter(([name]) => name !== 'ARCHIE_SETTINGS')) })],
     ['HEALTH_ENV_FILES', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_SEPARATE_USERS: 'off' } })],
     // The address the service gets differs from a fresh read of the recorded database.
     ['HEALTH_ENV_DATABASE_URL', (f) => () => { f.databases.get(f.record.entries.database.id).connectionString = 'postgres://moved'; }],
@@ -696,13 +711,13 @@ test('the resume run as recorded: Archil refusing the install leaves pending app
   const f = fixture({ ...HEALTH_ONLY, registryAuth: undefined });
   // Stop where the first rehearsal stopped, with the old image recorded and nothing pending.
   const stopping = { read: () => f.record.read(), write: (value) => value.pending === 'app' ? Promise.reject(new Error('stopped')) : f.record.write(value) };
-  await assert.rejects(f.deployment(f.cfg, f.record, stopping).controller.create({ ...f.cfg, env: {} }), /stopped/);
+  await assert.rejects(f.deployment(f.cfg, f.record, stopping).controller.create({ ...f.cfg, env: serviceEnv(f.cfg) }), /stopped/);
   const next = { ...f.cfg, source: `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${'b'.repeat(64)}` };
   const journal = authenticatedRecord(f.storage, next);
   const run = installingWith(f, appOnly(() => {
     f.disks.get(f.record.entries.data.id).services.install = async () => { throw archilAnswer(400, 'bad_request'); };
   }), next, journal);
-  const error = await run.create({ ...next, env: {} }).then(() => null, (caught) => caught);
+  const error = await run.create({ ...next, env: serviceEnv(next) }).then(() => null, (caught) => caught);
   assert.equal(describeFailure(error), 'Reason: INSTALL_REFUSED (HTTP 400, bad_request)');
   const after = await journal.read();
   assert.equal(after.pending, 'app');
@@ -761,7 +776,7 @@ test('diagnose reads only a recorded image\'s marker, failure and day logs, scru
 });
 
 const refusedBeforeRequest = async (f) => {
-  await assert.rejects(installingWith(f, appOnly((options) => ({ ...options, port: 9090 }))).create({ ...f.cfg, env: {} }));
+  await assert.rejects(installingWith(f, appOnly((options) => ({ ...options, port: 9090 }))).create({ ...f.cfg, env: serviceEnv(f.cfg) }));
   return f.record.read();
 };
 const clearPlan = (f, state) => hostingPlan({ action: 'clear-pending', cfg: f.cfg, state, recordFile: 'r.json', revision: 'r' });
@@ -775,7 +790,7 @@ test('once the install request has left, the pending marker can never be cleared
       const install = services.install;
       // Refused by Archil, or made by Archil with the answer lost on the way back.
       services.install = answer ?? (async (options) => { await install(options); throw new Error('lost install response'); });
-    })).create({ ...f.cfg, env: {} }));
+    })).create({ ...f.cfg, env: serviceEnv(f.cfg) }));
     const pending = await f.record.read();
     assert.deepEqual([pending.pending, pending.install.slot, pending.install.sent], ['app', 'app', true]);
     assert.throws(() => clearPlan(f, pending), /may have been sent/);
@@ -853,7 +868,7 @@ test('a marker left by a guard refusal before the request is cleared on the list
   assert.deepEqual(cleaned.clearedPending, [cleared]);
   assert.deepEqual(cleaned.entries, pending.entries);
   assert.equal(await refusedWith(f.deployment().controller.clearPending()), 'PENDING_SLOT');
-  await f.deployment().controller.create({ ...f.cfg, env: {} });
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
   assert.ok([...f.services.values()].some(({ name, imageId }) => name === f.names.app && imageId === pending.entries.image.id));
   assert.equal((await f.record.read()).install, undefined);
 });
@@ -908,7 +923,7 @@ test('the absence evidence needs a service list Archil actually returned', async
 
 test('a keeper install with wrong settings is refused before any read', async () => {
   const f = fixture(HEALTH_ONLY);
-  await f.deployment().controller.create({ ...f.cfg, env: {} });
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
   const { guard } = f.deployment();
   let reads = 0;
   const disk = f.disks.get(f.record.entries.data.id);
@@ -928,7 +943,7 @@ const legacyStuck = async ({ recent = false } = {}) => {
     const services = f.disks.get(f.record.entries.data.id).services;
     const install = services.install;
     services.install = () => { services.install = install; throw archilAnswer(400, 'bad_request'); };
-  })).create({ ...f.cfg, env: {} }));
+  })).create({ ...f.cfg, env: serviceEnv(f.cfg) }));
   const { install, ...legacy } = await f.record.read();
   assert.equal(install.sent, true);
   // The stand-ins' creation times are long past; a recent run carries the last creation at about now.
@@ -962,7 +977,7 @@ test('adopt keeps an older stuck record and every recorded ID, drops only the pe
   assert.equal(await refusedWith(f.deployment().controller.adoptPending()), 'PENDING_SLOT');
   assert.throws(() => adoptPlan(f, after), /predates the install mark/);
 
-  await f.deployment().controller.create({ ...f.cfg, env: {} });
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
   assert.ok([...f.services.values()].some(({ name, imageId }) => name === f.names.app && imageId === legacy.entries.image.id));
   // The resume makes the app first, reuses every recorded disk, database and image, and deletes nothing.
   const resumed = f.writes.slice(writes).map(([kind]) => kind);

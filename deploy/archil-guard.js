@@ -185,7 +185,9 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   async function healthEnv(env, extra) {
     const names = Object.keys(env ?? {});
     if (!keyless(env, cfg)) return 'HEALTH_ENV_KEY';
-    if (!names.every((name) => ['DATABASE_URL', ...Object.keys(HEALTH_FILES), ...extra].includes(name))) return 'HEALTH_ENV_NAMES';
+    if (!names.every((name) => ['DATABASE_URL', 'ARCHIE_SETTINGS', ...Object.keys(HEALTH_FILES), ...extra].includes(name))) return 'HEALTH_ENV_NAMES';
+    // The marker is exactly the mode's: a rehearsal has it, a live service never does.
+    if ((env.ARCHIE_SETTINGS === 'env') !== (cfg.mode === 'test') || (env.ARCHIE_SETTINGS !== undefined && env.ARCHIE_SETTINGS !== 'env')) return 'HEALTH_ENV_SETTINGS';
     if (!Object.entries(HEALTH_FILES).every(([name, value]) => env[name] === value)) return 'HEALTH_ENV_FILES';
     const current = await step('DATABASE_CHECK', async () => (await database('database')).connectionString);
     return env.DATABASE_URL === current ? null : 'HEALTH_ENV_DATABASE_URL';

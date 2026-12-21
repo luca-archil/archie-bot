@@ -8,6 +8,11 @@ const LIVE_NAMES = Object.freeze({
   data: 'archie-data', backups: 'archie-backups', keeperDisk: 'archie-keeper', database: 'archie-db',
   app: 'archie', keeper: 'archie-keeper', restoreDisk: 'archie-restore-data', restoreDatabase: 'archie-restore-db',
 });
+// The plain settings a release file carries (deploy/live-settings.js): never secrets, never people lists.
+export const SETTING_NAMES = Object.freeze([
+  'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
+  'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SEPARATE_USERS',
+]);
 const SERVICE_ENV = new Set([
   'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
@@ -185,11 +190,14 @@ export function parseHostingSettings(raw) {
  * gets no secret (they're typed in the console, CONSOLE_SECRETS).
  */
 export function serviceEnv(cfg) {
-  if (cfg.healthOnly) return { ...cfg.env };
-  // A test rehearsal keeps its own settings (an image may carry the release's file); a live service never has this name.
-  if (cfg.mode === 'test') cfg = { ...cfg, env: { ...cfg.env, ARCHIE_SETTINGS: 'env' } };
-  if (consoleHeld(cfg)) return { ...cfg.env, ARCHIL_REGION: cfg.region };
-  return { ...cfg.env, ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIL_REGION: cfg.region };
+  // A rehearsal keeps its own settings (the image may carry a release's file or none); a live service never has this name.
+  const rehearsal = cfg.mode === 'test' ? { ARCHIE_SETTINGS: 'env' } : {};
+  if (cfg.healthOnly) return { ...cfg.env, ...rehearsal };
+  // Values read from the release file for the plan and prompts are not sent as environment: the file in the image is the one source.
+  const own = cfg.releaseSettings === undefined ? cfg.env : Object.fromEntries(Object.entries(cfg.env).filter(([name]) => !SETTING_NAMES.includes(name)));
+  const env = { ...own, ...rehearsal };
+  if (consoleHeld(cfg)) return { ...env, ARCHIL_REGION: cfg.region };
+  return { ...env, ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIL_REGION: cfg.region };
 }
 
 /** True when an environment holds no Archil variable and no value containing the operator key. */
@@ -330,6 +338,9 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     runtime: cfg.healthOnly ? 'health-only: no Archil key in the service'
       : consoleHeld(cfg) ? 'none sent: Luca types the runtime key and secrets in the Archil console' : 'runtime Archil key in the service',
     sandboxImage: cfg.env.ARCHIE_SANDBOX_IMAGE_ID ?? 'none: bots stay off',
+    // The release file the prompts and this preview were read from (its hash), or none for a rehearsal.
+    releaseSettings: cfg.releaseSettings ?? 'none',
+    ...(cfg.releaseRevision !== undefined ? { releaseRevision: cfg.releaseRevision } : {}),
     // Only when set, so plans without it keep their output.
     ...(cfg.env.ARCHIE_TOOLS_PEOPLE !== undefined ? { toolsPeople: peopleOf(cfg.env.ARCHIE_TOOLS_PEOPLE) } : {}),
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',

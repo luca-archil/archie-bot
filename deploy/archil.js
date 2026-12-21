@@ -2,6 +2,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { PRE_LOADER_HOST_IMAGES } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
@@ -97,7 +98,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     }
     return endpoint(service);
   }
-  async function create({ source, registryAuth, env = {}, keeper = false }) {
+  async function create({ source, registryAuth, env = {}, keeper = false, releaseRevision }) {
     const pinned = imageRef(source);
     const value = await state();
     await resources.preflight();
@@ -122,6 +123,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       ARCHIE_DISCORD_FILE: `${dataPath}/discord-keys.json`,
       ARCHIE_SEPARATE_USERS: 'on', // each program as its own user (deploy/isolate.js); own Discord apps stay off without it
       ARCHIE_LOG_DIR: `${dataPath}/logs`,
+      // The mode's marker from the first start, before the final environment arrives (a rehearsal's image may have a release file).
+      ...(env.ARCHIE_SETTINGS === 'env' ? { ARCHIE_SETTINGS: 'env' } : {}),
     };
     // No ARCHIE_BACKUP_DIR: without a second-disk mount the service has no independent place for archives, so the
     // only backup is the operator's, written to the backups disk through the object API, which restore reads.
@@ -149,15 +152,24 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       } });
       await ready(value, 'app', value.image, 'start', 'app');
       value.configured = true;
+      if (releaseRevision !== undefined) value.settingsRevision = releaseRevision;
       await record.write(value);
     }
     return { origin, keeperOrigin };
   }
 
-  async function update({ source, registryAuth, migrationPolicy }) {
+  async function update({ source, registryAuth, migrationPolicy, releaseRevision }) {
     const pinned = imageRef(source);
     const value = await state();
     if (!value.configured) throw new Error('Finish creating the service before updating');
+    // The release file's revision only goes up (an older file could bring back a setting a newer one turned off), and once a
+    // release with the settings loader is recorded, an automatic rollback must never restore an image from before it. Both are
+    // checked before anything changes, not after a failed readiness. (The first loader release rolls back to today's image: nothing
+    // has been revoked yet, no revision is recorded.)
+    if (releaseRevision !== undefined && value.settingsRevision !== undefined) {
+      if (releaseRevision < value.settingsRevision) throw new HostingRefusal('RELEASE_SETTINGS_OLD');
+      if (PRE_LOADER_HOST_IMAGES.includes(String(value.source).slice(-64))) throw new HostingRefusal('ROLLBACK_FLOOR');
+    }
     await resources.preflight({ checkNames: false });
     if (pinned === value.source && !value.replacementImage) return;
     if (migrationPolicy !== 'backward-compatible') throw new Error('Image rollback requires backward-compatible migrations');
@@ -205,6 +217,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     }
     value.source = pinned;
     value.image = value.replacementImage;
+    if (releaseRevision !== undefined) value.settingsRevision = releaseRevision;
     resources.finishImage(true);
     delete value.replacementImage;
     delete value.replacementSource;
