@@ -29,8 +29,11 @@ export function runClock({ activeMs = ACTIVE_MS, capMs = CAP_MS, waited, now = D
   }
   async function look() {
     if (why) return;
-    why = await check();
-    if (why) { clearInterval(timer); ctl.abort(Object.assign(new Error(why === 'cap' ? 'the run reached its longest time' : 'the run ran out of time'), { name: 'RunTimeout', why })); }
+    const found = await check();
+    if (why || !found) return; // the first reason found stays: a slower look that finishes later cannot change it
+    why = found;
+    clearInterval(timer);
+    ctl.abort(Object.assign(new Error(why === 'cap' ? 'the run reached its longest time' : 'the run ran out of time'), { name: 'RunTimeout', why }));
   }
   timer = setInterval(() => { look().catch(() => {}); }, every);
   timer.unref?.();

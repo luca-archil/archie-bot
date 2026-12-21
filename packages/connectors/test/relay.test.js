@@ -594,3 +594,164 @@ test('the grants for a run: one for each tool the bot may use, for that claim on
   await w.db.query("UPDATE runs SET status = 'succeeded', lease_until = NULL WHERE id = $1", [w.runId]);
   assert.equal(await w.grants.check(mine[0].token), null);
 });
+
+test('a grant does not come back when the connection is changed and then changed back', async (t) => {
+  const changes = {
+    'the key reference changes and returns': (w, orig) => [`UPDATE connections SET secret_ref = 'tools/other/x' WHERE id = '${w.conn}'`, `UPDATE connections SET secret_ref = ${orig.secret_ref === null ? 'NULL' : `'${orig.secret_ref}'`} WHERE id = '${w.conn}'`],
+    'the mode changes and returns': (w, orig) => [`UPDATE connections SET auth = 'none' WHERE id = '${w.conn}'`, `UPDATE connections SET auth = '${orig.auth}' WHERE id = '${w.conn}'`],
+    'it errors and recovers': (w) => [`UPDATE connections SET status = 'error' WHERE id = '${w.conn}'`, `UPDATE connections SET status = 'active' WHERE id = '${w.conn}'`],
+    'it is taken off and put back': (w) => [`UPDATE connections SET taken_off_at = now() WHERE id = '${w.conn}'`, `UPDATE connections SET taken_off_at = NULL WHERE id = '${w.conn}'`],
+  };
+  for (const [why, steps] of Object.entries(changes)) {
+    const w = await setup(t);
+    const orig = (await w.db.query('SELECT secret_ref, auth FROM connections WHERE id = $1', [w.conn])).rows[0];
+    const [away, back2] = steps(w, orig);
+    assert.ok(await w.grants.check(w.token), why);
+    await w.db.query(away);
+    assert.equal(await w.grants.check(w.token), null, why);
+    await w.db.query(back2);
+    assert.equal(await w.grants.check(w.token), null, `${why}: and stays dead after it is back as it was`);
+    assert.deepEqual(await w.grants.liveIds([(await w.db.query('SELECT id FROM relay_grants WHERE run_id = $1', [w.runId])).rows[0].id]), []);
+    assert.ok(await w.mint(), 'a new grant is made for the new generation');
+  }
+  const w = await setup(t);
+  const before = (await w.db.query('SELECT conn_gen FROM connections WHERE id = $1', [w.conn])).rows[0].conn_gen;
+  await w.db.query("UPDATE connections SET expires_at = now() + interval '1 hour' WHERE id = $1", [w.conn]);
+  assert.equal((await w.db.query('SELECT conn_gen FROM connections WHERE id = $1', [w.conn])).rows[0].conn_gen, before, 'a token refresh changes nothing');
+  assert.ok(await w.grants.check(w.token));
+});
+
+test('waiting time counts from the card\'s receipt to the end of the wait, and a cancelled or unsent card stops counting', async (t) => {
+  const w = await asked(t);
+  const call = callOf(w);
+  const row = await w.waitFor();
+  assert.equal(await w.approvals.waitedMs(w.runId), 0, 'a card not yet received counts for nothing');
+  await w.deliver();
+  await new Promise((r) => setTimeout(r, 30));
+  const during = await w.approvals.waitedMs(w.runId);
+  assert.ok(during >= 20, `counting while it waits (${during})`);
+  await w.approvals.cancelRun(w.runId);
+  await call;
+  const after = await w.approvals.waitedMs(w.runId);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(await w.approvals.waitedMs(w.runId), after, 'a cancelled card does not keep adding time');
+  assert.ok(after >= during && after < during + 500);
+  assert.ok(row.id);
+  // one never delivered, then cancelled: nothing at all
+  const w2 = await asked(t);
+  const call2 = callOf(w2);
+  await w2.waitFor();
+  await w2.approvals.cancelRun(w2.runId);
+  await call2;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(await w2.approvals.waitedMs(w2.runId), 0);
+  // another claim's approvals are not this run's wait
+  const w3 = await asked(t);
+  const call3 = callOf(w3);
+  await w3.waitFor(); await w3.deliver(); await new Promise((r) => setTimeout(r, 20));
+  assert.ok(await w3.approvals.waitedMs(w3.runId) > 0);
+  await w3.db.query('UPDATE runs SET claim_id = gen_random_uuid() WHERE id = $1', [w3.runId]);
+  assert.equal(await w3.approvals.waitedMs(w3.runId), 0, 'what a former claim waited for is not counted for the new one');
+  await w3.approvals.cancelRun(w3.runId);
+  await call3;
+});
+
+test('someone taken off the list of people archie serves, or of people who may connect tools, loses their grants even with the bot\'s access in place', async (t) => {
+  const w = await setup(t);
+  const state = { general: true, tools: true };
+  const gated = createGrants({ db: w.db, eligible: async () => state.general && state.tools });
+  assert.ok(await gated.check(w.token), 'on both lists');
+  state.tools = false;
+  assert.equal(await gated.check(w.token), null, 'off the tools list');
+  assert.deepEqual(await gated.liveIds([(await w.db.query('SELECT id FROM relay_grants WHERE run_id = $1', [w.runId])).rows[0].id]), []);
+  assert.equal(await gated.mint({ userId: w.sam.id, botId: w.sam.bots.scout, runId: w.runId, connectionId: w.conn, claimId: await w.claimOf(w.runId) }), null, 'none is made');
+  assert.deepEqual(await gated.mintForRun({ userId: w.sam.id, botId: w.sam.bots.scout, runId: w.runId, claimId: await w.claimOf(w.runId) }), []);
+  state.tools = true; state.general = false;
+  assert.equal(await gated.check(w.token), null, 'off the general list');
+  state.general = true;
+  assert.ok(await gated.check(w.token), 'back on both: the same grant, nothing else changed');
+});
+
+test('a session at the tool is only closed with the person\'s credential while their connection is exactly as it was: after anything else nothing is sent', async (t) => {
+  const ends = {
+    'the account is being deleted': (w) => w.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.sam.id]),
+    'the bot loses the tool': (w) => w.db.query('DELETE FROM bot_connections WHERE bot_id = $1 AND connection_id = $2', [w.sam.bots.scout, w.conn]),
+    'the key is replaced': (w) => w.c.add(w.sam.id, { ...KEYED, key: 'newer-key' }, back),
+    'the tool is disconnected': (w) => w.c.remove(w.sam.id, 'keyed'),
+    'the bot is deleted': (w) => w.db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.sam.bots.scout]),
+    'the connection changes and changes back': async (w) => { await w.db.query("UPDATE connections SET status = 'error' WHERE id = $1", [w.conn]); await w.db.query("UPDATE connections SET status = 'active' WHERE id = $1", [w.conn]); },
+  };
+  for (const [why, end] of Object.entries(ends)) {
+    const w = await asked(t);
+    await w.say(w.token, rpc('initialize', {}, 1));
+    assert.equal(w.relay.size(), 1, why);
+    await end(w);
+    await w.grants.revokeRun(w.runId);
+    await w.relay.sweep();
+    await new Promise((x) => setTimeout(x, 50));
+    assert.equal(w.relay.size(), 0, `${why}: forgotten here`);
+    assert.equal(w.server.deletes.length, 0, `${why}: nothing was sent to the tool`);
+    w.relay.stop();
+  }
+});
+
+test('closing a session never refreshes a sign-in', async (t) => {
+  const w = await asked(t);
+  let refreshes = 0;
+  const closing = createRelay({ grants: w.grants, key: async (_row, o = {}) => { if (o.refresh !== false) refreshes += 1; return 'key-of-sam'; }, post: (u, o) => w.server.post(u, o) });
+  await closing.handle({ token: w.token, body: JSON.stringify(rpc('initialize', {}, 1)) });
+  const before = refreshes;
+  await w.grants.revokeRun(w.runId);
+  await closing.sweep();
+  await new Promise((x) => setTimeout(x, 50));
+  assert.equal(refreshes, before, 'asked for no refresh when closing');
+  closing.stop();
+});
+
+test('account deletion that begins while the key is being fetched for the close still sends nothing', async (t) => {
+  const w = await asked(t);
+  let slow = false;
+  const closing = createRelay({ grants: w.grants, key: async (row) => { const k = await w.c.key(row); if (slow) await w.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.sam.id]); return k; }, post: (u, o) => w.server.post(u, o) });
+  await closing.handle({ token: w.token, body: JSON.stringify(rpc('initialize', {}, 1)) });
+  slow = true;
+  await w.grants.revokeRun(w.runId);
+  await closing.sweep();
+  await new Promise((x) => setTimeout(x, 80));
+  assert.equal(w.server.deletes.length, 0, 'asked again with the key in hand: nothing sent');
+  closing.stop();
+});
+
+test('the last gate before a call is sent: an owner who is being deleted, or who left the lists since the answer, sends nothing', async (t) => {
+  for (const [why, change] of [
+    ['being deleted', (w) => w.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.sam.id])],
+    ['no longer on the lists (a function)', (w) => { w.listed = false; }],
+    ['the identity that qualified is removed (decided in the same statement)', (w) => { w.useLists = true; return w.db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.sam.id]); }],
+  ]) {
+    const w = await asked(t);
+    w.listed = true;
+    w.approvals = createApprovals({ db: w.db, pollMs: 5, eligible: async () => w.listed, lists: why.includes('same statement') ? [['slack:USAM']] : [] });
+    w.relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), post: (u, o) => w.server.post(u, o), approve: approveHook({ approvals: w.approvals }) });
+    const done = callOf(w);
+    const row = await w.waitFor();
+    await w.deliver();
+    await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
+    const real = w.approvals.consume;
+    w.approvals.consume = async (id) => { const used = await real(id); await change(w); return used; }; // between the use and the send
+    const r = await done;
+    assert.equal(sent(w).length, 0, `${why}: nothing went out`);
+    assert.ok(r.json.error || r.json.result?.isError, `${why}: the bot is told it failed`);
+  }
+});
+
+test('the identity that qualified the owner is looked at in the same statement as the rest, at the close', async (t) => {
+  const w = await asked(t);
+  const grants = createGrants({ db: w.db, lists: [['slack:USAM'], ['slack:USAM']] });
+  const closing = createRelay({ grants, key: (row) => w.c.key(row), post: (u, o) => w.server.post(u, o) });
+  await closing.handle({ token: w.token, body: JSON.stringify(rpc('initialize', {}, 1)) });
+  await w.db.query("DELETE FROM identities WHERE user_id = $1 AND surface = 'slack'", [w.sam.id]);
+  await w.grants.revokeRun(w.runId);
+  await closing.sweep();
+  await new Promise((x) => setTimeout(x, 80));
+  assert.equal(w.server.deletes.length, 0, 'nothing sent once the identity is gone');
+  closing.stop();
+});

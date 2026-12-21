@@ -27,8 +27,12 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
   async function closeUpstream(entry) {
     if (!entry?.up?.id) return;
     try {
-      const k = entry.connection.auth === 'none' ? null : await key(entry.connection);
+      // Our own session, closed with the person's credential only while that exact connection is still theirs and unchanged (grants.canClose),
+      // and never with a refresh: after revocation, a replaced key, a removed bot or a deleted account nothing is sent at all.
+      if (!await grants.canClose?.(entry)) return;
+      const k = entry.connection.auth === 'none' ? null : await key(entry.connection, { refresh: false });
       if (entry.connection.auth !== 'none' && !k) return;
+      if (!await grants.canClose?.(entry)) return; // asked again with the key in hand: deletion or a change may have begun meanwhile
       await post(entry.connection.url, { method: 'DELETE', timeoutMs: 5000, headers: { ...(k ? { authorization: `Bearer ${k}` } : {}), 'mcp-session-id': entry.up.id, 'mcp-protocol-version': VERSION } });
     } catch { /* the tool may not support it, or may be gone */ }
   }
@@ -85,7 +89,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         await send(row, { method: 'notifications/initialized', notification: true }, next);
         return next;
       })();
-      sessions.set(row.grantId, { p: s, connection: row.connection });
+      sessions.set(row.grantId, { p: s, connection: row.connection, userId: row.userId, botId: row.botId, accessGen: row.accessGen });
       s.catch(() => sessions.delete(row.grantId));
     }
     return s;

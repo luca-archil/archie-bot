@@ -396,3 +396,18 @@ test('a key the vault cannot give back fails that one tool, and the person\'s ot
     } finally { console.error = silent; }
   }
 });
+
+test('asking for a key without a refresh never signs in again, even when the token is about to run out; asking normally does', async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, NOTES, back);
+  await w.signIn();
+  const row = async () => (await w.db.query('SELECT * FROM connections WHERE user_id = $1 AND name = $2', [w.sam.id, NOTES.name])).rows[0];
+  w.time += 46 * 60_000; // inside the margin before it ends
+  w.tool.access = 'renewed-token-8';
+  const calls = w.tool.calls.length;
+  const kept = await w.c.key(await row(), { refresh: false });
+  assert.equal(w.tool.calls.length, calls, 'no request to the service');
+  assert.notEqual(kept, 'renewed-token-8', 'only what is in hand, not a renewed one');
+  assert.equal(await w.c.key(await row()), 'renewed-token-8', 'asked normally it renews');
+  assert.ok(w.tool.calls.length > calls);
+});

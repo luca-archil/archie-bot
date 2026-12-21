@@ -51,3 +51,20 @@ test('what the waits are is not known: the clock runs as it would without cards,
   big.t.at += min(10);
   assert.equal(await big.c.check(), null, 'ten minutes in, all of it waiting');
 });
+
+test('the first reason found stays: a slow look that finishes later cannot change it', async (t) => {
+  let release;
+  const slow = new Promise((r) => { release = r; });
+  let first = true;
+  const { t: time, c } = make(async () => { if (first) { first = false; await slow; return 0; } return 0; });
+  t.after(() => c.stop());
+  time.at += min(11);
+  const lookA = c.look();          // started while only the working time was over, and still waiting for its count
+  await new Promise((r) => setImmediate(r));
+  time.at += min(40);              // then the cap passes
+  await c.look();                  // a second look finds the cap and ends the run
+  assert.equal(c.why, 'cap');
+  release(); await lookA;          // the slow one finishes with its older answer
+  assert.equal(c.why, 'cap', 'still the cap');
+  assert.equal(c.signal.reason.why, 'cap');
+});

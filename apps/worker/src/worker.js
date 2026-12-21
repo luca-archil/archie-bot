@@ -54,8 +54,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
   const surfaceOf = ownSurfaces({ db, vault: discordVault, surfaces, log });
   // With the tool relay on, a run's own time stops while a card waits for the person (provision/clock.js); off, nothing changes.
-  const waited = relayOn ? async (runId) => (await rows(`SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (COALESCE(decided_at, LEAST(now(), expires_at)) - created_at)) * 1000), 0)::float8 AS ms
-    FROM tool_approvals WHERE run_id = $1`, [runId]))[0]?.ms ?? 0 : undefined;
+  const waited = relayOn ? async (runId) => (await rows('SELECT run_waited_ms($1) AS ms', [runId]))[0]?.ms ?? 0 : undefined; // the same count the relay uses (a function in the database)
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;
   const deleteAccount = createDeleteAccount({
     db, provisioner, vault, discordVault, revokers, log,
@@ -394,6 +393,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     sweepAt = Date.now() + retryMs;
     // Grants of runs that are over, were put back or lost their claim already fail every check; this only marks them.
     if (relayOn) await rows("UPDATE relay_grants g SET revoked_at = now() WHERE g.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now())").catch(() => {});
+    if (relayOn) await rows("DELETE FROM relay_grants WHERE (expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day')").catch(() => {}); // history goes after a day (grants.sweep does the same)
     for (const userId of await provisioner.abandoned()) {
       if (settling.has(userId) || busy.size >= slots) continue;
       settling.add(userId);
