@@ -1,6 +1,6 @@
 // Rule-5 probe for separate system users, run inside the real service image on a rehearsal: ARCHIE_PROBE=isolation (release.js).
 // Needs root. Works only in a folder of its own on the data disk, with dummy files it makes; it reads no vault, key, backup, log,
-// database or network. It logs check names and PASS or FAIL, nothing else, and removes its folder.
+// database or network. It logs check names and PASS or FAIL, plus the group numbers when a group check fails, and removes its folder.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -10,6 +10,16 @@ import { GATEWAY_PUB, GROUPS, USERS, prepare } from './isolate.js';
 
 const ISOLATE = new URL('./isolate.js', import.meta.url).href;
 const DROP = new URL('./drop.js', import.meta.url).pathname;
+
+/**
+ * The kernel's supplementary groups from the text of /proc/self/status, without the main group (it may or may not be listed), sorted.
+ * The list is empty for a program with no extra groups, so only this one line is read. No such line: null, which no check accepts.
+ * @param {string} status  @param {number} gid
+ */
+export function extraGroups(status, gid) {
+  const line = /^Groups:[ \t]*([0-9 \t]*)$/m.exec(status)?.[1];
+  return line === undefined ? null : line.split(/[ \t]+/).filter(Boolean).map(Number).filter((n) => n !== gid).sort((x, y) => x - y);
+}
 
 /** @param {{ env: NodeJS.ProcessEnv, log: (line: string) => void }} o  @returns {Promise<boolean>} true only when every check passed */
 export async function runProbe({ env, log }) {
@@ -53,6 +63,11 @@ export async function runProbe({ env, log }) {
     const read = (name, file) => doit(name, `fs.readFileSync(${J(file)})`);
     const write = (name, file) => doit(name, `fs.writeFileSync(${J(file)}, 'x')`);
     const list = (name, folder) => doit(name, `fs.readdirSync(${J(folder)})`);
+    // Writing into a vault file in place, checked on the files as prepare() left them: a later replacement belongs to whoever made it,
+    // and web and worker may both replace either file (account deletion removes entries from both).
+    check('gateway does not write the Discord vault file', no(write('gateway', discord)));
+    check('worker does not write the connector vault file', no(write('worker', vault)));
+    check('worker does not write the Discord vault file', no(write('worker', discord)));
     // The layout relies on user and main group only (the data disk ignores extra groups): web and worker share a main group, the gateway has its own.
     check('gateway does not read the Discord vault', no(read('gateway', discord)));
     check('gateway does not read the connector vault', no(read('gateway', vault)));
@@ -65,6 +80,7 @@ export async function runProbe({ env, log }) {
     const swap = (name, file) => doit(name, `const t = ${J(file + '.pending-write')}; fs.writeFileSync(t, 'x', { mode: 0o640 }); fs.chownSync(t, process.getuid(), process.getgid()); fs.chmodSync(t, 0o640); fs.renameSync(t, ${J(file)})`);
     check('web replaces a vault file by rename and the other program still reads it', yes(swap('web', discord)) && yes(read('worker', discord)) && yes(read('web', discord)));
     check('worker replaces a vault file by rename and web still reads it', yes(swap('worker', vault)) && yes(read('web', vault)) && yes(read('worker', vault)));
+    check('web replaces the vault file the worker replaced and the worker still reads it', yes(swap('web', vault)) && yes(read('worker', vault)) && yes(read('web', vault)));
     check('the gateway still cannot read a vault file after it was replaced', no(read('gateway', discord)) && no(read('gateway', vault)));
 
     // The gateway's folder (projection.js): web's, with the gateway's main group, mode 0710, under a parent that is root's, made by prepare() itself.
@@ -84,13 +100,12 @@ export async function runProbe({ env, log }) {
     check('after all that web can still publish and the gateway still reads the new copy', yes(publish('web')) && text('gateway', known).stdout === `dummy-${USERS.web.uid}`);
     check('a dropped program cannot get root or any capability back', as('gateway', `let back = false; try { process.setuid(0); back = true; } catch {} const s = fs.readFileSync('/proc/self/status', 'utf8'); process.exit(back || /^Cap(Eff|Prm|Inh):\\s*[0-9a-f]*[1-9a-f]/m.test(s) ? 1 : 0);`) === 0);
 
-    check('gateway does not write the Discord vault file', no(write('gateway', discord)));
-    check('worker does not write the connector vault file', no(write('worker', vault)));
-    check('worker does not write the Discord vault file', no(write('worker', discord)));
     // The supplementary groups after the drop are exactly the listed ones, no others from root.
     for (const name of ['gateway', 'web', 'worker']) {
       const want = [...USERS[name].groups].sort((x, y) => x - y).join(',');
-      check(`${name} has exactly its listed groups`, as(name, `const g = /^Groups:\\s*(.*)$/m.exec(fs.readFileSync('/proc/self/status', 'utf8'))?.[1] ?? ''; const have = g.split(/\\s+/).filter(Boolean).map(Number).filter((n) => n !== ${USERS[name].gid}).sort((x, y) => x - y).join(','); process.exit(have === ${JSON.stringify(want)} || (${JSON.stringify(want)} === '' && have === '') ? 0 : 1);`) === 0);
+      const r = spawnAs(name, `process.stdout.write(fs.readFileSync('/proc/self/status', 'utf8'));`);
+      const have = r.status === 0 ? extraGroups(r.stdout, USERS[name].gid)?.join(',') : undefined;
+      if (!check(`${name} has exactly its listed groups`, have === want)) log(`probe: ${name} extra groups found [${have ?? 'unreadable'}], listed [${want}]`);
     }
 
     // The point of it all: the gateway cannot read another program's environment. An idle process owned by the worker, with a dummy marker in

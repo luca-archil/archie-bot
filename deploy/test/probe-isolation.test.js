@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 
+import { extraGroups } from '../probe-isolation.js';
+
 const release = new URL('../release.js', import.meta.url).pathname;
 const run = (probe) => spawnSync(process.execPath, [release, 'start', 'a'.repeat(64)], { env: { PATH: process.env.PATH, ARCHIE_PROBE: probe, ARCHIE_PROBE_EXIT: 'on', ARCHIE_VAULT_FILE: '/nonexistent/keys.json', ARCHIE_DISCORD_FILE: '/nonexistent/d.json' }, encoding: 'utf8', timeout: 20_000 });
 
@@ -37,4 +39,13 @@ test('the result is written to the data disk\'s day log, and without the exit sw
   child.kill('SIGTERM');
   await new Promise((r) => child.on('exit', r));
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('the group check reads only the Groups line: an empty list stays empty, an extra group is reported, a missing line never passes', () => {
+  const status = (groups) => `Gid:\t10020\t10020\t10020\t10020\nFDSize:\t64\n${groups}NStgid:\t77\nNSpid:\t77\n`;
+  assert.deepEqual(extraGroups(status('Groups:\t \n'), 10020), []);
+  assert.deepEqual(extraGroups(status('Groups:\t\n'), 10020), []);
+  assert.deepEqual(extraGroups(status('Groups:\t10020 \n'), 10020), [], 'the main group may be listed');
+  assert.deepEqual(extraGroups(status('Groups:\t10020 44 0 \n'), 10020), [0, 44], 'anything else is extra');
+  assert.equal(extraGroups(status(''), 10020), null);
 });
