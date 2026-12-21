@@ -1,4 +1,4 @@
-import { allowList, loadConfig, stopWithLauncher } from '@archie/core';
+import { allowList, loadConfig, stopWithLauncher, cgroupFields } from '@archie/core';
 import { connectRuntime, dbError } from '@archie/db';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
@@ -9,6 +9,7 @@ stopWithLauncher();
 const config = loadConfig();
 const { env } = process;
 const log = (event, fields = {}) => console.log(['web:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
+log('cgroup', cgroupFields()); // read-only: where this process sits and its memory and process numbers
 const origin = config.web.origin ?? `http://localhost:${config.web.port}`;
 const db = await connectRuntime(config.databaseUrl, {
   onIdleError: (err) => log('database connection lost', dbError(err)),
