@@ -270,7 +270,7 @@ export function contract(label, make) {
         if (!s.defer?.(m)) return;
         const mark = h.mark();
         await s.finish(m, null, true);
-        assert.equal(h.toldPrivately(mark, user), true, 'told, and not in public');
+        assert.equal(h.toldPrivately(mark, user, m), true, 'told by a private follow-up, and the shared card and room are as they were');
       });
 
       test('finish() on a press with nothing to say adds no message', async () => {
@@ -279,9 +279,9 @@ export function contract(label, make) {
         const m = await h.press(user, 'x:ok', card);
         const d = s.defer?.(m);
         if (!d) return;
-        const count = h.count();
+        const mark = h.mark();
         await s.finish(m, null, false);
-        assert.equal(h.count(), count, 'a press that worked says nothing more: the card shows what came of it');
+        assert.equal(h.quietSince(mark), true, 'a press that worked says nothing more: the card shows what came of it');
       });
     });
 
@@ -390,7 +390,8 @@ export function contract(label, make) {
         assert.equal(h.count(), count);
       });
 
-      test('a claim lost while the direct message is being opened stops it before anything is posted', async () => {
+      test('a claim lost while the direct message is being opened stops it before anything is posted', async (t) => {
+        if (needs(t, h.can?.twoStepDm, 'the service has no separate request to open a direct message')) return;
         for (const send of [(o) => s.dm({ externalUserId: user }, 'never', o), (o) => s.card({ externalUserId: user }, 'never', BUTTONS, o)]) {
           const opens = h.opens();
           const before = h.sends();

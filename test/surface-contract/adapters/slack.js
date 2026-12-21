@@ -22,7 +22,8 @@ export async function make({ minimal = false } = {}) {
   const get = (r) => surface.receive({ headers: r.headers, raw: Buffer.from(r.body) });
   const find = (ref) => fake.messages.find((m) => m.channel === ref.channelId && m.ts === ref.messageId);
   let n = 0;
-  const press = async (user, action, ref) => { const m = find(ref); const request = fake.press(user, action, { channel: m.channel, ts: m.ts, thread: m.thread }); const incoming = await get(request); if (incoming) requests.set(incoming, request); return incoming; };
+  const press = async (user, action, ref) => { const m = find(ref); const url = `https://hooks.slack.com/actions/T1/${++n}/secret`;
+    const request = fake.press(user, action, { channel: m.channel, ts: m.ts, thread: m.thread }, { response_url: url }); const incoming = await get(request); if (incoming) { requests.set(incoming, request); urls.set(request, url); } return incoming; };
 
   return {
     surface,
@@ -87,11 +88,20 @@ export async function make({ minimal = false } = {}) {
     /** Where a text went: 'room', 'dm:<user>' or 'only:<user>' (seen by that person alone, in the room). */
     audiences: (text) => fake.messages.filter((m) => unesc(m.text).includes(text)).map((m) => (m.only ? `only:${m.only}` : /^D/.test(m.channel) ? `dm:${m.channel.slice(1)}` : 'room')),
     reactionsOn: (at) => fake.reactions.filter((r) => r.channel === at.channelId && r.ts === at.messageId).map((r) => r.name),
-    can: minimal ? {} : { mention: true, handshake: true, forged: true, retry: true, refusesEmptyCards: true, working: true, pinging: true, plainCommand: true, maxActionId: true },
+    can: minimal ? {} : { twoStepDm: true, mention: true, handshake: true, forged: true, retry: true, refusesEmptyCards: true, working: true, pinging: true, plainCommand: true, maxActionId: true },
     pressAgain: (m) => get(requests.get(m)),
     opens: () => fake.calls.filter(([m]) => m === 'conversations.open').length,
-    mark: () => fake.messages.length,
-    toldPrivately: (mark, user) => { const now = fake.messages.slice(mark); return now.length > 0 && now.every((m) => m.only === user || m.channel === `D${user}`); },
+    mark: () => ({ messages: fake.messages.length, hooks: hooks.length, edits: fake.messages.reduce((a, m) => a + m.edits.length, 0) }),
+    /** What was said since the mark went to that person alone: a message for them, or a private callback that keeps the card. */
+    toldPrivately(mark, user, press) {
+      const now = fake.messages.slice(mark.messages);
+      const url = press ? urls.get(requests.get(press)) : null;
+      const calls = hooks.slice(mark.hooks).filter((x) => x.url === url);
+      const edits = fake.messages.reduce((a, m) => a + m.edits.length, 0);
+      return edits === mark.edits && now.every((m) => m.only === user || m.channel === `D${user}`) &&
+        calls.every((x) => x.body.response_type === 'ephemeral' && x.body.replace_original === false) && (calls.length > 0 || now.length > 0);
+    },
+    quietSince: (mark) => fake.messages.length === mark.messages && hooks.length === mark.hooks,
     count: () => fake.messages.length,
     slowDown: (times) => fake.slowDown(times),
     ghost: (room) => ({ channelId: room.channelId, messageId: '1.999999' }),

@@ -88,10 +88,18 @@ export async function make() {
     shownPrivately: (request) => {
       const token = JSON.parse(request.body).token;
       const hooks = fake.calls.filter(([, path]) => path.startsWith(`/webhooks/${fake.appId}/${token}`));
-      return hooks.length > 0 && hooks.every(([method, , body]) => method === 'PATCH' || (body.flags & 64) === 64);
+      return hooks.length > 0 && hooks.every(([method, path, body]) => (method === 'PATCH' && path.endsWith('/messages/@original')) || (method === 'POST' && (body.flags & 64) === 64));
     },
     mark: () => fake.calls.length,
-    toldPrivately: (mark) => { const hooks = fake.calls.slice(mark).filter(([, path]) => path.startsWith('/webhooks/')); return hooks.length > 0 && hooks.every(([method, , body]) => method === 'PATCH' || (body.flags & 64) === 64); },
+    /** For that press: a new follow-up with the private flag on its own interaction token, and nothing else changed: no edit of the shared card, no message in the room. */
+    toldPrivately: (mark, user, press) => {
+      const token = JSON.parse(requests.get(press).body).token;
+      const after = fake.calls.slice(mark);
+      const mine = after.filter(([, path]) => path.startsWith(`/webhooks/${fake.appId}/${token}`));
+      return mine.length > 0 && mine.every(([method, , body]) => method === 'POST' && (body.flags & 64) === 64) &&
+        after.every(([, path]) => path.startsWith('/webhooks/') || path.startsWith('/users/@me'));
+    },
+    quietSince: (mark) => fake.calls.slice(mark).every(([, path]) => !path.startsWith('/webhooks/') && !path.startsWith('/channels/')),
     opens: () => fake.calls.filter(([method, path]) => method === 'POST' && path === '/users/@me/channels').length,
     ephemeral: (body) => ((body.data?.flags ?? 0) & 64) === 64 || body.type === 6, // 6: nothing shown
     sends: () => fake.calls.filter(([method, path]) => method === 'POST' && /^\/channels\/\d+\/messages$/.test(path)).length,
@@ -99,7 +107,7 @@ export async function make() {
     statusTrace: () => fake.typing.map(() => 'typing'),
     /** Typing is sent again every 30 ms while it is on: once stopped, no more come. */
     stoppedWorking: async () => { const n = fake.typing.length; await pause(120); return fake.typing.length === n; },
-    can: { mention: true, handshake: true, forged: true, retry: true, refusesEmptyCards: true, working: true, pinging: true, maxActionId: true },
+    can: { mention: true, handshake: true, forged: true, retry: true, refusesEmptyCards: true, working: true, pinging: true, maxActionId: true, twoStepDm: true },
     allow() {},
     showStatus() {},
   };

@@ -56,7 +56,7 @@ Tests marked `todo` are findings: the contract is silent and surfaces differ. Th
    | `shown(request, user)` | what that person saw of a deferred answer to the command |
    | `showStatus()` | turn on whatever lets `working()` succeed |
 
-   `can`: `{ mention, handshake, forged, retry, refusesEmptyCards, working, pinging, plainCommand, maxActionId }`, each `true` when the
+   `can`: `{ twoStepDm (a separate request opens the DM), mention, handshake, forged, retry, refusesEmptyCards, working, pinging, plainCommand, maxActionId }`, each `true` when the
    service has it; left out means off, and those checks show as skipped. **Minimal adapter** (`can: {}`, see
    `slack-minimal.test.js`): `surface`, `stop`, `user`, `allow`, `room` (a channel the bot can post in), `hear('dm')`,
    `hear('command')`, `press`, `pressAgain`, `ignored`, `seen`, `inConversation`, `topLevel`, `audiences`, `count`,
