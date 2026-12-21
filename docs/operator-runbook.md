@@ -99,6 +99,8 @@ How an update protects data, and what it does not:
   database either: it restores a completed backup into a **separate recorded disk and database**, leaves the active
   database alone, and does not switch the app to it.
 
+Release branches (`release/<name>`) are cut only from a live commit plus merged PRs, by cherry-pick. They run the same CI as main and publish the same tested image; nothing else is added to them.
+
 ## Rule-5 probe runs (security runs)
 
 The isolation probe checks that the separate-users setup works on Archil before own Discord apps are released. The probe
