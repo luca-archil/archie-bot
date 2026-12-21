@@ -1,6 +1,5 @@
 // Step B acceptance tests for the Slack admin client, written ahead from notes/feat-slack-managed-apps/step-B-interfaces.md
 // (not from code). They use their own stub fetch, so they do not depend on the fake admin. Skipped until admin-client.js lands.
-// Items marked "proposed" are QA's suggestions to Builder (Dec 21) and may be changed with the interface.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
@@ -58,7 +57,7 @@ describe('slack managed: admin client', { skip }, () => {
     assert.ok(!made.oauthAuthorizeUrl || new URL(made.oauthAuthorizeUrl).hostname === 'slack.com', 'a link to another host is ignored');
   });
 
-  test('proposed: credentials do not show in JSON or in a log line', async () => {
+  test('credentials do not show in JSON or in a log line', async () => {
     const admin = createAdminClient({ fetch: stub(created).fetch, token: TOKEN });
     const made = await admin.createApp({ manifest });
     for (const text of [JSON.stringify(made), inspect(made, { depth: 5 })]) {
@@ -66,8 +65,11 @@ describe('slack managed: admin client', { skip }, () => {
     }
   });
 
-  test('a host other than slack.com is refused when the client is made', () => {
-    assert.throws(() => createAdminClient({ fetch: stub(created).fetch, token: TOKEN, host: 'evil.example' }));
+  test('there is no host option: a host passed in is ignored and calls still go to slack.com', async () => {
+    const { fetch, calls } = stub(created);
+    const admin = createAdminClient({ fetch, token: TOKEN, host: 'evil.example' });
+    await admin.createApp({ manifest });
+    assert.equal(new URL(calls[0].url).hostname, 'slack.com');
   });
 
   test('Slack saying no is "refused": nothing happened', async () => {
@@ -89,7 +91,7 @@ describe('slack managed: admin client', { skip }, () => {
     assert.equal(calls.length, 1);
   });
 
-  test('proposed: a 429 is refused with retryAfter, since nothing happened', async () => {
+  test('a 429 is refused with retryAfter, since nothing happened', async () => {
     const admin = createAdminClient({ fetch: stub(() => reply({ ok: false, error: 'ratelimited' }, { status: 429, headers: { 'retry-after': '3' } })).fetch, token: TOKEN });
     await assert.rejects(admin.createApp({ manifest }), (e) => e.refused === true && Number(e.retryAfter) === 3);
   });
