@@ -122,8 +122,8 @@ export function parseHostingSettings(raw) {
           || !text(cfg.registryAuth.username) || !text(cfg.registryAuth.password)))
         || !only(cfg.env, SERVICE_ENV) || !Object.values(cfg.env).every((v) => typeof v === 'string'
           && !/[\r\n\0]/.test(v) && !includesArchilKey(v))
-        // The isolation probe (deploy/probe-isolation.js) runs on a test rehearsal only; live never accepts it.
-        || (cfg.env?.ARCHIE_PROBE !== undefined && (cfg.mode !== 'test' || cfg.env.ARCHIE_PROBE !== 'isolation' || cfg.healthOnly))
+        // The isolation and slack-coloc probes (deploy/probe-*.js) run on a test rehearsal only; live never accepts it.
+        || (cfg.env?.ARCHIE_PROBE !== undefined && (cfg.mode !== 'test' || !['isolation', 'slack-coloc'].includes(cfg.env.ARCHIE_PROBE) || cfg.healthOnly))
         || (cfg.env.ARCHIE_DB_POOL_MAX !== undefined && !validPoolSize(cfg.env.ARCHIE_DB_POOL_MAX))
         || toolsPeopleProblem(cfg.env) || discordSettingsProblem(cfg.env)
         || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey))

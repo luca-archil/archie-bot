@@ -11,12 +11,15 @@ const separate = isolated(process.env);
 // The rule-5 probe (deploy/probe-isolation.js): on a rehearsal only, as root, before anything else. It logs check names and
 // PASS or FAIL, then the process ends: zero when every check passed, non-zero otherwise. Nothing else of the service starts.
 if (!prep && entry === 'start' && process.env.ARCHIE_PROBE !== undefined) {
-  const { runProbe } = await import('./probe-isolation.js');
+  // Exact values only; anything else runs no probe and fails closed below.
+  const PROBES = { isolation: './probe-isolation.js', 'slack-coloc': './probe-slack-coloc.js' };
+  const probeFile = Object.hasOwn(PROBES, process.env.ARCHIE_PROBE) ? PROBES[process.env.ARCHIE_PROBE] : undefined;
+  const runProbe = probeFile ? (await import(probeFile)).runProbe : async () => false;
   const { diskLogs } = await import('./disk-log.js');
   // Every line goes to the console and to the data disk's day log (ARCHIE_LOG_DIR), where the operator's diagnose reads it.
   const save = diskLogs(process.env.ARCHIE_LOG_DIR, (line) => console.error(line));
   const say = (line) => { console.log(line); save?.(`${new Date().toISOString()} ${line}\n`); };
-  const passed = process.env.ARCHIE_PROBE === 'isolation' && await runProbe({ env: process.env, log: say });
+  const passed = await runProbe({ env: process.env, log: say });
   say(passed ? 'probe: ALL PASS' : 'probe: FAILED');
   // The hosting restarts a service that exits, so the probe would run again and again: it stays up and idle instead, until it is
   // stopped. (ARCHIE_PROBE_EXIT=on, for tests only, ends the process with the result as before.)

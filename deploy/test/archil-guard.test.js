@@ -160,6 +160,17 @@ test('the isolation probe switch is accepted on a test rehearsal only, with its 
   }
 });
 
+test('the slack-coloc probe switch is accepted on a test rehearsal only, with exactly that value', () => {
+  const ok = { ...FIXTURE, env: { ARCHIE_PROBE: 'slack-coloc' } };
+  assert.deepEqual(parseHostingSettings(JSON.stringify(ok)), ok);
+  for (const value of ['Slack-coloc', 'slack-coloc ', 'slack_coloc', 'slack', 'isolation,slack-coloc', 'constructor', '__proto__', '']) {
+    assert.throws(() => parseHostingSettings(JSON.stringify({ ...FIXTURE, env: { ARCHIE_PROBE: value } })), /Invalid private hosting settings/, value);
+  }
+  for (const bad of [{ mode: 'live', deployment: 'live', sealKey: Buffer.alloc(32, 1).toString('base64') }, { healthOnly: true }]) {
+    assert.throws(() => parseHostingSettings(JSON.stringify({ ...FIXTURE, ...bad, env: { ARCHIE_PROBE: 'slack-coloc' } })), /Invalid private hosting settings/);
+  }
+});
+
 test('hosting settings only admit pool limits that the service can start with', () => {
   const settings = (size) => JSON.stringify({ ...FIXTURE, env: { ...FIXTURE.env, ARCHIE_DB_POOL_MAX: size } });
   for (const size of ['1', '10', '50']) assert.equal(parseHostingSettings(settings(size)).env.ARCHIE_DB_POOL_MAX, size);
