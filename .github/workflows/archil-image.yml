@@ -52,8 +52,9 @@ jobs:
           docker run --rm --user node --network "$network" -e DATABASE_URL archie-host:check sh -ec 'test "$(id -un)" = node; PGSSLMODE=require pg_dump --schema-only --no-password -d "$DATABASE_URL" >/dev/null'
           # The live start command (archil.js), with a data disk the image's user owns at the live path: the start step
           # (pre-migration check, backup folder, migrate) runs before the service, and its day log says how it went.
+          # ARCHIE_SETTINGS=env: this smoke start is a rehearsal with no release file (main ships none; a live start without one refuses).
           release=$(printf 'c%.0s' {1..64})
-          docker run -d --name "$app" --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json \
+          docker run -d --name "$app" --network "$network" -e DATABASE_URL -e ARCHIE_SETTINGS=env -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json \
             -e ARCHIE_LOG_DIR=/mnt/archil/logs --tmpfs /mnt/archil:uid=1000,gid=1000,mode=0700 -p 127.0.0.1::8080 \
             archie-host:check node deploy/release.js start "$release"
           address=$(docker port "$app" 8080/tcp)
