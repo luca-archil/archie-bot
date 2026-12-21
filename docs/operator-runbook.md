@@ -160,6 +160,41 @@ whole list.
 Never delete a disk, service, sandbox or image because it "looks like ours". If it isn't in a record, leave it.
 Clean-up is not part of a security run.
 
+## A stuck account deletion (gateway copy record)
+
+*Applies once the gateway copy change (PR 121) is released. The `gateway_copy_ack` table doesn't exist before that.*
+
+**When:** an account deletion keeps retrying with "The gateway copy of the tokens has not been cleared yet", and the row
+that holds the person belongs to a run that has not cleared it. A running web program clears its own holds within
+seconds. A row that stays is from a run that did not stop cleanly (a launcher crash) or from a second run that is still
+alive. Decide which before anything else.
+
+**An old heartbeat, a restart of the service, or a missing folder is NOT proof that the run is gone.** Don't retire a
+row on any of those.
+
+This is a manual database change on the live app, on purpose: nothing in the code can tell that another run's copy and
+key are gone, so nothing clears these rows automatically. A launcher crash therefore holds account deletions until an
+operator does this.
+
+1. **Find the rows**, in the app database:
+   `SELECT runtime, host, dir, beat_at, cardinality(holds) AS people FROM gateway_copy_ack ORDER BY beat_at;`
+2. **Get proof for the exact run** you want to retire (its `runtime` id), each from the place that runs it:
+   - a. its launcher process has exited;
+   - b. its web process has exited;
+   - c. its gateway process has exited;
+   - d. its projection is gone: the file called `current` (and any `.next`) in its folder (`dir`, on the machine in `host`)
+     is removed. Remove it yourself if it is still there, then look again.
+
+   The run's own record of what it started (launcher log lines, the service's process list on that machine) is the
+   evidence. **If you can't show all four for that exact runtime, leave the hold in place.** Waiting is the safe choice:
+   an account deletion that waits loses nothing, while a hold removed too early lets a deleted person's token stay readable.
+3. **Only then delete exactly that row:** `DELETE FROM gateway_copy_ack WHERE runtime = '<runtime id>';`
+   One row, never the current run's row.
+4. The waiting deletion finishes at its next retry.
+
+Don't count on the program to protect you if you remove a live run's row. It does remove its own copy and stops writing,
+but the window before it notices is not safe, and this runbook makes no promise about it.
+
 ## When something goes wrong
 
 - Stop. Don't retry the same action blind.
