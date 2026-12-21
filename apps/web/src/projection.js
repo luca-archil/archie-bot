@@ -8,7 +8,7 @@
 // folder that closes it, so web never needs to change a file's group. A new copy is staged in that folder and renamed into place.
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import fs, { lstat, readFile, rename, unlink } from 'node:fs/promises';
+import fs, { readFile, rename, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { tokenName } from '@archie/discord';
@@ -87,18 +87,13 @@ export function createPublisher({ dir, key, db, vault, log = () => {}, everyMs =
   let registered = false;
   let lost = false;
   /**
-   * This run's record. Another run's record is dropped only with evidence that its copy cannot exist: it was made on this machine and its
-   * folder is gone from it. Anything else (another machine, a folder still there) is kept, and account deletion waits on it.
+   * This run's record. Another run's record is never dropped here: a folder that is missing from this machine, or a machine with the same
+   * name, does not show that the other copy and its key are gone. Only that run's own stop() (file removed first) or an operator who has
+   * stopped it and removed its folder drops it; until then account deletion waits on it. host and dir are kept to tell the operator which.
    */
   async function register() {
     if (registered) return;
     await db.query('INSERT INTO gateway_copy_ack (runtime, holds, host, dir) VALUES ($1, \'{}\', $2, $3) ON CONFLICT (runtime) DO NOTHING', [runtime, host, dir]);
-    const { rows: others } = await db.query('SELECT runtime, host, dir FROM gateway_copy_ack WHERE runtime <> $1', [runtime]);
-    for (const other of others) {
-      if (other.host !== host || !other.dir) continue;
-      const gone = await lstat(other.dir).then(() => false, (error) => error.code === 'ENOENT');
-      if (gone) await db.query('DELETE FROM gateway_copy_ack WHERE runtime = $1', [other.runtime]);
-    }
     registered = true;
   }
   async function once() {

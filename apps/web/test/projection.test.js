@@ -144,26 +144,22 @@ test('what may be in the file is recorded before the file is written, and cleare
   assert.deepEqual(s.state.acks.filter((x) => /confirmed_at/.test(x.sql)).at(-1).params[1], ['u1']);
 });
 
-test('another run\'s record is dropped only when its folder is gone from this machine; a stop removes the file before its own record', async (t) => {
+test('a start never drops another run\'s record, whatever its folder or machine looks like; a stop removes the file before its own record', async (t) => {
   const a = row(1);
-  const there = await mkdtemp(join(tmpdir(), 'other-run-'));
-  t.after(() => rm(there, { recursive: true, force: true }));
   const s = await setup(t, [a], { [nameOf(a)]: 'token-a' });
   const me = hostname();
   s.state.others = [
-    { runtime: 'alive', host: me, dir: there },
+    { runtime: 'same-host-folder-gone', host: me, dir: join(tmpdir(), 'not-here-2') },
     { runtime: 'elsewhere', host: 'another-machine', dir: join(tmpdir(), 'not-here-1') },
-    { runtime: 'gone', host: me, dir: join(tmpdir(), 'not-here-2') },
-    { runtime: 'unknown', host: me, dir: null },
   ];
   await s.publisher.publish();
-  const dropped = s.state.acks.filter((x) => /DELETE FROM gateway_copy_ack WHERE runtime = \$1/.test(x.sql)).map((x) => x.params[0]);
-  assert.deepEqual(dropped, ['gone'], 'a second run does not clear the hold of one whose folder and key may still work');
+  assert.deepEqual(s.state.acks.filter((x) => /DELETE FROM gateway_copy_ack/.test(x.sql)), [], 'no record was dropped');
+  assert.ok(!s.state.acks.some((x) => /SELECT runtime, host, dir/.test(x.sql)), 'and other runs are not even looked at');
   await s.publisher.stop();
   await assert.rejects(readFile(join(s.dir, FILE)), /ENOENT/, 'the file is gone');
   const last = s.state.acks.at(-1);
   assert.match(last.sql, /DELETE FROM gateway_copy_ack WHERE runtime = \$1/);
-  assert.notEqual(last.params[0], 'gone');
+  assert.ok(!['same-host-folder-gone', 'elsewhere'].includes(last.params[0]), 'only its own');
 });
 
 test('a run whose record is gone does not make a new one quietly', async (t) => {
