@@ -707,3 +707,37 @@ test('closing a session never refreshes a sign-in', async (t) => {
   assert.equal(refreshes, before, 'asked for no refresh when closing');
   closing.stop();
 });
+
+test('account deletion that begins while the key is being fetched for the close still sends nothing', async (t) => {
+  const w = await asked(t);
+  let slow = false;
+  const closing = createRelay({ grants: w.grants, key: async (row) => { const k = await w.c.key(row); if (slow) await w.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.sam.id]); return k; }, post: (u, o) => w.server.post(u, o) });
+  await closing.handle({ token: w.token, body: JSON.stringify(rpc('initialize', {}, 1)) });
+  slow = true;
+  await w.grants.revokeRun(w.runId);
+  await closing.sweep();
+  await new Promise((x) => setTimeout(x, 80));
+  assert.equal(w.server.deletes.length, 0, 'asked again with the key in hand: nothing sent');
+  closing.stop();
+});
+
+test('the last gate before a call is sent: an owner who is being deleted, or who left the lists since the answer, sends nothing', async (t) => {
+  for (const [why, change] of [
+    ['being deleted', (w) => w.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [w.sam.id])],
+    ['no longer on the lists', (w) => { w.listed = false; }],
+  ]) {
+    const w = await asked(t);
+    w.listed = true;
+    w.approvals = createApprovals({ db: w.db, pollMs: 5, eligible: async () => w.listed });
+    w.relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), post: (u, o) => w.server.post(u, o), approve: approveHook({ approvals: w.approvals }) });
+    const done = callOf(w);
+    const row = await w.waitFor();
+    await w.deliver();
+    await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
+    const real = w.approvals.consume;
+    w.approvals.consume = async (id) => { const used = await real(id); await change(w); return used; }; // between the use and the send
+    const r = await done;
+    assert.equal(sent(w).length, 0, `${why}: nothing went out`);
+    assert.ok(r.json.error || r.json.result?.isError, `${why}: the bot is told it failed`);
+  }
+});

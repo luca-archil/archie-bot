@@ -32,6 +32,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       if (!await grants.canClose?.(entry)) return;
       const k = entry.connection.auth === 'none' ? null : await key(entry.connection, { refresh: false });
       if (entry.connection.auth !== 'none' && !k) return;
+      if (!await grants.canClose?.(entry)) return; // asked again with the key in hand: deletion or a change may have begun meanwhile
       await post(entry.connection.url, { method: 'DELETE', timeoutMs: 5000, headers: { ...(k ? { authorization: `Bearer ${k}` } : {}), 'mcp-session-id': entry.up.id, 'mcp-protocol-version': VERSION } });
     } catch { /* the tool may not support it, or may be gone */ }
   }
