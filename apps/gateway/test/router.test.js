@@ -98,6 +98,30 @@ test('/archie connect gives a private link to the page, where the key is typed',
   assert.equal(await count('surface_events', "dedupe_key = $1 AND answer LIKE '%#connect=%'", [`d:${who}:1`]), 0, 'the link is not kept');
 });
 
+test('in a one-to-one direct message on Discord, connect and sign-in can be typed, and the link comes back there only', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const user = await person('discord', who);
+  const say = async (n, text, extra = {}) => {
+    const before = w.discord.posted.length;
+    const [status] = await w.toDiscord({ kind: 'message', dedupeKey: `d:${who}:dm${n}`, externalUserId: who, channelId: 'dm1', threadId: 'dm1', private: true, text, ...extra });
+    assert.equal(status, 200);
+    for (let i = 0; i < 50 && w.discord.posted.length === before; i++) await new Promise((r) => setTimeout(r, 20));
+    return w.discord.posted.slice(before);
+  };
+  const [connect] = await say(1, 'connect');
+  assert.equal(connect.how, 'reply');
+  assert.match(connect.text, /^Connect a tool .*\nhttps:\/\/archie\.example\.com\/#connect=/);
+  assert.match((await say(2, '/archie sign-in'))[0].text, /^Open this private sign-in link.*\nhttps:\/\/archie\.example\.com\//);
+  assert.match((await say(3, 'archie signin'))[0].text, /sign-in link/);
+  assert.match((await say(4, '/archie connect'))[0].text, /#connect=/);
+  assert.equal(await count('surface_events', "dedupe_key = $1 AND answer LIKE '%#connect=%'", [`d:${who}:dm1`]), 0, 'the link is not kept');
+  // Other text, and anything not one-to-one, stays an ordinary message: no link, a run for the bot.
+  assert.deepEqual(await say(5, 'connect the dots please', { private: false }), []);
+  assert.deepEqual(await say(6, 'connect', { private: false }), []);
+  assert.equal(await count('runs', 'user_id = $1', [user]), 2);
+});
+
 test('a press reaches its handler once even when sent twice, and an unsigned one is refused', async (t) => {
   const got = [];
   const keep = { name: 'keep', handles: (a) => a.startsWith('keep:'), run: async (o) => { got.push(o); return 'Kept.'; } };

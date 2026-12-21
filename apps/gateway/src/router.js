@@ -156,5 +156,23 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   }
 
   /** @returns {Promise<{ answer?: string, later?: () => Promise<unknown> }>}  answer: for a command, shown to that person only */
-  return (incoming) => ({ command, press, message })[incoming.kind](incoming);
+  /**
+   * Where there are no slash commands to type, a one-to-one direct message can still ask for one: "/archie sign-in",
+   * "archie sign-in" or "/sign-in", and the bare words connect and sign-in. It is answered like the command, and only
+   * there, so a link never goes to a channel. A bot's own app, and any other text, is an ordinary message.
+   */
+  const asCommand = (m) => {
+    if (m.kind !== 'message' || m.private !== true || m.via || m.botId) return null;
+    const found = /^\s*(?:\/?archie\s+\/?|\/)([\w-]+)\b\s*([\s\S]*)$/i.exec(m.text) ?? /^\s*(connect|sign-?in)\s*[.!]?\s*$/i.exec(m.text);
+    if (!found) return null;
+    const verb = found[1].toLowerCase().replace(/^signin$/, 'sign-in');
+    if (!commands.some((c) => c.name === verb || c.aliases?.includes(verb))) return null;
+    return { ...m, kind: 'command', text: `${verb} ${found[2] ?? ''}`.trim() };
+  };
+  return async (incoming) => {
+    const typed = asCommand(incoming);
+    if (!typed) return ({ command, press, message })[incoming.kind](incoming);
+    const { answer } = await command(typed);
+    return answer ? { later: () => surfaces[incoming.surface].reply(incoming, answer) } : {};
+  };
 }
