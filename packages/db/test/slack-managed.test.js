@@ -16,6 +16,16 @@ const route = () => `r${String(++n).padStart(2, '0')}${'x'.repeat(24)}`;
 
 async function setup(before) {
   const db = await openTestDb();
+  // a setup that fails must not leave the connection open: on a real Postgres that keeps the test run from ending
+  try {
+    return await prepare(db, before);
+  } catch (error) {
+    await db.close();
+    throw error;
+  }
+}
+
+async function prepare(db, before) {
   if (before) await before(db);
   await migrateUp(db);
   // run one statement as a role, in its own transaction; resolves { rows } or { code } for a refusal
@@ -373,10 +383,10 @@ test('when the setup cannot be trusted the feature stays off and accounts can st
   } finally { await db.close(); }
 });
 
-test('a request and the end of its account on two connections never leave an unfenced child', { skip: !process.env.TEST_DATABASE_URL }, async () => {
+test('a request and the end of its account on two connections never leave an unfenced child', { skip: !process.env.TEST_DATABASE_URL, timeout: 60_000 }, async () => {
   const { connect } = await import('@archie/db');
   const db = await setup();
-  const open = async () => { const c = await connect(process.env.TEST_DATABASE_URL); await c.exec(`SET search_path TO ${db.schema}`); return c; };
+  const open = async () => { const c = await connect(process.env.TEST_DATABASE_URL, { statementTimeoutMs: 20_000 }); await c.exec(`SET search_path TO ${db.schema}`); return c; };
   const one = await open(); const two = await open();
   try {
     for (const deleteFirst of [false, true]) {
@@ -398,7 +408,7 @@ test('a request and the end of its account on two connections never leave an unf
   } finally { await one.close(); await two.close(); await db.close(); }
 });
 
-test('real logins, one per service role, reach their role only and count as isolated', { skip: !process.env.TEST_DATABASE_URL }, async () => {
+test('real logins, one per service role, reach their role only and count as isolated', { skip: !process.env.TEST_DATABASE_URL, timeout: 60_000 }, async () => {
   const { connect } = await import('@archie/db');
   const db = await setup();
   const url = new URL(process.env.TEST_DATABASE_URL);
@@ -411,7 +421,7 @@ test('real logins, one per service role, reach their role only and count as isol
       await db.query(`CREATE ROLE ${name} LOGIN PASSWORD 'x' IN ROLE ${role}`);
       // membership is what the service gets; NOINHERIT on the group role does not stop the login inheriting from it
       url.username = name; url.password = 'x';
-      const c = await connect(url.toString());
+      const c = await connect(url.toString(), { statementTimeoutMs: 20_000 });
       try {
         await c.exec(`SET search_path TO ${db.schema}`);
         assert.equal((await c.query('SELECT slack_managed_login_isolated() AS ok')).rows[0].ok, true, role);
