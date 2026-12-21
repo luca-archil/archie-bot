@@ -35,6 +35,30 @@ export const GATE_PASSED_IMAGE_IDS = Object.freeze([
 ]);
 export const GATE_PASSED_IMAGE_ID = GATE_PASSED_IMAGE_IDS[0];
 const IMAGE_ENV = ['ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID'];
+// The host images from before the release settings loader (deploy/live-settings.js): every one that was planned or built for live
+// until now. A live plan refuses them, so a rollback cannot go below the loader and bring back a setting a release file turned
+// off. An older image is reachable only through a reviewed change to this list. (Test rehearsals may use any image.)
+export const PRE_LOADER_HOST_IMAGES = Object.freeze([
+  '1c1801c0d4aa974fb4bb63b07f075a2deeb79851a906f58669c9123d79139079',
+  '0d07a46fd982e50b0d1aa21f37dd700a7de504351d73f510563d3bbd5d1d029f',
+  'fb42a451f76bec40ee2bc4a6ffa3e3d71ac5cb4bfc7736c44844d7f241642d99',
+  'f07852db0244f1a871f8b21f57831c038f7e10075c25a857ffeaecf37f905b17',
+  '906b0b3f7e5f70acd1be12fe7ec7ab40561ec26f60bbe18369a8d3ed32d4dd68',
+  'b4abe6a0e16692161dfc7a470da8aed402c6287fbcde1f9f7fb4bb3bf4c9cbd0',
+  '9590a9c6866619115c21b1530922cabb8c8eae45bd84c6d3e375ff6f2632d186',
+  'df207f4a2c528ccfbcbf84a7192c88c5e5ec2a0a14d9033d94f6cc4e158e13f2',
+  '85038cc382acd792adc0900a5fe23be2d2199a157ac36f9fd9ea7a6756bbcf19',
+  '3f7b565fc4dab14aeea52cc8ec95922c3ab557cb0a6e1c429418d39677d828be',
+  'f5b2601ae4f25bdd7f0f911d5aff45b47f0ea8fa6329f004eba46c9f93d1c344',
+  '957df3c9f3be920abe4ac7d4c2bd5435a4356c78e797326ab2df304a10498c72',
+  '79ceb30dfbe8270c9b0d673df17d4a9c057e692a4bfc80f707a86117e4a803db',
+  'af300131ed9758c9fd0716f1682811a5b3d5a4b88dfa5477508e4020cb67a53f',
+  '80378d08ea9d4d183a0f82dd48178e9b100de57bcbd18ef9084b1fed01ab0999',
+  'c0612b2e2590e2226ee9f3426c0ff2b5993d28fb2611c60d85d9b22875f59ba2',
+  '30f867abf39592c71addbf85d62884659e57dac080f6696e1d3308cc37528196',
+  '9d18cd2488c44724e636fbbf1062e53ac7bf66a67e36311b87963172f5c8fcc9',
+  'dc04bcb4dbbc06a83b21c1413497b3673c824af891eca3d8e99bf4a53e365f3e',
+]);
 // Live secrets never come from the settings: Spindle sends keys only as a header, so in a request body they would be
 // placeholders. Luca types them after create, at the secrets command's hidden prompts or one-time form (the Archil
 // console has no env editor); releases send no env, so they stay (notes/plan/live-secrets-without-console.md).
@@ -116,6 +140,7 @@ export function parseHostingSettings(raw) {
     const includesArchilKey = (value) => value.includes(operatorKey) || (runtimeKey !== null && value.includes(runtimeKey));
     if (!operatorKey || runtimeKey === '' || operatorKey === runtimeKey
         || cfg.region !== 'aws-us-west-2' || typeof cfg.keeper !== 'boolean'
+        || (cfg.mode === 'live' && PRE_LOADER_HOST_IMAGES.includes(String(cfg.source).slice(-64)))
         || !text(cfg.source) || !/^ghcr\.io\/luca-archil\/archie-bot\/archie-host@sha256:[a-f0-9]{64}$/.test(cfg.source)
         // Without registryAuth the public image is pulled anonymously; a half-set pair is refused.
         || (cfg.registryAuth !== undefined && (!only(cfg.registryAuth, new Set(['username', 'password']))

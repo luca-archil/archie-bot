@@ -11,7 +11,7 @@ import { createHostingGuard } from '../archil-guard.js';
 import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
 import { HostingRefusal, REASONS, describeFailure } from '../hosting-reason.js';
-import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
+import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
 
 const FIXTURE = {
   mode: 'test', deployment: 'rehearsal24', region: 'aws-us-west-2', keeper: true,
@@ -200,6 +200,19 @@ test('the settings and plan keep operator and runtime credentials separate and r
   assert.doesNotMatch(JSON.stringify(plan), /fake-operator|fake-runtime|fake-pull/);
   assert.throws(() => confirmHostingPlan(plan, hostingPlan({ ...args, cfg: { ...FIXTURE, keeper: false } }).fingerprint), /confirmed fingerprint/);
   confirmHostingPlan(plan, plan.fingerprint);
+});
+
+test('plan floor: a live plan refuses an image from before the settings loader, a rehearsal may use it', () => {
+  const images = { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID };
+  const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'), env: images };
+  const old = `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${PRE_LOADER_HOST_IMAGES[0]}`;
+  const next = `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${'9'.repeat(64)}`;
+  assert.ok(!PRE_LOADER_HOST_IMAGES.includes('9'.repeat(64)));
+  assert.deepEqual(parseHostingSettings(JSON.stringify({ ...live, source: next })).source, next);
+  for (const digest of PRE_LOADER_HOST_IMAGES) {
+    assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, source: `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${digest}` })), /Invalid/, digest.slice(0, 12));
+  }
+  assert.equal(parseHostingSettings(JSON.stringify({ ...FIXTURE, source: old })).source, old, 'a rehearsal is not held to the floor');
 });
 
 test('live settings carry the gate-passed sandbox image and their own record seal (pre-live 5)', async () => {
