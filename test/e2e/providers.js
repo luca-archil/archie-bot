@@ -125,11 +125,19 @@ function createFakeDiscord() {
       const sent = [];
       const calls = [];
       const profiles = [];
+      const hidden = new Set(); // channels the bot cannot see
+      const gone = new Set(); // messages that were deleted in the channel
       const heard = new Set(); // ids of messages in channels: Discord has no channel by such an id, until a thread is made on it
       const threads = new Map(); // a thread's id (the message it grew from) -> its channel
       const app = {
         token, appId, botUserId, name, messages: sent, calls, profiles, rejectToken: false, rejected: 0,
         threads,
+        /** The person deletes a message (the one the bot was about to answer). */
+        /** The bot cannot see this channel (no access). */
+        hide: (channel) => { hidden.add(String(channel)); },
+        deleteMessage: (id) => { gone.add(String(id)); },
+        /** The id of the last message put in a channel by inChannel. */
+        get lastId() { return String(n); },
         /** What the app said in a channel, including the threads it started there. */
         saidIn: (channel, from = 0) => sent.slice(from).filter((m) => m.channel === channel || threads.get(m.channel) === channel),
         get connected() { return live2.size > 0; },
@@ -142,9 +150,9 @@ function createFakeDiscord() {
           return app.send({ id: String(++n), channel_id: `9${user}`, author: { id: user, username: `person${user}`, bot: false }, content, mentions: [], type: 0, timestamp: new Date().toISOString() });
         },
         /** A message in a server channel; mention: whether it names the bot (Discord only sends the words of those that do). */
-        inChannel(channel, user, content, { mention = true } = {}) {
+        inChannel(channel, user, content, { mention = true, guild = '400' } = {}) {
           heard.add(String(n + 1));
-          return app.send({ id: String(++n), channel_id: channel, guild_id: '400', author: { id: user, username: `person${user}`, bot: false },
+          return app.send({ id: String(++n), channel_id: channel, guild_id: guild, author: { id: user, username: `person${user}`, bot: false },
             content: mention ? `<@${botUserId}> ${content}` : content, mentions: mention ? [{ id: botUserId }] : [], type: 0, timestamp: new Date().toISOString() });
         },
         attach(ws) { live2.add(ws); ws.on('close', () => live2.delete(ws)); },
@@ -157,6 +165,7 @@ function createFakeDiscord() {
           if (path2 === 'gateway/bot' || path2 === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
           if (path2 === 'users/@me/channels') return { id: `9${JSON.parse(body2).recipient_id}`, type: 1 };
           const channel = /^channels\/(\d+)$/.exec(path2);
+          if (channel && req.method === 'GET' && hidden.has(channel[1])) return { status: 403, json: { message: 'Missing Access', code: 50001 } };
           if (channel && req.method === 'GET') return threads.has(channel[1]) ? { id: channel[1], type: 11, parent_id: threads.get(channel[1]) } : /^9/.test(channel[1]) ? { id: channel[1], type: 1 } : { id: channel[1], type: 0, guild_id: '400' };
           const thread = /^channels\/(\d+)\/messages\/(\d+)\/threads$/.exec(path2);
           if (thread && req.method === 'POST') { threads.set(thread[2], thread[1]); return { status: 201, json: { id: thread[2], type: 11, parent_id: thread[1] } }; }
@@ -165,9 +174,11 @@ function createFakeDiscord() {
           if (/^channels\/\d+\/typing$/.test(path2) && req.method === 'POST') return { status: 204, raw: '' };
           const m = /^channels\/(\d+)\/messages(?:\/(\d+))?$/.exec(path2);
           if (!m) return null;
-          const { content } = JSON.parse(body2);
+          const { content, message_reference: ref } = JSON.parse(body2);
+          // A reply to a message that was deleted: Discord refuses it, unless the sender said it doesn't mind (then it is an ordinary post).
+          if (req.method === 'POST' && ref && gone.has(String(ref.message_id)) && ref.fail_if_not_exists !== false) return { status: 400, json: { message: 'Unknown message', code: 10008 } };
           if (content.length > 2000) return { status: 400, json: { message: 'Must be 2000 or fewer in length.' } };
-          if (req.method === 'POST') { const one = { channel: m[1], id: String(++n), text: content, edits: [] }; sent.push(one); return { id: one.id, channel_id: m[1] }; }
+          if (req.method === 'POST') { const one = { channel: m[1], id: String(++n), text: content, edits: [], reference: ref?.message_id ?? null, orphan: Boolean(ref && gone.has(String(ref.message_id))) }; sent.push(one); return { id: one.id, channel_id: m[1] }; }
           const one = sent.find((x) => x.id === m[2]);
           if (!one) return { status: 404, json: { message: 'Unknown Message' } };
           one.edits.push(content); one.text = content;
