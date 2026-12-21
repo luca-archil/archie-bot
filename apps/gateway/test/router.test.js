@@ -121,6 +121,7 @@ test('in a one-to-one direct message on Discord, connect and sign-in can be type
   assert.deepEqual(await say(5, 'connect the dots please', { private: false }), []);
   assert.deepEqual(await say(6, 'connect', { private: false }), []);
   assert.equal(await count('runs', 'user_id = $1', [user]), 2);
+});
 
 test('in a channel, a message that names no bot goes to the one they last used there within ten minutes, unless it is a reply or names another', async (t) => {
   const w = await start(t);
