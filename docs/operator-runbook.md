@@ -160,6 +160,33 @@ whole list.
 Never delete a disk, service, sandbox or image because it "looks like ours". If it isn't in a record, leave it.
 Clean-up is not part of a security run.
 
+## A stuck account deletion (gateway copy record)
+
+*Applies once the gateway copy change (PR 121) is released. The `gateway_copy_ack` table doesn't exist before that.*
+
+**When:** an account deletion keeps retrying with "The gateway copy of the tokens has not been cleared yet" for more than
+a few minutes, and the web program is running normally. A running web program clears its own holds within seconds, so a
+stuck one belongs to a run that is no longer running: the launcher crashed, or the machine was replaced.
+
+This is a manual database change on the live app, done on purpose. A missing folder, or a machine with the same name,
+does not prove that another run's copy and key are gone, so nothing clears these rows automatically. A launcher crash
+therefore holds account deletions until an operator does this.
+
+1. **Find the rows that hold the person**, in the app database:
+   `SELECT runtime, host, dir, beat_at, cardinality(holds) AS people FROM gateway_copy_ack ORDER BY beat_at;`
+   The current run's row has a recent `beat_at` (updated at least every 30 seconds). Rows with an old `beat_at` belong to
+   runs that are gone.
+2. **Make sure that run is stopped.** Its launcher must not be running anywhere (check the service's run history; if the
+   service was restarted or replaced, it is stopped). If it might still be running, **do nothing**: deleting its row
+   while it lives lets deletions finish while its copy can still be read.
+3. **Remove its folder** if it is still on this machine: the path in `dir` (a `gateway-pub` folder under a `gateway-`
+   temp folder). Its key lived only in that launcher's memory, so once the run is stopped the copy can't be read;
+   removing the folder makes that certain.
+4. **Delete exactly that row:** `DELETE FROM gateway_copy_ack WHERE runtime = '<runtime from step 1>';`
+   One row at a time, and never the current run's row. A live publisher whose row is removed removes its own copy and
+   stops writing, so a mistake fails safe, but don't rely on it.
+5. The waiting deletion finishes at its next retry.
+
 ## When something goes wrong
 
 - Stop. Don't retry the same action blind.
