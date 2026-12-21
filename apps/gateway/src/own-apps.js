@@ -8,6 +8,7 @@ import { liveSession } from './live-session.js';
 import { listener } from './server.js';
 
 const RETRY_MS = 10 * 60_000; // before the name or picture of an app is tried again after Discord said no
+const WAIT_MS = 5_000; // before an app whose token copy is not there yet is tried again
 const BACKOFF_MS = [5_000, 30_000, 120_000, 600_000]; // before an app that would not start is tried again
 const MAX_APPS = 200; // at most this many connections from one gateway
 
@@ -130,8 +131,10 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
       if (closed) return;
       if (!running.has(row.bot_id) && (failed.get(row.bot_id)?.at ?? 0) <= now()) {
         await open(row).then(() => failed.delete(row.bot_id), async (err) => {
-          const n = (failed.get(row.bot_id)?.n ?? 0) + 1;
-          failed.set(row.bot_id, { n, at: now() + BACKOFF_MS[Math.min(n - 1, BACKOFF_MS.length - 1)] });
+          // Waiting for the copy of the token (web not up yet, a copy out of date) is tried again soon and never counts towards the long waits.
+          const waiting = err?.name === 'ProjectionUnavailable';
+          const n = waiting ? 0 : (failed.get(row.bot_id)?.n ?? 0) + 1;
+          failed.set(row.bot_id, { n, at: now() + (waiting ? WAIT_MS : BACKOFF_MS[Math.min(n - 1, BACKOFF_MS.length - 1)]) });
           log('could not start a discord app', { bot: row.bot_id, ...dbError(err) });
           await close(row.bot_id);
         });

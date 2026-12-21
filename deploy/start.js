@@ -8,11 +8,8 @@
 // - If one stops, the others are stopped too and this exits with an error, so the host starts everything again.
 //   If this itself dies, the three notice and stop.
 import { fork } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { diskLogs } from './disk-log.js';
 import { fileURLToPath } from 'node:url';
 import { startBackups } from './backup.js';
@@ -309,9 +306,7 @@ const target = (url) => (/^\/(slack|discord)\//.test(url) ? 'gateway' : 'web');
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (isolated(process.env)) {
-    // The gateway's copy of the Discord tokens: its folder (made by prepare) and a key made fresh for this run, given to web and the gateway only.
-    process.env.ARCHIE_GATEWAY_DIR ??= join(tmpdir(), 'archie-gateway');
-    process.env.ARCHIE_GATEWAY_KEY = randomBytes(32).toString('base64');
+    // prepare() also makes the gateway's folder and the key for its copy of the Discord tokens, fresh for this run (given to web and the gateway only).
     await prepare({ env: process.env });
   }
   else if (process.getuid?.() === 0 && process.env.NODE_ENV === 'production') await drop(USERS.node); // the image only (it sets NODE_ENV); a root shell running the end-to-end suite stays as it is // the image starts as root: without separate users it runs as it always did

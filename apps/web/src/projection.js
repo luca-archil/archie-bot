@@ -73,18 +73,41 @@ export function createPublisher({ dir, key, db, vault, log = () => {}, everyMs =
   let timer = null;
   let running = null;
   let closed = false;
-  async function once() {
-    const { rows } = await db.query(`SELECT a.user_id, a.bot_id, a.app_id, a.version FROM bot_discord_apps a
+  const snapshot = async () => {
+    const { rows } = await db.query(`SELECT a.user_id, a.bot_id, a.app_id, a.version, clock_timestamp() AS at FROM bot_discord_apps a
       JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
       WHERE a.status = 'ok' ORDER BY a.bot_id, a.version`);
-    const names = rows.map((r) => tokenName({ userId: r.user_id, botId: r.bot_id, appId: r.app_id, gen: r.version }));
-    const signature = names.join('\n');
-    if (signature === last && now() - wroteAt < beatMs) return false;
-    const tokens = {};
-    const missing = [];
-    for (const name of names) {
-      const token = await vault.get(name);
-      if (token) tokens[name] = token; else missing.push(name);
+    return rows;
+  };
+  const same = (x, y) => x.length === y.length && x.every((r, i) => r.user_id === y[i].user_id && r.bot_id === y[i].bot_id && r.app_id === y[i].app_id && r.version === y[i].version);
+  async function once() {
+    const began = (await db.query('SELECT clock_timestamp() AS at')).rows[0].at;
+    let rows = await snapshot();
+    const names = (list) => list.map((r) => tokenName({ userId: r.user_id, botId: r.bot_id, appId: r.app_id, gen: r.version }));
+    const signature = names(rows).join('\n');
+    if (signature === last && now() - wroteAt < beatMs) {
+      // Nothing changed, so the copy still shows what a look now would: that is said too, so a deletion waiting for a newer look need not wait for the beat.
+      await db.query('UPDATE gateway_copy_ack SET snapshot_at = $1, beat_at = clock_timestamp() WHERE id = 1 AND snapshot_at <= $1', [began]);
+      return false;
+    }
+    let tokens;
+    let missing;
+    let left;
+    // The tokens are read after the look at the apps; if the apps changed meanwhile (an app removed, a token rotated, an owner deleted), what was
+    // read may be what should no longer be there, so the look is taken again (a few times) before anything is written.
+    for (let tries = 0; ; tries++) {
+      tokens = {};
+      missing = [];
+      left = false;
+      for (const name of names(rows)) {
+        let token;
+        try { token = await vault.get(name); } catch { left = true; continue; } // one name that cannot be read is left out, so the gateway waits for it; the rest still go
+        if (token) tokens[name] = token; else missing.push(name);
+      }
+      const again = await snapshot();
+      if (same(rows, again)) break;
+      if (tries >= 3) throw new Error('the apps keep changing');
+      rows = again;
     }
     const stage = join(dir, STAGE);
     await unlink(stage).catch((error) => { if (error.code !== 'ENOENT') throw error; });
@@ -95,7 +118,12 @@ export function createPublisher({ dir, key, db, vault, log = () => {}, everyMs =
       await handle.sync();
     } finally { await handle.close(); }
     await rename(stage, join(dir, FILE));
-    last = signature;
+    // The acknowledgment: this copy was looked at from `began` on and holds these owners' tokens. A look that began earlier than one already
+    // acknowledged never replaces it (a late, slow publish cannot show an older view as the newest).
+    await db.query(`INSERT INTO gateway_copy_ack (id, snapshot_at, beat_at, owners) VALUES (1, $1, clock_timestamp(), $2::uuid[])
+      ON CONFLICT (id) DO UPDATE SET snapshot_at = EXCLUDED.snapshot_at, beat_at = EXCLUDED.beat_at, owners = EXCLUDED.owners
+      WHERE gateway_copy_ack.snapshot_at <= EXCLUDED.snapshot_at`, [began, [...new Set(rows.map((r) => r.user_id))]]);
+    last = left ? '' : signature; // a name that could not be read is tried again at the next look
     wroteAt = now();
     return true;
   }

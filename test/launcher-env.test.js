@@ -211,3 +211,33 @@ test('separate users: the gateway gets the key and folder of web\'s copy and not
   assert.equal(forApp('web', env, [], true).ARCHIE_DISCORD_KEY, 'k1');
   assert.equal(forApp('gateway', env, [], false).ARCHIE_DISCORD_KEY, 'k1', 'without separate users nothing changes');
 });
+
+test('both entrypoints (the image\'s and the hosted release) reach the one routine that makes the gateway folder and key, before root is given up and before any program starts', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const release = await readFile(new URL('../deploy/release.js', import.meta.url), 'utf8');
+  const start = await readFile(new URL('../deploy/start.js', import.meta.url), 'utf8');
+  for (const [name, source] of [['release.js', release], ['start.js', start]]) {
+    assert.match(source, /await prepare\(\{ env: process\.env \}\)/, `${name} prepares with the real environment, so what prepare sets reaches the programs`);
+    assert.ok(source.indexOf('await prepare(') < source.indexOf('start()'), `${name}: before the programs start`);
+  }
+  assert.ok(!/ARCHIE_GATEWAY_KEY\s*=\s*randomBytes|ARCHIE_GATEWAY_DIR\s*\?\?=/.test(start), 'one place makes them (isolate.js), not the launcher block as well');
+  const isolate = await readFile(new URL('../deploy/isolate.js', import.meta.url), 'utf8');
+  assert.match(isolate, /env\.ARCHIE_GATEWAY_DIR = parent;\s*env\.ARCHIE_GATEWAY_KEY = randomBytes\(32\)/, 'fresh at every start, replacing anything set outside');
+  assert.ok(!/rm\(/.test(isolate.slice(isolate.indexOf('async function preparePublication'))), 'nothing is cleared at a configured path: the parent is new');
+});
+
+test('the folder for the gateway\'s copy is only made under a path whose every folder is root\'s and cannot be changed by others', async () => {
+  const { mkdtemp, symlink, mkdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { requireTrusted } = await import('../deploy/isolate.js');
+  await assert.rejects(requireTrusted('relative/path'), /absolute/);
+  const base = await mkdtemp(join(tmpdir(), 'trusted-'));
+  try {
+    await mkdir(join(base, 'real'));
+    await symlink(join(base, 'real'), join(base, 'link'));
+    await assert.rejects(requireTrusted(join(base, 'link')), /link or file|not root's|others can change/, 'a link on the way');
+    await assert.rejects(requireTrusted(join(base, 'real')), /not root's/, 'a folder of an ordinary user on the way (this test runs as one)');
+  } finally { await rm(base, { recursive: true, force: true }); }
+  if (process.getuid() !== 0) await assert.rejects(requireTrusted('/mnt/archil/home'), /./, 'the data disk and the home disk are not root\'s');
+});

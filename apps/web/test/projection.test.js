@@ -15,7 +15,13 @@ async function setup(t, rows, tokens) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const k = key();
   const state = { rows, tokens, clock: 1_000_000, reads: 0 };
-  const db = { query: async () => ({ rows: state.rows }) };
+  state.acks = [];
+  const db = { query: async (sql, params) => {
+    if (/bot_discord_apps/.test(sql)) return { rows: state.rows };
+    if (/AS at$/.test(sql.trim())) return { rows: [{ at: new Date(state.clock) }] };
+    state.acks.push({ sql, params });
+    return { rows: [] };
+  } };
   const vault = { get: async (name) => { state.reads += 1; if (state.fail) throw new Error('vault unreadable'); return state.tokens[name] ?? null; } };
   const publisher = createPublisher({ dir, key: k, db, vault, now: () => state.clock });
   const reader = openProjection({ dir, key: k, now: () => state.clock });
@@ -83,6 +89,38 @@ test('a copy that is too old, cut, not ours or from another run is refused', asy
   await assert.rejects(s.reader.get(nameOf(a)), ProjectionUnavailable, 'cut');
   await rm(join(s.dir, FILE));
   await assert.rejects(s.reader.get(nameOf(a)), /not published yet/);
+});
+
+test('apps that change while the tokens are being read are looked at again before anything is written, so a removed owner\'s token never goes out', async (t) => {
+  const a = row(1); const b = row(2);
+  const s = await setup(t, [a, b], { [nameOf(a)]: 'token-a', [nameOf(b)]: 'token-b' });
+  // b's owner is deleted just after the vault gave out b's token (the look at the apps was taken before).
+  const get = s.state.tokens;
+  let first = true;
+  s.state.rows = [a, b];
+  const real = s.publisher;
+  const origRows = s.state.rows;
+  Object.defineProperty(s.state, 'tokens', { get() { if (first) { first = false; queueMicrotask(() => { s.state.rows = [a]; }); } return get; } });
+  void origRows;
+  await real.publish();
+  assert.equal(await s.reader.get(nameOf(a)), 'token-a');
+  await assert.rejects(s.reader.get(nameOf(b)), ProjectionUnavailable, 'not in what was written');
+  const text = await readFile(join(s.dir, FILE), 'utf8');
+  assert.ok(!text.includes('token-b'));
+});
+
+test('one name the vault cannot read leaves out only that name, and what is published is acknowledged with its owners and the time its look began', async (t) => {
+  const a = row(1); const b = row(2);
+  const s = await setup(t, [a, b], { [nameOf(a)]: 'token-a', [nameOf(b)]: 'token-b' });
+  const real = s.state.tokens;
+  s.state.tokens = new Proxy(real, { get: (o, k) => { if (k === nameOf(b)) throw new Error('unreadable'); return o[k]; } });
+  await s.publisher.publish();
+  assert.equal(await s.reader.get(nameOf(a)), 'token-a', 'the other owner is not held up');
+  await assert.rejects(s.reader.get(nameOf(b)), ProjectionUnavailable, 'the one that failed waits');
+  const ack = s.state.acks.at(-1);
+  assert.match(ack.sql, /INSERT INTO gateway_copy_ack/);
+  assert.equal(ack.params[0].getTime(), s.state.clock);
+  assert.deepEqual(ack.params[1].sort(), ['u1', 'u2']);
 });
 
 test('the key must be 32 bytes', () => {

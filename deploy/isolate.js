@@ -3,8 +3,10 @@
 // up root before any app code is loaded), and then the launcher gives it up too. Nothing keeps root or a capability.
 // If any step cannot be done, nothing starts: a gateway that could read the other programs' keys is worse than no gateway.
 import { constants } from 'node:fs';
-import { lchown, mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { lchown, lstat, mkdir, mkdtemp, open, readdir, readFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
 /** Fixed users. The gateway faces the internet and gets the least. */
 export const USERS = Object.freeze({
@@ -56,7 +58,7 @@ export async function ownTree(path, uid, gid) {
  * group); the vaults are theirs alone, and the gateway can read neither. The vault code (vault.js) keeps these owners and modes
  * when it writes a new file. The gateway gets only what web publishes for it in ARCHIE_GATEWAY_DIR (root's, never on the data disk).
  */
-export async function prepare({ env, getuid = () => process.getuid() }) {
+export async function prepare({ env, getuid = () => process.getuid(), runtime = tmpdir() }) {
   if (getuid() !== 0) throw new Error('ARCHIE_SEPARATE_USERS is on and the launcher did not start as root: refusing to start');
   const connector = env.ARCHIE_VAULT_FILE;
   const discord = env.ARCHIE_DISCORD_FILE;
@@ -70,21 +72,43 @@ export async function prepare({ env, getuid = () => process.getuid() }) {
   await own(`${connector}.lock`, USERS.web.uid, GROUPS.app, 0o660);
   await own(discord, USERS.web.uid, GROUPS.app, 0o640);
   await own(`${discord}.lock`, USERS.web.uid, GROUPS.app, 0o660);
-  if (env.ARCHIE_GATEWAY_DIR) await preparePublication(env.ARCHIE_GATEWAY_DIR, data);
+  await preparePublication(env, runtime);
   if (env.ARCHIE_LOG_DIR) { await ownTree(env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid); await own(env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid, 0o700); }
 }
 
-/** The parent is root's and can be searched; the folder in it is web's, with the gateway's main group, and closed to everyone else. A copy left by an earlier start goes. */
-async function preparePublication(parent, data) {
-  if (!isAbsolute(parent)) throw new Error('ARCHIE_GATEWAY_DIR must be an absolute path');
-  const inside = relative(data, parent);
-  if (inside === '' || (!inside.startsWith('..') && !isAbsolute(inside))) throw new Error('ARCHIE_GATEWAY_DIR must not be inside the data directory: web and worker can change that');
-  await mkdir(parent, { recursive: true, mode: 0o755 });
+/**
+ * Every folder from the top down to `path` is root's, is a real folder (never a link), and cannot be changed by anyone else: not
+ * writable by group or others, unless it has the sticky bit (then only an entry's owner can move or remove it, and ours is root's).
+ * A path that fails this is refused, never repaired.
+ */
+export async function requireTrusted(path) {
+  if (!isAbsolute(path)) throw new Error('the runtime folder must be an absolute path');
+  const parts = resolve(path).split(sep).filter(Boolean);
+  let at = sep;
+  for (const part of ['', ...parts]) {
+    at = part === '' ? sep : join(at, part);
+    const st = await lstat(at);
+    if (!st.isDirectory()) throw new Error('the runtime folder has a link or file on its way');
+    if (st.uid !== 0) throw new Error('the runtime folder has a folder on its way that is not root\'s');
+    if ((st.mode & 0o022) && !(st.mode & 0o1000)) throw new Error('the runtime folder has a folder on its way that others can change');
+  }
+}
+
+/**
+ * The gateway's folder and the key for its copy, made fresh at every start, by this one routine: both entrypoints (the image's and the hosted
+ * release) reach it before root is given up. The folder's parent is new (a random name made here, root's, 0755, under a checked anchor), so
+ * there is nothing at an arbitrary configured path to own or clear; the folder in it is web's, in the gateway's main group, and closed to others.
+ * Sets ARCHIE_GATEWAY_DIR (the parent) and ARCHIE_GATEWAY_KEY in `env`, replacing anything there.
+ */
+async function preparePublication(env, runtime) {
+  await requireTrusted(runtime);
+  const parent = await mkdtemp(join(runtime, 'archie-gateway-'));
   await own(parent, 0, 0, 0o755);
   const pub = join(parent, GATEWAY_PUB);
-  await rm(pub, { recursive: true, force: true });
   await mkdir(pub, { mode: 0o710 });
   await own(pub, USERS.web.uid, USERS.gateway.gid, 0o710);
+  env.ARCHIE_GATEWAY_DIR = parent;
+  env.ARCHIE_GATEWAY_KEY = randomBytes(32).toString('base64');
 }
 
 /** Give up root for good, then prove it: no way back, no capability left. @param {{uid:number,gid:number,groups:number[]}} to */

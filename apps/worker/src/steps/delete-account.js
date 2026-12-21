@@ -36,7 +36,7 @@ const needsProvisioner = `(u.sandbox_id IS NOT NULL OR u.profile_disk_id IS NOT 
       OR EXISTS (SELECT 1 FROM jsonb_each(l.runs) r WHERE (r.value)::numeric > extract(epoch FROM clock_timestamp()) * 1000))))`;
 
 /** Run under the worker's existing job claim. Connectors supply best-effort revokers. */
-export function createDeleteAccount({ db, provisioner, vault, discordVault = null, revokers = [], tell, ownershipError = OwnershipError, revokeTimeoutMs = REVOCATION_TIMEOUT_MS, log = () => {} }) {
+export function createDeleteAccount({ db, provisioner, vault, discordVault = null, revokers = [], tell, ownershipError = OwnershipError, revokeTimeoutMs = REVOCATION_TIMEOUT_MS, copyWaitMs = 45_000, copyPollMs = 500, log = () => {} }) {
   const query = (sql, params) => db.query(sql, params);
   return async (job, claim) => {
     const ids = [job.id, job.claim_id, job.user_id];
@@ -94,6 +94,19 @@ export function createDeleteAccount({ db, provisioner, vault, discordVault = nul
       const { rows: tokens } = await query('SELECT ref FROM discord_secrets WHERE user_id = $1', [job.user_id]);
       if (tokens.length && !discordVault) throw new Error('Discord vault unavailable for account deletion');
       for (const { ref } of tokens) { await claim.check(); await discordVault.delete(ref); }
+      // The gateway's own copy of those tokens: the account is not deleted until a copy whose look began after they were deleted is in place and
+      // holds none of this person's. A copy that is not being kept (nothing acknowledged in the last two minutes) leaves nothing to wait for.
+      if (tokens.length) {
+        const { rows: [cut] } = await query('SELECT clock_timestamp() AS at');
+        for (let waited = 0; ; waited += copyPollMs) {
+          await claim.check();
+          const { rows: [ack] } = await query(`SELECT (snapshot_at > $1 AND NOT ($2::uuid = ANY(owners))) AS done, beat_at > clock_timestamp() - interval '2 minutes' AS alive
+            FROM gateway_copy_ack WHERE id = 1`, [cut.at, job.user_id]);
+          if (!ack || !ack.alive || ack.done) break;
+          if (waited >= copyWaitMs) throw new Error('The gateway copy of the tokens has not been refreshed yet');
+          await new Promise((resolve) => setTimeout(resolve, copyPollMs));
+        }
+      }
       await claim.check();
       const { rows: gone } = await query(
         `WITH owner AS (
