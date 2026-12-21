@@ -1,4 +1,4 @@
-import { loadConfig, allowList, stopWithLauncher, cgroupFields } from '@archie/core';
+import { loadConfig, allowList, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
 import { connectRuntime, dbError } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
@@ -10,6 +10,7 @@ const config = loadConfig();
 const { env } = process;
 const log = (event, fields = {}) => console.log(['worker:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
 log('cgroup', cgroupFields()); // read-only: where this process sits and its memory and process numbers
+log('memory-view', memoryView()); // read-only: which memory limit files this container shows (names and yes/no only)
 const { appId, teamId } = config.slack;
 // Each chat service that is set up. A new one is one line here.
 const surfaces = {};
