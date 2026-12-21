@@ -6,20 +6,14 @@
 // throws, the process exits with an error and the host starts it again.
 import { setTimeout as delay } from 'node:timers/promises';
 
-// Only a known error kind is ever shown: a driver message, or any other text on the error, can repeat parts of the
-// connection string, and Node prints an error's cause along with it, so the caught error is never attached or printed.
-const KNOWN = new Set([
-  'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'TIMEOUT',
-  'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID',
-  // Postgres: shutting down, starting up, too many connections, sign-in refused, no such database, lock not available,
-  // statement cancelled or timed out, idle transaction timed out, serialization failure, deadlock.
-  '57P01', '57P03', '53300', '28P01', '28000', '3D000', '55P03', '57014', '25P03', '40001', '40P01',
-  'Error', 'TypeError', 'RangeError', 'AggregateError', 'DatabaseError', 'TimeoutError', 'AbortError',
-]);
-const kind = (error) => {
-  if (KNOWN.has(error?.code)) return error.code;
-  if (/timeout/i.test(String(error?.message ?? ''))) return 'timeout';
-  return KNOWN.has(error?.name) ? error.name : 'Error';
+import { dbError } from '@archie/db';
+
+const failureSummary = (error) => {
+  const detail = dbError(error);
+  const kind = detail.code ?? detail.kind ?? 'Error';
+  const schema = [detail.table && `table=${detail.table}`, detail.constraint && `constraint=${detail.constraint}`]
+    .filter(Boolean);
+  return schema.length ? `(${kind}) ${[detail.error, ...schema].join(' ')}` : `(${kind})`;
 };
 
 // Each attempt is bounded end to end: connecting, waiting for the migration lock and running the steps. A stopped
@@ -50,7 +44,7 @@ export async function migrateOnStart({ databaseUrl, connect, migrateUp, attempts
   let failure;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     if (failure) {
-      log(`start: database not ready, attempt ${attempt - 1} of ${attempts} failed (${kind(failure)})`);
+      log(`start: database not ready, attempt ${attempt - 1} of ${attempts} failed ${failureSummary(failure)}`);
       await sleep(waitMs);
     }
     let db;
@@ -74,5 +68,5 @@ export async function migrateOnStart({ databaseUrl, connect, migrateUp, attempts
       }
     }
   }
-  throw new Error(`Database migration failed after ${attempts} attempts (${kind(failure)})`);
+  throw new Error(`Database migration failed after ${attempts} attempts ${failureSummary(failure)}`);
 }

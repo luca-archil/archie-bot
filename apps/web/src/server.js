@@ -1,3 +1,4 @@
+import { dbError } from '@archie/db';
 // archie web: the page where a person connects their chat account, signs in to Claude on their own machine and makes
 // a first bot.
 //
@@ -121,7 +122,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     try {
       who = await oauth.identify(link.surface, code);
     } catch (err) {
-      log('identify failed', { surface: link.surface, error: err.name });
+      log('identify failed', { surface: link.surface, ...dbError(err) });
       return back('provider_failed');
     }
     // The link is for one account. Anyone else who gets hold of it stops here, and it stays usable for its owner.
@@ -153,7 +154,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     try {
       await connections.finish(user, { state, code, iss, redirectUri: `${origin}${url.pathname}` });
     } catch (err) {
-      if (!(err instanceof ToolError)) log('tool sign-in failed', { error: err.name });
+      if (!(err instanceof ToolError)) log('tool sign-in failed', dbError(err));
       return back(err instanceof ToolError ? err.code : 'failed');
     }
     log('tool connected', { user });
@@ -280,7 +281,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (res.headersSent) { res.destroy(); return; }
       if (err instanceof Refused) send(res, err.code === 'bad_request' ? 400 : 409, { error: err.code }, { connection: 'close' });
       else {
-        log('request failed', { error: err.name });
+        log('request failed', dbError(err));
         send(res, 500, { error: 'failed' }, { connection: 'close' });
       }
     });

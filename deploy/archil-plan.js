@@ -10,7 +10,7 @@ const LIVE_NAMES = Object.freeze({
 const SERVICE_ENV = new Set([
   'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE',
+  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX',
 ]);
 // Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
 // may already use this archie: the plan shows the list, so approving it is approving who gets tools.

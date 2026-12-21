@@ -1,5 +1,6 @@
 // A minimal database handle: { query(sql, params) → { rows }, exec(sql), close() }.
 // The migrator and tests only depend on this shape, so the driver can change.
+import { once } from 'node:events';
 import pg from 'pg';
 import { pgConnectionString } from './tls.js';
 
@@ -10,119 +11,169 @@ import { pgConnectionString } from './tls.js';
  */
 const KEEP_ALIVE = { keepAlive: true, keepAliveInitialDelayMillis: 10_000 };
 
-/** Connect to Postgres with node-postgres. Uses one client so session locks work. */
+const IDLE_TIMEOUT_MS = 30_000;
+
+function poolOptions(databaseUrl, connectTimeoutMs) {
+  return {
+    connectionString: pgConnectionString(databaseUrl),
+    connectionTimeoutMillis: connectTimeoutMs,
+    idleTimeoutMillis: IDLE_TIMEOUT_MS,
+    ...KEEP_ALIVE,
+  };
+}
+
 /**
- * `statementTimeoutMs` makes the server itself stop any statement, lock wait or open transaction that runs longer,
- * so the work ends even when the caller has already hung up.
+ * Reserve one connection for work that uses advisory locks, transactions or snapshots.
+ * Callers close the session in finally, which also rolls back any open transaction.
  */
 export async function connect(databaseUrl, { connectTimeoutMs, statementTimeoutMs } = {}) {
   if (statementTimeoutMs !== undefined && !(Number.isInteger(statementTimeoutMs) && statementTimeoutMs > 0)) {
     throw new Error('statementTimeoutMs must be a positive whole number of milliseconds');
   }
-  const client = new pg.Client({ connectionString: pgConnectionString(databaseUrl), ...KEEP_ALIVE, ...(connectTimeoutMs ? { connectionTimeoutMillis: connectTimeoutMs } : {}) });
-  // A connection that breaks later emits 'error' on the client; without a listener that crashes the process.
-  // The handle rejects `lost` instead, so callers can stop waiting and retry.
+  const pool = new pg.Pool({ ...poolOptions(databaseUrl, connectTimeoutMs), max: 1 });
+  let client;
+  let closing;
   let markLost;
   const lost = new Promise((_, reject) => { markLost = reject; });
   lost.catch(() => {});
-  client.on('error', (error) => markLost(error));
-  await client.connect();
-  if (statementTimeoutMs) {
-    try {
+  pool.on('error', markLost);
+  const close = () => {
+    if (!closing) {
+      // This session may still hold a transaction or lock. Always discard it.
+      const removed = client ? once(pool, 'remove') : undefined;
+      client?.release(true);
+      client?.off('error', markLost);
+      closing = Promise.all([removed, pool.end()]).then(() => {});
+    }
+    return closing;
+  };
+  try {
+    client = await pool.connect();
+    client.on('error', markLost);
+    if (statementTimeoutMs) {
+      // Set server-side limits so work ends even if the caller already hung up.
       await client.query(`SET statement_timeout = ${statementTimeoutMs}; SET lock_timeout = ${statementTimeoutMs}; `
         + `SET idle_in_transaction_session_timeout = ${statementTimeoutMs}`);
-    } catch (error) {
-      await client.end().catch(() => {});
-      throw error;
     }
+    return {
+      lost,
+      query: (sql, params) => client.query(sql, params),
+      // Multi-statement SQL (migration files) goes through the simple query protocol.
+      exec: async (sql) => { await client.query(sql); },
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
   }
-  return {
-    lost,
-    query: (sql, params) => client.query(sql, params),
-    // Multi-statement SQL (migration files) goes through the simple query protocol.
-    exec: async (sql) => { await client.query(sql); },
-    close: () => client.end(),
-  };
 }
 
-/**
- * One reconnecting connection for service queries. A lost query may have
- * committed, so only later calls can use the replacement connection.
- * Session-bound operations such as migrations use connect() instead.
- */
-export async function connectRuntime(databaseUrl, { connectTimeoutMs = 60_000, queryTimeoutMs = 15_000 } = {}) {
-  let current;
-  let closed = false;
+function poolSize(value) {
+  if (!/^[1-9][0-9]?$/.test(String(value)) || Number(value) > 50) {
+    throw Object.assign(new Error('ARCHIE_DB_POOL_MAX must be a whole number from 1 to 50'), { code: 'DB_POOL_SIZE' });
+  }
+  return Number(value);
+}
+
+/** A lost or timed-out query may have committed, so only later calls use a replacement. */
+export async function connectRuntime(databaseUrl, {
+  connectTimeoutMs = 60_000, queryTimeoutMs = 15_000,
+  defaultMax = 10, max = process.env.ARCHIE_DB_POOL_MAX ?? defaultMax, onIdleError = () => {},
+} = {}) {
+  const connecting = new Set();
+  const stopQueries = new Set();
+  // pg.Pool drains checked-out clients but doesn't interrupt a pending handshake on end().
+  // Track those clients so close can interrupt startup just as pg's connect timeout does.
+  class RuntimeClient extends pg.Client {
+    connect(callback) {
+      connecting.add(this);
+      super.connect((error) => {
+        connecting.delete(this);
+        callback(error);
+      });
+    }
+  }
+
+  const pool = new pg.Pool({ ...poolOptions(databaseUrl, connectTimeoutMs), max: poolSize(max), Client: RuntimeClient });
+  const closed = Object.assign(new Error('Database connection is closed'), { code: 'DB_CLOSED' });
+  let closing;
   let nextAttemptAt = 0;
   let backoffMs = 250;
 
-  function retire(session, error = new Error('Database connection was lost')) {
-    if (current !== session) return;
-    current = undefined;
-    session.rejectStartup(error);
+  function backOffIfEmpty() {
+    if (pool.totalCount !== 0 || closing || Date.now() < nextAttemptAt) return;
     nextAttemptAt = Date.now() + backoffMs;
     backoffMs = Math.min(backoffMs * 2, 5000);
-    return session.client.end().catch(() => {});
   }
 
-  async function available() {
-    if (closed) throw new Error('Database connection is closed');
-    if (!current && Date.now() < nextAttemptAt) throw new Error('Database reconnect is backed off');
-    if (!current) {
-      const client = new pg.Client({ connectionString: pgConnectionString(databaseUrl), connectionTimeoutMillis: connectTimeoutMs, ...KEEP_ALIVE });
-      let rejectStartup;
-      const stopped = new Promise((_, reject) => { rejectStartup = reject; });
-      const session = { client, rejectStartup, ready: null };
-      current = session;
-      client.on('error', (error) => retire(session, error));
-      client.once('end', () => retire(session));
-      // Ending pg during startup can leave its connect promise unsettled.
-      // The session lifetime independently releases all waiting queries.
-      session.ready = Promise.race([client.connect(), stopped]).then(() => {
-        if (current !== session) throw new Error('Database connection was lost during startup');
-        backoffMs = 250;
-      }).catch((error) => {
-        retire(session, error);
-        throw error;
-      });
-    }
-    const session = current;
-    await session.ready;
-    if (current !== session) throw new Error('Database connection was lost');
-    return session;
+  pool.on('connect', () => { backoffMs = 250; nextAttemptAt = 0; });
+  pool.on('error', (error) => {
+    backOffIfEmpty();
+    onIdleError(error);
+  });
+  try {
+    // Keep startup eager so the service doesn't announce readiness before Postgres answers.
+    const client = await pool.connect();
+    client.release();
+  } catch (error) {
+    await pool.end();
+    throw error;
   }
-
-  await available();
 
   return {
     async query(sql, params) {
+      if (closing) throw closed;
+      if (pool.totalCount === 0 && Date.now() < nextAttemptAt) throw Object.assign(new Error('Database reconnect is backed off'), { code: 'DB_BACKOFF' });
+
       const expiresAt = performance.now() + queryTimeoutMs;
-      const timeout = new Error('Database query timed out');
-      let timer;
-      let started;
-      let timedOut = false;
+      const timeout = Object.assign(new Error('Database query timed out'), { code: 'DB_QUERY_TIMEOUT' });
+      let fail;
+      const stopped = new Promise((_, reject) => { fail = reject; });
+      let cancellation;
+      const stop = (error) => {
+        cancellation ??= error;
+        fail(cancellation);
+      };
+      stopQueries.add(stop);
+      const timer = setTimeout(() => stop(timeout), queryTimeoutMs);
+      let client;
+      let discard;
+      let broken = false;
+      const onError = (error) => { broken = true; stop(error); };
       try {
-        const deadline = new Promise((_, reject) => {
-          timer = setTimeout(() => {
-            timedOut = true;
-            reject(timeout);
-            if (started) retire(started, timeout);
-          }, queryTimeoutMs);
+        const acquiring = pool.connect().then((acquired) => {
+          if (cancellation || performance.now() >= expiresAt) {
+            acquired.release();
+            throw cancellation ?? timeout;
+          }
+          client = acquired;
+          client.on('error', onError);
+          return client;
         });
-        const work = available().then((session) => {
-          if (timedOut || performance.now() >= expiresAt) throw timeout;
-          if (current !== session) throw new Error('Database connection was lost');
-          started = session;
-          return session.client.query(sql, params);
-        });
-        return await Promise.race([work, deadline]);
+        await Promise.race([acquiring, stopped]);
+        // An expired write must never be sent, even when checkout won the race with the timer.
+        if (cancellation || performance.now() >= expiresAt) throw cancellation ?? timeout;
+        return await Promise.race([client.query(sql, params), stopped]);
+      } catch (error) {
+        discard = error;
+        throw error;
       } finally {
         clearTimeout(timer);
+        stopQueries.delete(stop);
+        if (client) {
+          client.release(discard);
+          client.off('error', onError);
+        }
+        if (discard && (!client || broken || discard === timeout)) backOffIfEmpty();
       }
     },
-    async close() {
-      closed = true;
-      if (current) await retire(current, new Error('Database connection is closed'));
+    close() {
+      if (!closing) {
+        closing = pool.end();
+        for (const stop of stopQueries) stop(closed);
+        for (const client of connecting) client.connection.stream.destroy();
+      }
+      return closing;
     },
   };
 }

@@ -1,3 +1,4 @@
+import { dbError } from '@archie/db';
 // Bots with their own Discord app: one live connection each, started and stopped as tokens are added, changed or removed,
 // without restarting the gateway. Each app's surface is put in `surfaces` under discord:<app id>, which is where the router
 // and a message's `via` look for it. The tokens are read here from the vault, read only, and go nowhere else.
@@ -79,7 +80,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     const surface = make({
       appId: row.app_id, botToken: token, log, fetch,
       own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence },
-      live: { onHopeless: () => { if (mine()) broken(row).catch((err) => log('could not mark it broken', { error: err.message })); } },
+      live: { onHopeless: () => { if (mine()) broken(row).catch((err) => log('could not mark it broken', dbError(err))); } },
     });
     surfaces[`discord:${row.app_id}`] = surface;
     entry.surface = surface;
@@ -134,10 +135,10 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
           await close(row.bot_id);
         });
       }
-      await sync(row).catch((err) => log('profile sync failed', { bot: row.bot_id, error: err.message }));
+      await sync(row).catch((err) => log('profile sync failed', { bot: row.bot_id, ...dbError(err) }));
     }
   }
-  const tick = () => (ticking ??= look().catch((err) => log('looking for discord apps failed', { error: err.message })).finally(() => { ticking = null; }));
+  const tick = () => (ticking ??= look().catch((err) => log('looking for discord apps failed', dbError(err))).finally(() => { ticking = null; }));
   const loop = () => { timer = setTimeout(async () => { await tick(); if (!closed) loop(); }, pollMs); timer.unref?.(); };
   loop();
   return {

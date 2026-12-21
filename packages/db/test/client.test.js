@@ -3,7 +3,8 @@ import { once } from 'node:events';
 import { Socket, createServer } from 'node:net';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { connect, connectRuntime } from '@archie/db';
+import pg from 'pg';
+import { connect, connectRuntime, dbError } from '@archie/db';
 
 function message(type, payload) {
   const prefix = Buffer.alloc(5);
@@ -15,12 +16,14 @@ function message(type, payload) {
 async function standIn(t) {
   const sockets = new Set();
   const statements = [];
+  const sessions = [];
+  let queryHook;
   let accepts = 0;
   let online = true;
   let startupHook;
   const ready = message('Z', Buffer.from('I'));
   const server = createServer((socket) => {
-    accepts++;
+    const session = ++accepts;
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => socket.destroy());
@@ -46,8 +49,12 @@ async function standIn(t) {
         } else if (type === 'Q'.charCodeAt(0)) {
           const sql = body.toString('utf8', 0, body.length - 1);
           statements.push(sql);
+          sessions.push([session, sql]);
+          const finish = () => socket.write(Buffer.concat([message('C', Buffer.from('SELECT 1\0')), ready]));
           if (sql === 'drop during query') socket.destroy();
-          else if (sql !== 'stop responding') socket.write(Buffer.concat([message('C', Buffer.from('SELECT 1\0')), ready]));
+          else if (sql === 'duplicate') socket.write(Buffer.concat([message('E', Buffer.from('SERROR\0C23505\0Mduplicate value\0\0')), ready]));
+          else if (sql === 'hold') queryHook(finish);
+          else if (sql !== 'stop responding') finish();
         } else if (type === 'X'.charCodeAt(0)) socket.end();
       }
     });
@@ -61,6 +68,8 @@ async function standIn(t) {
   return {
     url: `postgres://test@127.0.0.1:${server.address().port}/test`,
     statements,
+    sessions,
+    holdQuery: () => new Promise((resolve) => { queryHook = resolve; }),
     accepts: () => accepts,
     online: (value) => { online = value; },
     holdStartup: () => new Promise((resolve) => { startupHook = resolve; }),
@@ -86,7 +95,7 @@ async function retryQuery(db, sql = 'SELECT 1') {
 
 test('the service survives an idle drop, backs off, and shares the next connection', async (t) => {
   const fake = await standIn(t);
-  const db = await connectRuntime(fake.url);
+  const db = await connectRuntime(fake.url, { max: 1 });
   t.after(() => db.close());
   assert.equal((await db.query('SELECT 1')).rowCount, 1);
   await fake.drop();
@@ -123,7 +132,7 @@ test('a connection that stops answering is retired when its query times out', as
 
 test('a query that expires waiting for a replacement never sends SQL', async (t) => {
   const fake = await standIn(t);
-  const db = await connectRuntime(fake.url, { connectTimeoutMs: 2000, queryTimeoutMs: 100 });
+  const db = await connectRuntime(fake.url, { connectTimeoutMs: 2000, queryTimeoutMs: 100, max: 1 });
   t.after(() => db.close());
   await assert.rejects(db.query('drop during query'), /terminated/i);
   const held = fake.holdStartup();
@@ -211,4 +220,71 @@ test('connections keep TCP keepalive on, so an idle one is not quietly dropped o
   const session = await connect(server.url);
   t.after(() => session.close());
   assert.deepEqual(calls, [[true, 10_000], [true, 10_000]]);
+});
+
+test('the runtime runs queries concurrently up to its configured connection limit', async (t) => {
+  const fake = await standIn(t);
+  const db = await connectRuntime(fake.url, { max: 2 });
+  t.after(() => db.close());
+
+  const firstHeld = fake.holdQuery();
+  const first = db.query('hold');
+  const releaseFirst = await firstHeld;
+  const secondHeld = fake.holdQuery();
+  const second = db.query('hold');
+  const releaseSecond = await secondHeld;
+  const queued = db.query('queued');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(fake.sessions, [[1, 'hold'], [2, 'hold']]);
+
+  releaseFirst();
+  await queued;
+  releaseSecond();
+  await Promise.all([first, second]);
+  assert.deepEqual(fake.sessions, [[1, 'hold'], [2, 'hold'], [1, 'queued']]);
+});
+
+test('a failed query discards its connection even when PostgreSQL stays online', async (t) => {
+  const fake = await standIn(t);
+  const db = await connectRuntime(fake.url, { max: 1 });
+  t.after(() => db.close());
+  await assert.rejects(db.query('duplicate'), { code: '23505' });
+  await db.query('SELECT 1');
+  assert.deepEqual(fake.sessions, [[1, 'duplicate'], [2, 'SELECT 1']]);
+});
+
+test('a session keeps its client through rollback and closes it afterward', async (t) => {
+  const fake = await standIn(t);
+  const db = await connect(fake.url);
+  try {
+    await db.exec('BEGIN');
+    await assert.rejects(db.query('duplicate'), { code: '23505' });
+    await db.exec('ROLLBACK');
+  } finally {
+    await db.close();
+  }
+  assert.deepEqual(fake.sessions, [[1, 'BEGIN'], [1, 'duplicate'], [1, 'ROLLBACK']]);
+  const runtime = await connectRuntime(fake.url);
+  t.after(() => runtime.close());
+  await runtime.query('SELECT 1');
+  assert.deepEqual(fake.sessions.at(-1), [2, 'SELECT 1']);
+});
+
+test('dbError summarizes SQLSTATE and omits SQL, values, URLs and arbitrary metadata', () => {
+  const dsn = 'postgres://admin:secret@db.example/archie';
+  const value = 'private-customer-value';
+  const error = Object.assign(new pg.DatabaseError(`Invalid value ${value}`, 0, 'error'), {
+    code: '23505', constraint: 'identities_pkey', table: 'identities',
+    detail: `Key (id)=(${value}) already exists`, where: dsn,
+    query: 'INSERT INTO identities VALUES ($1)', parameters: [value], stack: dsn,
+  });
+  assert.deepEqual(dbError(error), {
+    code: '23505', constraint: 'identities_pkey', table: 'identities', error: 'Unique constraint violation',
+  });
+  error.constraint = dsn;
+  error.table = value;
+  assert.deepEqual(dbError(error), { code: '23505', error: 'Unique constraint violation' });
+  assert.deepEqual(dbError(Object.assign(new Error(dsn), { code: value, cause: error })), {
+    error: 'Operation failed', kind: 'Error',
+  });
 });

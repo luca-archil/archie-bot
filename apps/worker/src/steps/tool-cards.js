@@ -1,3 +1,4 @@
+import { dbError } from '@archie/db';
 // The cards that ask a person before a bot's tool call goes out, and the closing of them when the request is over.
 // The call itself waits in the web service (the relay); this only delivers and tidies the card. See packages/connectors/src/relay/approvals.js.
 import { createApprovals, closedText, ENDED } from '@archie/connectors';
@@ -41,7 +42,7 @@ export default function createToolCardsStep({ db, surfaces, log, allowed }) {
       if (busy || Date.now() < at) return;
       at = Date.now() + EVERY_MS / 5;
       busy = (async () => { await deliver(); await close(); await approvals.sweep(); })()
-        .catch((err) => log('tool cards failed', { error: err.name }))
+        .catch((err) => log('tool cards failed', dbError(err)))
         .finally(() => { busy = null; });
     },
   };

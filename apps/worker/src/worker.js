@@ -1,3 +1,4 @@
+import { dbError } from '@archie/db';
 // Worker: takes runs off the queue (the runs table), runs the bot in its user's sandbox and puts the reply in the
 // thread it came from, or, if nobody asked for it, in the bot's home channel. Also makes and deletes bots asked for in chat (the chores table). Any number of workers can run.
 //
@@ -68,7 +69,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       try {
         const said = await step[part]?.(...args);
         if (part === 'beforeRun' && (said?.notBefore || typeof said?.reply === 'string')) return said;
-      } catch (err) { log('step failed', { step: step.name, part, error: err.name }); }
+      } catch (err) { log('step failed', { step: step.name, part, ...dbError(err) }); }
     }
     return null;
   }
@@ -303,7 +304,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         }
         return;
       }
-      log('run failed', { run: run.id, error: err.name });
+      log('run failed', { run: run.id, ...dbError(err) });
       await claim.check();
       // It ran and may still be running. The row stays with the bot until that is settled; see lostRun.
       if (err instanceof UnresolvedRunError && err.started) { await release(run.id, claim.id, 0); return; }
@@ -375,7 +376,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       return;
     }
     try { await provisioner.settle(run.user_id, { runId: run.id }); } catch (err) {
-      log('interrupted run not settled yet', { run: run.id, error: err.name });
+      log('interrupted run not settled yet', { run: run.id, ...dbError(err) });
       await release(run.id, claim.id, retryMs);
       return;
     }
@@ -397,7 +398,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     for (const userId of await provisioner.abandoned()) {
       if (settling.has(userId) || busy.size >= slots) continue;
       settling.add(userId);
-      const p = provisioner.settle(userId).catch((err) => log('earlier work not settled yet', { error: err.name })).finally(() => { settling.delete(userId); busy.delete(p); });
+      const p = provisioner.settle(userId).catch((err) => log('earlier work not settled yet', dbError(err))).finally(() => { settling.delete(userId); busy.delete(p); });
       busy.add(p);
     }
   }
@@ -460,7 +461,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (code === 'name_taken' && c.attempts > 1) text = `${name} is ready. Write "${name}" and then what you need.`; // made just before a crash
       else if (Object.hasOwn(NEW_BOT, code ?? '')) { status = 'failed'; text = NEW_BOT[code](name); }
       else {
-        log('chore failed', { chore: c.id, error: err.name });
+        log('chore failed', { chore: c.id, ...dbError(err) });
         if (c.attempts < MAX_TRIES) {
           await rows("UPDATE chores SET status = 'queued', not_before = now() + $3 * interval '1 millisecond', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [c.id, claim.id, retryMs]);
           return;
@@ -475,7 +476,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   function start(table, job, from, work) {
     const p = claimed(table, job, from, (claim) => work(job, claim))
-      .catch((err) => log(err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, error: err.name })) // its claim runs out, and it is dealt with then
+      .catch((err) => log(err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, ...dbError(err) })) // its claim runs out, and it is dealt with then
       .finally(() => { busy.delete(p); if (running) wake(0); });
     busy.add(p);
   }
@@ -513,7 +514,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (polling) { again ||= ms === 0; return; }
     clearTimeout(timer);
     timer = setTimeout(() => {
-      polling = poll().catch((err) => log('queue unreachable', { error: err.name })).finally(() => {
+      polling = poll().catch((err) => log('queue unreachable', dbError(err))).finally(() => {
         polling = null;
         if (running) wake(again ? 0 : pollMs);
         again = false;
