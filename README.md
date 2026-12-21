@@ -3,6 +3,7 @@
 Personal bots that sleep, wake on a message, a schedule, a task or a watched change, and live in Slack and
 Discord. Each bot has its own Archil disk and shares a profile of its user with the user's other bots.
 See [docs/architecture.md](docs/architecture.md) for the design and the decisions behind it.
+People using archie: [docs/user-guide.md](docs/user-guide.md). People running it: [docs/operator-runbook.md](docs/operator-runbook.md).
 
 Status: build step 3. `archie-cc-run` runs one bot event through Claude Code on the user's own login ([runtime-cc/README.md](runtime-cc/README.md)); no chat surfaces or provisioning yet. The step-2 runtime ([runtime/README.md](runtime/README.md)) is frozen.
 
