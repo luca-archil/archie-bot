@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { validPoolSize } from '@archie/db';
 import { HostingRefusal } from './hosting-reason.js';
 
 const LIVE_NAMES = Object.freeze({
@@ -10,7 +11,7 @@ const LIVE_NAMES = Object.freeze({
 const SERVICE_ENV = new Set([
   'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE',
+  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX',
 ]);
 // Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
 // may already use this archie: the plan shows the list, so approving it is approving who gets tools.
@@ -123,6 +124,7 @@ export function parseHostingSettings(raw) {
           && !/[\r\n\0]/.test(v) && !includesArchilKey(v))
         // The isolation probe (deploy/probe-isolation.js) runs on a test rehearsal only; live never accepts it.
         || (cfg.env?.ARCHIE_PROBE !== undefined && (cfg.mode !== 'test' || cfg.env.ARCHIE_PROBE !== 'isolation' || cfg.healthOnly))
+        || (cfg.env.ARCHIE_DB_POOL_MAX !== undefined && !validPoolSize(cfg.env.ARCHIE_DB_POOL_MAX))
         || toolsPeopleProblem(cfg.env) || discordSettingsProblem(cfg.env)
         || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey))
         || !['live', 'test'].includes(cfg.mode)

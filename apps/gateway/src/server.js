@@ -1,3 +1,4 @@
+import { dbError } from '@archie/db';
 // Gateway: the stateless HTTP entry point for chat surfaces: a health check, and what they send.
 import http from 'node:http';
 import { NotFromSurface } from '@archie/core';
@@ -26,7 +27,7 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
     if (surface) {
       // The log gets what kind of error it was, never what someone wrote.
       return from(surface, req, res).catch((err) => {
-        log('request failed', { surface: surface.name, error: err.name });
+        log('request failed', { surface: surface.name, ...dbError(err) });
         if (!res.headersSent) send(res, 500, { ok: false, error: 'failed' }); // the service sends the event again
       });
     }
@@ -49,20 +50,20 @@ export function createGateway(config, { surfaces = {}, route, log = () => {} } =
     if (deferred) {
       // Not taken any more: the person has been told it failed, so doing it now would surprise them.
       if (!await sent(res, deferred)) return log('gone before it was answered', { surface: surface.name });
-      const done = await route(incoming).catch((err) => { log('request failed', { surface: surface.name, error: err.name }); return null; });
-      await surface.finish(incoming, done?.answer ?? null, !done).catch((err) => log('could not answer', { error: err.message }));
-      return done?.later?.().catch((err) => log('could not answer', { error: err.message }));
+      const done = await route(incoming).catch((err) => { log('request failed', { surface: surface.name, ...dbError(err) }); return null; });
+      await surface.finish(incoming, done?.answer ?? null, !done).catch((err) => log('could not answer', dbError(err)));
+      return done?.later?.().catch((err) => log('could not answer', dbError(err)));
     }
     const { answer, later } = await route(incoming);
     send(res, 200, surface.answer(answer ?? null, incoming));
-    await later?.().catch((err) => log('could not answer', { error: err.message }));
+    await later?.().catch((err) => log('could not answer', dbError(err)));
   }
 }
 
 /** What a surface's listen() calls: like a request, but there is nobody to tell that it failed, so that is thrown. */
 export const listener = (route, log) => async (incoming) => {
   const { answer, later } = await route(incoming);
-  later?.().catch((err) => log('could not answer', { error: err.message }));
+  later?.().catch((err) => log('could not answer', dbError(err)));
   return answer ?? null;
 };
 

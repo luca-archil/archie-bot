@@ -1,5 +1,5 @@
 import { loadConfig, allowList, stopWithLauncher } from '@archie/core';
-import { connectRuntime } from '@archie/db';
+import { connectRuntime, dbError } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { createMachines } from '@archie/web';
@@ -14,7 +14,13 @@ const { appId, teamId } = config.slack;
 const surfaces = {};
 if (appId && teamId && env.SLACK_BOT_TOKEN) surfaces.slack = createSlack({ appId, teamId, allowed: config.allowed, botToken: env.SLACK_BOT_TOKEN });
 if (config.discord.appId && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ appId: config.discord.appId, botToken: env.DISCORD_BOT_TOKEN });
-const db = await connectRuntime(config.databaseUrl);
+const db = await connectRuntime(config.databaseUrl, {
+  defaultMax: 5,
+  onIdleError: (err) => log('database connection lost', dbError(err)),
+}).catch((err) => {
+  log('database unavailable', dbError(err));
+  process.exit(1);
+});
 const { provisioner, onboarding, vault, discordVault, discordApps } = await createMachines({ config, env, db, log });
 const worker = createWorker({ relayOn: env.ARCHIE_RELAY === 'on', db, log, onboarding, vault, discordVault: discordVault && { get: (n) => discordVault.get(n), delete: (n) => discordVault.delete(n) }, discordApps, provisioner, surfaces, profileWrites: config.profileWrites, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}` });
 if (!surfaces.slack) log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID and SLACK_BOT_TOKEN');
@@ -34,6 +40,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
     clearInterval(keepAlive);
     await worker.stop();
+    await db.close();
     process.exit(0);
   });
 }

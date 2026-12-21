@@ -1,3 +1,4 @@
+import { dbError } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -54,7 +55,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       return await fn();
     } catch (err) {
       if (err instanceof MachineLimitError) throw Object.assign(new Refused('no_room'), { cause: err });
-      if (!(err instanceof Refused)) log(`${what} failed`, { user: userId, error: err.name });
+      if (!(err instanceof Refused)) log(`${what} failed`, { user: userId, ...dbError(err) });
       throw err;
     } finally {
       busy.delete(userId);

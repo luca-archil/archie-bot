@@ -1,5 +1,5 @@
 import { allowList, loadConfig, stopWithLauncher } from '@archie/core';
-import { connectRuntime } from '@archie/db';
+import { connectRuntime, dbError } from '@archie/db';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
 import { createWeb } from './server.js';
@@ -9,7 +9,12 @@ const config = loadConfig();
 const { env } = process;
 const log = (event, fields = {}) => console.log(['web:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
 const origin = config.web.origin ?? `http://localhost:${config.web.port}`;
-const db = await connectRuntime(config.databaseUrl);
+const db = await connectRuntime(config.databaseUrl, {
+  onIdleError: (err) => log('database connection lost', dbError(err)),
+}).catch((err) => {
+  log('database unavailable', dbError(err));
+  process.exit(1);
+});
 const { vault, provisioner, onboarding, connections, discordApps, relay } = await createMachines({ config, env, db, log, serves: true });
 
 const server = createWeb({
@@ -23,7 +28,7 @@ const server = createWeb({
   allowed: allowList(config.allowed),
 });
 // Tokens of unlinked or replaced apps are deleted when that happens; this finishes what a crash left, and on a schedule.
-const sweepApps = () => discordApps?.sweep().catch((err) => log('discord token sweep failed', { error: err.message }));
+const sweepApps = () => discordApps?.sweep().catch((err) => log('discord token sweep failed', dbError(err)));
 sweepApps();
 setInterval(sweepApps, 10 * 60_000).unref();
 server.listen(config.web.port, config.host, () => {
@@ -33,4 +38,4 @@ server.listen(config.web.port, config.host, () => {
   if (provisioner && !provisioner.approved) console.log("Claude sign-in is off: the sandbox image in use hasn't passed the step 4 gate");
   if (!vault) console.log('own API keys are off: set ARCHIE_VAULT_KEY and ARCHIE_VAULT_FILE');
 });
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(() => process.exit(0)); server.closeAllConnections(); });
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { server.close(async () => { await db.close(); process.exit(0); }); server.closeAllConnections(); });

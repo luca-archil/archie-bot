@@ -1,3 +1,4 @@
+import { dbError } from '@archie/db';
 // Bots with their own Discord app: one live connection each, started and stopped as tokens are added, changed or removed,
 // without restarting the gateway. Each app's surface is put in `surfaces` under discord:<app id>, which is where the router
 // and a message's `via` look for it. The tokens are read here from the vault, read only, and go nowhere else.
@@ -46,7 +47,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     if (running.get(row.bot_id)?.version === row.version) await close(row.bot_id, { forget: true });
     if (!rows.length) return;
     const told = await db.query('UPDATE bot_discord_apps SET told = true WHERE bot_id = $1 AND version = $2 AND NOT told RETURNING user_id', [row.bot_id, row.version]);
-    if (told.rows.length) await tellOwner(rows[0].user_id, row.name).catch((err) => log('could not tell the owner', { error: err.message }));
+    if (told.rows.length) await tellOwner(rows[0].user_id, row.name).catch((err) => log('could not tell the owner', dbError(err)));
   }
   const sessionId = (appId, gen) => `discord:${appId}#${gen}`;
   async function close(botId, { forget = false } = {}) {
@@ -79,7 +80,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     const surface = make({
       appId: row.app_id, botToken: token, log, fetch,
       own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence },
-      live: { onHopeless: () => { if (mine()) broken(row).catch((err) => log('could not mark it broken', { error: err.message })); } },
+      live: { onHopeless: () => { if (mine()) broken(row).catch((err) => log('could not mark it broken', dbError(err))); } },
     });
     surfaces[`discord:${row.app_id}`] = surface;
     entry.surface = surface;
@@ -99,7 +100,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     const set = async (what, done, value) => {
       try { await one.surface.profile(what); await db.query(done, [row.bot_id, row.version, value]); } catch (err) {
         waiting.set(row.bot_id, now() + RETRY_MS);
-        log('could not set the app profile', { bot: row.bot_id, error: err.message });
+        log('could not set the app profile', { bot: row.bot_id, ...dbError(err) });
         return err;
       }
       return null;
@@ -130,14 +131,14 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
         await open(row).then(() => failed.delete(row.bot_id), async (err) => {
           const n = (failed.get(row.bot_id)?.n ?? 0) + 1;
           failed.set(row.bot_id, { n, at: now() + BACKOFF_MS[Math.min(n - 1, BACKOFF_MS.length - 1)] });
-          log('could not start a discord app', { bot: row.bot_id, error: err.message });
+          log('could not start a discord app', { bot: row.bot_id, ...dbError(err) });
           await close(row.bot_id);
         });
       }
-      await sync(row).catch((err) => log('profile sync failed', { bot: row.bot_id, error: err.message }));
+      await sync(row).catch((err) => log('profile sync failed', { bot: row.bot_id, ...dbError(err) }));
     }
   }
-  const tick = () => (ticking ??= look().catch((err) => log('looking for discord apps failed', { error: err.message })).finally(() => { ticking = null; }));
+  const tick = () => (ticking ??= look().catch((err) => log('looking for discord apps failed', dbError(err))).finally(() => { ticking = null; }));
   const loop = () => { timer = setTimeout(async () => { await tick(); if (!closed) loop(); }, pollMs); timer.unref?.(); };
   loop();
   return {
