@@ -270,7 +270,7 @@ test('a health-only setup names no runtime key, and its plan shows and binds the
     assert.throws(() => parseHostingSettings(JSON.stringify(bad)), /Invalid private hosting settings/);
   }
   assert.deepEqual(serviceEnv(HEALTH_ONLY), {});
-  assert.deepEqual(serviceEnv(FIXTURE), { ARCHIL_API_KEY: FIXTURE.runtimeApiKey, ARCHIL_REGION: FIXTURE.region });
+  assert.deepEqual(serviceEnv(FIXTURE), { ARCHIL_API_KEY: FIXTURE.runtimeApiKey, ARCHIL_REGION: FIXTURE.region, ARCHIE_SETTINGS: 'env' }, 'a test rehearsal keeps its own settings');
 
   const args = { action: 'create', state: {}, recordFile: '/private/test.json', revision: 'fixture' };
   const health = hostingPlan({ ...args, cfg: HEALTH_ONLY });
@@ -1193,7 +1193,7 @@ test('discord secrets: typed with the Slack set only when Discord is on, each ch
     ARCHIL_API_KEY: `key-${'r'.repeat(40)}`, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64'),
     SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16), SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture',
   };
-  const typed = { ...slack, DISCORD_BOT_TOKEN: DISCORD.botToken, DISCORD_CLIENT_SECRET: DISCORD.clientSecret, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') };
+  const typed = { ...slack, DISCORD_BOT_TOKEN: DISCORD.botToken, DISCORD_CLIENT_SECRET: DISCORD.clientSecret };
   assert.equal(liveSecretProblem(typed, both), null);
   assert.equal(liveSecretProblem(slack, slackOnly), null, 'Slack only still needs the five');
   assert.equal(liveSecretProblem(typed, slackOnly), 'SECRET_NAMES', 'Discord secrets without Discord settings are refused');
@@ -1203,13 +1203,13 @@ test('discord secrets: typed with the Slack set only when Discord is on, each ch
     [{ DISCORD_BOT_TOKEN: `${DISCORD.botToken} x` }, 'DISCORD_BOT_TOKEN'], [{ DISCORD_CLIENT_SECRET: 'has space in it 1234567890' }, 'DISCORD_CLIENT_SECRET'],
     [{ DISCORD_CLIENT_SECRET: slack.SLACK_SIGNING_SECRET }, 'SECRET_REUSED'],
     [{ DISCORD_CLIENT_SECRET: DISCORD.botToken }, 'DISCORD_CLIENT_SECRET'],
-    [{ ARCHIE_DISCORD_KEY: 'not a key' }, 'ARCHIE_DISCORD_KEY'], [{ ARCHIE_DISCORD_KEY: slack.ARCHIE_VAULT_KEY }, 'SECRET_REUSED'],
   ]) {
     assert.equal(liveSecretProblem({ ...typed, ...change }, both), name, JSON.stringify(Object.keys(change)));
   }
-  // The plan lists all eight names and no value.
+  assert.equal(liveSecretProblem({ ...typed, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') }, both), 'SECRET_NAMES', 'the Discord vault key is derived, no longer typed');
+  // The plan lists all seven names and no value.
   const plan = hostingPlan({ action: 'secrets', cfg: both, state: { configured: true }, recordFile: '/private/live.json', revision: 'fixture' });
-  assert.ok(Object.values(plan).join(' ').includes('DISCORD_BOT_TOKEN, DISCORD_CLIENT_SECRET, ARCHIE_DISCORD_KEY'));
+  assert.ok(Object.values(plan).join(' ').includes('DISCORD_BOT_TOKEN, DISCORD_CLIENT_SECRET'));
 });
 
 test('secrets input: hidden prompts re-ask a malformed value, and the one-time form needs the plan code and closes after use', async () => {

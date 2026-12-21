@@ -203,3 +203,9 @@ but the window before it notices is not safe, and this runbook makes no promise 
 - Read `status`, then `diagnose`, and keep the raw output in a private file as described above, not in shared notes.
 - Report the exact message to the lead and the builder. Never fake a result.
 - A rehearsal that is "stuck" is not a reason to touch a resource that isn't in the record.
+
+## Release settings (deploy/live-settings.json)
+
+Plain settings no longer live in the service's environment. The image carries `deploy/live-settings.json` (`{ "version": 1, "env": { ... } }`) with who may use archie and who may connect tools, the Slack and Discord app, team and client ids, the sandbox image ids (gate-passed only, both the same), the pool size and ARCHIE_SEPARATE_USERS (`on` or `off`). Changing one is a reviewed image update: no secrets form. At start the launcher (deploy/release.js) checks the file with the same rules as the plan guard and stops the start if it is not valid; a value from the file replaces the environment's old copy of the same name. Secrets are never accepted from the file (a name not on its list, or a key-shaped value, stops the start), and a start that has a file and an `ARCHIE_PROBE` stops. A test rehearsal is planned with `ARCHIE_SETTINGS=env` (added by `serviceEnv`; live refuses it) and keeps its own settings. An image without the file starts with the current environment, so a rollback works.
+
+The Discord vault's key is derived from ARCHIE_VAULT_KEY (HKDF-SHA256, label "archie discord vault v1", `packages/core/src/derive-key.js`) unless ARCHIE_DISCORD_KEY is set, which then wins. It is not typed any more. One root protects both vaults; rotating ARCHIE_VAULT_KEY means re-encrypting both.

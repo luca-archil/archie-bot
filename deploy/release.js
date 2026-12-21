@@ -3,6 +3,14 @@
 const prep = process.env.ARCHIE_RELEASE_PREP !== undefined;
 const [entry, release] = prep ? process.env.ARCHIE_RELEASE_PREP.split(' ') : process.argv.slice(2);
 if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry)) throw new Error('Invalid release command');
+// The release's own settings (deploy/live-settings.json, in the image) and the Discord vault's derived key, before anything reads the
+// environment. A settings file that is not valid, or that meets a probe, stops the start; no file leaves the environment as it was.
+if (!prep && entry === 'start') {
+  try { (await import('./live-settings.js')).prepareEnv(process.env); } catch (error) {
+    console.error(`start: stopped before serving (${error?.code === 'LIVE_SETTINGS' ? error.message : 'ERROR'})`);
+    throw error;
+  }
+}
 // The image starts as root. With separate users the disks get their owners and modes now, and the backup and migrations run
 // as the worker's user (they need the data disk and the database, nothing else); the launcher then starts the three
 // programs, each as its own user. Without them everything runs as the image's user, as it always did. Never as root.

@@ -11,7 +11,7 @@ const LIVE_NAMES = Object.freeze({
 const SERVICE_ENV = new Set([
   'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX',
+  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SETTINGS',
 ]);
 // Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
 // may already use this archie: the plan shows the list, so approving it is approving who gets tools.
@@ -19,7 +19,7 @@ const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
 // Split as packages/core/src/config.js does, so the plan and the app read the same list. Empty means nobody. Turning
 // tools off sets it empty rather than leaving it out: if Archil merges env, a missing name would keep the old list.
 const peopleOf = (value) => (value ?? '').split(/[\s,]+/).filter(Boolean);
-function toolsPeopleProblem(env) {
+export function toolsPeopleProblem(env) {
   if (env.ARCHIE_TOOLS_PEOPLE === undefined) return false;
   const tools = peopleOf(env.ARCHIE_TOOLS_PEOPLE);
   const allowed = new Set(peopleOf(env.ARCHIE_ALLOWED_PEOPLE).filter((p) => PERSON.test(p)));
@@ -46,8 +46,9 @@ export const LIVE_SECRETS = Object.freeze(['ARCHIL_API_KEY', 'ARCHIE_VAULT_KEY',
   'SLACK_BOT_TOKEN']);
 // Discord is optional: it is on when the settings carry its application id (and public key). Then its two secrets are typed
 // with the rest, at the same hidden prompts or form, and a Discord archie can't be set without them.
-// ARCHIE_DISCORD_KEY seals the Discord vault, where each bot's own Discord app token lives: a key of its own, 32 bytes like the vault's.
-export const DISCORD_SECRETS = Object.freeze(['DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'ARCHIE_DISCORD_KEY']);
+// ARCHIE_DISCORD_KEY seals the Discord vault, where each bot's own Discord app token lives. It is no longer typed: the launcher derives it
+// from ARCHIE_VAULT_KEY with a fixed label (deploy/live-settings.js), and a typed one, if the environment has it, is used instead.
+export const DISCORD_SECRETS = Object.freeze(['DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET']);
 export const discordOn = (cfg) => cfg.env?.DISCORD_APP_ID !== undefined;
 /** The names typed for these settings: the Slack set, plus Discord's two when Discord is on. */
 export const liveSecretNames = (cfg) => (discordOn(cfg) ? [...LIVE_SECRETS, ...DISCORD_SECRETS] : LIVE_SECRETS);
@@ -57,7 +58,7 @@ const DISCORD_SETTINGS = {
   DISCORD_APP_ID: /^[0-9]{17,20}$/,
   DISCORD_PUBLIC_KEY: /^[a-f0-9]{64}$/,
 };
-const discordSettingsProblem = (env) => {
+export const discordSettingsProblem = (env) => {
   const names = Object.keys(DISCORD_SETTINGS);
   if (names.every((name) => env[name] === undefined)) return false;
   return !names.every((name) => typeof env[name] === 'string' && DISCORD_SETTINGS[name].test(env[name]));
@@ -125,6 +126,8 @@ export function parseHostingSettings(raw) {
         // The isolation and slack-coloc probes (deploy/probe-*.js) run on a test rehearsal only; live never accepts it.
         || (cfg.env?.ARCHIE_PROBE !== undefined && (cfg.mode !== 'test' || !['isolation', 'slack-coloc'].includes(cfg.env.ARCHIE_PROBE) || cfg.healthOnly))
         || (cfg.env.ARCHIE_DB_POOL_MAX !== undefined && !validPoolSize(cfg.env.ARCHIE_DB_POOL_MAX))
+        // ARCHIE_SETTINGS=env tells a test rehearsal to take its settings from the environment, not the image's file: never live.
+        || (cfg.env?.ARCHIE_SETTINGS !== undefined && (cfg.mode !== 'test' || cfg.env.ARCHIE_SETTINGS !== 'env'))
         || toolsPeopleProblem(cfg.env) || discordSettingsProblem(cfg.env)
         || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey))
         || !['live', 'test'].includes(cfg.mode)
@@ -159,6 +162,8 @@ export function parseHostingSettings(raw) {
  */
 export function serviceEnv(cfg) {
   if (cfg.healthOnly) return { ...cfg.env };
+  // A test rehearsal keeps its own settings (an image may carry the release's file); a live service never has this name.
+  if (cfg.mode === 'test') cfg = { ...cfg, env: { ...cfg.env, ARCHIE_SETTINGS: 'env' } };
   if (consoleHeld(cfg)) return { ...cfg.env, ARCHIL_REGION: cfg.region };
   return { ...cfg.env, ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIL_REGION: cfg.region };
 }
