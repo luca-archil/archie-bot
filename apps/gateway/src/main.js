@@ -1,4 +1,4 @@
-import { loadConfig, allowList, stopWithLauncher, cgroupFields } from '@archie/core';
+import { loadConfig, allowList, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
 import { connectRuntime, dbError } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
@@ -14,6 +14,7 @@ const config = loadConfig();
 const { env } = process;
 const log = (event, fields = {}) => console.log(['gateway:', event, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`)].join(' '));
 log('cgroup', cgroupFields()); // read-only: where this process sits and its memory and process numbers
+log('memory-view', memoryView()); // read-only: which memory limit files this container shows (names and yes/no only)
 const { appId, teamId } = config.slack;
 // Secrets are read here and nowhere else in this app. The signing secret is used to check each request, so it has to
 // be the real value: a placeholder that is swapped on the way out can't work.

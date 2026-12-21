@@ -30,3 +30,38 @@ test('cgroup line: the real one on this machine returns only the five fields, no
   assert.deepEqual(Object.keys(f), ['cgroup', 'memory_current', 'memory_max', 'pids_current', 'pids_max']);
   for (const v of Object.values(f)) assert.match(v, /^[\w./@:-]+$/);
 });
+
+import { memoryView } from '../src/cgroup.js';
+
+const none = { limit: () => 0, available: () => undefined, total: () => 4096 };
+
+test('memory view: v2 layout with a root that has no limit files', () => {
+  const v = memoryView({ ...fake({ '/proc/self/cgroup': '0::/\n', '/sys/fs/cgroup/cgroup.controllers': 'cpu memory pids\n', '/proc/meminfo': 'MemAvailable:    1234 kB\n' }), node: none });
+  assert.deepEqual(v, {
+    v2_line: 'yes', v1_controllers: 'none', v2_root_controllers: 'cpu+memory+pids', root_memory_max: 'no', root_memory_current: 'no',
+    own_memory_max: 'no', own_memory_current: 'no', v1_limit: 'no', v1_usage: 'no', node_limit: '0', node_available: 'unknown', total_memory: '4096', meminfo_available_kb: '1234',
+  });
+});
+
+test('memory view: v1 layout, readable files say yes and never show their content; odd names are dropped', () => {
+  const v = memoryView({ ...fake({
+    '/proc/self/cgroup': '4:memory:/x\n3:cpu,cpuacct:/x\n2:ev il;:/x\n1:name=secret-label:/x\n',
+    '/sys/fs/cgroup/memory/memory.limit_in_bytes': 'SECRET=abc\n', '/sys/fs/cgroup/memory/memory.usage_in_bytes': '5\n',
+  }), node: { ...none, limit: () => 2048 } });
+  assert.equal(v.v2_line, 'no');
+  assert.equal(v.v1_controllers, 'memory+cpu,cpuacct');
+  assert.ok(!JSON.stringify(v).includes('secret-label'), 'a custom hierarchy name is not printed');
+  assert.equal(v.v1_limit, 'yes');
+  assert.equal(v.v1_usage, 'yes');
+  assert.equal(v.node_limit, '2048');
+  assert.ok(!JSON.stringify(v).includes('SECRET'));
+});
+
+test('memory view: nothing readable never throws; the real one returns only the same keys', () => {
+  const v = memoryView({ ...fake({}), node: { limit: () => { throw new Error('x'); }, available: () => NaN, total: () => 1 } });
+  assert.equal(v.node_limit, 'unknown');
+  assert.equal(v.node_available, 'unknown');
+  assert.equal(v.v2_root_controllers, 'unknown');
+  assert.deepEqual(Object.keys(memoryView()), Object.keys(v));
+  for (const x of Object.values(memoryView())) assert.match(x, /^[\w+,=.-]+$/);
+});
