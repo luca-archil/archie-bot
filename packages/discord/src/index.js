@@ -147,6 +147,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: dmed && await oneToOne(m.channel_id),
       ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}),
       react: { channelId: m.channel_id, messageId: m.id },
+      ...(m.message_reference ? { inReply: true } : {}),
       ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: root ?? m.id }),
       text: String(m.content ?? '').replace(new RegExp(`^\\s*<@!?${self}>[\\s,:]*`), '').trim().slice(0, TEXT_IN),
     };

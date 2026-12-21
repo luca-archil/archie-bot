@@ -150,6 +150,46 @@ test('slack: a bot\'s messages show "archie · name" and its icon once the insta
   }
 });
 
+test('slack: the install says once, at startup and before any post, whether it has chat:write.customize; a failed check says unknown', async () => {
+  for (const [scopes, want] of [[['chat:write', 'chat:write.customize'], true], [['chat:write'], false]]) {
+    const fake = createFakeSlack({ scopes });
+    const logged = [];
+    const slack = createSlack({ ...fake, fetch: fake.fetch, log: (...x) => logged.push(x) });
+    for (let i = 0; i < 100 && !logged.length; i++) await new Promise((r) => { setTimeout(r, 10); });
+    assert.deepEqual(logged, [['slack install', { customize: want }]], 'before any post');
+    await slack.post({ channelId: 'C7', as: { name: 'notes', icon: 'owl' } }, 'a');
+    assert.equal(logged.length, 1);
+  }
+  // An answer with no scopes header is unknown too; and a post made at once waits for the line.
+  {
+    const fake = createFakeSlack();
+    const logged = [];
+    const order = [];
+    const bare = async (...a) => { const r = await fake.fetch(...a); order.push(String(a[0]).split('/').pop()); const h = new Headers(r.headers); h.delete('x-oauth-scopes'); return new Response(await r.text(), { status: r.status, headers: h }); };
+    const slack = createSlack({ ...fake, fetch: bare, log: (...x) => { logged.push(x); order.push('log'); } });
+    await slack.post({ channelId: 'C7' }, 'a');
+    assert.deepEqual(logged, [['slack install', { customize: 'unknown' }]]);
+    assert.deepEqual(order.slice(0, 3), ['auth.test', 'log', 'chat.postMessage']);
+  }
+  // A post waiting on the startup check looks at its claim again afterwards: a claim lost meanwhile means nothing is sent.
+  {
+    const fake = createFakeSlack();
+    let release; const held = new Promise((r) => { release = r; });
+    let sent = 0;
+    const slowFetch = async (...a) => { if (String(a[0]).endsWith('auth.test')) await held; else sent++; return fake.fetch(...a); };
+    const slack = createSlack({ ...fake, fetch: slowFetch, log: () => {} });
+    let mine = true;
+    const p = slack.reply({ channelId: 'C1', threadId: '1.6' }, 'stale', { check: async () => { if (!mine) throw new Error('not yours any more'); } });
+    mine = false; release();
+    await assert.rejects(p, /not yours/);
+    assert.equal(sent, 0);
+  }
+  const down = [];
+  createSlack({ ...createFakeSlack(), fetch: async () => { throw new Error('down'); }, log: (...x) => down.push(x) });
+  for (let i = 0; i < 100 && !down.length; i++) await new Promise((r) => { setTimeout(r, 10); });
+  assert.deepEqual(down, [['slack install', { customize: 'unknown' }]]);
+});
+
 test('slack: without chat:write.customize bots\' messages go out as archie, and a refusal for that scope is followed by an ordinary reply', async () => {
   const fake = createFakeSlack({ scopes: ['chat:write', 'im:history', 'im:write'] });
   const slack = createSlack({ ...fake, fetch: fake.fetch });

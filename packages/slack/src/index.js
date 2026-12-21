@@ -31,7 +31,7 @@ const CONVERSATION = /^[CDG][A-Z0-9]+$/;
  * @param {{ appId: string, teamId: string, allowed: readonly string[], signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
  *   allowed: config.allowed, like ['slack:U0123ABC']; the gateway needs both secrets, the worker only the token
  */
-export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000 }) {
+export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = null }) {
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
   if (!Array.isArray(allowed)) throw new TypeError('Slack needs the list of allowed people');
 
@@ -64,19 +64,26 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
   // adapter, shared by concurrent posts; if it fails or shows no header, posts go out as archie until a later answer's
   // header says otherwise.
   let customize = null;
+  let told = false;
+  let toldUnknown = false;
   let probe = null;
   async function canCustomize(o) {
     if (customize === null) {
       probe ??= call('auth.test', {}).catch(() => {});
       await probe;
+      if (customize === null && !toldUnknown) { toldUnknown = true; log?.('slack install', { customize: 'unknown' }); } // answered, but with no scopes header
       await o?.check?.(); // the caller's claim may have gone while we waited
     }
     return customize === true;
   }
 
+  // With a log given (the services, not most tests), ask once at startup so the line is there before any post.
+  const started = log && botToken ? Promise.resolve().then(() => canCustomize()).catch(() => {}) : null;
+
   /** check: called before it is sent again; stops that by throwing. */
   async function call(method, body, { check } = {}) {
     if (!botToken) throw new Error('no Slack bot token');
+    if (started && method !== 'auth.test') { await started; await check?.(); } // the startup check, and its log line, come first; then the caller's claim is looked at again before the first request
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
     if (method !== 'conversations.open' && method !== 'auth.test' && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {
@@ -92,7 +99,10 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
         continue;
       }
       const scopes = res.headers.get('x-oauth-scopes');
-      if (typeof scopes === 'string') customize = scopes.split(',').map((s) => s.trim()).includes('chat:write.customize');
+      if (typeof scopes === 'string') {
+        customize = scopes.split(',').map((s) => s.trim()).includes('chat:write.customize');
+        if (!told) { told = true; log?.('slack install', { customize }); } // a yes or no, never the scopes' owner or any token
+      }
       const answer = await res.json().catch(() => null);
       // refused: Slack said no, so nothing was posted. Without that, it may have been.
       const said = answer?.ok === false && /^[a-z_]{1,60}$/.test(answer.error ?? '') && !['internal_error', 'fatal_error', 'request_timeout', 'service_unavailable'].includes(answer.error);
@@ -190,7 +200,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');
       return {
         kind: 'message', dedupeKey: `slack:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user,
-        channelId: e.channel, threadId: e.thread_ts ?? e.ts, private: dm, text: unescape(said).trim().slice(0, TEXT_IN),
+        channelId: e.channel, threadId: e.thread_ts ?? e.ts, ...(e.thread_ts && e.thread_ts !== e.ts ? { inReply: true } : {}), private: dm, text: unescape(said).trim().slice(0, TEXT_IN),
         react: { channelId: e.channel, messageId: e.ts },
       };
     },

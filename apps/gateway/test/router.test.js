@@ -123,6 +123,49 @@ test('in a one-to-one direct message on Discord, connect and sign-in can be type
   assert.equal(await count('runs', 'user_id = $1', [user]), 2);
 });
 
+test('in a channel, a message that names no bot goes to the one they last used there within ten minutes, unless it is a reply or names another', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const user = await person('discord', who);
+  await db.query("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, 'ideas', 'be ideas', now())", [user]);
+  const botOf = async (text) => (await db.query("SELECT b.name FROM runs r JOIN bots b ON b.id = r.bot_id WHERE r.user_id = $1 AND r.event->>'text' = $2", [user, text])).rows.map((r) => r.name);
+  let n = 0;
+  const say = async (text, extra = {}) => {
+    n++;
+    await w.toDiscord({ kind: 'message', dedupeKey: `d:${who}:ch${n}`, externalUserId: who, channelId: 'chan', threadId: `m${n}`, private: false, text, ...extra });
+  };
+  await say('ideas: first');
+  assert.deepEqual(await botOf('first'), ['ideas']);
+  await say('second');
+  assert.deepEqual(await botOf('second'), ['ideas'], 'the same bot, no name needed');
+  await say('third', { inReply: true });
+  assert.deepEqual(await botOf('third'), [], 'a reply to some other message is not carried over');
+  await say('notes: fourth');
+  assert.deepEqual(await botOf('fourth'), ['notes'], 'a name always wins');
+  await say('fifth');
+  assert.deepEqual(await botOf('fifth'), ['notes'], 'and becomes the last one');
+  await db.query("UPDATE runs SET created_at = created_at - interval '11 minutes' WHERE user_id = $1", [user]);
+  await say('sixth');
+  assert.deepEqual(await botOf('sixth'), [], 'after ten minutes it asks which');
+  // A slow answer finishing does not change or renew the choice; a name that is still being set up is not "no name".
+  await db.query("UPDATE threads SET updated_at = now() WHERE user_id = $1 AND bot_id = (SELECT id FROM bots WHERE user_id = $1 AND name = 'ideas')", [user]);
+  await say('ninth');
+  assert.deepEqual(await botOf('ninth'), [], 'a finished answer is not a message: the choice is still ten minutes old');
+  await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'later', 'be later')", [user]);
+  await say('notes: tenth');
+  await say('later: eleventh');
+  assert.deepEqual(await botOf('eleventh'), [], 'not sent to another bot');
+  assert.ok(w.discord.posted.some((p) => /later isn't ready yet/.test(p.text)));
+  // In a direct message the words are the words: "later this afternoon" is for not a missing "later" bot (it is asked which bot, as before).
+  await w.toDiscord({ kind: 'message', dedupeKey: `d:${who}:dmx`, externalUserId: who, channelId: 'dmc', threadId: 'dmc', private: true, text: 'later this afternoon' });
+  await new Promise((r) => { setTimeout(r, 200); });
+  assert.ok(!w.discord.posted.some((p) => p.how === 'reply' && /^later isn't ready/.test(p.text) && p.to.channelId === 'dmc'));
+  // Another channel and another person do not share it.
+  await say('ideas: seventh');
+  await w.toDiscord({ kind: 'message', dedupeKey: `d:${who}:other`, externalUserId: who, channelId: 'chan2', threadId: 'x1', private: false, text: 'eighth' });
+  assert.deepEqual(await botOf('eighth'), []);
+});
+
 test('a press reaches its handler once even when sent twice, and an unsigned one is refused', async (t) => {
   const got = [];
   const keep = { name: 'keep', handles: (a) => a.startsWith('keep:'), run: async (o) => { got.push(o); return 'Kept.'; } };

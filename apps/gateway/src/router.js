@@ -88,12 +88,25 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
 
     const [, word = '', rest = ''] = m.botId ? [] : /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
     const named = m.botId ? null : ready.find((b) => b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase());
+    // Naming a bot that is still being set up is not "no name": it must not go to a different bot.
+    const unfinished = !m.botId && !named && m.private !== true ? all.find((b) => !b.ready && b.name === word.replace(/^@/, '').replace(/[:,]$/, '').toLowerCase()) : null;
+    if (unfinished) return say(`${unfinished.name} isn't ready yet. Give it a minute, or finish making it with /archie new.`);
     let bot = named;
     if (m.botId) bot = ready.find((b) => b.id === m.botId); // its own app: no name needed
     if (!bot && !m.botId) {
       const [t] = await rows('SELECT bot_id FROM threads WHERE surface = $1 AND workspace_id = $2 AND channel_id = $3 AND thread_id = $4 AND user_id = $5',
         [m.surface, here(m), m.channelId, m.threadId, user.id]);
-      bot = ready.find((b) => b.id === t?.bot_id) ?? (ready.length === 1 ? ready[0] : null);
+      bot = ready.find((b) => b.id === t?.bot_id);
+      // A fresh message in a channel that names nobody, from someone who has just been talking to one of their bots there:
+      // the same bot, for ten minutes. Never for a reply to some other message, and a name always wins.
+      if (!bot && m.private !== true && !m.inReply) {
+        // By when each message was accepted (a run's creation), not by when a bot finished: a slow answer must not renew or change it.
+        const [last] = await rows(`SELECT bot_id FROM runs WHERE user_id = $1 AND trigger_kind = 'message' AND created_at > now() - interval '10 minutes'
+          AND reply_to->>'surface' = $2 AND reply_to->>'workspaceId' = $3 AND reply_to->>'channelId' = $4 AND reply_to->>'via' IS NULL
+          ORDER BY created_at DESC, id DESC LIMIT 1`, [user.id, m.surface, here(m), m.channelId]);
+        bot = ready.find((b) => b.id === last?.bot_id);
+      }
+      bot ??= ready.length === 1 ? ready[0] : null;
     }
     if (!bot) return say(`Which bot? Start your message with its name: ${ready.map((b) => b.name).join(', ')}.`);
     const text = named ? rest : m.text;
