@@ -2,7 +2,7 @@
 // the checkpoint in the database (which spends the approval) BEFORE any Slack call, makes the call, and records what happened.
 // A call whose result is lost is never repeated: a create goes to create_unknown and is settled only by a lookup.
 import { BOT_SCOPES, openArtifact } from './manifest.js';
-import { consumeState, StateError } from './oauth-state.js';
+import { beginInstall, StateError } from './oauth-state.js';
 
 const NAME = /^[a-z_]{1,64}$/;
 const NEXT = `SELECT a.id AS approval_id, a.approver_slack_user_id, i.id AS intent_id, i.action, i.artifact, i.manifest_digest, i.icon_digest,
@@ -19,6 +19,10 @@ const NEXT = `SELECT a.id AS approval_id, a.approver_slack_user_id, i.id AS inte
     AND ($7::boolean OR NOT (i.action = 'request_install' AND c.state = 'verifying_install'))
   ORDER BY a.created_at, a.id LIMIT 1`;
 
+const BY_APPROVAL = `SELECT a.id AS approval_id, a.approver_slack_user_id, i.id AS intent_id, i.action, i.artifact, i.manifest_digest, i.icon_digest,
+    c.id AS child_id, c.state, c.generation, c.app_id, c.route_id, c.manifest_digest AS child_manifest_digest
+  FROM slack_managed_approvals a JOIN slack_managed_intents i ON i.id = a.intent_id JOIN slack_managed_children c ON c.id = a.child_id WHERE a.id = $1`;
+
 /**
  * @param {object} o
  * @param {{ query: Function }} o.db  the manager's own database login
@@ -27,12 +31,14 @@ const NEXT = `SELECT a.id AS approval_id, a.approver_slack_user_id, i.id AS inte
  * @param {(line: string) => void} [o.log]  never given a token, a secret or a manifest
  * @param {'dev'|'prod'} o.environment  @param {string} o.workspaceId  @param {string} o.managerAppId
  * @param {(o: { childId: string, appId: string, credentials: object }) => Promise<void>} [o.storeCredentials]  required to create: where a new app's secrets go
- * @param {(o: { childId: string, appId: string, botUserId: string, botToken: string, scopes: string[] }) => Promise<void>} [o.storeInstall]  required to activate
+ * @param {(o: { childId: string, appId: string, botUserId: string, botToken: string, scopes: string[], attempt: string }) => Promise<void>} [o.storeInstall]  required to activate: STAGES the token under this attempt, not live
+ * @param {(o: { childId: string, attempt: string }) => Promise<void>} [o.commitInstall]  required with storeInstall: makes the staged token of that exact attempt live, after the database says the install is active
+ * @param {(o: { childId: string, attempt: string }) => Promise<void>} [o.discardInstall]  removes a staged token that never became live
  * @param {(childId: string) => Promise<string|null>} [o.botToken]  to uninstall; without it a retire stops before that step
  * @param {(childId: string) => Promise<{ clientId: string, clientSecret: string, redirectUri?: string }|null>} [o.credentials]  the child's own app credentials, to exchange an install code
  * @param {number} [o.leaseSeconds]  how long a started operation may stay pending before recover() treats its owner as gone
  */
-export function createManager({ db, admin, clock = Date, log = () => {}, environment, workspaceId, managerAppId, storeCredentials, storeInstall, botToken, credentials, leaseSeconds = 300 }) {
+export function createManager({ db, admin, clock = Date, log = () => {}, environment, workspaceId, managerAppId, storeCredentials, storeInstall, commitInstall, discardInstall, botToken, credentials, leaseSeconds = 300 }) {
   const skipped = new Set(); // approvals that cannot be used (a changed artifact): not tried again by this process
   const receipt = (e) => ({ observed_at: new Date(clock.now()).toISOString(), ...(e?.code && NAME.test(e.code) ? { error_code: e.code } : {}) });
   const one = async (sql, params) => (await db.query(sql, params)).rows[0];
@@ -50,33 +56,38 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
   }
 
   // One step of an approved intent, after the checkpoint. Returns what to record, or throws an admin error.
-  async function perform(row, art, png) {
+  async function perform(row, art, png, begin) {
     const { action } = row;
     if (action === 'create') {
       await admin.validateManifest({ manifest: art.manifest }).catch((e) => { e.beforeSend = true; throw e; });
       if (png && !admin.canSetIcon) throw Object.assign(new Error('the approved icon cannot be applied'), { beforeSend: true, code: 'icon_unsupported' });
       const made = await admin.createApp({ manifest: art.manifest });
-      // Slack has now made the app. Whatever happens next, its id is kept: a store failure still leaves a child that can be retired.
+      // Slack has made the app. Its id is the first thing written, before secrets or artwork can fail. The icon digest is not advanced here:
+      // an icon on a create is tried afterwards, and the registered icon only moves with a confirmed artwork write (an update).
+      try {
+        await finish(begin, row, 'awaiting_install_approval', 'created', made.appId, receipt(png ? { code: 'icon_not_applied' } : undefined));
+      } catch (e) {
+        throw Object.assign(new Error('the new app could not be recorded'), { createdAppId: made.appId, code: 'app_not_recorded', cause: e });
+      }
+      let problem = null;
       try {
         if (!storeCredentials) throw new Error('no place for the new app\'s secrets');
         await storeCredentials({ childId: row.child_id, appId: made.appId, credentials: made.credentials });
-      } catch (e) {
-        throw Object.assign(new Error('the new app\'s secrets could not be stored'), { createdAppId: made.appId, code: 'credentials_not_stored', cause: e });
-      }
-      let note;
-      if (png) { try { await admin.setIcon({ appId: made.appId, png }); } catch (e) { note = { code: 'icon_not_applied' }; log(`manager: icon of ${made.appId} not applied`); void e; } }
-      return { to: 'awaiting_install_approval', outcome: 'created', appId: made.appId, ...(note ? { receiptError: note } : {}) };
+      } catch { problem = 'credentials_not_stored'; log(`manager: app ${made.appId} was created but its secrets were not stored`); }
+      if (png) { try { await admin.setIcon({ appId: made.appId, png }); } catch { log(`manager: icon of ${made.appId} not applied`); } }
+      return { recorded: true, to: 'awaiting_install_approval', problem };
     }
     if (action === 'update') {
       if (png && !admin.canSetIcon) throw Object.assign(new Error('the approved icon cannot be applied'), { beforeSend: true, code: 'icon_unsupported' });
       await admin.updateApp({ appId: row.app_id, manifest: art.manifest });
-      // The manifest write is recorded as done even if the icon is not: the registered manifest must match what Slack now holds.
+      // The manifest write is recorded as done; the registered icon only moves if the artwork write was confirmed.
       let note;
       if (png) { try { await admin.setIcon({ appId: row.app_id, png }); } catch { note = { code: 'icon_not_applied' }; log(`manager: icon of ${row.app_id} not applied`); } }
       return { to: row.state, outcome: 'updated', appId: row.app_id, ...(note ? { receiptError: note } : {}) };
     }
     if (action === 'request_install') {
-      // Nothing is sent to Slack: the install happens in the admin's browser. The state moves so the link can be shown.
+      // Nothing is sent to Slack: the install happens in the admin's browser. An app whose secrets are not kept cannot be installed.
+      if (!(credentials && await credentials(row.child_id))) throw Object.assign(new Error('the app has no stored credentials'), { beforeSend: true, code: 'no_credentials' });
       return { to: 'verifying_install', outcome: 'unknown', appId: null, noCall: true };
     }
     // retire: one step per approval, by the state the child is in
@@ -90,11 +101,12 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
       case 'verifying_install': case 'active': return { to: 'disabled', outcome: 'failed_before_send', appId: null, noCall: true };
       case 'disabled': return { to: 'uninstall_pending', outcome: 'failed_before_send', appId: null, noCall: true };
       case 'uninstall_pending': {
+        // Revoking a token leaves the bot installed. Only Slack's own removal of the app from the workspace (apps.uninstall, ok: true) ends
+        // the installation; without a token and the app's credentials nothing here can prove it, and the child waits for an operator.
         const token = botToken ? await botToken(row.child_id) : null;
-        if (!token) throw Object.assign(new Error('no token to uninstall with'), { beforeSend: true, code: 'no_token' });
-        // Only Slack's own word that the token is revoked ends the installation; a token that is merely rejected proves nothing,
-        // so any other answer leaves the child where it is.
-        await admin.revoke({ token });
+        const creds = credentials ? await credentials(row.child_id) : null;
+        if (!token || !creds) throw Object.assign(new Error('no token to uninstall with'), { beforeSend: true, code: 'no_token' });
+        await admin.uninstall({ token, clientId: creds.clientId, clientSecret: creds.clientSecret });
         return { to: 'delete_pending', outcome: 'uninstalled', appId: row.app_id };
       }
       case 'delete_pending':
@@ -130,14 +142,14 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
     }
     let done;
     try {
-      done = await perform(row, art, png);
+      done = await perform(row, art, png, begin);
     } catch (e) {
       if (e.beforeSend) { // nothing was sent: the child stays where it was, and the approval is spent
         await settle(() => finish(begin, row, row.state, 'failed_before_send', null, receipt(e)), begin);
         return out('refused', await stateOf(row.child_id), e.code);
       }
       if (e.createdAppId) { // Slack made the app but its secrets are not kept: the id is recorded, the child can only be retired
-        await abandon(begin);
+        try { await abandon(begin); } catch { /* no longer pending */ }
         await db.query('SELECT slack_managed_reconcile($1, $2, $3, $4::jsonb)', [row.child_id, 'proven_present', e.createdAppId, JSON.stringify(receipt(e))]);
         log(`manager: app ${e.createdAppId} was created but its secrets were not stored`);
         return out('unknown', await stateOf(row.child_id), e.code);
@@ -151,6 +163,7 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
       log(`manager: intent ${row.intent_id} outcome unknown`);
       return out('unknown', await stateOf(row.child_id), e.code);
     }
+    if (done.recorded) return out(done.problem ? 'unknown' : 'done', done.to, done.problem ?? undefined);
     // What Slack did is known. Recording it must not be mistaken for a failure to send, so a failed record is abandoned, not retried.
     await settle(() => finish(begin, row, done.to, done.outcome, done.appId, receipt(done.receiptError)), begin);
     if (done.to === 'retired') {
@@ -203,31 +216,35 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
   }
 
   /**
-   * An install callback: is it exactly the install that was approved? The approval and the one-use state are spent and the
-   * checkpoint is written BEFORE the code is exchanged; the child's own credentials come from `credentials`. Nothing is activated
-   * unless every check passes, and a token Slack issued for an install that is not accepted is revoked on the spot.
-   * Needs an approved, unspent request_install for the child (the second one: the first moved it to verifying_install) for the
-   * exact manifest the child has registered. Returns { ok: true, state } or { ok: false, reason }.
+   * An install callback: is it exactly the install that was approved? The one-use state is tied to the approved request_install it
+   * was issued for; spending it, checking the approval and writing the checkpoint are one database step, done BEFORE the code is
+   * exchanged. The token is staged under that attempt and goes live only after the database says the install is active. A token
+   * is revoked automatically only when the exchange was made with this app's own credentials in this attempt; any other mismatch
+   * is recorded for an operator, not acted on. Returns { ok: true, state, live } or { ok: false, reason }.
    */
   async function verifyInstall({ childId, state, code }) {
     const fail = (reason) => ({ ok: false, reason });
-    const row = await one(NEXT, [environment, workspaceId, managerAppId, [...skipped], childId, 'request_install', true]);
-    if (!row || row.state !== 'verifying_install') return fail('not_approved');
-    if (row.manifest_digest !== row.child_manifest_digest) return fail('wrong_manifest');
-    let consumed;
-    try { consumed = await consumeState({ db, state }); } catch (e) { if (e instanceof StateError) return fail(e.reason); throw e; }
-    if (consumed.childId !== childId) return fail('wrong_app');
-    const creds = credentials ? await credentials(childId) : null;
-    if (!creds || typeof code !== 'string' || !code) return fail('no_credentials');
-    if (!storeInstall) throw new Error('no place for the install\'s token');
-    let begin;
-    try { begin = await beginAt(row); } catch { return fail('not_approved'); }
-    let oauth = null;
-    const refuse = async (reason) => { // the attempt is recorded as refused; a token we were given is revoked, never kept
-      if (oauth?.botToken) { try { await admin.revoke({ token: oauth.botToken }); } catch { log(`manager: a refused install's token of ${childId} could not be revoked`); } }
-      await settle(() => finish(begin, row, row.state, 'refused', null, receipt({ code: reason })), begin);
+    if (!storeInstall || !commitInstall) throw new Error('no place for the install\'s token');
+    let began;
+    try { began = await beginInstall({ db, state, childId }); } catch (e) { if (e instanceof StateError) return fail(e.reason); throw e; }
+    const begin = began.begin;
+    const row = await one(BY_APPROVAL, [began.approvalId]);
+    let oauth = null; let revoked = false;
+    const discard = async () => { if (discardInstall) { try { await discardInstall({ childId, attempt: begin }); } catch { log(`manager: staged token of ${childId} not discarded`); } } };
+    // A refusal is recorded; a token from this exchange is revoked when the evidence says it is ours (the app's own credentials were used)
+    // and the problem is not about whose token it is. If it cannot be revoked, or is not ours to revoke, the receipt says cleanup is pending.
+    const refuse = async (reason, { revoke = true } = {}) => {
+      let code_ = reason;
+      if (oauth?.botToken) {
+        if (revoke && oauth.appId === row.app_id) { try { await admin.revoke({ token: oauth.botToken }); revoked = true; } catch { log(`manager: a refused install's token of ${childId} could not be revoked`); } }
+        if (!revoked) code_ = `${reason}_cleanup_pending`.slice(0, 64);
+      }
+      await discard();
+      try { await finish(begin, row, row.state, 'refused', null, receipt({ code: code_ })); } catch (e) { try { await abandon(begin); } catch { /* no longer pending */ } log('manager: an outcome could not be recorded'); throw e; }
       return fail(reason);
     };
+    const creds = credentials ? await credentials(childId) : null;
+    if (!creds || typeof code !== 'string' || !code) return refuse('no_credentials');
     try {
       oauth = await admin.exchangeCode({ clientId: creds.clientId, clientSecret: creds.clientSecret, code, redirectUri: creds.redirectUri });
     } catch (e) {
@@ -236,7 +253,7 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
       log(`manager: install exchange of ${childId} outcome unknown`);
       return fail('unknown');
     }
-    if (oauth.appId !== row.app_id) return refuse('wrong_app');
+    if (oauth.appId !== row.app_id) return refuse('wrong_app', { revoke: false });
     if (oauth.teamId !== workspaceId) return refuse('wrong_workspace');
     if (oauth.isEnterpriseInstall !== false) return refuse('org_wide');
     if (oauth.installerUserId !== row.approver_slack_user_id) return refuse('wrong_user');
@@ -244,28 +261,47 @@ export function createManager({ db, admin, clock = Date, log = () => {}, environ
     const have = new Set(oauth.scopes);
     if ([...have].some((s) => !BOT_SCOPES.includes(s))) return refuse('extra_scope');
     if (BOT_SCOPES.some((s) => !have.has(s))) return refuse('missing_scope');
-    // The token must say the same thing independently of the exchange reply.
+    // The token must name the same workspace and bot user independently of the exchange reply (Slack's workspace bot reply has no
+    // enterprise field: the workspace/org-wide check is the exchange's).
     let seen;
-    try { seen = await admin.authTest({ token: oauth.botToken }); } catch { return refuse('token_unverified'); }
-    if (seen.teamId !== workspaceId || seen.botUserId !== oauth.botUserId || seen.isEnterpriseInstall !== false) return refuse('token_mismatch');
-    // Before the token is published: is the child still the one that was approved?
-    const now = await one('SELECT state, generation, fenced_at, app_id FROM slack_managed_children WHERE id = $1', [childId]);
-    if (!now || now.state !== row.state || now.generation !== row.generation || now.fenced_at || now.app_id !== row.app_id) return refuse('child_changed');
+    try { seen = await admin.authTest({ token: oauth.botToken }); } catch { return refuse('token_unverified', { revoke: false }); }
+    if (seen.teamId !== workspaceId || seen.botUserId !== oauth.botUserId || seen.orgWide) return refuse('token_mismatch', { revoke: false });
+    // Before the token is staged: is this still the attempt that is pending, on the child that was approved?
+    const now = await one('SELECT state, generation, fenced_at, app_id, pending_op FROM slack_managed_children WHERE id = $1', [childId]);
+    if (!now || now.pending_op !== begin || now.state !== row.state || now.generation !== row.generation || now.fenced_at || now.app_id !== row.app_id) {
+      // the attempt may have been abandoned by recovery: it has no pending record to finish, so only the token is dealt with
+      if (oauth.botToken) { try { await admin.revoke({ token: oauth.botToken }); } catch { log(`manager: a stale install's token of ${childId} could not be revoked`); } }
+      await discard();
+      if (now?.pending_op === begin) { try { await abandon(begin); } catch { /* no longer pending */ } }
+      return fail('child_changed');
+    }
     try {
-      await storeInstall({ childId, appId: row.app_id, botUserId: oauth.botUserId, botToken: oauth.botToken, scopes: [...have] });
+      await storeInstall({ childId, appId: row.app_id, botUserId: oauth.botUserId, botToken: oauth.botToken, scopes: [...have], attempt: begin });
     } catch (e) {
-      try { await admin.revoke({ token: oauth.botToken }); } catch { /* reported below */ }
-      await abandon(begin);
-      log(`manager: install of ${childId} could not be recorded`);
+      try { await admin.revoke({ token: oauth.botToken }); } catch { /* the receipt below says so */ }
+      await discard();
+      try { await abandon(begin); } catch { /* no longer pending */ }
+      log(`manager: install of ${childId} could not be staged`);
       throw e;
     }
     try { await finish(begin, row, 'active', 'installed', row.app_id); } catch {
-      // stored but not recorded (the child changed at the last moment): the token must not stay usable
-      try { await admin.revoke({ token: oauth.botToken }); } catch { log(`manager: token of ${childId} could not be revoked`); }
-      try { await abandon(begin); } catch { /* no longer pending */ }
-      return fail('child_changed');
+      // Did the database commit before the reply was lost? Ask by the attempt's own receipt before touching the token.
+      const r = await one(`SELECT 1 AS x FROM slack_managed_executions e JOIN slack_managed_children c ON c.id = e.child_id
+        WHERE e.kind = 'result' AND e.outcome = 'installed' AND e.approval_id = $1 AND c.state = 'active' AND c.pending_op IS NULL`, [row.approval_id]).catch(() => undefined);
+      if (!r) {
+        // not recorded (or not knowable): the token must not become live
+        try { await admin.revoke({ token: oauth.botToken }); } catch { log(`manager: token of ${childId} could not be revoked`); }
+        await discard();
+        try { await abandon(begin); } catch { /* no longer pending */ }
+        return fail('child_changed');
+      }
     }
-    return { ok: true, state: 'active' };
+    let live = true;
+    for (let i = 0; i < 2; i++) { // the database says active: the staged token goes live; a second try before reporting it is not yet live
+      try { await commitInstall({ childId, attempt: begin }); live = true; break; } catch { live = false; }
+    }
+    if (!live) log(`manager: install of ${childId} is active but its token is not live yet`);
+    return { ok: true, state: 'active', live };
   }
 
   const retire = async (childId) => {

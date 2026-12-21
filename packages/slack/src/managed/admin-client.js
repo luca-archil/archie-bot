@@ -6,7 +6,7 @@
 // No message holds a token, a secret or a response body.
 
 const HOST = 'https://slack.com/api/';
-const METHODS = Object.freeze(['apps.manifest.create', 'apps.manifest.update', 'apps.manifest.delete', 'apps.manifest.validate', 'oauth.v2.access', 'auth.revoke', 'auth.test']);
+const METHODS = Object.freeze(['apps.manifest.create', 'apps.manifest.update', 'apps.manifest.delete', 'apps.manifest.validate', 'oauth.v2.access', 'auth.revoke', 'auth.test', 'apps.uninstall']);
 // Only these Slack error names mean "nothing happened". Any other name (fatal_error, internal_error, service_unavailable, ...) may follow a write.
 const DEFINITE = new Set(['invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive', 'not_allowed_token_type', 'missing_scope', 'name_taken',
   'app_not_found', 'invalid_manifest', 'invalid_arguments', 'invalid_arg_name', 'invalid_form_data', 'invalid_post_type', 'invalid_code', 'bad_client_secret', 'bad_redirect_uri',
@@ -98,16 +98,21 @@ export function createAdminClient({ fetch: doFetch, token, timeoutMs = TIMEOUT_M
       Object.defineProperty(out, 'botToken', { enumerable: false, value: str(j.access_token, 'token') });
       return out;
     },
-    /** `revoked: true` is the only proof a token is gone; anything else is not. */
+    /** Revokes one token. It does NOT uninstall the app: Slack keeps the bot installed. Only for a token this attempt was just given. */
     async revoke({ token: botToken }) {
       const j = await call('auth.revoke', { auth: `Bearer ${str(botToken, 'token')}`, form: {} });
       if (j.revoked !== true) throw failure('unknown', 'not_revoked');
       return { ok: true };
     },
-    /** What Slack says a bot token belongs to, for checking an install independently of the exchange. */
+    /** Removes the app from the workspace (Slack's apps.uninstall, with the app's own credentials). Only `ok: true` proves it. */
+    async uninstall({ token: botToken, clientId, clientSecret }) {
+      await call('apps.uninstall', { auth: `Bearer ${str(botToken, 'token')}`, form: { client_id: str(clientId, 'client_id'), client_secret: str(clientSecret, 'client_secret') } });
+      return { ok: true };
+    },
+    /** What Slack says a bot token belongs to. A workspace bot reply names the team, the bot user and the bot; it does not say whether it is org-wide. */
     async authTest({ token: botToken }) {
       const j = await call('auth.test', { auth: `Bearer ${str(botToken, 'token')}`, form: {} });
-      return { teamId: str(j.team_id, 'team'), botUserId: str(j.user_id, 'user'), isEnterpriseInstall: j.is_enterprise_install !== false };
+      return { teamId: str(j.team_id, 'team'), botUserId: str(j.user_id, 'user'), botId: str(j.bot_id, 'bot'), orgWide: j.is_enterprise_install === true };
     },
     /** Whether an app made for this route exists. Slack documents no lookup, so the real client never proves anything. */
     async findApp() { throw failure('unknown', 'lookup_unsupported'); },

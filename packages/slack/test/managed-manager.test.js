@@ -7,7 +7,7 @@ import { openTestDb } from '../../db/test/helpers.js';
 import { createAdminClient } from '../src/managed/admin-client.js';
 import { createFakeAdmin } from '../src/managed/fake-admin.js';
 import { createManager } from '../src/managed/manager.js';
-import { issueState, consumeState } from '../src/managed/oauth-state.js';
+import { issueState, beginInstall } from '../src/managed/oauth-state.js';
 import { buildManifest, manifestArtifact, MANIFEST_TEMPLATE_VERSION } from '../src/managed/manifest.js';
 
 const WS = 'T0DEV01';
@@ -22,17 +22,17 @@ async function world() {
     raw.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${role}`); return tx.query(sql, params); }).then(resolve, reject);
   }) });
   const w = { raw, admin: as('slack_managed_admin'), mgr: as('slack_managed_manager'), fake: createFakeAdmin({ workspaceId: WS }), stored: [], installs: [], close: () => raw.close() };
-  w.manager = createManager({
-    db: w.mgr, admin: w.fake.admin, environment: 'dev', workspaceId: WS, managerAppId: MGR, log: () => {},
+  w.staged = [];
+  const deps = {
     storeCredentials: async (x) => { w.stored.push(x); },
-    storeInstall: async (x) => { w.installs.push(x); },
+    storeInstall: async (x) => { w.staged.push(x); },
+    commitInstall: async ({ childId, attempt }) => { const i = w.staged.findIndex((q) => q.childId === childId && q.attempt === attempt); if (i < 0) throw new Error('nothing staged'); w.installs.push(...w.staged.splice(i, 1)); },
+    discardInstall: async ({ attempt }) => { w.staged = w.staged.filter((q) => q.attempt !== attempt); },
     botToken: async () => w.installs.at(-1)?.botToken ?? null,
     credentials: async (childId) => { const x = w.stored.find((q) => q.childId === childId); return x ? { clientId: x.credentials.clientId, clientSecret: x.credentials.clientSecret } : null; },
-  });
-  w.managerWith = (over) => createManager({
-    db: w.mgr, admin: w.fake.admin, environment: 'dev', workspaceId: WS, managerAppId: MGR, log: () => {},
-    storeCredentials: async (x) => { w.stored.push(x); }, storeInstall: async (x) => { w.installs.push(x); }, botToken: async () => w.installs.at(-1)?.botToken ?? null, ...over,
-  });
+  };
+  w.managerWith = (over) => createManager({ db: w.mgr, admin: w.fake.admin, environment: 'dev', workspaceId: WS, managerAppId: MGR, log: () => {}, ...deps, ...over });
+  w.manager = w.managerWith({});
   w.child = async (id) => (await raw.query('SELECT * FROM slack_managed_children WHERE id = $1', [id])).rows[0];
   w.bot = async () => {
     const owner = (await raw.query('INSERT INTO users DEFAULT VALUES RETURNING id')).rows[0].id;
@@ -44,7 +44,7 @@ async function world() {
     const manifest = buildManifest({ persona: { name: over.name ?? b.name, description: 'Answers questions' }, routeHost: 'archie.example.com', routeId: b.route, revision: over.revision ?? 1 });
     const artifact = manifestArtifact(manifest, { revision: over.revision ?? 1, templateVersion: MANIFEST_TEMPLATE_VERSION });
     const id = (await w.admin.query('SELECT slack_managed_request_intent($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS id',
-      [b.owner, b.bot, 'dev', WS, MGR, action, b.route, `key${b.route}`, artifact, null, b.owner])).rows[0].id;
+      [b.owner, b.bot, 'dev', WS, MGR, action, b.route, `key${b.route}`, artifact, over.iconDigest ?? null, b.owner])).rows[0].id;
     await w.admin.query('SELECT slack_managed_approve($1, $2, 600)', [id, over.approver ?? 'U0ADMIN1']);
     return id;
   };
@@ -55,14 +55,18 @@ async function world() {
     assert.equal(r.outcome.result, 'done');
     return { ...b, childId: r.outcome.childId };
   };
+  w.link = async (b, over) => { // a new approved request_install for the child, and the state issued for exactly that approval
+    const intent = await w.request(b, 'request_install', over);
+    const approvalId = (await raw.query('SELECT id FROM slack_managed_approvals WHERE intent_id = $1', [intent])).rows[0].id;
+    return { approvalId, state: await issueState({ db: w.admin, childId: b.childId, approvalId }) };
+  };
   w.verifying = async (over) => { // a child waiting for its install, with an approval for it and a state to put in the link
     const b = await w.created();
     await w.request(b, 'request_install');
     assert.equal((await w.manager.runOnce()).outcome.state, 'verifying_install');
-    const state = await issueState({ db: w.admin, childId: b.childId });
-    await w.request(b, 'request_install', over);
+    const { approvalId, state } = await w.link(b, over);
     const appId = (await w.child(b.childId)).app_id;
-    return { ...b, state, appId };
+    return { ...b, state, appId, approvalId };
   };
   w.code = (b) => w.fake.code(b.appId);
   return w;
@@ -195,14 +199,13 @@ test('the install: only exactly the approved one activates, and a state is used 
     w.fake.script({ exchange: { teamId: 'T0OTHER' } });
     assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'wrong_workspace' });
     // that attempt spent the approval and its token was revoked: nothing was stored, and a replay needs a new approval
-    assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'not_approved' });
+    assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'replayed_code' });
     assert.equal(w.fake.tokens.size, 0);
     assert.equal((await w.child(b.childId)).state, 'verifying_install');
     assert.equal((await w.child(b.childId)).pending_op, null);
-    await w.request(b, 'request_install');
+    const again = await w.link(b);
     assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'replayed_code' }); // the state was spent too
-    const again = await issueState({ db: w.admin, childId: b.childId });
-    assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: again, code: w.code(b) }), { ok: true, state: 'active' });
+    assert.deepEqual(await w.manager.verifyInstall({ childId: b.childId, state: again.state, code: w.code(b) }), { ok: true, state: 'active', live: true });
     assert.equal(w.installs.length, 1);
     assert.equal(w.fake.tokens.size, 1);
     assert.equal((await w.child(b.childId)).state, 'active');
@@ -238,14 +241,18 @@ test('every way an install can be wrong is refused, by name, its token revoked, 
     const g = await w.verifying();
     assert.equal((await w.manager.verifyInstall({ childId: g.childId, state: g.state, code: 'not-a-code' })).reason, 'invalid_code');
     const f = await w.created();
-    assert.equal((await w.manager.verifyInstall({ childId: f.childId, state: 'x'.repeat(40), code: 'c' })).reason, 'not_approved');
+    assert.equal((await w.manager.verifyInstall({ childId: f.childId, state: 'x'.repeat(40), code: 'c' })).reason, 'replayed_code');
   } finally { await w.close(); }
 });
 
 test('an approval for other manifest bytes does not activate the child', async () => {
   const w = await world();
   try {
-    const b = await w.verifying({ revision: 2, name: 'Another name' });
+    // a link cannot even be issued for an approval of other bytes
+    await assert.rejects(w.verifying({ revision: 2, name: 'Another name' }), /not waiting for this install/);
+    // and if the registered manifest moves after the link was issued, the callback refuses before anything is exchanged
+    const b = await w.verifying();
+    await w.raw.query(`UPDATE slack_managed_children SET manifest_digest = repeat('a', 64) WHERE id = $1`, [b.childId]);
     assert.equal((await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) })).reason, 'wrong_manifest');
     assert.equal(w.fake.requests.filter((q) => q.method === 'oauth.v2.access').length, 0, 'nothing was exchanged');
     assert.equal((await w.child(b.childId)).state, 'verifying_install');
@@ -258,8 +265,8 @@ test('a state is spent by exactly one of two callers at once', async () => {
     const b = await w.created();
     await w.request(b, 'request_install');
     await w.manager.runOnce();
-    const s = await issueState({ db: w.admin, childId: b.childId });
-    const results = await Promise.allSettled([consumeState({ db: w.mgr, state: s }), consumeState({ db: w.mgr, state: s })]);
+    const { state: s } = await w.link(b);
+    const results = await Promise.allSettled([beginInstall({ db: w.mgr, state: s, childId: b.childId }), beginInstall({ db: w.mgr, state: s, childId: b.childId })]);
     assert.deepEqual(results.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
     assert.equal(results.find((r) => r.status === 'rejected').reason.reason, 'replayed_code');
     assert.equal((await w.raw.query('SELECT state_hash FROM slack_managed_oauth_states')).rows.length, 0);
@@ -280,7 +287,7 @@ test('retiring goes one approved step at a time down to a deleted app and a free
       seen.push(r.outcome.state);
     }
     assert.deepEqual(seen, ['disabled', 'uninstall_pending', 'delete_pending', 'retired']);
-    assert.deepEqual(w.fake.requests.slice(-2).map((q) => q.method), ['auth.revoke', 'apps.manifest.delete']);
+    assert.deepEqual(w.fake.requests.slice(-2).map((q) => q.method), ['apps.uninstall', 'apps.manifest.delete']);
     assert.equal(w.fake.apps.get(b.appId).deleted, true);
     assert.notEqual((await w.raw.query('SELECT released_at FROM slack_managed_slots WHERE child_id = $1', [b.childId])).rows[0].released_at, null);
   } finally { await w.close(); }
@@ -296,8 +303,8 @@ test('a retire fences the child: no install link, no approved install, no activa
     const c = await w.child(b.childId);
     assert.ok(c.fenced_at && c.generation === before + 1);
     assert.equal((await w.raw.query('SELECT count(*)::int AS n FROM slack_managed_oauth_states')).rows[0].n, 0);
-    await assert.rejects(issueState({ db: w.admin, childId: b.childId }), /not waiting for an install/);
-    assert.equal((await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) })).reason, 'not_approved');
+    await assert.rejects(issueState({ db: w.admin, childId: b.childId, approvalId: b.approvalId }), /not waiting for this install/);
+    assert.equal((await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) })).reason, 'replayed_code');
     assert.equal((await w.manager.runOnce({ action: 'request_install' })).handled, 0);
     assert.equal(w.fake.requests.filter((q) => q.method === 'oauth.v2.access').length, 0);
   } finally { await w.close(); }
@@ -307,8 +314,7 @@ test('a token that is only rejected is not proof of an uninstall; an app that wa
   const w = await world();
   try {
     const b = await w.verifying();
-    await w.request(b, 'request_install');
-    await w.manager.verifyInstall({ childId: b.childId, state: await issueState({ db: w.admin, childId: b.childId }), code: w.code(b) });
+    await w.manager.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) });
     for (const state of ['disabled', 'uninstall_pending']) {
       await w.request(b, 'retire');
       assert.equal((await w.manager.runOnce({ action: 'retire' })).outcome.state, state);
@@ -383,6 +389,97 @@ test('a retired child whose slot could not be freed is freed by recovery', async
     assert.equal((await w.raw.query('SELECT released_at FROM slack_managed_slots WHERE child_id = $1', [b.childId])).rows[0].released_at, null);
     assert.equal((await w.manager.recover()).released, 1);
     assert.notEqual((await w.raw.query('SELECT released_at FROM slack_managed_slots WHERE child_id = $1', [b.childId])).rows[0].released_at, null);
+  } finally { await w.close(); }
+});
+
+test('an install link is tied to its approval, and the checkpoint spends that approval', async () => {
+  const w = await world();
+  try {
+    const b = await w.created();
+    await w.request(b, 'request_install');
+    await w.manager.runOnce();
+    const first = await w.link(b);
+    const second = await w.link(b); // two approvals for the same child and manifest
+    assert.equal((await w.manager.verifyInstall({ childId: b.childId, state: second.state, code: w.code({ appId: (await w.child(b.childId)).app_id }) })).ok, true);
+    const spent = (await w.raw.query('SELECT approval_id FROM slack_managed_consumptions')).rows.map((r) => r.approval_id);
+    assert.ok(spent.includes(second.approvalId) && !spent.includes(first.approvalId), 'exactly the approval the state was issued for was spent');
+  } finally { await w.close(); }
+});
+
+test('an install attempt that recovery abandoned cannot stage a token, and its token is revoked', async () => {
+  const w = await world();
+  try {
+    const b = await w.verifying();
+    const slow = w.managerWith({ admin: { ...w.fake.admin, authTest: async (x) => { const r = await w.fake.admin.authTest(x); await w.managerWith({ leaseSeconds: 0 }).recover(); return r; } } });
+    assert.deepEqual(await slow.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: false, reason: 'child_changed' });
+    assert.equal(w.staged.length + w.installs.length, 0);
+    assert.equal(w.fake.tokens.size, 0);
+    assert.equal((await w.child(b.childId)).state, 'verifying_install');
+  } finally { await w.close(); }
+});
+
+test('an activation that committed but lost its reply keeps its token, and goes live', async () => {
+  const w = await world();
+  try {
+    const b = await w.verifying();
+    const lossy = w.managerWith({ db: { query: async (sql, p) => { const r = await w.mgr.query(sql, p); if (/slack_managed_finish/.test(sql)) throw new Error('connection lost'); return r; } } });
+    assert.deepEqual(await lossy.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) }), { ok: true, state: 'active', live: true });
+    assert.equal((await w.child(b.childId)).state, 'active');
+    assert.equal(w.installs.length, 1);
+    assert.equal(w.fake.tokens.size, 1, 'the token of a committed install is not revoked');
+  } finally { await w.close(); }
+});
+
+test('a token whose identity does not match is recorded for an operator, not revoked blindly; the documented workspace bot reply is accepted', async () => {
+  const w = await world();
+  try {
+    const b = await w.verifying();
+    const odd = w.managerWith({ admin: { ...w.fake.admin, authTest: async (x) => ({ ...(await w.fake.admin.authTest(x)), botUserId: 'U0SOMEONE' }) } });
+    assert.equal((await odd.verifyInstall({ childId: b.childId, state: b.state, code: w.code(b) })).reason, 'token_mismatch');
+    assert.equal(w.fake.tokens.size, 1, 'not revoked: whose token it is was not established');
+    const r = (await w.raw.query(`SELECT receipt FROM slack_managed_executions WHERE child_id = $1 AND outcome = 'refused'`, [b.childId])).rows[0].receipt;
+    assert.equal(r.error_code, 'token_mismatch_cleanup_pending');
+    assert.equal(w.staged.length + w.installs.length, 0);
+    const bodies = w.fake.requests.filter((q) => q.method === 'auth.test');
+    assert.ok(bodies.length >= 1);
+  } finally { await w.close(); }
+});
+
+test('a created app id is recorded before secrets can fail, a failed record keeps it, and an app without secrets cannot be installed', async () => {
+  const w = await world();
+  try {
+    const b = await w.bot();
+    await w.request(b, 'create');
+    const r = await w.managerWith({ storeCredentials: async () => { throw new Error('disk full'); } }).runOnce({ action: 'create' });
+    assert.deepEqual([r.outcome.result, r.outcome.reason, r.outcome.state], ['unknown', 'credentials_not_stored', 'awaiting_install_approval']);
+    const ex = (await w.raw.query(`SELECT outcome, app_id FROM slack_managed_executions WHERE child_id = $1 AND kind = 'result'`, [r.outcome.childId])).rows;
+    assert.deepEqual(ex.map((x) => x.outcome), ['created']);
+    await w.request({ ...b, childId: r.outcome.childId }, 'request_install');
+    const ri = await w.manager.runOnce({ action: 'request_install' });
+    assert.deepEqual([ri.outcome.result, ri.outcome.reason, ri.outcome.state], ['refused', 'no_credentials', 'awaiting_install_approval']);
+    // the first write itself fails: the id Slack gave is still kept
+    const c = await w.bot();
+    await w.request(c, 'create');
+    let failed = false;
+    const flaky = w.managerWith({ db: { query: async (sql, p) => { if (!failed && /slack_managed_finish/.test(sql)) { failed = true; throw new Error('db down'); } return w.mgr.query(sql, p); } } });
+    const r2 = await flaky.runOnce({ action: 'create' });
+    assert.equal(r2.outcome.result, 'unknown');
+    assert.ok((await w.child(r2.outcome.childId)).app_id, 'the app id was kept');
+  } finally { await w.close(); }
+});
+
+test('an artwork write that does not land leaves the last confirmed icon registered', async () => {
+  const w = await world();
+  try {
+    const b = await w.created();
+    const digest = (await w.admin.query('SELECT slack_managed_put_icon($1) AS d', [Buffer.from('an icon')])).rows[0].d;
+    await w.request(b, 'update', { revision: 2, iconDigest: digest });
+    const failing = w.managerWith({ admin: { ...w.fake.admin, setIcon: async () => { throw new Error('refused'); } } });
+    const r = await failing.runOnce({ action: 'update' });
+    assert.equal(r.outcome.result, 'done', JSON.stringify(r));
+    const c = await w.child(b.childId);
+    assert.equal(c.manifest_revision, 2);
+    assert.equal(c.icon_digest, null, 'the icon was not confirmed, so none is registered');
   } finally { await w.close(); }
 });
 

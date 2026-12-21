@@ -79,7 +79,7 @@ export function createFakeAdmin({ configToken = 'xoxe-fake-config', workspaceId 
       a.installed = grant;
       const botUserId = `U0BOT${String(n).padStart(3, '0')}`;
       const token = `xoxb-fake-${randomBytes(4).toString('hex')}`;
-      tokens.set(token, { appId: c.appId, teamId: grant.teamId, botUserId });
+      tokens.set(token, { appId: c.appId, teamId: grant.teamId, botUserId, botId: `B0${botUserId.slice(-4)}` });
       out = { ok: true, app_id: c.appId, team: { id: grant.teamId }, bot_user_id: botUserId, access_token: token, token_type: o.userToken ? 'user' : 'bot',
         scope: grant.scopes.join(','), is_enterprise_install: o.orgWide === true, authed_user: { id: grant.userId, ...(o.userToken ? { access_token: 'xoxp-fake', scope: 'identity.basic' } : {}) } };
     } else if (method === 'auth.revoke') {
@@ -90,7 +90,15 @@ export function createFakeAdmin({ configToken = 'xoxe-fake-config', workspaceId 
     } else if (method === 'auth.test') {
       const t = tokens.get(auth.replace(/^Bearer /, ''));
       if (!t) return reply({ ok: false, error: 'invalid_auth' });
-      out = { ok: true, team_id: t.teamId, user_id: t.botUserId, is_enterprise_install: false };
+      out = { ok: true, team_id: t.teamId, user_id: t.botUserId, bot_id: t.botId }; // a workspace bot's reply, as Slack documents it: no enterprise field
+    } else if (method === 'apps.uninstall') {
+      const t = tokens.get(auth.replace(/^Bearer /, ''));
+      if (!t) return reply({ ok: false, error: 'invalid_auth' });
+      const known = secrets.get(t.appId);
+      if (known?.clientId !== body.client_id || known?.clientSecret !== body.client_secret) return reply({ ok: false, error: 'bad_client_secret' });
+      for (const [k, v] of tokens) if (v.appId === t.appId) tokens.delete(k);
+      apps.get(t.appId).installed = false;
+      out = { ok: true };
     } else {
       return reply({ ok: false, error: 'unknown_method' });
     }
