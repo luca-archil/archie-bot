@@ -75,17 +75,17 @@ jobs:
           if [ "$dump_major" -lt "$server_major" ]; then echo "pg_dump $dump_major is older than the server's $server_major"; exit 1; fi
           docker exec "$app" test -f "/mnt/archil/backups/pre-${release:0:16}/complete.json"
       - name: Save the tested image for the publishing job
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/') && !contains(substring(github.ref, 19), '/')))
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/')))
         run: docker save archie-host:check -o archie-host.tar
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/') && !contains(substring(github.ref, 19), '/')))
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/')))
         with:
           name: archie-host-image
           path: archie-host.tar
           retention-days: 1
 
   publish:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/') && !contains(substring(github.ref, 19), '/')))
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/')))
     needs: image
     runs-on: ubuntu-latest
     permissions:
