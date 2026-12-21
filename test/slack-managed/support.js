@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
-const root = process.env.SLACK_MANAGED_ROOT ?? fileURLToPath(new URL('../..', import.meta.url));
+export const root = process.env.SLACK_MANAGED_ROOT ?? fileURLToPath(new URL('../..', import.meta.url));
 // A mistyped override must not pass by checking nothing.
 if (process.env.SLACK_MANAGED_ROOT && !existsSync(join(root, 'packages/slack'))) throw new Error(`SLACK_MANAGED_ROOT has no packages/slack: ${root}`);
 
