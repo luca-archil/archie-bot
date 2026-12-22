@@ -180,12 +180,14 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { origin, keeperOrigin };
   }
 
+  // Earlier attempts that this sealed record says were ended: a role of theirs that would not drop may still be there (switch-logins.js).
+  const settledIn = (value) => (value.endedSwitches ?? []).map(({ attempt }) => attempt);
   // Ends the logins of the recorded switch over the operator's own admin connection. Never throws: the old image comes back either way.
   async function endLogins(value, databaseUrl) {
     const { attempt, place } = value.loginSwitch;
     const about = { deployment: value.deployment, database: value.database, image: value.image, attempt };
     try {
-      const { ended } = await logins.end({ databaseUrl: databaseUrl ?? (await getDatabase(value)).connectionString, place, attempt });
+      const { ended } = await logins.end({ databaseUrl: databaseUrl ?? (await getDatabase(value)).connectionString, place, attempt, settled: settledIn(value) });
       return { complete: true, ended, ...about };
     } catch (error) {
       return { complete: false, reason: /^[A-Z][A-Z0-9_]{1,40}$/.test(String(error?.code ?? error?.reason)) ? error.code ?? error.reason : 'ERROR', ...about };
@@ -234,7 +236,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (fallback?.complete && value.loginSwitch.rehearsal === 'after-ready') {
       // The old image serves again. A start of the ended attempt that comes only now must be refused and leave no login.
       const { attempt, place } = value.loginSwitch;
-      fallback.lateStart = await (async () => logins.lateStart({ databaseUrl: (await getDatabase(value)).connectionString, place, attempt }))().then(() => 'refused', () => 'NOT-PROVEN');
+      fallback.lateStart = await (async () => logins.lateStart({ databaseUrl: (await getDatabase(value)).connectionString, place, attempt, settled: settledIn(value) }))().then(() => 'refused', () => 'NOT-PROVEN');
       // It may have made logins: the attempt stays open work, to be ended again.
       if (fallback.lateStart !== 'refused') {
         Object.assign(fallback, { complete: false, reason: 'LATE_START' });
@@ -300,7 +302,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (first) {
       if (app.imageId !== value.image) throw new HostingRefusal('PENDING_OPERATION', {}, 'The running image was started for no recorded attempt');
       const databaseUrl = (await getDatabase(value)).connectionString;
-      try { place = await logins.inspect({ databaseUrl }); } catch (error) {
+      try { place = await logins.inspect({ databaseUrl, settled: settledIn(value) }); } catch (error) {
         throw new HostingRefusal({ LOGINS_UNCLEAR: 'LOGINS_UNCLEAR', DATABASE_CHANGED: 'DATABASE_CHECK' }[error?.code] ?? 'DB_CONNECT', { cause: error }, 'The first switch needs the database before anything changes');
       }
     }
@@ -336,7 +338,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       let confirmed;
       if (first) {
         step = 'LOGINS_UNUSED';
-        confirmed = await logins.confirm({ databaseUrl: (await getDatabase(value)).connectionString, place: value.loginSwitch.place, attempt, wake: () => wakeWeb(origin) });
+        confirmed = await logins.confirm({ databaseUrl: (await getDatabase(value)).connectionString, place: value.loginSwitch.place, attempt, settled: settledIn(value), wake: () => wakeWeb(origin) });
       }
       if (rehearseFailure !== undefined) {
         // Test only: the candidate is healthy and serving. Whoever rehearses captures it, and then it is always rejected.

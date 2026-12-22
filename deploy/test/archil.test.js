@@ -563,6 +563,11 @@ test('first switch that fails: its logins are ended and that is recorded while t
   assert.equal(after.loginSwitch, undefined);
   assert.equal(after.endedSwitches.length, 1);
   assert.equal(after.endedSwitches[0].attempt, end.attempt);
+  // Every step of the next switch is told which attempts the sealed record says were ended.
+  const earlier = f.loginCalls.length;
+  await f.update().catch(() => {});
+  assert.ok(f.loginCalls.length > earlier + 1);
+  for (const call of f.loginCalls.slice(earlier)) assert.deepEqual(call.settled, [end.attempt], call.name);
   // A new try is a new attempt.
   f.healthy(null);
   await f.update();

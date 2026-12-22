@@ -31,15 +31,23 @@ async function identity(db) {
 }
 const same = (a, b) => ['system', 'oid', 'name', 'schema'].every((key) => typeof a?.[key] === 'string' && a[key] === b?.[key]);
 
-/** This attempt's logins. Throws when any other login here could be a launch's: one of another attempt, or one nothing accounts for. */
-async function ours(db, attempt) {
+/**
+ * This attempt's logins. Throws when any other login here could be a launch's: one of another attempt, or one nothing accounts for.
+ * The one exception is a role that would not drop: its attempt is among those the sealed record says were ended (settled), it cannot sign
+ * in, and the server shows no session of it. Being off alone is not enough, since turning a login off leaves its open sessions open.
+ */
+async function ours(db, attempt, settled = []) {
   const known = await recorded(db);
   const place = await placeOf(db);
   const { rows } = await db.query(`SELECT rolname, rolcanlogin, coalesce(shobj_description(oid, 'pg_authid'), '') AS note FROM pg_roles
     WHERE rolname ~ '^archie_(gateway|web|worker)_' OR starts_with(shobj_description(oid, 'pg_authid'), 'archie launch login ')`);
   for (const { rolname, rolcanlogin, note } of rows) {
     const login = known.find((l) => l.login === rolname);
-    if (login && (login.attempt === attempt || !rolcanlogin)) continue; // one that is already off is no way in
+    if (login && attempt !== undefined && login.attempt === attempt) continue;
+    if (login && !rolcanlogin && login.attempt !== undefined && settled.includes(login.attempt)) {
+      const { rows: [{ n }] } = await db.query('SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1', [rolname]);
+      if (n === 0) continue;
+    }
     // Roles belong to the whole server: another database's or schema's own login is not this deployment's business.
     const [, service, generation] = /^archie launch login \d+ .+ (gateway|web|worker) ([a-z0-9]{1,32}) (?:candidate|serving)(?: [0-9a-f]{32})?$/.exec(note) ?? [];
     if (!login && !note.startsWith(place) && !(attempt && note.endsWith(` ${attempt}`)) && service && rolname === `archie_${service}_${generation}`) continue;
@@ -69,15 +77,15 @@ export function createSwitchLogins({ limits = SWITCH_LIMITS, sleep = (ms) => new
 
   return {
     /** Before anything changes: the database answers, and no launch login is there but this attempt's (a resumed switch). */
-    inspect: ({ databaseUrl, place, attempt }) => on(databaseUrl, place, async (db, here) => { await ours(db, attempt); return here; }),
+    inspect: ({ databaseUrl, place, attempt, settled }) => on(databaseUrl, place, async (db, here) => { await ours(db, attempt, settled); return here; }),
 
     /**
      * The healthy candidate's programs use the logins of one launch of this attempt: one for each program, able to sign in, and web and
      * worker have a session on this database now. The gateway's session is reported and not required: it opens none without a chat
      * service, and drops it after 30 quiet seconds (packages/db). Web drops its own too, so wake() makes it read the database first.
      */
-    confirm: ({ databaseUrl, place, attempt, wake = async () => {} }) => on(databaseUrl, place, async (db) => {
-      const serving = (await ours(db, attempt)).filter((l) => l.state === 'serving');
+    confirm: ({ databaseUrl, place, attempt, settled, wake = async () => {} }) => on(databaseUrl, place, async (db) => {
+      const serving = (await ours(db, attempt, settled)).filter((l) => l.state === 'serving');
       const { rows } = await db.query('SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname = ANY ($1::text[])', [serving.map((l) => l.login)]);
       const enabled = serving.filter((l) => rows.some((r) => r.rolname === l.login));
       const { generation } = enabled[0] ?? {};
@@ -97,8 +105,8 @@ export function createSwitchLogins({ limits = SWITCH_LIMITS, sleep = (ms) => new
     }),
 
     /** Ends the attempt: fenced first, then no sign-in, no session, no role. Returns only when the server has shown there are none. */
-    end: ({ databaseUrl, place, attempt }) => on(databaseUrl, place, async (db) => {
-      const logins = await ours(db, attempt);
+    end: ({ databaseUrl, place, attempt, settled }) => on(databaseUrl, place, async (db) => {
+      const logins = await ours(db, attempt, settled);
       const names = logins.map((l) => l.login);
       const oids = (await db.query('SELECT oid::text FROM pg_roles WHERE rolname = ANY ($1::text[])', [names])).rows.map((r) => r.oid);
       await fence(db, attempt);
@@ -106,16 +114,21 @@ export function createSwitchLogins({ limits = SWITCH_LIMITS, sleep = (ms) => new
       const { rows: [left] } = await db.query(`SELECT (SELECT count(*)::int FROM pg_stat_activity WHERE usesysid::text = ANY ($1::text[])) AS sessions,
         (SELECT count(*)::int FROM pg_roles WHERE rolcanlogin AND rolname = ANY ($2::text[])) AS enabled`, [oids, names]);
       if (left.sessions || left.enabled || (await enabledOf(db, attempt))) throw refuse('LOGIN_SESSIONS', 'the logins of this switch did not all end');
+      await ours(db, attempt, settled); // and still nothing else here that the record does not account for
       return { ended: logins.length };
     }),
 
-    /** Rehearsal only: the login step of a start of this attempt, as the image runs it, must be refused and leave no login. */
-    async lateStart({ databaseUrl, place, attempt }) {
+    /** Rehearsal only: the login step of a start of this attempt, as the image runs it, must be refused and make no login. */
+    async lateStart({ databaseUrl, place, attempt, settled }) {
       let code;
-      const before = (db) => checked(db, place); // another database is refused before that step can change anything in it
+      let there = [];
+      const before = async (db) => {
+        await checked(db, place); // another database is refused before that step can change anything in it
+        there = (await ours(db, attempt, settled)).map((l) => l.login); // roles that would not drop
+      };
       try { await loginsOnStart({ adminUrl: operatorUrl(databaseUrl), attempt, before, limits: { ...limits, attempts: 1 }, log: () => {} }); } catch (error) { code = error?.code; }
-      const left = await on(databaseUrl, place, async (db) => (await ours(db, attempt)).length);
-      if (code !== 'LOGIN_FENCED' || left) throw refuse('LATE_START', 'a late start was not refused');
+      const made = await on(databaseUrl, place, async (db) => (await ours(db, attempt, settled)).some((l) => !there.includes(l.login)) || await enabledOf(db, attempt) > 0);
+      if (code !== 'LOGIN_FENCED' || made) throw refuse('LATE_START', 'a late start was not refused');
     },
   };
 }
