@@ -86,7 +86,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       if (!written) return lose('changed');
       let done;
       try {
-        // One routine call: the secret's row is locked (so a sweep or an unlink waits, and finds it active), the generation on record is still
+        // One routine call: the secret's row is locked (so a sweep waits, and finds it active), the generation on record is still
         // the one the database kept with the reservation, and the owner and bot still exist; only then is the app row written, this token made
         // active and the one it replaces retired. Anything else changed, and this save is undone.
         ({ rows: [done] } = await db.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7) AS n',

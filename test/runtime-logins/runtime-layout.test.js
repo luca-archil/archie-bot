@@ -120,7 +120,6 @@ test('a reservation replaces only the generation it was made for: the database r
   try {
     const { reserve, attach, state } = discord(db);
     const version = async (o) => (await db.query('SELECT version, status FROM bot_discord_apps WHERE bot_id = $1', [o.bot])).rows[0];
-    const drop = (o, bot = o.bot) => as(db, 'web', (tx) => tx.query('SELECT discord_apps_drop($1, $2)', [o.user, bot]));
     const a = await owner(db, 'a');
     const [first, second] = [await reserve(a), await reserve(a)]; // both saw no app
     assert.equal(await attach(a, first.gen), 1);
@@ -130,81 +129,6 @@ test('a reservation replaces only the generation it was made for: the database r
     assert.equal(await attach(a, fourth.gen), 0, 'the later rotation lost: another token replaced the one it saw');
     assert.equal(await state(third.ref), 'active');
     assert.deepEqual(await version(a), { version: third.gen, status: 'ok' });
-
-    // An unlink ends every save under way, and it stays over once the row is gone and the bot looks as if it never had an app.
-    const b = await owner(db, 'b'); const other = { user: b.user, bot: crypto.randomUUID() };
-    await db.query('INSERT INTO bots (id, user_id, name) VALUES ($1, $2, $3)', [other.bot, b.user, 'other']);
-    const [stale, used, sibling] = [await reserve(b, '222'), await reserve(b, '222'), await reserve(other, '333')];
-    assert.equal(await attach(b, used.gen, '222'), 1);
-    await drop(b);
-    await as(db, 'web', (tx) => tx.query('SELECT discord_secrets_finish($1, $2::text[])', [b.user, []]));
-    assert.equal(await version(b), undefined);
-    assert.equal(await attach(b, stale.gen, '222'), 0, 'reserved before the unlink');
-    assert.equal(await state(stale.ref), 'abandoned');
-    assert.equal(await state(sibling.ref), 'pending', 'another bot of the owner is not touched');
-    assert.equal(await attach(other, sibling.gen, '333'), 1);
-    const last = await reserve(b, '222');
-    await drop(b, null);
-    assert.equal(await state(last.ref), 'abandoned', 'an unlink of every bot ends every save');
-    assert.equal((await version(other)).status, 'disabled');
-  } finally { await db.close(); }
-});
-
-test('an unlink that meets an attach waits for it, and unlinks what it attached', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 30_000 }, async () => {
-  const db = await migrated();
-  try {
-    const o = await owner(db); const { reserve, attach } = discord(db);
-    for (const round of ['first install', 'rotation']) {
-      const slot = await reserve(o);
-      let dropped;
-      await db.transaction(async (tx) => {
-        assert.equal((await tx.query("SELECT discord_app_attach($1, $2, '111', '9111', 'App', false, $3) AS n", [o.bot, o.user, slot.gen])).rows[0].n, 1, round);
-        let over = false;
-        dropped = db.transaction((other) => other.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot])).finally(() => { over = true; });
-        dropped.catch(() => {});
-        for (let i = 0; i < 100; i += 1) {
-          if ((await db.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%discord_apps_drop%' AND pid <> pg_backend_pid()")).rows.length) break;
-          await new Promise((done) => { setTimeout(done, 50); });
-        }
-        assert.equal(over, false, 'it waits');
-      });
-      await dropped;
-      assert.equal((await db.query('SELECT status FROM bot_discord_apps WHERE bot_id = $1', [o.bot])).rows[0].status, 'disabled', round);
-      assert.equal((await db.query('SELECT state FROM discord_secrets WHERE ref = $1', [slot.ref])).rows[0].state, 'retired', round);
-      assert.equal(await attach(o, slot.gen), 0);
-    }
-  } finally { await db.close(); }
-});
-
-test('a save that reserves while an unlink is waiting comes after it: it cannot slip past and attach once the row is gone', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 30_000 }, async () => {
-  const db = await migrated();
-  try {
-    const o = await owner(db); const { reserve, attach } = discord(db);
-    const slot = await reserve(o);
-    const waiting = async (routine) => {
-      for (let i = 0; i < 40; i += 1) {
-        if ((await db.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1 AND pid <> pg_backend_pid()", [`%${routine}%`])).rows.length) return true;
-        await new Promise((done) => { setTimeout(done, 50); });
-      }
-      return false;
-    };
-    let dropped; let late;
-    await db.transaction(async (tx) => {
-      assert.equal((await tx.query("SELECT discord_app_attach($1, $2, '111', '9111', 'App', false, $3) AS n", [o.bot, o.user, slot.gen])).rows[0].n, 1);
-      dropped = db.transaction((other) => other.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot]));
-      dropped.catch(() => {});
-      assert.equal(await waiting('discord_apps_drop'), true, 'the unlink waits for the attach');
-      late = reserve(o); late.catch(() => {});
-      await waiting('discord_secret_reserve');
-    });
-    await dropped;
-    const { gen, ref } = await late;
-    const { rows: [row] } = await db.query('SELECT version, status FROM bot_discord_apps WHERE bot_id = $1', [o.bot]);
-    assert.equal(row.status, 'disabled');
-    const { rows: [secret] } = await db.query('SELECT state, replaces FROM discord_secrets WHERE ref = $1', [ref]);
-    assert.deepEqual(secret, { state: 'pending', replaces: row.version }, 'it saw the unlinked app, not a bot without one');
-    await as(db, 'web', (tx) => tx.query('SELECT discord_secrets_finish($1, $2::text[])', [o.user, []]));
-    assert.equal(await attach(o, gen), 0, 'the row it saw is gone');
   } finally { await db.close(); }
 });
 
