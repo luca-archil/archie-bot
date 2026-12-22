@@ -7,6 +7,9 @@
 // migration, not against losing the disk. Unsealed, like the database itself to anyone holding the Archil key.
 // What: database.dump, vault.json when there is a vault, and complete.json last. The marker carries the release, the
 // pending migrations, whether a dump was taken and its size: the operator reads only the marker (archil.js update).
+// Every start asks the database what is pending. A marker from an earlier start never stands in for a backup: while
+// migrations are pending, each start takes its own. When an earlier start of this release got through some of them, its
+// backup is the only copy from before the first one, so it stays and the new one goes next to it, in retry/.
 // If the backup fails, nothing is migrated: this throws, the process exits non-zero, health fails and update rolls back.
 // With nothing pending, or a database with no migrations applied yet (a new deployment: nothing to lose), no dump is
 // taken; the marker still says so, so the operator can tell "nothing to back up" from "skipped".
@@ -24,6 +27,7 @@ export const PRE_MIGRATION_WORST_CASE_MS = PRE_MIGRATION_LIMITS.connectTimeoutMs
 export const BACKUPS_FOLDER = 'backups';
 const RELEASE = /^[a-f0-9]{64}$/;
 const FOLDER = /^pre-[a-f0-9]{16}$/;
+const RETRY = 'retry';
 
 /** The folder a release's pre-migration backup is in, relative to the data disk's root. */
 export const preMigrationFolder = (release) => {
@@ -41,6 +45,17 @@ async function syncPath(path) {
 async function readJson(path) {
   try { return JSON.parse(await readFile(path, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return null; throw error; }
+}
+
+/** Whether folder holds this release's whole backup from before migrations that are applied by now. */
+async function holdsEarlierState(folder, marker, release, pending) {
+  if (marker?.release !== release || marker.dump !== true || !Array.isArray(marker.pending)) return false;
+  if (marker.pending.length <= pending.length || !pending.every((v) => marker.pending.includes(v))) return false;
+  const size = async (name) => {
+    try { return (await stat(join(folder, name))).size; } catch (error) { if (error.code === 'ENOENT') return 0; throw error; }
+  };
+  const dumpBytes = await size('database.dump');
+  return dumpBytes > 0 && dumpBytes === marker.dumpBytes && (marker.vault !== true || await size('vault.json') > 0);
 }
 
 async function readVault(path) {
@@ -70,7 +85,8 @@ async function expire(directory, keep) {
     if (!FOLDER.test(entry.name)) continue;
     const marker = await readJson(join(directory, entry.name, 'complete.json'));
     if (!marker) { await rm(join(directory, entry.name), { recursive: true, force: true }); continue; }
-    found.push({ name: entry.name, dump: marker.dump === true, at: Date.parse(marker.createdAt) || 0 });
+    const retry = await readJson(join(directory, entry.name, RETRY, 'complete.json'));
+    found.push({ name: entry.name, dump: marker.dump === true, at: Math.max(...[marker, retry].map((m) => Date.parse(m?.createdAt) || 0)) });
   }
   for (const dump of [true, false]) {
     const list = found.filter((f) => f.dump === dump).sort((a, b) => b.at - a.at);
@@ -79,7 +95,7 @@ async function expire(directory, keep) {
 }
 
 /**
- * @returns {Promise<object>} the marker written (or already there for this release)
+ * @returns {Promise<object>} the marker written, or the one already there when nothing is pending
  */
 export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, release, connect, appliedVersions, listMigrations,
   capture = capturePair, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, log = console.log }) {
@@ -87,8 +103,6 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
   if (!dataPath) throw new Error('ARCHIE_VAULT_FILE is not set: it names the data disk the pre-migration backup goes on');
   const directory = join(dataPath, BACKUPS_FOLDER);
   const folder = join(directory, preMigrationFolder(release));
-  const existing = await readJson(join(folder, 'complete.json'));
-  if (existing?.release === release) { log('start: pre-migration backup already taken for this release'); return existing; }
 
   let server = null;
   const applied = await bounded(limits.connectTimeoutMs + limits.checkTimeoutMs, 'pre-migration check', async () => {
@@ -102,6 +116,8 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
   });
   const done = new Set(applied);
   const pending = (await listMigrations()).map((m) => m.version).filter((v) => !done.has(v));
+  const existing = await readJson(join(folder, 'complete.json'));
+  if (!pending.length && existing?.release === release) { log('start: nothing pending, this release\'s backup marker stays'); return existing; }
 
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700); // mkdir's mode applies only when it creates the folder
@@ -135,9 +151,14 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
     await writeFile(join(staged, 'complete.json'), JSON.stringify(marker), { flag: 'wx', mode: 0o600 });
     await syncPath(join(staged, 'complete.json'));
     await syncPath(staged);
-    await rm(folder, { recursive: true, force: true }); // a folder without a valid marker for this release
-    await rename(staged, folder);
+    // Replaced only when it holds nothing older than what was just taken: no whole backup, or one of the same state.
+    const keep = await holdsEarlierState(folder, existing, release, pending);
+    const target = keep ? join(folder, RETRY) : folder;
+    await rm(target, { recursive: true, force: true });
+    await rename(staged, target);
+    if (keep) await syncPath(folder);
     await syncPath(directory);
+    if (keep) log('start: kept the backup from before this release\'s first migration');
     log(take ? `start: pre-migration backup taken (${pending.length} pending, ${dumpBytes} bytes)`
       : `start: no pre-migration backup needed (${pending.length ? 'new database' : 'nothing pending'})`);
     // Tidying never fails a start: the backup is already in place.
@@ -165,7 +186,7 @@ export const failureCode = (error) => [error?.reason, error?.code].find((c) => C
 /**
  * Leaves why a start stopped where the operator can read it (archil.js diagnose): failed.json next to the release's
  * marker, holding only the step, a code and a detail from fixed lists (hosting-reason.js). Never a message, an address
- * or SQL. A later backup for the release replaces the folder, and with it this file.
+ * or SQL. A later backup that replaces the folder removes this file with it.
  */
 export async function recordStartFailure({ dataPath, release, step, error, facts = null, clock = Date.now }) {
   if (!['backup', 'migrate'].includes(step)) throw new Error('Unknown start step');
