@@ -29,8 +29,9 @@ export function psqlEnv(databaseUrl) {
     PGDATABASE: decodeURIComponent(url.pathname.slice(1)),
     PGSSLMODE: sslMode,
     // libpq may try GSS encryption before TLS when the operator has Kerberos credentials: off for another machine, so
-    // the only way in is the TLS above.
-    ...(remote ? { PGSSLNEGOTIATION: 'direct', PGGSSENCMODE: 'disable' } : negotiation !== null ? { PGSSLNEGOTIATION: negotiation } : {}),
+    // the only way in is the TLS above. And no client certificate: libpq looks for one in HOME, and a HOME it may not
+    // enter stops the connection (the start gives root up but keeps HOME=/root). We sign in with a password only.
+    ...(remote ? { PGSSLNEGOTIATION: 'direct', PGGSSENCMODE: 'disable', PGSSLCERTMODE: 'disable' } : negotiation !== null ? { PGSSLNEGOTIATION: negotiation } : {}),
     ...(rootCert ? { PGSSLROOTCERT: rootCert } : {}),
   };
 }
@@ -55,7 +56,7 @@ const STDERR_CLASSES = [
   ['version-mismatch', /version mismatch/i],
   ['root-certificate', /root certificate/i],
   // TLS failures, finest first: each is a fixed class, and none of the text is kept. A bare "tls" is what is left.
-  ['client-cert', /client certificate|alert certificate required|could not (?:load|read) (?:SSL )?(?:certificate|private key)|private key file/i],
+  ['client-cert', /client certificate|alert certificate required|could not (?:load|read|open) (?:SSL )?(?:certificate|private key)|private key file/i],
   ['hostname', /does not match host name|certificate for .* does not match|hostname mismatch/i],
   ['cert-verify', /certificate verify failed|self[- ]signed|unable to get (?:local )?issuer|certificate has expired|unknown ca|bad certificate|unable to verify/i],
   ['alpn', /no application protocol|\balpn (?:negotiation|protocol|extension)|application protocol/i],
