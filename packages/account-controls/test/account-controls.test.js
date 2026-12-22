@@ -281,6 +281,33 @@ test('deletion waits for a launch and safely retries after a worker loses its cl
   assert.deepEqual(notices, ['Your archie account is gone.']);
 });
 
+test('a request to Archil that may still be carried out holds the account back until the machine is gone over once more, in the same try', async (t) => {
+  for (const clears of [true, false]) {
+    const f = await fixture(t);
+    await f.route(confirmation);
+    const calls = [];
+    const notices = [];
+    const remove = createDeleteAccount({
+      db: asWorker(f.db), vault: { async delete() {} },
+      provisioner: {
+        async settle() {},
+        async deleteUser(owner) { // the first leaves the lock's mark, as after an unclear answer; the second waited for it and clears it, or not
+          calls.push(owner);
+          const busy = calls.length === 1 || !clears;
+          await f.rows(`INSERT INTO user_locks (user_id, busy_id, busy_until) VALUES ($1, $2, now() + interval '2 minutes')
+            ON CONFLICT (user_id) DO UPDATE SET busy_id = excluded.busy_id, busy_until = excluded.busy_until`, [owner, busy ? crypto.randomUUID() : null]);
+        },
+      },
+      tell: async (_where, text) => { notices.push(text); },
+    });
+    await remove(await f.take(), claim);
+    assert.deepEqual(calls, [f.user, f.user]);
+    assert.equal(!await f.one('SELECT 1 FROM users WHERE id = $1', [f.user]), clears);
+    assert.deepEqual(notices, clears ? ['Your archie account is gone.'] : []);
+    if (!clears) assert.equal((await f.one("SELECT status FROM chores WHERE kind = 'delete_user'")).status, 'queued');
+  }
+});
+
 test('a quota with no reset time sends one notice until a probe succeeds', async (t) => {
   const f = await fixture(t);
   let now = Date.parse('2027-02-01T12:00:00Z');

@@ -107,7 +107,14 @@ export function createDeleteAccount({ db, provisioner, vault, discordVault = nul
       }
       await claim.check();
       // The only way an account ends (packages/db/src/runtime.js): no program can delete one itself.
-      const result = await inDatabase('account_deletion_finish');
+      let result = await inDatabase('account_deletion_finish');
+      if (result === 'resources' && provisioner) {
+        // Archil gave no clear answer to a request above, and a later try of it worked. The lock on the machine then says for two minutes that
+        // the first may still be carried out. Going over it once more waits for that and clears it, instead of leaving it to a try hours later.
+        await provisioner.deleteUser(job.user_id, { claim: claim.check });
+        await claim.check();
+        result = await inDatabase('account_deletion_finish');
+      }
       if (result === 'not_live') return;
       if (result === 'resources' && !provisioner) throw new Error('Provisioner unavailable for account deletion');
       if (result !== 'gone') throw new Error(`The account cannot go yet: ${result}`);
