@@ -39,6 +39,7 @@ export const REASONS = Object.freeze([
   'BACKUP_SNAPSHOT', // the read-only snapshot transaction for the dump failed
   'BACKUP_CREDENTIALS', // an active connection's key is not in the vault file, so the pair would not restore
   'PG_DUMP', // pg_dump did not complete
+  'BACKUP_SIZE', // the dump is larger than one write to the backups disk can take
   'BACKUP_VAULT_CHANGED', // the vault file changed while the dump was taken
   'BACKUP_WRITE', // the sealed dump, vault copy or completion mark could not be written to the backups disk
   'MIGRATE', // the migrations did not complete

@@ -1,20 +1,25 @@
 // Backup and restore for the hosted service. Since files reach the disk inside exec commands (disk-files.js), whose
 // text Archil may keep, the database dump is sealed before it leaves (AES-256-GCM, with a key derived from the backup
 // key and bound to the backup's name). vault.json is the vault file as it is, already sealed with ARCHIE_VAULT_KEY.
+// The dump and the SQL made from it stay in this process's memory and its pipes: never a file on the operator's machine.
 // The backup key is the settings' backupKey; a test rehearsal without one uses its ARCHIE_VAULT_KEY (backupKeyOf).
-import { createWriteStream } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { connect, migrateUp } from '@archie/db';
 import { CONNECT_TIMEOUT_MS, capturePair, step } from './backup-pair.js';
+import { MAX_FILE_BYTES } from './disk-files.js';
 import { HostingRefusal } from './hosting-reason.js';
+import { MemorySink } from './memory-sink.js';
 import { restorePair } from './restore-pair.js';
 import { vaultKeyBytes } from './archil-plan.js';
 
 const MAGIC = Buffer.from('archie-dump-v1\n');
 const SEALED = 'aes-256-gcm-v1';
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
+/** The largest dump that, once sealed, still fits in one write to the backups disk. */
+export const MAX_DUMP_BYTES = MAX_FILE_BYTES - MAGIC.length - IV_BYTES - TAG_BYTES;
+/** How long the client tools of one backup, or of one restore, may take together. */
+const TOOLS_TIMEOUT_MS = 10 * 60_000;
 
 function dumpKey(backupKey) {
   const raw = vaultKeyBytes(backupKey);
@@ -23,7 +28,7 @@ function dumpKey(backupKey) {
 }
 
 export function sealDump(backupKey, name, dump) {
-  const iv = randomBytes(12);
+  const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv('aes-256-gcm', dumpKey(backupKey), iv);
   cipher.setAAD(Buffer.from(`${name}/database.dump`));
   const body = Buffer.concat([cipher.update(dump), cipher.final()]);
@@ -79,11 +84,11 @@ async function optionalObject(disk, key) {
 const archiveName = () => new Date().toISOString().replace(/[:.]/g, '-');
 
 /**
- * @param {{ backupKey?: string|null, vaultKey?: string }} o  backupKey seals the dump (backupKeyOf). vaultKey: the
+ * @param {{ backupKey?: string|null, vaultKey?: string, maxDumpBytes?: number }} o  backupKey seals the dump (backupKeyOf). vaultKey: the
  *   settings' ARCHIE_VAULT_KEY, a test rehearsal's only; live keeps it in the Archil console, so there the vault file
- *   is copied and put back as it is, unopened.
+ *   is copied and put back as it is, unopened. maxDumpBytes: lower only in tests.
  */
-export function createMaintenance({ backupKey, vaultKey }) {
+export function createMaintenance({ backupKey, vaultKey, maxDumpBytes = MAX_DUMP_BYTES }) {
   // Only a key the vault was sealed with can check it: none live, where the operator never holds it.
   const checkVault = (vault) => { if (vaultKey !== undefined) checkVaultSealedWith(vaultKey, vault); };
   /** Before restore makes anything: the backup is complete, its dump opens with the backup key, and its vault with ARCHIE_VAULT_KEY if known. */
@@ -104,21 +109,24 @@ export function createMaintenance({ backupKey, vaultKey }) {
       dumpKey(backupKey); // refuse before taking a dump that couldn't be sealed
       // or one whose vault opens with another key than the settings'
       await step('BACKUP_VAULT_READ', async () => checkVault(await optionalObject(data, 'keys.json')));
-      const folder = await mkdtemp(join(tmpdir(), 'archie-update-'));
+      const name = archiveName();
+      const dump = new MemorySink(maxDumpBytes);
+      let vault;
       try {
-        const name = archiveName();
-        const dump = join(folder, 'database.dump');
-        const vault = await capturePair({
+        vault = await capturePair({
           // A vault that doesn't open with the settings' ARCHIE_VAULT_KEY (a test rehearsal's) is refused.
           databaseUrl, readVault: async () => { const v = await optionalObject(data, 'keys.json'); checkVault(v); return v; },
-          output: () => createWriteStream(dump, { mode: 0o600, flags: 'wx' }),
+          output: () => dump, signal: AbortSignal.timeout(TOOLS_TIMEOUT_MS),
         });
-        await step('BACKUP_WRITE', async () => {
-          await backups.putObject(`${name}/database.dump`, sealDump(backupKey, name, await readFile(dump)));
-          if (vault) await backups.putObject(`${name}/vault.json`, vault);
-          await backups.putObject(`${name}/complete.json`, Buffer.from(JSON.stringify({ vault: !!vault, dump: SEALED, keyCheck: keyCheck(backupKey, name) })));
-        });
-      } finally { await rm(folder, { recursive: true, force: true }); }
+      } catch (error) {
+        if (dump.overflowed) throw new HostingRefusal('BACKUP_SIZE', { cause: error }, 'The database dump is too large for the backups disk');
+        throw error;
+      }
+      await step('BACKUP_WRITE', async () => {
+        await backups.putObject(`${name}/database.dump`, sealDump(backupKey, name, dump.bytes()));
+        if (vault) await backups.putObject(`${name}/vault.json`, vault);
+        await backups.putObject(`${name}/complete.json`, Buffer.from(JSON.stringify({ vault: !!vault, dump: SEALED, keyCheck: keyCheck(backupKey, name) })));
+      });
     },
     async migrate(databaseUrl) {
       const db = await step('DB_CONNECT', () => connect(databaseUrl, { connectTimeoutMs: CONNECT_TIMEOUT_MS }));
@@ -129,7 +137,7 @@ export function createMaintenance({ backupKey, vaultKey }) {
       const { vault, dump } = await checkBackup({ backups, backup });
       await restorePair({
         databaseUrl, backup, dump, vault, readVault: () => optionalObject(data, 'keys.json'),
-        writeVault: (value) => data.putObject('keys.json', value),
+        writeVault: (value) => data.putObject('keys.json', value), signal: AbortSignal.timeout(TOOLS_TIMEOUT_MS),
       });
     },
   };
