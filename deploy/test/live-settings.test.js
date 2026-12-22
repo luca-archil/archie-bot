@@ -18,7 +18,9 @@ test('the example release settings file is complete and valid; main ships no liv
   assert.equal(liveSettingsProblem(settings), null);
   assert.deepEqual(Object.keys(settings).sort(), ['env', 'revision', 'version']);
   assert.deepEqual(Object.keys(settings.env).sort(), [...SETTING_NAMES].sort(), 'every name the loader knows is in it');
-  assert.equal(existsSync(new URL('../live-settings.json', import.meta.url)), false, 'a release branch adds the real file');
+  // Main has no live file; a release branch adds the real one, which must then be complete and valid.
+  const live = new URL('../live-settings.json', import.meta.url);
+  if (existsSync(live)) assert.equal(liveSettingsProblem(JSON.parse(readFileSync(live, 'utf8'))), null);
 });
 
 test('release settings: the file wins for plain settings, the environment alone holds secrets', () => {
@@ -99,7 +101,7 @@ test('the plan floor list is well formed', () => {
   assert.equal(new Set(PRE_LOADER_HOST_IMAGES).size, PRE_LOADER_HOST_IMAGES.length);
 });
 
-test('the real launcher stops a live start with no release file, and says why in codes only', () => {
+test('the real launcher stops a live start with no release file, and says why in codes only', { skip: existsSync(new URL('../live-settings.json', import.meta.url)) && 'a release branch carries its file' }, () => {
   const release = new URL('../release.js', import.meta.url).pathname;
   const run = spawnSync(process.execPath, [release, 'start', 'a'.repeat(64)], { env: { PATH: process.env.PATH, ARCHIE_PROBE: 'isolation', ARCHIE_VAULT_FILE: '/nonexistent/keys.json' }, encoding: 'utf8', timeout: 20000 });
   assert.notEqual(run.status, 0);
