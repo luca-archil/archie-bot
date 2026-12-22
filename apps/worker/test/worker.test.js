@@ -997,6 +997,20 @@ for (const on of ['slack', 'discord']) {
     assert.match(w.runs[0].raw, /^good news\n\n\(archie: you may react to the message above/, 'the bot is told how');
   });
 
+  test(`${on}: a bot that reached for an emoji not on the list: it reacts with the one it meant and posts no note about it`, async (t) => {
+    const { w, talk } = await begin(t, { bot: async ({ say }) => {
+      say('[react: wave]\nNot in list. Use smile');
+      return { reply: '[react: wave]\nNot in list. Use smile\n[react: smile]\nHey!' };
+    } });
+    const { who } = await w.person('notes');
+    await w.work();
+    const at = await talk.dm(who, 'hi');
+    await until(() => talk.texts(at).includes('Hey!'));
+    await idle();
+    assert.deepEqual(talk.texts(at), ['Hey!']);
+    assert.deepEqual(reacted(w).map(([, emoji]) => emoji), [on === 'slack' ? 'smile' : '😄']);
+  });
+
   test(`${on}: a reply of only a reaction shows the emoji, and a failed run reacts to nothing`, async (t) => {
     let n = 0;
     const { w, talk } = await begin(t, { bot: async () => (++n === 1 ? { reply: '[react: heart]' } : { status: 'failed', reason: 'error', reply: '[react: fire]' }) });
