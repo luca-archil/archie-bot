@@ -283,8 +283,10 @@ test('a test service made before the rehearsal marker refuses an image update be
   const f = await fixture(t);
   await f.makeLegacy().create({ source: image('a'), keeper: false });
   const before = f.updates.length;
+  const imports = f.calls.length;
   await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' }), { reason: 'RELEASE_SETTINGS' });
   assert.equal(f.updates.length, before);
+  assert.equal(f.calls.length, imports, 'no image import or any other write');
   assert.equal((await f.record.read()).image, image('a'));
 });
 

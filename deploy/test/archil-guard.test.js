@@ -147,7 +147,7 @@ function fixture(overrides = {}) {
     failOn: (write) => { failAt = write; },
     loseImagePoll() { loseImagePoll = true; },
     refuseDiskCreate() { refuseDiskCreate = true; },
-    create: () => deployment().controller.create({ ...cfg, env: { ARCHIL_API_KEY: cfg.runtimeApiKey } }),
+    create: () => deployment().controller.create({ ...cfg, env: { ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIE_SETTINGS: 'env' } }),
   };
 }
 
