@@ -16,7 +16,7 @@
 import { createWriteStream } from 'node:fs';
 import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { capturePair } from './backup-pair.js';
 import { failureDetail } from './hosting-reason.js';
 
@@ -28,6 +28,7 @@ export const BACKUPS_FOLDER = 'backups';
 const RELEASE = /^[a-f0-9]{64}$/;
 const FOLDER = /^pre-[a-f0-9]{16}$/;
 const RETRY = 'retry';
+const REPLACED = '.replaced-';
 
 /** The folder a release's pre-migration backup is in, relative to the data disk's root. */
 export const preMigrationFolder = (release) => {
@@ -56,6 +57,36 @@ async function holdsEarlierState(folder, marker, release, pending) {
   };
   const dumpBytes = await size('database.dump');
   return dumpBytes > 0 && dumpBytes === marker.dumpBytes && (marker.vault !== true || await size('vault.json') > 0);
+}
+
+/** Finishes or undoes a publish that was cut off in parent: the old backup goes back unless the new one is complete. */
+async function settle(parent) {
+  let entries;
+  try { entries = await readdir(parent); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  for (const name of entries.filter((n) => n.startsWith(REPLACED))) {
+    const [old, target] = [join(parent, name), join(parent, name.slice(REPLACED.length))];
+    if (!await readJson(join(target, 'complete.json')) && await readJson(join(old, 'complete.json'))) {
+      await rm(target, { recursive: true, force: true });
+      await rename(old, target);
+      await syncPath(parent);
+    } else await rm(old, { recursive: true, force: true });
+  }
+}
+
+/** Puts staged at target. What was there is only moved aside until the new backup is safely in place. */
+async function publish(staged, target, move) {
+  const parent = dirname(target);
+  const old = join(parent, `${REPLACED}${basename(target)}`);
+  await move(target, old).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+  try {
+    await move(staged, target);
+    await syncPath(parent);
+    if (parent !== dirname(staged)) await syncPath(dirname(staged));
+  } catch (error) {
+    await settle(parent).catch(() => {}); // if this fails too, the next start settles it
+    throw error;
+  }
+  await rm(old, { recursive: true, force: true }).catch(() => {}); // the next start clears what is left
 }
 
 async function readVault(path) {
@@ -98,11 +129,13 @@ async function expire(directory, keep) {
  * @returns {Promise<object>} the marker written, or the one already there when nothing is pending
  */
 export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, release, connect, appliedVersions, listMigrations,
-  capture = capturePair, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, log = console.log }) {
+  capture = capturePair, move = rename, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, log = console.log }) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   if (!dataPath) throw new Error('ARCHIE_VAULT_FILE is not set: it names the data disk the pre-migration backup goes on');
   const directory = join(dataPath, BACKUPS_FOLDER);
   const folder = join(directory, preMigrationFolder(release));
+  await settle(directory);
+  await settle(folder);
 
   let server = null;
   const applied = await bounded(limits.connectTimeoutMs + limits.checkTimeoutMs, 'pre-migration check', async () => {
@@ -153,12 +186,11 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
     await syncPath(staged);
     // Replaced only when it holds nothing older than what was just taken: no whole backup, or one of the same state.
     const keep = await holdsEarlierState(folder, existing, release, pending);
-    const target = keep ? join(folder, RETRY) : folder;
-    await rm(target, { recursive: true, force: true });
-    await rename(staged, target);
-    if (keep) await syncPath(folder);
-    await syncPath(directory);
-    if (keep) log('start: kept the backup from before this release\'s first migration');
+    await publish(staged, keep ? join(folder, RETRY) : folder, move);
+    if (keep) {
+      await rm(join(folder, 'failed.json'), { force: true }).catch(() => {}); // an earlier try's, as when the folder is replaced
+      log('start: kept the backup from before this release\'s first migration');
+    }
     log(take ? `start: pre-migration backup taken (${pending.length} pending, ${dumpBytes} bytes)`
       : `start: no pre-migration backup needed (${pending.length ? 'new database' : 'nothing pending'})`);
     // Tidying never fails a start: the backup is already in place.
@@ -186,7 +218,7 @@ export const failureCode = (error) => [error?.reason, error?.code].find((c) => C
 /**
  * Leaves why a start stopped where the operator can read it (archil.js diagnose): failed.json next to the release's
  * marker, holding only the step, a code and a detail from fixed lists (hosting-reason.js). Never a message, an address
- * or SQL. A later backup that replaces the folder removes this file with it.
+ * or SQL. The release's next backup removes it.
  */
 export async function recordStartFailure({ dataPath, release, step, error, facts = null, clock = Date.now }) {
   if (!['backup', 'migrate'].includes(step)) throw new Error('Unknown start step');

@@ -4,7 +4,7 @@ import { FACTS_PATTERN } from '../pg-tls-facts.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -214,6 +214,47 @@ test('release.js migrates nothing when the backup fails, and prints no connectio
     'start: Pre-migration backup failed (ECONNREFUSED); nothing was migrated',
   ]);
   assert.doesNotMatch(lines.join('\n'), /pw-secret|127\.0\.0\.1/);
+});
+
+test('a backup that can not be put in place, or a crash while it is, never costs the one before it', async (t) => {
+  const eio = () => Object.assign(new Error('disk'), { code: 'EIO' });
+  const partly = async () => ['0001', '0002'];
+  // The same state again (the release's folder is replaced), and a second retry after part of the migrations (retry/ is).
+  for (const path of [[], ['retry']]) {
+    const f = await fixture(t);
+    const folder = join(f.backups, preMigrationFolder(release('a')));
+    const at = join(folder, ...path);
+    await f.run({ appliedVersions: async () => ['0001'], capture: writes('first') });
+    const again = (text, over) => f.run({ appliedVersions: path.length ? partly : async () => ['0001'], capture: writes(text), ...over });
+    if (path.length) await again('good');
+    const good = path.length ? 'good' : 'first';
+    const intact = async (what) => {
+      assert.equal(await dumpAt(f, ...path), good, what);
+      if (path.length) assert.equal(await dumpAt(f), 'first', what);
+      assert.ok(JSON.parse(await readFile(join(at, 'complete.json'), 'utf8')).dump, what);
+    };
+    for (const failing of [1, 2]) {
+      let n = 0;
+      await assert.rejects(again('new', { move: async (from, to) => { if (++n === failing) throw eio(); await rename(from, to); } }), { code: 'EIO' });
+      await intact(`rename ${failing} failed`);
+      assert.deepEqual((await readdir(f.backups)).filter((name) => name.startsWith('.')), []);
+    }
+    // Cut off between the two renames; the start after it also fails, with and without a failed.json in the way.
+    const aside = join(at, '..', `.replaced-${path[0] ?? preMigrationFolder(release('a'))}`);
+    for (const note of [false, true]) {
+      await rename(at, aside);
+      if (note) { await mkdir(at); await writeFile(join(at, 'failed.json'), '{}'); }
+      await assert.rejects(again('', { connect: async () => { throw eio(); } }), { code: 'EIO' });
+      await intact('cut off');
+    }
+    // Cut off after the second rename: the new one is complete, so the old one goes.
+    await cp(at, aside, { recursive: true });
+    await recordStartFailure({ dataPath: f.dataPath, release: release('a'), step: 'migrate', error: eio() });
+    await again('new');
+    assert.equal(await dumpAt(f, ...path), 'new');
+    assert.deepEqual((await readdir(folder)).sort(), ['complete.json', 'database.dump', ...path, 'vault.json']);
+    assert.deepEqual(await readdir(f.backups), [preMigrationFolder(release('a'))]);
+  }
 });
 
 test('release.js migrates nothing on a retry whose backup fails, whatever marker is there', { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
