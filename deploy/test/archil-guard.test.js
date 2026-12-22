@@ -470,7 +470,7 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
       async readFile(id, key) {
         read.push([id, key]);
         const app = [...f.services.values()].find(({ name }) => name === f.names.app);
-        return Buffer.from(JSON.stringify({ release: app.command[3], pending: ['0042'], dump: true, dumpBytes: 4096, vault: true, logins: 'program' }));
+        return Buffer.from(JSON.stringify({ release: app.command[3], pending: ['0042'], dump: true, dumpBytes: 4096, vault: true, logins: 'program', discordKey: 'absent' }));
       },
     } });
   const read = [];

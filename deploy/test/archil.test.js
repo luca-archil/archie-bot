@@ -26,6 +26,7 @@ async function fixture(t) {
   let markerMode = 'backed-up';
   let markerSettings = 'env';
   let markerLogins = 'program';
+  let markerDiscordKey = 'absent';
   let failCreate = false;
   let failSwitch = false;
   let healthyImage;
@@ -148,7 +149,7 @@ async function fixture(t) {
       if (ok && markerMode !== 'none' && !markers.has(preMigrationMarkerKey(expectedRelease))) {
         const pending = markerMode === 'nothing-pending' ? [] : ['0042'];
         const dump = markerMode === 'backed-up';
-        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: markerMode === 'other-release' ? 'd'.repeat(64) : expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false, ...(markerLogins ? { logins: markerLogins } : {}), settings: markerSettings }));
+        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: markerMode === 'other-release' ? 'd'.repeat(64) : expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false, ...(markerDiscordKey ? { discordKey: markerDiscordKey } : {}), ...(markerLogins ? { logins: markerLogins } : {}), settings: markerSettings }));
       }
       return ok;
     },
@@ -166,7 +167,7 @@ async function fixture(t) {
     return { ...deployment, create: (options) => deployment.create(options.releaseRevision === undefined && !legacy ? { ...options, env: { ...options.env, ARCHIE_SETTINGS: 'env' } } : options) };
   };
   return { failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
-    unlabelled, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
+    unlabelled, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, markerDiscordKey: (value) => { markerDiscordKey = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
 test('creation resumes from recorded IDs and keeps keeper settings and the record free of secrets', async (t) => {
@@ -377,6 +378,27 @@ test('update reads only the new release\'s marker and rolls back when migrations
       assert.equal(f.services.get('svc-archie').imageId, image('a'), mode);
     }
     assert.deepEqual(f.calls.filter((c) => c.startsWith('read:')), ['read:complete.json'], mode);
+  }
+});
+
+test('a release is accepted only when its image says that the service has no Discord key', async (t) => {
+  for (const said of ['present', undefined, 'unknown', true]) {
+    const f = await fixture(t);
+    await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
+    f.markerDiscordKey(said);
+    const release = { source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 };
+    const error = await f.make().update(release).catch((e) => e);
+    assert.equal(error.reason, 'DISCORD_KEY_PRESENT', String(said));
+    assert.equal(describeFailure(error), 'Reason: DISCORD_KEY_PRESENT');
+    const kept = await f.record.read();
+    assert.equal(kept.image, image('a'));
+    assert.equal(kept.settingsRevision, 1);
+    assert.equal(f.services.get('svc-archie').imageId, image('a'));
+    // With the key gone the same release goes in.
+    f.markers.clear();
+    f.markerDiscordKey('absent');
+    await f.make().update(release);
+    assert.equal((await f.record.read()).image, image('b'));
   }
 });
 

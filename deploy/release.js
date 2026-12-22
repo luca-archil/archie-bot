@@ -111,7 +111,8 @@ if (entry === 'start') {
     };
     const steps = async () => {
     try {
-      await preMigrationBackup({ databaseUrl: process.env.DATABASE_URL, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, dumpMajor, log });
+      await preMigrationBackup({ databaseUrl: process.env.DATABASE_URL, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, dumpMajor, log,
+        discordKey: process.env.ARCHIE_DISCORD_KEY === undefined ? 'absent' : 'present' });
     } catch (error) {
       throw await stopped('backup', error, 'Pre-migration backup failed');
     }

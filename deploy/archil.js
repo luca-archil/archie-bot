@@ -45,6 +45,9 @@ function saysProgramLogins(bytes) {
   try { return JSON.parse(Buffer.from(bytes).toString('utf8')).logins === 'program'; } catch { return false; }
 }
 
+/** Whether the started image says that its environment has no ARCHIE_DISCORD_KEY. One that doesn't say is not taken as absent. */
+const saysNoDiscordKey = (marker) => marker.discordKey === 'absent';
+
 export function checkPreMigrationMarker(bytes, release, settings) {
   const marker = JSON.parse(Buffer.from(bytes).toString('utf8'));
   if (marker?.release !== release || !Array.isArray(marker.pending)) throw new Error('Pre-migration marker is not this release\'s');
@@ -332,9 +335,13 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       step = 'MARKER_MISSING';
       const marker = await data.getObject(preMigrationMarkerKey(revision(value.replacementImage, 'app')));
       step = 'MARKER_INVALID';
-      checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'), releaseRevision === undefined ? undefined : releaseSettings);
+      const checked = checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'), releaseRevision === undefined ? undefined : releaseSettings);
       step = 'LOGINS_MISSING';
       if (!saysProgramLogins(marker)) throw new Error('The image does not give each program its own database login');
+      // Own Discord apps open with this key, so it goes in by its own signed step, only after a release is accepted without it. Archil's
+      // reads don't return a service's environment: the image is the only one that can say.
+      step = 'DISCORD_KEY_PRESENT';
+      if (releaseRevision !== undefined && !saysNoDiscordKey(checked)) throw new Error('The service has ARCHIE_DISCORD_KEY, or the image does not say');
       let confirmed;
       if (first) {
         step = 'LOGINS_UNUSED';

@@ -207,7 +207,7 @@ jobs:
           for line in 'start: pre-migration backup taken \([1-9][0-9]* pending, [1-9][0-9]* bytes\)$' 'start: database schema up to date, applied 0016'; do
             grep -qE "$line" <<<"$lines" || fail "separate users: the day log is missing: $line" app
           done
-          sudo jq -e '.dump == true and .dumpBytes > 0' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail 'separate users: no backup' app
+          sudo jq -e '.dump == true and .dumpBytes > 0 and .discordKey == "absent"' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail 'separate users: no backup, or no word that there is no Discord key' app
           echo 'ok: separate users, backup and migration lines in the day log'
       - name: Each program on its own database login, with and without separate users
         # On one disk and database: separate users off, on, off again. The server asks for passwords (SCRAM) and logs every statement.
@@ -227,15 +227,18 @@ jobs:
           export DATABASE_URL ARCHIE_VAULT_KEY ARCHIE_DISCORD_KEY
           release=$(printf 'c%.0s' {1..64}); earlier=none
           sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
-          for users in off on off; do
-            echo "separate users $users"
-            docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY -e ARCHIE_DISCORD_KEY -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users \
+          # The last start has no Discord key: the operator can't read the environment, so the marker of the same release must say so anew.
+          for run in off:present on:present off:absent; do
+            users=${run%:*}; said=${run#*:}; key=(); [ $said = absent ] || key=(-e ARCHIE_DISCORD_KEY)
+            echo "separate users $users, Discord key $said"
+            docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY "${key[@]}" -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users \
               -e SLACK_APP_ID=A0TEST -e SLACK_TEAM_ID=T0TEST -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up \
               -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
               -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" >/dev/null
             address=$(docker port app 8080/tcp); healthy=no
             for attempt in {1..45}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && { healthy=yes; break; }; sleep 1; done
             [ $healthy = yes ] || fail "did not start with separate users $users"
+            sudo jq -e --arg said "$said" '.discordKey == $said' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail "the marker does not say that the Discord key is $said"
             # The server's side: three logins, all in use, no session of the admin's, and none left of the launch before.
             logins=$(sql "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'archie%' ORDER BY 1")
             [ "$(sed -E 's/_[0-9a-f]{16}$//' <<<"$logins" | xargs)" = 'archie_gateway archie_web archie_worker' ] || fail "not one login each: $logins"
