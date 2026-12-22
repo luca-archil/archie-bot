@@ -23,6 +23,78 @@ BEGIN
 END
 $f$;
 
+-- As it was in 0006, but it names the columns it takes: whole rows would need a right on every column, those to come too.
+CREATE OR REPLACE FUNCTION change_wake_trigger(
+  owner_id uuid, request_key text, action text, wake_kind text, target_id uuid,
+  next_due timestamptz, expected_due timestamptz, wake_spec jsonb, created timestamptz
+) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE
+  selected record;
+  answer jsonb;
+  cancelled integer;
+BEGIN
+  IF request_key IS NOT NULL THEN
+    INSERT INTO wake_command_results (user_id, request_id) VALUES (owner_id, request_key)
+      ON CONFLICT DO NOTHING;
+    IF NOT FOUND THEN
+      RETURN (SELECT result FROM wake_command_results WHERE user_id = owner_id AND request_id = request_key);
+    END IF;
+  END IF;
+
+  IF action = 'add' THEN
+    INSERT INTO triggers (bot_id, kind, spec, next_run_at, created_at)
+      SELECT b.id, wake_kind, wake_spec, next_due, created
+      FROM bots b WHERE b.id = target_id AND b.user_id = owner_id AND b.deleted_at IS NULL
+      RETURNING id, bot_id, kind, spec, enabled, next_run_at INTO selected;
+  ELSE
+    SELECT t.id, t.bot_id, t.kind, t.spec, t.enabled, t.next_run_at INTO selected FROM triggers t JOIN bots b ON b.id = t.bot_id
+      WHERE t.id = target_id AND t.kind = wake_kind AND b.user_id = owner_id AND b.deleted_at IS NULL
+      FOR UPDATE OF t;
+    IF FOUND THEN
+      IF action IN ('pause', 'delete') THEN
+        WITH affected AS (
+          UPDATE runs SET wake_state = 'cancelled',
+            status = CASE WHEN wake_state = 'dispatched' THEN status ELSE 'cancelled' END,
+            finished_at = CASE WHEN wake_state = 'dispatched' THEN finished_at ELSE now() END,
+            claim_id = CASE WHEN wake_state = 'dispatched' THEN claim_id END,
+            lease_until = CASE WHEN wake_state = 'dispatched' THEN lease_until END
+            WHERE trigger_id = selected.id AND status IN ('queued', 'running') AND wake_state IS DISTINCT FROM 'cancelled'
+            RETURNING status
+        )
+        SELECT count(*) INTO cancelled FROM affected WHERE status = 'cancelled';
+        IF action = 'delete' THEN
+          DELETE FROM triggers WHERE id = selected.id;
+        ELSE
+          UPDATE triggers SET enabled = false, watch_claim = NULL,
+            next_run_at = CASE WHEN selected.kind = 'task' AND cancelled > 0 AND selected.next_run_at IS NULL
+              THEN (selected.spec->>'due')::timestamptz ELSE selected.next_run_at END
+            WHERE id = selected.id RETURNING id, bot_id, kind, spec, enabled, next_run_at INTO selected;
+        END IF;
+      ELSIF action = 'resume' AND NOT selected.enabled THEN
+        IF selected.kind = 'task' AND selected.next_run_at IS NULL THEN
+          answer := jsonb_build_object('error', 'task_fired');
+        ELSIF next_due IS NOT NULL AND selected.next_run_at IS NOT DISTINCT FROM expected_due THEN
+          UPDATE triggers SET enabled = true, next_run_at = next_due
+            WHERE id = selected.id RETURNING id, bot_id, kind, spec, enabled, next_run_at INTO selected;
+        ELSE
+          selected.id := NULL;
+        END IF;
+      END IF;
+    END IF;
+  END IF;
+
+  IF answer IS NULL AND selected.id IS NOT NULL THEN
+    answer := jsonb_build_object('id', selected.id, 'botId', selected.bot_id, 'kind', selected.kind,
+      'spec', selected.spec, 'enabled', selected.enabled, 'nextRunAt', selected.next_run_at);
+  END IF;
+  IF request_key IS NOT NULL THEN
+    UPDATE wake_command_results SET result = CASE WHEN answer ? 'id' THEN jsonb_build_object('id', answer->'id') ELSE answer END
+      WHERE user_id = owner_id AND request_id = request_key;
+  END IF;
+  RETURN answer;
+END;
+$$;
+
 DO $layout$
 DECLARE
   s text := current_schema();
@@ -56,7 +128,7 @@ BEGIN
   EXECUTE format('GRANT SELECT (user_id, surface, workspace_id, external_user_id, channel_id, app, verif) ON %I.%I TO %I', s, 'owner_dms', 'archie_gateway');
   EXECUTE format('GRANT SELECT (expires_at) ON %I.%I TO %I', s, 'connect_links', 'archie_gateway');
   EXECUTE format('GRANT SELECT (id, claim, session, resuming_ms) ON %I.%I TO %I', s, 'live_sessions', 'archie_gateway');
-  EXECUTE format('GRANT SELECT ON %I.%I TO %I', s, 'triggers', 'archie_gateway');
+  EXECUTE format('GRANT SELECT (id, bot_id, kind, spec, enabled, next_run_at, created_at) ON %I.%I TO %I', s, 'triggers', 'archie_gateway');
   EXECUTE format('GRANT SELECT (user_id, request_id, result) ON %I.%I TO %I', s, 'wake_command_results', 'archie_gateway');
   EXECUTE format('GRANT SELECT (id, user_id, bot_id, status, text, fingerprint, created_at, decided_at) ON %I.%I TO %I', s, 'profile_facts', 'archie_gateway');
   EXECUTE format('GRANT SELECT (user_id, rev, removed_rev, saved_facts, saved_bytes) ON %I.%I TO %I', s, 'profiles', 'archie_gateway');

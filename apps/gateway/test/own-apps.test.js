@@ -84,9 +84,10 @@ test('a token Discord refuses marks the app broken, stops it, and tells the owne
   const m = w.manager();
   t.after(() => m.stop());
   await m.tick();
-  w.made[0].live.onHopeless(4004);
-  await new Promise((r) => { setTimeout(r, 100); });
-  const { rows: [row] } = await db.query('SELECT status, told FROM bot_discord_apps WHERE bot_id = $1', [w.bot.id]);
+  w.made[0].live.onHopeless(4004); // does its work on its own: wait until all of it is there
+  const look = async () => (await db.query('SELECT status, told FROM bot_discord_apps WHERE bot_id = $1', [w.bot.id])).rows[0];
+  let row = await look();
+  for (const end = Date.now() + 15_000; !(row.told && w.dms.length) && Date.now() < end; row = await look()) await new Promise((r) => { setTimeout(r, 10); });
   assert.deepEqual(row, { status: 'broken', told: true });
   assert.equal(w.surfaces[`discord:${w.appId}`], undefined);
   assert.equal(w.dms.length, 1);

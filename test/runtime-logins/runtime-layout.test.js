@@ -6,6 +6,7 @@ import { RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtime
 import { tokenName } from '@archie/discord';
 import { createConnectLink } from '../../apps/web/src/access.js';
 import { createApprovals } from '@archie/connectors';
+import { createTriggerStore } from '@archie/triggers';
 import { asService, openTestDb } from '../../packages/db/test/helpers.js';
 
 const migrated = async () => { const db = await openTestDb(); await migrateUp(db); return db; };
@@ -40,10 +41,10 @@ const readable = async (db, role) => {
     WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f') GROUP BY 1`, [role]);
   return Object.fromEntries(rows.filter((r) => r.cols).map((r) => [r.t, r.cols.length === r.n ? '*' : r.cols]));
 };
-// '*' above also when every column is named one by one.
+// '*' above when it can read every column there is.
 const named = async (db) => Object.fromEntries(await Promise.all(Object.entries(GATEWAY_READS).map(async ([t, cols]) => {
   const { rows } = await db.query('SELECT attname::text AS c FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped', [t]);
-  return [t, cols === '*' || cols.length === rows.length ? '*' : [...cols].sort()];
+  return [t, cols.length === rows.length ? '*' : [...cols].sort()];
 })));
 
 test('the gateway reads the tables and columns on its list and nothing else; a new table or column is not readable, whatever new tables would be given', async () => {
@@ -60,9 +61,20 @@ test('the gateway reads the tables and columns on its list and nothing else; a n
       await db.query(`SELECT ${column} FROM ${table}`); // it exists
       await denied(as(db, 'gateway', (tx) => tx.query(`SELECT ${column} FROM ${table}`)));
     }
-    await db.exec("CREATE TABLE brand_new (id int, secret text); INSERT INTO brand_new VALUES (1, 'x'); ALTER TABLE runs ADD COLUMN brand_new text");
+    await db.exec("CREATE TABLE brand_new (id int, secret text); INSERT INTO brand_new VALUES (1, 'x')");
+    for (const table of Object.keys(GATEWAY_READS)) { // a column that comes later, on every table of the list
+      await db.exec(`ALTER TABLE ${table} ADD COLUMN brand_new text`);
+      await denied(as(db, 'gateway', (tx) => tx.query(`SELECT brand_new FROM ${table}`)), table);
+      await denied(as(db, 'gateway', (tx) => tx.query(`SELECT * FROM ${table}`)), table);
+    }
+    // Schedules are still made and changed, by a routine that names its columns.
+    const { user, bot } = await owner(db);
+    const store = createTriggerStore(asService(db, 'gateway'));
+    const made = await store.create(user, bot, 'schedule', { when: 'every 3h', prompt: 'look' });
+    assert.equal((await store.pause(user, 'schedule', made.id)).enabled, false);
+    assert.equal((await store.resume(user, 'schedule', made.id)).enabled, true);
+    assert.equal(await store.remove(user, 'schedule', made.id), true);
     await denied(as(db, 'gateway', (tx) => tx.query('SELECT id FROM brand_new')));
-    await denied(as(db, 'gateway', (tx) => tx.query('SELECT brand_new FROM runs')));
 
     // A database where everything was open: the wide reads of before, a right of PUBLIC, one on a column, and defaults for tables to come.
     await db.exec(`GRANT SELECT ON ALL TABLES IN SCHEMA ${db.schema} TO ${role}; GRANT SELECT ON brand_new TO PUBLIC; GRANT SELECT (token_hash) ON connect_links TO ${role};
@@ -79,12 +91,17 @@ test('undoing 0028 gives the gateway its earlier reads back, and doing it again 
   const db = await migrated();
   const role = RUNTIME_ROLES.gateway;
   try {
-    const now = await readable(db, role);
+    const wakes = async () => (await db.query("SELECT prosrc FROM pg_proc WHERE proname = 'change_wake_trigger' AND pronamespace = current_schema()::regnamespace")).rows[0].prosrc;
+    const first = readFileSync(new URL('../../packages/db/migrations/0006_wakes.up.sql', import.meta.url), 'utf8');
+    const [now, routine] = [await readable(db, role), await wakes()];
+    assert.doesNotMatch(routine, /\.\*|RETURNING \*|ROWTYPE/);
     await migrateDown(db, { steps: (await listMigrations()).filter((m) => m.version >= '0028').length });
     const before = await readable(db, role);
     assert.equal(before.tool_approvals, '*');
     assert.equal(before.web_sessions, undefined);
+    assert.ok(first.includes(await wakes()), 'the wake routine is the one of 0006 again');
     await migrateUp(db);
+    assert.equal(await wakes(), routine);
     assert.deepEqual(await readable(db, role), now);
   } finally { await db.close(); }
 });

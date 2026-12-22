@@ -30,6 +30,8 @@ const GRANTS = {
 // A table or column that is not here is not readable, so a new one is not until somebody writes it down. It has none of the approval or
 // grant tables (a press goes through tool_approval_press), no connection, session, secret or usage table, no hash of a sign-in link and
 // nothing of a run's text. PostgreSQL also wants SELECT on a column that only appears in a WHERE, a SET or an ON CONFLICT.
+// The defaults for new tables that the layout takes back are those of this schema, set by the role that applies it. Nothing here sets others;
+// on a database set up elsewhere, look first for defaults without a schema or of another creator (pg_default_acl).
 const READS = {
   gateway: {
     users: ['id', 'claude_signed_in', 'login_expired_at', 'sandbox_id', 'deleting_at', 'time_zone'],
@@ -42,7 +44,7 @@ const READS = {
     owner_dms: ['user_id', 'surface', 'workspace_id', 'external_user_id', 'channel_id', 'app', 'verif'],
     connect_links: ['expires_at'],
     live_sessions: ['id', 'claim', 'session', 'resuming_ms'],
-    triggers: '*', // change_wake_trigger takes whole rows
+    triggers: ['id', 'bot_id', 'kind', 'spec', 'enabled', 'next_run_at', 'created_at'],
     wake_command_results: ['user_id', 'request_id', 'result'],
     profile_facts: ['id', 'user_id', 'bot_id', 'status', 'text', 'fingerprint', 'created_at', 'decided_at'],
     profiles: ['user_id', 'rev', 'removed_rev', 'saved_facts', 'saved_bytes'],
@@ -60,7 +62,7 @@ const COLUMN_UPDATES = { gateway: { users: ['created_at'] }, web: {}, worker: {}
 // Sequences a trigger on a table the program writes takes a value from. Never discord_app_generation: only the routines below take one.
 const SEQUENCE_USAGE = { web: ['connections_gen_seq', 'bot_connections_gen_seq'], worker: ['connections_gen_seq', 'bot_connections_gen_seq'], gateway: [] };
 
-/** What the gateway may read: table -> its columns, or '*'. Nothing else. */
+/** What the gateway may read: table -> its columns, always by name. Nothing else. */
 export const GATEWAY_READS = Object.freeze(READS.gateway);
 
 /** Tables each program may INSERT, UPDATE or DELETE on (some by named column only). */
@@ -124,7 +126,7 @@ export function runtimeLayoutSql() {
     const role = lit(RUNTIME_ROLES[service]);
     lines.push(`  EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', s, ${role});`);
     for (const [table, columns] of Object.entries(READS[service] ?? {})) {
-      lines.push(`  EXECUTE format('GRANT SELECT${columns === '*' ? '' : ` (${columns.join(', ')})`} ON %I.%I TO %I', s, ${lit(table)}, ${role});`);
+      lines.push(`  EXECUTE format('GRANT SELECT (${columns.join(', ')}) ON %I.%I TO %I', s, ${lit(table)}, ${role});`);
     }
     if (!READS[service]) {
       lines.push(`  FOR t IN SELECT c.relname FROM pg_class c WHERE c.relnamespace = s::regnamespace AND c.relkind IN ('r', 'p') AND c.relname NOT LIKE 'slack\\_managed\\_%' AND c.relname <> ALL (ARRAY[${NO_READ[service].map(lit).join(', ')}]::text[]) LOOP`);
