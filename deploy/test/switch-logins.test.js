@@ -13,7 +13,6 @@ import { createSwitchLogins, operatorUrl } from '../switch-logins.js';
 
 const testDb = process.env.TEST_DATABASE_URL;
 const real = { skip: !testDb && 'needs TEST_DATABASE_URL (a real server)', timeout: 60_000 };
-const SERVICES = ['gateway', 'web', 'worker'];
 const quiet = () => {};
 const startLimits = { attempts: 1, connectTimeoutMs: 10_000, workTimeoutMs: 20_000, closeTimeoutMs: 2000, waitMs: 0 };
 const limits = { ...startLimits, attempts: 2 };
@@ -41,6 +40,7 @@ async function place(t) {
   const here = await operator.inspect({ databaseUrl });
   return { db, databaseUrl, attemptOf, roles, launch, operator, here, of: (attempt) => ({ databaseUrl, place: here, attempt }) };
 }
+const wake = async () => {};
 const open = (urls, service) => connectRuntime(urls[service], { service, login: nameIn(urls[service]), max: 1, connectTimeoutMs: 5000 });
 
 test('a failed switch: every login and session of its attempt ends, a late start makes none, and a second clean-up changes nothing', real, async (t) => {
@@ -48,11 +48,19 @@ test('a failed switch: every login and session of its attempt ends, a late start
   const attempt = attemptOf();
   await launch(attempt);
   const urls = await launch(attempt); // a restart: a new launch of the same attempt
-  await operator.confirm(of(attempt));
-  const sessions = await Promise.all(SERVICES.map((s) => open(urls, s)));
+  // Logins alone are not enough: web and worker have to use theirs. The gateway may have no session, and it is reported.
+  await assert.rejects(operator.confirm(of(attempt)), { code: 'LOGINS_UNUSED' });
+  const worker = await open(urls, 'worker');
+  await assert.rejects(operator.confirm(of(attempt)), { code: 'LOGINS_UNUSED' });
+  let web;
+  const woken = await operator.confirm({ ...of(attempt), wake: async () => { web ??= await open(urls, 'web'); } });
+  assert.deepEqual(woken, { sessions: { gateway: 0, web: 1, worker: 1 } });
+  const sessions = [worker, web, await open(urls, 'gateway')];
+  assert.deepEqual(await operator.confirm({ ...of(attempt), wake }), { sessions: { gateway: 1, web: 1, worker: 1 } });
   assert.deepEqual(await operator.end(of(attempt)), { ended: 3 });
   for (const session of sessions) { await assert.rejects(session.query('SELECT 1')); await session.close().catch(() => {}); }
   await assert.rejects(open(urls, 'web'));
+  await assert.rejects(operator.confirm(of(attempt)), { code: 'LOGINS_MISSING' });
   assert.deepEqual(await roles(` ${attempt}`), [`archie_fence_${attempt}`]);
   await assert.rejects(launch(attempt), { code: 'LOGIN_FENCED' });
   await operator.lateStart(of(attempt));
@@ -152,6 +160,33 @@ test('another database than the recorded one is refused on every step, whatever 
     }
   }
   assert.equal((await roles(` serving ${attempt}`)).length, 3);
+});
+
+test('three enabled logins that are not one launch\'s three programs do not confirm a switch', real, async (t) => {
+  const { db, launch, operator, of, attemptOf, roles, here } = await place(t);
+  const attempt = attemptOf();
+  await launch(attempt);
+  const [gateway] = (await roles(` serving ${attempt}`)).filter((r) => r.startsWith('archie_gateway_'));
+  // The gateway's is off, and another launch of the same attempt has a web login: three, and still not one for each program.
+  const other = randomBytes(8).toString('hex');
+  await db.query(`ALTER ROLE ${gateway} NOLOGIN`);
+  await db.query(`CREATE ROLE archie_web_${other} LOGIN`);
+  await db.query(`COMMENT ON ROLE archie_web_${other} IS 'archie launch login ${here.oid} ${here.schema} web ${other} serving ${attempt}'`);
+  await assert.rejects(operator.confirm(of(attempt)), { code: 'LOGINS_MISSING' });
+  assert.deepEqual(await operator.end(of(attempt)), { ended: 4 });
+});
+
+test('the late-start probe changes nothing in another database than the recorded one', real, async (t) => {
+  const { db, launch, operator, of, attemptOf, roles, here } = await place(t);
+  await launch(undefined); // a login of another launch there, which a start would end
+  const attempt = attemptOf(); // and no fence, so a start would make logins
+  const state = async () => (await db.query("SELECT rolname, rolcanlogin, shobj_description(oid, 'pg_authid') AS note FROM pg_roles ORDER BY 1")).rows;
+  const before = await state();
+  for (const key of ['system', 'oid', 'name', 'schema']) {
+    await assert.rejects(operator.lateStart({ ...of(attempt), place: { ...here, [key]: 'other' } }), { code: 'DATABASE_CHANGED' });
+  }
+  assert.deepEqual(await state(), before);
+  assert.deepEqual(await roles(` ${attempt}`), []);
 });
 
 test('a start is refused an attempt that is not one, before it connects', async () => {

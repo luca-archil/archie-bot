@@ -8,6 +8,9 @@ import { asAdmin, fence, loginsOnStart, placeOf, recorded, refuse, retire } from
 // Two tries, each bounded. The work limit is above a start's own, which may hold the lock when the operator asks for it.
 export const SWITCH_LIMITS = Object.freeze({ attempts: 2, connectTimeoutMs: 20_000, workTimeoutMs: 60_000, closeTimeoutMs: 5000, waitMs: 3000 });
 
+const SESSION_LOOKS = 10;
+const SESSION_WAIT_MS = 1000;
+
 /** The address for the operator's own connection: direct TLS with the host name verified, and nothing else the address may ask for. */
 export function operatorUrl(databaseUrl) {
   if (isLocalDatabase(databaseUrl)) return databaseUrl;
@@ -48,14 +51,15 @@ async function ours(db, attempt) {
 export function createSwitchLogins({ limits = SWITCH_LIMITS, sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }) } = {}) {
   // What the server answered about the logins is final; only a connection or a session that would not end is worth a second try.
   const FINAL = ['LOGINS_UNCLEAR', 'DATABASE_CHANGED', 'LOGINS_MISSING'];
+  const checked = async (db, place) => {
+    const here = await identity(db);
+    if (place !== undefined && !same(place, here)) throw refuse('DATABASE_CHANGED', 'not the recorded database');
+    return here;
+  };
   async function on(databaseUrl, place, work) {
     for (let n = 1; ; n++) {
       try {
-        return await asAdmin(operatorUrl(databaseUrl), async (db) => {
-          const here = await identity(db);
-          if (place !== undefined && !same(place, here)) throw refuse('DATABASE_CHANGED', 'not the recorded database');
-          return work(db, here);
-        }, limits);
+        return await asAdmin(operatorUrl(databaseUrl), async (db) => work(db, await checked(db, place)), limits);
       } catch (error) {
         if (n >= limits.attempts || FINAL.includes(error?.code)) throw error;
         await sleep(limits.waitMs);
@@ -67,10 +71,29 @@ export function createSwitchLogins({ limits = SWITCH_LIMITS, sleep = (ms) => new
     /** Before anything changes: the database answers, and no launch login is there but this attempt's (a resumed switch). */
     inspect: ({ databaseUrl, place, attempt }) => on(databaseUrl, place, async (db, here) => { await ours(db, attempt); return here; }),
 
-    /** The healthy candidate's programs use logins that carry this attempt: exactly one for each, able to sign in. */
-    confirm: ({ databaseUrl, place, attempt }) => on(databaseUrl, place, async (db) => {
-      const { rows } = await db.query('SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname = ANY ($1::text[])', [(await ours(db, attempt)).filter((l) => l.state === 'serving').map((l) => l.login)]);
-      if (rows.length !== 3) throw refuse('LOGINS_MISSING', 'the started image did not make this switch\'s logins');
+    /**
+     * The healthy candidate's programs use the logins of one launch of this attempt: one for each program, able to sign in, and web and
+     * worker have a session on this database now. The gateway's session is reported and not required: it opens none without a chat
+     * service, and drops it after 30 quiet seconds (packages/db). Web drops its own too, so wake() makes it read the database first.
+     */
+    confirm: ({ databaseUrl, place, attempt, wake = async () => {} }) => on(databaseUrl, place, async (db) => {
+      const serving = (await ours(db, attempt)).filter((l) => l.state === 'serving');
+      const { rows } = await db.query('SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname = ANY ($1::text[])', [serving.map((l) => l.login)]);
+      const enabled = serving.filter((l) => rows.some((r) => r.rolname === l.login));
+      const { generation } = enabled[0] ?? {};
+      // A login's name is its program and its launch, so three of one launch are the three programs'.
+      if (enabled.length !== 3 || enabled.some((l) => l.generation !== generation)) throw refuse('LOGINS_MISSING', 'the started image did not make this switch\'s logins');
+      await wake();
+      const sessions = {};
+      for (let look = 0; look < SESSION_LOOKS; look++) {
+        if (look) await sleep(SESSION_WAIT_MS);
+        for (const service of ['gateway', 'web', 'worker']) {
+          const { rows: [{ n }] } = await db.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend' AND usename = $1", [`archie_${service}_${generation}`]);
+          sessions[service] = Math.max(sessions[service] ?? 0, n);
+        }
+        if (sessions.web && sessions.worker) return { sessions };
+      }
+      throw refuse('LOGINS_UNUSED', 'web or worker has no session with its own login');
     }),
 
     /** Ends the attempt: fenced first, then no sign-in, no session, no role. Returns only when the server has shown there are none. */
@@ -89,7 +112,8 @@ export function createSwitchLogins({ limits = SWITCH_LIMITS, sleep = (ms) => new
     /** Rehearsal only: the login step of a start of this attempt, as the image runs it, must be refused and leave no login. */
     async lateStart({ databaseUrl, place, attempt }) {
       let code;
-      try { await loginsOnStart({ adminUrl: operatorUrl(databaseUrl), attempt, limits: { ...limits, attempts: 1 }, log: () => {} }); } catch (error) { code = error?.code; }
+      const before = (db) => checked(db, place); // another database is refused before that step can change anything in it
+      try { await loginsOnStart({ adminUrl: operatorUrl(databaseUrl), attempt, before, limits: { ...limits, attempts: 1 }, log: () => {} }); } catch (error) { code = error?.code; }
       const left = await on(databaseUrl, place, async (db) => (await ours(db, attempt)).length);
       if (code !== 'LOGIN_FENCED' || left) throw refuse('LATE_START', 'a late start was not refused');
     },

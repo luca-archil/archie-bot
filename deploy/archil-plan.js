@@ -347,6 +347,9 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   const pendingImage = action === 'clear-pending' && !state.pending && state.entries?.replacementImage;
   // Or it finishes ending the logins of a failed first switch, and nothing else.
   const pendingLogins = action === 'clear-pending' && !state.pending && !pendingImage && state.loginSwitch !== undefined;
+  // An update that finds a first switch unfinished takes it back (archil.js update).
+  const takenBack = action === 'update' && state.loginSwitch !== undefined && Boolean(state.replacementImage ?? state.entries?.replacementImage);
+  const ending = state.loginSwitch && `the database logins and sessions of attempt ${state.loginSwitch.attempt} are ended in recorded database ${state.entries?.database?.id ?? state.database}, and a role that blocks its late start is made there`;
   if (action === 'clear-pending' && !pendingImage && !pendingLogins && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
   if (action === 'clear-pending' && !pendingImage && !pendingLogins && !(state.install?.slot === state.pending && state.install.sent === false && !state.installSent)) {
     throw new Error('The install request may have been sent; its marker cannot be cleared');
@@ -386,11 +389,13 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
       secrets: `set ${liveSecretNames(cfg).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
     } : {}),
     ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
-    ...(action === 'update' && cfg.rehearseFailure !== undefined ? {
+    ...(action === 'update' && cfg.rehearseFailure !== undefined && !takenBack ? {
       rehearseFailure: `${cfg.rehearseFailure} (test only): the new image is ALWAYS REJECTED once it is healthy and captured, and the recorded image starts again${cfg.rehearseFailure === 'cleanup-unreachable' ? '; ending its logins is made to fail' : ''}`,
     } : {}),
-    ...(['update', 'clear-pending'].includes(action) && state.loginSwitch ? {
-      unfinishedSwitch: `attempt ${state.loginSwitch.attempt} (${state.loginSwitch.state}): ${state.loginSwitch.state === 'open' && action === 'update' ? 'carried on' : 'its database logins are ended first, and nothing else happens unless that is confirmed'}`,
+    ...(action === 'update' && state.loginSwitch ? {
+      unfinishedSwitch: takenBack
+        ? `attempt ${state.loginSwitch.attempt} is TAKEN BACK, never carried on: ${ending}; then recorded image ${state.entries?.image?.id ?? state.image} starts again on the app service, ALSO WHEN ENDING THE LOGINS IS NOT CONFIRMED. The new image is not accepted; another switch needs a new plan`
+        : `attempt ${state.loginSwitch.attempt}: first, ${ending}; the update goes on only when that is confirmed`,
     } : {}),
     ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
     ...(action === 'adopt' ? {
@@ -399,8 +404,8 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
       installRequest: 'unknown: the record predates the install mark; the code waits only an hour after the last recorded creation, so approvers state when the run that sent the request ran and confirm the inventory was taken well after it',
     } : {}),
     ...(pendingImage ? {
-      clear: `drop pending image ${pendingImage.id} (source ${pendingImage.source}) from the record only if the recorded app service runs recorded image ${state.entries.image?.id}; it stays retained, never deleted; changes nothing on Archil`,
-    } : pendingLogins ? { clear: `end the database logins of failed attempt ${state.loginSwitch.attempt} in the recorded database, and nothing else` }
+      clear: `drop pending image ${pendingImage.id} (source ${pendingImage.source}) from the record only if the recorded app service runs recorded image ${state.entries.image?.id}; it stays retained, never deleted; ${state.loginSwitch ? `before that, ${ending}, and nothing is dropped unless that is confirmed; no other change` : 'changes nothing'} on Archil`,
+    } : pendingLogins ? { clear: `${ending}, and nothing else` }
       : action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: 'not sent: the guard refused before the request' } : {}),
   };
   // Bind to all settings, including credentials and the exact journal. Only

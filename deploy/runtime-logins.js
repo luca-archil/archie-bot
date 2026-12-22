@@ -177,7 +177,7 @@ export async function retireLaunchLogins({ adminUrl, generation, log = console.l
  * candidates; the lock means none can belong to a launch still at work, so the next one clears them first and they never add up.
  * attempt: the operator's id of a first switch. Its logins carry it, and once the operator has fenced it no start makes any.
  */
-export async function loginsOnStart({ adminUrl, attempt, limits = LOGIN_LIMITS, sleep = delay, log = console.log, verifyLogins = verify }) {
+export async function loginsOnStart({ adminUrl, attempt, limits = LOGIN_LIMITS, sleep = delay, log = console.log, verifyLogins = verify, before = async () => {} }) {
   if (attempt !== undefined && !isAttempt(attempt)) throw refuse('LOGIN_ATTEMPT', 'not a switch attempt');
   let failure;
   for (let n = 1; n <= limits.attempts; n++) {
@@ -188,6 +188,7 @@ export async function loginsOnStart({ adminUrl, attempt, limits = LOGIN_LIMITS, 
     const generation = randomBytes(8).toString('hex');
     try {
       const urls = await asAdmin(adminUrl, async (db) => {
+        await before(db); // the operator's probe of a late start (switch-logins.js): on this connection, under the lock, before any change
         await checkFence(db, attempt);
         await retire(db, (await recorded(db)).filter((l) => l.state === 'candidate'), log);
         await applyRuntimeLayout(db);

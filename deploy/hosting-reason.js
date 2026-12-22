@@ -12,6 +12,8 @@ export const REASONS = Object.freeze([
   'IMAGE_LABEL', // the registry could not give the image's release settings label
   'LOGIN_FLOOR', // the image to go back to is not the one recorded with a database login per program, or a first switch asks for more than that
   'LOGINS_MISSING', // the selected or started image does not give each program its own database login
+  'LOGINS_UNUSED', // the started image's web or worker is not seen using its own database login
+  'SWITCH_INTERRUPTED', // an earlier run stopped in the middle of a first switch, so it was taken back
   'LOGINS_UNCLEAR', // the database holds a launch login that this switch cannot account for, so none was touched
   'FALLBACK_INCOMPLETE', // the logins of an earlier failed switch are not confirmed ended, so no new one may start
   'REHEARSAL', // rehearseFailure outside a test's first switch to a database login per program
@@ -122,8 +124,10 @@ export function describeFallback(error) {
   if (!f) return null;
   const id = (value) => (/^[A-Za-z0-9_-]{1,200}$/.test(String(value)) ? value : 'unknown');
   const where = `deployment ${id(f.deployment)}, database ${id(f.database)}, image ${id(f.image)}, attempt ${id(f.attempt)}`;
-  if (!f.complete) return `FALLBACK INCOMPLETE: logins not confirmed ended (${id(f.reason)}). ${where}`;
-  return `fallback complete: ${id(f.ended)} logins ended, 0 can sign in, 0 sessions${f.lateStart ? `, late start ${id(f.lateStart)}` : ''}. ${where}`;
+  // Two outcomes, said apart: the logins, and the old image (untouched when only the logins of an earlier switch were being ended).
+  const logins = f.complete ? `${id(f.ended)} logins ended, 0 can sign in, 0 sessions${f.lateStart ? `, late start ${id(f.lateStart)}` : ''}` : `logins not confirmed ended (${id(f.reason)})`;
+  const old = { true: 'old image healthy', false: 'OLD IMAGE NOT CONFIRMED HEALTHY' }[f.restored] ?? 'old image not touched';
+  return `${f.complete && f.restored !== false ? 'fallback complete' : 'FALLBACK INCOMPLETE'}: ${logins}; ${old}. ${where}`;
 }
 
 /** One line for the operator: a code from REASONS, and for an Archil answer its status and known code. */

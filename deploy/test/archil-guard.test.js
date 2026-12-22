@@ -153,7 +153,7 @@ function fixture(overrides = {}) {
 }
 
 // The registry and the database side of a first switch, which have their own tests (image-label.test.js, switch-logins.test.js).
-const noDatabase = { checkLogins: async () => {}, logins: { inspect: async () => ({}), confirm: async () => {}, end: async () => ({ ended: 0 }) } };
+const noDatabase = { wakeWeb: async () => {}, checkLogins: async () => {}, logins: { inspect: async () => ({}), confirm: async () => {}, end: async () => ({ ended: 0 }) } };
 
 test('the isolation probe switch is accepted on a test rehearsal only, with its one value', () => {
   const ok = { ...FIXTURE, env: { ARCHIE_PROBE: 'isolation' } };
@@ -257,9 +257,14 @@ test('a first switch\'s plan: the way back, a rehearsed failure and an unfinishe
   assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, rehearseFailure: 'after-ready' })), /Invalid/, 'never live');
   const attempt = 'a'.repeat(32);
   const left = { loginSwitch: { attempt, state: 'ending', step: 'READY_TIMEOUT' } };
-  assert.match(plan(FIXTURE, left).unfinishedSwitch, new RegExp(`${attempt} .*ended first`));
-  assert.match(plan(FIXTURE, { loginSwitch: { attempt, state: 'open' } }).unfinishedSwitch, /carried on/);
-  assert.match(plan(FIXTURE, left, 'clear-pending').clear, new RegExp(`end the database logins of failed attempt ${attempt}.*nothing else`));
+  assert.match(plan(FIXTURE, left).unfinishedSwitch, new RegExp(`first, .*${attempt} are ended in recorded database .*only when that is confirmed`));
+  // With the new image still in the record, the update takes the switch back: both writes are in the plan, and no rehearsal is promised.
+  const pending = plan({ ...FIXTURE, rehearseFailure: 'after-ready' }, { loginSwitch: { attempt, state: 'open' }, replacementImage: 'img-new', replacementSource: FIXTURE.source });
+  assert.match(pending.unfinishedSwitch, /TAKEN BACK, never carried on: .*are ended in recorded database .*recorded image img-recorded starts again .*ALSO WHEN ENDING THE LOGINS IS NOT CONFIRMED/);
+  assert.equal('rehearseFailure' in pending, false);
+  assert.match(plan(FIXTURE, left, 'clear-pending').clear, new RegExp(`logins and sessions of attempt ${attempt} are ended in recorded database .*nothing else`));
+  const drop = plan(FIXTURE, { ...left, entries: { image: { id: 'img-recorded' }, replacementImage: { id: 'img-new', source: FIXTURE.source } } }, 'clear-pending').clear;
+  assert.match(drop, new RegExp(`drop pending image img-new.*before that, the database logins and sessions of attempt ${attempt} are ended.*nothing is dropped unless that is confirmed`));
   assert.throws(() => plan(FIXTURE, {}, 'clear-pending'), /No pending/);
 });
 
@@ -953,7 +958,7 @@ test('once the install request has left, the pending marker can never be cleared
   }
 });
 
-test('clear-pending drops a pending image that never ran, keeps it retained, and changes nothing on Archil', async () => {
+test('clear-pending drops a pending image that never ran, keeps it retained, and changes nothing else on Archil', async () => {
   const f = fixture();
   await f.create();
   const source = (c) => `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${c.repeat(64)}`;
@@ -971,7 +976,8 @@ test('clear-pending drops a pending image that never ran, keeps it retained, and
   await assert.rejects(stopping(c).update({ ...c, migrationPolicy: 'backward-compatible' }), /Finish the recorded update/);
 
   const plan = clearPlan(f, pending);
-  assert.equal(plan.clear, `drop pending image ${dropped.id} (source ${dropped.source}) from the record only if the recorded app service runs recorded image ${pending.entries.image.id}; it stays retained, never deleted; changes nothing on Archil`);
+  assert.equal(plan.clear, `drop pending image ${dropped.id} (source ${dropped.source}) from the record only if the recorded app service runs recorded image ${pending.entries.image.id}; it stays retained, never deleted; before that, the database logins and sessions of attempt ${pending.loginSwitch.attempt} are ended in recorded database ${pending.entries.database.id}, and a role that blocks its late start is made there, and nothing is dropped unless that is confirmed; no other change on Archil`);
+  assert.match(clearPlan(f, { ...pending, loginSwitch: undefined }).clear, /never deleted; changes nothing on Archil$/, 'without an attempt');
   assert.equal(plan.installRequest, undefined);
   assert.notEqual(plan.fingerprint, clearPlan(f, { ...pending, entries: { ...pending.entries, replacementImage: { ...dropped, id: 'img-other' } } }).fingerprint);
 

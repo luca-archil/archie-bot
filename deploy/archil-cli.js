@@ -30,7 +30,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
     operate: async ({ guard, record, cfg }) => {
       const deployment = createArchilDeployment({
         resources: guard.deployment, record, maintenance: createMaintenance({ backupKey: backupKeyOf(cfg), vaultKey: cfg.env?.ARCHIE_VAULT_KEY }), checkHealth,
-        region: cfg.region, hold: ({ attempt }) => holdForCapture({ file: `${recordFile}.captured`, attempt }),
+        region: cfg.region, hold: (seen) => holdForCapture({ file: `${recordFile}.captured`, ...seen }),
       });
       if (action === 'secrets') {
         // With a vault file, the typed key must open it, and no new one is offered; without one, any well-formed key.

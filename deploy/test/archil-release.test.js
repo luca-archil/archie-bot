@@ -76,6 +76,14 @@ test('the integrated release boot command serves Archie and its keeper on loopba
     const logs = started.map(({ output }) => output()).join('\n');
     assert.ok(healthy, `release was unhealthy on loopback port ${port}\n${logs}`);
   }
+  // The operator sees the same, over its own connection, once web is made to read the database as the operator does it (archil.js).
+  const operator = createSwitchLogins();
+  const place = await operator.inspect({ databaseUrl: database.href, attempt });
+  let answer;
+  const wake = async () => { answer = (await fetch(`${origin(appPort)}/avatar/${'0'.repeat(32)}.png`)).status; };
+  const { sessions } = await operator.confirm({ databaseUrl: database.href, place, attempt, wake });
+  assert.equal(answer, 404);
+  assert.ok(sessions.web >= 1 && sessions.worker >= 1 && sessions.gateway >= 1, JSON.stringify(sessions));
   // Each program is signed in with its own login of this launch, and with nothing else.
   const { rows } = await db.query(`SELECT DISTINCT a.usename FROM pg_stat_activity a JOIN pg_roles r ON r.rolname = a.usename
     WHERE strpos(shobj_description(r.oid, 'pg_authid'), $1) > 0 ORDER BY 1`, [` ${db.schema} `]);
@@ -95,9 +103,6 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   for (const { child } of started) child.kill('SIGTERM');
   assert.deepEqual(await Promise.all(started.map(({ done }) => done)), [[0, null], [0, null]]);
   // The operator gives that switch up: the same command, started late, serves nothing and makes no login.
-  const operator = createSwitchLogins();
-  const place = await operator.inspect({ databaseUrl: database.href, attempt });
-  await operator.confirm({ databaseUrl: database.href, place, attempt });
   assert.deepEqual(await operator.end({ databaseUrl: database.href, place, attempt }), { ended: 3 });
   launch('start', appEnv, attempt);
   const late = started.at(-1);
