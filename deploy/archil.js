@@ -193,6 +193,11 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     // the backup's marker on the data disk, never the dump.
     // Each step names itself, so a rollback says where the update stopped; the step code is all the CLI prints.
     let step = 'UPDATE_APP';
+    // A test service made before the rehearsal marker would start this image with no marker, and a release file inside the image
+    // would win: refuse before any write (recreate it with the current code).
+    if (releaseRevision === undefined && app.imageId !== value.replacementImage && app.env && typeof app.env === 'object' && app.env.ARCHIE_SETTINGS !== 'env') {
+      throw new HostingRefusal('RELEASE_SETTINGS', {}, 'This test service has no rehearsal marker; recreate it before updating');
+    }
     let failure;
     try {
       if (app.imageId !== value.replacementImage) await resources.updateApp({

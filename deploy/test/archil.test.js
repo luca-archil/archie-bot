@@ -109,7 +109,9 @@ async function fixture(t) {
     finishImage() {},
     retireUnusedImage() { calls.push('retire-image'); },
   };
-  const make = () => createArchilDeployment({
+  // Test-mode services carry the rehearsal marker, as the operator's create gives them (unless a test says it has none).
+  let legacy = false;
+  const makeBare = () => createArchilDeployment({
     resources, record: {
       read: record.read,
       async write(value) {
@@ -142,7 +144,11 @@ async function fixture(t) {
     await record.write({ region: 'aws-us-west-2', source, data: data.id, backups: backups.id, database: database.id, image: source });
     calls.length = 0;
   }
-  return { make, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
+  const make = () => {
+    const deployment = makeBare();
+    return { ...deployment, create: (options) => deployment.create(options.releaseRevision === undefined && !legacy ? { ...options, env: { ...options.env, ARCHIE_SETTINGS: 'env' } } : options) };
+  };
+  return { make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
     healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
@@ -271,6 +277,15 @@ test('secrets go only with the release file the running release was recorded wit
   await f.make().create({ source: image('a'), keeper: false, releaseRevision: 2, releaseSettings: 'a'.repeat(64) });
   await assert.rejects(f.make().setSecrets({}, { releaseSettings: 'b'.repeat(64) }), { reason: 'RELEASE_SETTINGS_CHANGED' });
   await assert.rejects(f.make().setSecrets({}, {}), { reason: 'RELEASE_SETTINGS_CHANGED' });
+});
+
+test('a test service made before the rehearsal marker refuses an image update before any write', async (t) => {
+  const f = await fixture(t);
+  await f.makeLegacy().create({ source: image('a'), keeper: false });
+  const before = f.updates.length;
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' }), { reason: 'RELEASE_SETTINGS' });
+  assert.equal(f.updates.length, before);
+  assert.equal((await f.record.read()).image, image('a'));
 });
 
 test('rollback floor: once a loader release is recorded, an update never goes on from a pre-loader image; the first loader release may still roll back to today\'s', async (t) => {
