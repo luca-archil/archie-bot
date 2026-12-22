@@ -2,7 +2,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, separateUsersEnv } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkImageLogins } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
@@ -276,7 +276,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (value.replacementSource && pinned !== value.replacementSource) throw new Error('Finish the recorded update before selecting another image');
     // A first switch that an earlier run left unfinished is never carried on, however far it got: that run may have been about to reject
     // the image (or rehearsing that), without having been able to write it down. It is taken back, whatever the database answers.
-    if (value.loginSwitch) {
+    if (takesSwitchBack(value)) {
       const running = await getService(value, 'app');
       if (running.imageId !== value.image && running.imageId !== value.replacementImage) throw new Error('Running image does not match deployment record');
       return fallBack(value, endpoint(running), new HostingRefusal(value.loginSwitch.step ?? 'SWITCH_INTERRUPTED', {}, 'Update failed and the old image was restored'));

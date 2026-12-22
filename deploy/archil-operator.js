@@ -6,7 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { Archil } from 'disk';
 import { postgres } from '@archildata/postgres';
 import { readReleaseSettings, withReleaseSettings } from './live-settings.js';
-import { readHostingSettings, authenticatedRecord, hostingPlan, confirmHostingPlan } from './archil-plan.js';
+import { readHostingSettings, authenticatedRecord, hostingPlan, confirmHostingPlan, takesSwitchBack } from './archil-plan.js';
 import { createDiskControl } from './archil-disk-control.js';
 import { createImageControl } from './archil-image-control.js';
 import { createHostingGuard } from './archil-guard.js';
@@ -73,7 +73,8 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       }
     }
     // The selected image must carry exactly the release file the plan shows, read from the registry by digest, before any write.
-    if (['create', 'update'].includes(action)) await checkImage(cfg);
+    // Only an update that takes an unfinished first switch back starts no selected image, and must work without the registry.
+    if (action === 'create' || (action === 'update' && !takesSwitchBack(state))) await checkImage(cfg);
     const archil = new Archil({
       region: cfg.region, apiKey: cfg.apiKey, timeout: 30,
       baseUrl: 'https://control.green.us-west-2.aws.prod.archil.com',

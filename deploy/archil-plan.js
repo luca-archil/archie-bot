@@ -334,6 +334,12 @@ function fallbackOf(state, cfg) {
   return `if the new image is not ready, image ${image} starts again, and ITS PROGRAMS GET THE ADMIN DATABASE LOGIN, as they have today; only until a release with a login per program is recorded. The operator first ends the new image's database logins over its own admin connection to the recorded database, and says whether that is confirmed`;
 }
 
+/**
+ * Whether an update of this recorded state only takes an unfinished first switch back: no new image is started. One answer for the plan,
+ * the operator (which then asks the registry nothing: the way back must not depend on the rejected image) and the update itself.
+ */
+export const takesSwitchBack = (state) => state.loginSwitch !== undefined && Boolean(state.replacementImage);
+
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
   if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets'].includes(action)) throw new Error('Unknown hosting action');
   if (action === 'secrets' && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
@@ -348,7 +354,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   // Or it finishes ending the logins of a failed first switch, and nothing else.
   const pendingLogins = action === 'clear-pending' && !state.pending && !pendingImage && state.loginSwitch !== undefined;
   // An update that finds a first switch unfinished takes it back (archil.js update).
-  const takenBack = action === 'update' && state.loginSwitch !== undefined && Boolean(state.replacementImage ?? state.entries?.replacementImage);
+  const takenBack = action === 'update' && takesSwitchBack(state);
   const ending = state.loginSwitch && `the database logins and sessions of attempt ${state.loginSwitch.attempt} are ended in recorded database ${state.entries?.database?.id ?? state.database}, and a role that blocks its late start is made there`;
   if (action === 'clear-pending' && !pendingImage && !pendingLogins && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
   if (action === 'clear-pending' && !pendingImage && !pendingLogins && !(state.install?.slot === state.pending && state.install.sent === false && !state.installSent)) {
