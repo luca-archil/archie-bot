@@ -2,7 +2,7 @@
 // gone (Red Team, notes/security/2026-12-22-own-app-release-gates.md). Every statement here runs under a program's own role.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RUNTIME_ROLES, connect, migrateUp } from '@archie/db';
+import { RUNTIME_ROLES, connect, listMigrations, migrateDown, migrateUp } from '@archie/db';
 import { openTestDb } from '../../packages/db/test/helpers.js';
 import { accountRoutes } from '../../apps/web/src/api/account.js';
 import { createDeleteAccount } from '../../apps/worker/src/steps/delete-account.js';
@@ -263,6 +263,51 @@ test('a vault that fails keeps the names on the list, whatever a program does to
   await f.worker.query("DELETE FROM connection_secrets WHERE ref = 'tool-bob'"); // an account that stays: as before
   assert.deepEqual(await list(f.bob), ['tok-bob']);
 });
+
+test('a vault name that only a connection had is on record from the moment the account is marked, whatever happens to the connection', async (t) => {
+  const f = await start(t);
+  const legacy = (who, name) => f.db.query("INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status) VALUES ($1, 'mcp:' || $2, $2, 'https://' || $2 || '.test/', $2 || '.test', 'key', 'old-' || $2, 'active')", [who.id, name]);
+  const names = async (who) => (await f.db.query('SELECT ref, closed FROM connection_secrets WHERE user_id = $1 ORDER BY 1', [who.id])).rows;
+  await legacy(f.ada, 'a'); await legacy(f.ada, 'b'); await legacy(f.bob, 'c');
+  await f.confirm(f.ada);
+  await f.worker.query("UPDATE connections SET secret_ref = NULL WHERE secret_ref = 'old-a'");
+  await f.worker.query("DELETE FROM connections WHERE secret_ref = 'old-b'");
+  await f.worker.query('DELETE FROM connection_secrets WHERE user_id = $1', [f.ada.id]);
+  assert.deepEqual(await names(f.ada), [{ ref: 'old-a', closed: true }, { ref: 'old-b', closed: true }]);
+  assert.deepEqual(await names(f.bob), []);
+  await denied(f.worker.query('SELECT account_deletion_names($1)', [f.bob.id]));
+  const job = await f.take(f.ada);
+  assert.equal(await f.ask('account_deletion_unlink', f.ada.id, job.id, job.claim_id), true);
+  assert.equal(await f.ask('account_deletion_close', f.ada.id, job.id, job.claim_id), true);
+  assert.equal(await f.finish(job), 'secrets');
+  assert.ok(await f.there(f.ada));
+
+  // An account that was already marked when the migration came.
+  await migrateDown(f.db, { steps: (await listMigrations()).filter((m) => m.version >= '0027').length });
+  await f.db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [f.bob.id]);
+  assert.deepEqual(await names(f.bob), []);
+  await migrateUp(f.db);
+  assert.deepEqual(await names(f.bob), [{ ref: 'old-c', closed: true }]);
+});
+
+for (const [what, call] of [['kept', 'account_deletion_renew($1, $2, $3, 60000)'], ['given back', "account_deletion_release($1, $2, $3, 'failed', 0)"]]) {
+  test(`a deletion is not ${what} by a call that waited for its row past the lease`, { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 30_000 }, async (t) => {
+    const f = await start(t);
+    await f.confirm(f.ada);
+    const job = await f.take(f.ada, 1000);
+    const holder = await connect(process.env.TEST_DATABASE_URL);
+    try {
+      await holder.exec(`SET search_path TO ${f.db.schema}`);
+      await holder.exec('BEGIN');
+      await holder.query('SELECT 1 FROM chores WHERE id = $1 FOR UPDATE', [job.id]); // held, not changed
+      const answer = f.worker.query(`SELECT ${call} AS r`, [job.user_id, job.id, job.claim_id]);
+      await new Promise((done) => { setTimeout(done, 1500); });
+      await holder.exec('COMMIT');
+      assert.equal((await answer).rows[0].r, false);
+      assert.deepEqual(await f.one('SELECT status, claim_id, lease_until FROM chores WHERE id = $1', [job.id]), { status: 'running', claim_id: job.claim_id, lease_until: job.lease_until });
+    } finally { await holder.close(); }
+  });
+}
 
 test('a final step that waited for a lock past its lease removes nothing', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 30_000 }, async (t) => {
   const f = await start(t);

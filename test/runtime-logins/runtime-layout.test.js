@@ -26,9 +26,9 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
   try {
     await migrateUp(db);
     const guards = async () => (await db.query(`SELECT t.tgname, p.proname, p.proconfig::text AS path FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_class c ON c.oid = t.tgrelid
-      WHERE c.relnamespace = current_schema()::regnamespace AND p.proname IN ('chores_guard', 'connection_secrets_guard') AND NOT t.tgisinternal ORDER BY 1`)).rows;
+      WHERE c.relnamespace = current_schema()::regnamespace AND p.proname IN ('chores_guard', 'connection_secrets_guard', 'users_deletion_names') AND NOT t.tgisinternal ORDER BY 1`)).rows;
     const guarded = await guards();
-    assert.deepEqual(guarded.map((g) => g.tgname), ['chores_guard_insert', 'chores_guard_update', 'connection_secrets_guard']);
+    assert.deepEqual(guarded.map((g) => g.tgname), ['chores_guard_insert', 'chores_guard_update', 'connection_secrets_guard', 'users_deletion_names']);
     for (const g of guarded) assert.match(g.path, /search_path=pg_catalog, .*pg_temp/, g.proname);
     const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
     const migratedTo = await routines(db);

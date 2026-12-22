@@ -61,6 +61,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'account_deletion_renew(uuid, uuid, uuid, integer)': ['worker'],
   'account_deletion_release(uuid, uuid, uuid, text, integer)': ['worker'],
   'account_deletion_live(uuid, uuid, uuid)': [],
+  'account_deletion_names(uuid)': [],
   'account_deletion_unlink(uuid, uuid, uuid)': ['worker'],
   'account_deletion_close(uuid, uuid, uuid)': ['worker'],
   'account_deletion_cleared(uuid, uuid, uuid, text[])': ['worker'],
@@ -358,6 +359,7 @@ $f$;
 -- Keeps a deletion that is still held. False: it is not, and an ended lease cannot be brought back.
 CREATE FUNCTION account_deletion_renew(p_user uuid, p_chore uuid, p_claim uuid, p_lease_ms integer) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
 BEGIN
+  PERFORM 1 FROM chores WHERE id = p_chore FOR UPDATE; -- first, so that the time below is read after any wait for it
   UPDATE chores SET lease_until = clock_timestamp() + least(greatest(p_lease_ms, 1), 900000) * interval '1 millisecond'
     WHERE id = p_chore AND user_id = p_user AND kind = 'delete_user' AND status = 'running' AND claim_id = p_claim AND lease_until > clock_timestamp();
   RETURN FOUND;
@@ -368,6 +370,7 @@ $f$;
 CREATE FUNCTION account_deletion_release(p_user uuid, p_chore uuid, p_claim uuid, p_status text, p_delay_ms integer) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
 BEGIN
   IF p_status IS NULL OR p_status NOT IN ('queued', 'failed') THEN RAISE EXCEPTION 'a deletion is given back as queued or failed'; END IF;
+  PERFORM 1 FROM chores WHERE id = p_chore FOR UPDATE; -- first, so that the time below is read after any wait for it
   UPDATE chores SET status = p_status, claim_id = NULL, lease_until = NULL,
       not_before = clock_timestamp() + least(greatest(coalesce(p_delay_ms, 0), 0), 86400000) * interval '1 millisecond'
     WHERE id = p_chore AND user_id = p_user AND kind = 'delete_user' AND status = 'running' AND claim_id = p_claim AND lease_until > clock_timestamp();
@@ -398,16 +401,22 @@ BEGIN
 END
 $f$;
 
--- Writes down every vault name of the account and closes it, so none is written after it was deleted: the names on record, and those only a
--- connection has. They are the list of what must be deleted from the vault. False: as above.
-CREATE FUNCTION account_deletion_close(p_user uuid, p_chore uuid, p_claim uuid) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
-BEGIN
-  IF NOT account_deletion_live(p_user, p_chore, p_claim) THEN RETURN false; END IF;
+-- Puts the vault names that only a connection has on record, closed. Done when the account is marked for deletion (a trigger on users), so
+-- that a connection changed or removed after that takes no name with it, and once more when the names are listed.
+CREATE FUNCTION account_deletion_names(p_user uuid) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
   INSERT INTO connection_secrets (ref, user_id, closed)
     SELECT c.secret_ref, p_user, true FROM connections c WHERE c.user_id = p_user AND c.secret_ref IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM connections other WHERE other.user_id <> p_user AND other.secret_ref = c.secret_ref)
     UNION SELECT 'anthropic/' || p_user, p_user, true FROM connections c WHERE c.user_id = p_user AND c.provider = 'anthropic'
     ON CONFLICT (ref) DO NOTHING;
+$f$;
+
+-- Writes down every vault name of the account and closes it, so none is written after it was deleted. They are the list of what must be
+-- deleted from the vault. False: as above.
+CREATE FUNCTION account_deletion_close(p_user uuid, p_chore uuid, p_claim uuid) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  IF NOT account_deletion_live(p_user, p_chore, p_claim) THEN RETURN false; END IF;
+  PERFORM account_deletion_names(p_user);
   UPDATE connection_secrets SET closed = true WHERE user_id = p_user;
   UPDATE discord_secrets SET closed = true WHERE user_id = p_user;
   UPDATE chores SET cleanup_listed_at = clock_timestamp() WHERE id = p_chore;
@@ -491,8 +500,19 @@ END
 $f$;
 CREATE TRIGGER connection_secrets_guard BEFORE UPDATE OR DELETE ON connection_secrets FOR EACH ROW EXECUTE FUNCTION connection_secrets_guard();
 
+-- The moment an account is marked for deletion, whoever marks it: from here on the guard above keeps its names.
+CREATE FUNCTION users_deletion_names() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  PERFORM account_deletion_names(NEW.id);
+  RETURN NULL;
+END
+$f$;
+CREATE TRIGGER users_deletion_names AFTER UPDATE OF deleting_at ON users FOR EACH ROW WHEN (OLD.deleting_at IS NULL AND NEW.deleting_at IS NOT NULL)
+  EXECUTE FUNCTION users_deletion_names();
+
 DO $pin$
 BEGIN
+  EXECUTE format('ALTER FUNCTION users_deletion_names() SET search_path = pg_catalog, %I, pg_temp', current_schema());
   EXECUTE format('ALTER FUNCTION chores_guard() SET search_path = pg_catalog, %I, pg_temp', current_schema());
   EXECUTE format('ALTER FUNCTION connection_secrets_guard() SET search_path = pg_catalog, %I, pg_temp', current_schema());
 END

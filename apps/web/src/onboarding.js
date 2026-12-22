@@ -78,6 +78,11 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
   }, { claim });
   const userRow = (id) => one('SELECT display_name, sandbox_id, sandbox_image_id, claude_auth, claude_signed_in, claude_checked_at FROM users WHERE id = $1', [id]);
   const keyRef = (userId) => `anthropic/${userId}`;
+  /** Throws if the account is being deleted. Looked at inside the vault's own lock: the deletion of the key comes after, or nothing is written. */
+  async function saveKey(userId, key) {
+    const allowed = async () => (await rows('SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NULL', [userId])).length > 0;
+    if (!await vault.set(keyRef(userId), key, { allowed })) throw new Error('the account is being deleted');
+  }
   /**
    * The user's own key. status: 'active'; 'revoked' while its removal isn't confirmed, or while a first key is tried;
    * 'error' while another key is tried in its place. Claude isn't used unless it is 'active'.
@@ -233,7 +238,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
         checkedAt.set(userId, Date.now());
         const r = await provisioner.tryClaudeKey(userId, key.trim(), async (check) => {
           if (!works(check)) return false;
-          await vault.set(ref, key.trim());
+          await saveKey(userId, key.trim());
           return true;
         });
         if (works(r)) {
@@ -259,7 +264,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
         if (err instanceof VaultWriteUncertain && old) {
           // Put back the previous key durably before lifting the key-use fence.
           // If the disk still fails, leave the change pending.
-          try { await vault.set(ref, old); }
+          try { await saveKey(userId, old); }
           catch (e) {
             log('key not settled', { user: userId, error: e.name });
             throw err;

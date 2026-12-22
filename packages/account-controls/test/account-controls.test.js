@@ -556,7 +556,7 @@ test('verified key activation clears the old plan limit and fences late outcomes
   const onboarding = createOnboarding({ db: f.db, provisioner: {
     approved: true, imageId: 'local-image',
     async tryClaudeKey(_user, _key, keep) { const outcome = { ok: true }; await keep(outcome); return outcome; },
-  }, vault: { get: async () => null, set: async () => {} } });
+  }, vault: { get: async () => null, set: async () => true } });
   await onboarding.setKey(f.user, `sk-ant-api03-${'test-only'.repeat(10)}`);
   assert.equal(await step.beforeRun(old), undefined);
   await saveOutcome(f, step, old, quota, now);
@@ -606,7 +606,7 @@ test('a second worker sees the quota while the first worker is still sending its
     const onboarding = createOnboarding({ db: f.db, provisioner: {
       approved: true, imageId: 'local-image',
       async tryClaudeKey(_user, _key, keep) { const outcome = { ok: true }; await keep(outcome); return outcome; },
-    }, vault: { get: async () => null, set: async () => {} } });
+    }, vault: { get: async () => null, set: async () => true } });
     await onboarding.setKey(f.user, `sk-ant-api03-${'test-only'.repeat(10)}`);
     await until(() => f.one("SELECT id FROM runs WHERE id = $1 AND status = 'succeeded'", [second.id]), 'the new credential releases the old quota hold');
     assert.deepEqual(launched, [first.id, second.id]);
