@@ -3,6 +3,7 @@
 // start.js keeps writing to them once the service runs.
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { mountOf, openOnDataDisk } from './isolate.js';
 
 /** A writer of log chunks into folder, or null without one. It never throws: the first failure is reported once. */
@@ -55,5 +56,15 @@ export async function earlyLine(folder, line, { openFolder = openAllowed } = {})
   } catch { return false; } finally {
     if (fd !== undefined) closeSync(fd);
     await found?.handle.close();
+  }
+}
+
+/**
+ * What another user's step of the start prints, line by line until it ends: its start lines (plain text, not too long) go to
+ * log, which also saves them in the day log; anything else only to other (the console).
+ */
+export async function keepStartLines(stream, { log, other }) {
+  for await (const line of createInterface({ input: stream, crlfDelay: Infinity })) {
+    if (/^start: [\x20-\x7e]{1,500}$/.test(line)) log(line); else other(line);
   }
 }

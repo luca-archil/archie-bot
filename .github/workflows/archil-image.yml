@@ -113,7 +113,7 @@ jobs:
         run: |
           set -euo pipefail
           network=archie-owner-check; db=archie-owner-db; disk=$(mktemp -d)
-          trap 'docker rm -f "$db" earlier app back >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; sudo rm -rf "$disk"' EXIT
+          trap 'docker rm -f "$db" earlier app back >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; sudo rm -rf "$disk" ${first:+"$first"}' EXIT
           fail() { echo "FAIL: $1"; docker logs "$2" 2>&1 | tail -40; exit 1; }
           docker network create "$network" >/dev/null
           docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=fixture public.ecr.aws/docker/library/postgres:17 \
@@ -192,6 +192,23 @@ jobs:
           start app archie-host:check "$release" "${rehearsal[@]}"
           healthy app 'forward again after going back'
           echo 'ok: earlier image as root, this image, a restart, back, and forward again'
+
+          # Separate users on: the backup and migration run as the worker's user, and what they say must still reach the day log,
+          # which is all the operator can read. A second database, at the earlier image's 0015, and a disk of its own.
+          docker rm -f app >/dev/null
+          docker exec "$db" createdb -U postgres separate
+          DATABASE_URL="postgresql://postgres:fixture@$db:5432/separate"
+          docker run --rm --network "$network" -e DATABASE_URL "$EARLIER" npm run migrate >/dev/null
+          first=$disk; disk=$(mktemp -d)
+          sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
+          start app archie-host:check "$release" -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=on
+          healthy app 'separate users: this image does not start'
+          lines=$(sudo sh -c "cat '$disk'/logs/*.log")
+          for line in 'start: pre-migration backup taken \([1-9][0-9]* pending, [1-9][0-9]* bytes\)$' 'start: database schema up to date, applied 0016'; do
+            grep -qE "$line" <<<"$lines" || fail "separate users: the day log is missing: $line" app
+          done
+          sudo jq -e '.dump == true and .dumpBytes > 0' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail 'separate users: no backup' app
+          echo 'ok: separate users, backup and migration lines in the day log'
       - name: Save the tested image for the publishing job
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/')))
         run: docker save archie-host:check -o archie-host.tar

@@ -110,9 +110,14 @@ if (entry === 'start') {
       const { fileURLToPath } = await import('node:url');
       const { once } = await import('node:events');
       const { forApp } = await import('./start.js');
+      const { keepStartLines } = await import('./disk-log.js');
+      // The worker's user may not write the day log (the folder is the supervisor's), so this process saves that step's lines.
       const env = { ...forApp('worker', process.env, [], true), ARCHIE_RELEASE_PREP: `${entry} ${release}` };
-      const child = fork(fileURLToPath(new URL('./drop.js', import.meta.url)), ['worker', fileURLToPath(import.meta.url)], { env });
+      delete env.ARCHIE_LOG_DIR;
+      const child = fork(fileURLToPath(new URL('./drop.js', import.meta.url)), ['worker', fileURLToPath(import.meta.url)], { env, stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
+      const lines = keepStartLines(child.stdout, { log, other: (line) => console.log(line) });
       const [code] = await once(child, 'exit');
+      await lines;
       if (code !== 0) { const stop = new Error('The backup or migration step failed'); said.add(stop); log('start: the backup or migration step failed'); throw stop; }
     }
     // This process wrote today's log as root: what it created goes to the supervisor, who writes it from here on.

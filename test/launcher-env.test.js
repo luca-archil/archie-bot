@@ -148,6 +148,22 @@ test('release.js puts users first: isolation, then the backup and migration as t
   assert.ok(at("forApp('worker'") > 0 && at("forApp('worker'") < at("({ start } = await import('./start.js'))"));
 });
 
+test('separate users: the backup and migration step\'s start lines reach the day log through the launcher, anything else only the console', async () => {
+  const { spawn } = await import('node:child_process');
+  const { keepStartLines } = await import('../deploy/disk-log.js');
+  // The step ends right after its last line, as release.js does (process.exit): nothing it printed may be lost.
+  const step = `console.log('start: pre-migration backup taken (9 pending, 84595 bytes)'); console.log('a library line');
+    console.log('start: \\u001b[31mcolour'); console.log('start: ' + 'x'.repeat(501)); console.log('start: database schema up to date, applied 0016'); process.exit(0);`;
+  const child = spawn(process.execPath, ['-e', step], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const [saved, other] = [[], []];
+  await keepStartLines(child.stdout, { log: (l) => saved.push(l), other: (l) => other.push(l) });
+  assert.deepEqual(saved, ['start: pre-migration backup taken (9 pending, 84595 bytes)', 'start: database schema up to date, applied 0016']);
+  assert.equal(other.length, 3);
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../deploy/release.js', import.meta.url), 'utf8');
+  assert.match(source, /keepStartLines\(child\.stdout, \{ log,/);
+});
+
 test('what an earlier run left on the disk changes hands, links are not followed', async () => {
   const { ownTree } = await import('../deploy/isolate.js');
   const { mkdtemp, mkdir, writeFile, symlink, stat, rm } = await import('node:fs/promises');
