@@ -221,7 +221,12 @@ jobs:
             # The server's side: three logins, all in use, no session of the admin's, and none left of the launch before.
             logins=$(sql "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'archie%' ORDER BY 1")
             [ "$(sed -E 's/_[0-9a-f]{16}$//' <<<"$logins" | xargs)" = 'archie_gateway archie_web archie_worker' ] || fail "not one login each: $logins"
-            in_use=$(sql "SELECT DISTINCT usename FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid() ORDER BY 1")
+            # The last program can connect a moment after the web app answers.
+            for attempt in {1..15}; do
+              in_use=$(sql "SELECT DISTINCT usename FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid() ORDER BY 1")
+              [ "$in_use" != "$logins" ] || break
+              sleep 1
+            done
             [ "$in_use" = "$logins" ] || fail "the sessions are not exactly the three logins': $in_use"
             [ "$logins" != "$earlier" ] || fail 'a new start kept the logins of the one before'
             earlier=$logins
