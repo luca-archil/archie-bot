@@ -175,7 +175,10 @@ test('the three logins together: no higher role, no managed Slack, no writing of
   const { rows } = await db.query(`SELECT DISTINCT p.oid::regprocedure::text AS name FROM pg_proc p, unnest($1::text[]) l(login)
     WHERE p.pronamespace = current_schema()::regnamespace AND p.prosecdef AND has_function_privilege(l.login, p.oid, 'EXECUTE')`, [names]);
   const plain = (name) => name.replace(/^.*\./, '').replaceAll(' ', '');
-  assert.deepEqual(rows.map((r) => plain(r.name)).sort(), Object.keys(RUNTIME_ROUTINES).map(plain).sort());
+  // Exactly those that are given to a program: the ones only other routines call are not in the list.
+  const given = Object.entries(RUNTIME_ROUTINES).filter(([, services]) => services.length).map(([name]) => plain(name));
+  assert.ok(given.length < Object.keys(RUNTIME_ROUTINES).length, 'control: there are inner routines');
+  assert.deepEqual(rows.map((r) => plain(r.name)).sort(), given.sort());
 });
 
 test('an admin password that a process still shows is found, as it is written or decoded; one that is closed is not', async (t) => {

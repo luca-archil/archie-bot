@@ -187,15 +187,6 @@ test('an unlink of one bot leaves a save for another bot alone, and a save works
   assert.deepEqual((await db.query('SELECT bot_id, status FROM bot_discord_apps')).rows, [{ bot_id: id, status: 'ok' }]);
 });
 
-test('account deletion unlinks every app first, with new generations', async (t) => {
-  const { db, userId, apps, botId } = await start(t);
-  await apps.set(userId, 'scout', TOKEN);
-  const fence = appFence(db, { botId: await botId('scout'), gen: 1 });
-  await apps.disableAll(userId);
-  await assert.rejects(fence(), { fenced: true });
-  assert.deepEqual((await db.query('SELECT status FROM bot_discord_apps')).rows, [{ status: 'disabled' }]);
-});
-
 test('a save paused past the pending window cannot publish a token the sweep took: it is refused and cleaned up', async (t) => {
   const { db, userId, sealed, apps, botId, vault } = await start(t);
   const late = createDiscordApps({

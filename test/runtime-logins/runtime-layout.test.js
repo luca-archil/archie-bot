@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, toolApprovalPressSql, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
+import { RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
 import { tokenName } from '@archie/discord';
 import { createConnectLink } from '../../apps/web/src/access.js';
 import { createApprovals } from '@archie/connectors';
@@ -12,25 +12,53 @@ import { asService, openTestDb } from '../../packages/db/test/helpers.js';
 const migrated = async () => { const db = await openTestDb(); await migrateUp(db); return db; };
 
 const routines = async (db) => Object.fromEntries((await db.query(`SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS def, p.proacl::text AS acl
-  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname LIKE 'discord\\_%' OR p.proname = 'tool_approval_press') ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
+  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%' OR p.proname = 'tool_approval_press') ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
 
-test('the migrations leave exactly the routines and the layout that runtime.js builds; undoing 0026 leaves those of 0025', async () => {
+/** What each program may do: every table, column and routine right in this schema. */
+const rights = async (db) => (await db.query(`SELECT r.rolname, c.relname AS name, a.privilege_type AS may FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
+    WHERE c.relnamespace = current_schema()::regnamespace AND r.rolname = ANY($1)
+  UNION ALL SELECT r.rolname, c.relname || '.' || t.attname, a.privilege_type FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a JOIN pg_roles r ON r.oid = a.grantee
+    WHERE c.relnamespace = current_schema()::regnamespace AND r.rolname = ANY($1) ORDER BY 1, 2, 3`, [Object.values(RUNTIME_ROLES)])).rows;
+
+test('the migrations leave exactly the routines and the layout that runtime.js builds; undoing 0028 leaves those of 0027, and so on back to 0025', async () => {
   const file = readFileSync('packages/db/migrations/0028_gateway_named_reads.up.sql', 'utf8');
   assert.ok(file.endsWith(runtimeLayoutSql()), 'the layout 0028 applies is the one runtime.js builds');
+  const file27 = readFileSync('packages/db/migrations/0027_account_deletion_authority.up.sql', 'utf8');
+  assert.ok(file27.includes(accountDeletionGuardSql()), 'and so are the guards of 0027');
   const db = await openTestDb();
   try {
     await migrateUp(db);
-    const later = (await listMigrations()).filter((m) => m.version >= '0026').length;
+    const guards = async () => (await db.query(`SELECT t.tgname, p.proname, p.proconfig::text AS path FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_class c ON c.oid = t.tgrelid
+      WHERE c.relnamespace = current_schema()::regnamespace AND p.proname IN ('chores_guard', 'connection_secrets_guard', 'users_deletion_names') AND NOT t.tgisinternal ORDER BY 1`)).rows;
+    const guarded = await guards();
+    assert.deepEqual(guarded.map((g) => g.tgname), ['chores_guard_insert', 'chores_guard_update', 'connection_secrets_guard', 'users_deletion_names']);
+    for (const g of guarded) assert.match(g.path, /search_path=pg_catalog, .*pg_temp/, g.proname);
+    const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
     const migratedTo = await routines(db);
-    assert.equal(Object.keys(migratedTo).length, Object.keys(RUNTIME_ROUTINES).length);
+    assert.equal(Object.keys(migratedTo).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const rebuild = async (sql) => { await db.exec(`DROP FUNCTION ${Object.keys(await routines(db)).join(', ')}`); await db.exec(sql); return routines(db); };
     assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${toolApprovalPressSql()}\n${runtimeLayoutSql()}`), migratedTo);
-    await migrateDown(db, { steps: later });
+    const migratedRights = await rights(db);
+    await migrateDown(db, { steps: later - 1 });
+    const [at27, rights27] = [await routines(db), await rights(db)];
+    assert.ok(rights27.some((r) => r.rolname === RUNTIME_ROLES.gateway && r.name === 'relay_grants' && r.may === 'SELECT'), 'the image before gets back the reads it had');
+    await db.exec(file27.slice(file27.indexOf('DO $layout$')));
+    assert.deepEqual([await routines(db), await rights(db)], [at27, rights27], 'undoing 0028 leaves the rights of 0027');
+    await migrateDown(db, { steps: 1 });
+    assert.deepEqual(await guards(), [], 'the old image writes the chores itself again');
+    const [at26, rights26] = [await routines(db), await rights(db)];
+    assert.ok(rights26.some((r) => r.rolname === RUNTIME_ROLES.worker && r.name === 'users' && r.may === 'DELETE'), 'the old image gets back what it had');
+    const layout26 = readFileSync('packages/db/migrations/0026_discord_unlink_fence.up.sql', 'utf8');
+    await db.exec(layout26.slice(layout26.indexOf('DO $layout$')));
+    assert.deepEqual([await routines(db), await rights(db)], [at26, rights26], 'undoing 0027 leaves the rights of 0026');
+    await migrateDown(db, { steps: 1 });
     const undone = await routines(db);
     const before = readFileSync('packages/db/migrations/0025_runtime_roles.up.sql', 'utf8');
     assert.deepEqual(await rebuild(before.slice(before.indexOf('CREATE FUNCTION'))), undone);
     await migrateUp(db);
     assert.deepEqual(await routines(db), migratedTo);
+    assert.deepEqual(await rights(db), migratedRights);
+    assert.deepEqual(await guards(), guarded);
   } finally { await db.close(); }
 });
 
@@ -210,7 +238,7 @@ test('the Discord routines, as the web program: reserve, attach, rotate, drop, s
     assert.equal(await attach(o, two.gen), 1, 'rotation');
     assert.equal(await attach(o, two.gen), 0, 'a reservation is used once');
     assert.equal(await state(one.ref), 'retired'); assert.equal(await state(two.ref), 'active');
-    await as(db, 'web', (tx) => tx.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot]));
+    await as(db, 'web', (tx) => tx.query('SELECT discord_bot_unlink($1, $2)', [o.user, o.bot]));
     const { rows: [app] } = await db.query('SELECT status, version FROM bot_discord_apps WHERE bot_id = $1', [o.bot]);
     assert.equal(app.status, 'disabled'); assert.ok(app.version > two.gen);
     const { rows: closed } = await as(db, 'web', (tx) => tx.query('SELECT ref FROM discord_secrets_close($1, 0)', [o.user]));
@@ -271,7 +299,7 @@ test('the image before 0026 still works on the migrated database: its save, its 
     const o = await owner(db); const { attach } = discord(db);
     // What that image runs (apps/web/src/discord-apps.js at 6671e4c), as the web program.
     const reserve = async () => (await as(db, 'web', (tx) => tx.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3)', [o.user, o.bot, '111']))).rows[0];
-    const drop = () => as(db, 'web', (tx) => tx.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot]));
+    const drop = () => as(db, 'web', (tx) => tx.query('SELECT discord_bot_unlink($1, $2)', [o.user, o.bot]));
     assert.equal(await attach(o, (await reserve()).gen), 1, 'first app');
     assert.equal(await attach(o, (await reserve()).gen), 1, 'a new token');
     await drop();
@@ -298,8 +326,8 @@ for (const [order, name] of [['clean-up first', 'the unlinked row is gone'], ['a
       let dropped; let second;
       await db.transaction(async (tx) => {
         assert.equal((await tx.query("SELECT discord_app_attach($1, $2, '111', '9111', 'App', false, $3) AS n", [o.bot, o.user, first.gen])).rows[0].n, 1);
-        dropped = as(db, 'web', (other) => other.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot])); dropped.catch(() => {});
-        await blocked(db, 'discord_apps_drop');
+        dropped = as(db, 'web', (other) => other.query('SELECT discord_bot_unlink($1, $2)', [o.user, o.bot])); dropped.catch(() => {});
+        await blocked(db, 'discord_bot_unlink');
         second = await reserve(o);
         assert.ok(second, 'the unlink has not happened yet, so the reservation is given');
       });
@@ -323,7 +351,7 @@ test('an attach that meets an unlink under way waits for it and then does nothin
       const o = await owner(db); const app = undo ? '222' : '111'; const slot = await reserve(o, app);
       let attached;
       const unlink = db.transaction(async (tx) => {
-        await tx.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot]);
+        await tx.query('SELECT discord_bot_unlink($1, $2)', [o.user, o.bot]);
         attached = attach(o, slot.gen, app); attached.catch(() => {});
         await blocked(db, 'discord_app_attach');
         if (undo) throw new Error('undone');
@@ -420,11 +448,26 @@ test('the login check, on real logins: only the issued login of the service, wit
   }
 });
 
+test('the only routines with the owner\'s rights that a program can execute are those given to one, after the migrations and after a restore', async () => {
+  const db = await migrated();
+  try {
+    const open = async () => (await db.query(`SELECT DISTINCT p.oid::regprocedure::text AS name FROM pg_proc p, unnest($1::text[]) r(role)
+      WHERE p.pronamespace = current_schema()::regnamespace AND p.prosecdef AND has_function_privilege(r.role, p.oid, 'EXECUTE') ORDER BY 1`, [Object.values(RUNTIME_ROLES)])).rows.map((r) => r.name.replaceAll(' ', ''));
+    const given = Object.entries(RUNTIME_ROUTINES).filter(([, services]) => services.length).map(([name]) => name.replaceAll(' ', '')).sort();
+    assert.deepEqual((await open()).sort(), given);
+    // A restore brings a routine back with the right every new one has: PUBLIC may execute it.
+    for (const name of Object.keys(RUNTIME_ROUTINES)) await db.exec(`GRANT EXECUTE ON FUNCTION ${name} TO PUBLIC`);
+    assert.ok((await open()).includes('users_deletion_names()'), 'control: the restore opened it');
+    await applyRuntimeLayout(db);
+    assert.deepEqual((await open()).sort(), given);
+  } finally { await db.close(); }
+});
+
 test('applyRuntimeLayout is safe to run twice and keeps the layout', async () => {
   const db = await migrated();
   try {
     await applyRuntimeLayout(db); await applyRuntimeLayout(db);
-    const { rows } = await db.query('SELECT has_function_privilege($1, \'discord_apps_drop(uuid, uuid)\'::regprocedure, \'EXECUTE\') AS ok', [RUNTIME_ROLES.web]);
+    const { rows } = await db.query('SELECT has_function_privilege($1, \'discord_bot_unlink(uuid, uuid)\'::regprocedure, \'EXECUTE\') AS ok', [RUNTIME_ROLES.web]);
     assert.equal(rows[0].ok, true);
     await assert.rejects(requireRuntimeLogin(db, 'web'), /isolated/);
     await assert.rejects(requireRuntimeLogin(db, 'nobody'), /unknown runtime service/);

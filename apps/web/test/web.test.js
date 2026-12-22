@@ -15,6 +15,7 @@ import { WebSocket } from 'ws';
 import { connect, migrateUp } from '@archie/db';
 import { createPgStore, createProvisioner } from '@archie/provision';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createWeb, openVault, TEMPLATES } from '../src/index.js';
+import { VaultWriteUncertain } from '../src/vault.js';
 import { accountPlace, addAccount, closeSession, dropOffer, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
 import { openTestDb } from '../../../packages/db/test/helpers.js';
 import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
@@ -843,6 +844,34 @@ test('own API key: one that works is replaced only by one that works', async (t)
     await w.post('/api/claude/check', {}, me);
     assert.equal((await w.provisioner.checkClaude(user)).ok, true, why);
     next = next === API_KEY ? OTHER_KEY : API_KEY;
+  }
+});
+
+test('own API key: a deletion that overtakes a key being replaced stays the last word on the vault', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const setKey = async (key) => (await w.post('/api/claude/key', { key }, me)).json();
+  assert.equal((await setKey(API_KEY)).ok, true);
+  const [ref] = Object.keys(JSON.parse(await readFile(w.file, 'utf8')));
+  const user = ref.split('/')[1];
+  const { set } = w.vault;
+  // The deletion, as the worker does it: the account is marked, then the vault entry goes.
+  const erase = async () => { await db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [user]); await w.vault.delete(ref); };
+  for (const { at, left } of [{ at: null, left: API_KEY }, { at: 2, left: null }, { at: 1, left: null }]) {
+    let writes = 0;
+    w.vault.set = async (...a) => {
+      writes += 1;
+      if (writes === at) await erase();
+      const ok = await set(...a);
+      if (writes === 1 && ok) throw new VaultWriteUncertain(new Error('disk'));
+      return ok;
+    };
+    try { assert.deepEqual(await setKey(OTHER_KEY), { error: 'failed' }); } finally { w.vault.set = set; }
+    assert.equal(writes, at === 1 ? 1 : 2);
+    assert.equal(await w.vault.get(ref), left, `deleted before write ${at}`);
+    await db.query('UPDATE users SET deleting_at = NULL WHERE id = $1', [user]);
+    if (at) await set(ref, API_KEY); // for the next round
   }
 });
 

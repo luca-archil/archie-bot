@@ -140,6 +140,50 @@ test('unclear: a login of no attempt, of another one, or that nothing accounts f
   } finally { await db.query(`DROP ROLE ${stray}`); }
 });
 
+test('a login of another or no attempt that is off but still has a session stops every step, and it is not touched', real, async (t) => {
+  const { db, databaseUrl, launch, operator, of, attemptOf, roles } = await place(t);
+  const attempt = attemptOf();
+  for (const other of [attemptOf(), undefined]) {
+    const urls = await launch(other);
+    const session = await open(urls, 'worker');
+    try {
+      for (const url of Object.values(urls)) await db.query(`ALTER ROLE ${nameIn(url)} NOLOGIN`);
+      const before = await roles('archie launch login');
+      // Also when the record says that attempt was ended: the server shows otherwise.
+      for (const settled of [undefined, [], [other]]) {
+        for (const step of ['inspect', 'confirm', 'end']) await assert.rejects(operator[step]({ ...of(attempt), settled }), { code: 'LOGINS_UNCLEAR' }, `${step} ${settled}`);
+        await assert.rejects(operator.lateStart({ ...of(attempt), settled }), { code: 'LOGINS_UNCLEAR' });
+      }
+      assert.equal((await session.query('SELECT 1 AS up')).rows[0].up, 1, 'its session is left alone');
+      assert.deepEqual(await roles('archie launch login'), before);
+      assert.deepEqual(await roles(` ${attempt}`), [], 'no fence, no login');
+    } finally { await session.close(); }
+    await retireLaunchLogins({ adminUrl: databaseUrl, log: quiet });
+  }
+});
+
+test('a role that would not drop is accepted only when the record says its attempt was ended, it is off and it has no session', real, async (t) => {
+  const { db, launch, operator, of, attemptOf, roles } = await place(t);
+  const old = attemptOf();
+  const stuck = nameIn((await launch(old)).web);
+  await db.query('CREATE TABLE held (n int)');
+  await db.query(`GRANT SELECT ON held TO ${stuck}`); // so that DROP ROLE fails
+  assert.deepEqual(await operator.end(of(old)), { ended: 3 });
+  assert.deepEqual(await roles(` serving ${old}`), [stuck]);
+  await operator.lateStart(of(old)); // it was there before the probe, which made none
+  const next = of(attemptOf());
+  const settled = [old];
+  await assert.rejects(operator.inspect(next), { code: 'LOGINS_UNCLEAR' });
+  await assert.rejects(operator.inspect({ ...next, settled: [newAttempt()] }), { code: 'LOGINS_UNCLEAR' });
+  await operator.inspect({ ...next, settled });
+  assert.deepEqual(await operator.end({ ...next, settled }), { ended: 0 });
+  await db.query(`ALTER ROLE ${stuck} LOGIN`);
+  await assert.rejects(operator.inspect({ ...next, settled }), { code: 'LOGINS_UNCLEAR' });
+  await assert.rejects(operator.lateStart(of(old)), { code: 'LATE_START' });
+  assert.deepEqual(await roles(` serving ${old}`), [stuck], 'never dropped by a step of another attempt');
+  await db.query('DROP TABLE held');
+});
+
 test('a fence name that is taken by a role that can sign in stops it before any login is touched', real, async (t) => {
   const { db, launch, operator, of, attemptOf, roles } = await place(t);
   const attempt = attemptOf();

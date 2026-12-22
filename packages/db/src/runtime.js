@@ -20,7 +20,7 @@ const GRANTS = {
     owner_dms: 'ID', relay_grants: 'IUD', tool_approvals: 'IU', machine_slots: 'IUD', run_launches: 'IUD', user_locks: 'IU',
   },
   worker: {
-    usage_events: 'I', users: 'UD', bots: 'IU', chores: 'U', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
+    usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
     owner_dms: 'ID', connections: 'UD',
@@ -57,7 +57,18 @@ const NO_READ = {
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
 // account-deletion fence, and PostgreSQL needs UPDATE on one column for either lock; created_at is the one column that means nothing.
-const COLUMN_UPDATES = { gateway: { users: ['created_at'] }, web: {}, worker: {} };
+// The worker takes and finishes chores and keeps the machine and Claude sign-in state of an account. It can neither say that an account is
+// to be deleted (users.deleting_at) nor turn a chore into a deletion or give it to someone else (chores.kind, chores.user_id). The columns
+// it has on chores do not reach a deletion: chores_guard (accountDeletionGuardSql) refuses that row to every program.
+const COLUMN_UPDATES = {
+  gateway: { users: ['created_at'] },
+  web: {},
+  worker: {
+    users: ['home_disk_id', 'profile_disk_id', 'sandbox_id', 'sandbox_image_id', 'claude_signed_in', 'login_expired_at', 'login_noticed_at', 'login_notice_retry_at',
+      'limited_until', 'limit_noticed_at', 'limit_notice_pending', 'limit_reset_known', 'background_resume_after', 'tools_revocation_attempted_at'],
+    chores: ['status', 'attempts', 'waits', 'not_before', 'claim_id', 'lease_until'],
+  },
+};
 
 // Sequences a trigger on a table the program writes takes a value from. Never discord_app_generation: only the routines below take one.
 const SEQUENCE_USAGE = { web: ['connections_gen_seq', 'bot_connections_gen_seq'], worker: ['connections_gen_seq', 'bot_connections_gen_seq'], gateway: [] };
@@ -69,15 +80,28 @@ export const GATEWAY_READS = Object.freeze(READS.gateway);
 export const RUNTIME_WRITES = Object.freeze(Object.fromEntries(SERVICES.map((s) => [s, Object.freeze([...new Set([...Object.keys(GRANTS[s]), ...Object.keys(COLUMN_UPDATES[s])])].sort())])));
 
 // The typed routines (SECURITY DEFINER, static SQL, search path pinned, no PUBLIC execute) through which the Discord own-app tables are
-// written: no program has INSERT, UPDATE or DELETE on bot_discord_apps or discord_secrets. signature -> programs that may execute it.
+// written and an account is removed: no program has INSERT, UPDATE or DELETE on bot_discord_apps or discord_secrets, nor DELETE on users.
+// signature -> programs that may execute it (none: only the other routines and the admin login do).
 export const RUNTIME_ROUTINES = Object.freeze({
-  'discord_apps_drop(uuid, uuid)': ['web', 'worker'],
+  'account_deletion_mark(uuid)': ['worker'], // one way: from what chores shows to nobody's claim
+  'account_deletion_take(integer)': ['worker'],
+  'account_deletion_renew(uuid, uuid, uuid, integer)': ['worker'],
+  'account_deletion_release(uuid, uuid, uuid, text, integer)': ['worker'],
+  'account_deletion_live(uuid, uuid, uuid)': [],
+  'account_deletion_names(uuid)': [],
+  'account_deletion_unlink(uuid, uuid, uuid)': ['worker'],
+  'account_deletion_close(uuid, uuid, uuid)': ['worker'],
+  'account_deletion_cleared(uuid, uuid, uuid, text[])': ['worker'],
+  'account_deletion_finish(uuid, uuid, uuid)': ['worker'],
+  'users_deletion_names()': [], // the trigger on users, which needs nobody's right to run
+  'discord_apps_drop(uuid, uuid)': [],
+  'discord_bot_unlink(uuid, uuid)': ['web', 'worker'],
   'discord_secret_reserve(uuid, uuid, text, integer)': ['web'],
   'discord_secret_reserve(uuid, uuid, text)': ['web'], // for the image before 0026, which a failed update goes back to
   'discord_secret_abandon(uuid, text)': ['web'],
-  'discord_secrets_close(uuid, integer)': ['web', 'worker'],
-  'discord_secrets_close_user(uuid)': ['worker'],
-  'discord_secrets_finish(uuid, text[])': ['web', 'worker'],
+  'discord_secrets_close(uuid, integer)': ['web'],
+  'discord_secrets_close_user(uuid)': [], // for the image before 0027, which uses the admin login
+  'discord_secrets_finish(uuid, text[])': ['web'],
   'discord_app_attach(uuid, uuid, text, text, text, boolean, integer)': ['web'],
   'discord_app_sync_profile(uuid, uuid, boolean)': ['web'],
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
@@ -117,7 +141,7 @@ const lit = (value) => `'${String(value).replaceAll("'", "''")}'`;
 
 /**
  * The SQL that puts the role layout in place in the current schema, safe to run twice: create the roles if missing, take every right
- * from PUBLIC and the roles (also what new tables would be given), then give each role exactly what is above. Run by the admin login, by migrations 0025 and 0026 and again after a
+ * from PUBLIC and the roles (also what new tables would be given), then give each role exactly what is above. Run by the admin login, by migrations 0025 to 0028 and again after a
  * restore (pg_restore --no-owner --no-privileges drops the privileges, not the roles).
  */
 export function runtimeLayoutSql() {
@@ -187,7 +211,7 @@ function routineLines() {
     const name = signature.slice(0, signature.indexOf('('));
     const args = signature.slice(signature.indexOf('(') + 1, -1);
     out.push(`  EXECUTE format('ALTER FUNCTION %I.${name}(${args}) SET search_path = pg_catalog, %I, pg_temp', s, s);`);
-    out.push(`  EXECUTE format('REVOKE ALL ON FUNCTION %I.${name}(${args}) FROM PUBLIC', s);`);
+    out.push(`  EXECUTE format('REVOKE ALL ON FUNCTION %I.${name}(${args}) FROM PUBLIC, %I, %I, %I', s, ${Object.values(RUNTIME_ROLES).map(lit).join(', ')});`); // also a right an earlier layout gave
     for (const service of services) out.push(`  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.${name}(${args}) TO %I', s, ${lit(RUNTIME_ROLES[service])});`);
   }
   return out;
@@ -235,9 +259,9 @@ export async function requireRuntimeLogin(db, service, login) {
 }
 
 /**
- * The routines that write the Discord own-app tables. They take typed arguments and check them
+ * The routines that write the Discord own-app tables and remove an account. They take typed arguments and check them
  * here, not in the program: the database picks the generation, builds every vault name itself and ties it to its owner, bot and app. Created by the admin
- * login (their owner), in migrations 0025 and 0026. runtimeLayoutSql() pins each one's search path and grants EXECUTE to the right programs only.
+ * login (their owner), in migrations 0025 to 0027. runtimeLayoutSql() pins each one's search path and grants EXECUTE to the right programs only.
  */
 export function runtimeRoutinesSql() {
   return `-- Unlinks. The bot's count of unlinks goes up first: discord_app_attach holds the count's row while it checks it, so an attach is
@@ -372,5 +396,199 @@ $f$;
 CREATE FUNCTION discord_app_sync_note(p_bot uuid, p_gen integer, p_note text) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
   UPDATE bot_discord_apps SET sync_note = p_note WHERE bot_id = p_bot AND version = p_gen;
 $f$;
+
+${accountDeletionSql()}`;
+}
+
+/** Migration 0027's routines: the only way an account ends. Every step needs the live claim on the deletion its owner confirmed. */
+export function accountDeletionSql() {
+  return `-- What the chores table keeps of a deletion's claim. The claim itself is a secret of the worker that took the deletion: every worker can read
+-- chores, and one that lost a deletion must not be able to go on under the claim of the next holder. What the table shows is no claim.
+CREATE FUNCTION account_deletion_mark(p_claim uuid) RETURNS uuid LANGUAGE sql SECURITY DEFINER AS $f$
+  SELECT encode(substr(sha256(uuid_send(p_claim)), 1, 16), 'hex')::uuid;
+$f$;
+
+-- Takes the next deletion that is due, for one worker, under a claim made here and given only in this answer: the oldest of a confirmed
+-- account with nothing else running or waiting before it. One whose worker stopped renewing goes back in the queue first. The lease is at
+-- most 15 minutes.
+CREATE FUNCTION account_deletion_take(p_lease_ms integer) RETURNS SETOF chores LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE claim uuid := gen_random_uuid(); job chores%ROWTYPE;
+BEGIN
+  UPDATE chores SET status = 'queued', claim_id = NULL, lease_until = NULL WHERE id IN (SELECT c.id FROM chores c
+    WHERE c.kind = 'delete_user' AND c.status = 'running' AND (c.lease_until IS NULL OR c.lease_until < clock_timestamp()) FOR UPDATE SKIP LOCKED);
+  UPDATE chores SET status = 'running', claim_id = account_deletion_mark(claim), attempts = attempts + 1, cleanup_listed_at = NULL,
+      lease_until = clock_timestamp() + least(greatest(p_lease_ms, 1), 900000) * interval '1 millisecond'
+    WHERE id = (SELECT c.id FROM chores c JOIN users u ON u.id = c.user_id
+      WHERE c.kind = 'delete_user' AND c.status = 'queued' AND u.deleting_at IS NOT NULL AND (c.not_before IS NULL OR c.not_before <= clock_timestamp())
+        AND NOT EXISTS (SELECT 1 FROM chores o WHERE o.user_id = c.user_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (c.created_at, c.id))))
+      ORDER BY c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
+    RETURNING * INTO job;
+  IF NOT FOUND THEN RETURN; END IF;
+  job.claim_id := claim;
+  RETURN NEXT job;
+END
+$f$;
+
+-- Keeps a deletion that is still held. False: it is not, and an ended lease cannot be brought back.
+CREATE FUNCTION account_deletion_renew(p_user uuid, p_chore uuid, p_claim uuid, p_lease_ms integer) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  PERFORM 1 FROM chores WHERE id = p_chore FOR UPDATE; -- first, so that the time below is read after any wait for it
+  UPDATE chores SET lease_until = clock_timestamp() + least(greatest(p_lease_ms, 1), 900000) * interval '1 millisecond'
+    WHERE id = p_chore AND user_id = p_user AND kind = 'delete_user' AND status = 'running' AND claim_id = account_deletion_mark(p_claim) AND lease_until > clock_timestamp();
+  RETURN FOUND;
+END
+$f$;
+
+-- Gives a deletion back, for another try after a while ('queued', at most a day) or for good ('failed'). False: it was not held.
+CREATE FUNCTION account_deletion_release(p_user uuid, p_chore uuid, p_claim uuid, p_status text, p_delay_ms integer) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  IF p_status IS NULL OR p_status NOT IN ('queued', 'failed') THEN RAISE EXCEPTION 'a deletion is given back as queued or failed'; END IF;
+  PERFORM 1 FROM chores WHERE id = p_chore FOR UPDATE; -- first, so that the time below is read after any wait for it
+  UPDATE chores SET status = p_status, claim_id = NULL, lease_until = NULL,
+      not_before = clock_timestamp() + least(greatest(coalesce(p_delay_ms, 0), 0), 86400000) * interval '1 millisecond'
+    WHERE id = p_chore AND user_id = p_user AND kind = 'delete_user' AND status = 'running' AND claim_id = account_deletion_mark(p_claim) AND lease_until > clock_timestamp();
+  RETURN FOUND;
+END
+$f$;
+
+-- True only for the worker that holds the deletion now: this chore, of kind delete_user, for this account, running under this claim, its
+-- lease not over, and the account marked for deletion (only confirm_account_deletion marks it, together with the chore). Both rows stay
+-- locked to the end of the caller's transaction, and the lease is read after the locks were waited for. That is the moment that counts: a
+-- step that began in time may end after the lease, and nobody else can take the deletion until it has, because the chore stays locked.
+CREATE FUNCTION account_deletion_live(p_user uuid, p_chore uuid, p_claim uuid) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE job chores%ROWTYPE; going timestamptz;
+BEGIN
+  SELECT * INTO job FROM chores WHERE id = p_chore FOR UPDATE;
+  SELECT deleting_at INTO going FROM users WHERE id = p_user FOR NO KEY UPDATE;
+  RETURN coalesce(job.user_id = p_user AND job.kind = 'delete_user' AND job.status = 'running' AND job.claim_id = account_deletion_mark(p_claim)
+    AND job.lease_until > clock_timestamp() AND going IS NOT NULL, false);
+END
+$f$;
+
+-- Every own Discord app of the account is unlinked. False: the claim is not live, and nothing changed.
+CREATE FUNCTION account_deletion_unlink(p_user uuid, p_chore uuid, p_claim uuid) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  IF NOT account_deletion_live(p_user, p_chore, p_claim) THEN RETURN false; END IF;
+  PERFORM discord_apps_drop(p_user, NULL);
+  RETURN true;
+END
+$f$;
+
+-- Puts the vault names that only a connection has on record, closed. Done when the account is marked for deletion (a trigger on users), so
+-- that a connection changed or removed after that takes no name with it, and once more when the names are listed.
+CREATE FUNCTION account_deletion_names(p_user uuid) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  INSERT INTO connection_secrets (ref, user_id, closed)
+    SELECT c.secret_ref, p_user, true FROM connections c WHERE c.user_id = p_user AND c.secret_ref IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM connections other WHERE other.user_id <> p_user AND other.secret_ref = c.secret_ref)
+    UNION SELECT 'anthropic/' || p_user, p_user, true FROM connections c WHERE c.user_id = p_user AND c.provider = 'anthropic'
+    ON CONFLICT (ref) DO NOTHING;
+$f$;
+
+-- Writes down every vault name of the account and closes it, so none is written after it was deleted. They are the list of what must be
+-- deleted from the vault. False: as above.
+CREATE FUNCTION account_deletion_close(p_user uuid, p_chore uuid, p_claim uuid) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  IF NOT account_deletion_live(p_user, p_chore, p_claim) THEN RETURN false; END IF;
+  PERFORM account_deletion_names(p_user);
+  UPDATE connection_secrets SET closed = true WHERE user_id = p_user;
+  UPDATE discord_secrets SET closed = true WHERE user_id = p_user;
+  UPDATE chores SET cleanup_listed_at = clock_timestamp() WHERE id = p_chore;
+  RETURN true;
+END
+$f$;
+
+-- The worker says these names are gone from the vault, after the vault said so. Only this takes a name off the list; one that is not
+-- reported stays for the next try. False: as above.
+CREATE FUNCTION account_deletion_cleared(p_user uuid, p_chore uuid, p_claim uuid, p_refs text[]) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  IF NOT account_deletion_live(p_user, p_chore, p_claim) THEN RETURN false; END IF;
+  DELETE FROM connection_secrets WHERE user_id = p_user AND closed AND ref = ANY (p_refs);
+  DELETE FROM discord_secrets WHERE user_id = p_user AND closed AND ref = ANY (p_refs);
+  RETURN true;
+END
+$f$;
+
+-- Removes the account, and only that one. Anything else than 'gone' removed nothing and says what is in the way: 'not_live' (the claim),
+-- 'resources' (a machine, disk, launch or change on record), 'secrets' (the vault names were not listed under this claim, one is still on the list, or a Discord app is linked),
+-- 'copy' (a run of the web program may still have its Discord tokens in the gateway's copy).
+CREATE FUNCTION account_deletion_finish(p_user uuid, p_chore uuid, p_claim uuid) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  IF NOT account_deletion_live(p_user, p_chore, p_claim) THEN RETURN 'not_live'; END IF;
+  IF EXISTS (SELECT 1 FROM users u WHERE u.id = p_user AND (u.sandbox_id IS NOT NULL OR u.profile_disk_id IS NOT NULL OR u.home_disk_id IS NOT NULL))
+    OR EXISTS (SELECT 1 FROM bots b WHERE b.user_id = p_user AND b.disk_id IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM run_launches r WHERE r.user_id = p_user)
+    OR EXISTS (SELECT 1 FROM user_locks l WHERE l.user_id = p_user AND (l.busy_id IS NOT NULL OR l.change_until > clock_timestamp()
+      OR EXISTS (SELECT 1 FROM jsonb_each(l.runs) r WHERE (r.value)::numeric > extract(epoch FROM clock_timestamp()) * 1000)))
+  THEN RETURN 'resources'; END IF;
+  IF EXISTS (SELECT 1 FROM chores c WHERE c.id = p_chore AND c.cleanup_listed_at IS NULL)
+    OR EXISTS (SELECT 1 FROM connection_secrets s WHERE s.user_id = p_user)
+    OR EXISTS (SELECT 1 FROM discord_secrets s WHERE s.user_id = p_user)
+    OR EXISTS (SELECT 1 FROM bot_discord_apps a WHERE a.user_id = p_user AND a.status <> 'disabled')
+  THEN RETURN 'secrets'; END IF;
+  IF EXISTS (SELECT 1 FROM gateway_copy_ack g WHERE p_user = ANY (g.holds)) THEN RETURN 'copy'; END IF;
+  DELETE FROM connect_links l USING identities i
+    WHERE i.user_id = p_user AND (l.surface, l.workspace_id, l.external_user_id) = (i.surface, i.workspace_id, i.external_user_id);
+  DELETE FROM users WHERE id = p_user;
+  RETURN 'gone';
+END
+$f$;
+
+-- One bot's own app: the owner unlinks it, or the worker deletes the bot. Without a bot it does nothing: an account's apps go through account_deletion_unlink.
+CREATE FUNCTION discord_bot_unlink(p_user uuid, p_bot uuid) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  SELECT discord_apps_drop(p_user, p_bot) WHERE p_bot IS NOT NULL;
+$f$;
+`;
+}
+
+/**
+ * Migration 0027's guards, for the rows a program has table or column rights near but may not touch. They let through the tables' owner,
+ * which is who the routines above run as (and the admin login), and nobody else.
+ */
+export function accountDeletionGuardSql() {
+  return `-- A deletion in the chores table: a program can only ask for one, for an account that is marked. Taking, keeping and ending it is for the
+-- account_deletion_ routines.
+CREATE FUNCTION chores_guard() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  IF pg_has_role(current_user, (SELECT c.relowner FROM pg_class c WHERE c.oid = TG_RELID), 'USAGE') THEN RETURN NEW; END IF;
+  IF TG_OP = 'INSERT' AND NEW.status = 'queued' AND NEW.claim_id IS NULL AND NEW.lease_until IS NULL AND NEW.cleanup_listed_at IS NULL
+    AND EXISTS (SELECT 1 FROM users u WHERE u.id = NEW.user_id AND u.deleting_at IS NOT NULL) THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'an account deletion is changed only by its own routines' USING ERRCODE = 'insufficient_privilege';
+END
+$f$;
+CREATE TRIGGER chores_guard_insert BEFORE INSERT ON chores FOR EACH ROW WHEN (NEW.kind = 'delete_user') EXECUTE FUNCTION chores_guard();
+CREATE TRIGGER chores_guard_update BEFORE UPDATE ON chores FOR EACH ROW WHEN (OLD.kind = 'delete_user' OR NEW.kind = 'delete_user') EXECUTE FUNCTION chores_guard();
+
+-- The vault names of an account that is going: a program can still close one, and any other change is left out without an error (a tool
+-- being saved at that moment tidies up its own names, and must not fail for it). They leave the list through account_deletion_cleared.
+CREATE FUNCTION connection_secrets_guard() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  IF NOT pg_has_role(current_user, (SELECT c.relowner FROM pg_class c WHERE c.oid = TG_RELID), 'USAGE')
+    AND EXISTS (SELECT 1 FROM users u WHERE u.id = OLD.user_id AND u.deleting_at IS NOT NULL) THEN
+    IF TG_OP = 'DELETE' THEN RETURN NULL; END IF;
+    IF NOT NEW.closed OR NEW.ref <> OLD.ref OR NEW.user_id <> OLD.user_id THEN RETURN NULL; END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END
+$f$;
+CREATE TRIGGER connection_secrets_guard BEFORE UPDATE OR DELETE ON connection_secrets FOR EACH ROW EXECUTE FUNCTION connection_secrets_guard();
+
+-- The moment an account is marked for deletion, whoever marks it: from here on the guard above keeps its names.
+CREATE FUNCTION users_deletion_names() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  PERFORM account_deletion_names(NEW.id);
+  RETURN NULL;
+END
+$f$;
+CREATE TRIGGER users_deletion_names AFTER UPDATE OF deleting_at ON users FOR EACH ROW WHEN (OLD.deleting_at IS NULL AND NEW.deleting_at IS NOT NULL)
+  EXECUTE FUNCTION users_deletion_names();
+
+DO $pin$
+BEGIN
+  EXECUTE format('ALTER FUNCTION users_deletion_names() SET search_path = pg_catalog, %I, pg_temp', current_schema());
+  EXECUTE format('ALTER FUNCTION chores_guard() SET search_path = pg_catalog, %I, pg_temp', current_schema());
+  EXECUTE format('ALTER FUNCTION connection_secrets_guard() SET search_path = pg_catalog, %I, pg_temp', current_schema());
+END
+$pin$;
 `;
 }

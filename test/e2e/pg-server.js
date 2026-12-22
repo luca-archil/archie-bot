@@ -32,7 +32,8 @@ function statusOf(answer) {
   return status;
 }
 
-const CHANGE = /\b(INSERT|UPDATE|DELETE|BEGIN)\b/i;
+// The account_deletion_ routines make their changes behind a SELECT.
+const CHANGE = /\b(INSERT|UPDATE|DELETE|BEGIN|account_deletion_[a-z]+)\b/i;
 
 async function servePglite(happened) {
   const db = await PGlite.create();
