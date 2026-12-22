@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { PRE_MIGRATION_LIMITS, PRE_MIGRATION_WORST_CASE_MS } from '../pre-migration-backup.js';
 import { checkHealth, HEALTH_MARGIN_MS, HEALTH_WINDOW_MS } from '../health-check.js';
 import { MIGRATION_LIMITS, MIGRATION_WORST_CASE_MS } from '../migrate-on-start.js';
+import { LOGIN_LIMITS, LOGIN_WORST_CASE_MS } from '../runtime-logins.js';
 
 // A clock that only moves when the check waits or a request takes its time.
 function service({ healthyAfterMs = Infinity, requestMs = 4000 } = {}) {
@@ -29,7 +30,9 @@ test('the health window outlasts the slowest pre-migration backup and start migr
   assert.ok(HEALTH_MARGIN_MS >= 60_000);
   const b = PRE_MIGRATION_LIMITS;
   assert.equal(PRE_MIGRATION_WORST_CASE_MS, b.connectTimeoutMs + b.checkTimeoutMs + b.backupTimeoutMs);
-  assert.equal(HEALTH_WINDOW_MS, PRE_MIGRATION_WORST_CASE_MS + MIGRATION_WORST_CASE_MS + HEALTH_MARGIN_MS);
+  const l = LOGIN_LIMITS;
+  assert.equal(LOGIN_WORST_CASE_MS, l.attempts * (l.connectTimeoutMs + l.workTimeoutMs + l.closeTimeoutMs) + (l.attempts - 1) * l.waitMs);
+  assert.equal(HEALTH_WINDOW_MS, PRE_MIGRATION_WORST_CASE_MS + MIGRATION_WORST_CASE_MS + LOGIN_WORST_CASE_MS + HEALTH_MARGIN_MS);
 });
 
 test('a service that only answers once its slowest migration is done still counts as healthy', async () => {

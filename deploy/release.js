@@ -63,12 +63,14 @@ if (entry === 'start') {
   const log = (line) => { console.log(line); save?.(`${new Date().toISOString()} ${line}\n`); };
   const said = new WeakSet();
   let start;
+  let logins;
   log(`start: release ${release.slice(0, 16)} starting`);
   try {
     const { connect, migrateUp, appliedVersions, listMigrations } = await import('@archie/db');
     const { preMigrationBackup, failureCode, recordStartFailure } = await import('./pre-migration-backup.js');
     const { failureDetail } = await import('./hosting-reason.js');
     const { migrateOnStart } = await import('./migrate-on-start.js');
+    const { checkLogins, loginsOnStart } = await import('./runtime-logins.js');
     const { toolMajor } = await import('./pg-tools.js');
     const { pgTlsFacts } = await import('./pg-tls-facts.js');
     const { dirname } = await import('node:path');
@@ -102,9 +104,21 @@ if (entry === 'start') {
     } catch (error) {
       throw await stopped('migrate', error, 'Migration on start failed');
     }
+    // Then a database login for each program. The admin's stays with this step; no program starts without its own.
+    try {
+      return await loginsOnStart({ adminUrl: process.env.DATABASE_URL, log });
+    } catch (error) {
+      throw await stopped('logins', error, 'Making the database logins failed');
+    }
     };
-    if (prep) { await steps(); process.exit(0); }
-    if (!separate) await steps();
+    // The logins go back to the launcher over the channel it opened for this step, which nothing else holds, and are written nowhere.
+    if (prep) {
+      const made = await steps();
+      await new Promise((resolve, reject) => { process.send({ logins: made }, (error) => (error ? reject(error) : resolve())); });
+      process.exit(0);
+    }
+    if (process.env.ARCHIE_BACKUP_DIR) throw Object.assign(new Error('ARCHIE_BACKUP_DIR does not work with a database login per program'), { code: 'BACKUP_DIR' });
+    if (!separate) logins = await steps();
     else {
       const { fork } = await import('node:child_process');
       const { fileURLToPath } = await import('node:url');
@@ -112,9 +126,16 @@ if (entry === 'start') {
       const { forApp } = await import('./start.js');
       const env = { ...forApp('worker', process.env, [], true), ARCHIE_RELEASE_PREP: `${entry} ${release}` };
       const child = fork(fileURLToPath(new URL('./drop.js', import.meta.url)), ['worker', fileURLToPath(import.meta.url)], { env });
-      const [code] = await once(child, 'exit');
+      let handed;
+      child.on('message', (m) => { if (m?.logins) handed = m.logins; });
+      // The channel closes after its last message was read, which can be after the exit.
+      const [[code]] = await Promise.all([once(child, 'exit'), once(child, 'disconnect')]);
       if (code !== 0) { const stop = new Error('The backup or migration step failed'); said.add(stop); log('start: the backup or migration step failed'); throw stop; }
+      logins = checkLogins(handed, process.env.DATABASE_URL);
     }
+    // From here on this process has no admin login to pass on. (The environment the system shows for it is the one it was started with:
+    // Linux lets only root read that, since this process gave up root.)
+    for (const name of Object.keys(process.env)) if (/DATABASE_URL$|^PG/.test(name)) delete process.env[name];
     // This process wrote today's log as root: what it created goes to the supervisor, who writes it from here on.
     if (separate) await ownTree(process.env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid).catch(() => {});
     ({ start } = await import('./start.js'));
@@ -123,7 +144,8 @@ if (entry === 'start') {
     if (!said.has(error)) log(`start: stopped before serving (${/^[A-Z][A-Z0-9_]{1,40}$/.test(String(error?.code)) ? error.code : 'ERROR'})`);
     throw error;
   }
-  const service = start();
+  const service = start({ logins });
+  for (const name of Object.keys(logins)) delete logins[name]; // each program has its own now; nothing here needs them
   service.server.prependListener('request', (req, res) => {
     if (req.url === '/healthz') res.setHeader('x-archie-release', release);
   });

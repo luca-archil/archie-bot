@@ -228,7 +228,7 @@ export const failureCode = (error) => [error?.reason, error?.code].find((c) => C
  * or SQL. The release's next backup removes it.
  */
 export async function recordStartFailure({ dataPath, release, step, error, facts = null, clock = Date.now }) {
-  if (!['backup', 'migrate'].includes(step)) throw new Error('Unknown start step');
+  if (!['backup', 'migrate', 'logins'].includes(step)) throw new Error('Unknown start step');
   const directory = join(dataPath, BACKUPS_FOLDER);
   const folder = join(directory, preMigrationFolder(release));
   await mkdir(folder, { recursive: true, mode: 0o700 });

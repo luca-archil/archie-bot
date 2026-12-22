@@ -96,7 +96,7 @@ jobs:
           if [ "$healthy" != yes ]; then docker logs "$app"; exit 1; fi
           log=$(docker exec "$app" sh -c 'cat /mnt/archil/logs/*.log')
           for line in "start: release ${release:0:16} starting" 'start: pg_dump version [0-9]+$' 'start: database server version 17$' \
-            'start: database schema up to date'; do
+            'start: database schema up to date' 'start: each program has its own database login'; do
             if ! grep -qE "$line" <<<"$log"; then echo "The start's day log is missing: $line"; docker logs "$app"; exit 1; fi
           done
           # pg_dump refuses a server newer than itself (release b3d3f8aa), so the image's must be at least the server's.
@@ -192,6 +192,62 @@ jobs:
           start app archie-host:check "$release" "${rehearsal[@]}"
           healthy app 'forward again after going back'
           echo 'ok: earlier image as root, this image, a restart, back, and forward again'
+      - name: Each program on its own database login, with and without separate users
+        # On one disk and database: separate users off, on, off again. The server asks for passwords (SCRAM) and logs every statement.
+        run: |
+          set -euo pipefail
+          network=archie-login-check; db=archie-login-db; disk=$(mktemp -d)
+          trap 'docker rm -f "$db" app >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; sudo rm -rf "$disk"' EXIT
+          fail() { echo "FAIL: $1"; docker logs app 2>&1 | tail -40; exit 1; }
+          docker network create "$network" >/dev/null
+          docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=admin-fixture public.ecr.aws/docker/library/postgres:17 -c log_statement=all \
+            -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key >/dev/null
+          for attempt in {1..30}; do docker exec "$db" pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+          docker exec "$db" pg_isready -h 127.0.0.1
+          sql() { docker exec "$db" psql -U postgres -Atc "$1"; }
+          DATABASE_URL="postgresql://postgres:admin-fixture@$db:5432/postgres"; ARCHIE_VAULT_KEY=$(openssl rand -base64 32); ARCHIE_DISCORD_KEY=$(openssl rand -base64 32)
+          export DATABASE_URL ARCHIE_VAULT_KEY ARCHIE_DISCORD_KEY
+          release=$(printf 'c%.0s' {1..64}); earlier=none
+          sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
+          for users in off on off; do
+            echo "separate users $users"
+            docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY -e ARCHIE_DISCORD_KEY -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users \
+              -e SLACK_APP_ID=A0TEST -e SLACK_TEAM_ID=T0TEST -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up \
+              -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
+              -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" >/dev/null
+            address=$(docker port app 8080/tcp); healthy=no
+            for attempt in {1..45}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && { healthy=yes; break; }; sleep 1; done
+            [ $healthy = yes ] || fail "did not start with separate users $users"
+            # The server's side: three logins, all in use, no session of the admin's, and none left of the launch before.
+            logins=$(sql "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'archie%' ORDER BY 1")
+            [ "$(sed -E 's/_[0-9a-f]{16}$//' <<<"$logins" | xargs)" = 'archie_gateway archie_web archie_worker' ] || fail "not one login each: $logins"
+            in_use=$(sql "SELECT DISTINCT usename FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid() ORDER BY 1")
+            [ "$in_use" = "$logins" ] || fail "the sessions are not exactly the three logins': $in_use"
+            [ "$logins" != "$earlier" ] || fail 'a new start kept the logins of the one before'
+            earlier=$logins
+            # The programs' side: what each was started with, read from outside the container.
+            launcher=$(docker inspect -f '{{.State.Pid}}' app); programs=0; passwords=
+            for pid in $(pgrep -P "$launcher"); do
+              given=$(sudo cat "/proc/$pid/environ" | tr '\0' '\n'); programs=$((programs + 1))
+              ! grep -q admin-fixture <<<"$given" || fail 'the admin login reached a program'
+              own=$(sed -n 's/^ARCHIE_RUNTIME_LOGIN=//p' <<<"$given"); grep -qx "$own" <<<"$logins" || fail 'a program without a login of this launch'
+              [ "$(grep -oE 'archie_(gateway|web|worker)_[0-9a-f]{16}' <<<"$given" | sort -u)" = "$own" ] || fail "a program was given another's login"
+              passwords+=$(sed -nE 's#^DATABASE_URL=[a-z]+://[^:]+:([^@]+)@.*#\1#p' <<<"$given")$'\n'
+            done
+            [ $programs = 3 ] || fail "$programs programs, not 3"
+            [ "$(grep -c . <<<"$(sort -u <<<"$passwords")")" = 3 ] || fail 'not three different passwords'
+            # The launcher was started with the admin login: no user the programs run as can read that.
+            for user in 1000 10001 10002 10003; do
+              ! docker exec --user "$user" app cat /proc/1/environ >/dev/null 2>&1 || fail "user $user can read what the launcher was started with"
+            done
+            # No password in any log or on the disk, and no verifier in the server's log.
+            kept=$(sudo grep -rhaFf <(grep . <<<"$passwords") "$disk" | wc -l); said=$( (docker logs app; docker logs "$db") 2>&1 | grep -cFf <(grep . <<<"$passwords") || true)
+            [ "$kept$said" = 00 ] || fail 'a password was printed or kept'
+            docker logs "$db" 2>&1 | grep -q 'statement: ' || fail 'control: the server logs no statements'
+            ! docker logs "$db" 2>&1 | grep -q 'SCRAM-SHA-256' || fail "a verifier is in the server's log"
+            docker stop -t 20 app >/dev/null; docker rm app >/dev/null
+          done
+          echo 'ok: three programs on their own logins, separate users off, on and off again'
       - name: Save the tested image for the publishing job
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/')))
         run: docker save archie-host:check -o archie-host.tar

@@ -382,7 +382,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     }));
     const failed = json(await read(preMigrationFailedKey(release)), (f) => ({
       release: f.release === release ? 'this release' : 'another release',
-      step: ['backup', 'migrate'].includes(f.step) ? f.step : null,
+      step: ['backup', 'migrate', 'logins'].includes(f.step) ? f.step : null,
       reason: /^[A-Z][A-Z0-9_]{1,40}$/.test(String(f.reason)) ? f.reason : null,
       detail: typeof f.detail === 'string' && /^[\w ,.-]{1,80}$/.test(f.detail) ? f.detail : null,
       facts: typeof f.facts === 'string' && FACTS_PATTERN.test(f.facts) ? f.facts : null,

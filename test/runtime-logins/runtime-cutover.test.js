@@ -1,9 +1,8 @@
-// The credential cutover from notes/plan/scoped-runtime-logins.md (Reviewer point 1). The seams do not exist yet; these are the
-// names the builder gave and the tests skip until they do. If a name changes, change it here only.
+// The credential cutover from notes/plan/scoped-runtime-logins.md (Reviewer point 1). If a name changes, change it here only.
 //   deploy/start.js          childEnv(service, env, urls)   the one place a child's environment is built
 //   deploy/runtime-logins.js createLaunchLogins({ adminUrl, generation }) -> { gateway, web, worker } URLs, each verified
 //                            retireLaunchLogins({ adminUrl, generation })  NOLOGIN, end sessions, drop the exact recorded roles
-//                            rollbackRuntimeLogins({ adminUrl, generation }) for a rollback to a pre-0025 release
+// (a rollback to a pre-0025 release needs no step of its own: ending logins never touches a grant)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as archieDb from '@archie/db';
@@ -88,7 +87,7 @@ test('retiring a generation ends its sessions, drops exactly its recorded roles 
   }
 });
 
-test('a rollback to a pre-0025 release never lowers the new generation\'s grants', { skip: real || (!logins.rollbackRuntimeLogins && 'rollbackRuntimeLogins is not there yet'), timeout: 90_000 }, async () => {
+test('ending a launch\'s logins, all that a rollback to a pre-0025 release leaves behind, never changes a grant', { skip: real, timeout: 90_000 }, async () => {
   const db = await openTestDb();
   const generation = 9000 + Math.floor(Math.random() * 900);
   const acls = async () => (await db.query("SELECT relname, relacl::text AS acl FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relkind IN ('r','S') ORDER BY 1")).rows;
@@ -96,7 +95,7 @@ test('a rollback to a pre-0025 release never lowers the new generation\'s grants
     await archieDb.migrateUp(db);
     await logins.createLaunchLogins({ adminUrl: process.env.TEST_DATABASE_URL, generation });
     const before = await acls();
-    await logins.rollbackRuntimeLogins({ adminUrl: process.env.TEST_DATABASE_URL, generation });
+    await logins.retireLaunchLogins({ adminUrl: process.env.TEST_DATABASE_URL, generation });
     assert.deepEqual(await acls(), before, 'every table and sequence ACL is exactly as it was');
   } finally {
     await logins.retireLaunchLogins({ adminUrl: process.env.TEST_DATABASE_URL, generation }).catch(() => {});

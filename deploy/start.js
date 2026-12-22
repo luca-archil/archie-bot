@@ -62,13 +62,32 @@ export const forApp = (name, env, more = [], separate = false) => {
 };
 
 /**
- * @param {{ env?: Record<string, string|undefined>, gatewayEnv?: string[],  apps?: Record<'gateway'|'worker'|'web', string>, stopMs?: number, answerMs?: number, beatMs?: number, startupMs?: number, unhealthyMs?: number, firstHealthMs?: number, watchdogMs?: number, log?: (line: string) => void }} [o]
+ * A program's environment once each has its own database login (deploy/runtime-logins.js): its own address and nothing of the
+ * admin's or the others'. Throws when there is no login for it, so none starts on another one.
+ */
+export function childEnv(service, env, urls) {
+  const url = ['gateway', 'web', 'worker'].includes(service) && urls?.[service];
+  if (!url) throw new Error('A program has no database login of its own: refusing to start');
+  let admin = [];
+  if (env.DATABASE_URL) {
+    const { password } = new URL(env.DATABASE_URL);
+    admin = [password, decodeURIComponent(password)].filter(Boolean);
+  }
+  const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => !/DATABASE_URL$|^PG/.test(k) && !admin.some((secret) => String(v).includes(secret))));
+  return { ...own, DATABASE_URL: url, ARCHIE_RUNTIME_LOGINS: 'on', ARCHIE_RUNTIME_LOGIN: decodeURIComponent(new URL(url).username) };
+}
+
+/**
+ * logins: each program's own database address, from the release step; without it all use env.DATABASE_URL (a start without a release).
+ * @param {{ env?: Record<string, string|undefined>, logins?: Record<'gateway'|'worker'|'web', string>, gatewayEnv?: string[],  apps?: Record<'gateway'|'worker'|'web', string>, stopMs?: number, answerMs?: number, beatMs?: number, startupMs?: number, unhealthyMs?: number, firstHealthMs?: number, watchdogMs?: number, log?: (line: string) => void }} [o]
  * @returns {{ server: http.Server, stop(): void, done: Promise<number> }}   done: the exit code
  */
-export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, getuid = () => process.getuid?.(), launch = fork, dropTo = drop, unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
+export function start({ env = process.env, logins, gatewayEnv = [], apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, getuid = () => process.getuid?.(), launch = fork, dropTo = drop, unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
   // Users kept apart: only from root, and root is given up once the programs are started (below). Otherwise it does not start.
   const separate = isolated(env);
   if (separate && getuid() !== 0) throw new Error('ARCHIE_SEPARATE_USERS is on and the launcher did not start as root: refusing to start');
+  // Backups run in this process and need the admin login, which it must not hold.
+  if (logins && env.ARCHIE_BACKUP_DIR) throw new Error('ARCHIE_BACKUP_DIR does not work with a database login per program');
   const port = Number(env.PORT || 8080);
   const origin = env.ARCHIE_WEB_URL || `http://localhost:${port}`;
   // Live, the key is typed in the Archil console after create: until then the service starts and answers, with bots
@@ -256,8 +275,9 @@ export function start({ env = process.env, gatewayEnv = [], apps = APPS, stopMs 
 
   for (const [name, file] of Object.entries(apps)) {
     // Each takes a free port, on this machine only, and says which one when it is up.
+    const base = forApp(name, env, gatewayEnv, separate);
     const child = launch(separate ? DROP : file, separate ? [name, file] : [], {
-      env: { ...forApp(name, env, gatewayEnv, separate), ...(!separate && env.ARCHIE_E2E_FAKE_ISOLATION === 'yes' && env.NODE_ENV !== 'production' ? { ARCHIE_ISOLATED: 'proven' } : {}), // the end-to-end run only, never hosted (the image sets NODE_ENV=production)
+      env: { ...(logins ? childEnv(name, base, logins) : base), ...(!separate && env.ARCHIE_E2E_FAKE_ISOLATION === 'yes' && env.NODE_ENV !== 'production' ? { ARCHIE_ISOLATED: 'proven' } : {}), // the end-to-end run only, never hosted (the image sets NODE_ENV=production)
       ...(separate ? { ARCHIE_VAULT_GROUP: String(GROUPS.app), ARCHIE_DISCORD_GROUP: String(GROUPS.app) } : {}), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
       ...(saveLog ? { stdio: ['inherit', 'pipe', 'pipe', 'ipc'] } : {}),
     });
