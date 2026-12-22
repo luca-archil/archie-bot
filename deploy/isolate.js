@@ -3,7 +3,7 @@
 // up root before any app code is loaded), and then the launcher gives it up too. Nothing keeps root or a capability.
 // If any step cannot be done, nothing starts: a gateway that could read the other programs' keys is worse than no gateway.
 import { constants } from 'node:fs';
-import { lchown, lstat, mkdir, mkdtemp, open, readdir, readFile } from 'node:fs/promises';
+import { lchown, lstat, mkdir, mkdtemp, open, readdir, readFile, stat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -43,18 +43,50 @@ async function own(path, uid, gid, mode) {
 }
 
 /** Everything under path (path too) changes hands, modes stay as they are. Nothing is followed through a link, and each step works on what it has open. What an earlier run as the image's user left (backups, logs) must be reachable by the new owners. */
-export async function ownTree(path, uid, gid) {
+export async function ownTree(path, uid, gid, disk) {
   const handle = await openHere(path);
   if (!handle) return;
+  try { await ownOpen(handle, uid, gid, disk); } finally { await handle.close(); }
+}
+/** With `disk` (a device number) only what is on that disk changes: another one mounted inside is left alone, and a file with a second name stops the start. */
+async function ownOpen(handle, uid, gid, disk) {
+  const st = await handle.stat();
+  if (disk !== undefined && st.dev !== disk) return;
+  if (disk !== undefined && !st.isDirectory() && st.nlink > 1) throw Object.assign(new Error('a file on the data disk has a second name'), { code: 'EMLINK' });
+  await handle.chown(uid, gid);
+  if (!st.isDirectory()) return;
+  const here = `/proc/self/fd/${handle.fd}`; // the folder as opened: swapping the path for a link afterwards changes nothing
+  for (const entry of await readdir(here, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) { await lchown(join(here, entry.name), uid, gid); continue; }
+    await ownTree(join(here, entry.name), uid, gid, disk);
+  }
+}
+
+/**
+ * A folder root may work in, opened, or null when there is none. Each step from the top is opened inside the one before and never through a
+ * link (ELOOP or ENOTDIR). It must be on a disk of its own: a relative path, or one on the image's file system (/app), is not the data disk.
+ * @returns {Promise<{ handle: import('node:fs/promises').FileHandle, disk: number }|null>}   the caller closes the handle
+ */
+export async function openOnDataDisk(path, { imageDisk } = {}) {
+  if (!path || !isAbsolute(path)) return null;
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  const image = imageDisk ?? (await stat(sep)).dev;
+  let handle = await open(sep, flags);
   try {
-    await handle.chown(uid, gid);
-    if (!(await handle.stat()).isDirectory()) return;
-    const here = `/proc/self/fd/${handle.fd}`; // the folder as opened: swapping the path for a link afterwards changes nothing
-    for (const entry of await readdir(here, { withFileTypes: true })) {
-      if (entry.isSymbolicLink()) { await lchown(join(here, entry.name), uid, gid); continue; }
-      await ownTree(join(here, entry.name), uid, gid);
+    for (const part of resolve(path).split(sep).filter(Boolean)) {
+      const next = await open(`/proc/self/fd/${handle.fd}/${part}`, flags);
+      await handle.close();
+      handle = next;
     }
-  } finally { await handle.close(); }
+    const { dev } = await handle.stat();
+    if (dev !== image) return { handle, disk: dev };
+  } catch (error) {
+    await handle.close();
+    if (missing(error)) return null;
+    throw error;
+  }
+  await handle.close();
+  return null;
 }
 
 /**
@@ -83,11 +115,16 @@ export async function prepare({ env, getuid = () => process.getuid(), runtime = 
 /**
  * As root, for a start without separate users: everything on the data disk goes to the image's user, then root is given up. The hosting ran
  * earlier images as root whatever user they named, so their backups, logs and vault are root's and closed to everyone else (live, Dec 22:
- * the start could not write its backup, its log or why it stopped). Links are not followed, modes stay.
+ * the start could not write its backup, its log or why it stopped). Only folders on a disk of their own (openOnDataDisk), and all of them are
+ * checked before the first one changes. Links are not followed, modes stay.
  */
-export async function dropToImageUser({ env, to = USERS.node, giveUp = drop }) {
+export async function dropToImageUser({ env, to = USERS.node, giveUp = drop, openFolder = openOnDataDisk }) {
   const folders = [env.ARCHIE_VAULT_FILE, env.ARCHIE_DISCORD_FILE].filter(Boolean).map((file) => dirname(file));
-  for (const folder of new Set([...folders, env.ARCHIE_LOG_DIR, env.ARCHIE_BACKUP_DIR].filter((folder) => folder && resolve(folder) !== sep))) await ownTree(folder, to.uid, to.gid);
+  const opened = [];
+  try {
+    for (const folder of new Set([...folders, env.ARCHIE_LOG_DIR, env.ARCHIE_BACKUP_DIR].filter(Boolean))) opened.push(await openFolder(folder));
+    for (const found of opened) if (found) await ownOpen(found.handle, to.uid, to.gid, found.disk);
+  } finally { for (const found of opened) await found?.handle.close(); }
   await giveUp(to);
 }
 

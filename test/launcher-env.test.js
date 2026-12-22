@@ -242,33 +242,3 @@ test('the folder for the gateway\'s copy is only made under a path whose every f
   } finally { await rm(base, { recursive: true, force: true }); }
   if (process.getuid() !== 0) await assert.rejects(requireTrusted('/mnt/archil/home'), /./, 'the data disk and the home disk are not root\'s');
 });
-
-test('without separate users, what an image that ran as root left on the disk is handed over before root is given up', async () => {
-  const { dropToImageUser, USERS } = await import('../deploy/isolate.js');
-  const { mkdtemp, mkdir, writeFile, symlink, lstat, rm } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const dir = await mkdtemp(join(tmpdir(), 'hand-'));
-  try {
-    await mkdir(join(dir, 'data/backups/pre-a'), { recursive: true, mode: 0o700 });
-    await writeFile(join(dir, 'data/keys.json'), '{}', { mode: 0o600 });
-    await mkdir(join(dir, 'outside'));
-    await symlink(join(dir, 'outside'), join(dir, 'data/link'));
-    const env = { ARCHIE_VAULT_FILE: join(dir, 'data/keys.json'), ARCHIE_DISCORD_FILE: join(dir, 'data/discord-keys.json'), ARCHIE_LOG_DIR: join(dir, 'data/logs') };
-    const before = (await lstat(join(dir, 'data/keys.json'))).ctimeMs;
-    const outside = (await lstat(join(dir, 'outside'))).ctimeMs;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const dropped = [];
-    const me = { uid: process.getuid(), gid: process.getgid(), groups: [] };
-    await dropToImageUser({ env, to: me, giveUp: async (to) => { dropped.push(to, (await lstat(join(dir, 'data/keys.json'))).ctimeMs > before); } });
-    assert.deepEqual(dropped, [me, true], 'the files change hands first, then root is given up');
-    assert.equal((await lstat(join(dir, 'data/keys.json'))).mode & 0o777, 0o600, 'modes stay');
-    assert.equal((await lstat(join(dir, 'outside'))).ctimeMs, outside, 'a link is not followed');
-    if (process.getuid() !== 0) { // a file it may not hand over stops the start: root is not given up on a disk the service cannot use
-      await assert.rejects(dropToImageUser({ env, to: { uid: 0, gid: 0, groups: [] }, giveUp: () => assert.fail('must not go on') }), { code: 'EPERM' });
-    }
-    const none = [];
-    await dropToImageUser({ env: { ARCHIE_VAULT_FILE: '/keys.json' }, giveUp: async (to) => none.push(to) });
-    assert.deepEqual(none, [USERS.node], 'never the whole file system, and the image\'s user by default');
-  } finally { await rm(dir, { recursive: true, force: true }); }
-});

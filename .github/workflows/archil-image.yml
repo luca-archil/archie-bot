@@ -124,7 +124,8 @@ jobs:
           version() { docker exec "$db" psql -U postgres -Atc 'SELECT max(version) FROM schema_migrations'; }
           DATABASE_URL="postgresql://postgres:fixture@$db:5432/postgres"; ARCHIE_VAULT_KEY=$(openssl rand -base64 32); export DATABASE_URL ARCHIE_VAULT_KEY
           before=$(printf 'a%.0s' {1..64}); release=$(printf 'c%.0s' {1..64})
-          rehearsal=(); [ -f deploy/live-settings.json ] || rehearsal=(-e ARCHIE_SETTINGS=env)
+          # Separate users off, whatever this checkout's settings file says: with them on the owners are others (the step above starts with the file).
+          rehearsal=(-e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=off)
           sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
           start() { # container, image, release, extra docker arguments
             local container=$1 image=$2 id=$3; shift 3
@@ -147,6 +148,14 @@ jobs:
           healthy earlier 'the earlier image did not start'
           vault earlier 0:0 "await vault.set('fixture', 'kept');"
           docker stop -t 20 earlier >/dev/null
+          # An older backup with a dump next to it: the only copy of its state, so only its owner may change.
+          older="$disk/backups/pre-bbbbbbbbbbbbbbbb"
+          sudo install -d -m 0700 "$older"; head -c 1000000 /dev/urandom | sudo tee "$older/database.dump" >/dev/null
+          echo '{"release":"'"$(printf 'b%.0s' {1..64})"'","pending":["0015"],"dump":true,"dumpBytes":1000000,"vault":false,"createdAt":"2026-12-01T00:00:00.000Z"}' | sudo tee "$older/complete.json" >/dev/null
+          sudo chmod 0600 "$older/database.dump" "$older/complete.json"
+          # Every old backup file and the vault: mode, size, time of the last write and content.
+          kept() { sudo sh -c "cd '$disk' && for f in \$(find backups/pre-aaaaaaaaaaaaaaaa backups/pre-bbbbbbbbbbbbbbbb keys.json | sort); do stat -c '%a %s %Y %n' \$f; [ -d \$f ] || sha256sum \$f; done"; }
+          asleft=$(kept)
           [ "$(version)" = 0015 ] || fail 'the earlier image is not at 0015' earlier
           owners
           for path in backups "backups/pre-${before:0:16}" logs keys.json; do
@@ -161,6 +170,8 @@ jobs:
           sudo sh -c "cat '$disk'/logs/*.log" | grep -q "start: release ${release:0:16} starting" || fail 'no line in the day log' app
           owners
           [ -z "$(sudo find "$disk" ! -uid 1000)" ] || fail 'something on the disk is still not the image user'"'"'s' app
+          [ "$(kept)" = "$asleft" ] || { diff <(echo "$asleft") <(kept) || true; fail 'an old backup or the vault changed beyond its owner' app; }
+          echo "unchanged but for the owner: $(grep -c . <<<"$asleft") lines"
           vault app node "if (await vault.get('fixture') !== 'kept') process.exit(1); await vault.set('second', 'written');" || fail 'the vault cannot be read and written' app
           docker restart -t 20 app >/dev/null
           healthy app 'a second start of the same release'
