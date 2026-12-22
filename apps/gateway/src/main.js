@@ -1,4 +1,4 @@
-import { loadConfig, allowList, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
+import { loadConfig, allowList, ownAppsOn, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
 import { connectRuntime, dbError, requireRuntimeLogin } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
@@ -48,10 +48,11 @@ if (db && scopedLogins) await requireRuntimeLogin(db, 'gateway', runtimeLogin).c
 const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), toolsAllowed: allowList(config.toolsPeople), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
 const server = createGateway(config, { surfaces, route, log });
 // Bots with their own Discord app: the gateway reads their tokens from the Discord vault (its own key), read only, and nowhere else.
-// Only where drop.js has proved this program runs as its own user: otherwise no own app connects.
+// Only when the release turns own apps on and drop.js has proved this program runs as its own user: otherwise no own app connects.
 // With separate users it reads web's copy of the current tokens (apps/web/src/projection.js) and cannot read the vault at all; otherwise the vault itself.
-const copy = any && env.ARCHIE_ISOLATED === 'proven' && env.ARCHIE_GATEWAY_DIR && env.ARCHIE_GATEWAY_KEY ? openProjection({ dir: `${env.ARCHIE_GATEWAY_DIR}/gateway-pub`, key: env.ARCHIE_GATEWAY_KEY }) : null;
-const discordVault = copy ? null : any && env.ARCHIE_ISOLATED === 'proven' && env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY }) : null;
+const ownApps = any && ownAppsOn(env);
+const copy = ownApps && env.ARCHIE_GATEWAY_DIR && env.ARCHIE_GATEWAY_KEY ? openProjection({ dir: `${env.ARCHIE_GATEWAY_DIR}/gateway-pub`, key: env.ARCHIE_GATEWAY_KEY }) : null;
+const discordVault = copy ? null : ownApps && env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY }) : null;
 const vault = copy ?? (discordVault && { get: (name) => discordVault.get(name) }); // read only: it can't write or delete
 const own = vault ? manageOwnApps({ db, vault, surfaces, route, log }) : null;
 own?.tick();

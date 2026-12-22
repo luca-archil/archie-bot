@@ -45,13 +45,16 @@ export const GATEWAY_ENV = [
   'ARCHIE_ALLOWED_PEOPLE', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_WATCH_PEOPLE', 'ARCHIE_EFFORT', 'ARCHIE_MODEL', 'ARCHIE_MAX_MACHINES',
   'ARCHIE_PROFILE_WRITES', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIL_REGION',
   'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'SLACK_SIGNING_SECRET', 'SLACK_BOT_TOKEN',
-  'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY', 'DISCORD_BOT_TOKEN', 'ARCHIE_DISCORD_KEY', 'ARCHIE_DISCORD_FILE', 'ARCHIE_GATEWAY_DIR', 'ARCHIE_GATEWAY_KEY',
+  'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY', 'DISCORD_BOT_TOKEN', 'ARCHIE_DISCORD_KEY', 'ARCHIE_DISCORD_FILE', 'ARCHIE_GATEWAY_DIR', 'ARCHIE_GATEWAY_KEY', 'ARCHIE_OWN_APPS',
 ];
+// What only own Discord apps need: the place and key of web's copy of their tokens. While they are off no program is given either.
+const COPY = ['ARCHIE_GATEWAY_DIR', 'ARCHIE_GATEWAY_KEY'];
 // With separate users every program gets a list; web and worker use most of the system, so theirs is by family of names.
 const FAMILY = /^(ARCHIE_|ARCHIL_|SLACK_|DISCORD_|ANTHROPIC_|CLAUDE_)/;
 // The Slack per-bot programs' own file paths and database logins (deploy/slack-coloc.js): never for gateway, web or worker.
 const SLACK_PROGRAM = /^ARCHIE_SLACK_(RECEIVER|SENDER|MANAGER)_/;
-export const forApp = (name, env, more = [], separate = false) => {
+export const forApp = (name, all, more = [], separate = false) => {
+  const env = !separate || all.ARCHIE_OWN_APPS === 'on' ? all : Object.fromEntries(Object.entries(all).filter(([k]) => !COPY.includes(k)));
   if (name !== 'gateway') {
     if (!separate) return Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'ARCHIE_ISOLATED' && !SLACK_PROGRAM.test(k)));
     return Object.fromEntries(Object.entries(env).filter(([k, v]) => (k !== 'ARCHIE_GATEWAY_KEY' || name === 'web') && !SLACK_PROGRAM.test(k) && (GATEWAY_ENV.includes(k) || FAMILY.test(k) || more.includes(k)) && !k.startsWith('ARCHIE_SEPARATE') && k !== 'ARCHIE_ISOLATED' && v !== undefined));

@@ -8,7 +8,7 @@ export { SETTING_NAMES };
 
 /**
  * The release's own settings: plain values that used to be typed into the service's environment (app, team and client ids, the
- * sandbox image, the pool size, separate users). People ids are NOT here: images can be pulled by anyone, so the lists stay in the environment. They sit in deploy/live-settings.json in the image, so changing
+ * sandbox image, the pool size, separate users, own Discord apps). People ids are NOT here: images can be pulled by anyone, so the lists stay in the environment. They sit in deploy/live-settings.json in the image, so changing
  * one is a reviewed image update, not a form. Secrets are never here: a name that is not on this list is refused, and so is a
  * value that looks like a key. The file is the whole truth for these names: every one must be in it (the Discord pair may be
  * empty, meaning off), and the environment's old copies are dropped, so deleting a line can never bring an old value back.
@@ -39,6 +39,8 @@ export function liveSettingsProblem(settings) {
   if (image !== gate || !GATE_PASSED_IMAGE_IDS.includes(image)) return 'ARCHIE_SANDBOX_IMAGE_ID';
   if (!validPoolSize(env.ARCHIE_DB_POOL_MAX)) return 'ARCHIE_DB_POOL_MAX';
   if (!['on', 'off'].includes(env.ARCHIE_SEPARATE_USERS)) return 'ARCHIE_SEPARATE_USERS';
+  // Own Discord apps rest on separate users: the gateway must not be able to read the saved tokens.
+  if (!['on', 'off'].includes(env.ARCHIE_OWN_APPS) || (env.ARCHIE_OWN_APPS === 'on' && env.ARCHIE_SEPARATE_USERS !== 'on')) return 'ARCHIE_OWN_APPS';
   const discord = { DISCORD_APP_ID: env.DISCORD_APP_ID, DISCORD_PUBLIC_KEY: env.DISCORD_PUBLIC_KEY };
   if ((discord.DISCORD_APP_ID === '') !== (discord.DISCORD_PUBLIC_KEY === '')) return 'DISCORD_APP_ID';
   if (discord.DISCORD_APP_ID !== '' && discordSettingsProblem(discord)) return 'DISCORD_APP_ID';
