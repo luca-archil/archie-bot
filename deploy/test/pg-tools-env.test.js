@@ -26,6 +26,12 @@ test('remote databases turn GSS encryption off, so libpq goes straight to TLS; l
   assert.equal('PGGSSENCMODE' in env('postgres://u:p@localhost/db'), false);
 });
 
+test('remote databases never look for a client certificate in HOME, which the backup user may not be allowed to enter', () => {
+  for (const url of [REMOTE, `${REMOTE}?sslmode=require`, `${REMOTE}?sslmode=verify-full`]) assert.equal(env(url).PGSSLCERTMODE, 'disable', url);
+  assert.equal('PGSSLCERTMODE' in env(LOCAL), false);
+  assert.equal(stderrClass('connection to server at "x" (1.2.3.4), port 443 failed: could not open certificate file "/root/.postgresql/postgresql.crt": Permission denied'), 'client-cert');
+});
+
 test('a remote database with sslmode=require: direct negotiation, no root certificate', () => {
   const out = env(`${REMOTE}?sslmode=require`);
   assert.equal(out.PGSSLMODE, 'require');
@@ -96,7 +102,7 @@ test('a non-postgres URL is refused', () => {
 });
 
 test('the environment holds only libpq settings and the few shell values it needs', () => {
-  const allowed = new Set(['PATH', 'HOME', 'LD_LIBRARY_PATH', 'PGHOST', 'PGPORT', 'PGUSER', 'PGPASSWORD', 'PGDATABASE', 'PGSSLMODE', 'PGSSLNEGOTIATION', 'PGGSSENCMODE', 'PGSSLROOTCERT']);
+  const allowed = new Set(['PATH', 'HOME', 'LD_LIBRARY_PATH', 'PGHOST', 'PGPORT', 'PGUSER', 'PGPASSWORD', 'PGDATABASE', 'PGSSLMODE', 'PGSSLNEGOTIATION', 'PGGSSENCMODE', 'PGSSLCERTMODE', 'PGSSLROOTCERT']);
   for (const url of [REMOTE, `${REMOTE}?sslmode=verify-full`, LOCAL]) {
     for (const name of Object.keys(env(url))) assert.ok(allowed.has(name), name);
   }

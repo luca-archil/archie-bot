@@ -69,6 +69,14 @@ jobs:
           # require only because this test server's certificate is self-signed; live runs verify-full with
           # sslrootcert=system (deploy/pg-tools.js psqlEnv).
           docker run --rm --user node --network "$network" -e DATABASE_URL archie-host:check sh -ec 'test "$(id -un)" = node; PGSSLMODE=require pg_dump --schema-only --no-password -d "$DATABASE_URL" >/dev/null'
+          # The same as the live start really runs it: the worker's user, with HOME still /root, which it may not enter. First a
+          # control: with libpq's defaults this stops at the client certificate lookup. Then the tool as archie calls it.
+          as_worker=(docker run --rm --user 10003:10020 -e HOME=/root --network "$network" -e DATABASE_URL archie-host:check)
+          if control=$("${as_worker[@]}" sh -c 'PGSSLMODE=require pg_dump --schema-only --no-password -d "$DATABASE_URL" 2>&1 >/dev/null'); then
+            echo 'control: pg_dump worked with an unreadable HOME; this check no longer proves anything'; exit 1
+          fi
+          grep -q 'could not open certificate file "/root/.postgresql/postgresql.crt": Permission denied' <<<"$control"
+          "${as_worker[@]}" node --input-type=module -e "import { postgresTool } from '/app/deploy/pg-tools.js'; await postgresTool('pg_dump', ['--schema-only', '--no-password'], process.env.DATABASE_URL); console.log('pg_dump as the worker, HOME=/root: ok');"
           # The live start command (archil.js), with a data disk the image's user owns at the live path: the start step
           # (pre-migration check, backup folder, migrate) runs before the service, and its day log says how it went.
           # A release branch carries its real file and starts in file mode, as live does. Main has none, so its smoke start is a
