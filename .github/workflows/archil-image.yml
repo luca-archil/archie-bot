@@ -105,6 +105,75 @@ jobs:
           if [ -z "$dump_major" ] || [ -z "$server_major" ]; then echo "The start's day log has no pg_dump or server major"; exit 1; fi
           if [ "$dump_major" -lt "$server_major" ]; then echo "pg_dump $dump_major is older than the server's $server_major"; exit 1; fi
           docker exec "$app" test -f "/mnt/archil/backups/pre-${release:0:16}/complete.json"
+      - name: Start on a disk an earlier image wrote as root
+        # What stopped the live update of Dec 22: the hosting ran the earlier image as root, so its backups, logs and vault are root's, and
+        # this image starts as root but runs as the image's user. The earlier image is the one live had then (3d79235), by digest.
+        env:
+          EARLIER: ghcr.io/luca-archil/archie-bot/archie-host@sha256:30f867abf39592c71addbf85d62884659e57dac080f6696e1d3308cc37528196
+        run: |
+          set -euo pipefail
+          network=archie-owner-check; db=archie-owner-db; disk=$(mktemp -d)
+          trap 'docker rm -f "$db" earlier app back >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; sudo rm -rf "$disk"' EXIT
+          fail() { echo "FAIL: $1"; docker logs "$2" 2>&1 | tail -40; exit 1; }
+          docker network create "$network" >/dev/null
+          docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=fixture public.ecr.aws/docker/library/postgres:17 \
+            -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key >/dev/null
+          docker pull -q "$EARLIER"
+          for attempt in {1..30}; do docker exec "$db" pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+          docker exec "$db" pg_isready -h 127.0.0.1
+          version() { docker exec "$db" psql -U postgres -Atc 'SELECT max(version) FROM schema_migrations'; }
+          DATABASE_URL="postgresql://postgres:fixture@$db:5432/postgres"; ARCHIE_VAULT_KEY=$(openssl rand -base64 32); export DATABASE_URL ARCHIE_VAULT_KEY
+          before=$(printf 'a%.0s' {1..64}); release=$(printf 'c%.0s' {1..64})
+          rehearsal=(); [ -f deploy/live-settings.json ] || rehearsal=(-e ARCHIE_SETTINGS=env)
+          sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
+          start() { # container, image, release, extra docker arguments
+            local container=$1 image=$2 id=$3; shift 3
+            docker run -d --name "$container" --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY "$@" -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json \
+              -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs -v "$disk:/mnt/archil" -p 127.0.0.1::8080 \
+              "$image" node deploy/release.js start "$id" >/dev/null
+          }
+          healthy() {
+            local address; address=$(docker port "$1" 8080/tcp)
+            for attempt in {1..45}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && return 0; sleep 1; done
+            fail "$2" "$1"
+          }
+          vault() { docker exec --user "$2" "$1" node --input-type=module -e "
+            import { openVault } from '/app/apps/web/src/vault.js';
+            const vault = openVault({ file: process.env.ARCHIE_VAULT_FILE, key: process.env.ARCHIE_VAULT_KEY });
+            $3"; }
+          owners() { sudo find "$disk" -printf '%U:%G %m %P\n' | sort -k3; }
+
+          start earlier "$EARLIER" "$before" --user 0:0
+          healthy earlier 'the earlier image did not start'
+          vault earlier 0:0 "await vault.set('fixture', 'kept');"
+          docker stop -t 20 earlier >/dev/null
+          [ "$(version)" = 0015 ] || fail 'the earlier image is not at 0015' earlier
+          owners
+          for path in backups "backups/pre-${before:0:16}" logs keys.json; do
+            [ "$(sudo stat -c %u "$disk/$path")" = 0 ] || fail "control: $path is not root's, so this check proves nothing" earlier
+          done
+
+          start app archie-host:check "$release" "${rehearsal[@]}"
+          healthy app 'this image does not start on a disk an earlier one wrote as root'
+          docker exec "$db" psql -U postgres -Atc 'SELECT version FROM schema_migrations ORDER BY 1' | tail -1
+          [ "$(version)" != 0015 ] || fail 'nothing was migrated' app
+          sudo jq -e '.dump == true and .dumpBytes > 0 and .vault == true' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail 'no whole backup' app
+          sudo sh -c "cat '$disk'/logs/*.log" | grep -q "start: release ${release:0:16} starting" || fail 'no line in the day log' app
+          owners
+          [ -z "$(sudo find "$disk" ! -uid 1000)" ] || fail 'something on the disk is still not the image user'"'"'s' app
+          vault app node "if (await vault.get('fixture') !== 'kept') process.exit(1); await vault.set('second', 'written');" || fail 'the vault cannot be read and written' app
+          docker restart -t 20 app >/dev/null
+          healthy app 'a second start of the same release'
+          docker stop -t 20 app >/dev/null
+
+          # Back to the earlier image, as a failed update goes: it runs as root on the disk that changed hands and the migrated database.
+          start back "$EARLIER" "$before" --user 0:0
+          healthy back 'the earlier image does not start again after the hand-over'
+          vault back 0:0 "if (await vault.get('second') !== 'written') process.exit(1);" || fail 'the vault after going back' back
+          docker stop -t 20 back >/dev/null; docker rm -f app >/dev/null
+          start app archie-host:check "$release" "${rehearsal[@]}"
+          healthy app 'forward again after going back'
+          echo 'ok: earlier image as root, this image, a restart, back, and forward again'
       - name: Save the tested image for the publishing job
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/')))
         run: docker save archie-host:check -o archie-host.tar

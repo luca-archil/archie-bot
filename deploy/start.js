@@ -13,7 +13,7 @@ import net from 'node:net';
 import { diskLogs } from './disk-log.js';
 import { fileURLToPath } from 'node:url';
 import { startBackups } from './backup.js';
-import { GROUPS, USERS, drop, isolated, prepare } from './isolate.js';
+import { GROUPS, USERS, drop, dropToImageUser, isolated, prepare } from './isolate.js';
 import { startPeerChecks } from './keeper.js';
 
 const app = (name) => fileURLToPath(new URL(`../apps/${name}/src/main.js`, import.meta.url));
@@ -311,7 +311,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // prepare() also makes the gateway's folder and the key for its copy of the Discord tokens, fresh for this run (given to web and the gateway only).
     await prepare({ env: process.env });
   }
-  else if (process.getuid?.() === 0 && process.env.NODE_ENV === 'production') await drop(USERS.node); // the image only (it sets NODE_ENV); a root shell running the end-to-end suite stays as it is // the image starts as root: without separate users it runs as it always did
+  else if (process.getuid?.() === 0 && process.env.NODE_ENV === 'production') await dropToImageUser({ env: process.env }); // the image only (it sets NODE_ENV); a root shell running the end-to-end suite stays as it is // the image starts as root: without separate users it runs as it always did
   const service = start();
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, service.stop);
   process.exitCode = await service.done;

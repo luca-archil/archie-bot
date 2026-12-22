@@ -81,6 +81,17 @@ export async function prepare({ env, getuid = () => process.getuid(), runtime = 
 }
 
 /**
+ * As root, for a start without separate users: everything on the data disk goes to the image's user, then root is given up. The hosting ran
+ * earlier images as root whatever user they named, so their backups, logs and vault are root's and closed to everyone else (live, Dec 22:
+ * the start could not write its backup, its log or why it stopped). Links are not followed, modes stay.
+ */
+export async function dropToImageUser({ env, to = USERS.node, giveUp = drop }) {
+  const folders = [env.ARCHIE_VAULT_FILE, env.ARCHIE_DISCORD_FILE].filter(Boolean).map((file) => dirname(file));
+  for (const folder of new Set([...folders, env.ARCHIE_LOG_DIR, env.ARCHIE_BACKUP_DIR].filter((folder) => folder && resolve(folder) !== sep))) await ownTree(folder, to.uid, to.gid);
+  await giveUp(to);
+}
+
+/**
  * Every folder from the top down to `path` is root's, is a real folder (never a link), and cannot be changed by anyone else: not
  * writable by group or others, unless it has the sticky bit (then only an entry's owner can move or remove it, and ours is root's).
  * A path that fails this is refused, never repaired.
