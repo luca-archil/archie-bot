@@ -4,10 +4,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { MIGRATION_WORST_CASE_MS } from './migrate-on-start.js';
 import { PRE_MIGRATION_WORST_CASE_MS } from './pre-migration-backup.js';
+import { LOGIN_WORST_CASE_MS } from './runtime-logins.js';
 
 export const HEALTH_MARGIN_MS = 90_000;
-// The pre-migration backup runs first, inside its own bound (deploy/pre-migration-backup.js).
-export const HEALTH_WINDOW_MS = PRE_MIGRATION_WORST_CASE_MS + MIGRATION_WORST_CASE_MS + HEALTH_MARGIN_MS;
+// The pre-migration backup runs first and the programs' database logins are made last, each inside its own bound.
+export const HEALTH_WINDOW_MS = PRE_MIGRATION_WORST_CASE_MS + MIGRATION_WORST_CASE_MS + LOGIN_WORST_CASE_MS + HEALTH_MARGIN_MS;
 
 export async function checkHealth(origin, build, { fetchHealth = fetch, sleep = delay, now = Date.now, windowMs = HEALTH_WINDOW_MS } = {}) {
   const deadline = now() + windowMs;

@@ -1,3 +1,6 @@
+// Node opens its debugger on SIGUSR1, and through it any program of the same user could read this process's memory, the admin login
+// included. A listener of our own replaces that; it is set before anything else runs.
+process.on('SIGUSR1', () => {});
 // Identifies the running process independently of the provider's service metadata.
 // ARCHIE_RELEASE_PREP is only ever set by this file, for the one step that runs as the worker's user (see below).
 const prep = process.env.ARCHIE_RELEASE_PREP !== undefined;
@@ -63,12 +66,25 @@ if (entry === 'start') {
   const log = (line) => { console.log(line); save?.(`${new Date().toISOString()} ${line}\n`); };
   const said = new WeakSet();
   let start;
+  let logins;
   log(`start: release ${release.slice(0, 16)} starting`);
   try {
     const { connect, migrateUp, appliedVersions, listMigrations } = await import('@archie/db');
     const { preMigrationBackup, failureCode, recordStartFailure } = await import('./pre-migration-backup.js');
     const { failureDetail } = await import('./hosting-reason.js');
     const { migrateOnStart } = await import('./migrate-on-start.js');
+    const { adminLoginReadable, adminNames, checkAdminForm } = await import('./admin-login.js');
+    const { checkLogins, loginsOnStart } = await import('./runtime-logins.js');
+    // The system keeps showing the environment a process was started with, the admin login included. Linux lets only root read it once a
+    // process has given up root. The programs share this user when they have none of their own, so it is tried here, as they could.
+    const checkClosed = async () => {
+      if (!await adminLoginReadable(process.env.DATABASE_URL)) return true;
+      if (process.env.NODE_ENV === 'production') throw Object.assign(new Error('The admin database login is open to the programs'), { code: 'ADMIN_LOGIN_OPEN' });
+      return false;
+    };
+    checkAdminForm(process.env);
+    // Before anything is changed: a start that must stop leaves the database, and the logins of the launch before, as they were.
+    if (!prep && !separate) await checkClosed();
     const { toolMajor } = await import('./pg-tools.js');
     const { pgTlsFacts } = await import('./pg-tls-facts.js');
     const { dirname } = await import('node:path');
@@ -102,9 +118,22 @@ if (entry === 'start') {
     } catch (error) {
       throw await stopped('migrate', error, 'Migration on start failed');
     }
+    // Then a database login for each program. The admin's stays with this step; no program starts without its own.
+    try {
+      return await loginsOnStart({ adminUrl: process.env.DATABASE_URL, log });
+    } catch (error) {
+      throw await stopped('logins', error, 'Making the database logins failed');
+    }
     };
-    if (prep) { await steps(); await printed(); process.exit(0); }
-    if (!separate) await steps();
+    // The logins go back to the launcher over the channel it opened for this step, which nothing else holds, and are written nowhere.
+    if (prep) {
+      const made = await steps();
+      await new Promise((resolve, reject) => { process.send({ logins: made }, (error) => (error ? reject(error) : resolve())); });
+      await printed();
+      process.exit(0);
+    }
+    if (process.env.ARCHIE_BACKUP_DIR) throw Object.assign(new Error('ARCHIE_BACKUP_DIR does not work with a database login per program'), { code: 'BACKUP_DIR' });
+    if (!separate) logins = await steps();
     else {
       const { fork } = await import('node:child_process');
       const { fileURLToPath } = await import('node:url');
@@ -116,10 +145,18 @@ if (entry === 'start') {
       delete env.ARCHIE_LOG_DIR;
       const child = fork(fileURLToPath(new URL('./drop.js', import.meta.url)), ['worker', fileURLToPath(import.meta.url)], { env, stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
       const lines = keepStartLines(child.stdout, { log, other: (line) => console.log(line) });
-      const [code] = await once(child, 'exit');
+      let handed;
+      child.on('message', (m) => { if (m?.logins) handed = m.logins; });
+      // The channel closes after its last message was read, which can be after the exit.
+      const [[code]] = await Promise.all([once(child, 'exit'), once(child, 'disconnect')]);
       await lines;
       if (code !== 0) { const stop = new Error('The backup or migration step failed'); said.add(stop); log('start: the backup or migration step failed'); throw stop; }
+      logins = checkLogins(handed, process.env.DATABASE_URL);
     }
+    // Again, now that the tools above have run.
+    if (!separate) log(`start: the admin database login ${await checkClosed() ? 'cannot' : 'can'} be read from a process of the programs' user`);
+    // From here on this process has no admin login to pass on, nor a copy of its password under another name.
+    for (const name of adminNames(process.env, process.env.DATABASE_URL)) delete process.env[name];
     // This process wrote today's log as root: what it created goes to the supervisor, who writes it from here on.
     if (separate) await ownTree(process.env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid).catch(() => {});
     ({ start } = await import('./start.js'));
@@ -129,7 +166,8 @@ if (entry === 'start') {
     if (prep) await printed(); // why it stopped is what the day log needs most
     throw error;
   }
-  const service = start();
+  const service = start({ logins });
+  for (const name of Object.keys(logins)) delete logins[name]; // each program has its own now; nothing here needs them
   service.server.prependListener('request', (req, res) => {
     if (req.url === '/healthz') res.setHeader('x-archie-release', release);
   });

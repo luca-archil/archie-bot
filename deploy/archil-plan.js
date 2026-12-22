@@ -309,6 +309,28 @@ export function backupKeyOf(cfg) {
   return !consoleHeld(cfg) && vaultKeyBytes(cfg.env?.ARCHIE_VAULT_KEY) ? cfg.env.ARCHIE_VAULT_KEY : null;
 }
 
+/**
+ * Which database login the programs of the recorded image use, the one a failed update goes back to. 'program': it was recorded with a
+ * login for each. 'admin': no release with those was ever recorded, so it is from before them. Anything else refuses: once there was
+ * one, no image without them may start again. (state.programLogins is the image it was recorded for, so another image never inherits it.)
+ */
+export function fallbackLogins(state) {
+  if (state.programLogins === undefined) return 'admin';
+  if (state.programLogins !== state.image) throw new HostingRefusal('LOGIN_FLOOR', {}, 'The recorded image is not the one recorded with a database login per program');
+  return 'program';
+}
+
+function fallbackOf(state, cfg) {
+  const logins = fallbackLogins(state);
+  const image = `${state.image} (source ${state.source})`;
+  if (logins === 'program') return `if the new image is not ready, image ${image} starts again; each of its programs has its own database login`;
+  // The one exception (Red Team, Dec 22): a failed first switch, with own Discord apps off, which they are without separate users.
+  if (cfg.releaseRevision !== undefined && cfg.env.ARCHIE_SEPARATE_USERS !== 'off') {
+    throw new HostingRefusal('LOGIN_FLOOR', {}, 'The first release with a database login per program must run without separate users');
+  }
+  return `if the new image is not ready, image ${image} starts again, and ITS PROGRAMS GET THE ADMIN DATABASE LOGIN, as they have today; only until a release with a login per program is recorded`;
+}
+
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
   if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets'].includes(action)) throw new Error('Unknown hosting action');
   if (action === 'secrets' && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
@@ -358,6 +380,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     ...(action === 'secrets' ? {
       secrets: `set ${liveSecretNames(cfg).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
     } : {}),
+    ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
     ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
     ...(action === 'adopt' ? {
       adopt: `keep this record and every recorded ID; remove the pending ${state.pending} marker only if each recorded resource reads back by ID, name and creation time, no planned name is in use elsewhere, and recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; creates and deletes nothing on Archil`,

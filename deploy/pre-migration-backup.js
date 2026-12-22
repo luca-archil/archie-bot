@@ -187,7 +187,7 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
         await syncPath(join(staged, 'vault.json'));
       }
     }
-    const marker = { release, pending, dump: take, dumpBytes, vault: !!vault, settings: /^[a-f0-9]{64}$/.test(process.env.ARCHIE_RELEASE_SETTINGS ?? '') ? process.env.ARCHIE_RELEASE_SETTINGS : 'env', createdAt: new Date(clock()).toISOString() };
+    const marker = { release, pending, dump: take, dumpBytes, vault: !!vault, logins: 'program', settings: /^[a-f0-9]{64}$/.test(process.env.ARCHIE_RELEASE_SETTINGS ?? '') ? process.env.ARCHIE_RELEASE_SETTINGS : 'env', createdAt: new Date(clock()).toISOString() };
     await writeFile(join(staged, 'complete.json'), JSON.stringify(marker), { flag: 'wx', mode: 0o600 });
     await syncPath(join(staged, 'complete.json'));
     await syncPath(staged);
@@ -228,7 +228,7 @@ export const failureCode = (error) => [error?.reason, error?.code].find((c) => C
  * or SQL. The release's next backup removes it.
  */
 export async function recordStartFailure({ dataPath, release, step, error, facts = null, clock = Date.now }) {
-  if (!['backup', 'migrate'].includes(step)) throw new Error('Unknown start step');
+  if (!['backup', 'migrate', 'logins'].includes(step)) throw new Error('Unknown start step');
   const directory = join(dataPath, BACKUPS_FOLDER);
   const folder = join(directory, preMigrationFolder(release));
   await mkdir(folder, { recursive: true, mode: 0o700 });

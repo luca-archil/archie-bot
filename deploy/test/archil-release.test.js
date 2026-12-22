@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -9,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { migrateUp } from '@archie/db';
 import { openTestDb } from '../../packages/db/test/helpers.js';
+import { checkLogins, loginsOnStart, retireLaunchLogins } from '../runtime-logins.js';
 
 async function localPort() {
   const server = createServer();
@@ -25,10 +27,11 @@ const origin = (port) => `http://127.0.0.1:${port}`;
 
 test('the integrated release boot command serves Archie and its keeper on loopback', { skip: !testDb, timeout: 45_000 }, async (t) => {
   const db = await openTestDb();
-  t.after(() => db.close());
   await migrateUp(db);
   const database = new URL(testDb);
   database.searchParams.set('options', `-c search_path=${db.schema}`);
+  database.password ||= 'made-up-admin'; // a server that asks for none takes any
+  t.after(() => retireLaunchLogins({ adminUrl: database.href, log() {} }).finally(() => db.close()));
   // The start entry backs up to the data disk before it migrates: ARCHIE_VAULT_FILE names it, as on Archil.
   const dataDisk = await mkdtemp(join(tmpdir(), 'archie-data-'));
   t.after(() => rm(dataDisk, { recursive: true, force: true }));
@@ -51,7 +54,9 @@ test('the integrated release boot command serves Archie and its keeper on loopba
     for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output = (output + chunk).slice(-3000); });
     started.push({ child, done: once(child, 'exit'), output: () => output.replaceAll(database.href, '[test database]') });
   }
-  launch('start', { PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort), ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json') });
+  // A chat service that is set up, with made-up values, so that the gateway uses the database as well.
+  const slack = { SLACK_APP_ID: 'A0TEST', SLACK_TEAM_ID: 'T0TEST', SLACK_SIGNING_SECRET: 'made-up', SLACK_BOT_TOKEN: 'made-up' };
+  launch('start', { ...slack, SOME_COPY: `x${decodeURIComponent(database.password)}x`, PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort), ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json') });
   launch('keeper', { PORT: String(keeperPort), ARCHIE_HEALTH_URL: origin(appPort) });
 
   const readyBy = performance.now() + 25_000;
@@ -68,6 +73,81 @@ test('the integrated release boot command serves Archie and its keeper on loopba
     const logs = started.map(({ output }) => output()).join('\n');
     assert.ok(healthy, `release was unhealthy on loopback port ${port}\n${logs}`);
   }
+  // Each program is signed in with its own login of this launch, and with nothing else.
+  const { rows } = await db.query(`SELECT DISTINCT a.usename FROM pg_stat_activity a JOIN pg_roles r ON r.rolname = a.usename
+    WHERE strpos(shobj_description(r.oid, 'pg_authid'), $1) > 0 ORDER BY 1`, [` ${db.schema} `]);
+  assert.deepEqual(rows.map((r) => r.usename.replace(/_[0-9a-f]{16}$/, '')), ['archie_gateway', 'archie_web', 'archie_worker']);
+  if (process.platform === 'linux') {
+    // What each program was started with: its own login and not the admin's address.
+    const { readFile } = await import('node:fs/promises');
+    const launcher = started[0].child.pid;
+    const children = (await readFile(`/proc/${launcher}/task/${launcher}/children`, 'utf8')).trim().split(' ');
+    assert.equal(children.length, 3);
+    const seen = await Promise.all(children.map(async (pid) => (await readFile(`/proc/${pid}/environ`, 'utf8')).split('\0')));
+    const names = seen.map((env) => env.find((e) => e.startsWith('ARCHIE_RUNTIME_LOGIN='))?.split('=')[1]);
+    assert.deepEqual(names.sort(), rows.map((r) => r.usename));
+    for (const env of seen) assert.ok(!env.some((e) => e.includes(database.href)), 'the admin address reached a program');
+    for (const env of seen) assert.ok(!env.some((e) => e.startsWith('SOME_COPY=')), 'a copy of the admin password reached a program');
+  }
   for (const { child } of started) child.kill('SIGTERM');
   assert.deepEqual(await Promise.all(started.map(({ done }) => done)), [[0, null], [0, null]]);
+});
+
+// With separate users the backup, the migrations and the logins run in a child of the launcher, as the worker's user.
+test('the step that runs for the launcher hands the logins over its channel and prints none of them', { skip: !testDb, timeout: 45_000 }, async (t) => {
+  const db = await openTestDb();
+  const database = new URL(testDb);
+  database.searchParams.set('options', `-c search_path=${db.schema}`);
+  t.after(() => retireLaunchLogins({ adminUrl: database.href, log() {} }).finally(() => db.close()));
+  const dataDisk = await mkdtemp(join(tmpdir(), 'archie-data-'));
+  t.after(() => rm(dataDisk, { recursive: true, force: true }));
+  const child = fork('deploy/release.js', [], {
+    cwd: new URL('../..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    env: { PATH: process.env.PATH, ARCHIE_RELEASE_PREP: `start ${revision}`, DATABASE_URL: database.href, ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json'), ARCHIE_LOG_DIR: join(dataDisk, 'logs') },
+  });
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
+  const messages = [];
+  child.on('message', (m) => messages.push(m));
+  const [[code]] = await Promise.all([once(child, 'close'), once(child, 'disconnect')]);
+  assert.equal(code, 0, output.replaceAll(database.href, '[test database]'));
+  assert.equal(messages.length, 1);
+  const logins = checkLogins(messages[0].logins, database.href);
+  const { readdir, readFile } = await import('node:fs/promises');
+  for (const entry of await readdir(dataDisk, { recursive: true, withFileTypes: true })) if (entry.isFile()) output += await readFile(join(entry.parentPath, entry.name), 'utf8');
+  assert.match(output, /start: each program has its own database login/);
+  for (const url of Object.values(logins)) assert.ok(!output.includes(new URL(url).password), 'a password was printed or kept');
+});
+
+test('in production, a start whose admin login the programs could read stops before it changes the database', { skip: !testDb || process.platform !== 'linux', timeout: 45_000 }, async (t) => {
+  const db = await openTestDb();
+  await migrateUp(db);
+  const database = new URL(testDb);
+  database.searchParams.set('options', `-c search_path=${db.schema}`);
+  // An admin of its own: the test server's password can be a word that is in every path printed.
+  const admin = `archie_test_admin_${randomBytes(6).toString('hex')}`;
+  const password = randomBytes(16).toString('hex');
+  await db.query(`CREATE ROLE ${admin} SUPERUSER LOGIN PASSWORD '${password}'`);
+  const own = new URL(database);
+  own.username = admin;
+  own.password = password;
+  const dataDisk = await mkdtemp(join(tmpdir(), 'archie-data-'));
+  t.after(() => retireLaunchLogins({ adminUrl: database.href, log() {} }));
+  t.after(() => db.query(`DROP ROLE ${admin}`).finally(() => db.close()));
+  t.after(() => rm(dataDisk, { recursive: true, force: true }));
+  const names = Object.values(await loginsOnStart({ adminUrl: database.href, log() {} })).map((url) => new URL(url).username).sort();
+  // Started without root to give up, so the system shows its environment to its own user.
+  const child = spawn(process.execPath, ['deploy/release.js', 'start', revision], {
+    cwd: new URL('../..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
+    env: { PATH: process.env.PATH, NODE_ENV: 'production', ARCHIE_SETTINGS: 'env', DATABASE_URL: own.href, ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json') },
+  });
+  t.after(() => child.kill('SIGKILL'));
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
+  const [code] = await once(child, 'close');
+  assert.notEqual(code, 0);
+  assert.match(output, /stopped before serving \(ADMIN_LOGIN_OPEN\)/);
+  assert.ok(!output.includes(password), 'the password was printed');
+  const { rows } = await db.query('SELECT rolname FROM pg_roles WHERE rolcanlogin AND strpos(shobj_description(oid, \'pg_authid\'), $1) > 0 ORDER BY 1', [` ${db.schema} `]);
+  assert.deepEqual(rows.map((r) => r.rolname), names, 'the logins of the launch before were touched');
 });

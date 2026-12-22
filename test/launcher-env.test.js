@@ -161,7 +161,7 @@ test('separate users: the backup and migration step\'s start lines reach the day
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../deploy/release.js', import.meta.url), 'utf8');
   assert.match(source, /keepStartLines\(child\.stdout, \{ log,/);
-  assert.match(source, /if \(prep\) \{ await steps\(\); await printed\(\); process\.exit\(0\); \}/);
+  assert.match(source, /if \(prep\) \{\s*const made = await steps\(\);[^\n]*\n[^\n]*process\.send\(\{ logins: made \}[^\n]*\n\s*await printed\(\);\s*process\.exit\(0\);\s*\}/);
   assert.match(source, /if \(prep\) await printed\(\);[^\n]*\n\s*throw error;/);
 });
 
@@ -257,7 +257,7 @@ test('both entrypoints (the image\'s and the hosted release) reach the one routi
   const start = await readFile(new URL('../deploy/start.js', import.meta.url), 'utf8');
   for (const [name, source] of [['release.js', release], ['start.js', start]]) {
     assert.match(source, /await prepare\(\{ env: process\.env \}\)/, `${name} prepares with the real environment, so what prepare sets reaches the programs`);
-    assert.ok(source.indexOf('await prepare(') < source.indexOf('start()'), `${name}: before the programs start`);
+    assert.ok(source.indexOf('await prepare(') < source.indexOf('const service = start('), `${name}: before the programs start`);
   }
   assert.ok(!/ARCHIE_GATEWAY_KEY\s*=\s*randomBytes|ARCHIE_GATEWAY_DIR\s*\?\?=/.test(start), 'one place makes them (isolate.js), not the launcher block as well');
   const isolate = await readFile(new URL('../deploy/isolate.js', import.meta.url), 'utf8');

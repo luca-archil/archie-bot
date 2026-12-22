@@ -24,6 +24,7 @@ async function fixture(t) {
   const markers = new Map();
   let markerMode = 'backed-up';
   let markerSettings = 'env';
+  let markerLogins = 'program';
   let failCreate = false;
   let failSwitch = false;
   let healthyImage;
@@ -111,7 +112,9 @@ async function fixture(t) {
   };
   // Test-mode services carry the rehearsal marker, as the operator's create gives them (unless a test says it has none).
   let legacy = false;
+  const unlabelled = new Set();
   const makeBare = () => createArchilDeployment({
+    checkLogins: async (source) => { if (unlabelled.has(source)) throw new HostingRefusal('LOGINS_MISSING'); },
     resources, record: {
       read: record.read,
       async write(value) {
@@ -131,7 +134,7 @@ async function fixture(t) {
       if (ok && markerMode !== 'none' && !markers.has(preMigrationMarkerKey(expectedRelease))) {
         const pending = markerMode === 'nothing-pending' ? [] : ['0042'];
         const dump = markerMode === 'backed-up';
-        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: markerMode === 'other-release' ? 'd'.repeat(64) : expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false, settings: markerSettings }));
+        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: markerMode === 'other-release' ? 'd'.repeat(64) : expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false, ...(markerLogins ? { logins: markerLogins } : {}), settings: markerSettings }));
       }
       return ok;
     },
@@ -149,7 +152,7 @@ async function fixture(t) {
     return { ...deployment, create: (options) => deployment.create(options.releaseRevision === undefined && !legacy ? { ...options, env: { ...options.env, ARCHIE_SETTINGS: 'env' } } : options) };
   };
   return { make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
-    healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
+    unlabelled, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
 test('creation resumes from recorded IDs and keeps keeper settings and the record free of secrets', async (t) => {
@@ -159,7 +162,7 @@ test('creation resumes from recorded IDs and keeps keeper settings and the recor
     origin: 'https://archie.example.com', keeperOrigin: 'https://archie-keeper.example.com',
   });
   await f.make().create(settings);
-  assert.deepEqual(f.calls, ['disk:archie-data', 'disk:archie-backups', 'database', 'build', 'install:archie', 'disk:archie-keeper', 'install:archie-keeper']);
+  assert.deepEqual(f.calls, ['disk:archie-data', 'disk:archie-backups', 'database', 'build', 'install:archie', 'disk:archie-keeper', 'install:archie-keeper', 'read:complete.json']);
   assert.deepEqual(f.services.get('svc-archie-keeper').env, { ARCHIE_HEALTH_URL: 'https://archie.example.com/healthz' });
   assert.equal(f.updates[0].env.ARCHIE_WATCH_PEOPLE, '');
   assert.doesNotMatch(await readFile(f.path, 'utf8'), /stand-in-host-key|postgresql/);
@@ -171,7 +174,7 @@ test('a setup that stopped before the service reuses the recorded disks, databas
   assert.deepEqual(await f.make().create({ source: image('a'), keeper: true }), {
     origin: 'https://archie.example.com', keeperOrigin: 'https://archie-keeper.example.com',
   });
-  assert.deepEqual(f.calls, ['install:archie', 'disk:archie-keeper', 'install:archie-keeper']);
+  assert.deepEqual(f.calls, ['install:archie', 'disk:archie-keeper', 'install:archie-keeper', 'read:complete.json']);
   // Only documented shapes: no mounts field (the owning data disk at /mnt/archil), and no in-service archives on
   // the disk they would protect: the operator backup to the backups disk is the one restore reads.
   assert.equal(f.services.get('svc-archie').mounts, undefined);
@@ -186,7 +189,7 @@ test('before any service exists, a new source sets the recorded image aside and 
   const f = await fixture(t);
   await f.stoppedBeforeApp(image('a'));
   await f.make().create({ source: image('b'), keeper: false });
-  assert.deepEqual(f.calls, ['retire-image', 'build', 'install:archie']);
+  assert.deepEqual(f.calls, ['retire-image', 'build', 'install:archie', 'read:complete.json']);
   const recorded = JSON.parse(await readFile(f.path, 'utf8'));
   assert.deepEqual([recorded.source, recorded.image, recorded.database], [image('b'), image('b'), 'database-archie-db']);
   await assert.rejects(f.make().create({ source: image('c'), keeper: false }), /Use update/);
@@ -306,10 +309,47 @@ test('rollback floor: once a loader release is recorded, an update never goes on
   assert.equal(f.updates.length, before);
 });
 
+test('login floor: a failed first switch goes back to the recorded image from before; after one succeeded, no image without a login per program is kept or gone back to', async (t) => {
+  const f = await fixture(t);
+  const update = (digit) => f.make().update({ source: image(digit), migrationPolicy: 'backward-compatible' });
+  f.markerLogins(undefined);
+  await f.make().create({ source: image('a'), keeper: false });
+  assert.equal((await f.record.read()).programLogins, undefined);
+  // The first release with them does not come up: the exact recorded image starts again, and nothing is recorded.
+  f.markerLogins('program');
+  f.healthy(image('a'));
+  await assert.rejects(update('b'), /old image was restored/);
+  assert.equal(f.services.get('svc-archie').imageId, image('a'));
+  assert.equal((await f.record.read()).programLogins, undefined);
+  // It comes up: recorded for that image.
+  f.healthy(image('c'));
+  await update('c');
+  assert.equal((await f.record.read()).programLogins, image('c'));
+  // An image without the label is neither imported nor started.
+  f.unlabelled.add(image('d'));
+  const before = [f.updates.length, f.calls.length];
+  await assert.rejects(update('d'), { reason: 'LOGINS_MISSING' });
+  assert.deepEqual([f.updates.length, f.calls.length], before);
+  assert.equal((await f.record.read()).replacementImage, undefined);
+  f.unlabelled.clear();
+  // One with the label whose start does not say so is not kept, even when it is healthy.
+  f.healthy(null);
+  f.markerLogins(undefined);
+  await assert.rejects(update('d'), { reason: 'LOGINS_MISSING' });
+  assert.equal(f.services.get('svc-archie').imageId, image('c'));
+  assert.equal((await f.record.read()).programLogins, image('c'));
+  // A record whose image is not the one recorded with them: refused before any write.
+  await f.record.write({ ...(await f.record.read()), image: image('a'), source: image('a') });
+  const [writes, calls] = [f.updates.length, f.calls.length];
+  await assert.rejects(update('e'), { reason: 'LOGIN_FLOOR' });
+  assert.deepEqual([f.updates.length, f.calls.length], [writes, calls]);
+});
+
 test('update reads only the new release\'s marker and rolls back when migrations ran without a backup', async (t) => {
   for (const [mode, outcome] of [['backed-up', 'ok'], ['nothing-pending', 'ok'], ['pending-no-dump', 'rollback'], ['none', 'rollback']]) {
     const f = await fixture(t);
     await f.make().create({ source: image('a'), keeper: false });
+    f.calls.length = 0;
     f.marker(mode);
     f.healthy(image('b'));
     const update = { source: image('b'), migrationPolicy: 'backward-compatible' };

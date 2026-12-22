@@ -96,7 +96,7 @@ jobs:
           if [ "$healthy" != yes ]; then docker logs "$app"; exit 1; fi
           log=$(docker exec "$app" sh -c 'cat /mnt/archil/logs/*.log')
           for line in "start: release ${release:0:16} starting" 'start: pg_dump version [0-9]+$' 'start: database server version 17$' \
-            'start: database schema up to date'; do
+            'start: database schema up to date' 'start: each program has its own database login'; do
             if ! grep -qE "$line" <<<"$log"; then echo "The start's day log is missing: $line"; docker logs "$app"; exit 1; fi
           done
           # pg_dump refuses a server newer than itself (release b3d3f8aa), so the image's must be at least the server's.
@@ -209,6 +209,107 @@ jobs:
           done
           sudo jq -e '.dump == true and .dumpBytes > 0' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail 'separate users: no backup' app
           echo 'ok: separate users, backup and migration lines in the day log'
+      - name: Each program on its own database login, with and without separate users
+        # On one disk and database: separate users off, on, off again. The server asks for passwords (SCRAM) and logs every statement.
+        run: |
+          set -euo pipefail
+          network=archie-login-check; db=archie-login-db; disk=$(mktemp -d); logs=$(mktemp -d)
+          trap 'docker rm -f "$db" app >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; sudo rm -rf "$disk" "$logs"' EXIT
+          fail() { echo "FAIL: $1"; docker logs app 2>&1 | tail -40; exit 1; }
+          absent() { local looked=0; grep -q "$1" "$2" || looked=$?; [ $looked = 1 ]; } # a file that cannot be read is not a clean one
+          docker network create "$network" >/dev/null
+          docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=admin-fixture public.ecr.aws/docker/library/postgres:17 -c log_statement=all \
+            -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key >/dev/null
+          for attempt in {1..30}; do docker exec "$db" pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+          docker exec "$db" pg_isready -h 127.0.0.1
+          sql() { docker exec "$db" psql -U postgres -Atc "$1"; }
+          DATABASE_URL="postgresql://postgres:admin-fixture@$db:5432/postgres"; ARCHIE_VAULT_KEY=$(openssl rand -base64 32); ARCHIE_DISCORD_KEY=$(openssl rand -base64 32)
+          export DATABASE_URL ARCHIE_VAULT_KEY ARCHIE_DISCORD_KEY
+          release=$(printf 'c%.0s' {1..64}); earlier=none
+          sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
+          for users in off on off; do
+            echo "separate users $users"
+            docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY -e ARCHIE_DISCORD_KEY -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users \
+              -e SLACK_APP_ID=A0TEST -e SLACK_TEAM_ID=T0TEST -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up \
+              -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
+              -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" >/dev/null
+            address=$(docker port app 8080/tcp); healthy=no
+            for attempt in {1..45}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && { healthy=yes; break; }; sleep 1; done
+            [ $healthy = yes ] || fail "did not start with separate users $users"
+            # The server's side: three logins, all in use, no session of the admin's, and none left of the launch before.
+            logins=$(sql "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'archie%' ORDER BY 1")
+            [ "$(sed -E 's/_[0-9a-f]{16}$//' <<<"$logins" | xargs)" = 'archie_gateway archie_web archie_worker' ] || fail "not one login each: $logins"
+            # The last program can connect a moment after the web app answers.
+            for attempt in {1..15}; do
+              in_use=$(sql "SELECT DISTINCT usename FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid() ORDER BY 1")
+              [ "$in_use" != "$logins" ] || break
+              sleep 1
+            done
+            [ "$in_use" = "$logins" ] || fail "the sessions are not exactly the three logins': $in_use"
+            [ "$logins" != "$earlier" ] || fail 'a new start kept the logins of the one before'
+            earlier=$logins
+            # The programs' side: what each was started with, read from outside the container.
+            launcher=$(docker inspect -f '{{.State.Pid}}' app); programs=0; passwords=
+            for pid in $(pgrep -P "$launcher"); do
+              given=$(sudo cat "/proc/$pid/environ" | tr '\0' '\n'); programs=$((programs + 1))
+              ! grep -q admin-fixture <<<"$given" || fail 'the admin login reached a program'
+              own=$(sed -n 's/^ARCHIE_RUNTIME_LOGIN=//p' <<<"$given"); grep -qx "$own" <<<"$logins" || fail 'a program without a login of this launch'
+              [ "$(grep -oE 'archie_(gateway|web|worker)_[0-9a-f]{16}' <<<"$given" | sort -u)" = "$own" ] || fail "a program was given another's login"
+              passwords+=$(sed -nE 's#^DATABASE_URL=[a-z]+://[^:]+:([^@]+)@.*#\1#p' <<<"$given")$'\n'
+            done
+            [ $programs = 3 ] || fail "$programs programs, not 3"
+            [ "$(grep -c . <<<"$(sort -u <<<"$passwords")")" = 3 ] || fail 'not three different passwords'
+            # The launcher was started with the admin login (control). No user the programs run as can get at it: not in what any process was
+            # started with, the launcher's memory or open files, a file in the container or on the disk, or Node's debugger.
+            sudo grep -qa admin-fixture "/proc/$launcher/environ" || fail 'control: the launcher was not started with the admin login'
+            # Every probe says which user it ran as, last, so one that did not run is not taken for a refusal or an empty search.
+            as() { docker exec -i -e LC_ALL=C -e DATABASE_URL= --user "$1" app sh -c "$2"; }
+            refused() {
+              said=$(as "$user" "$1 2>&1 >/dev/null; echo \"ran as \$(id -u)\"") || fail "user $user could not run: $1"
+              [[ "$said" == *"$2"*"ran as $user" ]] || fail "user $user was not refused: $1: $said"
+            }
+            # What a user may not read is skipped; any other trouble is printed, and so counts as a find.
+            look='cat > /tmp/look; { grep -laFf /tmp/look /proc/[0-9]*/environ; find / -xdev -type f ! -path "/proc/*" ! -path "/sys/*" ! -path "/tmp/look*" -exec grep -laFf /tmp/look {} +; grep -rlaFf /tmp/look /mnt/archil; } 2>/tmp/look-errors
+              grep -vE "Permission denied|No such (file or directory|process)" /tmp/look-errors; rm /tmp/look /tmp/look-errors; echo "ran as $(id -u)"'
+            launcher_user=$(sudo awk '/^Uid:/ { print $2 }' "/proc/$launcher/status")
+            [ "$launcher_user" = "$([ $users = on ] && echo 10000 || echo 1000)" ] || fail "the launcher runs as $launcher_user"
+            for user in 1000 10001 10002 10003; do
+              refused 'cat /proc/1/environ' 'Permission denied'
+              refused 'dd if=/proc/1/mem count=0' 'Permission denied'
+              refused 'ls /proc/1/fd/' 'Permission denied'
+              found=$(as "$user" "$look" <<<admin-fixture) || fail "user $user could not search"
+              [ "$found" = "ran as $user" ] || fail "user $user found the admin login, or could not look: $found"
+              # Control: the same search by a process that was itself given the login finds that copy.
+              found=$(docker exec -i -e LC_ALL=C --user "$user" app sh -c "$look" <<<admin-fixture) || fail "control: user $user could not search"
+              grep -q '^/proc/[0-9]*/environ$' <<<"$found" || fail "control: user $user's search does not find a copy that is there: $found"
+              [ "$user" = "$launcher_user" ] || refused 'kill -USR1 1' 'not permitted'
+            done
+            # The launcher's own user can signal it, so this one arrives.
+            as "$launcher_user" 'kill -USR1 1' || fail 'the signal did not reach the launcher'
+            sleep 1
+            # Logs are saved first and searched after: grep -q leaves a pipe early, which then counts as a failure.
+            docker logs app >"$logs/app" 2>&1
+            absent 'Debugger listening' "$logs/app" || fail "the launcher's debugger opened"
+            curl -fsS --max-time 5 "http://$address/healthz" >/dev/null || fail 'the service stopped when it was signalled'
+            # No program was left a connection of the launcher's.
+            sockets() { sudo find "/proc/$1/fd" -lname 'socket:*' -printf '%l\n' | sort -u; }
+            for pid in $(pgrep -P "$launcher"); do
+              [ -z "$(comm -12 <(sockets "$launcher") <(sockets "$pid"))" ] || fail 'a program holds a connection of the launcher'
+            done
+            [ $users = on ] || grep -q 'start: the admin database login cannot be read' "$logs/app" || fail 'the start did not check the admin login itself'
+            # No password in any log or on the disk, and no verifier in the server's log.
+            # grep ends with 1 when it finds nothing, which is what is wanted, and with 2 when it could not look.
+            passwords=$(grep . <<<"$passwords")
+            looked=0; kept=$(sudo grep -rlaFf - "$disk" <<<"$passwords") || looked=$?
+            [ $looked = 1 ] || fail "the disk holds a password, or could not be read ($looked): $kept"
+            docker logs app >"$logs/app" 2>&1; docker logs "$db" >"$logs/db" 2>&1
+            looked=0; grep -qFf - "$logs/app" "$logs/db" <<<"$passwords" || looked=$?
+            [ $looked = 1 ] || fail "a password was printed, or the logs could not be read ($looked)"
+            grep -q 'statement: ' "$logs/db" || fail 'control: the server logs no statements'
+            absent 'SCRAM-SHA-256' "$logs/db" || fail "a verifier is in the server's log"
+            docker stop -t 20 app >/dev/null; docker rm app >/dev/null
+          done
+          echo 'ok: three programs on their own logins, separate users off, on and off again'
       - name: Save the tested image for the publishing job
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/')))
         run: docker save archie-host:check -o archie-host.tar
