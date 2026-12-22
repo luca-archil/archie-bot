@@ -1,5 +1,5 @@
 import { loadConfig, allowList, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
-import { connectRuntime, dbError } from '@archie/db';
+import { connectRuntime, dbError, requireRuntimeLogin } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { openVault } from '@archie/web';
@@ -25,13 +25,26 @@ if (appId && teamId && env.SLACK_SIGNING_SECRET && env.SLACK_BOT_TOKEN) {
 }
 if (config.discord.appId && config.discord.publicKey && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ ...config.discord, botToken: env.DISCORD_BOT_TOKEN, log });
 const any = Object.keys(surfaces).length > 0;
+// Set by the launcher once each program has its own database login (phase A of the scoped logins): then this program refuses any other login.
+const scopedLogins = process.env.ARCHIE_RUNTIME_LOGINS === 'on';
+// The one login the launcher issued to this program for this launch. A login for the same service from another launch is refused too.
+const runtimeLogin = process.env.ARCHIE_RUNTIME_LOGIN;
+if (scopedLogins && !runtimeLogin) {
+  log('database login refused', { error: 'ARCHIE_RUNTIME_LOGIN is not set' });
+  process.exit(1);
+}
 const db = any ? await connectRuntime(config.databaseUrl, {
+  service: scopedLogins ? 'gateway' : undefined, login: scopedLogins ? runtimeLogin : undefined,
   defaultMax: 5,
   onIdleError: (err) => log('database connection lost', dbError(err)),
 }).catch((err) => {
   log('database unavailable', dbError(err));
   process.exit(1);
 }) : null;
+if (db && scopedLogins) await requireRuntimeLogin(db, 'gateway', runtimeLogin).catch((err) => {
+  log('database login refused', dbError(err));
+  process.exit(1);
+});
 const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), toolsAllowed: allowList(config.toolsPeople), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
 const server = createGateway(config, { surfaces, route, log });
 // Bots with their own Discord app: the gateway reads their tokens from the Discord vault (its own key), read only, and nowhere else.

@@ -175,7 +175,7 @@ test('a profile write failure logs SQLSTATE without the raw database message', a
   const error = Object.assign(new pg.DatabaseError(secret, 0, 'error'), { code: '23514', table: 'bot_discord_apps' });
   const query = db.query;
   t.mock.method(db, 'query', (sql, params) => {
-    if (sql.includes('SET synced_name')) throw error;
+    if (sql.includes('discord_app_synced_name')) throw error;
     return query(sql, params);
   });
   const m = w.manager();

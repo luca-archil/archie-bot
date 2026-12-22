@@ -117,6 +117,7 @@ test('real logins, one per service: no elevated attribute, one role, writes only
   const db = await migrated();
   const url = new URL(process.env.TEST_DATABASE_URL);
   const names = [];
+  const admin = (await db.query('SELECT quote_ident(session_user) AS name')).rows[0].name; // CI's is not called postgres
   try {
     for (const service of SERVICES) {
       const name = `rt_test_${service}_${Math.random().toString(16).slice(2, 8)}`;
@@ -132,8 +133,8 @@ test('real logins, one per service: no elevated attribute, one role, writes only
         assert.deepEqual(roles, [RUNTIME_ROLES[service]], 'the login is a member of its one role and nothing more');
         await requireRuntimeLogin(c, service);
         for (const other of SERVICES.filter((s) => s !== service)) await assert.rejects(requireRuntimeLogin(c, other), /not .*runtime login|isolated/i);
-        await refused(c.query('SET ROLE postgres'));
-        await refused(c.query('SET ROLE NONE; SET SESSION AUTHORIZATION postgres'));
+        await refused(c.query(`SET ROLE ${admin}`));
+        await refused(c.query(`SET ROLE NONE; SET SESSION AUTHORIZATION ${admin}`));
         await refused(c.query(`CREATE ROLE ${name}_x`));
         await refused(c.query(`ALTER ROLE ${name} SUPERUSER`));
         await refused(c.query('CREATE TABLE qa_runtime_probe (id int)'));
@@ -191,20 +192,20 @@ test('deleting a user cascades to that user\'s Discord rows only, and only a ser
   try {
     const a = await seedDiscordOwner(db, 'a');
     const b = await seedDiscordOwner(db, 'b');
-    const deleters = SERVICES.filter((s) => RUNTIME_WRITES[s].includes('users'));
+    // Said here, not read from the rights under test: the worker alone ends accounts. Web and gateway write users but never delete one.
+    const deleters = ['worker'];
     const others = SERVICES.filter((s) => !deleters.includes(s));
     for (const service of others) {
       await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM users WHERE id = $1', [a.user]); }));
     }
-    assert.ok(deleters.length > 0, 'some service deletes users (the worker does today)');
     for (const service of deleters) {
       // direct deletes of the Discord rows, and of a bot (which cascades to its app), are not the way an account ends
       for (const table of ['bot_discord_apps', 'discord_secrets']) {
         await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query(`DELETE FROM ${table}`); }));
       }
-      if (!RUNTIME_WRITES[service].includes('bots')) {
-        await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM bots WHERE id = $1', [b.bot]); }));
-      }
+    }
+    for (const service of SERVICES) {
+      await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM bots WHERE id = $1', [b.bot]); }));
     }
     const service = deleters[0];
     await db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM users WHERE id = $1', [a.user]); });
@@ -261,12 +262,18 @@ test('a runtime connection fails closed on the admin login, and re-checks the lo
     url.username = name; url.password = 'x';
     const c = await archieDb.connectRuntime(url.toString(), { service: 'web', connectTimeoutMs: 10_000, statementTimeoutMs: 10_000 });
     try {
-      await c.exec(`SET search_path TO ${db.schema}`).catch(() => {});
       assert.equal((await c.query('SELECT session_user AS u')).rows[0].u, name);
       // the server drops every connection of this login, then the login gains a second role: the next connection must be refused
       await db.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1', [name]);
       await db.query(`GRANT ${extra} TO ${name}`);
-      await assert.rejects(async () => { for (let i = 0; i < 5; i += 1) await c.query('SELECT 1'); }, /runtime login|isolated|terminat|closed/i);
+      // The old connection's own end, and the pause before a new attempt, are passed over: only the refusal of the new one counts.
+      await assert.rejects(async () => {
+        for (let i = 0; i < 40; i += 1) {
+          const served = await c.query('SELECT 1').then(() => true, (err) => { if (err.code === 'DB_RUNTIME_LOGIN') throw err; return false; });
+          if (served) throw new Error('a query was served after the login changed');
+          await new Promise((done) => { setTimeout(done, 100); });
+        }
+      }, { code: 'DB_RUNTIME_LOGIN' });
     } finally { await c.close().catch(() => {}); }
   } finally {
     for (const role of [name, extra]) { await db.query(`DROP OWNED BY ${role}`).catch(() => {}); await db.query(`DROP ROLE IF EXISTS ${role}`).catch(() => {}); }

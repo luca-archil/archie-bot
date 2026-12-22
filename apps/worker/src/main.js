@@ -1,5 +1,5 @@
 import { loadConfig, allowList, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
-import { connectRuntime, dbError } from '@archie/db';
+import { connectRuntime, dbError, requireRuntimeLogin } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { createMachines } from '@archie/web';
@@ -16,11 +16,24 @@ const { appId, teamId } = config.slack;
 const surfaces = {};
 if (appId && teamId && env.SLACK_BOT_TOKEN) surfaces.slack = createSlack({ appId, teamId, allowed: config.allowed, botToken: env.SLACK_BOT_TOKEN, log });
 if (config.discord.appId && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ appId: config.discord.appId, botToken: env.DISCORD_BOT_TOKEN });
+// Set by the launcher once each program has its own database login (phase A of the scoped logins): then this program refuses any other login.
+const scopedLogins = process.env.ARCHIE_RUNTIME_LOGINS === 'on';
+// The one login the launcher issued to this program for this launch. A login for the same service from another launch is refused too.
+const runtimeLogin = process.env.ARCHIE_RUNTIME_LOGIN;
+if (scopedLogins && !runtimeLogin) {
+  log('database login refused', { error: 'ARCHIE_RUNTIME_LOGIN is not set' });
+  process.exit(1);
+}
 const db = await connectRuntime(config.databaseUrl, {
+  service: scopedLogins ? 'worker' : undefined, login: scopedLogins ? runtimeLogin : undefined,
   defaultMax: 5,
   onIdleError: (err) => log('database connection lost', dbError(err)),
 }).catch((err) => {
   log('database unavailable', dbError(err));
+  process.exit(1);
+});
+if (db && scopedLogins) await requireRuntimeLogin(db, 'worker', runtimeLogin).catch((err) => {
+  log('database login refused', dbError(err));
   process.exit(1);
 });
 const { provisioner, onboarding, vault, discordVault, discordApps } = await createMachines({ config, env, db, log });

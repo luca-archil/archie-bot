@@ -3,6 +3,7 @@
 import { once } from 'node:events';
 import pg from 'pg';
 import { pgConnectionString } from './tls.js';
+import { RUNTIME_LOGIN_CHECK, RUNTIME_ROLES } from './runtime.js';
 
 /**
  * TCP keepalive on every connection. A service can sit idle for hours, and a network device between it and the database
@@ -116,26 +117,51 @@ function poolSize(value) {
   return Number(value);
 }
 
-/** A lost or timed-out query may have committed, so only later calls use a replacement. */
+/**
+ * A lost or timed-out query may have committed, so only later calls use a replacement.
+ * With service ('gateway', 'web' or 'worker') every NEW connection, at start and after any reconnect, first checks that its login
+ * is exactly that service's runtime login (see runtime.js); one that is not is closed and the connection attempt fails, so a
+ * program on the wrong login (the admin one, or one that gained a role) never serves.
+ */
 export async function connectRuntime(databaseUrl, {
-  connectTimeoutMs = 60_000, queryTimeoutMs = 15_000,
+  service, login, connectTimeoutMs = 60_000, queryTimeoutMs = 15_000, statementTimeoutMs,
   defaultMax = 10, max = process.env.ARCHIE_DB_POOL_MAX ?? defaultMax, onIdleError = () => {},
 } = {}) {
   const connecting = new Set();
   const stopQueries = new Set();
   // pg.Pool drains checked-out clients but doesn't interrupt a pending handshake on end().
   // Track those clients so close can interrupt startup just as pg's connect timeout does.
+  const role = service === undefined ? null : RUNTIME_ROLES[service];
+  if (service !== undefined && !role) throw new Error(`unknown runtime service ${String(service)}`);
   class RuntimeClient extends pg.Client {
     connect(callback) {
       connecting.add(this);
-      super.connect((error) => {
+      // The pool listens for this client's errors, and close() stops interrupting it, only once the callback has run. Until the
+      // login check is over both stay here: a socket that drops meanwhile is a failed connection attempt, not an uncaught error.
+      const handOff = (error) => {
         connecting.delete(this);
         callback(error);
+      };
+      super.connect((error) => {
+        if (error || !role) { handOff(error); return; }
+        let settled = false;
+        const settle = (failure) => {
+          if (settled) return;
+          settled = true;
+          const done = () => { handOff(failure); this.off('error', settle); };
+          if (failure) Promise.resolve(this.end()).catch(() => {}).then(done);
+          else done();
+        };
+        this.on('error', settle);
+        this.query(RUNTIME_LOGIN_CHECK, [role, login ?? null], (checkError, result) => {
+          if (checkError || result?.rows?.[0]?.ok === true) settle(checkError);
+          else settle(Object.assign(new Error(`this database login is not an isolated ${role} runtime login`), { code: 'DB_RUNTIME_LOGIN' }));
+        });
       });
     }
   }
 
-  const pool = new pg.Pool({ ...poolOptions(databaseUrl, connectTimeoutMs), max: poolSize(max), Client: RuntimeClient });
+  const pool = new pg.Pool({ ...poolOptions(databaseUrl, connectTimeoutMs), max: poolSize(max), Client: RuntimeClient, ...(statementTimeoutMs ? { statement_timeout: statementTimeoutMs } : {}) });
   const closed = Object.assign(new Error('Database connection is closed'), { code: 'DB_CLOSED' });
   let closing;
   let nextAttemptAt = 0;

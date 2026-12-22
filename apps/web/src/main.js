@@ -1,5 +1,5 @@
 import { allowList, loadConfig, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
-import { connectRuntime, dbError } from '@archie/db';
+import { connectRuntime, dbError, requireRuntimeLogin } from '@archie/db';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
 import { createPublisher } from './projection.js';
@@ -12,10 +12,23 @@ const log = (event, fields = {}) => console.log(['web:', event, ...Object.entrie
 log('cgroup', cgroupFields()); // read-only: where this process sits and its memory and process numbers
 log('memory-view', memoryView()); // read-only: which memory limit files this container shows (names and yes/no only)
 const origin = config.web.origin ?? `http://localhost:${config.web.port}`;
+// Set by the launcher once each program has its own database login (phase A of the scoped logins): then this program refuses any other login.
+const scopedLogins = process.env.ARCHIE_RUNTIME_LOGINS === 'on';
+// The one login the launcher issued to this program for this launch. A login for the same service from another launch is refused too.
+const runtimeLogin = process.env.ARCHIE_RUNTIME_LOGIN;
+if (scopedLogins && !runtimeLogin) {
+  log('database login refused', { error: 'ARCHIE_RUNTIME_LOGIN is not set' });
+  process.exit(1);
+}
 const db = await connectRuntime(config.databaseUrl, {
+  service: scopedLogins ? 'web' : undefined, login: scopedLogins ? runtimeLogin : undefined,
   onIdleError: (err) => log('database connection lost', dbError(err)),
 }).catch((err) => {
   log('database unavailable', dbError(err));
+  process.exit(1);
+});
+if (db && scopedLogins) await requireRuntimeLogin(db, 'web', runtimeLogin).catch((err) => {
+  log('database login refused', dbError(err));
   process.exit(1);
 });
 const { vault, discordVault, provisioner, onboarding, connections, discordApps, relay } = await createMachines({ config, env, db, log, serves: true });

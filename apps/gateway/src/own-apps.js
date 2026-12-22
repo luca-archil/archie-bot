@@ -43,11 +43,11 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
   }
   /** The token stopped working. Said on the page, and once by direct message from the shared archie. */
   async function broken(row) {
-    const { rows } = await db.query(`UPDATE bot_discord_apps SET status = 'broken', updated_at = now() WHERE bot_id = $1 AND version = $2 AND status = 'ok' RETURNING user_id`, [row.bot_id, row.version]);
+    const { rows } = await db.query('SELECT discord_app_mark_broken($1, $2) AS user_id', [row.bot_id, row.version]);
     log('discord app token no longer works', { bot: row.bot_id });
     if (running.get(row.bot_id)?.version === row.version) await close(row.bot_id, { forget: true });
     if (!rows.length) return;
-    const told = await db.query('UPDATE bot_discord_apps SET told = true WHERE bot_id = $1 AND version = $2 AND NOT told RETURNING user_id', [row.bot_id, row.version]);
+    const told = await db.query('SELECT discord_app_mark_told($1, $2) AS user_id', [row.bot_id, row.version]);
     if (told.rows.length) await tellOwner(rows[0].user_id, row.name).catch((err) => log('could not tell the owner', dbError(err)));
   }
   const sessionId = (appId, gen) => `discord:${appId}#${gen}`;
@@ -109,14 +109,14 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
     };
     if (pictureDue) {
       tried.set(row.bot_id, { ...tried.get(row.bot_id), avatar: row.avatar_id });
-      if (await set({ png: row.avatar_png }, 'UPDATE bot_discord_apps SET synced_avatar = $3 WHERE bot_id = $1 AND version = $2', row.avatar_id)) note = 'failed';
+      if (await set({ png: row.avatar_png }, 'SELECT discord_app_synced_avatar($1, $2, $3)', row.avatar_id)) note = 'failed';
     }
     if (nameDue) {
       tried.set(row.bot_id, { ...tried.get(row.bot_id), name });
-      const err = await set({ name }, 'UPDATE bot_discord_apps SET synced_name = $3 WHERE bot_id = $1 AND version = $2', name);
+      const err = await set({ name }, 'SELECT discord_app_synced_name($1, $2, $3)', name);
       if (err) { note = err.slow ? 'name_rate_limited' : 'failed'; if (err.slow) tried.delete(row.bot_id); }
     }
-    await db.query('UPDATE bot_discord_apps SET sync_note = $3 WHERE bot_id = $1 AND version = $2', [row.bot_id, row.version, note]);
+    await db.query('SELECT discord_app_sync_note($1, $2, $3)', [row.bot_id, row.version, note]);
   }
 
   async function look() {
