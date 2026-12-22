@@ -10,8 +10,9 @@ export const REACTIONS = Object.freeze({
 export const REACTIONS_MAX = 2;
 
 const FALLBACK = 'thumbsup'; // for a reply that is nothing but reactions we don't have
-const DIRECTIVE = /^\s*\[react:([^\]\n]*)\][^\S\n]*(.*)$/i;
-const HALF = /^\s*\[(r(e(a(c(t(:[^\]\n]*)?)?)?)?)?)?$/i;
+const DIRECTIVE = /^\[react:([^\]\n]*)\]/i;
+const ALONE = /^ {0,3}\[react:[^\]\n]*\]\s*$/i;
+const HALF = /^ {0,3}\[(r(e(a(c(t(:[^\]\n]*)?)?)?)?)?)?$/i;
 
 /** What a bot is told, in the message of a run that has a message to react to. */
 export const reactionNote = () => `\n\n(archie: you may react to the message above, as a person would, by starting your reply with a line like [react: thumbsup]. At most ${REACTIONS_MAX} such lines, only when a person would react, and still write your reply. Names: ${Object.keys(REACTIONS).join(', ')}. No other name works: if none of these fits, don't react. The person sees everything else you write, so never write about choosing a reaction.)`;
@@ -23,88 +24,68 @@ const listed = (raw) => {
   return Object.keys(REACTIONS).find((name) => name === said || plain(REACTIONS[name]) === said);
 };
 
-// A bot that reached for an emoji not on the list sometimes corrects itself in the reply ("Not in list. Use smile"). Only short
-// lines at the start of the reply, next to a directive, can be that, and they have to speak of the list and of a reaction, so
-// that an answer like "Milk is not on the list" stays. Between an unlisted directive and another one, sounding like it is enough.
-const SHORT = 160;
-const CORRECTION_LINES = 3;
-const namedIn = (said) => Object.keys(REACTIONS).find((name) => new RegExp(`(^|[^a-z0-9_])${name}($|[^a-z0-9_])`, 'i').test(said));
-const aboutReactions = (said) => /\b(react(ion)?s?|emojis?)\b/i.test(said) || !!namedIn(said);
-const soundsLikeIt = (line) => /\b(list(ed)?|allowed|available|supported|valid|instead)\b/i.test(line) || (/\buse\b/i.test(line) && aboutReactions(line));
-const isCorrection = (said) => said.length <= SHORT && /\b(not|isn['’]?t|no)\b.{0,40}\blist(ed)?\b/i.test(said) && aboutReactions(said);
+// A bot that reached for an emoji not on the list sometimes corrects itself in the reply: "Not in list. Use smile". Only that
+// form is taken out, with a name from the list, and only beside the directive it is about. Anything else may be the answer.
+const CORRECTION = new RegExp(String.raw`^\s*not (?:in|on) (?:the )?list[.,;:]?\s+use :?(${Object.keys(REACTIONS).join('|')}):?(?: instead)?(?:[.!](?=\s|$|\[react:)|(?=\s*(?:\n|$|\[react:)))`, 'i');
 
-/**
- * The correction that lines open with, if they do. unlisted: it comes right after a directive for an emoji we don't have.
- * @returns {{ said: string, before: boolean, rest: string[] }|null}  before: a directive follows it
- */
-function correction(lines, unlisted) {
-  const said = [];
-  let found = null;
-  for (let i = 0; i < lines.length && said.length <= CORRECTION_LINES; i++) {
-    if (!lines[i].trim()) continue;
-    const at = lines[i].search(/\[react:[^\]\n]*\]/i); // it may share its line with the next directive
-    const words = (at < 0 ? lines[i] : lines[i].slice(0, at)).trim();
-    if (words && !soundsLikeIt(words)) break;
-    if (words) said.push(words);
-    const all = said.join(' ');
-    if (all.length > SHORT) break;
-    if (at >= 0) return all && (unlisted || isCorrection(all)) ? { said: all, before: true, rest: [lines[i].slice(at), ...lines.slice(i + 1)] } : found;
-    if (unlisted && isCorrection(all)) found = { said: all, before: false, rest: lines.slice(i + 1) };
-  }
-  return found;
-}
-
-/** The reactions a reply opens with and what comes after them. unlisted: the last directive named an emoji we don't have. */
+/** The reactions a reply opens with and what comes after them. */
 function opening(text) {
-  let lines = String(text ?? '').trimStart().split('\n');
+  let rest = String(text ?? '').trimStart();
   const names = [];
   const add = (name) => { if (name && !names.includes(name) && names.length < REACTIONS_MAX) names.push(name); };
-  let [any, unlisted] = [false, false];
-  while (lines.length) {
-    const m = DIRECTIVE.exec(lines[0]);
+  let [any, unlisted] = [false, false]; // unlisted: the directive just before named an emoji we don't have
+  for (;;) {
+    const m = DIRECTIVE.exec(rest);
     if (m) {
       const name = listed(m[1]);
       add(name);
       [any, unlisted] = [true, !name];
-      if (m[2].trim()) lines[0] = m[2]; else lines.shift();
+      rest = rest.slice(m[0].length).trimStart();
       continue;
     }
-    if (any && !lines[0].trim()) { lines.shift(); continue; }
-    const wrong = !any || unlisted ? correction(lines, unlisted) : null;
+    const wrong = CORRECTION.exec(rest);
     if (!wrong) break;
-    if (!wrong.before && !names.length) add(namedIn(wrong.said)); // "Use smile": that is what it meant
-    lines = wrong.rest;
-    if (!wrong.before) unlisted = false;
+    const after = rest.slice(wrong[0].length).trimStart();
+    const meant = wrong[1].toLowerCase();
+    const next = DIRECTIVE.exec(after);
+    if (!unlisted && !(next && !any && listed(next[1]) === meant)) break;
+    if (!next) add(meant);
+    unlisted = false;
+    rest = after;
   }
-  return { names, any, unlisted, lines };
+  return { names, any, rest };
 }
 
-/** Without the lines that are only a directive: those play no part here and are never for the person. Code blocks stay whole. */
-function withoutDirectives(lines) {
-  let code = false;
-  return lines.filter((line) => {
-    if (/^\s*```/.test(line)) code = !code;
-    const m = !code && DIRECTIVE.exec(line);
-    return !m || !!m[2].trim();
+/**
+ * Without the lines that are only a directive: those play no part here and are never for the person. Code stays whole.
+ * writing: the text may stop in the middle of a directive; that half is left out too.
+ */
+function withoutDirectives(text, writing = false) {
+  let fence = null; // the characters that opened the code block we are in
+  return text.split('\n').filter((line, i, all) => {
+    const f = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
+      return true;
+    }
+    if (f && !(f[1][0] === '`' && f[2].includes('`'))) { fence = f[1]; return true; }
+    return !ALONE.test(line) && !(writing && i === all.length - 1 && HALF.test(line));
   }).join('\n').trim();
 }
 
 /**
  * @param {string|null|undefined} text  a bot's reply
  * @returns {{ names: string[], text: string }}  names: the listed reactions the reply opens with, in order and without repeats
- *   (at most REACTIONS_MAX); text: the reply without directives and without a bot's remark that an emoji is not on the list.
+ *   (at most REACTIONS_MAX); text: the reply without directives and without a bot's correction of one (see CORRECTION).
  *   An emoji we don't have is skipped; a reply that is nothing else gets FALLBACK.
  */
 export function takeReactions(text) {
-  const { names, any, lines } = opening(text);
-  const rest = withoutDirectives(lines);
-  return { names: any && !names.length && !rest ? [FALLBACK] : names, text: rest };
+  const { names, any, rest } = opening(text);
+  const said = withoutDirectives(rest);
+  return { names: any && !names.length && !said ? [FALLBACK] : names, text: said };
 }
 
-/** A reply as it is still being written: nothing of a directive that isn't finished yet, nor of what may turn out to be a correction. */
+/** A reply as it is still being written: nothing of a directive that isn't finished yet. */
 export function previewText(text) {
-  const { unlisted, lines } = opening(text);
-  if (HALF.test(lines.at(-1) ?? '')) lines.pop();
-  const rest = withoutDirectives(lines);
-  return (unlisted && rest.length <= SHORT) || isCorrection(rest) ? '' : rest;
+  return withoutDirectives(opening(text).rest, true);
 }
