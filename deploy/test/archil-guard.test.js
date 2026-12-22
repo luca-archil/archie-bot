@@ -756,7 +756,7 @@ test('diagnose reads only a recorded image\'s marker, failure and day logs, scru
   assert.equal(f.writes.length, writes); // reads only: nothing on Archil changed
   assert.equal(result.release, release);
   assert.equal(result.marker, null);
-  assert.deepEqual(result.failed, { release: 'this release', step: 'backup', reason: 'ERROR', detail: 'pg_dump exit 1, version-mismatch',
+  assert.deepEqual(result.failed, { release: 'this release', step: 'backup', reason: 'ERROR', detail: 'pg_dump exit 1, version-mismatch', facts: null,
     at: '2026-12-19T07:02:00.000Z' });
   const found = result.logs.find((entry) => entry.day === day);
   assert.equal(found.lines.length, 200);
