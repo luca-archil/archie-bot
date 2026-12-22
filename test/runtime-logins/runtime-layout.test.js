@@ -2,16 +2,34 @@
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, runtimeLayoutSql, runtimeRoutinesSql, migrateUp, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
+import { RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, runtimeLayoutSql, runtimeRoutinesSql, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
 import { tokenName } from '@archie/discord';
 import { createConnectLink } from '../../apps/web/src/access.js';
 import { openTestDb } from '../../packages/db/test/helpers.js';
 
 const migrated = async () => { const db = await openTestDb(); await migrateUp(db); return db; };
 
-test('migration 0025 is exactly the routines and the layout that runtime.js builds', () => {
-  const file = readFileSync('packages/db/migrations/0025_runtime_roles.up.sql', 'utf8');
-  assert.ok(file.endsWith(`${runtimeRoutinesSql()}\n${runtimeLayoutSql()}`), 'regenerate 0025 from runtimeRoutinesSql() and runtimeLayoutSql()');
+const routines = async (db) => Object.fromEntries((await db.query(`SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS def, p.proacl::text AS acl
+  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.proname LIKE 'discord\\_%' ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
+
+test('the migrations leave exactly the routines and the layout that runtime.js builds; undoing 0026 leaves those of 0025', async () => {
+  const file = readFileSync('packages/db/migrations/0026_discord_unlink_fence.up.sql', 'utf8');
+  assert.ok(file.endsWith(runtimeLayoutSql()), 'the layout 0026 applies is the one runtime.js builds');
+  const db = await openTestDb();
+  try {
+    await migrateUp(db);
+    const later = (await listMigrations()).filter((m) => m.version >= '0026').length;
+    const migratedTo = await routines(db);
+    assert.equal(Object.keys(migratedTo).length, Object.keys(RUNTIME_ROUTINES).length);
+    const rebuild = async (sql) => { await db.exec(`DROP FUNCTION ${Object.keys(await routines(db)).join(', ')}`); await db.exec(sql); return routines(db); };
+    assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${runtimeLayoutSql()}`), migratedTo);
+    await migrateDown(db, { steps: later });
+    const undone = await routines(db);
+    const before = readFileSync('packages/db/migrations/0025_runtime_roles.up.sql', 'utf8');
+    assert.deepEqual(await rebuild(before.slice(before.indexOf('CREATE FUNCTION'))), undone);
+    await migrateUp(db);
+    assert.deepEqual(await routines(db), migratedTo);
+  } finally { await db.close(); }
 });
 
 test('every declared write is a real grant, and every grant is declared', async () => {
@@ -30,7 +48,7 @@ test('the programs have no right on the Discord own-app tables to write, nor its
   try {
     for (const service of Object.keys(RUNTIME_ROLES)) {
       for (const privilege of ['USAGE', 'UPDATE']) assert.equal((await db.query("SELECT has_sequence_privilege($1, 'discord_app_generation', $2) AS ok", [RUNTIME_ROLES[service], privilege])).rows[0].ok, false, `${service} ${privilege} discord_app_generation`);
-      for (const table of ['bot_discord_apps', 'discord_secrets']) {
+      for (const table of ['bot_discord_apps', 'discord_secrets', 'discord_unlinks']) {
         for (const privilege of ['INSERT', 'DELETE']) assert.equal((await db.query('SELECT has_table_privilege($1, $2::regclass, $3) AS ok', [RUNTIME_ROLES[service], table, privilege])).rows[0].ok, false, `${service} ${privilege} ${table}`);
         assert.equal((await db.query("SELECT has_any_column_privilege($1, $2::regclass, 'UPDATE') AS ok", [RUNTIME_ROLES[service], table])).rows[0].ok, false, `${service} UPDATE ${table}`);
       }
@@ -50,6 +68,14 @@ test('the programs have no right on the Discord own-app tables to write, nor its
 
 /** Run fn with every statement under one program's role, as that program would. */
 const as = (db, service, fn) => db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); return fn(tx); });
+/** Until another connection waits for a lock in this routine. */
+async function blocked(db, routine) {
+  for (let i = 0; i < 100; i += 1) {
+    if ((await db.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1 AND pid <> pg_backend_pid()", [`%${routine}%`])).rows.length) return;
+    await new Promise((done) => { setTimeout(done, 50); });
+  }
+  assert.fail(`${routine} did not wait`);
+}
 const denied = (promise) => assert.rejects(promise, { code: '42501' });
 
 async function owner(db, name = 'u') {
@@ -59,7 +85,11 @@ async function owner(db, name = 'u') {
   return { user, bot };
 }
 const discord = (db) => ({
-  reserve: (o, app = '111') => as(db, 'web', (tx) => tx.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3)', [o.user, o.bot, app])).then((r) => r.rows[0]),
+  // unlinks: the count the save read when it began (now, unless given)
+  reserve: async (o, app = '111', unlinks = null) => {
+    const began = unlinks ?? (await db.query('SELECT n FROM discord_unlinks WHERE bot_id = $1', [o.bot])).rows[0]?.n ?? 0;
+    return (await as(db, 'web', (tx) => tx.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3, $4)', [o.user, o.bot, app, began]))).rows[0];
+  },
   attach: (o, gen, app = '111') => as(db, 'web', (tx) => tx.query("SELECT discord_app_attach($1, $2, $3, $4, 'App', false, $5) AS n", [o.bot, o.user, app, `9${app}`, gen])).then((r) => r.rows[0].n),
   state: async (ref) => (await db.query('SELECT state FROM discord_secrets WHERE ref = $1', [ref])).rows[0]?.state,
 });
@@ -129,6 +159,75 @@ test('a reservation replaces only the generation it was made for: the database r
     assert.equal(await attach(a, fourth.gen), 0, 'the later rotation lost: another token replaced the one it saw');
     assert.equal(await state(third.ref), 'active');
     assert.deepEqual(await version(a), { version: third.gen, status: 'ok' });
+  } finally { await db.close(); }
+});
+
+test('the image before 0026 still works on the migrated database: its save, its unlink, and an unlink during its save', async () => {
+  const db = await migrated();
+  try {
+    const o = await owner(db); const { attach } = discord(db);
+    // What that image runs (apps/web/src/discord-apps.js at 6671e4c), as the web program.
+    const reserve = async () => (await as(db, 'web', (tx) => tx.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3)', [o.user, o.bot, '111']))).rows[0];
+    const drop = () => as(db, 'web', (tx) => tx.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot]));
+    assert.equal(await attach(o, (await reserve()).gen), 1, 'first app');
+    assert.equal(await attach(o, (await reserve()).gen), 1, 'a new token');
+    await drop();
+    assert.equal(await attach(o, (await reserve()).gen), 1, 'after an unlink');
+    const late = await reserve();
+    await drop();
+    assert.equal(await attach(o, late.gen), 0, 'an unlink after the reservation ends the save');
+    const other = await owner(db, 'other');
+    assert.equal((await as(db, 'web', (tx) => tx.query('SELECT gen FROM discord_secret_reserve($1, $2, $3)', [o.user, other.bot, '111']))).rows.length, 0, 'another owner\'s bot');
+    for (const service of ['web', 'worker', 'gateway']) {
+      await denied(as(db, service, (tx) => tx.query('UPDATE discord_unlinks SET n = 0')));
+      await denied(as(db, service, (tx) => tx.query('INSERT INTO discord_unlinks (bot_id, n) VALUES ($1, 5)', [other.bot])));
+      await denied(as(db, service, (tx) => tx.query('DELETE FROM discord_unlinks')));
+    }
+  } finally { await db.close(); }
+});
+
+for (const [order, name] of [['clean-up first', 'the unlinked row is gone'], ['attach first', 'the unlinked row is still there']]) {
+  test(`a save that reserves while an unlink is waiting for an attach does not come back after the unlink (${name})`, { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 30_000 }, async () => {
+    const db = await migrated();
+    try {
+      const o = await owner(db); const { reserve, attach } = discord(db);
+      const first = await reserve(o);
+      let dropped; let second;
+      await db.transaction(async (tx) => {
+        assert.equal((await tx.query("SELECT discord_app_attach($1, $2, '111', '9111', 'App', false, $3) AS n", [o.bot, o.user, first.gen])).rows[0].n, 1);
+        dropped = as(db, 'web', (other) => other.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot])); dropped.catch(() => {});
+        await blocked(db, 'discord_apps_drop');
+        second = await reserve(o);
+        assert.ok(second, 'the unlink has not happened yet, so the reservation is given');
+      });
+      await dropped;
+      const cleanUp = () => as(db, 'web', (tx) => tx.query('SELECT discord_secrets_finish($1, $2::text[])', [o.user, []]));
+      if (order === 'clean-up first') await cleanUp();
+      assert.equal(await attach(o, second.gen), 0);
+      await cleanUp();
+      assert.equal((await db.query('SELECT 1 FROM bot_discord_apps')).rows.length, 0, 'the unlink is done and no app is linked');
+      const fresh = await reserve(o);
+      assert.equal(await attach(o, fresh.gen), 1, 'a save that begins after the unlink works');
+    } finally { await db.close(); }
+  });
+}
+
+test('an attach that meets an unlink under way waits for it and then does nothing; an unlink that is undone changes nothing', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 30_000 }, async () => {
+  const db = await migrated();
+  try {
+    const { reserve, attach } = discord(db);
+    for (const [undo, expected] of [[false, 0], [true, 1]]) {
+      const o = await owner(db); const app = undo ? '222' : '111'; const slot = await reserve(o, app);
+      let attached;
+      const unlink = db.transaction(async (tx) => {
+        await tx.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot]);
+        attached = attach(o, slot.gen, app); attached.catch(() => {});
+        await blocked(db, 'discord_app_attach');
+        if (undo) throw new Error('undone');
+      });
+      if (undo) await assert.rejects(unlink, /undone/); else await unlink;
+      assert.equal(await attached, expected);
+    }
   } finally { await db.close(); }
 });
 
