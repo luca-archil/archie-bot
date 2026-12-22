@@ -32,7 +32,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     for (const g of guarded) assert.match(g.path, /search_path=pg_catalog, .*pg_temp/, g.proname);
     const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
     const migratedTo = await routines(db);
-    assert.equal(Object.keys(migratedTo).length, Object.keys(RUNTIME_ROUTINES).length);
+    assert.equal(Object.keys(migratedTo).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const rebuild = async (sql) => { await db.exec(`DROP FUNCTION ${Object.keys(await routines(db)).join(', ')}`); await db.exec(sql); return routines(db); };
     assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${runtimeLayoutSql()}`), migratedTo);
     const migratedRights = await rights(db);
@@ -337,6 +337,21 @@ test('the login check, on real logins: only the issued login of the service, wit
     for (const name of names) { await db.query(`DROP OWNED BY ${name}`).catch(() => {}); await db.query(`DROP ROLE IF EXISTS ${name}`).catch(() => {}); }
     await db.close();
   }
+});
+
+test('the only routines with the owner\'s rights that a program can execute are those given to one, after the migrations and after a restore', async () => {
+  const db = await migrated();
+  try {
+    const open = async () => (await db.query(`SELECT DISTINCT p.oid::regprocedure::text AS name FROM pg_proc p, unnest($1::text[]) r(role)
+      WHERE p.pronamespace = current_schema()::regnamespace AND p.prosecdef AND has_function_privilege(r.role, p.oid, 'EXECUTE') ORDER BY 1`, [Object.values(RUNTIME_ROLES)])).rows.map((r) => r.name.replaceAll(' ', ''));
+    const given = Object.entries(RUNTIME_ROUTINES).filter(([, services]) => services.length).map(([name]) => name.replaceAll(' ', '')).sort();
+    assert.deepEqual((await open()).sort(), given);
+    // A restore brings a routine back with the right every new one has: PUBLIC may execute it.
+    for (const name of Object.keys(RUNTIME_ROUTINES)) await db.exec(`GRANT EXECUTE ON FUNCTION ${name} TO PUBLIC`);
+    assert.ok((await open()).includes('users_deletion_names()'), 'control: the restore opened it');
+    await applyRuntimeLayout(db);
+    assert.deepEqual((await open()).sort(), given);
+  } finally { await db.close(); }
 });
 
 test('applyRuntimeLayout is safe to run twice and keeps the layout', async () => {

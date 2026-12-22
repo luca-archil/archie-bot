@@ -67,6 +67,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'account_deletion_close(uuid, uuid, uuid)': ['worker'],
   'account_deletion_cleared(uuid, uuid, uuid, text[])': ['worker'],
   'account_deletion_finish(uuid, uuid, uuid)': ['worker'],
+  'users_deletion_names()': [], // the trigger on users, which needs nobody's right to run
   'discord_apps_drop(uuid, uuid)': [],
   'discord_bot_unlink(uuid, uuid)': ['web', 'worker'],
   'discord_secret_reserve(uuid, uuid, text, integer)': ['web'],
