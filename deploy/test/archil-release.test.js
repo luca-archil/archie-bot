@@ -11,6 +11,7 @@ import test from 'node:test';
 import { migrateUp } from '@archie/db';
 import { openTestDb } from '../../packages/db/test/helpers.js';
 import { checkLogins, loginsOnStart, retireLaunchLogins } from '../runtime-logins.js';
+import { createSwitchLogins } from '../switch-logins.js';
 
 async function localPort() {
   const server = createServer();
@@ -44,8 +45,8 @@ test('the integrated release boot command serves Archie and its keeper on loopba
     for (const { child } of started) child.kill('SIGKILL');
   });
 
-  function launch(entry, env) {
-    const child = spawn(process.execPath, ['deploy/release.js', entry, revision], {
+  function launch(entry, env, ...more) {
+    const child = spawn(process.execPath, ['deploy/release.js', entry, revision, ...more], {
       cwd: new URL('../..', import.meta.url),
       env: { PATH: process.env.PATH, ARCHIE_SETTINGS: 'env', ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -56,7 +57,9 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   }
   // A chat service that is set up, with made-up values, so that the gateway uses the database as well.
   const slack = { SLACK_APP_ID: 'A0TEST', SLACK_TEAM_ID: 'T0TEST', SLACK_SIGNING_SECRET: 'made-up', SLACK_BOT_TOKEN: 'made-up' };
-  launch('start', { ...slack, SOME_COPY: `x${decodeURIComponent(database.password)}x`, PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort), ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json') });
+  const appEnv = { ...slack, SOME_COPY: `x${decodeURIComponent(database.password)}x`, PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort), ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json') };
+  const attempt = randomBytes(16).toString('hex'); // as the operator starts it for a first switch (archil.js)
+  launch('start', appEnv, attempt);
   launch('keeper', { PORT: String(keeperPort), ARCHIE_HEALTH_URL: origin(appPort) });
 
   const readyBy = performance.now() + 25_000;
@@ -73,6 +76,14 @@ test('the integrated release boot command serves Archie and its keeper on loopba
     const logs = started.map(({ output }) => output()).join('\n');
     assert.ok(healthy, `release was unhealthy on loopback port ${port}\n${logs}`);
   }
+  // The operator sees the same, over its own connection, once web is made to read the database as the operator does it (archil.js).
+  const operator = createSwitchLogins();
+  const place = await operator.inspect({ databaseUrl: database.href, attempt });
+  let answer;
+  const wake = async () => { answer = (await fetch(`${origin(appPort)}/avatar/${'0'.repeat(32)}.png`)).status; };
+  const { sessions } = await operator.confirm({ databaseUrl: database.href, place, attempt, wake });
+  assert.equal(answer, 404);
+  assert.ok(sessions.web >= 1 && sessions.worker >= 1 && sessions.gateway >= 1, JSON.stringify(sessions));
   // Each program is signed in with its own login of this launch, and with nothing else.
   const { rows } = await db.query(`SELECT DISTINCT a.usename FROM pg_stat_activity a JOIN pg_roles r ON r.rolname = a.usename
     WHERE strpos(shobj_description(r.oid, 'pg_authid'), $1) > 0 ORDER BY 1`, [` ${db.schema} `]);
@@ -91,6 +102,21 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   }
   for (const { child } of started) child.kill('SIGTERM');
   assert.deepEqual(await Promise.all(started.map(({ done }) => done)), [[0, null], [0, null]]);
+  // The operator gives that switch up: the same command, started late, serves nothing and makes no login.
+  assert.deepEqual(await operator.end({ databaseUrl: database.href, place, attempt }), { ended: 3 });
+  launch('start', appEnv, attempt);
+  const late = started.at(-1);
+  assert.notEqual((await late.done)[0], 0);
+  assert.match(late.output(), /LOGIN_FENCED/);
+  assert.equal((await db.query("SELECT 1 FROM pg_roles WHERE strpos(shobj_description(oid, 'pg_authid'), $1) > 0", [` ${db.schema} `])).rows.length, 0);
+  await db.query(`DROP ROLE archie_fence_${attempt}`);
+});
+
+test('the start command takes one attempt id for an app, and nothing else after the release', async () => {
+  for (const args of [['start', revision, 'x'], ['start', revision, 'A'.repeat(32)], ['start', revision, 'a'.repeat(32), 'b'], ['keeper', revision, 'a'.repeat(32)]]) {
+    const child = spawn(process.execPath, ['deploy/release.js', ...args], { cwd: new URL('../..', import.meta.url), env: { PATH: process.env.PATH, ARCHIE_SETTINGS: 'env' }, stdio: 'ignore' });
+    assert.notEqual((await once(child, 'exit'))[0], 0, args.join(' '));
+  }
 });
 
 // With separate users the backup, the migrations and the logins run in a child of the launcher, as the worker's user.
@@ -103,7 +129,7 @@ test('the step that runs for the launcher hands the logins over its channel and 
   t.after(() => rm(dataDisk, { recursive: true, force: true }));
   const child = fork('deploy/release.js', [], {
     cwd: new URL('../..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    env: { PATH: process.env.PATH, ARCHIE_RELEASE_PREP: `start ${revision}`, DATABASE_URL: database.href, ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json'), ARCHIE_LOG_DIR: join(dataDisk, 'logs') },
+    env: { PATH: process.env.PATH, ARCHIE_RELEASE_PREP: `start ${revision} ${'c'.repeat(32)}`, DATABASE_URL: database.href, ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json'), ARCHIE_LOG_DIR: join(dataDisk, 'logs') },
   });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
@@ -116,6 +142,7 @@ test('the step that runs for the launcher hands the logins over its channel and 
   const { readdir, readFile } = await import('node:fs/promises');
   for (const entry of await readdir(dataDisk, { recursive: true, withFileTypes: true })) if (entry.isFile()) output += await readFile(join(entry.parentPath, entry.name), 'utf8');
   assert.match(output, /start: each program has its own database login/);
+  assert.equal((await db.query("SELECT 1 FROM pg_roles WHERE shobj_description(oid, 'pg_authid') LIKE $1", [`% ${db.schema} % serving ${'c'.repeat(32)}`])).rows.length, 3);
   for (const url of Object.values(logins)) assert.ok(!output.includes(new URL(url).password), 'a password was printed or kept');
 });
 
