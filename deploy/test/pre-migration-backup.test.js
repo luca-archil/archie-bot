@@ -247,6 +247,22 @@ test('a backup that can not be put in place, or a crash while it is, never costs
       await assert.rejects(again('', { connect: async () => { throw eio(); } }), { code: 'EIO' });
       await intact('cut off');
     }
+    // Both renames work but a parent folder can't be synced: the new one may not be on the disk, so the old one stays,
+    // also when the next start still can't sync. Once it can, the new one is complete and the old one goes.
+    for (const failing of path.length ? [folder, f.backups] : [f.backups]) {
+      const sync = async (what) => { if (what === failing) throw eio(); };
+      await cp(at, join(f.dataPath, 'copy'), { recursive: true });
+      for (let start = 0; start < 2; start++) {
+        await assert.rejects(again('unsynced', { sync }), { code: 'EIO' });
+        assert.equal(await readFile(join(aside, 'database.dump'), 'utf8'), good, `start ${start} without a sync`);
+        assert.ok(JSON.parse(await readFile(join(aside, 'complete.json'), 'utf8')).dump);
+      }
+      await assert.rejects(again('', { connect: async () => { throw eio(); } }), { code: 'EIO' });
+      assert.equal(await dumpAt(f, ...path), 'unsynced');
+      await assert.rejects(readdir(aside), { code: 'ENOENT' });
+      await rm(at, { recursive: true });
+      await rename(join(f.dataPath, 'copy'), at);
+    }
     // Cut off after the second rename: the new one is complete, so the old one goes.
     await cp(at, aside, { recursive: true });
     await recordStartFailure({ dataPath: f.dataPath, release: release('a'), step: 'migrate', error: eio() });
