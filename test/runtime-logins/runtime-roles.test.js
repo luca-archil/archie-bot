@@ -273,11 +273,7 @@ test('a runtime connection fails closed on the admin login, and re-checks the lo
     await db.close();
   }
 });
-// The next three wait for the seams: the function that builds a child's environment (deploy/start.js), the release step that creates
-// the per-launch logins and retires the old generation (deploy/release.js), and the rollback plan. Names to come from the builder.
-test.todo('no app program environment holds the admin or backup login: the launcher gives each program only its own URL, and the parent drops DATABASE_URL');
-test.todo('after switchover the old generation\'s logins are NOLOGIN with their sessions ended, only roles recorded by name and generation are touched, and a launch with an unverified set never serves');
-test.todo('a rollback to a pre-0025 release is given the admin URL for that image only and never lowers the new generation\'s grants');
+// The cutover seams (launcher environment, per-launch logins, rollback) are in runtime-cutover.test.js.
 test.todo('a restore of an already-migrated database (real pg_restore --no-owner --no-privileges) opens to apps only after applyRuntimeLayout');
 
 // This one does not wait for the feature: no app program may carry the means to migrate, so the admin login can stay out of them.
