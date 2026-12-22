@@ -14,7 +14,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build image
-        run: docker build --pull --tag archie-host:check .
+        run: |
+          # The image carries the sha256 of its release settings file as a label: the operator reads it from the registry,
+          # by digest, and refuses unless it equals the plan's file hash. Main has no file, so its label says none.
+          label=none
+          [ -f deploy/live-settings.json ] && label=$(sha256sum deploy/live-settings.json | cut -d' ' -f1)
+          docker build --pull --label "org.archie.release-settings=$label" --tag archie-host:check .
+          # The label must be the hash of the file the image really holds.
+          if [ "$label" != none ]; then
+            inside=$(docker run --rm archie-host:check sha256sum deploy/live-settings.json | cut -d' ' -f1)
+            [ "$inside" = "$label" ] || { echo "The image's release settings file is not the one its label names"; exit 1; }
+          fi
       - name: Check the release settings file as the image's loader reads it
         run: |
           # A release branch carries deploy/live-settings.json: the real file is checked here, before the image can be published.

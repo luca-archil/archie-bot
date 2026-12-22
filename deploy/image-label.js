@@ -1,0 +1,53 @@
+// Before any write, read what the selected image says about its release settings file, from the registry, by digest.
+// The image build sets the label to the sha256 of the deploy/live-settings.json it carries (and CI checks the label against the
+// file inside the image). The operator verifies every byte it reads against its digest, so the label cannot come from anywhere
+// but the image the digest names. Only a public GHCR image is read: anonymous pull token, no operator secret.
+import { createHash } from 'node:crypto';
+import { HostingRefusal } from './hosting-reason.js';
+
+export const SETTINGS_LABEL = 'org.archie.release-settings';
+const MANIFESTS = [
+  'application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
+  'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json',
+].join(', ');
+const SOURCE = /^ghcr\.io\/([a-z0-9][a-z0-9._/-]*)@(sha256:[0-9a-f]{64})$/;
+const sha = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+
+export async function readImageSettingsHash(source, { fetchImpl = fetch } = {}) {
+  const match = SOURCE.exec(String(source));
+  if (!match) throw new HostingRefusal('IMAGE_LABEL', {}, 'Only a ghcr.io image pinned by digest can be checked against the release settings');
+  const [, repository, digest] = match;
+  const get = async (url, headers, expect) => {
+    const response = await fetchImpl(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+    if (!response.ok) throw new HostingRefusal('IMAGE_LABEL', {}, 'The registry did not return the image\'s manifest');
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (expect && sha(bytes) !== expect) throw new HostingRefusal('IMAGE_LABEL', {}, 'The registry returned bytes that do not match their digest');
+    return bytes;
+  };
+  const token = JSON.parse((await get(`https://ghcr.io/token?service=ghcr.io&scope=repository:${repository}:pull`, {})).toString('utf8')).token;
+  if (typeof token !== 'string' || !token) throw new HostingRefusal('IMAGE_LABEL', {}, 'The registry gave no pull token');
+  const auth = { Authorization: `Bearer ${token}` };
+  const manifestOf = async (id) => JSON.parse((await get(`https://ghcr.io/v2/${repository}/manifests/${id}`, { ...auth, Accept: MANIFESTS }, id)).toString('utf8'));
+  let manifest = await manifestOf(digest);
+  if (Array.isArray(manifest.manifests)) {
+    const child = manifest.manifests.find((entry) => entry?.platform?.os === 'linux' && entry.platform.architecture === 'amd64');
+    if (!child || !/^sha256:[0-9a-f]{64}$/.test(child.digest)) throw new HostingRefusal('IMAGE_LABEL', {}, 'The image has no linux/amd64 manifest');
+    manifest = await manifestOf(child.digest);
+  }
+  const configDigest = manifest?.config?.digest;
+  if (!/^sha256:[0-9a-f]{64}$/.test(configDigest ?? '')) throw new HostingRefusal('IMAGE_LABEL', {}, 'The image manifest names no config');
+  const config = JSON.parse((await get(`https://ghcr.io/v2/${repository}/blobs/${configDigest}`, auth, configDigest)).toString('utf8'));
+  const label = config?.config?.Labels?.[SETTINGS_LABEL];
+  return typeof label === 'string' && /^[a-f0-9]{64}$/.test(label) ? label : undefined;
+}
+
+/** Refuse before any write unless the selected image carries exactly the release settings file the plan shows. */
+export async function checkImageSettings(cfg, options) {
+  if (!cfg.releaseSettings || cfg.healthOnly) return;
+  const label = await readImageSettingsHash(cfg.source, options);
+  if (label !== cfg.releaseSettings) {
+    throw new HostingRefusal('SETTINGS_MISMATCH', {}, label === undefined
+      ? 'The selected image carries no release settings label (an image from before the release settings file)'
+      : 'The selected image carries another release settings file than the plan\'s');
+  }
+}
