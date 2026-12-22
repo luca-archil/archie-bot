@@ -54,7 +54,12 @@ const STDERR_CLASSES = [
   ['library', /symbol lookup error|undefined symbol|error while loading shared libraries/i],
   ['version-mismatch', /version mismatch/i],
   ['root-certificate', /root certificate/i],
-  ['handshake', /server closed the connection unexpectedly|EOF detected|SSL SYSCALL|wrong version number|unsupported protocol|alpn|no application protocol|tlsv1 alert|connection (?:was )?(?:closed|reset)/i],
+  // TLS failures, finest first: each is a fixed class, and none of the text is kept. A bare "tls" is what is left.
+  ['hostname', /does not match host name|certificate for .* does not match|hostname mismatch/i],
+  ['cert-verify', /certificate verify failed|self[- ]signed|unable to get (?:local )?issuer|certificate has expired|unknown ca|bad certificate|unable to verify/i],
+  ['alpn', /\balpn\b|no application protocol|application protocol/i],
+  ['protocol', /wrong version number|unsupported protocol|protocol version|tlsv1 alert|no protocols available/i],
+  ['handshake', /server closed the connection unexpectedly|EOF detected|SSL SYSCALL|connection (?:was )?(?:closed|reset)/i],
   ['tls', /\bSSL\b|\bTLS\b|certificate/i],
   ['auth', /authentication failed|pg_hba\.conf|no password supplied/i],
   ['connect', /could not connect|connection refused|could not translate host name|timeout expired|timed out|network is unreachable|no route to host/i],

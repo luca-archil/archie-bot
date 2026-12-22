@@ -105,9 +105,10 @@ test('the environment holds only libpq settings and the few shell values it need
 test('stderr classes: a cut-short handshake is its own class, and a root-certificate message still wins over tls', () => {
   assert.equal(stderrClass('connection to server at "x" (1.2.3.4), port 443 failed: server closed the connection unexpectedly'), 'handshake');
   assert.equal(stderrClass('SSL SYSCALL error: EOF detected'), 'handshake');
-  assert.equal(stderrClass('SSL error: wrong version number'), 'handshake');
+  assert.equal(stderrClass('SSL error: wrong version number'), 'protocol');
   assert.equal(stderrClass('root certificate file "x" does not exist'), 'root-certificate');
-  assert.equal(stderrClass('SSL error: certificate verify failed'), 'tls');
+  assert.equal(stderrClass('SSL error: certificate verify failed'), 'cert-verify');
+  assert.equal(stderrClass('SSL error: something unlisted'), 'tls', 'a TLS message none of the finer classes names stays tls');
   assert.equal(stderrClass('password authentication failed'), 'auth');
   assert.equal(stderrClass('something unexpected'), 'other');
 });

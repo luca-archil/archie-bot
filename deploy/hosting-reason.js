@@ -80,7 +80,7 @@ const NODE_CODES = new Set([
   'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID',
 ]);
 export const TOOL_NAMES = Object.freeze(['pg_dump', 'pg_restore', 'psql']);
-export const TOOL_CLASSES = Object.freeze(['missing', 'library', 'version-mismatch', 'root-certificate', 'handshake', 'tls', 'auth', 'connect',
+export const TOOL_CLASSES = Object.freeze(['missing', 'library', 'version-mismatch', 'root-certificate', 'hostname', 'cert-verify', 'alpn', 'protocol', 'handshake', 'tls', 'auth', 'connect',
   'snapshot', 'permission', 'other']);
 const CLIENT_MESSAGES = [
   ['connect-timeout', /connection timeout/i],
