@@ -9,6 +9,9 @@ const ENCRYPTED = new Set(['require', 'verify-ca', 'verify-full']);
 /** @param {URL} url */
 const isLocal = (url) => LOCAL.has(url.hostname.replace(/^\[|\]$/g, '')) && (!url.searchParams.has('host') || url.searchParams.get('host').startsWith('/'));
 
+/** True for a database on this machine (tests, a local stand-in). @param {string} databaseUrl */
+export const isLocalDatabase = (databaseUrl) => isLocal(new URL(databaseUrl));
+
 /**
  * The sslmode to use for a database URL. Another machine gets require when the URL names none; disable, allow, prefer
  * or anything else is refused, since each of them can send the login unencrypted. A local database keeps what it says.

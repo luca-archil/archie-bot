@@ -426,6 +426,16 @@ test('Archil database tools verify the peer using trusted system roots by defaul
   assert.equal(explicit.PGSSLROOTCERT, '/fixture.pem');
 });
 
+test('Archil database tools use direct TLS to another machine (its Postgres closes a classic SSLRequest), and only that', () => {
+  assert.equal(psqlEnv('postgresql://fixture@pg.example.test/archie').PGSSLNEGOTIATION, 'direct');
+  assert.equal(psqlEnv('postgresql://fixture@pg.example.test:443/archie?sslmode=verify-full').PGSSLNEGOTIATION, 'direct');
+  assert.equal(psqlEnv('postgresql://fixture@pg.example.test/archie?sslnegotiation=direct').PGSSLNEGOTIATION, 'direct');
+  assert.throws(() => psqlEnv('postgresql://fixture:stand-in-secret@pg.example.test/archie?sslnegotiation=postgres'),
+    (err) => /sslnegotiation must be direct/.test(err.message) && !err.message.includes('stand-in-secret'));
+  // A local stand-in keeps libpq's default.
+  assert.equal('PGSSLNEGOTIATION' in psqlEnv('postgresql://fixture@127.0.0.1/archie'), false);
+});
+
 test('Archil database tools never connect unencrypted to another machine', () => {
   assert.equal(psqlEnv('postgresql://fixture:stand-in-secret@pg.example.test/archie').PGSSLMODE, 'require');
   for (const mode of ['disable', 'allow', 'prefer']) {
