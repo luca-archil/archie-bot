@@ -28,7 +28,9 @@ export function psqlEnv(databaseUrl) {
     PGPASSWORD: decodeURIComponent(url.password),
     PGDATABASE: decodeURIComponent(url.pathname.slice(1)),
     PGSSLMODE: sslMode,
-    ...(remote ? { PGSSLNEGOTIATION: 'direct' } : negotiation !== null ? { PGSSLNEGOTIATION: negotiation } : {}),
+    // libpq may try GSS encryption before TLS when the operator has Kerberos credentials: off for another machine, so
+    // the only way in is the TLS above.
+    ...(remote ? { PGSSLNEGOTIATION: 'direct', PGGSSENCMODE: 'disable' } : negotiation !== null ? { PGSSLNEGOTIATION: negotiation } : {}),
     ...(rootCert ? { PGSSLROOTCERT: rootCert } : {}),
   };
 }

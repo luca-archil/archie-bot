@@ -428,6 +428,8 @@ test('Archil database tools verify the peer using trusted system roots by defaul
 
 test('Archil database tools use direct TLS to another machine (its Postgres closes a classic SSLRequest), and only that', () => {
   assert.equal(psqlEnv('postgresql://fixture@pg.example.test/archie').PGSSLNEGOTIATION, 'direct');
+  assert.equal(psqlEnv('postgresql://fixture@pg.example.test/archie').PGGSSENCMODE, 'disable', 'no GSS encryption before TLS');
+  assert.equal('PGGSSENCMODE' in psqlEnv('postgresql://fixture@127.0.0.1/archie'), false);
   assert.equal(psqlEnv('postgresql://fixture@pg.example.test:443/archie?sslmode=verify-full').PGSSLNEGOTIATION, 'direct');
   assert.equal(psqlEnv('postgresql://fixture@pg.example.test/archie?sslnegotiation=direct').PGSSLNEGOTIATION, 'direct');
   assert.throws(() => psqlEnv('postgresql://fixture:stand-in-secret@pg.example.test/archie?sslnegotiation=postgres'),
