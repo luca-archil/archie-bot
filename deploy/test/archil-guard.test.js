@@ -10,6 +10,7 @@ import { createDiskControl } from '../archil-disk-control.js';
 import { createHostingGuard } from '../archil-guard.js';
 import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
+import { withLiveSettings, withReleaseSettings } from '../live-settings.js';
 import { HostingRefusal, REASONS, describeFailure } from '../hosting-reason.js';
 import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
 
@@ -724,6 +725,88 @@ test('the resume run as recorded: Archil refusing the install leaves pending app
   assert.equal(after.entries.image.source, next.source);
   assert.equal(after.retainedImages.length, 1);
   assert.ok(![...f.services.values()].some(({ name }) => name === f.names.app));
+});
+
+// A controller over the guard with some of its operations changed.
+const over = (f, change) => createArchilDeployment({ resources: change(f.deployment().guard.deployment), record: f.record, region: f.cfg.region, checkHealth: async () => true, maintenance: {} });
+
+test('separate users: on unless a test rehearsal\'s settings say off, and live never takes the choice', () => {
+  const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'),
+    env: { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID } };
+  const parse = (cfg) => parseHostingSettings(JSON.stringify(cfg));
+  assert.equal(parse({ ...FIXTURE, separateUsers: 'off' }).separateUsers, 'off');
+  assert.equal(parse({ ...HEALTH_ONLY, separateUsers: 'off' }).separateUsers, 'off');
+  assert.ok(parse(live));
+  for (const cfg of [{ ...live, separateUsers: 'off' }, { ...live, separateUsers: 'on' }, ...['on', '', 'OFF', false, true, null].map((separateUsers) => ({ ...FIXTURE, separateUsers })),
+    { ...FIXTURE, env: { ARCHIE_SEPARATE_USERS: 'off' } }]) assert.throws(() => parse(cfg), /Invalid private hosting settings/);
+  // The preview says it only when it is off, and the fingerprint binds it.
+  const plan = (cfg) => hostingPlan({ action: 'create', cfg, state: {}, recordFile: '/private/test.json', revision: 'fixture' });
+  assert.equal('separateUsers' in plan(FIXTURE), false);
+  assert.match(plan({ ...FIXTURE, separateUsers: 'off' }).separateUsers, /^off/);
+  assert.notEqual(plan(FIXTURE).fingerprint, plan({ ...FIXTURE, separateUsers: 'off' }).fingerprint);
+});
+
+test('separate users off: the service never gets the name, from the first install on, on live\'s old image too; the default sends on', async () => {
+  const OLD = 'ghcr.io/luca-archil/archie-bot/archie-host@sha256:30f867abf39592c71addbf85d62884659e57dac080f6696e1d3308cc37528196';
+  for (const mode of [{}, HEALTH_ONLY]) {
+    for (const [choice, expected] of [[{}, 'on'], [{ separateUsers: 'off' }, undefined]]) {
+      const f = fixture({ ...mode, ...choice, source: OLD, backupKey: randomBytes(32).toString('base64'), migrationPolicy: 'backward-compatible' });
+      parseHostingSettings(JSON.stringify(f.cfg.healthOnly ? without(f.cfg, 'runtimeApiKey') : f.cfg)); // settings the operator would accept
+      const sent = [];
+      const run = over(f, (deployment) => ({ ...deployment,
+        installService: (slot, options) => { if (slot === 'app') sent.push(options.env); return deployment.installService(slot, options); },
+        updateApp: (options) => { sent.push(options.env); return deployment.updateApp(options); } }));
+      await run.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+      assert.deepEqual(sent.map((env) => env.ARCHIE_SEPARATE_USERS), [expected, expected]);
+      assert.equal(sent.some((env) => 'ARCHIE_SEPARATE_USERS' in env), expected === 'on');
+      assert.equal((await f.record.read()).separateUsers, choice.separateUsers);
+    }
+  }
+});
+
+test('separate users: the guard refuses an app whose environment is not the plan\'s choice, at the install and at the update', async () => {
+  const flip = (options) => ({ ...options, env: options.env.ARCHIE_SEPARATE_USERS === 'on' ? without(options.env, 'ARCHIE_SEPARATE_USERS') : { ...options.env, ARCHIE_SEPARATE_USERS: 'on' } });
+  for (const mode of [{}, HEALTH_ONLY]) {
+    for (const choice of [{}, { separateUsers: 'off' }]) {
+      const f = fixture({ ...mode, ...choice });
+      const run = over(f, (deployment) => ({ ...deployment, installService: (slot, options) => deployment.installService(slot, slot === 'app' ? flip(options) : options) }));
+      await assert.rejects(run.create({ ...f.cfg, env: serviceEnv(f.cfg) }), HostingRefusal);
+      assert.equal(f.services.size, 0);
+      const g = fixture({ ...mode, ...choice });
+      const later = over(g, (deployment) => ({ ...deployment, updateApp: (options) => deployment.updateApp(flip(options)) }));
+      await assert.rejects(later.create({ ...g.cfg, env: serviceEnv(g.cfg) }), HostingRefusal);
+      assert.equal(g.writes.some(([kind]) => kind === 'update:service'), false);
+    }
+  }
+});
+
+test('separate users: a record keeps the choice it was made with, so neither settings run on the other\'s record', async () => {
+  for (const [made, other] of [[{}, { separateUsers: 'off' }], [{ separateUsers: 'off' }, {}]]) {
+    const f = fixture(made);
+    await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+    await assert.rejects(authenticatedRecord(f.storage, { ...FIXTURE, ...other }).read(), /does not match/);
+    assert.ok(await authenticatedRecord(f.storage, f.cfg).read());
+  }
+});
+
+test('secrets: the update leaves separate users to the release file: off there sends no name, on there sends on', async () => {
+  for (const [value, expected] of [['off', undefined], ['on', 'on']]) {
+    const file = JSON.stringify({ version: 1, revision: 1, env: { SLACK_APP_ID: 'A0FIXTURE1', SLACK_TEAM_ID: 'T0FIXTURE1', SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '',
+      ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_DB_POOL_MAX: '5', ARCHIE_SEPARATE_USERS: value } });
+    const cfg = withReleaseSettings({ ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'), env: {} }, file);
+    const f = fixture(cfg);
+    await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+    const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+    app.env = without(app.env, 'ARCHIE_SEPARATE_USERS'); // live was made before the name existed
+    await f.deployment().controller.setSecrets({
+      ARCHIL_API_KEY: `key-${'r'.repeat(40)}`, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64'),
+      SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16), SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture',
+    }, { releaseSettings: cfg.releaseSettings });
+    assert.equal(app.env.ARCHIE_SEPARATE_USERS, expected);
+    assert.equal('ARCHIE_SEPARATE_USERS' in app.env, value === 'on');
+    // What the image does with it at its next start: the release file's value, not a refusal.
+    assert.equal(withLiveSettings(app.env, { read: () => file }).ARCHIE_SEPARATE_USERS, value);
+  }
 });
 
 test('diagnose reads only a recorded image\'s marker, failure and day logs, scrubbed, and changes nothing', async () => {
