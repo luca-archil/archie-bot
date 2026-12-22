@@ -26,11 +26,29 @@ const listed = (raw) => {
 
 // A bot that reached for an emoji not on the list sometimes corrects itself in the reply: "Not in list. Use smile". Only that
 // form is taken out, with a name from the list, and only beside the directive it is about. Anything else may be the answer.
-const CORRECTION = new RegExp(String.raw`^\s*not (?:in|on) (?:the )?list[.,;:]?\s+use :?(${Object.keys(REACTIONS).join('|')}):?(?: instead)?(?:[.!](?=\s|$|\[react:)|(?=\s*(?:\n|$|\[react:)))`, 'i');
+const NAMES = Object.keys(REACTIONS);
+const FORM = [['not '], ['in ', 'on '], ['the ', ''], ['list'], ['.', ',', ';', ':', ''], [' '], ['use '], [':', ''], NAMES, [':', ''], [' instead', '']];
+const CORRECTION = new RegExp(`^${FORM.map((any) => `(${any === NAMES ? '?<name>' : '?:'}${any.map((s) => s.replace('.', '\\.')).join('|')})`).join('').replaceAll(' ', '\\s+')}${
+  String.raw`(?:[.!](?=\s|$|\[react:)|(?=\s*(?:\n|$|\[react:)))`}`, 'i');
 
-/** The reactions a reply opens with and what comes after them. */
+/** Whether text could be the start of something made of one string from each part. */
+const begins = (text, [part, ...more]) => !text || (!!part && part.some((s) => (text.startsWith(s) ? begins(text.slice(s.length), more) : s.startsWith(text))));
+const halfCorrection = (text) => begins(text.toLowerCase().replace(/\s+/g, ' '), [...FORM, ['.', '!', '']]);
+const halfDirective = (text, name) => [name, `:${name}:`, REACTIONS[name]].some((said) => `[react:${said}]`.startsWith(text.toLowerCase().replace(/\s+/g, '')));
+
+/** Without the blank lines and the indentation it starts with, unless that indentation makes it a code block. */
+const start = (text) => {
+  const from = text.replace(/^(?:[^\S\n]*\n)+/, '');
+  return /^(?: {4}| {0,3}\t)/.test(from) ? from : from.trimStart();
+};
+const following = (text, length) => start(text.slice(length).replace(/^[^\S\n]+/, '')); // spaces on the same line are not indentation
+
+/**
+ * The reactions a reply opens with and what comes after them.
+ * waiting: the rest may turn out to be a correction once more of it is written.
+ */
 function opening(text) {
-  let rest = String(text ?? '').trimStart();
+  let rest = start(String(text ?? ''));
   const names = [];
   const add = (name) => { if (name && !names.includes(name) && names.length < REACTIONS_MAX) names.push(name); };
   let [any, unlisted] = [false, false]; // unlisted: the directive just before named an emoji we don't have
@@ -40,20 +58,20 @@ function opening(text) {
       const name = listed(m[1]);
       add(name);
       [any, unlisted] = [true, !name];
-      rest = rest.slice(m[0].length).trimStart();
+      rest = following(rest, m[0].length);
       continue;
     }
-    const wrong = CORRECTION.exec(rest);
-    if (!wrong) break;
-    const after = rest.slice(wrong[0].length).trimStart();
-    const meant = wrong[1].toLowerCase();
+    const waiting = !any || unlisted;
+    const wrong = waiting ? CORRECTION.exec(rest) : null;
+    if (!wrong) return { names, any, rest, waiting: waiting && halfCorrection(rest) };
+    const after = following(rest, wrong[0].length);
+    const meant = wrong.groups.name.toLowerCase();
     const next = DIRECTIVE.exec(after);
-    if (!unlisted && !(next && !any && listed(next[1]) === meant)) break;
+    if (!unlisted && !(next && listed(next[1]) === meant)) return { names, any, rest, waiting: halfDirective(after, meant) };
     if (!next) add(meant);
     unlisted = false;
     rest = after;
   }
-  return { names, any, rest };
 }
 
 /**
@@ -62,7 +80,7 @@ function opening(text) {
  */
 function withoutDirectives(text, writing = false) {
   let fence = null; // the characters that opened the code block we are in
-  return text.split('\n').filter((line, i, all) => {
+  return start(text.split('\n').filter((line, i, all) => {
     const f = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = null;
@@ -70,7 +88,7 @@ function withoutDirectives(text, writing = false) {
     }
     if (f && !(f[1][0] === '`' && f[2].includes('`'))) { fence = f[1]; return true; }
     return !ALONE.test(line) && !(writing && i === all.length - 1 && HALF.test(line));
-  }).join('\n').trim();
+  }).join('\n')).trimEnd();
 }
 
 /**
@@ -85,7 +103,8 @@ export function takeReactions(text) {
   return { names: any && !names.length && !said ? [FALLBACK] : names, text: said };
 }
 
-/** A reply as it is still being written: nothing of a directive that isn't finished yet. */
+/** A reply as it is still being written: nothing of a directive that isn't finished yet, nor of what may still become a correction. */
 export function previewText(text) {
-  return withoutDirectives(opening(text).rest, true);
+  const { rest, waiting } = opening(text);
+  return waiting ? '' : withoutDirectives(rest, true);
 }
