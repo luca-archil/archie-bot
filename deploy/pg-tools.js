@@ -1,6 +1,10 @@
+import { fileURLToPath } from 'node:url';
 import { execFile, spawn } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { isLocalDatabase, sslMode as tlsMode } from '@archie/db';
+
+// The OpenSSL file the tools use for a database on another machine (see the file for why).
+export const OPENSSL_CONF_PATH = fileURLToPath(new URL('./pg-openssl.cnf', import.meta.url));
 
 export function psqlEnv(databaseUrl) {
   const url = new URL(databaseUrl);
@@ -30,7 +34,7 @@ export function psqlEnv(databaseUrl) {
     PGSSLMODE: sslMode,
     // libpq may try GSS encryption before TLS when the operator has Kerberos credentials: off for another machine, so
     // the only way in is the TLS above.
-    ...(remote ? { PGSSLNEGOTIATION: 'direct', PGGSSENCMODE: 'disable' } : negotiation !== null ? { PGSSLNEGOTIATION: negotiation } : {}),
+    ...(remote ? { PGSSLNEGOTIATION: 'direct', PGGSSENCMODE: 'disable', OPENSSL_CONF: OPENSSL_CONF_PATH } : negotiation !== null ? { PGSSLNEGOTIATION: negotiation } : {}),
     ...(rootCert ? { PGSSLROOTCERT: rootCert } : {}),
   };
 }
@@ -60,7 +64,7 @@ const STDERR_CLASSES = [
   ['cert-verify', /certificate verify failed|self[- ]signed|unable to get (?:local )?issuer|certificate has expired|unknown ca|bad certificate|unable to verify/i],
   ['alpn', /no application protocol|\balpn (?:negotiation|protocol|extension)|application protocol/i],
   ['protocol', /wrong version number|unsupported protocol|protocol version|no protocols available/i],
-  ['handshake', /server closed the connection unexpectedly|EOF detected|SSL SYSCALL|connection (?:was )?(?:closed|reset)/i],
+  ['handshake', /server closed the connection unexpectedly|EOF detected|unexpected eof|SSL SYSCALL|connection (?:was )?(?:closed|reset)/i],
   ['tls', /\bSSL\b|\bTLS\b|certificate/i],
   ['auth', /authentication failed|pg_hba\.conf|no password supplied/i],
   ['connect', /could not connect|connection refused|could not translate host name|timeout expired|timed out|network is unreachable|no route to host/i],

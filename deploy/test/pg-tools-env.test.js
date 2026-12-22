@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { psqlEnv, stderrClass } from '../pg-tools.js';
+import { OPENSSL_CONF_PATH, psqlEnv, stderrClass } from '../pg-tools.js';
 
 // The environment pg_dump, psql and pg_restore get. Archil's Postgres (port 443) answers only a TLS handshake that
 // starts at once, so every database on another machine gets direct negotiation; a local stand-in keeps libpq's default.
@@ -96,15 +96,26 @@ test('a non-postgres URL is refused', () => {
 });
 
 test('the environment holds only libpq settings and the few shell values it needs', () => {
-  const allowed = new Set(['PATH', 'HOME', 'LD_LIBRARY_PATH', 'PGHOST', 'PGPORT', 'PGUSER', 'PGPASSWORD', 'PGDATABASE', 'PGSSLMODE', 'PGSSLNEGOTIATION', 'PGGSSENCMODE', 'PGSSLROOTCERT']);
+  const allowed = new Set(['PATH', 'HOME', 'LD_LIBRARY_PATH', 'PGHOST', 'PGPORT', 'PGUSER', 'PGPASSWORD', 'PGDATABASE', 'PGSSLMODE', 'PGSSLNEGOTIATION', 'PGGSSENCMODE', 'PGSSLROOTCERT', 'OPENSSL_CONF']);
   for (const url of [REMOTE, `${REMOTE}?sslmode=verify-full`, LOCAL]) {
     for (const name of Object.keys(env(url))) assert.ok(allowed.has(name), name);
   }
 });
 
+test('a database on another machine gets the fixed OpenSSL file (classic key groups only); a local one gets none', async () => {
+  const { readFile } = await import('node:fs/promises');
+  assert.equal(env(REMOTE).OPENSSL_CONF, OPENSSL_CONF_PATH);
+  assert.equal('OPENSSL_CONF' in env(LOCAL), false);
+  const text = await readFile(OPENSSL_CONF_PATH, 'utf8');
+  assert.match(text, /^Groups = X25519:secp256r1$/m);
+  assert.match(text, /^MinProtocol = TLSv1\.2$/m);
+  assert.doesNotMatch(text, /MLKEM|kyber/i, 'no post-quantum group in the first message');
+});
+
 test('stderr classes: a cut-short handshake is its own class, and a root-certificate message still wins over tls', () => {
   assert.equal(stderrClass('connection to server at "x" (1.2.3.4), port 443 failed: server closed the connection unexpectedly'), 'handshake');
   assert.equal(stderrClass('SSL SYSCALL error: EOF detected'), 'handshake');
+  assert.equal(stderrClass('connection to server at "x" failed: SSL error: unexpected eof while reading'), 'handshake', 'OpenSSL 3 wording');
   assert.equal(stderrClass('SSL error: wrong version number'), 'protocol');
   assert.equal(stderrClass('root certificate file "x" does not exist'), 'root-certificate');
   assert.equal(stderrClass('SSL error: certificate verify failed'), 'cert-verify');

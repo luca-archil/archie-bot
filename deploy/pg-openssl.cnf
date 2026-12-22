@@ -1,0 +1,15 @@
+# OpenSSL settings for pg_dump, pg_restore and psql when the database is on another machine (deploy/pg-tools.js).
+# OpenSSL 3.5 offers a post-quantum hybrid key share by default, which makes the first TLS message about 1.5 KB and
+# split over two packets. Archil's database edge may close the connection on that. Offer the classic groups only.
+# Replacing the default file also drops Debian's defaults, so the protocol floor is stated here.
+openssl_conf = archie_openssl
+
+[archie_openssl]
+ssl_conf = archie_ssl
+
+[archie_ssl]
+system_default = archie_tls
+
+[archie_tls]
+MinProtocol = TLSv1.2
+Groups = X25519:secp256r1
