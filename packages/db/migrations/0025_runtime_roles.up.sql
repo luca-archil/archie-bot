@@ -5,10 +5,13 @@
 -- The generation a reservation saw on record (none: the bot had no app). discord_app_attach replaces that one and no other.
 ALTER TABLE discord_secrets ADD COLUMN replaces integer;
 
--- Unlinks. A save still under way for the bot is over too: its reservation is abandoned first (this waits for an attach that holds
--- it, whose row is then unlinked below), so nothing reserved before an unlink can attach after it, even once the app row is deleted.
+-- Unlinks. The owner's row is locked first: discord_secret_reserve takes a share lock on it, so a reservation is either on record
+-- here already or made after this unlink, and sees it. A save still under way for the bot is over too: its reservation is abandoned
+-- (this waits for an attach that holds it, whose row is then unlinked below), so nothing reserved before an unlink can attach after
+-- it, even once the app row is deleted. An attach only takes a key share on the owner, so the two cannot wait for each other.
 CREATE FUNCTION discord_apps_drop(p_user uuid, p_bot uuid) RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
 BEGIN
+  PERFORM 1 FROM users WHERE id = p_user FOR NO KEY UPDATE;
   UPDATE discord_secrets SET state = 'abandoned' WHERE user_id = p_user AND state = 'pending'
     AND (p_bot IS NULL OR starts_with(ref, 'discord/' || p_user || '/' || p_bot || '/'));
   PERFORM 1 FROM bot_discord_apps WHERE user_id = p_user AND (p_bot IS NULL OR bot_id = p_bot) FOR UPDATE;

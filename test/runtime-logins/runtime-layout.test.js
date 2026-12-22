@@ -176,6 +176,38 @@ test('an unlink that meets an attach waits for it, and unlinks what it attached'
   } finally { await db.close(); }
 });
 
+test('a save that reserves while an unlink is waiting comes after it: it cannot slip past and attach once the row is gone', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 30_000 }, async () => {
+  const db = await migrated();
+  try {
+    const o = await owner(db); const { reserve, attach } = discord(db);
+    const slot = await reserve(o);
+    const waiting = async (routine) => {
+      for (let i = 0; i < 40; i += 1) {
+        if ((await db.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1 AND pid <> pg_backend_pid()", [`%${routine}%`])).rows.length) return true;
+        await new Promise((done) => { setTimeout(done, 50); });
+      }
+      return false;
+    };
+    let dropped; let late;
+    await db.transaction(async (tx) => {
+      assert.equal((await tx.query("SELECT discord_app_attach($1, $2, '111', '9111', 'App', false, $3) AS n", [o.bot, o.user, slot.gen])).rows[0].n, 1);
+      dropped = db.transaction((other) => other.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot]));
+      dropped.catch(() => {});
+      assert.equal(await waiting('discord_apps_drop'), true, 'the unlink waits for the attach');
+      late = reserve(o); late.catch(() => {});
+      await waiting('discord_secret_reserve');
+    });
+    await dropped;
+    const { gen, ref } = await late;
+    const { rows: [row] } = await db.query('SELECT version, status FROM bot_discord_apps WHERE bot_id = $1', [o.bot]);
+    assert.equal(row.status, 'disabled');
+    const { rows: [secret] } = await db.query('SELECT state, replaces FROM discord_secrets WHERE ref = $1', [ref]);
+    assert.deepEqual(secret, { state: 'pending', replaces: row.version }, 'it saw the unlinked app, not a bot without one');
+    await as(db, 'web', (tx) => tx.query('SELECT discord_secrets_finish($1, $2::text[])', [o.user, []]));
+    assert.equal(await attach(o, gen), 0, 'the row it saw is gone');
+  } finally { await db.close(); }
+});
+
 test('the gateway reports on an app only for the generation it runs, and cannot touch the owner\'s consent', async () => {
   const db = await migrated();
   try {

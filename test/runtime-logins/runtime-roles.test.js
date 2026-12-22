@@ -269,7 +269,8 @@ test('a runtime connection fails closed on the admin login, and re-checks the lo
       // The old connection's own end, and the pause before a new attempt, are passed over: only the refusal of the new one counts.
       await assert.rejects(async () => {
         for (let i = 0; i < 40; i += 1) {
-          await c.query('SELECT 1').catch((err) => { if (err.code === 'DB_RUNTIME_LOGIN') throw err; });
+          const served = await c.query('SELECT 1').then(() => true, (err) => { if (err.code === 'DB_RUNTIME_LOGIN') throw err; return false; });
+          if (served) throw new Error('a query was served after the login changed');
           await new Promise((done) => { setTimeout(done, 100); });
         }
       }, { code: 'DB_RUNTIME_LOGIN' });
