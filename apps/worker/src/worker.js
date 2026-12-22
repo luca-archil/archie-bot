@@ -81,14 +81,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
    * Keep a claimed row while fn(claim) works.
    * claim: { id, signal, check() }. check() throws ClaimLost unless it is certainly still ours; signal aborts when it isn't.
    */
-  async function claimed(table, { id, claim_id: claimId }, from, fn) {
+  async function claimed(table, { id, claim_id: claimId, user_id: userId, kind }, from, fn) {
     const lost = new AbortController();
     const gone = () => { if (!lost.signal.aborted) lost.abort(new ClaimLost()); return lost.signal.reason; };
     // A little before the database does, measured from before the request.
     const late = () => Date.now() > from + leaseMs * 0.8;
     const renew = async () => {
       const asked = Date.now();
-      const ok = (await rows(`UPDATE ${table} SET lease_until = ${LEASE} WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1`, [id, claimId])).length > 0;
+      const ok = kind === 'delete_user' // a deletion's claim is the database's to give and to keep (packages/db/src/runtime.js)
+        ? (await rows('SELECT account_deletion_renew($1, $2, $3, $4) AS ok', [userId, id, claimId, Math.ceil(leaseMs)]))[0].ok
+        : (await rows(`UPDATE ${table} SET lease_until = ${LEASE} WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1`, [id, claimId])).length > 0;
       if (ok) from = Math.max(from, asked);
       return ok;
     };
@@ -409,14 +411,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
   }
 
+  const takeDeletion = async () => (await rows('SELECT id, user_id, kind, args, tell, attempts, waits, claim_id FROM account_deletion_take($1)', [Math.ceil(leaseMs)])
+    .catch((err) => { if (err.code === '23505') return []; throw err; }))[0] ?? null;
   async function takeChore() {
     const taken = await rows(
       `UPDATE chores SET status = 'running', claim_id = $1, lease_until = ${LEASE}, attempts = attempts + 1
-       WHERE id = (SELECT c.id FROM chores c WHERE c.status = 'queued' AND ($2 OR c.kind = 'delete_user')
+       WHERE id = (SELECT c.id FROM chores c WHERE c.status = 'queued' AND c.kind <> 'delete_user'
          AND (c.not_before IS NULL OR c.not_before <= now())
          AND NOT EXISTS (SELECT 1 FROM chores o WHERE o.user_id = c.user_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (c.created_at, c.id))))
          ORDER BY c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
-       RETURNING id, user_id, kind, args, tell, attempts, waits, claim_id`, [randomUUID(), botsOn]).catch((err) => { if (err.code === '23505') return []; throw err; });
+       RETURNING id, user_id, kind, args, tell, attempts, waits, claim_id`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; });
     return taken[0] ?? null;
   }
 
@@ -493,14 +497,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await rows("DELETE FROM surface_events WHERE user_id IS NULL AND created_at < now() - interval '30 days'");
       purgeAt = now + 3_600_000;
     }
-    await rows(`UPDATE chores c SET status = CASE WHEN c.kind <> 'delete_user' AND u.deleting_at IS NOT NULL THEN 'failed' ELSE 'queued' END,
-      claim_id = NULL, lease_until = NULL FROM users u WHERE u.id = c.user_id
+    await rows(`UPDATE chores c SET status = CASE WHEN u.deleting_at IS NOT NULL THEN 'failed' ELSE 'queued' END,
+      claim_id = NULL, lease_until = NULL FROM users u WHERE u.id = c.user_id AND c.kind <> 'delete_user'
         AND ((c.status = 'running' AND c.lease_until < now())
-          OR (c.status = 'queued' AND c.kind <> 'delete_user' AND u.deleting_at IS NOT NULL))`);
+          OR (c.status = 'queued' AND u.deleting_at IS NOT NULL))`);
     await each('tidy');
     if (botsOn && steps.length) await each('tick');
-    const queues = [[takeChore, 'chores', doChore]];
+    const queues = [[takeDeletion, 'chores', doChore]];
     if (botsOn) {
+      queues.push([takeChore, 'chores', doChore]);
       queues.unshift([takeLostRun, 'runs', lostRun]);
       queues.push([takeRun, 'runs', doRun]);
     }

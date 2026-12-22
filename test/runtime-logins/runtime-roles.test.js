@@ -141,6 +141,9 @@ test('real logins, one per service: no elevated attribute, one role, writes only
         await refused(c.query("COPY (SELECT 1) TO PROGRAM 'true'"));
         await refused(c.query("SELECT pg_read_file('/etc/passwd')"));
         for (const [table, column] of FENCED_COLUMNS) await refused(c.query(`UPDATE ${table} SET ${column} = ${column}`));
+        await refused(c.query('DELETE FROM users'));
+        await refused(c.query('DELETE FROM users WHERE id = gen_random_uuid()'));
+        if (service !== 'web') await refused(c.query('UPDATE users SET deleting_at = now()'));
         for (const other of SERVICES.filter((s) => s !== service)) await refused(c.query(`SET ROLE ${RUNTIME_ROLES[other]}`));
       } finally { await c.close(); }
     }
@@ -185,20 +188,15 @@ async function seedDiscordOwner(db, tag) {
 }
 const count = async (db, table, where, params) => Number((await db.query(`SELECT count(*) AS n FROM ${table} WHERE ${where}`, params)).rows[0].n);
 
-// Reviewer, point 2: the worker deletes users directly. That must keep working for the account that is deleted, and must not become
-// a way to erase another owner's Discord authority, or for a process that has no business deleting users to do so.
-test('deleting a user cascades to that user\'s Discord rows only, and only a service declared to delete users can', { skip }, async () => {
+// Red Team, release 2: no program deletes a user directly. Only account_deletion_finish does (account-deletion.test.js), and what goes with
+// the account is that owner's alone.
+test('no service can delete a user, and deleting one cascades to that user\'s Discord rows only', { skip }, async () => {
   const db = await migrated();
   try {
     const a = await seedDiscordOwner(db, 'a');
     const b = await seedDiscordOwner(db, 'b');
-    // Said here, not read from the rights under test: the worker alone ends accounts. Web and gateway write users but never delete one.
-    const deleters = ['worker'];
-    const others = SERVICES.filter((s) => !deleters.includes(s));
-    for (const service of others) {
+    for (const service of SERVICES) {
       await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM users WHERE id = $1', [a.user]); }));
-    }
-    for (const service of deleters) {
       // direct deletes of the Discord rows, and of a bot (which cascades to its app), are not the way an account ends
       for (const table of ['bot_discord_apps', 'discord_secrets']) {
         await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query(`DELETE FROM ${table}`); }));
@@ -207,8 +205,7 @@ test('deleting a user cascades to that user\'s Discord rows only, and only a ser
     for (const service of SERVICES) {
       await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM bots WHERE id = $1', [b.bot]); }));
     }
-    const service = deleters[0];
-    await db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM users WHERE id = $1', [a.user]); });
+    await db.query('DELETE FROM users WHERE id = $1', [a.user]);
     assert.equal(await count(db, 'bot_discord_apps', 'user_id = $1', [a.user]), 0, 'the deleted account\'s Discord app went with it');
     assert.equal(await count(db, 'bot_discord_apps', 'user_id = $1', [b.user]), 1, 'another owner\'s Discord app is untouched');
   } finally { await db.close(); }

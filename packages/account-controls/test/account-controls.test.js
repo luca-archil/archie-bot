@@ -6,7 +6,7 @@ import { createOnboarding, createWeb } from '@archie/web';
 import { createRouter } from '@archie/gateway/router';
 import { createConnectLink, openSession, redeemLink, startSignIn, takeState } from '@archie/web/access';
 import { createWorker } from '@archie/worker';
-import { connect, migrateUp } from '@archie/db';
+import { connect, migrateUp, RUNTIME_ROLES } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { accountRoutes } from '../../../apps/web/src/api/account.js';
 import { createDeleteAccount } from '../../../apps/worker/src/steps/delete-account.js';
@@ -27,7 +27,7 @@ test('deletion waits while any run still holds the person in the gateway\'s copy
     await f.route(confirmation);
     if (setup) await f.rows("INSERT INTO gateway_copy_ack (runtime, holds, beat_at) VALUES ('r1', $1::uuid[], now() - $2::interval)", [setup[0].map((who) => f[who]), setup[1]]);
     const remove = createDeleteAccount({
-      db: f.db,
+      db: asWorker(f.db),
       provisioner: { async settle() {}, async deleteUser() {} },
       vault: { async delete() {} },
       discordVault: { async delete() {} },
@@ -44,6 +44,9 @@ test('deletion waits while any run still holds the person in the gateway\'s copy
   }
 });
 
+/** The database as the worker has it: every statement under its role. */
+const asWorker = (db) => ({ query: (sql, params) => db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES.worker}`); return tx.query(sql, params); }) });
+
 async function fixture(t) {
   const db = await openTestDb();
   t.after(() => db.close());
@@ -59,8 +62,12 @@ async function fixture(t) {
   const user = await makeUser('U1');
   const other = await makeUser('U2');
   const route = (confirm, who = user) => accountRoutes['POST /api/account/delete'](who, confirm, { db });
-  const take = () => one(`UPDATE chores SET status = 'running', claim_id = gen_random_uuid(), lease_until = now() + interval '10 minutes',
-    attempts = attempts + 1 WHERE user_id = $1 AND kind = 'delete_user' AND status = 'queued' RETURNING *`, [user]);
+  const take = async () => { // as account_deletion_take: the row keeps a mark of the claim, the job has the claim
+    const claim = crypto.randomUUID();
+    const job = await one(`UPDATE chores SET status = 'running', claim_id = account_deletion_mark($2), lease_until = now() + interval '10 minutes',
+      attempts = attempts + 1 WHERE user_id = $1 AND kind = 'delete_user' AND status = 'queued' RETURNING *`, [user, claim]);
+    return job && { ...job, claim_id: claim };
+  };
   const makeRun = (who, time, replyTo = null) => one(`
     INSERT INTO runs (user_id, bot_id, trigger_kind, created_at, started_at, reply_to)
     SELECT $1, id, 'schedule', $2, $2, $3 FROM bots WHERE user_id = $1 RETURNING *`, [who, time, replyTo]);
@@ -172,15 +179,16 @@ test('confirmation records one deletion, stops work, and removes only the reques
   const keys = new Set(['owner-tool', 'other-tool', 'owner-old', 'other-old', `anthropic/${f.user}`, `anthropic/${f.other}`]);
   const resources = new Set([f.user, f.other]);
   const remove = createDeleteAccount({
-    db: f.db,
+    db: asWorker(f.db),
     provisioner: {
       async settle(user) { steps.push('settle'); assert.equal(user, f.user); },
       async deleteUser(user, { claim }) { await claim(); steps.push('disks'); resources.delete(user); },
     },
     revokers: [async () => { steps.push('revoke'); throw new Error('stand-in offline'); }],
     vault: { async delete(name) {
-      // By now nothing may still write one of the owner's.
-      assert.deepEqual(await f.rows('SELECT ref, closed FROM connection_secrets ORDER BY ref'), [{ ref: 'other-old', closed: false }, { ref: 'owner-old', closed: true }]);
+      // By now nothing may still write one of the owner's, and a name is on record until the vault has deleted it. The other person's are as they were.
+      assert.deepEqual(await f.rows('SELECT ref FROM connection_secrets WHERE NOT closed'), [{ ref: 'other-old' }]);
+      if (name.startsWith('owner')) assert.ok(await f.one('SELECT 1 FROM connection_secrets WHERE ref = $1 AND user_id = $2', [name, f.user]), name);
       steps.push('key');
       keys.delete(name);
     } },
@@ -202,7 +210,7 @@ test('an ownership mismatch blocks deletion, while 11 transient failures do not 
   const notices = [];
   const logs = [];
   const args = {
-    db: f.db, ownershipError: OwnershipMismatch,
+    db: asWorker(f.db), ownershipError: OwnershipMismatch,
     provisioner: {
       async settle() {},
       async deleteUser() {
@@ -253,7 +261,7 @@ test('deletion waits for a launch and safely retries after a worker loses its cl
   let lost = false;
   const notices = [];
   const remove = createDeleteAccount({
-    db: f.db,
+    db: asWorker(f.db),
     provisioner: { async settle() {}, async deleteUser(owner) { resources.delete(owner); } },
     vault: { async delete(name) { keys.delete(name); lost = true; } },
     tell: async (_where, text) => { notices.push(text); },
@@ -271,6 +279,33 @@ test('deletion waits for a launch and safely retries after a worker loses its cl
   assert.deepEqual([...resources], [f.other]);
   assert.deepEqual([...keys], [`anthropic/${f.other}`]);
   assert.deepEqual(notices, ['Your archie account is gone.']);
+});
+
+test('a request to Archil that may still be carried out holds the account back until the machine is gone over once more, in the same try', async (t) => {
+  for (const clears of [true, false]) {
+    const f = await fixture(t);
+    await f.route(confirmation);
+    const calls = [];
+    const notices = [];
+    const remove = createDeleteAccount({
+      db: asWorker(f.db), vault: { async delete() {} },
+      provisioner: {
+        async settle() {},
+        async deleteUser(owner) { // the first leaves the lock's mark, as after an unclear answer; the second waited for it and clears it, or not
+          calls.push(owner);
+          const busy = calls.length === 1 || !clears;
+          await f.rows(`INSERT INTO user_locks (user_id, busy_id, busy_until) VALUES ($1, $2, now() + interval '2 minutes')
+            ON CONFLICT (user_id) DO UPDATE SET busy_id = excluded.busy_id, busy_until = excluded.busy_until`, [owner, busy ? crypto.randomUUID() : null]);
+        },
+      },
+      tell: async (_where, text) => { notices.push(text); },
+    });
+    await remove(await f.take(), claim);
+    assert.deepEqual(calls, [f.user, f.user]);
+    assert.equal(!await f.one('SELECT 1 FROM users WHERE id = $1', [f.user]), clears);
+    assert.deepEqual(notices, clears ? ['Your archie account is gone.'] : []);
+    if (!clears) assert.equal((await f.one("SELECT status FROM chores WHERE kind = 'delete_user'")).status, 'queued');
+  }
 });
 
 test('a quota with no reset time sends one notice until a probe succeeds', async (t) => {
@@ -312,7 +347,7 @@ test('deletion checks its job claim in the same statement that removes the accou
   const job = await f.take();
   const notices = [];
   const remove = createDeleteAccount({
-    db: f.db,
+    db: asWorker(f.db),
     provisioner: { async settle() {}, async deleteUser() {} },
     vault: { async delete() { await f.rows('UPDATE chores SET claim_id = gen_random_uuid() WHERE id = $1', [job.id]); } },
     tell: async (_where, text) => notices.push(text),
@@ -328,7 +363,7 @@ test('an unresponsive tool is attempted once and cannot stall account deletion',
   await f.route(confirmation);
   const seen = [];
   const remove = createDeleteAccount({
-    db: f.db, revokeTimeoutMs: 10,
+    db: asWorker(f.db), revokeTimeoutMs: 10,
     provisioner: { async settle() {}, async deleteUser() { seen.push('deleted'); } },
     revokers: [async (_user, { signal }) => {
       seen.push('revoked');
@@ -552,7 +587,7 @@ test('verified key activation clears the old plan limit and fences late outcomes
   const onboarding = createOnboarding({ db: f.db, provisioner: {
     approved: true, imageId: 'local-image',
     async tryClaudeKey(_user, _key, keep) { const outcome = { ok: true }; await keep(outcome); return outcome; },
-  }, vault: { get: async () => null, set: async () => {} } });
+  }, vault: { get: async () => null, set: async () => true } });
   await onboarding.setKey(f.user, `sk-ant-api03-${'test-only'.repeat(10)}`);
   assert.equal(await step.beforeRun(old), undefined);
   await saveOutcome(f, step, old, quota, now);
@@ -602,7 +637,7 @@ test('a second worker sees the quota while the first worker is still sending its
     const onboarding = createOnboarding({ db: f.db, provisioner: {
       approved: true, imageId: 'local-image',
       async tryClaudeKey(_user, _key, keep) { const outcome = { ok: true }; await keep(outcome); return outcome; },
-    }, vault: { get: async () => null, set: async () => {} } });
+    }, vault: { get: async () => null, set: async () => true } });
     await onboarding.setKey(f.user, `sk-ant-api03-${'test-only'.repeat(10)}`);
     await until(() => f.one("SELECT id FROM runs WHERE id = $1 AND status = 'succeeded'", [second.id]), 'the new credential releases the old quota hold');
     assert.deepEqual(launched, [first.id, second.id]);
