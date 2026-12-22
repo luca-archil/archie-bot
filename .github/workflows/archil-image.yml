@@ -66,7 +66,7 @@ jobs:
           rehearsal=()
           [ -f deploy/live-settings.json ] || rehearsal=(-e ARCHIE_SETTINGS=env)
           release=$(printf 'c%.0s' {1..64})
-          docker run -d --name "$app" --network "$network" -e DATABASE_URL "${rehearsal[@]}" -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json \
+          docker run -d --name "$app" --network "$network" -e DATABASE_URL "${rehearsal[@]}" -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json \
             -e ARCHIE_LOG_DIR=/mnt/archil/logs --tmpfs /mnt/archil:uid=1000,gid=1000,mode=0700 -p 127.0.0.1::8080 \
             archie-host:check node deploy/release.js start "$release"
           address=$(docker port "$app" 8080/tcp)

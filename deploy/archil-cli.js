@@ -36,7 +36,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
         const { check, form } = vaultKeyRules(await deployment.readVault(), (secrets) => liveSecretProblem(secrets, cfg));
         const secrets = formPort === undefined ? await secretsFromTerminal(liveSecretNames(cfg), check)
           : await secretsFromForm(liveSecretNames(cfg), check, { ...form, port: formPort });
-        return deployment.setSecrets(secrets);
+        return deployment.setSecrets(secrets, { releaseSettings: cfg.releaseSettings });
       }
       if (action === 'diagnose') return deployment.diagnose(imageId);
       if (action === 'clear-pending') return deployment.clearPending();

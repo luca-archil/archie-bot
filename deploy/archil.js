@@ -238,9 +238,11 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   // Luca's typed secrets (archil-cli.js secrets): one guarded update of the running revision, then its health check.
   // A vault key that doesn't open every entry of the live vault file is refused before anything changes: sending it
   // would lock away every saved tool key and sign-in.
-  async function setSecrets(secrets) {
+  async function setSecrets(secrets, { releaseSettings } = {}) {
     const value = await state();
     if (!value.configured || value.replacementImage) throw new Error('Secrets go only to a configured service with no update in progress');
+    // The prompts were derived from the checkout's release file: it must be the file the running release was recorded with.
+    if (releaseSettings !== value.settingsDigest) throw new HostingRefusal('RELEASE_SETTINGS_CHANGED', {}, 'The release settings file is not the running release\'s');
     await resources.preflight({ checkNames: false });
     try { checkVaultSealedWith(secrets?.ARCHIE_VAULT_KEY, await readVault()); } catch {
       throw new HostingRefusal('SECRETS', {}, 'ARCHIE_VAULT_KEY does not open the vault file archie already has');

@@ -266,6 +266,13 @@ test('the same revision must carry the same file, and the started image must hav
   assert.equal((await f.record.read()).settingsDigest, other);
 });
 
+test('secrets go only with the release file the running release was recorded with', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 2, releaseSettings: 'a'.repeat(64) });
+  await assert.rejects(f.make().setSecrets({}, { releaseSettings: 'b'.repeat(64) }), { reason: 'RELEASE_SETTINGS_CHANGED' });
+  await assert.rejects(f.make().setSecrets({}, {}), { reason: 'RELEASE_SETTINGS_CHANGED' });
+});
+
 test('rollback floor: once a loader release is recorded, an update never goes on from a pre-loader image; the first loader release may still roll back to today\'s', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false });
