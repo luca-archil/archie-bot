@@ -290,37 +290,45 @@ test('a vault name that only a connection had is on record from the moment the a
   assert.deepEqual(await names(f.bob), [{ ref: 'old-c', closed: true }]);
 });
 
+/** Lets the lease of a call that is waiting for the holder's lock run out, having seen it wait while the lease was live; then lets it go on. */
+async function outwait(f, holder, job) {
+  const { rows: [{ pid }] } = await holder.query('SELECT pg_backend_pid() AS pid');
+  const look = () => f.one('SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))) AS waits, clock_timestamp() < $2::timestamptz AS live', [pid, job.lease_until]);
+  const poll = async (ok) => { let now = await look(); while (!ok(now)) { await new Promise((done) => { setTimeout(done, 20); }); now = await look(); } return now; };
+  assert.deepEqual(await poll((now) => now.waits || !now.live), { waits: true, live: true }, 'it waited while the lease was live');
+  await poll((now) => !now.live);
+  await holder.exec('COMMIT');
+}
+
 for (const [what, call] of [['kept', 'account_deletion_renew($1, $2, $3, 60000)'], ['given back', "account_deletion_release($1, $2, $3, 'failed', 0)"]]) {
-  test(`a deletion is not ${what} by a call that waited for its row past the lease`, { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 30_000 }, async (t) => {
+  test(`a deletion is not ${what} by a call that waited for its row past the lease`, { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 120_000 }, async (t) => {
     const f = await start(t);
     await f.confirm(f.ada);
-    const job = await f.take(f.ada, 1000);
     const holder = await connect(process.env.TEST_DATABASE_URL);
     try {
       await holder.exec(`SET search_path TO ${f.db.schema}`);
       await holder.exec('BEGIN');
+      const job = await f.take(f.ada, 5000);
       await holder.query('SELECT 1 FROM chores WHERE id = $1 FOR UPDATE', [job.id]); // held, not changed
       const answer = f.worker.query(`SELECT ${call} AS r`, [job.user_id, job.id, job.claim_id]);
-      await new Promise((done) => { setTimeout(done, 1500); });
-      await holder.exec('COMMIT');
+      await outwait(f, holder, job);
       assert.equal((await answer).rows[0].r, false);
       assert.deepEqual(await f.one('SELECT status, claim_id, lease_until FROM chores WHERE id = $1', [job.id]), { status: 'running', claim_id: job.claim_id, lease_until: job.lease_until });
     } finally { await holder.close(); }
   });
 }
 
-test('a final step that waited for a lock past its lease removes nothing', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 30_000 }, async (t) => {
+test('a final step that waited for a lock past its lease removes nothing', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 120_000 }, async (t) => {
   const f = await start(t);
   await f.confirm(f.ada);
-  const job = await f.take(f.ada, 1000);
   const holder = await connect(process.env.TEST_DATABASE_URL);
   try {
     await holder.exec(`SET search_path TO ${f.db.schema}`);
     await holder.exec('BEGIN');
+    const job = await f.take(f.ada, 5000);
     await holder.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [f.ada.id]);
     const answer = f.finish(job);
-    await new Promise((done) => { setTimeout(done, 1500); });
-    await holder.exec('COMMIT');
+    await outwait(f, holder, job);
     assert.equal(await answer, 'not_live');
     await f.whole(f.ada);
   } finally { await holder.close(); }
