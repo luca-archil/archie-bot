@@ -7,6 +7,7 @@
 //   database are there. So a program that hangs is noticed too.
 // - If one stops, the others are stopped too and this exits with an error, so the host starts everything again.
 //   If this itself dies, the three notice and stop.
+import { adminNames } from './admin-login.js';
 import { fork } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
@@ -68,12 +69,8 @@ export const forApp = (name, env, more = [], separate = false) => {
 export function childEnv(service, env, urls) {
   const url = ['gateway', 'web', 'worker'].includes(service) && urls?.[service];
   if (!url) throw new Error('A program has no database login of its own: refusing to start');
-  let admin = [];
-  if (env.DATABASE_URL) {
-    const { password } = new URL(env.DATABASE_URL);
-    admin = [password, decodeURIComponent(password)].filter(Boolean);
-  }
-  const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => !/DATABASE_URL$|^PG/.test(k) && !admin.some((secret) => String(v).includes(secret))));
+  const admin = new Set(adminNames(env, env.DATABASE_URL));
+  const own = Object.fromEntries(Object.entries(env).filter(([k]) => !admin.has(k)));
   return { ...own, DATABASE_URL: url, ARCHIE_RUNTIME_LOGINS: 'on', ARCHIE_RUNTIME_LOGIN: decodeURIComponent(new URL(url).username) };
 }
 

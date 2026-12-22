@@ -187,7 +187,7 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
         await syncPath(join(staged, 'vault.json'));
       }
     }
-    const marker = { release, pending, dump: take, dumpBytes, vault: !!vault, settings: /^[a-f0-9]{64}$/.test(process.env.ARCHIE_RELEASE_SETTINGS ?? '') ? process.env.ARCHIE_RELEASE_SETTINGS : 'env', createdAt: new Date(clock()).toISOString() };
+    const marker = { release, pending, dump: take, dumpBytes, vault: !!vault, logins: 'program', settings: /^[a-f0-9]{64}$/.test(process.env.ARCHIE_RELEASE_SETTINGS ?? '') ? process.env.ARCHIE_RELEASE_SETTINGS : 'env', createdAt: new Date(clock()).toISOString() };
     await writeFile(join(staged, 'complete.json'), JSON.stringify(marker), { flag: 'wx', mode: 0o600 });
     await syncPath(join(staged, 'complete.json'));
     await syncPath(staged);

@@ -4,8 +4,8 @@
 // schema, service, launch and state it is for. Only logins with exactly that comment are ever changed or dropped, and an existing name is
 // never taken over. The password is made here, reaches the server only as a SCRAM verifier, and goes to its program in memory.
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
-import { readFile, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import pg from 'pg';
 import { RUNTIME_ROLES, applyRuntimeLayout, connect, connectRuntime } from '@archie/db';
 
 const SERVICES = Object.keys(RUNTIME_ROLES);
@@ -19,8 +19,10 @@ export const LOGIN_WORST_CASE_MS = LOGIN_LIMITS.attempts * (LOGIN_LIMITS.connect
 
 const refuse = (code, message) => Object.assign(new Error(message), { code });
 const nameOf = (service, generation) => `archie_${service}_${generation}`;
+const isGeneration = (generation) => /^[a-z0-9]{1,32}$/.test(String(generation));
+const quoted = (name) => pg.escapeIdentifier(name);
 const checkGeneration = (generation) => {
-  if (!/^[a-z0-9]{1,32}$/.test(String(generation))) throw refuse('LOGIN_GENERATION', 'not a launch generation');
+  if (!isGeneration(generation)) throw refuse('LOGIN_GENERATION', 'not a launch generation');
   return String(generation);
 };
 
@@ -45,18 +47,18 @@ const lockLaunches = (db) => db.query('SELECT pg_advisory_lock($1::bigint)', [LO
 const placeOf = async (db) => (await db.query(
   "SELECT 'archie launch login ' || (SELECT oid FROM pg_database WHERE datname = current_database()) || ' ' || quote_ident(current_schema()) || ' ' AS place")).rows[0].place;
 
-/** The logins recorded for this database and schema: { login, generation, state }. A comment that does not fit its role's name is not ours. */
+/** The logins recorded for this database and schema: { login, generation, state }. One this file could not have made is not ours. */
 async function recorded(db) {
   const place = await placeOf(db);
   const { rows } = await db.query("SELECT rolname, shobj_description(oid, 'pg_authid') AS note FROM pg_roles WHERE starts_with(shobj_description(oid, 'pg_authid'), $1) ORDER BY rolname", [place]);
   return rows.flatMap(({ rolname, note }) => {
     const [service, generation, state, more] = note.slice(place.length).split(' ');
-    return SERVICES.includes(service) && rolname === nameOf(service, generation) && ['candidate', 'serving'].includes(state) && more === undefined
+    return SERVICES.includes(service) && isGeneration(generation) && rolname === nameOf(service, generation) && ['candidate', 'serving'].includes(state) && more === undefined
       ? [{ login: rolname, generation, state }] : [];
   });
 }
 
-const comment = (login, note) => `COMMENT ON ROLE "${login}" IS '${note.replaceAll("'", "''")}'`;
+const comment = (login, note) => `COMMENT ON ROLE ${quoted(login)} IS ${pg.escapeLiteral(note)}`;
 
 /** Makes a launch's three logins in one transaction: all of them, recorded as candidates, or none. */
 async function create(db, adminUrl, generation) {
@@ -69,8 +71,8 @@ async function create(db, adminUrl, generation) {
     for (const service of SERVICES) {
       const login = nameOf(service, generation);
       const password = randomBytes(32).toString('base64url');
-      await query(`CREATE ROLE "${login}" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT ${CONNECTIONS} PASSWORD '${scramVerifier(password)}'`);
-      await query(`GRANT ${RUNTIME_ROLES[service]} TO "${login}"`);
+      await query(`CREATE ROLE ${quoted(login)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT ${CONNECTIONS} PASSWORD '${scramVerifier(password)}'`);
+      await query(`GRANT ${RUNTIME_ROLES[service]} TO ${quoted(login)}`);
       await query(comment(login, `${place}${service} ${generation} candidate`));
       urls[service] = urlFor(adminUrl, login, password);
     }
@@ -89,7 +91,7 @@ async function verify(urls, timeoutMs) {
 /** Ends recorded logins: no new sign-in, then no open session, then no role. */
 async function retire(db, logins, log) {
   if (!logins.length) return;
-  await db.transaction(async ({ query }) => { for (const { login } of logins) await query(`ALTER ROLE "${login}" NOLOGIN`); });
+  await db.transaction(async ({ query }) => { for (const { login } of logins) await query(`ALTER ROLE ${quoted(login)} NOLOGIN`); });
   const names = logins.map(({ login }) => login);
   const sessions = 'FROM pg_stat_activity WHERE usename = ANY ($1::text[])';
   await db.query(`SELECT pg_terminate_backend(pid, 5000) ${sessions}`, [names]);
@@ -97,12 +99,21 @@ async function retire(db, logins, log) {
   if (rows[0].n > 0) throw refuse('LOGIN_SESSIONS', 'sessions of an earlier launch did not end');
   for (const { login } of logins) {
     // It cannot sign in and has no session, so one that will not drop is no way in: the next launch tries again.
-    await db.query(`DROP ROLE "${login}"`).catch((error) => log(`start: an earlier database login is off but not removed (${/^[0-9A-Z]{5}$/.test(error?.code) ? error.code : 'ERROR'})`));
+    await db.query(`DROP ROLE ${quoted(login)}`).catch((error) => log(`start: an earlier database login is off but not removed (${/^[0-9A-Z]{5}$/.test(error?.code) ? error.code : 'ERROR'})`));
   }
 }
 
 async function asAdmin(adminUrl, work, { connectTimeoutMs, workTimeoutMs, closeTimeoutMs } = LOGIN_LIMITS) {
-  const db = await connect(adminUrl, { connectTimeoutMs, statementTimeoutMs: workTimeoutMs });
+  // connect() bounds reaching the server, not the first answers after that: both have to fit in the one limit here.
+  const connecting = connect(adminUrl, { connectTimeoutMs, statementTimeoutMs: workTimeoutMs });
+  const waiting = new AbortController();
+  let db;
+  try {
+    db = await Promise.race([connecting, delay(connectTimeoutMs, undefined, { signal: waiting.signal }).then(() => { throw refuse('TIMEOUT', 'database logins connection timeout'); })]);
+  } catch (error) {
+    connecting.then((late) => late.close()).catch(() => {}); // one that still comes is not kept
+    throw error;
+  } finally { waiting.abort(); }
   const timer = new AbortController();
   try {
     return await Promise.race([
@@ -168,19 +179,6 @@ export async function loginsOnStart({ adminUrl, limits = LOGIN_LIMITS, sleep = d
     } catch (error) { failure = error; }
   }
   throw failure;
-}
-
-/** Whether this process's user can read the admin's password in the environment any process was started with, its own included. */
-export async function adminLoginReadable(adminUrl, proc = '/proc') {
-  const { password } = new URL(adminUrl);
-  const secrets = [password, decodeURIComponent(password)].filter(Boolean);
-  if (!secrets.length) return false;
-  for (const pid of await readdir(proc)) {
-    if (!/^\d+$/.test(pid)) continue;
-    const given = await readFile(`${proc}/${pid}/environ`, 'utf8').catch(() => ''); // not ours to read, or gone
-    if (secrets.some((secret) => given.includes(secret))) return true;
-  }
-  return false;
 }
 
 /** The three addresses as they must be, or an error: what came over the channel is checked again before a program gets any of it. */

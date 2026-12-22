@@ -215,6 +215,26 @@ test('release file values read for the plan are not sent as environment, and the
   assert.notEqual(withFile.fingerprint, hostingPlan({ ...base, cfg: live }).fingerprint, 'the file is bound by the fingerprint');
 });
 
+test('an update plan names the image a failed update goes back to and which database login its programs get', () => {
+  const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'), backupKey: randomBytes(32).toString('base64'), releaseSettings: 'f'.repeat(64), releaseRevision: 4 };
+  const cfg = { ...live, env: { ...live.env, ARCHIE_SEPARATE_USERS: 'off' } };
+  const state = { image: 'img-recorded', source: `ghcr.io/example/archie@sha256:${'9'.repeat(64)}` };
+  const plan = (more, on = cfg) => hostingPlan({ action: 'update', cfg: on, state: { ...state, ...more }, recordFile: '/private/live.json', revision: 'fixture' });
+  const first = plan({});
+  assert.match(first.fallback, /img-recorded.*9{64}.*GET THE ADMIN DATABASE LOGIN/);
+  const later = plan({ programLogins: 'img-recorded' });
+  assert.match(later.fallback, /img-recorded.*9{64}.*its own database login/);
+  assert.doesNotMatch(later.fallback, /ADMIN/);
+  assert.notEqual(first.fingerprint, later.fingerprint);
+  assert.notEqual(first.fingerprint, plan({ image: 'img-other' }).fingerprint, 'another image to go back to is another plan');
+  // The exception is for a first switch with separate users off only.
+  const separate = { ...cfg, env: { ...cfg.env, ARCHIE_SEPARATE_USERS: 'on' } };
+  assert.throws(() => plan({}, separate), { reason: 'LOGIN_FLOOR' });
+  plan({ programLogins: 'img-recorded' }, separate);
+  assert.throws(() => plan({ programLogins: 'img-other' }), { reason: 'LOGIN_FLOOR' });
+  assert.equal(hostingPlan({ action: 'create', cfg, state: {}, recordFile: '/private/live.json', revision: 'fixture' }).fallback, undefined);
+});
+
 test('plan floor: a live plan refuses an image from before the settings loader, a rehearsal may use it', () => {
   const images = { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID };
   const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'), env: images };
@@ -405,7 +425,7 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
       async readFile(id, key) {
         read.push([id, key]);
         const app = [...f.services.values()].find(({ name }) => name === f.names.app);
-        return Buffer.from(JSON.stringify({ release: app.command.at(-1), pending: ['0042'], dump: true, dumpBytes: 4096, vault: true }));
+        return Buffer.from(JSON.stringify({ release: app.command.at(-1), pending: ['0042'], dump: true, dumpBytes: 4096, vault: true, logins: 'program' }));
       },
     } });
   const read = [];

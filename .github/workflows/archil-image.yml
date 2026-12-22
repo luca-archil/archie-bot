@@ -249,8 +249,12 @@ jobs:
               ! as ': </proc/1/environ' 2>/dev/null || fail "user $user can read what the launcher was started with"
               ! as ': </proc/1/mem' 2>/dev/null || fail "user $user can open the launcher's memory"
               ! as 'ls /proc/1/fd/' >/dev/null 2>&1 || fail "user $user can see the launcher's open files"
-              found=$(as 'cat > /tmp/look; { grep -laFf /tmp/look /proc/[0-9]*/environ; find / -xdev -type f ! -path "/proc/*" ! -path "/sys/*" ! -path /tmp/look -exec grep -laFf /tmp/look {} +; grep -rlaFf /tmp/look /mnt/archil; } 2>/dev/null; rm /tmp/look' <<<admin-fixture || true)
+              # What it may not read is skipped, so the control is a copy it can read: a process of its own that was given the login.
+              look='cat > /tmp/look; { grep -laFf /tmp/look /proc/[0-9]*/environ; find / -xdev -type f ! -path "/proc/*" ! -path "/sys/*" ! -path /tmp/look -exec grep -laFf /tmp/look {} +; grep -rlaFf /tmp/look /mnt/archil; } 2>/dev/null; rm /tmp/look'
+              found=$(as "$look" <<<admin-fixture || true)
               [ -z "$found" ] || fail "user $user found the admin login: $found"
+              found=$(docker exec -i --user "$user" app sh -c "$look" <<<admin-fixture || true)
+              [ -n "$found" ] || fail "control: user $user's search does not find a copy that is there"
               as 'kill -USR1 1' 2>/dev/null || true
             done
             sleep 1
@@ -263,8 +267,13 @@ jobs:
             done
             [ $users = on ] || docker logs app 2>&1 | grep -q 'start: the admin database login cannot be read' || fail 'the start did not check the admin login itself'
             # No password in any log or on the disk, and no verifier in the server's log.
-            kept=$(sudo grep -rhaFf <(grep . <<<"$passwords") "$disk" | wc -l); said=$( (docker logs app; docker logs "$db") 2>&1 | grep -cFf <(grep . <<<"$passwords") || true)
-            [ "$kept$said" = 00 ] || fail 'a password was printed or kept'
+            # grep ends with 1 when it finds nothing, which is what is wanted, and with 2 when it could not look.
+            passwords=$(grep . <<<"$passwords")
+            looked=0; kept=$(sudo grep -rlaFf - "$disk" <<<"$passwords") || looked=$?
+            [ $looked = 1 ] || fail "the disk holds a password, or could not be read ($looked): $kept"
+            { docker logs app; docker logs "$db"; } >/tmp/said 2>&1
+            looked=0; grep -qFf - /tmp/said <<<"$passwords" || looked=$?
+            [ $looked = 1 ] || fail "a password was printed, or the logs could not be read ($looked)"
             docker logs "$db" 2>&1 | grep -q 'statement: ' || fail 'control: the server logs no statements'
             ! docker logs "$db" 2>&1 | grep -q 'SCRAM-SHA-256' || fail "a verifier is in the server's log"
             docker stop -t 20 app >/dev/null; docker rm app >/dev/null

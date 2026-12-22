@@ -29,6 +29,7 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   await migrateUp(db);
   const database = new URL(testDb);
   database.searchParams.set('options', `-c search_path=${db.schema}`);
+  database.password ||= 'made-up-admin'; // a server that asks for none takes any
   t.after(() => retireLaunchLogins({ adminUrl: database.href, log() {} }).finally(() => db.close()));
   // The start entry backs up to the data disk before it migrates: ARCHIE_VAULT_FILE names it, as on Archil.
   const dataDisk = await mkdtemp(join(tmpdir(), 'archie-data-'));
@@ -54,7 +55,7 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   }
   // A chat service that is set up, with made-up values, so that the gateway uses the database as well.
   const slack = { SLACK_APP_ID: 'A0TEST', SLACK_TEAM_ID: 'T0TEST', SLACK_SIGNING_SECRET: 'made-up', SLACK_BOT_TOKEN: 'made-up' };
-  launch('start', { ...slack, PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort), ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json') });
+  launch('start', { ...slack, SOME_COPY: `x${decodeURIComponent(database.password)}x`, PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort), ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json') });
   launch('keeper', { PORT: String(keeperPort), ARCHIE_HEALTH_URL: origin(appPort) });
 
   const readyBy = performance.now() + 25_000;
@@ -85,6 +86,7 @@ test('the integrated release boot command serves Archie and its keeper on loopba
     const names = seen.map((env) => env.find((e) => e.startsWith('ARCHIE_RUNTIME_LOGIN='))?.split('=')[1]);
     assert.deepEqual(names.sort(), rows.map((r) => r.usename));
     for (const env of seen) assert.ok(!env.some((e) => e.includes(database.href)), 'the admin address reached a program');
+    for (const env of seen) assert.ok(!env.some((e) => e.startsWith('SOME_COPY=')), 'a copy of the admin password reached a program');
   }
   for (const { child } of started) child.kill('SIGTERM');
   assert.deepEqual(await Promise.all(started.map(({ done }) => done)), [[0, null], [0, null]]);

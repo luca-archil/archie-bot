@@ -10,6 +10,8 @@ export const REASONS = Object.freeze([
   'RELEASE_SETTINGS_CHANGED', // the same revision as the record's but a different file
   'SETTINGS_MISMATCH', // the selected or started image carries or read a different release file than the plan's
   'IMAGE_LABEL', // the registry could not give the image's release settings label
+  'LOGIN_FLOOR', // the image to go back to is not the one recorded with a database login per program, or a first switch asks for more than that
+  'LOGINS_MISSING', // the selected or started image does not give each program its own database login
   'ROLLBACK_FLOOR', // the image a failed update would restore is from before the settings loader, after a loader release
   'HEALTH_ENV_SETTINGS', // a health-only environment's rehearsal marker does not match its mode
   'INSTALL_SETTINGS', // slot, launch command, port, auth mode or stop settings differ from the plan

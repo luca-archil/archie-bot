@@ -2,7 +2,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { PRE_LOADER_HOST_IMAGES, separateUsersEnv } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, fallbackLogins, separateUsersEnv } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
@@ -38,6 +38,11 @@ const endpoint = ({ hostname }) => {
   return `https://${hostname}`;
 };
 /** A release's pre-migration marker must be this release's, and name a dump whenever migrations were pending. */
+/** The start's marker says so only in an image that serves with a database login per program or not at all (release.js). */
+function saysProgramLogins(bytes) {
+  try { return JSON.parse(Buffer.from(bytes).toString('utf8')).logins === 'program'; } catch { return false; }
+}
+
 export function checkPreMigrationMarker(bytes, release, settings) {
   const marker = JSON.parse(Buffer.from(bytes).toString('utf8'));
   if (marker?.release !== release || !Array.isArray(marker.pending)) throw new Error('Pre-migration marker is not this release\'s');
@@ -155,6 +160,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       } });
       await ready(value, 'app', value.image, 'start', 'app');
       value.configured = true;
+      // The image's own word for it, as in update. Without it the record says nothing, and an update's plan calls the image one from before.
+      const marker = await (await getDisk(value, 'data')).getObject(preMigrationMarkerKey(revision(value.image, 'app'))).catch((error) => { if (error?.status === 404) return null; throw error; });
+      if (marker && saysProgramLogins(marker)) value.programLogins = value.image;
       if (releaseRevision !== undefined) { value.settingsRevision = releaseRevision; value.settingsDigest = releaseSettings; }
       // The service's environment is not read back from the platform: the record says whether it was made with the rehearsal marker.
       if (env.ARCHIE_SETTINGS === 'env') value.rehearsalMarker = true;
@@ -177,6 +185,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       if (releaseRevision === value.settingsRevision && releaseSettings !== value.settingsDigest) throw new HostingRefusal('RELEASE_SETTINGS_CHANGED');
       if (PRE_LOADER_HOST_IMAGES.includes(String(value.source).slice(-64))) throw new HostingRefusal('ROLLBACK_FLOOR');
     }
+    fallbackLogins(value); // refuses when the image a failed update would restore is below the floor
     await resources.preflight({ checkNames: false });
     if (pinned === value.source && !value.replacementImage) return;
     if (migrationPolicy !== 'backward-compatible') throw new Error('Image rollback requires backward-compatible migrations');
@@ -214,6 +223,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       const marker = await data.getObject(preMigrationMarkerKey(revision(value.replacementImage, 'app')));
       step = 'MARKER_INVALID';
       checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'), releaseRevision === undefined ? undefined : releaseSettings);
+      step = 'LOGINS_MISSING';
+      if (!saysProgramLogins(marker)) throw new Error('The image does not give each program its own database login');
     } catch (error) {
       if (step === 'MARKER_INVALID' && error?.code === 'MARKER_NO_DUMP') step = 'MARKER_NO_DUMP';
       if (step === 'MARKER_INVALID' && error?.code === 'MARKER_SETTINGS') step = 'SETTINGS_MISMATCH';
@@ -230,6 +241,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     }
     value.source = pinned;
     value.image = value.replacementImage;
+    value.programLogins = value.image;
     if (releaseRevision !== undefined) { value.settingsRevision = releaseRevision; value.settingsDigest = releaseSettings; }
     resources.finishImage(true);
     delete value.replacementImage;

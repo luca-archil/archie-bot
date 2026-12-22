@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { checkImageSettings, readImageSettingsHash, SETTINGS_LABEL } from '../image-label.js';
+import { checkImageSettings, LOGINS_LABEL, readImageSettingsHash, SETTINGS_LABEL } from '../image-label.js';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const hash = 'a'.repeat(64);
 
 // A stand-in registry: serves the token, the manifests and the config blob, by digest, from local bytes.
-function registry({ label = hash, index = true, tamper = false, status = 200 } = {}) {
-  const config = Buffer.from(JSON.stringify({ config: { Labels: label === null ? {} : { [SETTINGS_LABEL]: label } } }));
+function registry({ label = hash, logins = 'program', index = true, tamper = false, status = 200 } = {}) {
+  const config = Buffer.from(JSON.stringify({ config: { Labels: { ...(label === null ? {} : { [SETTINGS_LABEL]: label }), ...(logins === null ? {} : { [LOGINS_LABEL]: logins }) } } }));
   const child = Buffer.from(JSON.stringify({ config: { digest: `sha256:${sha(config)}` } }));
   const top = index
     ? Buffer.from(JSON.stringify({ manifests: [{ platform: { os: 'linux', architecture: 'arm64' }, digest: `sha256:${'1'.repeat(64)}` }, { platform: { os: 'linux', architecture: 'amd64' }, digest: `sha256:${sha(child)}` }] }))
@@ -49,6 +49,11 @@ test('the plan\'s file hash must equal the image\'s label; no label (an older im
   await assert.rejects(checkImageSettings({ releaseSettings: hash, source: other.source }, { fetchImpl: other.fetchImpl }), { reason: 'SETTINGS_MISMATCH' });
   const none = registry({ label: null });
   await assert.rejects(checkImageSettings({ releaseSettings: hash, source: none.source }, { fetchImpl: none.fetchImpl }), { reason: 'SETTINGS_MISMATCH' });
+  // The right file, but an image whose programs would run on the admin database login.
+  for (const logins of [null, 'admin']) {
+    const old = registry({ logins });
+    await assert.rejects(checkImageSettings({ releaseSettings: hash, source: old.source }, { fetchImpl: old.fetchImpl }), { reason: 'LOGINS_MISSING' });
+  }
   // Test mode and health-only plans carry no release file: nothing to compare, no network.
   await checkImageSettings({ source: r.source }, { fetchImpl: async () => assert.fail('no call') });
   await checkImageSettings({ releaseSettings: hash, healthOnly: true, source: r.source }, { fetchImpl: async () => assert.fail('no call') });

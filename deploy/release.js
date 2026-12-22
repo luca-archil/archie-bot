@@ -73,7 +73,8 @@ if (entry === 'start') {
     const { preMigrationBackup, failureCode, recordStartFailure } = await import('./pre-migration-backup.js');
     const { failureDetail } = await import('./hosting-reason.js');
     const { migrateOnStart } = await import('./migrate-on-start.js');
-    const { adminLoginReadable, checkLogins, loginsOnStart } = await import('./runtime-logins.js');
+    const { adminLoginReadable, adminNames } = await import('./admin-login.js');
+    const { checkLogins, loginsOnStart } = await import('./runtime-logins.js');
     const { toolMajor } = await import('./pg-tools.js');
     const { pgTlsFacts } = await import('./pg-tls-facts.js');
     const { dirname } = await import('node:path');
@@ -143,8 +144,8 @@ if (entry === 'start') {
       log(`start: the admin database login ${open ? 'can' : 'cannot'} be read from a process of the programs' user`);
       if (open && process.env.NODE_ENV === 'production') throw Object.assign(new Error('The admin database login is open to the programs'), { code: 'ADMIN_LOGIN_OPEN' });
     }
-    // From here on this process has no admin login to pass on.
-    for (const name of Object.keys(process.env)) if (/DATABASE_URL$|^PG/.test(name)) delete process.env[name];
+    // From here on this process has no admin login to pass on, nor a copy of its password under another name.
+    for (const name of adminNames(process.env, process.env.DATABASE_URL)) delete process.env[name];
     // This process wrote today's log as root: what it created goes to the supervisor, who writes it from here on.
     if (separate) await ownTree(process.env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid).catch(() => {});
     ({ start } = await import('./start.js'));

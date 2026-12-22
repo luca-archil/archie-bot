@@ -6,6 +6,8 @@ import { createHash } from 'node:crypto';
 import { HostingRefusal } from './hosting-reason.js';
 
 export const SETTINGS_LABEL = 'org.archie.release-settings';
+// Set in the Dockerfile: this image gives each program its own database login (deploy/runtime-logins.js).
+export const LOGINS_LABEL = 'org.archie.database-logins';
 const MANIFESTS = [
   'application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
   'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json',
@@ -13,7 +15,7 @@ const MANIFESTS = [
 const SOURCE = /^ghcr\.io\/([a-z0-9][a-z0-9._/-]*)@(sha256:[0-9a-f]{64})$/;
 const sha = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
-export async function readImageSettingsHash(source, { fetchImpl = fetch } = {}) {
+export async function readImageLabels(source, { fetchImpl = fetch } = {}) {
   const match = SOURCE.exec(String(source));
   if (!match) throw new HostingRefusal('IMAGE_LABEL', {}, 'Only a ghcr.io image pinned by digest can be checked against the release settings');
   const [, repository, digest] = match;
@@ -37,17 +39,21 @@ export async function readImageSettingsHash(source, { fetchImpl = fetch } = {}) 
   const configDigest = manifest?.config?.digest;
   if (!/^sha256:[0-9a-f]{64}$/.test(configDigest ?? '')) throw new HostingRefusal('IMAGE_LABEL', {}, 'The image manifest names no config');
   const config = JSON.parse((await get(`https://ghcr.io/v2/${repository}/blobs/${configDigest}`, auth, configDigest)).toString('utf8'));
-  const label = config?.config?.Labels?.[SETTINGS_LABEL];
-  return typeof label === 'string' && /^[a-f0-9]{64}$/.test(label) ? label : undefined;
+  return config?.config?.Labels ?? {};
 }
+
+export async function readImageSettingsHash(source, options) { return settingsOf(await readImageLabels(source, options)); }
+const settingsOf = ({ [SETTINGS_LABEL]: label }) => (typeof label === 'string' && /^[a-f0-9]{64}$/.test(label) ? label : undefined);
 
 /** Refuse before any write unless the selected image carries exactly the release settings file the plan shows. */
 export async function checkImageSettings(cfg, options) {
   if (!cfg.releaseSettings || cfg.healthOnly) return;
-  const label = await readImageSettingsHash(cfg.source, options);
+  const labels = await readImageLabels(cfg.source, options);
+  const label = settingsOf(labels);
   if (label !== cfg.releaseSettings) {
     throw new HostingRefusal('SETTINGS_MISMATCH', {}, label === undefined
       ? 'The selected image carries no release settings label (an image from before the release settings file)'
       : 'The selected image carries another release settings file than the plan\'s');
   }
+  if (labels[LOGINS_LABEL] !== 'program') throw new HostingRefusal('LOGINS_MISSING', {}, 'The selected image would run its programs on the admin database login');
 }

@@ -3,7 +3,8 @@ import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 import { RUNTIME_ROUTINES, connect, connectRuntime, migrateUp } from '@archie/db';
 import { openTestDb } from '../../packages/db/test/helpers.js';
-import { adminLoginReadable, checkLogins, loginsOnStart, retireLaunchLogins, scramVerifier } from '../runtime-logins.js';
+import { adminLoginReadable, adminNames } from '../admin-login.js';
+import { checkLogins, loginsOnStart, retireLaunchLogins, scramVerifier } from '../runtime-logins.js';
 import { childEnv, start } from '../start.js';
 
 const testDb = process.env.TEST_DATABASE_URL;
@@ -208,4 +209,45 @@ test('the release process does not open Node\'s debugger when it is signalled', 
   child.kill('SIGKILL');
   await once(child, 'close');
   assert.doesNotMatch(said, /Debugger listening/);
+});
+
+test('a role this file could not have made is left alone, whatever its comment says', real, async (t) => {
+  const { db, adminUrl, go } = await place(t);
+  const generation = `a-b"${db.schema.slice(-8)}`;
+  const name = `archie_web_${generation}`;
+  const id = `"${name.replaceAll('"', '""')}"`;
+  const place_ = (await db.query("SELECT 'archie launch login ' || (SELECT oid FROM pg_database WHERE datname = current_database()) || ' ' || quote_ident(current_schema()) AS p")).rows[0].p;
+  await db.query(`CREATE ROLE ${id} LOGIN`);
+  t.after(() => db.query(`DROP ROLE ${id}`).catch(() => {}));
+  await db.query(`COMMENT ON ROLE ${id} IS '${place_} web ${generation} serving'`);
+  await go();
+  await retireLaunchLogins({ adminUrl, log: quiet });
+  assert.deepEqual((await db.query('SELECT rolcanlogin FROM pg_roles WHERE rolname = $1', [name])).rows, [{ rolcanlogin: true }]);
+  await db.query(`DROP ROLE ${id}`);
+});
+
+test('a server that takes the connection and then says nothing is given up on inside the connection limit', { timeout: 20_000 }, async (t) => {
+  const { createServer } = await import('node:net');
+  const sockets = new Set();
+  // Signs the client in (AuthenticationOk, ReadyForQuery) and answers nothing after that.
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.once('data', () => socket.write(Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0, 0x5a, 0, 0, 0, 5, 0x49])));
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => { for (const s of sockets) s.destroy(); server.close(); });
+  const began = Date.now();
+  await assert.rejects(loginsOnStart({ adminUrl: `postgresql://boss:made-up@127.0.0.1:${server.address().port}/archie`, limits: { ...fast, connectTimeoutMs: 1000 }, log: quiet }), { code: 'TIMEOUT' });
+  assert.ok(Date.now() - began < 5000);
+});
+
+test('the admin password is found under any name and in every form the address can hold it', () => {
+  const env = { PLAIN: 'a p&ss', CODED: 'xa%20p%26ssx', PGHOST: 'h', OTHER_DATABASE_URL: 'x', KEEP: 'pass' };
+  for (const url of ['postgresql://boss:a%20p%26ss@h/d', 'postgresql://boss@h/d?password=a%20p%26ss', 'postgresql://boss@h/d?sslmode=require&password=a+p%26ss']) {
+    const found = adminNames(env, url);
+    assert.ok(found.includes('PLAIN') && found.includes('PGHOST') && found.includes('OTHER_DATABASE_URL') && !found.includes('KEEP'), url);
+  }
+  assert.ok(adminNames(env, 'postgresql://boss:a%20p%26ss@h/d').includes('CODED'));
+  assert.deepEqual(adminNames({ KEEP: 'x' }, 'postgresql://boss@h/d'), []);
 });
