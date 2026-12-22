@@ -62,8 +62,12 @@ async function fixture(t) {
   const user = await makeUser('U1');
   const other = await makeUser('U2');
   const route = (confirm, who = user) => accountRoutes['POST /api/account/delete'](who, confirm, { db });
-  const take = () => one(`UPDATE chores SET status = 'running', claim_id = gen_random_uuid(), lease_until = now() + interval '10 minutes',
-    attempts = attempts + 1 WHERE user_id = $1 AND kind = 'delete_user' AND status = 'queued' RETURNING *`, [user]);
+  const take = async () => { // as account_deletion_take: the row keeps a mark of the claim, the job has the claim
+    const claim = crypto.randomUUID();
+    const job = await one(`UPDATE chores SET status = 'running', claim_id = account_deletion_mark($2), lease_until = now() + interval '10 minutes',
+      attempts = attempts + 1 WHERE user_id = $1 AND kind = 'delete_user' AND status = 'queued' RETURNING *`, [user, claim]);
+    return job && { ...job, claim_id: claim };
+  };
   const makeRun = (who, time, replyTo = null) => one(`
     INSERT INTO runs (user_id, bot_id, trigger_kind, created_at, started_at, reply_to)
     SELECT $1, id, 'schedule', $2, $2, $3 FROM bots WHERE user_id = $1 RETURNING *`, [who, time, replyTo]);

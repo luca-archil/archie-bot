@@ -57,6 +57,7 @@ export const RUNTIME_WRITES = Object.freeze(Object.fromEntries(SERVICES.map((s) 
 // written and an account is removed: no program has INSERT, UPDATE or DELETE on bot_discord_apps or discord_secrets, nor DELETE on users.
 // signature -> programs that may execute it (none: only the other routines and the admin login do).
 export const RUNTIME_ROUTINES = Object.freeze({
+  'account_deletion_mark(uuid)': ['worker'], // one way: from what chores shows to nobody's claim
   'account_deletion_take(integer)': ['worker'],
   'account_deletion_renew(uuid, uuid, uuid, integer)': ['worker'],
   'account_deletion_release(uuid, uuid, uuid, text, integer)': ['worker'],
@@ -340,19 +341,30 @@ ${accountDeletionSql()}`;
 
 /** Migration 0027's routines: the only way an account ends. Every step needs the live claim on the deletion its owner confirmed. */
 export function accountDeletionSql() {
-  return `-- Takes the next deletion that is due, for one worker, under a claim made here: the oldest of a confirmed account with nothing else running
--- or waiting before it. One whose worker stopped renewing goes back in the queue first. The lease is at most 15 minutes.
+  return `-- What the chores table keeps of a deletion's claim. The claim itself is a secret of the worker that took the deletion: every worker can read
+-- chores, and one that lost a deletion must not be able to go on under the claim of the next holder. What the table shows is no claim.
+CREATE FUNCTION account_deletion_mark(p_claim uuid) RETURNS uuid LANGUAGE sql SECURITY DEFINER AS $f$
+  SELECT encode(substr(sha256(uuid_send(p_claim)), 1, 16), 'hex')::uuid;
+$f$;
+
+-- Takes the next deletion that is due, for one worker, under a claim made here and given only in this answer: the oldest of a confirmed
+-- account with nothing else running or waiting before it. One whose worker stopped renewing goes back in the queue first. The lease is at
+-- most 15 minutes.
 CREATE FUNCTION account_deletion_take(p_lease_ms integer) RETURNS SETOF chores LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE claim uuid := gen_random_uuid(); job chores%ROWTYPE;
 BEGIN
   UPDATE chores SET status = 'queued', claim_id = NULL, lease_until = NULL WHERE id IN (SELECT c.id FROM chores c
     WHERE c.kind = 'delete_user' AND c.status = 'running' AND (c.lease_until IS NULL OR c.lease_until < clock_timestamp()) FOR UPDATE SKIP LOCKED);
-  RETURN QUERY UPDATE chores SET status = 'running', claim_id = gen_random_uuid(), attempts = attempts + 1, cleanup_listed_at = NULL,
+  UPDATE chores SET status = 'running', claim_id = account_deletion_mark(claim), attempts = attempts + 1, cleanup_listed_at = NULL,
       lease_until = clock_timestamp() + least(greatest(p_lease_ms, 1), 900000) * interval '1 millisecond'
     WHERE id = (SELECT c.id FROM chores c JOIN users u ON u.id = c.user_id
       WHERE c.kind = 'delete_user' AND c.status = 'queued' AND u.deleting_at IS NOT NULL AND (c.not_before IS NULL OR c.not_before <= clock_timestamp())
         AND NOT EXISTS (SELECT 1 FROM chores o WHERE o.user_id = c.user_id AND (o.status = 'running' OR (o.status = 'queued' AND (o.created_at, o.id) < (c.created_at, c.id))))
       ORDER BY c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
-    RETURNING *;
+    RETURNING * INTO job;
+  IF NOT FOUND THEN RETURN; END IF;
+  job.claim_id := claim;
+  RETURN NEXT job;
 END
 $f$;
 
@@ -361,7 +373,7 @@ CREATE FUNCTION account_deletion_renew(p_user uuid, p_chore uuid, p_claim uuid, 
 BEGIN
   PERFORM 1 FROM chores WHERE id = p_chore FOR UPDATE; -- first, so that the time below is read after any wait for it
   UPDATE chores SET lease_until = clock_timestamp() + least(greatest(p_lease_ms, 1), 900000) * interval '1 millisecond'
-    WHERE id = p_chore AND user_id = p_user AND kind = 'delete_user' AND status = 'running' AND claim_id = p_claim AND lease_until > clock_timestamp();
+    WHERE id = p_chore AND user_id = p_user AND kind = 'delete_user' AND status = 'running' AND claim_id = account_deletion_mark(p_claim) AND lease_until > clock_timestamp();
   RETURN FOUND;
 END
 $f$;
@@ -373,7 +385,7 @@ BEGIN
   PERFORM 1 FROM chores WHERE id = p_chore FOR UPDATE; -- first, so that the time below is read after any wait for it
   UPDATE chores SET status = p_status, claim_id = NULL, lease_until = NULL,
       not_before = clock_timestamp() + least(greatest(coalesce(p_delay_ms, 0), 0), 86400000) * interval '1 millisecond'
-    WHERE id = p_chore AND user_id = p_user AND kind = 'delete_user' AND status = 'running' AND claim_id = p_claim AND lease_until > clock_timestamp();
+    WHERE id = p_chore AND user_id = p_user AND kind = 'delete_user' AND status = 'running' AND claim_id = account_deletion_mark(p_claim) AND lease_until > clock_timestamp();
   RETURN FOUND;
 END
 $f$;
@@ -387,7 +399,7 @@ DECLARE job chores%ROWTYPE; going timestamptz;
 BEGIN
   SELECT * INTO job FROM chores WHERE id = p_chore FOR UPDATE;
   SELECT deleting_at INTO going FROM users WHERE id = p_user FOR NO KEY UPDATE;
-  RETURN coalesce(job.user_id = p_user AND job.kind = 'delete_user' AND job.status = 'running' AND job.claim_id = p_claim
+  RETURN coalesce(job.user_id = p_user AND job.kind = 'delete_user' AND job.status = 'running' AND job.claim_id = account_deletion_mark(p_claim)
     AND job.lease_until > clock_timestamp() AND going IS NOT NULL, false);
 END
 $f$;

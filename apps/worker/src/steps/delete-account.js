@@ -40,7 +40,8 @@ export function createDeleteAccount({ db, provisioner, vault, discordVault = nul
   const query = (sql, params) => db.query(sql, params);
   return async (job, claim) => {
     const ids = [job.id, job.claim_id, job.user_id];
-    const live = "id = $1 AND claim_id = $2 AND user_id = $3 AND kind = 'delete_user' AND status = 'running' AND lease_until > clock_timestamp()";
+    // The table has only a mark of the claim, which every worker can read; the claim itself is in the job, and only there.
+    const live = "id = $1 AND claim_id = account_deletion_mark($2) AND user_id = $3 AND kind = 'delete_user' AND status = 'running' AND lease_until > clock_timestamp()";
     // The database's own check of the claim, in the routine that acts on it. False: another worker has the job now, or its time is up.
     const inDatabase = async (routine) => (await query(`SELECT ${routine}($1, $2, $3) AS ok`, [job.user_id, job.id, job.claim_id])).rows[0].ok;
     const release = async (status, delayMs) => (await query('SELECT account_deletion_release($1, $2, $3, $4, $5) AS ok', [job.user_id, job.id, job.claim_id, status, delayMs])).rows[0].ok;

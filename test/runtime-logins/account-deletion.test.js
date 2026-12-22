@@ -290,6 +290,61 @@ test('a vault name that only a connection had is on record from the moment the a
   assert.deepEqual(await names(f.bob), [{ ref: 'old-c', closed: true }]);
 });
 
+/** A worker that lost a deletion, against the one that has it now: a and b are two connections with the worker's rights. */
+async function formerHolder(f, a, b) {
+  const takeAs = async (who) => (await who.query('SELECT * FROM account_deletion_take(600000)')).rows[0];
+  await f.confirm(f.ada);
+  const old = await takeAs(a);
+  await f.expire(old);
+  const job = await takeAs(b);
+  assert.equal(job.id, old.id);
+  // Everything the former holder can read of it. The claim is not there, and nothing that is there works as one.
+  const { rows: [seen] } = await a.query('SELECT * FROM chores WHERE id = $1', [job.id]);
+  assert.equal(seen.status, 'running');
+  assert.ok(!JSON.stringify(seen).includes(job.claim_id), 'the claim is not in the table');
+  const { rows: [{ again }] } = await a.query('SELECT account_deletion_mark($1) AS again', [seen.claim_id]);
+  for (const claim of [seen.claim_id, again, old.claim_id]) {
+    const args = [f.ada.id, job.id, claim];
+    for (const [call, no] of [['account_deletion_renew($1, $2, $3, 60000)', false], ["account_deletion_release($1, $2, $3, 'failed', 0)", false], ['account_deletion_unlink($1, $2, $3)', false],
+      ['account_deletion_close($1, $2, $3)', false], ["account_deletion_cleared($1, $2, $3, ARRAY['tok-ada'])", false], ['account_deletion_finish($1, $2, $3)', 'not_live']]) {
+      assert.equal((await a.query(`SELECT ${call} AS r`, args)).rows[0].r, no, call);
+    }
+  }
+  assert.equal(await takeAs(a), undefined, 'nor is it given out twice');
+  assert.deepEqual((await a.query('SELECT * FROM chores WHERE id = $1', [job.id])).rows[0], seen, 'nothing changed');
+  await f.whole(f.ada);
+  // The rightful holder finishes, with the worker's own step.
+  await createDeleteAccount({ db: b, vault: { async delete() {} }, discordVault: { async delete() {} }, tell: async () => {} })(job, { check: async () => {}, signal: new AbortController().signal });
+  assert.equal(await f.there(f.ada), false);
+  await f.whole(f.bob);
+}
+
+test('a worker that lost a deletion cannot read the claim of the next one, nor use what it reads', async (t) => {
+  const f = await start(t);
+  await formerHolder(f, f.worker, as(f.db, 'worker'));
+});
+
+test('the same with two logins of the worker', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 90_000 }, async (t) => {
+  const f = await start(t);
+  const names = []; const open = [];
+  const login = async () => {
+    const name = `rt_del_${crypto.randomUUID().slice(0, 8)}`; names.push(name);
+    await f.db.query(`CREATE ROLE ${name} LOGIN PASSWORD 'x'`);
+    await f.db.query(`GRANT ${RUNTIME_ROLES.worker} TO ${name}`);
+    const url = new URL(process.env.TEST_DATABASE_URL); url.username = name; url.password = 'x';
+    const c = await connect(url.toString()); open.push(c);
+    await c.exec(`SET search_path TO ${f.db.schema}`);
+    assert.equal((await c.query('SELECT session_user AS me')).rows[0].me, name);
+    return c;
+  };
+  try {
+    await formerHolder(f, await login(), await login());
+  } finally {
+    for (const c of open) await c.close();
+    for (const name of names) { await f.db.query(`DROP OWNED BY ${name}`).catch(() => {}); await f.db.query(`DROP ROLE IF EXISTS ${name}`).catch(() => {}); }
+  }
+});
+
 /** Lets the lease of a call that is waiting for the holder's lock run out, having seen it wait while the lease was live; then lets it go on. */
 async function outwait(f, holder, job) {
   const { rows: [{ pid }] } = await holder.query('SELECT pg_backend_pid() AS pid');
@@ -309,11 +364,12 @@ for (const [what, call] of [['kept', 'account_deletion_renew($1, $2, $3, 60000)'
       await holder.exec(`SET search_path TO ${f.db.schema}`);
       await holder.exec('BEGIN');
       const job = await f.take(f.ada, 5000);
+      const { claim_id: mark } = await f.one('SELECT claim_id FROM chores WHERE id = $1', [job.id]);
       await holder.query('SELECT 1 FROM chores WHERE id = $1 FOR UPDATE', [job.id]); // held, not changed
       const answer = f.worker.query(`SELECT ${call} AS r`, [job.user_id, job.id, job.claim_id]);
       await outwait(f, holder, job);
       assert.equal((await answer).rows[0].r, false);
-      assert.deepEqual(await f.one('SELECT status, claim_id, lease_until FROM chores WHERE id = $1', [job.id]), { status: 'running', claim_id: job.claim_id, lease_until: job.lease_until });
+      assert.deepEqual(await f.one('SELECT status, claim_id, lease_until FROM chores WHERE id = $1', [job.id]), { status: 'running', claim_id: mark, lease_until: job.lease_until });
     } finally { await holder.close(); }
   });
 }
