@@ -184,7 +184,8 @@ test('release settings: own Discord apps are named in every file, on or off, and
   assert.equal(liveSettingsProblem(doc(without)), 'ARCHIE_OWN_APPS', 'a file must say');
   for (const value of ['', 'yes', 'ON']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: value })), 'ARCHIE_OWN_APPS');
   assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_OWN_APPS: 'on' })), 'ARCHIE_OWN_APPS', 'not without separate users');
-  const both = { ...good, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' };
+  const both = { ...good, DISCORD_APP_ID: '1'.repeat(18), DISCORD_PUBLIC_KEY: 'a'.repeat(64), ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' };
+  assert.equal(liveSettingsProblem(doc({ ...both, DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '' })), 'ARCHIE_OWN_APPS', 'not without Discord: its key would never be asked for');
   assert.equal(withLiveSettings({}, { read: read(both) }).ARCHIE_OWN_APPS, 'on');
   // The way back: separate users stay on, own apps go off, whatever the service's environment says.
   const back = withLiveSettings({ ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' }, { read: read({ ...both, ARCHIE_OWN_APPS: 'off' }) });

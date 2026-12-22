@@ -44,6 +44,8 @@ export function liveSettingsProblem(settings) {
   const discord = { DISCORD_APP_ID: env.DISCORD_APP_ID, DISCORD_PUBLIC_KEY: env.DISCORD_PUBLIC_KEY };
   if ((discord.DISCORD_APP_ID === '') !== (discord.DISCORD_PUBLIC_KEY === '')) return 'DISCORD_APP_ID';
   if (discord.DISCORD_APP_ID !== '' && discordSettingsProblem(discord)) return 'DISCORD_APP_ID';
+  // The secrets form asks for the key that seals the saved tokens only when Discord is on (DISCORD_SECRETS).
+  if (env.ARCHIE_OWN_APPS === 'on' && discord.DISCORD_APP_ID === '') return 'ARCHIE_OWN_APPS';
   return null;
 }
 
