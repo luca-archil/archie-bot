@@ -80,8 +80,8 @@ also edit these on the bot's card on the web page, which also takes a picture.
 
 A bot may react to the message that started its run, the way a person would, with up to two emoji. They are
 chosen from this list: thumbsup, heart, eyes, tada, white_check_mark, joy, thinking_face, raised_hands, pray, fire,
-100, smile, muscle, rocket, sparkles. A reply that is only a reaction shows as just the emoji. You don't turn
-this on or off; the bot decides when a reaction fits.
+100, smile, muscle, rocket, sparkles. A reply that is only a reaction shows as just the emoji. An
+emoji that isn't on the list is skipped. You don't turn this on or off; the bot decides when a reaction fits.
 
 ## 5. Schedules, tasks and watches
 

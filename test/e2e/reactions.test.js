@@ -105,3 +105,10 @@ scenario('RX7 Discord: the reaction goes on the person\'s message in the direct 
   assert.equal(r.emoji, '🎉');
   assert.equal(r.channel, `9${DIS}`);
 });
+
+scenario('RX8 an emoji not on the list and the bot\'s correction of it: neither is in the answer', {}, async () => {
+  const { ts, said } = await ask('reply raw: [react: wave]\\nNot in list. Use smile\\n[react: smile]\\nHey!');
+  await until(() => reactedTo(ts).length, 'the reaction');
+  assert.deepEqual(reactedTo(ts), ['smile']);
+  assert.equal(said.text, 'Hey!');
+});
