@@ -12,7 +12,8 @@ const strict = process.argv.includes('--strict');
 // E2E_SHARD=<i>/<n>: play every n-th file, starting at the i-th. CI plays all n at once, on n machines; a new file joins one by itself.
 const shard = process.env.E2E_SHARD ? /^([1-9]\d*)\/([1-9]\d*)$/.exec(process.env.E2E_SHARD)?.slice(1).map(Number) : [1, 1];
 if (!shard || shard[0] > shard[1]) { console.error('e2e: E2E_SHARD must look like 1/3'); process.exit(1); }
-const files = ['guards.test.js', 'story.test.js', 'sign-in-link.test.js', 'delete-account.test.js', 'reactions.test.js']
+// The longest file is first, with short ones where its machine's turn comes round.
+const files = ['story.test.js', 'delete-account.test.js', 'reactions.test.js', 'guards.test.js', 'sign-in-link.test.js']
   // Personas are played once the persona code is here: until then, with --strict, their WAITING would fail every run on main.
   .concat(missing(['P']).length ? [] : ['persona.test.js'])
   .concat(missing(['DA']).length ? [] : ['discord-app.test.js'])
