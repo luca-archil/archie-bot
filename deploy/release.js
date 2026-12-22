@@ -58,7 +58,7 @@ if (!prep && process.getuid?.() === 0) {
 if (entry === 'start') {
   // From its first line, a start writes to the data disk's day log as well as the console, so a start that stops
   // before the service runs still says why there (archil.js diagnose reads it). Codes and versions only.
-  const { diskLogs } = await import('./disk-log.js');
+  const { diskLogs, printed } = await import('./disk-log.js');
   const save = diskLogs(process.env.ARCHIE_LOG_DIR, (line) => console.error(line));
   const log = (line) => { console.log(line); save?.(`${new Date().toISOString()} ${line}\n`); };
   const said = new WeakSet();
@@ -103,16 +103,21 @@ if (entry === 'start') {
       throw await stopped('migrate', error, 'Migration on start failed');
     }
     };
-    if (prep) { await steps(); process.exit(0); }
+    if (prep) { await steps(); await printed(); process.exit(0); }
     if (!separate) await steps();
     else {
       const { fork } = await import('node:child_process');
       const { fileURLToPath } = await import('node:url');
       const { once } = await import('node:events');
       const { forApp } = await import('./start.js');
+      const { keepStartLines } = await import('./disk-log.js');
+      // The worker's user may not write the day log (the folder is the supervisor's), so this process saves that step's lines.
       const env = { ...forApp('worker', process.env, [], true), ARCHIE_RELEASE_PREP: `${entry} ${release}` };
-      const child = fork(fileURLToPath(new URL('./drop.js', import.meta.url)), ['worker', fileURLToPath(import.meta.url)], { env });
+      delete env.ARCHIE_LOG_DIR;
+      const child = fork(fileURLToPath(new URL('./drop.js', import.meta.url)), ['worker', fileURLToPath(import.meta.url)], { env, stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
+      const lines = keepStartLines(child.stdout, { log, other: (line) => console.log(line) });
       const [code] = await once(child, 'exit');
+      await lines;
       if (code !== 0) { const stop = new Error('The backup or migration step failed'); said.add(stop); log('start: the backup or migration step failed'); throw stop; }
     }
     // This process wrote today's log as root: what it created goes to the supervisor, who writes it from here on.
@@ -121,6 +126,7 @@ if (entry === 'start') {
   } catch (error) {
     // Anything else that stops a start before the service runs: a module that will not load, a missing setting.
     if (!said.has(error)) log(`start: stopped before serving (${/^[A-Z][A-Z0-9_]{1,40}$/.test(String(error?.code)) ? error.code : 'ERROR'})`);
+    if (prep) await printed(); // why it stopped is what the day log needs most
     throw error;
   }
   const service = start();

@@ -148,6 +148,44 @@ test('release.js puts users first: isolation, then the backup and migration as t
   assert.ok(at("forApp('worker'") > 0 && at("forApp('worker'") < at("({ start } = await import('./start.js'))"));
 });
 
+test('separate users: the backup and migration step\'s start lines reach the day log through the launcher, anything else only the console', async () => {
+  const { spawn } = await import('node:child_process');
+  const { keepStartLines } = await import('../deploy/disk-log.js');
+  const step = `console.log('start: pre-migration backup taken (9 pending, 84595 bytes)'); console.log('a library line');
+    console.log('start: \\u001b[31mcolour'); console.log('start: ' + 'x'.repeat(501)); console.log('start: database schema up to date, applied 0016');`;
+  const child = spawn(process.execPath, ['-e', step], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const [saved, other] = [[], []];
+  await keepStartLines(child.stdout, { log: (l) => saved.push(l), other: (l) => other.push(l) });
+  assert.deepEqual(saved, ['start: pre-migration backup taken (9 pending, 84595 bytes)', 'start: database schema up to date, applied 0016']);
+  assert.equal(other.length, 3);
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../deploy/release.js', import.meta.url), 'utf8');
+  assert.match(source, /keepStartLines\(child\.stdout, \{ log,/);
+  assert.match(source, /if \(prep\) \{ await steps\(\); await printed\(\); process\.exit\(0\); \}/);
+  assert.match(source, /if \(prep\) await printed\(\);[^\n]*\n\s*throw error;/);
+});
+
+test('separate users: the last line of the backup and migration step is not lost when much is still queued and the step ends or fails', async () => {
+  const { spawn } = await import('node:child_process');
+  const { keepStartLines } = await import('../deploy/disk-log.js');
+  const url = new URL('../deploy/disk-log.js', import.meta.url).href;
+  const run = async (end) => {
+    const step = `const { printed } = await import(${JSON.stringify(url)});
+      for (let i = 0; i < 20000; i++) console.log('x'.repeat(200)); console.log('start: the last line'); ${end}`;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', step], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const code = new Promise((resolve) => { child.on('exit', resolve); });
+    const saved = [];
+    let others = 0;
+    await keepStartLines(child.stdout, { log: (l) => saved.push(l), other: () => { others++; } });
+    return { code: await code, saved, others };
+  };
+  const whole = { saved: ['start: the last line'], others: 20000 };
+  const [ended, failed, cut] = await Promise.all([run('await printed(); process.exit(0);'), run("await printed(); throw new Error('stop');"), run('process.exit(0);')]);
+  assert.deepEqual(ended, { code: 0, ...whole });
+  assert.deepEqual(failed, { code: 1, ...whole });
+  assert.deepEqual(cut.saved, [], 'without waiting the line is lost, so this test can tell');
+});
+
 test('what an earlier run left on the disk changes hands, links are not followed', async () => {
   const { ownTree } = await import('../deploy/isolate.js');
   const { mkdtemp, mkdir, writeFile, symlink, stat, rm } = await import('node:fs/promises');
