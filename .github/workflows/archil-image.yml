@@ -244,19 +244,30 @@ jobs:
             # The launcher was started with the admin login (control). No user the programs run as can get at it: not in what any process was
             # started with, the launcher's memory or open files, a file in the container or on the disk, or Node's debugger.
             sudo grep -qa admin-fixture "/proc/$launcher/environ" || fail 'control: the launcher was not started with the admin login'
+            # Every probe says which user it ran as, last, so one that did not run is not taken for a refusal or an empty search.
+            as() { docker exec -i -e LC_ALL=C -e DATABASE_URL= --user "$1" app sh -c "$2"; }
+            refused() {
+              said=$(as "$user" "$1 2>&1 >/dev/null; echo \"ran as \$(id -u)\"") || fail "user $user could not run: $1"
+              [[ "$said" == *"$2"*"ran as $user" ]] || fail "user $user was not refused: $1: $said"
+            }
+            # What a user may not read is skipped; any other trouble is printed, and so counts as a find.
+            look='cat > /tmp/look; { grep -laFf /tmp/look /proc/[0-9]*/environ; find / -xdev -type f ! -path "/proc/*" ! -path "/sys/*" ! -path "/tmp/look*" -exec grep -laFf /tmp/look {} +; grep -rlaFf /tmp/look /mnt/archil; } 2>/tmp/look-errors
+              grep -vE "Permission denied|No such (file or directory|process)" /tmp/look-errors; rm /tmp/look /tmp/look-errors; echo "ran as $(id -u)"'
+            launcher_user=$(sudo awk '/^Uid:/ { print $2 }' "/proc/$launcher/status")
+            [ "$launcher_user" = "$([ $users = on ] && echo 10000 || echo 1000)" ] || fail "the launcher runs as $launcher_user"
             for user in 1000 10001 10002 10003; do
-              as() { docker exec -i -e DATABASE_URL= --user "$user" app sh -c "$1"; }
-              ! as ': </proc/1/environ' 2>/dev/null || fail "user $user can read what the launcher was started with"
-              ! as ': </proc/1/mem' 2>/dev/null || fail "user $user can open the launcher's memory"
-              ! as 'ls /proc/1/fd/' >/dev/null 2>&1 || fail "user $user can see the launcher's open files"
-              # What it may not read is skipped, so the control is a copy it can read: a process of its own that was given the login.
-              look='cat > /tmp/look; { grep -laFf /tmp/look /proc/[0-9]*/environ; find / -xdev -type f ! -path "/proc/*" ! -path "/sys/*" ! -path /tmp/look -exec grep -laFf /tmp/look {} +; grep -rlaFf /tmp/look /mnt/archil; } 2>/dev/null; rm /tmp/look'
-              found=$(as "$look" <<<admin-fixture || true)
-              [ -z "$found" ] || fail "user $user found the admin login: $found"
-              found=$(docker exec -i --user "$user" app sh -c "$look" <<<admin-fixture || true)
-              [ -n "$found" ] || fail "control: user $user's search does not find a copy that is there"
-              as 'kill -USR1 1' 2>/dev/null || true
+              refused 'cat /proc/1/environ' 'Permission denied'
+              refused 'dd if=/proc/1/mem count=0' 'Permission denied'
+              refused 'ls /proc/1/fd/' 'Permission denied'
+              found=$(as "$user" "$look" <<<admin-fixture) || fail "user $user could not search"
+              [ "$found" = "ran as $user" ] || fail "user $user found the admin login, or could not look: $found"
+              # Control: the same search by a process that was itself given the login finds that copy.
+              found=$(docker exec -i -e LC_ALL=C --user "$user" app sh -c "$look" <<<admin-fixture) || fail "control: user $user could not search"
+              grep -q '^/proc/[0-9]*/environ$' <<<"$found" || fail "control: user $user's search does not find a copy that is there: $found"
+              [ "$user" = "$launcher_user" ] || refused 'kill -USR1 1' 'not permitted'
             done
+            # The launcher's own user can signal it, so this one arrives.
+            as "$launcher_user" 'kill -USR1 1' || fail 'the signal did not reach the launcher'
             sleep 1
             ! docker logs app 2>&1 | grep -q 'Debugger listening' || fail "the launcher's debugger opened"
             curl -fsS --max-time 5 "http://$address/healthz" >/dev/null || fail 'the service stopped when it was signalled'

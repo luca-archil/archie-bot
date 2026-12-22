@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 import { RUNTIME_ROUTINES, connect, connectRuntime, migrateUp } from '@archie/db';
 import { openTestDb } from '../../packages/db/test/helpers.js';
-import { adminLoginReadable, adminNames } from '../admin-login.js';
+import { adminLoginReadable, adminNames, checkAdminForm } from '../admin-login.js';
 import { checkLogins, loginsOnStart, retireLaunchLogins, scramVerifier } from '../runtime-logins.js';
 import { childEnv, start } from '../start.js';
 
@@ -194,11 +194,17 @@ test('an admin password that a process still shows is found, as it is written or
     await writeFile(join(proc, '12', 'environ'), `PATH=/bin\0X=${value}\0`);
     assert.equal(await adminLoginReadable(admin, proc), true);
   }
+  // Given in the query, or in a way that new URL() writes differently: found as it was given.
+  for (const other of ['postgresql://boss@db.example/archie?password=made%2Fup-2', "postgresql://boss:it's%2Fup@db.example/archie"]) {
+    await writeFile(join(proc, '12', 'environ'), `PATH=/bin\0DATABASE_URL=${other}\0`);
+    assert.equal(await adminLoginReadable(other, proc), true, other);
+  }
 });
 
-test('the release process does not open Node\'s debugger when it is signalled', { timeout: 20_000 }, async () => {
+test('the release process does not open Node\'s debugger when it is signalled', { timeout: 20_000 }, async (t) => {
   const { once } = await import('node:events');
   const child = spawn(process.execPath, ['deploy/release.js', 'keeper', 'a'.repeat(64)], { cwd: new URL('../..', import.meta.url), env: { PATH: process.env.PATH, PORT: '0', ARCHIE_HEALTH_URL: 'http://127.0.0.1:9/healthz' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  t.after(() => child.kill('SIGKILL'));
   let said = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { said += chunk; });
   await new Promise((resolve) => { setTimeout(resolve, 2000); });
@@ -250,4 +256,11 @@ test('the admin password is found under any name and in every form the address c
   }
   assert.ok(adminNames(env, 'postgresql://boss:a%20p%26ss@h/d').includes('CODED'));
   assert.deepEqual(adminNames({ KEEP: 'x' }, 'postgresql://boss@h/d'), []);
+});
+
+test('an admin login given anywhere but in the address itself is refused, without repeating it', () => {
+  checkAdminForm({ DATABASE_URL: 'postgresql://boss:made-up@h/d?sslmode=require' });
+  for (const env of [{ DATABASE_URL: 'postgresql://boss@h/d?password=made-up' }, { DATABASE_URL: 'postgresql://h/d?user=boss' }, { DATABASE_URL: 'postgresql://boss@h/d', PGPASSWORD: 'made-up' }, { DATABASE_URL: 'made-up' }, {}]) {
+    assert.throws(() => checkAdminForm(env), (error) => error.code === 'ADMIN_LOGIN_FORM' && !/made-up/.test(error.message));
+  }
 });

@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { migrateUp } from '@archie/db';
 import { openTestDb } from '../../packages/db/test/helpers.js';
-import { checkLogins, retireLaunchLogins } from '../runtime-logins.js';
+import { checkLogins, loginsOnStart, retireLaunchLogins } from '../runtime-logins.js';
 
 async function localPort() {
   const server = createServer();
@@ -116,4 +116,30 @@ test('the step that runs for the launcher hands the logins over its channel and 
   for (const entry of await readdir(dataDisk, { recursive: true, withFileTypes: true })) if (entry.isFile()) output += await readFile(join(entry.parentPath, entry.name), 'utf8');
   assert.match(output, /start: each program has its own database login/);
   for (const url of Object.values(logins)) assert.ok(!output.includes(new URL(url).password), 'a password was printed or kept');
+});
+
+test('in production, a start whose admin login the programs could read stops before it changes the database', { skip: !testDb || process.platform !== 'linux', timeout: 45_000 }, async (t) => {
+  const db = await openTestDb();
+  await migrateUp(db);
+  const database = new URL(testDb);
+  database.searchParams.set('options', `-c search_path=${db.schema}`);
+  database.password ||= 'made-up-admin';
+  const dataDisk = await mkdtemp(join(tmpdir(), 'archie-data-'));
+  t.after(() => retireLaunchLogins({ adminUrl: database.href, log() {} }).finally(() => db.close()));
+  t.after(() => rm(dataDisk, { recursive: true, force: true }));
+  const names = Object.values(await loginsOnStart({ adminUrl: database.href, log() {} })).map((url) => new URL(url).username).sort();
+  // Started without root to give up, so the system shows its environment to its own user.
+  const child = spawn(process.execPath, ['deploy/release.js', 'start', revision], {
+    cwd: new URL('../..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
+    env: { PATH: process.env.PATH, NODE_ENV: 'production', ARCHIE_SETTINGS: 'env', DATABASE_URL: database.href, ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json') },
+  });
+  t.after(() => child.kill('SIGKILL'));
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
+  const [code] = await once(child, 'close');
+  assert.notEqual(code, 0);
+  assert.match(output, /stopped before serving \(ADMIN_LOGIN_OPEN\)/);
+  assert.ok(!output.includes(database.password), 'the password was printed');
+  const { rows } = await db.query('SELECT rolname FROM pg_roles WHERE rolcanlogin AND strpos(shobj_description(oid, \'pg_authid\'), $1) > 0 ORDER BY 1', [` ${db.schema} `]);
+  assert.deepEqual(rows.map((r) => r.rolname), names, 'the logins of the launch before were touched');
 });

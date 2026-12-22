@@ -73,8 +73,18 @@ if (entry === 'start') {
     const { preMigrationBackup, failureCode, recordStartFailure } = await import('./pre-migration-backup.js');
     const { failureDetail } = await import('./hosting-reason.js');
     const { migrateOnStart } = await import('./migrate-on-start.js');
-    const { adminLoginReadable, adminNames } = await import('./admin-login.js');
+    const { adminLoginReadable, adminNames, checkAdminForm } = await import('./admin-login.js');
     const { checkLogins, loginsOnStart } = await import('./runtime-logins.js');
+    // The system keeps showing the environment a process was started with, the admin login included. Linux lets only root read it once a
+    // process has given up root. The programs share this user when they have none of their own, so it is tried here, as they could.
+    const checkClosed = async () => {
+      if (!await adminLoginReadable(process.env.DATABASE_URL)) return true;
+      if (process.env.NODE_ENV === 'production') throw Object.assign(new Error('The admin database login is open to the programs'), { code: 'ADMIN_LOGIN_OPEN' });
+      return false;
+    };
+    checkAdminForm(process.env);
+    // Before anything is changed: a start that must stop leaves the database, and the logins of the launch before, as they were.
+    if (!prep && !separate) await checkClosed();
     const { toolMajor } = await import('./pg-tools.js');
     const { pgTlsFacts } = await import('./pg-tls-facts.js');
     const { dirname } = await import('node:path');
@@ -137,13 +147,8 @@ if (entry === 'start') {
       if (code !== 0) { const stop = new Error('The backup or migration step failed'); said.add(stop); log('start: the backup or migration step failed'); throw stop; }
       logins = checkLogins(handed, process.env.DATABASE_URL);
     }
-    // The system keeps showing the environment a process was started with, the admin login included. Linux lets only root read it once a
-    // process has given up root. The programs share this user when they have none of their own, so it is tried here, as they could.
-    if (!separate) {
-      const open = await adminLoginReadable(process.env.DATABASE_URL);
-      log(`start: the admin database login ${open ? 'can' : 'cannot'} be read from a process of the programs' user`);
-      if (open && process.env.NODE_ENV === 'production') throw Object.assign(new Error('The admin database login is open to the programs'), { code: 'ADMIN_LOGIN_OPEN' });
-    }
+    // Again, now that the tools above have run.
+    if (!separate) log(`start: the admin database login ${await checkClosed() ? 'cannot' : 'can'} be read from a process of the programs' user`);
     // From here on this process has no admin login to pass on, nor a copy of its password under another name.
     for (const name of adminNames(process.env, process.env.DATABASE_URL)) delete process.env[name];
     // This process wrote today's log as root: what it created goes to the supervisor, who writes it from here on.
