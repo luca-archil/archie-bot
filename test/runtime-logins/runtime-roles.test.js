@@ -191,7 +191,9 @@ test('deleting a user cascades to that user\'s Discord rows only, and only a ser
   try {
     const a = await seedDiscordOwner(db, 'a');
     const b = await seedDiscordOwner(db, 'b');
-    const deleters = SERVICES.filter((s) => RUNTIME_WRITES[s].includes('users'));
+    // "Declared to delete users" is the DELETE right itself: the web program writes users (sign-up, settings) but never deletes one.
+    const deleters = [];
+    for (const s of SERVICES) if ((await db.query("SELECT has_table_privilege($1, 'users', 'DELETE') AS ok", [RUNTIME_ROLES[s]])).rows[0].ok) deleters.push(s);
     const others = SERVICES.filter((s) => !deleters.includes(s));
     for (const service of others) {
       await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM users WHERE id = $1', [a.user]); }));
