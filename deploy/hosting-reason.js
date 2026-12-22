@@ -7,6 +7,8 @@ export const REASONS = Object.freeze([
   'RELEASE_SETTINGS', // the release's settings file is missing or not valid
   'RELEASE_SETTINGS_MISMATCH', // a private plain setting differs from the release's file
   'RELEASE_SETTINGS_OLD', // the release's settings file has a lower revision than the one the record accepted
+  'RELEASE_SETTINGS_CHANGED', // the same revision as the record's but a different file
+  'SETTINGS_MISMATCH', // the started image read a different release file than the plan's
   'ROLLBACK_FLOOR', // the image a failed update would restore is from before the settings loader, after a loader release
   'HEALTH_ENV_SETTINGS', // a health-only environment's rehearsal marker does not match its mode
   'INSTALL_SETTINGS', // slot, launch command, port, auth mode or stop settings differ from the plan

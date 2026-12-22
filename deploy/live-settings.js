@@ -65,8 +65,10 @@ export function withLiveSettings(env, { read = () => { try { return readFileSync
   if (env.ARCHIE_PROBE !== undefined) throw refuse('A release with settings of its own runs no probe');
   // Isolation is a protection, not a setting: a file can turn separate users on, never off over a service that has them on.
   if (env.ARCHIE_SEPARATE_USERS === 'on' && settings.env.ARCHIE_SEPARATE_USERS !== 'on') throw refuse('The release settings file is not valid (ARCHIE_SEPARATE_USERS)');
-  const next = Object.fromEntries(Object.entries(env).filter(([name]) => !SETTING_NAMES.includes(name)));
+  const next = Object.fromEntries(Object.entries(env).filter(([name]) => !SETTING_NAMES.includes(name) && name !== 'ARCHIE_RELEASE_SETTINGS'));
   for (const [name, value] of Object.entries(settings.env)) if (value !== '') next[name] = value;
+  // The hash of the file this start really read: the pre-migration marker carries it, and the operator compares it with the plan's.
+  next.ARCHIE_RELEASE_SETTINGS = createHash('sha256').update(raw).digest('hex');
   return next;
 }
 

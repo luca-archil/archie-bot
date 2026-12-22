@@ -37,12 +37,14 @@ const endpoint = ({ hostname }) => {
   return `https://${hostname}`;
 };
 /** A release's pre-migration marker must be this release's, and name a dump whenever migrations were pending. */
-export function checkPreMigrationMarker(bytes, release) {
+export function checkPreMigrationMarker(bytes, release, settings) {
   const marker = JSON.parse(Buffer.from(bytes).toString('utf8'));
   if (marker?.release !== release || !Array.isArray(marker.pending)) throw new Error('Pre-migration marker is not this release\'s');
   if (marker.pending.length && !(marker.dump === true && Number.isInteger(marker.dumpBytes) && marker.dumpBytes > 0)) {
     throw Object.assign(new Error('Migrations were pending without a pre-migration backup'), { code: 'MARKER_NO_DUMP' });
   }
+  // The file the started image read must be the one the plan showed (its hash), not another valid one baked into the image.
+  if (settings !== undefined && marker.settings !== settings) throw Object.assign(new Error('The image read another release settings file'), { code: 'MARKER_SETTINGS' });
   return marker;
 }
 
@@ -98,7 +100,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     }
     return endpoint(service);
   }
-  async function create({ source, registryAuth, env = {}, keeper = false, releaseRevision }) {
+  async function create({ source, registryAuth, env = {}, keeper = false, releaseRevision, releaseSettings }) {
     const pinned = imageRef(source);
     const value = await state();
     await resources.preflight();
@@ -152,13 +154,13 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       } });
       await ready(value, 'app', value.image, 'start', 'app');
       value.configured = true;
-      if (releaseRevision !== undefined) value.settingsRevision = releaseRevision;
+      if (releaseRevision !== undefined) { value.settingsRevision = releaseRevision; value.settingsDigest = releaseSettings; }
       await record.write(value);
     }
     return { origin, keeperOrigin };
   }
 
-  async function update({ source, registryAuth, migrationPolicy, releaseRevision }) {
+  async function update({ source, registryAuth, migrationPolicy, releaseRevision, releaseSettings }) {
     const pinned = imageRef(source);
     const value = await state();
     if (!value.configured) throw new Error('Finish creating the service before updating');
@@ -168,6 +170,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     // has been revoked yet, no revision is recorded.)
     if (releaseRevision !== undefined && value.settingsRevision !== undefined) {
       if (releaseRevision < value.settingsRevision) throw new HostingRefusal('RELEASE_SETTINGS_OLD');
+      // The same revision is a code-only release: it must carry the very same file, not another one at the same number.
+      if (releaseRevision === value.settingsRevision && releaseSettings !== value.settingsDigest) throw new HostingRefusal('RELEASE_SETTINGS_CHANGED');
       if (PRE_LOADER_HOST_IMAGES.includes(String(value.source).slice(-64))) throw new HostingRefusal('ROLLBACK_FLOOR');
     }
     await resources.preflight({ checkNames: false });
@@ -201,9 +205,10 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       step = 'MARKER_MISSING';
       const marker = await data.getObject(preMigrationMarkerKey(revision(value.replacementImage, 'app')));
       step = 'MARKER_INVALID';
-      checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'));
+      checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'), releaseRevision === undefined ? undefined : releaseSettings);
     } catch (error) {
       if (step === 'MARKER_INVALID' && error?.code === 'MARKER_NO_DUMP') step = 'MARKER_NO_DUMP';
+      if (step === 'MARKER_INVALID' && error?.code === 'MARKER_SETTINGS') step = 'SETTINGS_MISMATCH';
       failure = new HostingRefusal(step, { cause: error }, 'Update failed and the old image was restored');
     }
     if (failure) {
@@ -217,7 +222,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     }
     value.source = pinned;
     value.image = value.replacementImage;
-    if (releaseRevision !== undefined) value.settingsRevision = releaseRevision;
+    if (releaseRevision !== undefined) { value.settingsRevision = releaseRevision; value.settingsDigest = releaseSettings; }
     resources.finishImage(true);
     delete value.replacementImage;
     delete value.replacementSource;

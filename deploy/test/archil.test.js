@@ -23,6 +23,7 @@ async function fixture(t) {
   const updates = [];
   const markers = new Map();
   let markerMode = 'backed-up';
+  let markerSettings = 'env';
   let failCreate = false;
   let failSwitch = false;
   let healthyImage;
@@ -128,7 +129,7 @@ async function fixture(t) {
       if (ok && markerMode !== 'none' && !markers.has(preMigrationMarkerKey(expectedRelease))) {
         const pending = markerMode === 'nothing-pending' ? [] : ['0042'];
         const dump = markerMode === 'backed-up';
-        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: markerMode === 'other-release' ? 'd'.repeat(64) : expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false }));
+        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: markerMode === 'other-release' ? 'd'.repeat(64) : expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false, settings: markerSettings }));
       }
       return ok;
     },
@@ -142,7 +143,7 @@ async function fixture(t) {
     calls.length = 0;
   }
   return { make, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
-    healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, marker: (mode) => { markerMode = mode; }, failRestoreRecord: () => { failRestoreRecord = true; } };
+    healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
 test('creation resumes from recorded IDs and keeps keeper settings and the record free of secrets', async (t) => {
@@ -233,6 +234,36 @@ test('the release file revision only goes up, and a failed update never advances
   // The same revision again is fine (a release that only changes code).
   f.healthy(image('c'));
   await f.make().update({ source: image('c'), migrationPolicy: 'backward-compatible', releaseRevision: 3 });
+});
+
+test('the same revision must carry the same file, and the started image must have read the planned file', async (t) => {
+  const planned = 'a'.repeat(64);
+  const other = 'b'.repeat(64);
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 2, releaseSettings: planned });
+  const policy = { migrationPolicy: 'backward-compatible', releaseRevision: 2 };
+  // Equal revision, a different file: refused before any change (a different image makes no difference).
+  const before = f.updates.length;
+  await assert.rejects(f.make().update({ source: image('b'), ...policy, releaseSettings: other }), { reason: 'RELEASE_SETTINGS_CHANGED' });
+  assert.equal(f.updates.length, before);
+  // The image started, but its marker says it read another file than the plan's: rolled back, record unchanged.
+  f.markerSettings(other);
+  await assert.rejects(f.make().update({ source: image('b'), ...policy, releaseSettings: planned }), (error) => error.reason === 'SETTINGS_MISMATCH' && /old image was restored/.test(error.message));
+  assert.equal((await f.record.read()).image, image('a'));
+  // The same file read: accepted, and the digest is recorded with the revision.
+  f.markers.clear();
+  f.markerSettings(planned);
+  f.healthy(image('b'));
+  await f.make().update({ source: image('b'), ...policy, releaseSettings: planned });
+  const done = await f.record.read();
+  assert.equal(done.settingsDigest, planned);
+  assert.equal(done.settingsRevision, 2);
+  // A higher revision may carry a new file.
+  f.markers.clear();
+  f.markerSettings(other);
+  f.healthy(image('c'));
+  await f.make().update({ source: image('c'), migrationPolicy: 'backward-compatible', releaseRevision: 3, releaseSettings: other });
+  assert.equal((await f.record.read()).settingsDigest, other);
 });
 
 test('rollback floor: once a loader release is recorded, an update never goes on from a pre-loader image; the first loader release may still roll back to today\'s', async (t) => {

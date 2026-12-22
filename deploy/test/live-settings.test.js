@@ -150,3 +150,11 @@ test('the plan, the secret prompts and the start read one release file (withRele
   const health = { mode: 'live', healthOnly: true, env: {} };
   assert.equal(withReleaseSettings(health, null), health);
 });
+
+test('the start records the hash of the file it read, and nothing from the environment can stand in for it', async () => {
+  const { createHash } = await import('node:crypto');
+  const text = file(good);
+  const out = withLiveSettings({ ARCHIE_RELEASE_SETTINGS: 'f'.repeat(64) }, { read: () => text });
+  assert.equal(out.ARCHIE_RELEASE_SETTINGS, createHash('sha256').update(text).digest('hex'));
+  assert.equal(withLiveSettings({ ARCHIE_SETTINGS: 'env' }, { read: () => text }).ARCHIE_RELEASE_SETTINGS, undefined, 'a rehearsal records env');
+});
