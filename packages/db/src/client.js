@@ -137,15 +137,21 @@ export async function connectRuntime(databaseUrl, {
     connect(callback) {
       connecting.add(this);
       super.connect((error) => {
-        connecting.delete(this);
-        if (error || !role) { callback(error); return; }
+        if (error || !role) { connecting.delete(this); callback(error); return; }
+        // Until the check is answered the pool hasn't seen this client: its errors are handled here, and it stays in connecting so
+        // that close can interrupt it. The first outcome counts, and the pool hears of a refusal only once the connection is gone.
+        let refused = false;
         const refuse = (cause) => {
-          const failure = cause ?? Object.assign(new Error(`this database login is not an isolated ${role} runtime login`), { code: 'DB_RUNTIME_LOGIN' });
-          Promise.resolve(this.end()).catch(() => {}).finally(() => callback(failure));
+          if (refused) return;
+          refused = true;
+          this.end().catch(() => {}).finally(() => { connecting.delete(this); callback(cause); });
         };
+        this.on('error', refuse);
         this.query(RUNTIME_LOGIN_CHECK, [role, login ?? null], (checkError, result) => {
-          if (checkError || result?.rows?.[0]?.ok !== true) refuse(checkError);
-          else callback();
+          if (refused) return;
+          if (checkError) refuse(checkError);
+          else if (result.rows[0]?.ok !== true) refuse(Object.assign(new Error(`this database login is not an isolated ${role} runtime login`), { code: 'DB_RUNTIME_LOGIN' }));
+          else { this.off('error', refuse); connecting.delete(this); callback(); }
         });
       });
     }

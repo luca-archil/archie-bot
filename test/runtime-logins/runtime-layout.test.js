@@ -59,8 +59,8 @@ async function owner(db, name = 'u') {
   return { user, bot };
 }
 const discord = (db) => ({
-  reserve: (o, app = '111') => as(db, 'web', (tx) => tx.query('SELECT gen, ref, was, old_ref FROM discord_secret_reserve($1, $2, $3)', [o.user, o.bot, app])).then((r) => r.rows[0]),
-  attach: (o, gen, was, app = '111') => as(db, 'web', (tx) => tx.query("SELECT discord_app_attach($1, $2, $3, $4, 'App', false, $5, $6) AS n", [o.bot, o.user, app, `9${app}`, gen, was])).then((r) => r.rows[0].n),
+  reserve: (o, app = '111') => as(db, 'web', (tx) => tx.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3)', [o.user, o.bot, app])).then((r) => r.rows[0]),
+  attach: (o, gen, app = '111') => as(db, 'web', (tx) => tx.query("SELECT discord_app_attach($1, $2, $3, $4, 'App', false, $5) AS n", [o.bot, o.user, app, `9${app}`, gen])).then((r) => r.rows[0].n),
   state: async (ref) => (await db.query('SELECT state FROM discord_secrets WHERE ref = $1', [ref])).rows[0]?.state,
 });
 
@@ -70,13 +70,11 @@ test('the Discord routines, as the web program: reserve, attach, rotate, drop, s
     const o = await owner(db); const { reserve, attach, state } = discord(db);
     const one = await reserve(o);
     assert.equal(one.ref, tokenName({ userId: o.user, botId: o.bot, appId: '111', gen: one.gen }), 'the name the database builds is the name the vault uses');
-    assert.equal(one.was, null);
-    assert.equal(await attach(o, one.gen, null), 1, 'first attach');
+    assert.equal(await attach(o, one.gen), 1, 'first attach');
     assert.equal(await state(one.ref), 'active');
     const two = await reserve(o);
-    assert.equal(two.was, one.gen); assert.equal(two.old_ref, one.ref); assert.ok(two.gen > one.gen);
-    assert.equal(await attach(o, two.gen, one.gen + 1000), 0, 'a stale generation changes nothing');
-    assert.equal(await attach(o, two.gen, one.gen), 1, 'rotation');
+    assert.ok(two.gen > one.gen);
+    assert.equal(await attach(o, two.gen), 1, 'rotation');
     assert.equal(await state(one.ref), 'retired'); assert.equal(await state(two.ref), 'active');
     await as(db, 'web', (tx) => tx.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot]));
     const { rows: [app] } = await db.query('SELECT status, version FROM bot_discord_apps WHERE bot_id = $1', [o.bot]);
@@ -89,20 +87,38 @@ test('the Discord routines, as the web program: reserve, attach, rotate, drop, s
   } finally { await db.close(); }
 });
 
+test('of two saves that saw the same app, or none, only the first to attach counts', async () => {
+  const db = await migrated();
+  try {
+    const o = await owner(db); const { reserve, attach, state } = discord(db);
+    const version = async () => (await db.query('SELECT version FROM bot_discord_apps')).rows[0].version;
+    for (const round of ['first install', 'replacement']) {
+      const early = await reserve(o); const late = await reserve(o);
+      assert.equal(await attach(o, early.gen), 1, round);
+      assert.equal(await attach(o, late.gen), 0, `${round}: the other saw an older app`);
+      assert.equal(await version(), early.gen); assert.equal(await state(early.ref), 'active'); assert.equal(await state(late.ref), 'pending');
+    }
+    const { gen } = await reserve(o);
+    await as(db, 'web', (tx) => tx.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot]));
+    assert.equal(await attach(o, gen), 0, 'an app unlinked meanwhile stays unlinked');
+    assert.equal(await attach(o, (await reserve(o)).gen), 1, 'and can be attached again');
+  } finally { await db.close(); }
+});
+
 test('the Discord routines refuse anything that does not belong together: another owner, bot, app or generation', async () => {
   const db = await migrated();
   try {
     const a = await owner(db, 'a'); const b = await owner(db, 'b'); const { reserve, attach, state } = discord(db);
     assert.equal(await reserve({ user: a.user, bot: b.bot }), undefined, 'no reservation for another owner\'s bot');
     const mine = await reserve(a); const theirs = await reserve(b, '222');
-    assert.equal(await attach(a, mine.gen + 1000, null), 0, 'a generation nobody reserved');
-    assert.equal(await attach(a, mine.gen, null, '333'), 0, 'another app than the one reserved');
-    assert.equal(await attach(a, theirs.gen, null, '222'), 0, 'another owner\'s reservation');
-    assert.equal(await attach({ user: a.user, bot: b.bot }, theirs.gen, null, '222'), 0, 'another owner\'s bot');
+    assert.equal(await attach(a, mine.gen + 1000), 0, 'a generation nobody reserved');
+    assert.equal(await attach(a, mine.gen, '333'), 0, 'another app than the one reserved');
+    assert.equal(await attach(a, theirs.gen, '222'), 0, 'another owner\'s reservation');
+    assert.equal(await attach({ user: a.user, bot: b.bot }, theirs.gen, '222'), 0, 'another owner\'s bot');
     assert.equal(Number((await db.query('SELECT count(*) AS n FROM bot_discord_apps')).rows[0].n), 0);
     await as(db, 'web', (tx) => tx.query('SELECT discord_secret_abandon($1, $2)', [a.user, theirs.ref]));
     assert.equal(await state(theirs.ref), 'pending', 'one owner cannot abandon another\'s');
-    assert.equal(await attach(b, theirs.gen, null, '222'), 1);
+    assert.equal(await attach(b, theirs.gen, '222'), 1);
     await as(db, 'web', (tx) => tx.query('SELECT discord_secret_abandon($1, $2)', [b.user, theirs.ref]));
     assert.equal(await state(theirs.ref), 'active', 'a token in use cannot be abandoned');
     await as(db, 'web', (tx) => tx.query('SELECT discord_secrets_finish($1, $2::text[])', [b.user, [theirs.ref]]));
@@ -112,7 +128,7 @@ test('the Discord routines refuse anything that does not belong together: anothe
     assert.equal(await state(theirs.ref), 'active', 'nor deleted in another owner\'s name');
     await db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [a.user]);
     assert.equal(await reserve(a), undefined, 'no reservation for an account that is going');
-    assert.equal(await attach(a, mine.gen, null), 0, 'nor an attach');
+    assert.equal(await attach(a, mine.gen), 0, 'nor an attach');
   } finally { await db.close(); }
 });
 
@@ -120,7 +136,7 @@ test('the gateway reports on an app only for the generation it runs, and cannot 
   const db = await migrated();
   try {
     const o = await owner(db); const { reserve, attach } = discord(db);
-    const { gen } = await reserve(o); await attach(o, gen, null);
+    const { gen } = await reserve(o); await attach(o, gen);
     const gateway = (sql, params) => as(db, 'gateway', (tx) => tx.query(sql, params)).then((r) => r.rows);
     const row = async () => (await db.query('SELECT status, told, synced_name, synced_avatar, sync_note FROM bot_discord_apps')).rows[0];
     const fresh = await row();

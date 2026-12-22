@@ -117,6 +117,7 @@ test('real logins, one per service: no elevated attribute, one role, writes only
   const db = await migrated();
   const url = new URL(process.env.TEST_DATABASE_URL);
   const names = [];
+  const { rows: [{ admin }] } = await db.query('SELECT quote_ident(session_user) AS admin'); // whatever the server was set up with
   try {
     for (const service of SERVICES) {
       const name = `rt_test_${service}_${Math.random().toString(16).slice(2, 8)}`;
@@ -132,8 +133,8 @@ test('real logins, one per service: no elevated attribute, one role, writes only
         assert.deepEqual(roles, [RUNTIME_ROLES[service]], 'the login is a member of its one role and nothing more');
         await requireRuntimeLogin(c, service);
         for (const other of SERVICES.filter((s) => s !== service)) await assert.rejects(requireRuntimeLogin(c, other), /not .*runtime login|isolated/i);
-        await refused(c.query('SET ROLE postgres'));
-        await refused(c.query('SET ROLE NONE; SET SESSION AUTHORIZATION postgres'));
+        await refused(c.query(`SET ROLE ${admin}`));
+        await refused(c.query(`SET ROLE NONE; SET SESSION AUTHORIZATION ${admin}`));
         await refused(c.query(`CREATE ROLE ${name}_x`));
         await refused(c.query(`ALTER ROLE ${name} SUPERUSER`));
         await refused(c.query('CREATE TABLE qa_runtime_probe (id int)'));
@@ -261,12 +262,19 @@ test('a runtime connection fails closed on the admin login, and re-checks the lo
     url.username = name; url.password = 'x';
     const c = await archieDb.connectRuntime(url.toString(), { service: 'web', connectTimeoutMs: 10_000, statementTimeoutMs: 10_000 });
     try {
-      await c.exec(`SET search_path TO ${db.schema}`).catch(() => {});
       assert.equal((await c.query('SELECT session_user AS u')).rows[0].u, name);
       // the server drops every connection of this login, then the login gains a second role: the next connection must be refused
       await db.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1', [name]);
       await db.query(`GRANT ${extra} TO ${name}`);
-      await assert.rejects(async () => { for (let i = 0; i < 5; i += 1) await c.query('SELECT 1'); }, /runtime login|isolated|terminat|closed/i);
+      // (the dropped connection and the back-off come first; what counts is that the new one is refused, and nothing is served)
+      let last;
+      for (let i = 0; i < 40 && last?.code !== 'DB_RUNTIME_LOGIN'; i += 1) {
+        last = null;
+        await c.query('SELECT 1').catch((err) => { last = err; });
+        assert.ok(last, 'nothing is served after the login changed');
+        await new Promise((done) => { setTimeout(done, 100); });
+      }
+      assert.equal(last.code, 'DB_RUNTIME_LOGIN');
     } finally { await c.close().catch(() => {}); }
   } finally {
     for (const role of [name, extra]) { await db.query(`DROP OWNED BY ${role}`).catch(() => {}); await db.query(`DROP ROLE IF EXISTS ${role}`).catch(() => {}); }

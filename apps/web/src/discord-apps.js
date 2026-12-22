@@ -74,9 +74,9 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       // The database takes a generation of its own for this attempt (never used before, never again), builds the vault name from the owner,
       // bot, app and that generation, and puts it on record as pending before it is in the vault, so an account deletion or a crash finds
       // it. No row points at it yet. Nothing comes back when the owner is going or the bot is not theirs.
-      const { rows: [slot] } = await db.query('SELECT gen, ref, was FROM discord_secret_reserve($1, $2, $3)', [userId, botId, app.appId]);
+      const { rows: [slot] } = await db.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3)', [userId, botId, app.appId]);
       if (!slot) throw new Refused('changed');
-      const { gen, ref, was } = slot;
+      const { gen, ref } = slot;
       const lose = async (code) => {
         await db.query('SELECT discord_secret_abandon($1, $2)', [userId, ref]);
         await sweep(userId).catch((err) => log('discord token sweep failed', dbError(err)));
@@ -86,11 +86,11 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       if (!written) return lose('changed');
       let done;
       try {
-        // One routine call (one statement inside): the secret's row is locked (so a sweep waits, and finds it active), the generation that was
-        // read is still the one on record, and the owner and bot still exist; only then is the app row written, this token made
+        // One routine call: the secret's row is locked (so a sweep waits, and finds it active), the app row is still as it was when
+        // the reservation was made, and the owner and bot still exist; only then is the app row written, this token made
         // active and the one it replaces retired. Anything else changed, and this save is undone.
-        ({ rows: [done] } = await db.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7, $8) AS n',
-          [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen, was ?? null]));
+        ({ rows: [done] } = await db.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7) AS n',
+          [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen]));
       } catch (err) {
         if (err.code === '23505') return lose('app_taken');
         await lose('changed').catch(() => {});
