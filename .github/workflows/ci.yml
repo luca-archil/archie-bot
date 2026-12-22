@@ -8,8 +8,19 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the push before it. Runs on main and releases always finish.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
+  # npm test, split by file over machines that run at the same time. Each has its own Postgres, so files still never
+  # share a database; on one machine they run one after another, as before. The check named `test` is at the end.
+  test-part:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -39,6 +50,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+        if: matrix.shard == 1
       - name: Create the test database
         run: PGPASSWORD=archie psql -h localhost -U archie -d archie -v ON_ERROR_STOP=1 -c 'CREATE DATABASE archie_test'
       # The runtime's mount-boundary tests bind-mount folders inside a private user+mount namespace
@@ -58,14 +70,20 @@ jobs:
       - run: npm test
         env:
           ARCHIE_CC_BINARY: '1'
+          TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
       - name: Migrate CLI smoke check (up, down --all, up) on a clean database
+        if: matrix.shard == 1
         run: scripts/migrate-smoke.sh
 
   # The end-to-end story (test/e2e): the app, fake Slack, Discord, Archil and Claude, all in one Linux namespace that
-  # has only loopback. Its own job, next to test, so it adds no time to it. It went red unseen from #50 to #75 because
+  # has only loopback. Its own jobs, next to test, so they add no time to it. It went red unseen from #50 to #75 because
   # nothing ran it. --strict: a scenario still WAITING for a piece fails the job too. No database service: with no
   # TEST_DATABASE_URL it uses its own, inside the namespace.
-  e2e:
+  e2e-part:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -79,3 +97,20 @@ jobs:
       - name: Allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm run test:e2e -- --strict
+        env:
+          E2E_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # One check each for all the parts, with the names that merging requires. They fail unless every part succeeded
+  # (always(): otherwise a failed part would leave them skipped, which GitHub counts as fine).
+  test:
+    needs: test-part
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.test-part.result }}" = success
+  e2e:
+    needs: e2e-part
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.e2e-part.result }}" = success
