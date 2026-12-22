@@ -39,9 +39,15 @@ export const REASONS = Object.freeze([
   'BACKUP_SNAPSHOT', // the read-only snapshot transaction for the dump failed
   'BACKUP_CREDENTIALS', // an active connection's key is not in the vault file, so the pair would not restore
   'PG_DUMP', // pg_dump did not complete
+  'BACKUP_INSPECT', // the facts the restore proof is compared with could not be read from the dump's snapshot
   'BACKUP_SIZE', // the dump is larger than one write to the backups disk can take
   'BACKUP_VAULT_CHANGED', // the vault file changed while the dump was taken
   'BACKUP_WRITE', // the sealed dump, vault copy or completion mark could not be written to the backups disk
+  // The operator's own pre-migration backup (operator-backup.js), before the service is touched.
+  'PROOF_TARGET', // the database for the restore proof is the source itself
+  'PROOF_READ_BACK', // the stored backup does not read back as it was written, or does not open
+  'PROOF_RESTORE', // the stored backup did not restore into the proof database
+  'PROOF_MISMATCH', // the restored database is not the same as the snapshot it was taken from
   'MIGRATE', // the migrations did not complete
   // Where an update stopped before it rolled back (release 157db070 failed as UNCODED).
   'UPDATE_APP', // Archil refused or did not finish switching the app to the new image

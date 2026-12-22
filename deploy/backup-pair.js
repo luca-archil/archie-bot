@@ -6,7 +6,11 @@ import { postgresTool } from './pg-tools.js';
 export const step = async (reason, run) => { try { return await run(); } catch (error) { throw refusal(reason, error); } };
 export const CONNECT_TIMEOUT_MS = 30_000;
 
-export async function capturePair({ databaseUrl, readVault, output, signal }) {
+/**
+ * The dump and the vault as one pair, from one snapshot. inspect, when given, reads the same snapshot once the dump is
+ * done (operator-backup.js): it gets the open connection and the snapshot's name.
+ */
+export async function capturePair({ databaseUrl, readVault, output, signal, inspect }) {
   const db = await step('DB_CONNECT', () => connect(databaseUrl, { connectTimeoutMs: CONNECT_TIMEOUT_MS }));
   try {
     const vault = await step('BACKUP_VAULT_READ', readVault);
@@ -28,6 +32,7 @@ export async function capturePair({ databaseUrl, readVault, output, signal }) {
       throw new HostingRefusal('BACKUP_CREDENTIALS', {}, 'Sealed credential state changed during backup');
     }
     await step('PG_DUMP', () => postgresTool('pg_dump', ['--format=custom', '--no-password', '--exclude-schema', 'archie_restore', '--snapshot', snapshot], databaseUrl, { output: output(), signal }));
+    if (inspect) await step('BACKUP_INSPECT', () => inspect({ db, snapshot }));
     const after = await step('BACKUP_VAULT_READ', readVault);
     if (!!vault !== !!after || (vault && !Buffer.from(vault).equals(Buffer.from(after)))) {
       throw new HostingRefusal('BACKUP_VAULT_CHANGED', {}, 'Sealed vault changed during backup');

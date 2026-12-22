@@ -213,8 +213,8 @@ test('the operator backup and restore write no file of their own, and refuse a d
   } finally { await restored.close(); }
 
   // A dump cut short before it was sealed is refused, and leaves the target empty.
-  const whole = openDump(backupKey, backup, backups.files.get(`${backup}/database.dump`));
-  backups.files.set(`${backup}/database.dump`, sealDump(backupKey, backup, whole.subarray(0, whole.length / 2)));
+  const whole = openDump(backupKey, backup, backups.files.get(`${backup}/database.dump`), null);
+  backups.files.set(`${backup}/database.dump`, sealDump(backupKey, backup, whole.subarray(0, whole.length / 2), null));
   await assert.rejects(maintenance.restore({ data: memoryDisk(), backups, databaseUrl: untouched, backup }), /pg_restore did not complete/);
   const empty = await connect(untouched);
   try { assert.equal((await empty.query("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public'")).rows[0].n, 0); } finally { await empty.close(); }
