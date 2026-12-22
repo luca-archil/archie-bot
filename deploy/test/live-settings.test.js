@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES } from '../archil-plan.js';
 import { liveSettingsProblem, prepareEnv, withLiveSettings, withReleaseSettings, SETTING_NAMES } from '../live-settings.js';
@@ -18,7 +19,13 @@ test('the example release settings file is complete and valid; main ships no liv
   assert.equal(liveSettingsProblem(settings), null);
   assert.deepEqual(Object.keys(settings).sort(), ['env', 'revision', 'version']);
   assert.deepEqual(Object.keys(settings.env).sort(), [...SETTING_NAMES].sort(), 'every name the loader knows is in it');
-  assert.equal(existsSync(new URL('../live-settings.json', import.meta.url)), false, 'a release branch adds the real file');
+  // Main has no live file; a release branch adds the real one, which must then be complete, valid and revision 1 or higher.
+  const live = new URL('../live-settings.json', import.meta.url);
+  if (existsSync(live)) {
+    const real = JSON.parse(readFileSync(live, 'utf8'));
+    assert.equal(liveSettingsProblem(real), null);
+    assert.ok(Number.isInteger(real.revision) && real.revision >= 1);
+  }
 });
 
 test('release settings: the file wins for plain settings, the environment alone holds secrets', () => {
@@ -100,10 +107,19 @@ test('the plan floor list is well formed', () => {
 });
 
 test('the real launcher stops a live start with no release file, and says why in codes only', () => {
-  const release = new URL('../release.js', import.meta.url).pathname;
-  const run = spawnSync(process.execPath, [release, 'start', 'a'.repeat(64)], { env: { PATH: process.env.PATH, ARCHIE_PROBE: 'isolation', ARCHIE_VAULT_FILE: '/nonexistent/keys.json' }, encoding: 'utf8', timeout: 20000 });
-  assert.notEqual(run.status, 0);
-  assert.match(run.stderr, /stopped before serving \(The release settings file is missing\)/);
+  // Run a copy of deploy/ without any live-settings.json, so the refusal is tested whether or not this checkout carries one.
+  // The copy sits under node_modules (git-ignored) so its imports still resolve.
+  const root = new URL('../../', import.meta.url).pathname;
+  const dir = mkdtempSync(join(root, 'node_modules', '.release-copy-'));
+  try {
+    cpSync(join(root, 'deploy'), join(dir, 'deploy'), { recursive: true, filter: (src) => !/[\\/]live-settings\.json$/.test(src) });
+    assert.equal(existsSync(join(dir, 'deploy', 'live-settings.json')), false);
+    const run = spawnSync(process.execPath, [join(dir, 'deploy', 'release.js'), 'start', 'a'.repeat(64)], { env: { PATH: process.env.PATH, ARCHIE_PROBE: 'isolation', ARCHIE_VAULT_FILE: '/nonexistent/keys.json' }, encoding: 'utf8', timeout: 20000 });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /stopped before serving \(The release settings file is missing\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('isolation is not a setting: the file can turn separate users on, never off over a service that has them on', () => {
