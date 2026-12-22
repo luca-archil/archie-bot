@@ -1,5 +1,6 @@
 // The backup the service takes of itself before it migrates (deploy/pre-migration-backup.js), with stand-ins for the
 // database and the capture: no Postgres here. The last test starts deploy/release.js for real against a refused port.
+import { FACTS_PATTERN } from '../pg-tls-facts.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -139,7 +140,8 @@ test('release.js migrates nothing when the backup fails, and prints no connectio
   // Only failed.json, for the operator's diagnose: the step and a code, never the address.
   assert.deepEqual(await readdir(join(dataPath, 'backups', preMigrationFolder(release('e')))), ['failed.json']);
   const failed = JSON.parse(await readFile(join(dataPath, preMigrationFailedKey(release('e'))), 'utf8'));
-  assert.deepEqual({ ...failed, at: undefined }, { release: release('e'), step: 'backup', reason: 'ECONNREFUSED', detail: 'ECONNREFUSED', at: undefined });
+  assert.match(failed.facts, FACTS_PATTERN, 'fixed words about the TLS setup, kept with the failure');
+  assert.deepEqual({ ...failed, at: undefined, facts: undefined }, { release: release('e'), step: 'backup', reason: 'ECONNREFUSED', detail: 'ECONNREFUSED', at: undefined, facts: undefined });
   assert.doesNotMatch(JSON.stringify(failed), /pw-secret|127\.0\.0\.1/);
   // The day log on the data disk says the same before the service ever runs: the release, pg_dump's version, the stop.
   const [day] = await readdir(join(dataPath, 'logs'));
@@ -147,7 +149,11 @@ test('release.js migrates nothing when the backup fails, and prints no connectio
   assert.equal((await stat(join(dataPath, 'logs', day))).mode & 0o777, 0o600);
   const lines = (await readFile(join(dataPath, 'logs', day), 'utf8')).trim().split('\n');
   assert.ok(lines.every((line) => /^\d{4}-\d{2}-\d{2}T[\d:.]+Z start: /.test(line)), lines.join('\n'));
-  assert.deepEqual(lines.map((line) => line.replace(/^\S+ /, '')), [
+  const said = lines.map((line) => line.replace(/^\S+ /, ''));
+  const factsLine = said.findIndex((line) => line.startsWith('start: database tools tls: '));
+  assert.ok(factsLine > 0, 'the TLS facts are in the day log');
+  assert.match(said[factsLine].slice('start: database tools tls: '.length), FACTS_PATTERN);
+  assert.deepEqual(said.filter((_, i) => i !== factsLine), [
     `start: release ${'e'.repeat(16)} starting`,
     'start: pg_dump version 17',
     'start: Pre-migration backup failed (ECONNREFUSED); nothing was migrated',

@@ -8,6 +8,7 @@ import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
 import { preMigrationFailedKey, preMigrationMarkerKey } from './pre-migration-backup.js';
+import { FACTS_PATTERN } from './pg-tls-facts.js';
 
 
 const dataPath = '/mnt/archil';
@@ -384,6 +385,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       step: ['backup', 'migrate'].includes(f.step) ? f.step : null,
       reason: /^[A-Z][A-Z0-9_]{1,40}$/.test(String(f.reason)) ? f.reason : null,
       detail: typeof f.detail === 'string' && /^[\w ,.-]{1,80}$/.test(f.detail) ? f.detail : null,
+      facts: typeof f.facts === 'string' && FACTS_PATTERN.test(f.facts) ? f.facts : null,
       at: safeTime(f.at),
     }));
     // The service writes one log a day (start.js): the day the image was made and the next.

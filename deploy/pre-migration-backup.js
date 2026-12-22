@@ -167,14 +167,14 @@ export const failureCode = (error) => [error?.reason, error?.code].find((c) => C
  * marker, holding only the step, a code and a detail from fixed lists (hosting-reason.js). Never a message, an address
  * or SQL. A later backup for the release replaces the folder, and with it this file.
  */
-export async function recordStartFailure({ dataPath, release, step, error, clock = Date.now }) {
+export async function recordStartFailure({ dataPath, release, step, error, facts = null, clock = Date.now }) {
   if (!['backup', 'migrate'].includes(step)) throw new Error('Unknown start step');
   const directory = join(dataPath, BACKUPS_FOLDER);
   const folder = join(directory, preMigrationFolder(release));
   await mkdir(folder, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700);
   await chmod(folder, 0o700);
-  const failed = { release, step, reason: failureCode(error), detail: failureDetail(error), at: new Date(clock()).toISOString() };
+  const failed = { release, step, reason: failureCode(error), detail: failureDetail(error), ...(typeof facts === 'string' ? { facts } : {}), at: new Date(clock()).toISOString() };
   const staged = join(folder, `.failed-${randomBytes(6).toString('hex')}`);
   try {
     await writeFile(staged, JSON.stringify(failed), { flag: 'wx', mode: 0o600 });

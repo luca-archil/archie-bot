@@ -55,9 +55,13 @@ if (entry === 'start') {
     const { failureDetail } = await import('./hosting-reason.js');
     const { migrateOnStart } = await import('./migrate-on-start.js');
     const { toolMajor } = await import('./pg-tools.js');
+    const { pgTlsFacts } = await import('./pg-tls-facts.js');
     const { dirname } = await import('node:path');
     const dumpMajor = await toolMajor('pg_dump').catch((error) => { log(`start: pg_dump version unknown (${failureCode(error)})`); return null; });
     if (dumpMajor) log(`start: pg_dump version ${dumpMajor}`);
+    // Fixed words about the TLS the database tools run in, kept with a backup failure (pg-tls-facts.js): never a name or text.
+    const facts = await pgTlsFacts({ databaseUrl: process.env.DATABASE_URL }).catch(() => 'unavailable');
+    log(`start: database tools tls: ${facts}`);
     // A backup first, inside Archil, when migrations are pending; if it fails, nothing is migrated (pre-migration-backup.js).
     const vaultPath = process.env.ARCHIE_VAULT_FILE;
     const dataPath = vaultPath && dirname(vaultPath);
@@ -65,7 +69,7 @@ if (entry === 'start') {
     const stopped = async (step, error, what) => {
       const code = failureCode(error);
       const detail = [failureDetail(error)].find((d) => d && d !== code);
-      if (dataPath) await recordStartFailure({ dataPath, release, step, error }).catch(() => log('start: failed.json not written'));
+      if (dataPath) await recordStartFailure({ dataPath, release, step, error, facts }).catch(() => log('start: failed.json not written'));
       // No cause on purpose: Node prints an error's cause, which can repeat the connection string.
       const stop = new Error(`${what} (${code}${detail ? `, ${detail}` : ''})${step === 'backup' ? '; nothing was migrated' : ''}`);
       log(`start: ${stop.message}`);
