@@ -7,14 +7,22 @@ if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry
 // file that is not complete and valid, or a probe stops; only a rehearsal that says ARCHIE_SETTINGS=env keeps its own environment.
 if (!prep && entry === 'start') {
   try { (await import('./live-settings.js')).prepareEnv(process.env); } catch (error) {
-    console.error(`start: stopped before serving (${error?.code === 'LIVE_SETTINGS' ? error.message : 'ERROR'})`);
-    throw error;
+    throw await stoppedEarly(error?.code === 'LIVE_SETTINGS' ? error.message : 'ERROR');
   }
+}
+// A start that stops before its log below is open still says why in the day log, which is all the operator can read. Codes and fixed words only.
+// Returns the error to stop with. It has no cause on purpose: Node prints one, and it can name a path.
+async function stoppedEarly(why) {
+  const line = `start: stopped before serving (${why})`;
+  console.error(line);
+  const { earlyLine } = await import('./disk-log.js');
+  if (!await earlyLine(process.env.ARCHIE_LOG_DIR, line)) console.error('start: that line is not in the day log');
+  return new Error(line);
 }
 // The image starts as root. With separate users the disks get their owners and modes now, and the backup and migrations run
 // as the worker's user (they need the data disk and the database, nothing else); the launcher then starts the three
 // programs, each as its own user. Without them everything runs as the image's user, as it always did. Never as root.
-const { isolated, prepare, drop, ownTree, USERS } = await import('./isolate.js');
+const { isolated, prepare, drop, dropToImageUser, ownTree, USERS } = await import('./isolate.js');
 const separate = isolated(process.env);
 // The rule-5 probe (deploy/probe-isolation.js): on a rehearsal only, as root, before anything else. It logs check names and
 // PASS or FAIL, then the process ends: zero when every check passed, non-zero otherwise. Nothing else of the service starts.
@@ -37,8 +45,15 @@ if (!prep && entry === 'start' && process.env.ARCHIE_PROBE !== undefined) {
   await new Promise(() => {});
 }
 if (!prep && process.getuid?.() === 0) {
-  if (entry === 'start' && separate) await prepare({ env: process.env });
-  else await drop(USERS.node);
+  try {
+    if (entry === 'start' && separate) await prepare({ env: process.env });
+    else if (entry === 'start') await dropToImageUser({ env: process.env });
+    else await drop(USERS.node);
+  } catch (error) {
+    if (entry !== 'start') throw error;
+    const why = `preparing the disk or giving up root: ${/^[A-Z][A-Z0-9_]{1,40}$/.test(String(error?.code)) ? error.code : 'ERROR'}`;
+    throw await stoppedEarly(why);
+  }
 }
 if (entry === 'start') {
   // From its first line, a start writes to the data disk's day log as well as the console, so a start that stops
