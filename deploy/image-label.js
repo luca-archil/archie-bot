@@ -55,5 +55,11 @@ export async function checkImageSettings(cfg, options) {
       ? 'The selected image carries no release settings label (an image from before the release settings file)'
       : 'The selected image carries another release settings file than the plan\'s');
   }
+  requireLogins(labels);
+}
+
+/** Refuse unless the image says that it gives each program its own database login. */
+export async function checkImageLogins(source, options) { requireLogins(await readImageLabels(source, options)); }
+function requireLogins(labels) {
   if (labels[LOGINS_LABEL] !== 'program') throw new HostingRefusal('LOGINS_MISSING', {}, 'The selected image would run its programs on the admin database login');
 }

@@ -112,7 +112,9 @@ async function fixture(t) {
   };
   // Test-mode services carry the rehearsal marker, as the operator's create gives them (unless a test says it has none).
   let legacy = false;
+  const unlabelled = new Set();
   const makeBare = () => createArchilDeployment({
+    checkLogins: async (source) => { if (unlabelled.has(source)) throw new HostingRefusal('LOGINS_MISSING'); },
     resources, record: {
       read: record.read,
       async write(value) {
@@ -150,7 +152,7 @@ async function fixture(t) {
     return { ...deployment, create: (options) => deployment.create(options.releaseRevision === undefined && !legacy ? { ...options, env: { ...options.env, ARCHIE_SETTINGS: 'env' } } : options) };
   };
   return { make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
-    healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
+    unlabelled, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
 test('creation resumes from recorded IDs and keeps keeper settings and the record free of secrets', async (t) => {
@@ -323,7 +325,14 @@ test('login floor: a failed first switch goes back to the recorded image from be
   f.healthy(image('c'));
   await update('c');
   assert.equal((await f.record.read()).programLogins, image('c'));
-  // An image that does not say so is not kept, even when it is healthy.
+  // An image without the label is neither imported nor started.
+  f.unlabelled.add(image('d'));
+  const before = [f.updates.length, f.calls.length];
+  await assert.rejects(update('d'), { reason: 'LOGINS_MISSING' });
+  assert.deepEqual([f.updates.length, f.calls.length], before);
+  assert.equal((await f.record.read()).replacementImage, undefined);
+  f.unlabelled.clear();
+  // One with the label whose start does not say so is not kept, even when it is healthy.
   f.healthy(null);
   f.markerLogins(undefined);
   await assert.rejects(update('d'), { reason: 'LOGINS_MISSING' });

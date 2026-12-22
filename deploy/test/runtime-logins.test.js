@@ -260,7 +260,8 @@ test('the admin password is found under any name and in every form the address c
 
 test('an admin login given anywhere but in the address itself is refused, without repeating it', () => {
   checkAdminForm({ DATABASE_URL: 'postgresql://boss:made-up@h/d?sslmode=require' });
-  for (const env of [{ DATABASE_URL: 'postgresql://boss@h/d?password=made-up' }, { DATABASE_URL: 'postgresql://h/d?user=boss' }, { DATABASE_URL: 'postgresql://boss@h/d', PGPASSWORD: 'made-up' }, { DATABASE_URL: 'made-up' }, {}]) {
+  checkAdminForm({ DATABASE_URL: 'postgresql://boss@h/d' });
+  for (const env of [{ DATABASE_URL: 'postgresql://boss@h/d', NODE_ENV: 'production' }, { DATABASE_URL: 'postgresql://boss@h/d?password=made-up' }, { DATABASE_URL: 'postgresql://h/d?user=boss' }, { DATABASE_URL: 'postgresql://boss@h/d', PGPASSWORD: 'made-up' }, { DATABASE_URL: 'made-up' }, {}]) {
     assert.throws(() => checkAdminForm(env), (error) => error.code === 'ADMIN_LOGIN_FORM' && !/made-up/.test(error.message));
   }
 });

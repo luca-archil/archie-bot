@@ -12,11 +12,11 @@ export function adminSecrets(adminUrl) {
   return [...new Set([...written, decodeURIComponent(url.password), ...url.searchParams.getAll('password')])].filter(Boolean);
 }
 
-/** Refuses an admin login given in any way but in the address itself: the programs' addresses are made from it, and only that is looked for. */
+/** Refuses an admin login given in any way but in the address itself (one without a password is for local tests only): the programs' addresses are made from it, and only that is looked for. */
 export function checkAdminForm(env) {
   let url;
   try { url = new URL(env.DATABASE_URL); } catch { /* refused below, without its text */ }
-  if (!url || ['user', 'password', 'passfile', 'service'].some((name) => url.searchParams.has(name)) || (!url.password && env.PGPASSWORD)) {
+  if (!url || ['user', 'password', 'passfile', 'service'].some((name) => url.searchParams.has(name)) || (!url.password && (env.PGPASSWORD || env.NODE_ENV === 'production'))) {
     throw Object.assign(new Error('DATABASE_URL must hold the admin login as user:password@host'), { code: 'ADMIN_LOGIN_FORM' });
   }
 }

@@ -196,9 +196,10 @@ jobs:
         # On one disk and database: separate users off, on, off again. The server asks for passwords (SCRAM) and logs every statement.
         run: |
           set -euo pipefail
-          network=archie-login-check; db=archie-login-db; disk=$(mktemp -d)
-          trap 'docker rm -f "$db" app >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; sudo rm -rf "$disk"' EXIT
+          network=archie-login-check; db=archie-login-db; disk=$(mktemp -d); logs=$(mktemp -d)
+          trap 'docker rm -f "$db" app >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; sudo rm -rf "$disk" "$logs"' EXIT
           fail() { echo "FAIL: $1"; docker logs app 2>&1 | tail -40; exit 1; }
+          absent() { local looked=0; grep -q "$1" "$2" || looked=$?; [ $looked = 1 ]; } # a file that cannot be read is not a clean one
           docker network create "$network" >/dev/null
           docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=admin-fixture public.ecr.aws/docker/library/postgres:17 -c log_statement=all \
             -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key >/dev/null
@@ -269,24 +270,26 @@ jobs:
             # The launcher's own user can signal it, so this one arrives.
             as "$launcher_user" 'kill -USR1 1' || fail 'the signal did not reach the launcher'
             sleep 1
-            ! docker logs app 2>&1 | grep -q 'Debugger listening' || fail "the launcher's debugger opened"
+            # Logs are saved first and searched after: grep -q leaves a pipe early, which then counts as a failure.
+            docker logs app >"$logs/app" 2>&1
+            absent 'Debugger listening' "$logs/app" || fail "the launcher's debugger opened"
             curl -fsS --max-time 5 "http://$address/healthz" >/dev/null || fail 'the service stopped when it was signalled'
             # No program was left a connection of the launcher's.
             sockets() { sudo find "/proc/$1/fd" -lname 'socket:*' -printf '%l\n' | sort -u; }
             for pid in $(pgrep -P "$launcher"); do
               [ -z "$(comm -12 <(sockets "$launcher") <(sockets "$pid"))" ] || fail 'a program holds a connection of the launcher'
             done
-            [ $users = on ] || docker logs app 2>&1 | grep -q 'start: the admin database login cannot be read' || fail 'the start did not check the admin login itself'
+            [ $users = on ] || grep -q 'start: the admin database login cannot be read' "$logs/app" || fail 'the start did not check the admin login itself'
             # No password in any log or on the disk, and no verifier in the server's log.
             # grep ends with 1 when it finds nothing, which is what is wanted, and with 2 when it could not look.
             passwords=$(grep . <<<"$passwords")
             looked=0; kept=$(sudo grep -rlaFf - "$disk" <<<"$passwords") || looked=$?
             [ $looked = 1 ] || fail "the disk holds a password, or could not be read ($looked): $kept"
-            { docker logs app; docker logs "$db"; } >/tmp/said 2>&1
-            looked=0; grep -qFf - /tmp/said <<<"$passwords" || looked=$?
+            docker logs app >"$logs/app" 2>&1; docker logs "$db" >"$logs/db" 2>&1
+            looked=0; grep -qFf - "$logs/app" "$logs/db" <<<"$passwords" || looked=$?
             [ $looked = 1 ] || fail "a password was printed, or the logs could not be read ($looked)"
-            docker logs "$db" 2>&1 | grep -q 'statement: ' || fail 'control: the server logs no statements'
-            ! docker logs "$db" 2>&1 | grep -q 'SCRAM-SHA-256' || fail "a verifier is in the server's log"
+            grep -q 'statement: ' "$logs/db" || fail 'control: the server logs no statements'
+            absent 'SCRAM-SHA-256' "$logs/db" || fail "a verifier is in the server's log"
             docker stop -t 20 app >/dev/null; docker rm app >/dev/null
           done
           echo 'ok: three programs on their own logins, separate users off, on and off again'

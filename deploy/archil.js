@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { PRE_LOADER_HOST_IMAGES, fallbackLogins, separateUsersEnv } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
+import { checkImageLogins } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
@@ -64,7 +65,7 @@ const imageRef = (source) => {
   return source;
 };
 
-export function createArchilDeployment({ resources, record, maintenance, checkHealth, region }) {
+export function createArchilDeployment({ resources, record, maintenance, checkHealth, region, checkLogins = checkImageLogins }) {
   async function state() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
@@ -190,6 +191,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (pinned === value.source && !value.replacementImage) return;
     if (migrationPolicy !== 'backward-compatible') throw new Error('Image rollback requires backward-compatible migrations');
     if (value.replacementSource && pinned !== value.replacementSource) throw new Error('Finish the recorded update before selecting another image');
+    // After the first switch no image without a login per program may run, not even until its marker is read: asked of the registry
+    // before the image is imported, in a rehearsal without a release file too.
+    if (value.programLogins !== undefined) await checkLogins(pinned);
     const data = await getDisk(value, 'data');
     const app = await getService(value, 'app');
     const origin = endpoint(app);

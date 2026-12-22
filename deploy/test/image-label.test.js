@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { checkImageSettings, LOGINS_LABEL, readImageSettingsHash, SETTINGS_LABEL } from '../image-label.js';
+import { checkImageLogins, checkImageSettings, LOGINS_LABEL, readImageSettingsHash, SETTINGS_LABEL } from '../image-label.js';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const hash = 'a'.repeat(64);
@@ -57,4 +57,13 @@ test('the plan\'s file hash must equal the image\'s label; no label (an older im
   // Test mode and health-only plans carry no release file: nothing to compare, no network.
   await checkImageSettings({ source: r.source }, { fetchImpl: async () => assert.fail('no call') });
   await checkImageSettings({ releaseSettings: hash, healthOnly: true, source: r.source }, { fetchImpl: async () => assert.fail('no call') });
+});
+
+test('the login label alone is read the same way, with no release file', async () => {
+  const good = registry({ label: null });
+  await checkImageLogins(good.source, { fetchImpl: good.fetchImpl });
+  const old = registry({ label: null, logins: null });
+  await assert.rejects(checkImageLogins(old.source, { fetchImpl: old.fetchImpl }), { reason: 'LOGINS_MISSING' });
+  const down = registry({ status: 500 });
+  await assert.rejects(checkImageLogins(down.source, { fetchImpl: down.fetchImpl }), { reason: 'IMAGE_LABEL' });
 });
