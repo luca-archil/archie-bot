@@ -1,7 +1,7 @@
 // A backup of the database and vault taken inside the service, before it applies pending migrations.
-// The operator can't open a Postgres connection from its own machine (its outbound path passes only HTTP and TLS
-// traffic, and Postgres opens with plain bytes), but the service always reaches its own database. So a release no
-// longer backs up and migrates from outside: the new image does it here, at start, before migrate-on-start.js.
+// The operator reaches Postgres only over direct TLS (its outbound path passes HTTP and TLS, and Postgres usually opens with plain
+// bytes), but the service always reaches its own database. So a release does not back up and migrate from outside: the new image
+// does it here, at start, before migrate-on-start.js.
 //
 // Where: the data disk, the only disk the service mounts, under backups/pre-<release prefix>/. It guards against a bad
 // migration, not against losing the disk. Unsealed, like the database itself to anyone holding the Archil key.

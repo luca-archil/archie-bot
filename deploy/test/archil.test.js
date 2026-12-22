@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { checkPreMigrationMarker, createArchilDeployment, deploymentRecord } from '../archil.js';
 import { preMigrationMarkerKey } from '../pre-migration-backup.js';
 import { psqlEnv } from '../pg-tools.js';
-import { HostingRefusal, describeFailure } from '../hosting-reason.js';
+import { HostingRefusal, describeFailure, describeFallback } from '../hosting-reason.js';
+import { holdForCapture } from '../rehearsal-hold.js';
 import { PRE_LOADER_HOST_IMAGES } from '../archil-plan.js';
 
 const image = (digit) => `ghcr.io/example/archie@sha256:${digit.repeat(64)}`;
@@ -113,7 +114,19 @@ async function fixture(t) {
   // Test-mode services carry the rehearsal marker, as the operator's create gives them (unless a test says it has none).
   let legacy = false;
   const unlabelled = new Set();
+  // The database side of a first switch (switch-logins.js); its own tests are in switch-logins.test.js.
+  const place = { system: '1', oid: '5', name: 'archie', schema: 'public' };
+  const loginCalls = [];
+  const loginFail = {};
+  const logins = Object.fromEntries(['inspect', 'confirm', 'end', 'lateStart'].map((name) => [name, async (given) => {
+    loginCalls.push({ name, ...given, image: services.get('svc-archie').imageId, recorded: (await record.read()).loginSwitch });
+    if (loginFail[name]) throw Object.assign(new Error('stand-in'), { code: loginFail[name] });
+    return { inspect: place, confirm: { sessions: { gateway: 0, web: 1, worker: 2 } } }[name] ?? { ended: 3 };
+  }]));
+  const holds = [];
+  let refuseWrite;
   const makeBare = () => createArchilDeployment({
+    logins, wakeWeb: async () => {}, hold: async (given) => { holds.push({ ...given, image: services.get('svc-archie').imageId }); },
     checkLogins: async (source) => { if (unlabelled.has(source)) throw new HostingRefusal('LOGINS_MISSING'); },
     resources, record: {
       read: record.read,
@@ -122,12 +135,13 @@ async function fixture(t) {
           failRestoreRecord = false;
           throw new Error('stand-in record write failure');
         }
+        if (refuseWrite?.(value)) throw new Error('stand-in record write failure');
         await record.write(value);
       },
     }, maintenance, region: 'aws-us-west-2',
     checkHealth: async (origin, expectedRelease) => {
       const service = [...services.values()].find(({ hostname }) => `https://${hostname}` === origin);
-      const serving = staleRelease && origin === 'https://archie.example.com' ? staleRelease : service.command.at(-1);
+      const serving = staleRelease && origin === 'https://archie.example.com' ? staleRelease : service.command[3];
       checks.push({ expectedRelease, serving });
       const ok = serving === expectedRelease && (!healthyImage || service.imageId === healthyImage);
       // The image's start step (pre-migration-backup.js) leaves its marker on the data disk before it serves.
@@ -151,7 +165,7 @@ async function fixture(t) {
     const deployment = makeBare();
     return { ...deployment, create: (options) => deployment.create(options.releaseRevision === undefined && !legacy ? { ...options, env: { ...options.env, ARCHIE_SETTINGS: 'env' } } : options) };
   };
-  return { make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
+  return { failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
     unlabelled, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
@@ -203,7 +217,7 @@ test('an unclear create answer is recorded and never makes a second disk', async
   assert.deepEqual(f.calls, ['disk:archie-data']);
 });
 
-test('update never connects to the database, leaves service settings intact, and rolls back an unhealthy image', async (t) => {
+test('update leaves service settings intact, and rolls back an unhealthy image', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false });
   assert.equal(f.services.has('svc-archie-keeper'), false);
@@ -485,4 +499,246 @@ test('Archil database tools never connect unencrypted to another machine', () =>
       (err) => /unencrypted/.test(err.message) && !err.message.includes('stand-in-secret'));
   }
   assert.equal(psqlEnv('postgresql://fixture@127.0.0.1/archie').PGSSLMODE, 'prefer');
+});
+
+// A service from before a login per program, about to get its first one.
+async function firstSwitch(t) {
+  const f = await fixture(t);
+  f.markerLogins(undefined);
+  await f.make().create({ source: image('a'), keeper: false });
+  f.markerLogins('program');
+  const update = (digit = 'b', more = {}) => f.make().update({ mode: 'test', source: image(digit), migrationPolicy: 'backward-compatible', ...more });
+  return { ...f, update, names: () => f.loginCalls.map(({ name }) => name), app: () => f.services.get('svc-archie') };
+}
+
+test('first switch: refused before anything changes when the database cannot be reached or holds logins nobody accounts for', async (t) => {
+  const f = await firstSwitch(t);
+  for (const [code, reason] of [['ECONNREFUSED', 'DB_CONNECT'], ['LOGINS_UNCLEAR', 'LOGINS_UNCLEAR'], ['DATABASE_CHANGED', 'DATABASE_CHECK']]) {
+    f.loginFail.inspect = code;
+    const before = [f.updates.length, f.calls.length, JSON.stringify(await f.record.read())];
+    await assert.rejects(f.update(), { reason });
+    assert.deepEqual([f.updates.length, f.calls.length, JSON.stringify(await f.record.read())], before);
+  }
+});
+
+test('first switch: the attempt is recorded before the image starts with it, stays with that image, and leaves with the next one', async (t) => {
+  const f = await firstSwitch(t);
+  await f.update();
+  assert.deepEqual(f.names(), ['inspect', 'confirm']);
+  const { attempt, recorded } = f.loginCalls[1];
+  assert.match(attempt, /^[0-9a-f]{32}$/);
+  assert.equal(recorded.state, 'open');
+  assert.equal(recorded.attempt, attempt);
+  assert.equal(f.app().command[4], attempt);
+  const after = await f.record.read();
+  assert.equal(after.launchAttempt, attempt);
+  assert.equal(after.loginSwitch, undefined);
+  // A failed later update goes back to that image with the same command, and needs no clean-up: that image ends the others' logins itself.
+  f.healthy(image('b'));
+  await assert.rejects(f.update('c'), (error) => error.fallback === undefined && /old image was restored/.test(error.message));
+  assert.equal(f.app().command[4], attempt);
+  f.healthy(null);
+  await f.update('c');
+  assert.equal(f.app().command.length, 4);
+  assert.equal((await f.record.read()).launchAttempt, undefined);
+  assert.deepEqual(f.names(), ['inspect', 'confirm']);
+});
+
+test('first switch that fails: its logins are ended and that is recorded while the new image is still there, then the old one starts', async (t) => {
+  const f = await firstSwitch(t);
+  f.healthy(image('a'));
+  let fallback;
+  await assert.rejects(f.update(), (error) => { fallback = error.fallback; return error.reason === 'READY_TIMEOUT'; });
+  assert.deepEqual(f.names(), ['inspect', 'end']);
+  const [, end] = f.loginCalls;
+  assert.equal(end.image, image('b'), 'ended before the old image starts');
+  assert.equal(end.recorded.state, 'ending', 'and written down first');
+  assert.equal(end.recorded.attempt, end.attempt);
+  assert.deepEqual(end.place, { system: '1', oid: '5', name: 'archie', schema: 'public' });
+  assert.equal(fallback.complete, true);
+  assert.match(describeFallback({ fallback }), new RegExp(`^fallback complete: 3 logins ended, 0 can sign in, 0 sessions; old image healthy\\. .*attempt ${end.attempt}$`));
+  assert.equal(f.app().imageId, image('a'));
+  assert.equal(f.app().command.length, 4, 'the old image gets its own command');
+  const after = await f.record.read();
+  assert.equal(after.loginSwitch, undefined);
+  assert.equal(after.endedSwitches.length, 1);
+  assert.equal(after.endedSwitches[0].attempt, end.attempt);
+  // Every step of the next switch is told which attempts the sealed record says were ended.
+  const earlier = f.loginCalls.length;
+  await f.update().catch(() => {});
+  assert.ok(f.loginCalls.length > earlier + 1);
+  for (const call of f.loginCalls.slice(earlier)) assert.deepEqual(call.settled, [end.attempt], call.name);
+  // A new try is a new attempt.
+  f.healthy(null);
+  await f.update();
+  assert.notEqual(f.loginCalls.at(-1).attempt, end.attempt);
+});
+
+test('first switch whose clean-up fails: the old image comes back, the attempt stays recorded, and it is settled before another switch', async (t) => {
+  const f = await firstSwitch(t);
+  f.healthy(image('a'));
+  f.loginFail.end = 'LOGIN_SESSIONS';
+  let fallback;
+  await assert.rejects(f.update(), (error) => { fallback = error.fallback; return error.reason === 'READY_TIMEOUT'; });
+  assert.match(describeFallback({ fallback }), /^FALLBACK INCOMPLETE: logins not confirmed ended \(LOGIN_SESSIONS\); old image healthy\./);
+  assert.equal(f.app().imageId, image('a'));
+  const { attempt } = (await f.record.read()).loginSwitch;
+  assert.equal((await f.record.read()).loginSwitch.state, 'ending');
+  // Another switch, and clearing it, both refuse while it cannot be confirmed; the service is not touched.
+  f.healthy(null);
+  const writes = f.updates.length;
+  await assert.rejects(f.update('c'), { reason: 'FALLBACK_INCOMPLETE' });
+  await assert.rejects(f.make().clearPending(), (error) => error.reason === 'FALLBACK_INCOMPLETE' && /^FALLBACK INCOMPLETE: .*; old image not touched\./.test(describeFallback(error)));
+  assert.equal(f.updates.length, writes);
+  assert.equal((await f.record.read()).loginSwitch.attempt, attempt);
+  // It can be settled alone, or by the next switch.
+  delete f.loginFail.end;
+  const { cleared } = await f.make().clearPending();
+  assert.equal(cleared.attempt, attempt);
+  assert.equal(f.updates.length, writes);
+  assert.equal((await f.record.read()).loginSwitch, undefined);
+  await f.update('c');
+  assert.equal(f.app().imageId, image('c'));
+});
+
+test('a run that stopped on the way back is finished by the next one, which never takes the rejected image after all', async (t) => {
+  const f = await firstSwitch(t);
+  f.healthy(image('a'));
+  f.loginFail.end = 'TIMEOUT';
+  await assert.rejects(f.update());
+  // As it was between ending the logins and starting the old image, or, with 'open', when not even the rejection could be written down.
+  const value = await f.record.read();
+  for (const state of ['ending', 'ended', 'open']) {
+    await f.record.write({ ...value, replacementImage: image('b'), replacementSource: image('b'), loginSwitch: { ...value.loginSwitch, state, ...(state === 'open' ? { step: undefined } : {}) } });
+    Object.assign(f.app(), { imageId: image('b') });
+    f.healthy(null);
+    delete f.loginFail.end;
+    await assert.rejects(f.update(), (error) => error.reason === (state === 'open' ? 'SWITCH_INTERRUPTED' : 'READY_TIMEOUT') && error.fallback.complete);
+    assert.equal(f.app().imageId, image('a'));
+    assert.equal((await f.record.read()).replacementImage, undefined);
+  }
+  // The new image runs, and the record knows no attempt for it: nobody could tell its logins apart.
+  await f.record.write({ ...(await f.record.read()), replacementImage: image('b'), replacementSource: image('b') });
+  Object.assign(f.app(), { imageId: image('b') });
+  await assert.rejects(f.update(), { reason: 'PENDING_OPERATION' });
+});
+
+test('the old image comes back even when the record cannot be written, and that is not called complete', async (t) => {
+  const f = await firstSwitch(t);
+  f.healthy(image('a'));
+  f.failWrites((value) => ['ending', 'ended'].includes(value.loginSwitch?.state) && value.replacementImage);
+  let fallback;
+  await assert.rejects(f.update(), (error) => { fallback = error.fallback; return true; });
+  assert.equal(fallback.complete, false);
+  assert.equal(fallback.reason, 'RECORD_WRITE');
+  assert.equal(f.app().imageId, image('a'));
+});
+
+test('rehearsed failure: held while healthy, always rejected, and a late start of it is tried; unreachable leaves it incomplete', async (t) => {
+  const f = await firstSwitch(t);
+  let fallback;
+  const caught = (error) => { fallback = error.fallback; return error.reason === 'REHEARSED_FAILURE'; };
+  await assert.rejects(f.update('b', { rehearseFailure: 'after-ready' }), caught);
+  assert.deepEqual(f.names(), ['inspect', 'confirm', 'end', 'lateStart']);
+  assert.deepEqual(f.holds, [{ attempt: f.loginCalls[1].attempt, sessions: { gateway: 0, web: 1, worker: 2 }, image: image('b') }]);
+  assert.equal(f.loginCalls[3].image, image('a'), 'the late start is tried once the old image serves');
+  assert.match(describeFallback({ fallback }), /^fallback complete: .*late start refused/);
+  f.loginFail.lateStart = 'LATE_START';
+  await assert.rejects(f.update('b', { rehearseFailure: 'after-ready' }), caught);
+  assert.match(describeFallback({ fallback }), /^FALLBACK INCOMPLETE: logins not confirmed ended \(LATE_START\); old image healthy/);
+  assert.equal((await f.record.read()).loginSwitch.state, 'ending', 'it may have left logins, so the attempt is still open work');
+  delete f.loginFail.lateStart;
+  await f.make().clearPending();
+  f.loginFail.end = 'ECONNREFUSED';
+  await assert.rejects(f.update('b', { rehearseFailure: 'cleanup-unreachable' }), caught);
+  assert.match(f.loginCalls.at(-1).databaseUrl, /127\.0\.0\.1:1/);
+  assert.match(describeFallback({ fallback }), /^FALLBACK INCOMPLETE/);
+  assert.equal(f.app().imageId, image('a'));
+  delete f.loginFail.end;
+  // Never live, never unknown, never after the first switch.
+  const before = f.updates.length;
+  await assert.rejects(f.update('b', { mode: 'live', rehearseFailure: 'after-ready' }), { reason: 'REHEARSAL' });
+  await assert.rejects(f.update('b', { rehearseFailure: 'other' }), { reason: 'REHEARSAL' });
+  await f.update('b');
+  const now = f.updates.length;
+  assert.equal(now, before + 1);
+  await assert.rejects(f.update('c', { rehearseFailure: 'after-ready' }), { reason: 'REHEARSAL' });
+  assert.equal(f.updates.length, now);
+});
+
+test('a rehearsal stopped during its hold is rejected by the next run, also when that one asks for no rehearsal', async (t) => {
+  const f = await firstSwitch(t);
+  // The operator dies while the healthy new image is held: nothing after the record of the attempt was written.
+  let atHold;
+  f.loginFail.end = 'TIMEOUT';
+  f.failWrites((value) => { if (value.loginSwitch?.state === 'ending') atHold ??= structuredClone(value); return false; });
+  await assert.rejects(f.update('b', { rehearseFailure: 'after-ready' }));
+  f.failWrites(undefined);
+  const { step, ...open } = atHold.loginSwitch;
+  assert.equal(step, 'REHEARSED_FAILURE');
+  assert.equal(open.rehearsal, 'after-ready');
+  await f.record.write({ ...atHold, loginSwitch: { ...open, state: 'open' } });
+  Object.assign(f.app(), { imageId: image('b') });
+  delete f.loginFail.end;
+  f.loginCalls.length = 0;
+  let fallback;
+  await assert.rejects(f.update('b'), (error) => { fallback = error.fallback; return error.reason === 'SWITCH_INTERRUPTED'; });
+  assert.deepEqual(f.names(), ['end', 'lateStart'], 'no confirm: it is not looked at again');
+  assert.equal(f.holds.length, 1);
+  assert.match(describeFallback({ fallback }), /^fallback complete: .*late start refused; old image healthy/);
+  const after = await f.record.read();
+  assert.equal(f.app().imageId, image('a'));
+  assert.equal(after.image, image('a'));
+  assert.equal(after.programLogins, undefined);
+  assert.equal(after.endedSwitches.at(-1).rehearsal, 'after-ready');
+});
+
+test('a switch interrupted while the new image runs is taken back even without the database or the registry; its attempt stays open', async (t) => {
+  for (const code of ['ECONNREFUSED', 'LOGINS_UNCLEAR', 'DATABASE_CHANGED']) {
+    const f = await firstSwitch(t);
+    f.healthy(image('a'));
+    f.loginFail.end = code;
+    await assert.rejects(f.update());
+    const value = await f.record.read();
+    const { step, ...open } = value.loginSwitch;
+    assert.equal(step, 'READY_TIMEOUT');
+    await f.record.write({ ...value, replacementImage: image('b'), replacementSource: image('b'), loginSwitch: { ...open, state: 'open' } });
+    Object.assign(f.app(), { imageId: image('b') });
+    f.healthy(null);
+    f.loginFail.inspect = code;
+    f.unlabelled.add(image('b'));
+    let fallback;
+    await assert.rejects(f.update(), (error) => { fallback = error.fallback; return error.reason === 'SWITCH_INTERRUPTED'; });
+    assert.match(describeFallback({ fallback }), new RegExp(`^FALLBACK INCOMPLETE: logins not confirmed ended \\(${code}\\); old image healthy`));
+    assert.equal(f.app().imageId, image('a'));
+    const after = await f.record.read();
+    assert.equal(after.loginSwitch.attempt, open.attempt);
+    assert.equal(after.replacementImage, undefined);
+  }
+});
+
+test('the logins ended but the old image did not come up: said apart, not called complete, and finished by the next run', async (t) => {
+  const f = await firstSwitch(t);
+  f.healthy('none of them');
+  const error = await f.update().catch((e) => e);
+  assert.match(describeFallback(error), /^FALLBACK INCOMPLETE: 3 logins ended, 0 can sign in, 0 sessions; OLD IMAGE NOT CONFIRMED HEALTHY\./);
+  assert.equal((await f.record.read()).loginSwitch.state, 'ended');
+  f.healthy(image('a'));
+  await assert.rejects(f.update(), (e) => /^fallback complete: .*; old image healthy/.test(describeFallback(e)));
+  assert.equal((await f.record.read()).loginSwitch, undefined);
+});
+
+test('the hold ends on this attempt\'s id only, or at its limit', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'archie-hold-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'live.json.captured');
+  let clock = 0;
+  const go = () => holdForCapture({ file, attempt: 'a'.repeat(32), limitMs: 10, everyMs: 1, now: () => clock, sleep: async () => { clock += 1; }, log: () => {} });
+  assert.equal(await go(), false);
+  await writeFile(file, 'b'.repeat(32));
+  clock = 0;
+  assert.equal(await go(), false);
+  await writeFile(file, `${'a'.repeat(32)}\n`);
+  clock = 0;
+  assert.equal(await go(), true);
 });

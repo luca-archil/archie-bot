@@ -6,7 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { Archil } from 'disk';
 import { postgres } from '@archildata/postgres';
 import { readReleaseSettings, withReleaseSettings } from './live-settings.js';
-import { readHostingSettings, authenticatedRecord, hostingPlan, confirmHostingPlan } from './archil-plan.js';
+import { readHostingSettings, authenticatedRecord, hostingPlan, confirmHostingPlan, takesSwitchBack } from './archil-plan.js';
 import { createDiskControl } from './archil-disk-control.js';
 import { createImageControl } from './archil-image-control.js';
 import { createHostingGuard } from './archil-guard.js';
@@ -66,13 +66,15 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       // An earlier operator may have died with a write piece still running: let it end before anything is sent.
       await fence.waitOut();
       const imageToDrop = action === 'clear-pending' && !state.pending && state.entries?.replacementImage;
-      if (['clear-pending', 'adopt'].includes(action) ? !imageToDrop && !['app', 'keeper'].includes(state.pending)
+      const loginsToEnd = action === 'clear-pending' && !state.pending && state.loginSwitch;
+      if (['clear-pending', 'adopt'].includes(action) ? !imageToDrop && !loginsToEnd && !['app', 'keeper'].includes(state.pending)
         : state.pending && (state.pending !== pendingImage || !state.entries?.[state.pending])) {
         throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier create needs reconciliation');
       }
     }
     // The selected image must carry exactly the release file the plan shows, read from the registry by digest, before any write.
-    if (['create', 'update'].includes(action)) await checkImage(cfg);
+    // Only an update that takes an unfinished first switch back starts no selected image, and must work without the registry.
+    if (action === 'create' || (action === 'update' && !takesSwitchBack(state))) await checkImage(cfg);
     const archil = new Archil({
       region: cfg.region, apiKey: cfg.apiKey, timeout: 30,
       baseUrl: 'https://control.green.us-west-2.aws.prod.archil.com',

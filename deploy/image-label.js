@@ -6,8 +6,10 @@ import { createHash } from 'node:crypto';
 import { HostingRefusal } from './hosting-reason.js';
 
 export const SETTINGS_LABEL = 'org.archie.release-settings';
-// Set in the Dockerfile: this image gives each program its own database login (deploy/runtime-logins.js).
+// Set in the Dockerfile: this image gives each program its own database login (deploy/runtime-logins.js), and marks those logins with the
+// attempt the operator starts it for, so that a failed first switch can be cleaned up (switch-logins.js).
 export const LOGINS_LABEL = 'org.archie.database-logins';
+export const LOGINS_VALUE = 'program-attempt';
 const MANIFESTS = [
   'application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
   'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json',
@@ -61,5 +63,5 @@ export async function checkImageSettings(cfg, options) {
 /** Refuse unless the image says that it gives each program its own database login. */
 export async function checkImageLogins(source, options) { requireLogins(await readImageLabels(source, options)); }
 function requireLogins(labels) {
-  if (labels[LOGINS_LABEL] !== 'program') throw new HostingRefusal('LOGINS_MISSING', {}, 'The selected image would run its programs on the admin database login');
+  if (labels[LOGINS_LABEL] !== LOGINS_VALUE) throw new HostingRefusal('LOGINS_MISSING', {}, 'The selected image would run its programs on the admin database login');
 }

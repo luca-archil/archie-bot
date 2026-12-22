@@ -3,7 +3,8 @@ import { createMaintenance, vaultKeyRules } from './archil-maintenance.js';
 import { backupKeyOf, liveSecretNames, liveSecretProblem, serviceEnv } from './archil-plan.js';
 import { confirmedArgument, runHostingOperation } from './archil-operator.js';
 import { checkHealth } from './health-check.js';
-import { describeFailure } from './hosting-reason.js';
+import { describeFailure, describeFallback } from './hosting-reason.js';
+import { holdForCapture } from './rehearsal-hold.js';
 import { secretsFromForm, secretsFromTerminal } from './secret-input.js';
 
 async function main([command, settingsFile, recordFile, ...rest]) {
@@ -29,7 +30,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
     operate: async ({ guard, record, cfg }) => {
       const deployment = createArchilDeployment({
         resources: guard.deployment, record, maintenance: createMaintenance({ backupKey: backupKeyOf(cfg), vaultKey: cfg.env?.ARCHIE_VAULT_KEY }), checkHealth,
-        region: cfg.region,
+        region: cfg.region, hold: (seen) => holdForCapture({ file: `${recordFile}.captured`, ...seen }),
       });
       if (action === 'secrets') {
         // With a vault file, the typed key must open it, and no new one is offered; without one, any well-formed key.
@@ -53,5 +54,7 @@ main(process.argv.slice(2)).catch((error) => {
   console.error('Deployment refused or incomplete. Check the settings and confirmed plan before retrying.');
   // A code from a fixed list, never the message: messages can carry addresses or IDs.
   console.error(describeFailure(error));
+  const fallback = describeFallback(error);
+  if (fallback) console.error(fallback);
   process.exitCode = 1;
 });

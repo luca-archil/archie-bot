@@ -10,7 +10,9 @@ const SERVICES = { app: 'data', keeper: 'keeperDisk' };
 const BACKUP_MEMBER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\/(database\.dump|vault\.json|complete\.json)$/;
 // Reads only, on the data disk: a release's pre-migration marker or start failure, and a day's service log (diagnose).
 const DATA_READS = [/^backups\/pre-[a-f0-9]{16}\/(complete|failed)\.json$/, /^logs\/\d{4}-\d{2}-\d{2}\.log$/];
-const launchCommand = (command, entry) => Array.isArray(command) && command.length === 4
+// The fifth part, on an app only: the attempt of a first switch to a database login per program (switch-logins.js).
+const isAttempt = (value) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+const launchCommand = (command, entry) => Array.isArray(command) && (command.length === 4 || (command.length === 5 && entry === 'start' && isAttempt(command[4])))
   && command[0] === 'node' && command[1] === 'deploy/release.js' && command[2] === entry
   && typeof command[3] === 'string' && /^[a-f0-9]{64}$/.test(command[3]);
 const identifier = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
