@@ -70,6 +70,7 @@ test('stderr classes', () => {
     library: 'error while loading shared libraries: libpq.so.5: cannot open shared object file',
     'version-mismatch': 'pg_dump: error: aborting because of server version mismatch',
     'root-certificate': 'connection to server failed: root certificate file "system" does not exist',
+    handshake: 'connection to server failed: server closed the connection unexpectedly',
     tls: 'connection to server failed: SSL error: certificate verify failed',
     auth: 'connection to server failed: FATAL:  password authentication failed for user "x"',
     connect: 'connection to server at "10.0.0.1", port 5432 failed: Connection refused',
@@ -78,6 +79,7 @@ test('stderr classes', () => {
     other: 'something else entirely',
   };
   for (const [want, text] of Object.entries(cases)) assert.equal(stderrClass(text), want, text);
+  assert.equal(stderrClass('SSL SYSCALL error: EOF detected'), 'handshake', 'a handshake cut short names itself even though it says SSL');
 });
 
 test('pg tools get LD_LIBRARY_PATH when the operator sets it, and nothing else new', async (t) => {

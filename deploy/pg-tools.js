@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
-import { sslMode as tlsMode } from '@archie/db';
+import { isLocalDatabase, sslMode as tlsMode } from '@archie/db';
 
 export function psqlEnv(databaseUrl) {
   const url = new URL(databaseUrl);
@@ -9,6 +9,14 @@ export function psqlEnv(databaseUrl) {
   // Archil uses a publicly trusted certificate. libpq otherwise looks for a
   // per-user root.crt even inside the host image with system roots installed.
   const rootCert = url.searchParams.get('sslrootcert') ?? (sslMode === 'verify-full' ? 'system' : null);
+  // Archil's Postgres (port 443) answers only a TLS handshake that starts at once ("direct", libpq 17 and newer): with
+  // the classic SSLRequest first, it closes the connection. Every database on another machine therefore gets direct TLS,
+  // and nothing else: a URL that asks for plain negotiation is refused, never quietly followed. A local stand-in keeps
+  // libpq's default. An older libpq ignores the setting and fails to connect; it never falls back to plain text, since
+  // the sslmode above never allows it.
+  const remote = !isLocalDatabase(databaseUrl);
+  const negotiation = url.searchParams.get('sslnegotiation');
+  if (remote && negotiation !== null && negotiation !== 'direct') throw new Error('Database URL: sslnegotiation must be direct for another machine');
   return {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
@@ -20,7 +28,9 @@ export function psqlEnv(databaseUrl) {
     PGPASSWORD: decodeURIComponent(url.password),
     PGDATABASE: decodeURIComponent(url.pathname.slice(1)),
     PGSSLMODE: sslMode,
-    ...(url.searchParams.has('sslnegotiation') ? { PGSSLNEGOTIATION: url.searchParams.get('sslnegotiation') } : {}),
+    // libpq may try GSS encryption before TLS when the operator has Kerberos credentials: off for another machine, so
+    // the only way in is the TLS above.
+    ...(remote ? { PGSSLNEGOTIATION: 'direct', PGGSSENCMODE: 'disable' } : negotiation !== null ? { PGSSLNEGOTIATION: negotiation } : {}),
     ...(rootCert ? { PGSSLROOTCERT: rootCert } : {}),
   };
 }
@@ -44,6 +54,7 @@ const STDERR_CLASSES = [
   ['library', /symbol lookup error|undefined symbol|error while loading shared libraries/i],
   ['version-mismatch', /version mismatch/i],
   ['root-certificate', /root certificate/i],
+  ['handshake', /server closed the connection unexpectedly|EOF detected|SSL SYSCALL|wrong version number|unsupported protocol|alpn|no application protocol|tlsv1 alert|connection (?:was )?(?:closed|reset)/i],
   ['tls', /\bSSL\b|\bTLS\b|certificate/i],
   ['auth', /authentication failed|pg_hba\.conf|no password supplied/i],
   ['connect', /could not connect|connection refused|could not translate host name|timeout expired|timed out|network is unreachable|no route to host/i],

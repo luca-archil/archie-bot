@@ -91,6 +91,9 @@ How an update protects data, and what it does not:
 - The update needs a backup key and a backward-compatible migration policy. The service's start makes a **pre-migration
   backup** of an existing database, using the `pg_dump` bundled in the new service image, **before** it applies pending
   migrations. That happens after the controller has already switched the image.
+- Archil's Postgres accepts only direct TLS, so every database tool (`pg_dump`, `psql`, `pg_restore`) is started with
+  direct TLS for a database on another machine. An operator's own `pg_dump` or `psql` must be version 17 or newer: an
+  older one cannot do direct TLS and fails to connect. It never falls back to plain text.
 - That pre-migration copy lives on the data disk. It is **not** the same as a completed backup archive, which is the
   only thing `restore` accepts.
 - If the new start fails, the controller **tries** to put the old image and command back. That attempt, or its health
