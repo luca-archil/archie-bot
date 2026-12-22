@@ -4,11 +4,11 @@ import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { earlyLine } from '../disk-log.js';
-import { USERS, dropToImageUser, openOnDataDisk } from '../isolate.js';
+import { DATA_ROOT, USERS, dropToImageUser, openOnDataDisk } from '../isolate.js';
 
 const me = { uid: process.getuid(), gid: process.getgid(), groups: [] };
-// The temporary folder may be on the image's own disk, so the tests say which disk that is: none, or the folder's own.
-const onDisk = (path) => openOnDataDisk(path, { imageDisk: -1 });
+// The tests' data disk is the fixture's data folder.
+const within = (dir) => (path) => openOnDataDisk(path, { root: join(dir, 'data') });
 const pause = () => new Promise((resolve) => setTimeout(resolve, 20));
 const changed = (path) => lstatSync(path).ctimeMs;
 function disk(t) {
@@ -17,6 +17,7 @@ function disk(t) {
   mkdirSync(join(dir, 'data/backups/pre-a'), { recursive: true, mode: 0o700 });
   mkdirSync(join(dir, 'data/logs'), { mode: 0o700 });
   mkdirSync(join(dir, 'outside'));
+  mkdirSync(join(dir, 'data-2'));
   writeFileSync(join(dir, 'outside/file'), 'theirs');
   writeFileSync(join(dir, 'data/keys.json'), '{}', { mode: 0o600 });
   writeFileSync(join(dir, 'data/backups/pre-a/database.dump'), 'old', { mode: 0o600 });
@@ -29,48 +30,54 @@ test('without separate users, what an image that ran as root left on the disk is
   symlinkSync(join(dir, 'outside'), join(dir, 'data/link'));
   const [vault, dump] = [join(dir, 'data/keys.json'), join(dir, 'data/backups/pre-a/database.dump')];
   const [before, written, outside] = [changed(vault), statSync(dump).mtimeMs, changed(join(dir, 'outside'))];
+  const link = changed(join(dir, 'data/link'));
   await pause();
   const dropped = [];
-  await dropToImageUser({ env, to: me, openFolder: onDisk, giveUp: async (to) => { dropped.push(to, changed(vault) > before, changed(dump) > before); } });
+  await dropToImageUser({ env, to: me, openFolder: within(dir), giveUp: async (to) => { dropped.push(to, changed(vault) > before, changed(dump) > before); } });
   assert.deepEqual(dropped, [me, true, true], 'the files change hands first, then root is given up');
   assert.equal(statSync(vault).mode & 0o777, 0o600, 'modes stay');
   assert.deepEqual([statSync(dump).mtimeMs, readFileSync(dump, 'utf8')], [written, 'old'], 'an old backup is not rewritten');
   assert.equal(changed(join(dir, 'outside')), outside, 'a link is not followed');
+  assert.equal(changed(join(dir, 'data/link')), link, 'nor changed itself');
   if (process.getuid() !== 0) { // a file it may not hand over stops the start: root is not given up on a disk the service cannot use
-    await assert.rejects(dropToImageUser({ env, to: { uid: 0, gid: 0, groups: [] }, openFolder: onDisk, giveUp: () => assert.fail('must not go on') }), { code: 'EPERM' });
+    await assert.rejects(dropToImageUser({ env, to: { uid: 0, gid: 0, groups: [] }, openFolder: within(dir), giveUp: () => assert.fail('must not go on') }), { code: 'EPERM' });
   }
 });
 
-test('nothing off the data disk is handed over: a relative path, the whole file system, the image\'s own disk', async (t) => {
+test('nothing off the data disk is handed over: a relative path, the whole file system, another mounted disk, a folder next to it', async (t) => {
   const { dir, env } = disk(t);
   const before = changed(env.ARCHIE_VAULT_FILE);
   await pause();
-  const own = statSync(dir).dev;
   const given = [];
   const run = (vars, openFolder) => dropToImageUser({ env: vars, openFolder, giveUp: async (to) => given.push(to) });
-  await run({ ARCHIE_VAULT_FILE: 'keys.json', ARCHIE_LOG_DIR: 'logs' }, onDisk);
+  await run({ ARCHIE_VAULT_FILE: 'keys.json', ARCHIE_LOG_DIR: 'logs' }, within(dir));
   await run({ ARCHIE_VAULT_FILE: '/keys.json' });
-  await run(env, (path) => openOnDataDisk(path, { imageDisk: own }));
+  await run(env); // a real folder, but not under /mnt/archil
   assert.equal(changed(env.ARCHIE_VAULT_FILE), before);
   assert.deepEqual(given, [USERS.node, USERS.node, USERS.node], 'the start goes on as the image\'s user');
-  assert.equal(await openOnDataDisk(join(dir, 'missing/logs'), { imageDisk: -1 }), null);
+  const refused = [dir, join(dir, 'outside'), join(dir, 'data-2'), join(dir, 'data/../outside'), join(dir, 'data/missing/logs'), '/', '/proc', '/dev/shm'];
+  for (const path of refused) assert.equal(await within(dir)(path), null, path);
+  for (const path of ['/dev/shm', '/dev', '/proc', '/app', '/mnt', `${DATA_ROOT}-other`]) assert.equal(await openOnDataDisk(path), null, path);
+  const found = await within(dir)(join(dir, 'data/logs'));
+  assert.equal((await found.handle.stat()).ino, statSync(join(dir, 'data/logs')).ino);
+  await found.handle.close();
 });
 
 test('a link on the way to any configured folder, or a file with a second name, stops the hand-over', async (t) => {
   const { dir, env } = disk(t);
-  symlinkSync(join(dir, 'outside'), join(dir, 'way'));
+  symlinkSync(join(dir, 'outside'), join(dir, 'data/way'));
   mkdirSync(join(dir, 'outside/logs'));
   const before = changed(env.ARCHIE_VAULT_FILE);
   await pause();
   const giveUp = () => assert.fail('must not go on');
-  for (const ARCHIE_LOG_DIR of [join(dir, 'way'), join(dir, 'way/logs')]) {
-    await assert.rejects(dropToImageUser({ env: { ...env, ARCHIE_LOG_DIR }, to: me, openFolder: onDisk, giveUp }), (e) => ['ELOOP', 'ENOTDIR'].includes(e.code));
+  for (const ARCHIE_LOG_DIR of [join(dir, 'data/way'), join(dir, 'data/way/logs')]) {
+    await assert.rejects(dropToImageUser({ env: { ...env, ARCHIE_LOG_DIR }, to: me, openFolder: within(dir), giveUp }), (e) => ['ELOOP', 'ENOTDIR'].includes(e.code));
   }
   assert.equal(changed(env.ARCHIE_VAULT_FILE), before, 'every folder is checked before the first one changes');
   linkSync(join(dir, 'outside/file'), join(dir, 'data/backups/second-name'));
   const outside = changed(join(dir, 'outside/file'));
   await pause();
-  await assert.rejects(dropToImageUser({ env, to: me, openFolder: onDisk, giveUp }), { code: 'EMLINK' });
+  await assert.rejects(dropToImageUser({ env, to: me, openFolder: within(dir), giveUp }), { code: 'EMLINK' });
   assert.equal(changed(join(dir, 'outside/file')), outside);
 });
 
@@ -78,7 +85,7 @@ test('the line of a start that stops early goes only into a plain file in a log 
   const { dir, env } = disk(t);
   const logs = env.ARCHIE_LOG_DIR;
   const today = `${new Date().toISOString().slice(0, 10)}.log`;
-  const say = (folder, openFolder = onDisk) => earlyLine(folder, 'start: stopped', { openFolder });
+  const say = (folder, openFolder = within(dir)) => earlyLine(folder, 'start: stopped', { openFolder });
   writeFileSync(join(logs, '2020-01-01.log'), 'old');
   assert.equal(await say(logs), true);
   assert.match(readFileSync(join(logs, today), 'utf8'), /^\S+Z start: stopped\n$/);
@@ -95,7 +102,7 @@ test('the line of a start that stops early goes only into a plain file in a log 
   assert.equal(await say(logs), false, 'a day log with a second name');
   assert.equal(await say('logs'), false);
   assert.equal(await say(undefined), false);
-  assert.equal(await say(logs, (path) => openOnDataDisk(path, { imageDisk: statSync(dir).dev })), false, 'the image\'s own disk');
+  assert.equal(await say(logs, (path) => openOnDataDisk(path)), false, 'a real folder off the data disk');
   assert.deepEqual(readdirSync(join(dir, 'outside')).sort(), ['2020-01-01.log', 'file']);
   assert.equal(readFileSync(join(dir, 'outside/file'), 'utf8'), 'theirs');
 });

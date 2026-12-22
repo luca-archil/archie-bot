@@ -148,13 +148,19 @@ jobs:
           healthy earlier 'the earlier image did not start'
           vault earlier 0:0 "await vault.set('fixture', 'kept');"
           docker stop -t 20 earlier >/dev/null
-          # An older backup with a dump next to it: the only copy of its state, so only its owner may change.
-          older="$disk/backups/pre-bbbbbbbbbbbbbbbb"
-          sudo install -d -m 0700 "$older"; head -c 1000000 /dev/urandom | sudo tee "$older/database.dump" >/dev/null
-          echo '{"release":"'"$(printf 'b%.0s' {1..64})"'","pending":["0015"],"dump":true,"dumpBytes":1000000,"vault":false,"createdAt":"2026-12-01T00:00:00.000Z"}' | sudo tee "$older/complete.json" >/dev/null
-          sudo chmod 0600 "$older/database.dump" "$older/complete.json"
+          # Four old backups in all, as live had: the one just made (no dump) and three more. This start's own dump is the third, so the oldest goes.
+          older() { # folder letter, with a dump, date
+            local folder="$disk/backups/pre-$(printf "$1%.0s" {1..16})" bytes=0
+            sudo install -d -m 0700 "$folder"
+            if [ "$2" = true ]; then bytes=1000000; head -c "$bytes" /dev/urandom | sudo tee "$folder/database.dump" >/dev/null; sudo chmod 0600 "$folder/database.dump"; fi
+            echo '{"release":"'"$(printf "$1%.0s" {1..64})"'","pending":[],"dump":'"$2"',"dumpBytes":'"$bytes"',"vault":false,"createdAt":"'"$3"'T00:00:00.000Z"}' | sudo tee "$folder/complete.json" >/dev/null
+            sudo chmod 0600 "$folder/complete.json"
+          }
+          older d true 2026-11-01; older b true 2026-12-01; older e false 2026-12-01
+          folders() { sudo ls "$disk/backups" | cut -c5 | tr -d '\n'; }
+          [ "$(folders)" = abde ] || fail 'control: not the four old backups' earlier
           # Every old backup file and the vault: mode, size, time of the last write and content.
-          kept() { sudo sh -c "cd '$disk' && for f in \$(find backups/pre-aaaaaaaaaaaaaaaa backups/pre-bbbbbbbbbbbbbbbb keys.json | sort); do stat -c '%a %s %Y %n' \$f; [ -d \$f ] || sha256sum \$f; done"; }
+          kept() { sudo sh -c "cd '$disk' && for f in \$(find backups/pre-aaaaaaaaaaaaaaaa backups/pre-bbbbbbbbbbbbbbbb backups/pre-eeeeeeeeeeeeeeee keys.json | sort); do stat -c '%a %s %Y %n' \$f; [ -d \$f ] || sha256sum \$f; done"; }
           asleft=$(kept)
           [ "$(version)" = 0015 ] || fail 'the earlier image is not at 0015' earlier
           owners
@@ -171,6 +177,7 @@ jobs:
           owners
           [ -z "$(sudo find "$disk" ! -uid 1000)" ] || fail 'something on the disk is still not the image user'"'"'s' app
           [ "$(kept)" = "$asleft" ] || { diff <(echo "$asleft") <(kept) || true; fail 'an old backup or the vault changed beyond its owner' app; }
+          [ "$(folders)" = abce ] || fail "not exactly the oldest backup with a dump went: $(folders)" app
           echo "unchanged but for the owner: $(grep -c . <<<"$asleft") lines"
           vault app node "if (await vault.get('fixture') !== 'kept') process.exit(1); await vault.set('second', 'written');" || fail 'the vault cannot be read and written' app
           docker restart -t 20 app >/dev/null

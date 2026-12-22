@@ -34,10 +34,10 @@ export function diskLogs(folder, log) {
   };
 }
 
-const openAllowed = (folder) => openOnDataDisk(folder, process.getuid() === 0 ? {} : { imageDisk: -1 });
+const openAllowed = (folder) => openOnDataDisk(folder, process.getuid() === 0 ? {} : { root: folder });
 /**
  * One line in today's log from a start that stops early, perhaps still as root: only in a folder that is there already and proven to be on the
- * data disk (any disk once root is gone), only in a plain file with one name, and nothing old is removed. Returns whether it was written; the console has the line anyway.
+ * data disk (any folder when not root), only in a plain file with one name, and nothing old is removed. Returns whether it was written; the console has the line anyway.
  */
 export async function earlyLine(folder, line, { openFolder = openAllowed } = {}) {
   let found;
