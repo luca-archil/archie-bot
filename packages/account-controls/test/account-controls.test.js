@@ -6,7 +6,7 @@ import { createOnboarding, createWeb } from '@archie/web';
 import { createRouter } from '@archie/gateway/router';
 import { createConnectLink, openSession, redeemLink, startSignIn, takeState } from '@archie/web/access';
 import { createWorker } from '@archie/worker';
-import { connect, migrateUp } from '@archie/db';
+import { connect, migrateUp, RUNTIME_ROLES } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { accountRoutes } from '../../../apps/web/src/api/account.js';
 import { createDeleteAccount } from '../../../apps/worker/src/steps/delete-account.js';
@@ -27,7 +27,7 @@ test('deletion waits while any run still holds the person in the gateway\'s copy
     await f.route(confirmation);
     if (setup) await f.rows("INSERT INTO gateway_copy_ack (runtime, holds, beat_at) VALUES ('r1', $1::uuid[], now() - $2::interval)", [setup[0].map((who) => f[who]), setup[1]]);
     const remove = createDeleteAccount({
-      db: f.db,
+      db: asWorker(f.db),
       provisioner: { async settle() {}, async deleteUser() {} },
       vault: { async delete() {} },
       discordVault: { async delete() {} },
@@ -43,6 +43,9 @@ test('deletion waits while any run still holds the person in the gateway\'s copy
     assert.equal((await f.rows('SELECT 1 FROM users WHERE id = $1', [f.other])).length, 1, `${why}: the other person is untouched`);
   }
 });
+
+/** The database as the worker has it: every statement under its role. */
+const asWorker = (db) => ({ query: (sql, params) => db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES.worker}`); return tx.query(sql, params); }) });
 
 async function fixture(t) {
   const db = await openTestDb();
@@ -172,7 +175,7 @@ test('confirmation records one deletion, stops work, and removes only the reques
   const keys = new Set(['owner-tool', 'other-tool', 'owner-old', 'other-old', `anthropic/${f.user}`, `anthropic/${f.other}`]);
   const resources = new Set([f.user, f.other]);
   const remove = createDeleteAccount({
-    db: f.db,
+    db: asWorker(f.db),
     provisioner: {
       async settle(user) { steps.push('settle'); assert.equal(user, f.user); },
       async deleteUser(user, { claim }) { await claim(); steps.push('disks'); resources.delete(user); },
@@ -202,7 +205,7 @@ test('an ownership mismatch blocks deletion, while 11 transient failures do not 
   const notices = [];
   const logs = [];
   const args = {
-    db: f.db, ownershipError: OwnershipMismatch,
+    db: asWorker(f.db), ownershipError: OwnershipMismatch,
     provisioner: {
       async settle() {},
       async deleteUser() {
@@ -253,7 +256,7 @@ test('deletion waits for a launch and safely retries after a worker loses its cl
   let lost = false;
   const notices = [];
   const remove = createDeleteAccount({
-    db: f.db,
+    db: asWorker(f.db),
     provisioner: { async settle() {}, async deleteUser(owner) { resources.delete(owner); } },
     vault: { async delete(name) { keys.delete(name); lost = true; } },
     tell: async (_where, text) => { notices.push(text); },
@@ -312,7 +315,7 @@ test('deletion checks its job claim in the same statement that removes the accou
   const job = await f.take();
   const notices = [];
   const remove = createDeleteAccount({
-    db: f.db,
+    db: asWorker(f.db),
     provisioner: { async settle() {}, async deleteUser() {} },
     vault: { async delete() { await f.rows('UPDATE chores SET claim_id = gen_random_uuid() WHERE id = $1', [job.id]); } },
     tell: async (_where, text) => notices.push(text),
@@ -328,7 +331,7 @@ test('an unresponsive tool is attempted once and cannot stall account deletion',
   await f.route(confirmation);
   const seen = [];
   const remove = createDeleteAccount({
-    db: f.db, revokeTimeoutMs: 10,
+    db: asWorker(f.db), revokeTimeoutMs: 10,
     provisioner: { async settle() {}, async deleteUser() { seen.push('deleted'); } },
     revokers: [async (_user, { signal }) => {
       seen.push('revoked');

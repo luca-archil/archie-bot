@@ -10,25 +10,39 @@ import { openTestDb } from '../../packages/db/test/helpers.js';
 const migrated = async () => { const db = await openTestDb(); await migrateUp(db); return db; };
 
 const routines = async (db) => Object.fromEntries((await db.query(`SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS def, p.proacl::text AS acl
-  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.proname LIKE 'discord\\_%' ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
+  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%') ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
 
-test('the migrations leave exactly the routines and the layout that runtime.js builds; undoing 0026 leaves those of 0025', async () => {
-  const file = readFileSync('packages/db/migrations/0026_discord_unlink_fence.up.sql', 'utf8');
-  assert.ok(file.endsWith(runtimeLayoutSql()), 'the layout 0026 applies is the one runtime.js builds');
+/** What each program may do: every table, column and routine right in this schema. */
+const rights = async (db) => (await db.query(`SELECT r.rolname, c.relname AS name, a.privilege_type AS may FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
+    WHERE c.relnamespace = current_schema()::regnamespace AND r.rolname = ANY($1)
+  UNION ALL SELECT r.rolname, c.relname || '.' || t.attname, a.privilege_type FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a JOIN pg_roles r ON r.oid = a.grantee
+    WHERE c.relnamespace = current_schema()::regnamespace AND r.rolname = ANY($1) ORDER BY 1, 2, 3`, [Object.values(RUNTIME_ROLES)])).rows;
+
+test('the migrations leave exactly the routines and the layout that runtime.js builds; undoing 0027 leaves those of 0026, and undoing 0026 those of 0025', async () => {
+  const file = readFileSync('packages/db/migrations/0027_account_deletion_authority.up.sql', 'utf8');
+  assert.ok(file.endsWith(runtimeLayoutSql()), 'the layout 0027 applies is the one runtime.js builds');
   const db = await openTestDb();
   try {
     await migrateUp(db);
-    const later = (await listMigrations()).filter((m) => m.version >= '0026').length;
+    const later = (await listMigrations()).filter((m) => m.version >= '0027').length;
     const migratedTo = await routines(db);
     assert.equal(Object.keys(migratedTo).length, Object.keys(RUNTIME_ROUTINES).length);
     const rebuild = async (sql) => { await db.exec(`DROP FUNCTION ${Object.keys(await routines(db)).join(', ')}`); await db.exec(sql); return routines(db); };
     assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${runtimeLayoutSql()}`), migratedTo);
+    const migratedRights = await rights(db);
     await migrateDown(db, { steps: later });
+    const [at26, rights26] = [await routines(db), await rights(db)];
+    assert.ok(rights26.some((r) => r.rolname === RUNTIME_ROLES.worker && r.name === 'users' && r.may === 'DELETE'), 'the old image gets back what it had');
+    const layout26 = readFileSync('packages/db/migrations/0026_discord_unlink_fence.up.sql', 'utf8');
+    await db.exec(layout26.slice(layout26.indexOf('DO $layout$')));
+    assert.deepEqual([await routines(db), await rights(db)], [at26, rights26], 'undoing 0027 leaves the rights of 0026');
+    await migrateDown(db, { steps: 1 });
     const undone = await routines(db);
     const before = readFileSync('packages/db/migrations/0025_runtime_roles.up.sql', 'utf8');
     assert.deepEqual(await rebuild(before.slice(before.indexOf('CREATE FUNCTION'))), undone);
     await migrateUp(db);
     assert.deepEqual(await routines(db), migratedTo);
+    assert.deepEqual(await rights(db), migratedRights);
   } finally { await db.close(); }
 });
 
