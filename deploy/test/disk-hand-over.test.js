@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,6 +60,7 @@ test('nothing off the data disk is handed over: a relative path, the whole file 
   const refused = [dir, join(dir, 'outside'), join(dir, 'data-2'), join(dir, 'data/../outside'), join(dir, 'data/missing/logs'), '/', '/proc', '/dev/shm'];
   for (const path of refused) assert.equal(await within(dir)(path), null, path);
   for (const path of ['/dev/shm', '/dev', '/proc', '/app', '/mnt', `${DATA_ROOT}-other`]) assert.equal(await openOnDataDisk(path), null, path);
+  for (const path of ['/proc', '/dev']) assert.equal(await openOnDataDisk(path, { root: '/' }), null, `${path}: below the root, but another mount`);
   const found = await within(dir)(join(dir, 'data/logs'));
   assert.equal((await found.handle.stat()).ino, statSync(join(dir, 'data/logs')).ino);
   await found.handle.close();
@@ -106,4 +108,36 @@ test('the line of a start that stops early goes only into a plain file in a log 
   assert.equal(await say(logs, (path) => openOnDataDisk(path)), false, 'a real folder off the data disk');
   assert.deepEqual(readdirSync(join(dir, 'outside')).sort(), ['2020-01-01.log', 'file']);
   assert.equal(readFileSync(join(dir, 'outside/file'), 'utf8'), 'theirs');
+});
+
+// Real mounts, in a namespace of this test's own (nothing outside sees them): another disk, and a folder of the same disk bound in.
+const unshare = ['-rm', '--propagation', 'private'];
+const mounts = spawnSync('unshare', [...unshare, 'true']).status === 0;
+test('a mount inside the data disk is not the data disk: nothing in it is created or handed over, even with the same device number', { skip: !mounts && 'needs unshare' }, (t) => {
+  const { dir } = disk(t);
+  mkdirSync(join(dir, 'data/bound'));
+  const script = `
+    import assert from 'node:assert/strict';
+    import { lstatSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+    import { earlyLine } from ${JSON.stringify(new URL('../disk-log.js', import.meta.url).href)};
+    import { dropToImageUser, openOnDataDisk } from ${JSON.stringify(new URL('../isolate.js', import.meta.url).href)};
+    const [data, outside] = process.argv.slice(1);
+    const openFolder = (path) => openOnDataDisk(path, { root: data });
+    assert.equal(statSync(data + '/bound').dev, statSync(data).dev, 'the bound folder has the same device number');
+    for (const folder of ['/logs', '/bound']) {
+      assert.equal(await earlyLine(data + folder, 'start: stopped', { openFolder }), false, folder);
+      assert.equal(await openFolder(data + folder), null, folder);
+    }
+    assert.deepEqual([readdirSync(data + '/logs'), readdirSync(outside)], [[], ['file']], 'not even an empty file is left');
+    writeFileSync(data + '/logs/theirs', '');
+    const times = () => [outside, outside + '/file', data + '/logs', data + '/logs/theirs', data + '/keys.json'].map((p) => lstatSync(p).ctimeMs);
+    const before = times();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await dropToImageUser({ env: { ARCHIE_VAULT_FILE: data + '/keys.json', ARCHIE_LOG_DIR: data + '/logs' }, to: { uid: 0, gid: 0, groups: [] }, openFolder, giveUp: async () => {} });
+    const after = times();
+    assert.deepEqual(after.slice(0, 4), before.slice(0, 4), 'what is mounted inside keeps its owner');
+    assert.notEqual(after[4], before[4], 'the vault on the disk itself changed hands');`;
+  const run = spawnSync('unshare', [...unshare, 'sh', '-ec', 'mount -t tmpfs none "$1/logs"; mount --bind "$2" "$1/bound"; exec "$0" --input-type=module -e "$3" "$1" "$2"',
+    process.execPath, join(dir, 'data'), join(dir, 'outside'), script], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
 });

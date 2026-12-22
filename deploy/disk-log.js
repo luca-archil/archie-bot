@@ -3,7 +3,7 @@
 // start.js keeps writing to them once the service runs.
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { openOnDataDisk } from './isolate.js';
+import { mountOf, openOnDataDisk } from './isolate.js';
 
 /** A writer of log chunks into folder, or null without one. It never throws: the first failure is reported once. */
 export function diskLogs(folder, log) {
@@ -49,7 +49,7 @@ export async function earlyLine(folder, line, { openFolder = openAllowed } = {})
     fd = openSync(`/proc/self/fd/${found.handle.fd}/${now.slice(0, 10)}.log`,
       constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
     const st = fstatSync(fd);
-    if (!st.isFile() || st.nlink !== 1 || st.dev !== found.disk) return false;
+    if (!st.isFile() || st.nlink !== 1 || mountOf(fd) !== found.mount) return false;
     writeSync(fd, `${now} ${line}\n`);
     return true;
   } catch { return false; } finally {

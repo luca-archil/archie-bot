@@ -2,7 +2,7 @@
 // container: it sets the owner and mode of the data disk's vault files, starts each program through drop.js (which gives
 // up root before any app code is loaded), and then the launcher gives it up too. Nothing keeps root or a capability.
 // If any step cannot be done, nothing starts: a gateway that could read the other programs' keys is worse than no gateway.
-import { constants } from 'node:fs';
+import { constants, readFileSync } from 'node:fs';
 import { lchown, lstat, mkdir, mkdtemp, open, readdir, readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -43,23 +43,30 @@ async function own(path, uid, gid, mode) {
 }
 
 /** Everything under path (path too) changes hands, modes stay as they are. Nothing is followed through a link, and each step works on what it has open. What an earlier run as the image's user left (backups, logs) must be reachable by the new owners. */
-export async function ownTree(path, uid, gid, disk) {
+export async function ownTree(path, uid, gid, mount) {
   const handle = await openHere(path);
   if (!handle) return;
-  try { await ownOpen(handle, uid, gid, disk); } finally { await handle.close(); }
+  try { await ownOpen(handle, uid, gid, mount); } finally { await handle.close(); }
 }
-/** With `disk` (a device number) only what is on that disk changes: links and another disk mounted inside are left alone, and a file with a second name stops the start. */
-async function ownOpen(handle, uid, gid, disk) {
+/** With `mount` (mountOf) only what is on that mount changes: links and anything mounted inside are left alone, and a file with a second name stops the start. */
+async function ownOpen(handle, uid, gid, mount) {
+  if (mount !== undefined && mountOf(handle.fd) !== mount) return;
   const st = await handle.stat();
-  if (disk !== undefined && st.dev !== disk) return;
-  if (disk !== undefined && !st.isDirectory() && st.nlink > 1) throw Object.assign(new Error('a file on the data disk has a second name'), { code: 'EMLINK' });
+  if (mount !== undefined && !st.isDirectory() && st.nlink > 1) throw Object.assign(new Error('a file on the data disk has a second name'), { code: 'EMLINK' });
   await handle.chown(uid, gid);
   if (!st.isDirectory()) return;
   const here = `/proc/self/fd/${handle.fd}`; // the folder as opened: swapping the path for a link afterwards changes nothing
   for (const entry of await readdir(here, { withFileTypes: true })) {
-    if (entry.isSymbolicLink()) { if (disk === undefined) await lchown(join(here, entry.name), uid, gid); continue; }
-    await ownTree(join(here, entry.name), uid, gid, disk);
+    if (entry.isSymbolicLink()) { if (mount === undefined) await lchown(join(here, entry.name), uid, gid); continue; }
+    await ownTree(join(here, entry.name), uid, gid, mount);
   }
+}
+
+/** Which mount an open file or folder is on. Not its device number: a folder bound from elsewhere on the same disk shares that. Unknown is an error, never a guess. */
+export function mountOf(fd) {
+  const id = /^mnt_id:\s*(\d+)$/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8'))?.[1];
+  if (id === undefined) throw Object.assign(new Error('cannot tell which mount a folder is on'), { code: 'ENOTSUP' });
+  return id;
 }
 
 /** Where the hosting puts archie's data disk (archil.js create). Without separate users, root changes and writes nothing outside it. */
@@ -67,8 +74,8 @@ export const DATA_ROOT = '/mnt/archil';
 
 /**
  * A folder root may work in, opened, or null when there is none: the data disk's own folder or one below it, never another place the settings
- * name. Each step from the top is opened inside the one before and never through a link (ELOOP or ENOTDIR).
- * @returns {Promise<{ handle: import('node:fs/promises').FileHandle, disk: number }|null>}   disk: the data disk's device; the caller closes the handle
+ * name, nor another mount inside it. Each step from the top is opened inside the one before and never through a link (ELOOP or ENOTDIR).
+ * @returns {Promise<{ handle: import('node:fs/promises').FileHandle, mount: string }|null>}   mount: the data disk's (mountOf); the caller closes the handle
  */
 export async function openOnDataDisk(path, { root = DATA_ROOT } = {}) {
   if (!path || !isAbsolute(path)) return null;
@@ -77,14 +84,16 @@ export async function openOnDataDisk(path, { root = DATA_ROOT } = {}) {
   const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
   let handle = await open(sep, flags);
   try {
-    let disk = (await handle.stat()).dev;
+    let mount = mountOf(handle.fd);
     for (const [i, part] of wanted.entries()) {
       const next = await open(`/proc/self/fd/${handle.fd}/${part}`, flags);
       await handle.close();
       handle = next;
-      if (i === top.length - 1) disk = (await handle.stat()).dev;
+      if (i === top.length - 1) mount = mountOf(handle.fd);
     }
-    return { handle, disk };
+    if (mountOf(handle.fd) === mount) return { handle, mount };
+    await handle.close();
+    return null;
   } catch (error) {
     await handle.close();
     if (missing(error)) return null;
@@ -126,7 +135,7 @@ export async function dropToImageUser({ env, to = USERS.node, giveUp = drop, ope
   const opened = [];
   try {
     for (const folder of new Set([...folders, env.ARCHIE_LOG_DIR, env.ARCHIE_BACKUP_DIR].filter(Boolean))) opened.push(await openFolder(folder));
-    for (const found of opened) if (found) await ownOpen(found.handle, to.uid, to.gid, found.disk);
+    for (const found of opened) if (found) await ownOpen(found.handle, to.uid, to.gid, found.mount);
   } finally { for (const found of opened) await found?.handle.close(); }
   await giveUp(to);
 }
