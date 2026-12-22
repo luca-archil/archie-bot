@@ -22,7 +22,10 @@ async function standIn(t) {
   let online = true;
   let startupHook;
   let failAtReady = false;
+  let loginCheck; // answers the extended-protocol login check
   const ready = message('Z', Buffer.from('I'));
+  // One boolean column named ok.
+  const okColumn = message('T', Buffer.concat([Buffer.from('\0\x01ok\0'), Buffer.alloc(6), Buffer.from([0, 0, 0, 16, 0, 1, 255, 255, 255, 255, 0, 0])]));
   const server = createServer((socket) => {
     const session = ++accepts;
     sockets.add(socket);
@@ -59,6 +62,9 @@ async function standIn(t) {
           else if (sql === 'duplicate') socket.write(Buffer.concat([message('E', Buffer.from('SERROR\0C23505\0Mduplicate value\0\0')), ready]));
           else if (sql === 'hold') queryHook(finish);
           else if (sql !== 'stop responding') finish();
+        } else if (type === 'S'.charCodeAt(0)) {
+          loginCheck((ok) => socket.write(Buffer.concat([message('1', Buffer.alloc(0)), message('2', Buffer.alloc(0)), okColumn,
+            message('D', Buffer.from(`\0\x01\0\0\0\x01${ok ? 't' : 'f'}`)), message('C', Buffer.from('SELECT 1\0')), ready])), socket);
         } else if (type === 'X'.charCodeAt(0)) socket.end();
       }
     });
@@ -75,6 +81,7 @@ async function standIn(t) {
     sessions,
     holdQuery: () => new Promise((resolve) => { queryHook = resolve; }),
     accepts: () => accepts,
+    onLoginCheck: (fn) => { loginCheck = fn; },
     online: (value) => { online = value; },
     failAtReady: () => { failAtReady = true; },
     holdStartup: () => new Promise((resolve) => { startupHook = resolve; }),
@@ -89,7 +96,7 @@ async function standIn(t) {
 }
 
 async function retryQuery(db, sql = 'SELECT 1') {
-  for (let retries = 0; retries < 30; retries++) {
+  for (let retries = 0; retries < 100; retries++) {
     try { return await db.query(sql); } catch (err) {
       if (err.message !== 'Database reconnect is backed off') throw err;
       await delay(25);
@@ -323,4 +330,49 @@ test('runtime transactions hold the same client through rollback, then discard i
   }), { code: '23505' });
   await db.query('SELECT 1');
   assert.deepEqual(fake.sessions, [[1, 'BEGIN ISOLATION LEVEL READ COMMITTED'], [1, 'duplicate'], [1, 'ROLLBACK'], [2, 'SELECT 1']]);
+});
+
+// The login check of a service's connection runs after the handshake and before the pool has the client. An error nobody
+// listens for in that gap would end the process (and fail the test as an uncaught exception).
+test('a connection lost during the login check is a failed start, not a crash', { timeout: 5000 }, async (t) => {
+  const fake = await standIn(t);
+  for (const lose of [(socket) => socket.end(), (socket) => socket.resetAndDestroy()]) {
+    fake.onLoginCheck((answer, socket) => lose(socket));
+    await assert.rejects(connectRuntime(fake.url, { service: 'web' }), /terminated|ECONNRESET/i);
+  }
+  fake.onLoginCheck((answer, socket) => socket.end(message('E', Buffer.from('SFATAL\0C57P01\0Mserver shut down\0\0'))));
+  await assert.rejects(connectRuntime(fake.url, { service: 'web' }), { code: '57P01' });
+});
+
+test('a replacement connection lost during its login check fails that caller only, and is checked again next time', { timeout: 5000 }, async (t) => {
+  const fake = await standIn(t);
+  let checks = 0;
+  fake.onLoginCheck((answer, socket) => { checks += 1; if (checks === 2) socket.destroy(); else answer(checks !== 3); });
+  const db = await connectRuntime(fake.url, { service: 'web', max: 1 });
+  t.after(() => db.close());
+  await assert.rejects(db.query('drop during query'), /terminated/i);
+  await assert.rejects(retryQuery(db, 'unsent write'), /terminated|ECONNRESET/i);
+  await assert.rejects(retryQuery(db, 'unsent write'), { code: 'DB_RUNTIME_LOGIN' });
+  await retryQuery(db, 'SELECT 1');
+  assert.equal(checks, 4);
+  assert.deepEqual(fake.statements, ['drop during query', 'SELECT 1'], 'nothing is sent on a connection that was not checked');
+});
+
+test('close interrupts a login check that is still pending', { timeout: 2500 }, async (t) => {
+  const fake = await standIn(t);
+  fake.onLoginCheck((answer) => answer(true));
+  const db = await connectRuntime(fake.url, { service: 'web', max: 1, connectTimeoutMs: 15_000, queryTimeoutMs: 15_000 });
+  await assert.rejects(db.query('drop during query'), /terminated/i);
+  const pending = new Promise((resolve) => { fake.onLoginCheck(resolve); });
+  const ended = assert.rejects(retryQuery(db, 'unsent write'), { code: 'DB_CLOSED' });
+  await pending;
+  await db.close();
+  await ended;
+  assert.deepEqual(fake.statements, ['drop during query']);
+});
+
+test('a login check that is never answered ends with the connect timeout', { timeout: 5000 }, async (t) => {
+  const fake = await standIn(t);
+  fake.onLoginCheck(() => {});
+  await assert.rejects(connectRuntime(fake.url, { service: 'web', connectTimeoutMs: 300 }), /timeout/i);
 });

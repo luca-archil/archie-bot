@@ -136,16 +136,26 @@ export async function connectRuntime(databaseUrl, {
   class RuntimeClient extends pg.Client {
     connect(callback) {
       connecting.add(this);
-      super.connect((error) => {
+      // The pool listens for this client's errors, and close() stops interrupting it, only once the callback has run. Until the
+      // login check is over both stay here: a socket that drops meanwhile is a failed connection attempt, not an uncaught error.
+      const handOff = (error) => {
         connecting.delete(this);
-        if (error || !role) { callback(error); return; }
-        const refuse = (cause) => {
-          const failure = cause ?? Object.assign(new Error(`this database login is not an isolated ${role} runtime login`), { code: 'DB_RUNTIME_LOGIN' });
-          Promise.resolve(this.end()).catch(() => {}).finally(() => callback(failure));
+        callback(error);
+      };
+      super.connect((error) => {
+        if (error || !role) { handOff(error); return; }
+        let settled = false;
+        const settle = (failure) => {
+          if (settled) return;
+          settled = true;
+          const done = () => { handOff(failure); this.off('error', settle); };
+          if (failure) Promise.resolve(this.end()).catch(() => {}).then(done);
+          else done();
         };
+        this.on('error', settle);
         this.query(RUNTIME_LOGIN_CHECK, [role, login ?? null], (checkError, result) => {
-          if (checkError || result?.rows?.[0]?.ok !== true) refuse(checkError);
-          else callback();
+          if (checkError || result?.rows?.[0]?.ok === true) settle(checkError);
+          else settle(Object.assign(new Error(`this database login is not an isolated ${role} runtime login`), { code: 'DB_RUNTIME_LOGIN' }));
         });
       });
     }

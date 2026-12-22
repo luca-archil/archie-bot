@@ -51,7 +51,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_secrets_close(uuid, integer)': ['web', 'worker'],
   'discord_secrets_close_user(uuid)': ['worker'],
   'discord_secrets_finish(uuid, text[])': ['web', 'worker'],
-  'discord_app_attach(uuid, uuid, text, text, text, boolean, integer, integer)': ['web'],
+  'discord_app_attach(uuid, uuid, text, text, text, boolean, integer)': ['web'],
   'discord_app_sync_profile(uuid, uuid, boolean)': ['web'],
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],
@@ -179,31 +179,36 @@ export async function requireRuntimeLogin(db, service, login) {
  * login (their owner), in migration 0025. runtimeLayoutSql() pins each one's search path and grants EXECUTE to the right programs only.
  */
 export function runtimeRoutinesSql() {
-  return `CREATE FUNCTION discord_apps_drop(p_user uuid, p_bot uuid) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
-  WITH retire AS (
-    UPDATE discord_secrets s SET state = 'retired' FROM bot_discord_apps b
-     WHERE b.user_id = p_user AND (p_bot IS NULL OR b.bot_id = p_bot) AND b.status <> 'disabled' AND s.state = 'active' AND s.user_id = p_user
-       AND s.ref = 'discord/' || b.user_id || '/' || b.bot_id || '/' || b.app_id || '/' || b.version RETURNING 1)
+  return `-- Unlinks. A save still under way for the bot is over too: its reservation is abandoned first (this waits for an attach that holds
+-- it, whose row is then unlinked below), so nothing reserved before an unlink can attach after it, even once the app row is deleted.
+CREATE FUNCTION discord_apps_drop(p_user uuid, p_bot uuid) RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  UPDATE discord_secrets SET state = 'abandoned' WHERE user_id = p_user AND state = 'pending'
+    AND (p_bot IS NULL OR starts_with(ref, 'discord/' || p_user || '/' || p_bot || '/'));
+  PERFORM 1 FROM bot_discord_apps WHERE user_id = p_user AND (p_bot IS NULL OR bot_id = p_bot) FOR UPDATE;
+  UPDATE discord_secrets s SET state = 'retired' FROM bot_discord_apps b
+   WHERE b.user_id = p_user AND (p_bot IS NULL OR b.bot_id = p_bot) AND b.status <> 'disabled' AND s.state = 'active' AND s.user_id = p_user
+     AND s.ref = 'discord/' || b.user_id || '/' || b.bot_id || '/' || b.app_id || '/' || b.version;
   UPDATE bot_discord_apps SET status = 'disabled', version = nextval('discord_app_generation'), updated_at = now()
    WHERE user_id = p_user AND ((p_bot IS NULL AND status <> 'disabled') OR bot_id = p_bot);
+END
 $f$;
 
 -- The database allocates the generation and binds the reservation: the name is built here from the owner, bot, app and the generation
--- taken here, the owner and bot must exist and belong together, and the generation on record now comes back (and the name it
--- stands for) for attach to check. No row comes back when the owner is going or the bot is not theirs.
-CREATE FUNCTION discord_secret_reserve(p_user uuid, p_bot uuid, p_app text) RETURNS TABLE (gen integer, ref text, was integer, old_ref text)
+-- taken here, the owner and bot must exist and belong together, and the generation on record now (none: no app yet) is kept with the
+-- reservation, for attach to check. No row comes back when the owner is going or the bot is not theirs.
+CREATE FUNCTION discord_secret_reserve(p_user uuid, p_bot uuid, p_app text) RETURNS TABLE (gen integer, ref text)
 LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE g integer; r text; w integer; o text;
+DECLARE g integer; r text; w integer;
 BEGIN
   PERFORM 1 FROM bots b JOIN users u ON u.id = b.user_id
    WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND u.deleting_at IS NULL FOR SHARE OF u;
   IF NOT FOUND THEN RETURN; END IF;
-  SELECT a.version, 'discord/' || a.user_id || '/' || a.bot_id || '/' || a.app_id || '/' || a.version INTO w, o
-    FROM bot_discord_apps a WHERE a.bot_id = p_bot AND a.user_id = p_user;
+  SELECT a.version INTO w FROM bot_discord_apps a WHERE a.bot_id = p_bot AND a.user_id = p_user;
   g := nextval('discord_app_generation');
   r := 'discord/' || p_user || '/' || p_bot || '/' || p_app || '/' || g;
-  INSERT INTO discord_secrets (ref, user_id, state) VALUES (r, p_user, 'pending');
-  RETURN QUERY SELECT g, r, w, o;
+  INSERT INTO discord_secrets (ref, user_id, state, replaces) VALUES (r, p_user, 'pending', w);
+  RETURN QUERY SELECT g, r;
 END
 $f$;
 
@@ -230,31 +235,33 @@ CREATE FUNCTION discord_secrets_finish(p_user uuid, p_refs text[]) RETURNS void 
 $f$;
 
 -- The name of the new token is derived here from the owner, bot, app and generation (it must be the pending, open name that
--- discord_secret_reserve made for this owner), and the name it replaces is derived from the row being replaced, never passed in.
+-- discord_secret_reserve made for this owner). The generation it may replace is the one kept with that reservation, and the name it
+-- replaces is derived from the row being replaced: the caller passes neither.
 CREATE FUNCTION discord_app_attach(p_bot uuid, p_user uuid, p_app_id text, p_bot_user_id text, p_name text, p_public boolean,
-  p_gen integer, p_was integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER AS $f$
+  p_gen integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE
   n integer;
+  seen integer;
   new_ref text := 'discord/' || p_user || '/' || p_bot || '/' || p_app_id || '/' || p_gen;
 BEGIN
-  IF p_was IS NOT NULL THEN
-    WITH lock AS (SELECT 1 FROM discord_secrets WHERE ref = new_ref AND user_id = p_user AND state = 'pending' AND NOT closed FOR UPDATE),
-      prev AS (SELECT 'discord/' || user_id || '/' || bot_id || '/' || app_id || '/' || version AS ref FROM bot_discord_apps
-          WHERE bot_id = p_bot AND user_id = p_user AND version = p_was),
+  SELECT s.replaces INTO seen FROM discord_secrets s WHERE s.ref = new_ref AND s.user_id = p_user AND s.state = 'pending' AND NOT s.closed FOR UPDATE;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  IF seen IS NOT NULL THEN
+    WITH prev AS (SELECT 'discord/' || user_id || '/' || bot_id || '/' || app_id || '/' || version AS ref FROM bot_discord_apps
+          WHERE bot_id = p_bot AND user_id = p_user AND version = seen),
       done AS (UPDATE bot_discord_apps SET app_id = p_app_id, bot_user_id = p_bot_user_id, app_name = p_name, is_public = p_public, status = 'ok', told = false, sync_note = NULL,
           sync_profile = CASE WHEN app_id = p_app_id AND status <> 'disabled' THEN sync_profile ELSE false END,
           synced_name = CASE WHEN app_id = p_app_id THEN synced_name END, synced_avatar = CASE WHEN app_id = p_app_id THEN synced_avatar END,
-          version = p_gen, updated_at = now() WHERE bot_id = p_bot AND user_id = p_user AND version = p_was AND p_gen > p_was
-          AND EXISTS (SELECT 1 FROM lock) AND EXISTS (SELECT 1 FROM users WHERE id = p_user AND deleting_at IS NULL) RETURNING 1),
+          version = p_gen, updated_at = now() WHERE bot_id = p_bot AND user_id = p_user AND version = seen AND p_gen > seen
+          AND EXISTS (SELECT 1 FROM users WHERE id = p_user AND deleting_at IS NULL) RETURNING 1),
       claim AS (UPDATE discord_secrets SET state = 'active' WHERE ref = new_ref AND user_id = p_user AND EXISTS (SELECT 1 FROM done)),
       old AS (UPDATE discord_secrets SET state = 'retired' WHERE user_id = p_user AND ref = (SELECT ref FROM prev) AND ref <> new_ref AND EXISTS (SELECT 1 FROM done) RETURNING 1)
     SELECT count(*)::int INTO n FROM done;
   ELSE
-    WITH lock AS (SELECT 1 FROM discord_secrets WHERE ref = new_ref AND user_id = p_user AND state = 'pending' AND NOT closed FOR UPDATE),
-      done AS (INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, is_public, version)
+    WITH done AS (INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, is_public, version)
           SELECT b.id, b.user_id, p_app_id, p_bot_user_id, p_name, p_public, p_gen FROM bots b JOIN users u ON u.id = b.user_id
           WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND u.deleting_at IS NULL
-          AND EXISTS (SELECT 1 FROM lock) ON CONFLICT (bot_id) DO NOTHING RETURNING 1),
+          ON CONFLICT (bot_id) DO NOTHING RETURNING 1),
       claim AS (UPDATE discord_secrets SET state = 'active' WHERE ref = new_ref AND user_id = p_user AND EXISTS (SELECT 1 FROM done))
     SELECT count(*)::int INTO n FROM done;
   END IF;
