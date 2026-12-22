@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { CONSOLE_SECRETS, consoleHeld, hostingNames, keyless, liveSecretProblem, serviceEnv } from './archil-plan.js';
+import { CONSOLE_SECRETS, consoleHeld, hostingNames, keyless, liveSecretProblem, separateUsersEnv, serviceEnv } from './archil-plan.js';
 import { HostingRefusal, refusal } from './hosting-reason.js';
 import { DISK_OWNER, writeDiskFile } from './disk-files.js';
 
@@ -22,7 +22,7 @@ const timestamp = (value) => {
 const missing = (error) => error?.status === 404;
 const INSTALL_FIELDS = ['imageId', 'command', 'env', 'mounts', 'port', 'authMode', 'stopSignal', 'stopTimeoutSeconds'];
 // The only variables a health-only app may hold: the ones the deployment generates itself.
-const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_DISCORD_FILE: '/mnt/archil/discord-keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs', ARCHIE_SEPARATE_USERS: 'on' };
+const HEALTH_FILES = { ARCHIE_VAULT_FILE: '/mnt/archil/keys.json', ARCHIE_DISCORD_FILE: '/mnt/archil/discord-keys.json', ARCHIE_LOG_DIR: '/mnt/archil/logs' };
 const required = (condition, reason = 'RECORD_MISMATCH') => { if (!condition) throw new HostingRefusal(reason); };
 // Runs one step of an operation and names it in the refusal, keeping a more specific reason from inside the step.
 const step = async (reason, run) => {
@@ -31,6 +31,9 @@ const step = async (reason, run) => {
 
 export function createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg, fence }) {
   const names = hostingNames(cfg);
+  const separate = separateUsersEnv(cfg);
+  // The app's environment has separate users exactly as these settings say: on, or no such name at all.
+  const asChosen = (env) => env?.ARCHIE_SEPARATE_USERS === separate.ARCHIE_SEPARATE_USERS && ('ARCHIE_SEPARATE_USERS' in (env ?? {})) === ('ARCHIE_SEPARATE_USERS' in separate);
   const expected = (slot, kind) => {
     const item = record.entries[slot];
     required(item?.kind === kind && item.name === (kind === 'image' ? null : names[slot])
@@ -148,6 +151,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       const unhealthy = await healthEnv(options.env, []);
       required(!unhealthy, unhealthy);
     }
+    if (slot === 'app') required(asChosen(options.env), 'INSTALL_SETTINGS');
     const parent = await step('OWNER_DISK_CHECK', () => disk(owner));
     const existing = await step('SERVICE_LIST', () => parent.services.list());
     if (existing.some((item) => item.name === names[slot])) {
@@ -185,10 +189,10 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   async function healthEnv(env, extra) {
     const names = Object.keys(env ?? {});
     if (!keyless(env, cfg)) return 'HEALTH_ENV_KEY';
-    if (!names.every((name) => ['DATABASE_URL', 'ARCHIE_SETTINGS', ...Object.keys(HEALTH_FILES), ...extra].includes(name))) return 'HEALTH_ENV_NAMES';
+    if (!names.every((name) => ['DATABASE_URL', 'ARCHIE_SETTINGS', ...Object.keys(HEALTH_FILES), 'ARCHIE_SEPARATE_USERS', ...extra].includes(name))) return 'HEALTH_ENV_NAMES';
     // The marker is exactly the mode's: a rehearsal has it, a live service never does.
     if ((env.ARCHIE_SETTINGS === 'env') !== (cfg.mode === 'test') || (env.ARCHIE_SETTINGS !== undefined && env.ARCHIE_SETTINGS !== 'env')) return 'HEALTH_ENV_SETTINGS';
-    if (!Object.entries(HEALTH_FILES).every(([name, value]) => env[name] === value)) return 'HEALTH_ENV_FILES';
+    if (!Object.entries(HEALTH_FILES).every(([name, value]) => env[name] === value) || !asChosen(env)) return 'HEALTH_ENV_FILES';
     const current = await step('DATABASE_CHECK', async () => (await database('database')).connectionString);
     return env.DATABASE_URL === current ? null : 'HEALTH_ENV_DATABASE_URL';
   }
@@ -206,7 +210,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
         ? !await healthEnv(options.env, ['ARCHIE_WEB_URL', 'ARCHIE_WATCH_PEOPLE', 'ARCHIE_KEEPER_URL'])
           && options.env.ARCHIE_WATCH_PEOPLE === ''
         : consoleHeld(cfg) ? !CONSOLE_SECRETS.some((name) => name in options.env) : ARCHIL_API_KEY === cfg.runtimeApiKey)
-        && options.env.ARCHIE_WEB_URL === `https://${app.hostname}`);
+        && asChosen(options.env) && options.env.ARCHIE_WEB_URL === `https://${app.hostname}`);
       if (ARCHIE_KEEPER_URL) required(ARCHIE_KEEPER_URL === `https://${(await service('keeper')).hostname}`);
     }
     await parent.services.update(app.id, options);
@@ -224,8 +228,11 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     required(launchCommand(app.command, 'start') && typeof app.hostname === 'string' && /^[a-z0-9.-]+$/i.test(app.hostname));
     const databaseUrl = await step('DATABASE_CHECK', async () => (await database('database')).connectionString);
     required(typeof databaseUrl === 'string' && databaseUrl.length > 0, 'DATABASE_CHECK');
+    // Separate users are the release file's to say. When it says off the name is left out: sent as on, the image would refuse its own
+    // file at the next start (live-settings.js never turns them off over an environment that has them on).
+    const fileOff = cfg.releaseSettings !== undefined && cfg.env.ARCHIE_SEPARATE_USERS === 'off';
     const env = {
-      ...serviceEnv(cfg), DATABASE_URL: databaseUrl, ...HEALTH_FILES, ARCHIE_WEB_URL: `https://${app.hostname}`,
+      ...serviceEnv(cfg), DATABASE_URL: databaseUrl, ...HEALTH_FILES, ...(fileOff ? {} : separate), ARCHIE_WEB_URL: `https://${app.hostname}`,
       ...(cfg.keeper ? { ARCHIE_KEEPER_URL: `https://${(await service('keeper')).hostname}` } : {}), ARCHIE_WATCH_PEOPLE: '',
       ...secrets,
     };

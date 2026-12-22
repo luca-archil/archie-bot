@@ -2,7 +2,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { PRE_LOADER_HOST_IMAGES } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, separateUsersEnv } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
@@ -101,7 +101,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     }
     return endpoint(service);
   }
-  async function create({ source, registryAuth, env = {}, keeper = false, releaseRevision, releaseSettings }) {
+  async function create({ mode, separateUsers, source, registryAuth, env = {}, keeper = false, releaseRevision, releaseSettings }) {
     const pinned = imageRef(source);
     const value = await state();
     await resources.preflight();
@@ -124,7 +124,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       DATABASE_URL: database.connectionString,
       ARCHIE_VAULT_FILE: `${dataPath}/keys.json`,
       ARCHIE_DISCORD_FILE: `${dataPath}/discord-keys.json`,
-      ARCHIE_SEPARATE_USERS: 'on', // each program as its own user (deploy/isolate.js); own Discord apps stay off without it
+      ...separateUsersEnv({ mode, separateUsers }), // each program as its own user; own Discord apps stay off without it
       ARCHIE_LOG_DIR: `${dataPath}/logs`,
       // The mode's marker from the first start, before the final environment arrives (a rehearsal's image may have a release file).
       ...(env.ARCHIE_SETTINGS === 'env' ? { ARCHIE_SETTINGS: 'env' } : {}),

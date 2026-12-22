@@ -123,7 +123,12 @@ export function liveSecretProblem(secrets, cfg) {
 }
 /** True when the service's secrets are typed in the Archil console, not carried in these settings: live with bots. */
 export const consoleHeld = (cfg) => cfg.mode === 'live' && !cfg.healthOnly;
-const FIELDS = new Set(['apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
+/**
+ * Whether the service is made with each program as its own user (deploy/isolate.js). Always, except for a test rehearsal whose settings
+ * say separateUsers: "off": then the variable is left out altogether, as on the live service, which was made before it existed.
+ */
+export const separateUsersEnv = ({ mode, separateUsers }) => (mode === 'test' && separateUsers === 'off' ? {} : { ARCHIE_SEPARATE_USERS: 'on' });
+const FIELDS = new Set(['separateUsers', 'apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
 const text = (v) => typeof v === 'string' && v.length > 0 && v === v.trim() && !/[\r\n\0]/.test(v);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (entry, fields) => object(entry) && Object.keys(entry).every((field) => fields.has(field));
@@ -160,6 +165,8 @@ export function parseHostingSettings(raw) {
         || toolsPeopleProblem(cfg.env) || discordSettingsProblem(cfg.env)
         || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey))
         || !['live', 'test'].includes(cfg.mode)
+        // A rehearsal of a service without separate users (separateUsersEnv): said in full, and never for live.
+        || (cfg.separateUsers !== undefined && (cfg.mode !== 'test' || cfg.separateUsers !== 'off'))
         || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
         || (cfg.migrationPolicy !== undefined && cfg.migrationPolicy !== 'backward-compatible')
         // The record's seal: 32 random bytes, kept only in these private settings. Live needs one; a test rehearsal
@@ -232,6 +239,7 @@ const mac = (key, value) => createHmac('sha256', key).update(JSON.stringify(orde
 // never adopt a service that was configured with a runtime key (records from before the mode included).
 const immutable = (state, cfg) => state.version === 2 && state.mode === cfg.mode
   && (state.healthOnly === true) === (cfg.healthOnly === true)
+  && state.separateUsers === cfg.separateUsers // made one way, never carried on the other
   && state.region === cfg.region && state.deployment === cfg.deployment && object(state.entries) && Array.isArray(state.retainedImages);
 
 const sealOf = (cfg) => (cfg.sealKey !== undefined ? Buffer.from(cfg.sealKey, 'base64') : cfg.apiKey);
@@ -273,7 +281,7 @@ export function authenticatedRecord(storage, cfg) {
     async write(value) {
       const body = {
         ...value, version: 2, mode: cfg.mode, region: cfg.region, deployment: cfg.deployment,
-        ...(cfg.healthOnly ? { healthOnly: true } : {}), entries: load(), retainedImages,
+        ...(cfg.healthOnly ? { healthOnly: true } : {}), ...(cfg.separateUsers !== undefined ? { separateUsers: cfg.separateUsers } : {}), entries: load(), retainedImages,
       };
       await storage.write({ body, seal: mac(sealOf(cfg), body) });
       latest = body;
@@ -342,6 +350,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     releaseSettings: cfg.releaseSettings ?? 'none',
     ...(cfg.releaseRevision !== undefined ? { releaseRevision: cfg.releaseRevision } : {}),
     // Only when set, so plans without it keep their output.
+    ...(cfg.separateUsers !== undefined ? { separateUsers: 'off: the image runs without separate users, as live does (test only)' } : {}),
     ...(cfg.env.ARCHIE_TOOLS_PEOPLE !== undefined ? { toolsPeople: peopleOf(cfg.env.ARCHIE_TOOLS_PEOPLE) } : {}),
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
