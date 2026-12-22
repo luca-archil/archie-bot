@@ -83,6 +83,11 @@ test('stderr classes', () => {
     other: 'something else entirely',
   };
   for (const [want, text] of Object.entries(cases)) assert.equal(stderrClass(text), want, text);
+  // Review: a generic alert is not a protocol error, and alpn in a host or role name is not the alpn class.
+  assert.equal(stderrClass('SSL error: tlsv1 alert internal error'), 'tls');
+  assert.equal(stderrClass('SSL error: tlsv1 alert protocol version'), 'protocol');
+  assert.equal(stderrClass('could not translate host name "alpn.example.test" to address: Name or service not known'), 'connect');
+  assert.equal(stderrClass('FATAL:  password authentication failed for user "alpn"'), 'auth');
   assert.equal(stderrClass('SSL SYSCALL error: EOF detected'), 'handshake', 'a handshake cut short names itself even though it says SSL');
 });
 
