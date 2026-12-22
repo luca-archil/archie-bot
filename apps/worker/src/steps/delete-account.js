@@ -43,6 +43,7 @@ export function createDeleteAccount({ db, provisioner, vault, discordVault = nul
     const live = "id = $1 AND claim_id = $2 AND user_id = $3 AND kind = 'delete_user' AND status = 'running' AND lease_until > clock_timestamp()";
     // The database's own check of the claim, in the routine that acts on it. False: another worker has the job now, or its time is up.
     const inDatabase = async (routine) => (await query(`SELECT ${routine}($1, $2, $3) AS ok`, [job.user_id, job.id, job.claim_id])).rows[0].ok;
+    const release = async (status, delayMs) => (await query('SELECT account_deletion_release($1, $2, $3, $4, $5) AS ok', [job.user_id, job.id, job.claim_id, status, delayMs])).rows[0].ok;
     try {
       await claim.check();
       const { rows: [owner] } = await query(
@@ -76,26 +77,21 @@ export function createDeleteAccount({ db, provisioner, vault, discordVault = nul
 
       await claim.check();
       await provisioner?.deleteUser(job.user_id, { claim: claim.check });
-      // No new one can be added by now. One still being saved is either in the vault before we delete it there, or refused.
-      await query('UPDATE connection_secrets SET closed = true WHERE user_id = $1', [job.user_id]);
-      const { rows: keys } = await query(
-        `SELECT DISTINCT c.secret_ref FROM connections c
-         WHERE c.user_id = $1 AND c.secret_ref IS NOT NULL
-           AND NOT EXISTS (SELECT 1 FROM connections other WHERE other.user_id <> $1 AND other.secret_ref = c.secret_ref)
-         UNION SELECT ref FROM connection_secrets WHERE user_id = $1`, [job.user_id]);
+      // Every vault name of this person is written down and closed first: one still being saved is either in the vault before we delete it
+      // there, or refused. A name stays on the list until the vault has deleted it, so a failed try finds it again.
+      if (!await inDatabase('account_deletion_close')) return;
+      const { rows: keys } = await query('SELECT ref FROM connection_secrets WHERE user_id = $1', [job.user_id]);
+      const { rows: tokens } = await query('SELECT ref FROM discord_secrets WHERE user_id = $1', [job.user_id]);
       if (keys.length && !vault) throw new Error('Vault unavailable for account deletion');
-      if (vault) {
-        const refs = new Set([`anthropic/${job.user_id}`, ...keys.map(({ secret_ref }) => secret_ref)]);
-        for (const name of refs) {
+      if (tokens.length && !discordVault) throw new Error('Discord vault unavailable for account deletion');
+      for (const [store, refs] of [[vault, [`anthropic/${job.user_id}`, ...keys.map(({ ref }) => ref)]], [discordVault, tokens.map(({ ref }) => ref)]]) {
+        if (!store) continue;
+        for (const ref of new Set(refs)) {
           await claim.check();
-          await vault.delete(name);
+          await store.delete(ref);
+          if (!(await query('SELECT account_deletion_cleared($1, $2, $3, $4) AS ok', [job.user_id, job.id, job.claim_id, [ref]])).rows[0].ok) return;
         }
       }
-      // The same for the tokens of its own Discord apps: closed first, so none is written after it was deleted.
-      if (!await inDatabase('account_deletion_close')) return;
-      const { rows: tokens } = await query('SELECT ref FROM discord_secrets WHERE user_id = $1', [job.user_id]);
-      if (tokens.length && !discordVault) throw new Error('Discord vault unavailable for account deletion');
-      for (const { ref } of tokens) { await claim.check(); await discordVault.delete(ref); }
       // The gateway's own copy of those tokens: while any run of the web program may still hold this person's tokens in its copy (it records that
       // before it writes, and clears it only when a later write that leaves them out is confirmed, or the run is retired), the account stays.
       // A missing or old heartbeat is not read as "gone": only a cleared record is. The record is checked whether or not canonical token rows remain (an earlier unlink deletes those first). With no record at all, no copy was ever written.
@@ -117,14 +113,10 @@ export function createDeleteAccount({ db, provisioner, vault, discordVault = nul
     } catch (err) {
       await claim.check();
       if (err instanceof ownershipError) {
-        const { rows } = await query(`UPDATE chores SET status = 'failed', claim_id = NULL, lease_until = NULL
-          WHERE ${live} RETURNING id`, ids);
-        if (rows.length) log('account deletion stopped for an ownership mismatch', { user: job.user_id });
+        if (await release('failed', 0)) log('account deletion stopped for an ownership mismatch', { user: job.user_id });
         return;
       }
-      const { rows } = await query(`UPDATE chores SET status = 'queued', claim_id = NULL, lease_until = NULL,
-        not_before = now() + $4 * interval '1 millisecond' WHERE ${live} RETURNING id`, [...ids, retryDelay(job.attempts)]);
-      if (rows.length) {
+      if (await release('queued', retryDelay(job.attempts))) {
         log('account deletion will retry', { user: job.user_id, error: err.message === 'Provisioner unavailable for account deletion' || err.message === 'Vault unavailable for account deletion' ? err.message : err.name });
         if (job.attempts === 10) {
           log('account deletion is taking longer than expected', { user: job.user_id, attempts: job.attempts });

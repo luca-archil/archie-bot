@@ -182,8 +182,9 @@ test('confirmation records one deletion, stops work, and removes only the reques
     },
     revokers: [async () => { steps.push('revoke'); throw new Error('stand-in offline'); }],
     vault: { async delete(name) {
-      // By now nothing may still write one of the owner's.
-      assert.deepEqual(await f.rows('SELECT ref, closed FROM connection_secrets ORDER BY ref'), [{ ref: 'other-old', closed: false }, { ref: 'owner-old', closed: true }]);
+      // By now nothing may still write one of the owner's, and a name is on record until the vault has deleted it. The other person's are as they were.
+      assert.deepEqual(await f.rows('SELECT ref FROM connection_secrets WHERE NOT closed'), [{ ref: 'other-old' }]);
+      if (name.startsWith('owner')) assert.ok(await f.one('SELECT 1 FROM connection_secrets WHERE ref = $1 AND user_id = $2', [name, f.user]), name);
       steps.push('key');
       keys.delete(name);
     } },

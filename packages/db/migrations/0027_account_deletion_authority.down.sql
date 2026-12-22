@@ -1,4 +1,10 @@
 -- Back to the rights of 0026 (its layout, word for word).
+DROP TRIGGER chores_guard_insert ON chores;
+DROP TRIGGER chores_guard_update ON chores;
+DROP TRIGGER connection_secrets_guard ON connection_secrets;
+DROP FUNCTION chores_guard(), connection_secrets_guard(), account_deletion_take(integer), account_deletion_renew(uuid, uuid, uuid, integer),
+  account_deletion_release(uuid, uuid, uuid, text, integer), account_deletion_cleared(uuid, uuid, uuid, text[]);
+ALTER TABLE chores DROP COLUMN cleanup_listed_at;
 DROP FUNCTION account_deletion_unlink(uuid, uuid, uuid), account_deletion_close(uuid, uuid, uuid), account_deletion_finish(uuid, uuid, uuid),
   account_deletion_live(uuid, uuid, uuid), discord_bot_unlink(uuid, uuid);
 

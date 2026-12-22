@@ -54,7 +54,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
   const botOf = async (userId, name) => (await botRow(userId, name)).id;
   /** Unlinked first (every older generation stops, and none comes back: the next one is a new number), then the token is deleted, then the row. */
   async function drop(userId, botId) {
-    await db.query('SELECT discord_apps_drop($1, $2)', [userId, botId]);
+    await db.query('SELECT discord_bot_unlink($1, $2)', [userId, botId]);
     await sweep(userId);
   }
 
@@ -106,10 +106,6 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
     async remove(userId, botName) { await drop(userId, await botOf(userId, botName)); },
     /** For a bot that is gone as well. Only unlinks (the worker has no right to write the vault): sweep() finishes it. */
     async disable(userId, botId) { await db.query('SELECT discord_bot_unlink($1, $2)', [userId, botId]); },
-    /** For an account that is going: every app of the user is unlinked now, before anything else is done. */
-    async disableAll(userId) {
-      await db.query('SELECT discord_apps_drop($1, NULL)', [userId]);
-    },
     drop(userId, botId) { return drop(userId, botId); },
     /** The owner agrees, or doesn't, that archie sets the app's name and picture. */
     async syncProfile(userId, botName, on) {
