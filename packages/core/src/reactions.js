@@ -17,24 +17,34 @@ const HALF = /^ {0,3}\[(r(e(a(c(t(:[^\]\n]*)?)?)?)?)?)?$/i;
 /** What a bot is told, in the message of a run that has a message to react to. */
 export const reactionNote = () => `\n\n(archie: you may react to the message above, as a person would, by starting your reply with a line like [react: thumbsup]. At most ${REACTIONS_MAX} such lines, only when a person would react, and still write your reply. Names: ${Object.keys(REACTIONS).join(', ')}. No other name works: if none of these fits, don't react. The person sees everything else you write, so never write about choosing a reaction.)`;
 
+const plain = (s) => s.replaceAll('\uFE0F', ''); // ❤️ and ❤ are the same
 /** The listed name for what a bot wrote: smile, :smile: or 😄. Undefined when it is not on the list. */
 const listed = (raw) => {
-  const plain = (s) => s.replaceAll('\uFE0F', '');
   const said = plain(raw.trim().replace(/^:|:$/g, '').toLowerCase());
   return Object.keys(REACTIONS).find((name) => name === said || plain(REACTIONS[name]) === said);
 };
 
 // A bot that reached for an emoji not on the list sometimes corrects itself in the reply: "Not in list. Use smile". Only that
 // form is taken out, with a name from the list, and only beside the directive it is about. Anything else may be the answer.
+// The two sentences may be on two lines, but the second one not indented as code. Otherwise its spaces are plain spaces.
 const NAMES = Object.keys(REACTIONS);
-const FORM = [['not '], ['in ', 'on '], ['the ', ''], ['list'], ['.', ',', ';', ':', ''], [' '], ['use '], [':', ''], NAMES, [':', ''], [' instead', '']];
-const CORRECTION = new RegExp(`^${FORM.map((any) => `(${any === NAMES ? '?<name>' : '?:'}${any.map((s) => s.replace('.', '\\.')).join('|')})`).join('').replaceAll(' ', '\\s+')}${
-  String.raw`(?:[.!](?=\s|$|\[react:)|(?=\s*(?:\n|$|\[react:)))`}`, 'i');
+const BREAK = [' ', '\n'];
+const FORM = [['not '], ['in ', 'on '], ['the ', ''], ['list'], ['.', ',', ';', ':', ''], BREAK, ['use '], [':', ''], NAMES, [':', ''], [' instead', '']];
+const SPACES = String.raw`[^\S\n]`;
+const SAID = `^${FORM.map((any) => (any === BREAK ? `(?:${SPACES}+|${SPACES}*\\n {0,3})` : `(${any === NAMES ? '?<name>' : '?:'}${any.map((s) => s.replace('.', '\\.').replace(' ', `${SPACES}+`)).join('|')})`)).join('')}`;
+const CORRECTION = new RegExp(`${SAID}${String.raw`(?:[.!](?=\s|$|\[react:)|(?=\s*(?:\n|$|\[react:)))`}`, 'i');
+const RUNS_ON = new RegExp(`${SAID}[.!]?${SPACES}*(?<half>\\[.*)$`, 'i'); // a directive being written on the same line
 
 /** Whether text could be the start of something made of one string from each part. */
 const begins = (text, [part, ...more]) => !text || (!!part && part.some((s) => (text.startsWith(s) ? begins(text.slice(s.length), more) : s.startsWith(text))));
-const halfCorrection = (text) => begins(text.toLowerCase().replace(/\s+/g, ' '), [...FORM, ['.', '!', '']]);
-const halfDirective = (text, name) => [name, `:${name}:`, REACTIONS[name]].some((said) => `[react:${said}]`.startsWith(text.toLowerCase().replace(/\s+/g, '')));
+const halfCorrection = (text) => begins(text.toLowerCase().replace(/[^\S\n]*\n {0,3}(?![^\S\n])/g, '\n').replace(/[^\S\n]+/g, ' '), [...FORM, ['.', '!', '']]);
+/** Whether text could be the start of a directive for name, however listed() lets it be written. */
+const halfDirective = (text, name) => {
+  if (!text) return true;
+  const half = HALF.exec(text);
+  const said = plain((half?.[7] ?? '').slice(1).trim().toLowerCase()).replace(/^:/, '');
+  return !!half && [name, plain(REACTIONS[name])].some((s) => `${s}:`.startsWith(said));
+};
 
 /** Without the blank lines and the indentation it starts with, unless that indentation makes it a code block. */
 const start = (text) => {
@@ -63,7 +73,10 @@ function opening(text) {
     }
     const waiting = !any || unlisted;
     const wrong = waiting ? CORRECTION.exec(rest) : null;
-    if (!wrong) return { names, any, rest, waiting: waiting && halfCorrection(rest) };
+    if (!wrong) {
+      const on = waiting ? RUNS_ON.exec(rest)?.groups : null;
+      return { names, any, rest, waiting: waiting && (halfCorrection(rest) || (!!on && (unlisted ? HALF.test(on.half) : halfDirective(on.half, on.name.toLowerCase())))) };
+    }
     const after = following(rest, wrong[0].length);
     const meant = wrong.groups.name.toLowerCase();
     const next = DIRECTIVE.exec(after);

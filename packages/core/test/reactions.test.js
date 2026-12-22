@@ -96,6 +96,7 @@ test('reactions: a correction is never shown while the reply is being written, h
   for (const whole of [
     '[react: wave]\nNot in list. Use smile\n[react: smile]\nHey!', '[react: wave]\n\nNot in the list,\nuse :smile: instead.\n\n[react: :smile:]\n\nHey!',
     '[react: wave] Not in list. Use smile. [react: smile] Hey!', '[react: wave]\nNot in list. Use smile\nHey!',
+    '[react: wave] Not in list. Use smile [react: smile]\nHey!', 'Not in list. Use smile [react: smile]\nHey!', 'Not in list. Use smile![react: smile]\nHey!', 'Not in list. Use smile\n[react: :😄:]\nHey!', 'Not in list. Use smile [react:  :smile: ] Hey!',
     'Not in list. Use smile\n[react: smile]\nHey!', 'Not on the list; use smile! [react: 😄]\nHey!', 'NOT IN LIST: USE SMILE\n\n[React: Smile]\nHey!',
   ]) {
     for (let n = 1; n < whole.length; n++) assert.ok('Hey!'.startsWith(previewText(whole.slice(0, n))), `${JSON.stringify(whole.slice(0, n))} shows ${JSON.stringify(previewText(whole.slice(0, n)))}`);
@@ -124,4 +125,13 @@ test('reactions: an indented code block right at the start or right after a reac
   }
   assert.deepEqual(takeReactions('[react: fire]\n   [react: smile]\n  Hi'), { names: ['fire', 'smile'], text: 'Hi' }, 'less than that is not code');
   assert.deepEqual(takeReactions('[react: fire]      Hi'), { names: ['fire'], text: 'Hi' });
+});
+
+test('reactions: words spread over lines or into a code block are not a correction, and nothing of them is lost', () => {
+  for (const answer of ['Not in list. Use\n\n    smile\n    console.log(1)', 'Not in list. Use\nsmile', 'Not\nin list. Use smile', 'Not in list.\n\nUse smile', 'Not in list.\n    use smile\n    console.log(1)', 'Not in list.\n\tuse smile']) {
+    for (const reply of [`[react: wave]\n${answer}`, `${answer}\n\n[react: smile]`]) {
+      assert.deepEqual(takeReactions(reply), { names: [], text: answer }, reply);
+      assert.equal(previewText(reply), answer, reply);
+    }
+  }
 });
