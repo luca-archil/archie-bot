@@ -143,7 +143,8 @@ test('release.js puts users first: isolation, then the backup and migration as t
   const source = await readFile(new URL('../deploy/release.js', import.meta.url), 'utf8');
   const at = (text) => source.indexOf(text);
   assert.ok(at("await import('./isolate.js')") > 0 && at("await import('./isolate.js')") < at("await import('@archie/db')"));
-  assert.ok(at('await prepare(') > 0 && at('await drop(USERS.node)') > at('await prepare('));
+  assert.ok(at('await prepare(') > 0 && at('await dropToImageUser(') > at('await prepare('));
+  assert.ok(at('await dropToImageUser(') < at("await import('@archie/db')"), 'the disk is handed over before the backup needs it');
   assert.ok(at("forApp('worker'") > 0 && at("forApp('worker'") < at("({ start } = await import('./start.js'))"));
 });
 

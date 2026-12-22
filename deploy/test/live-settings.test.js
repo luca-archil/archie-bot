@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES } from '../archil-plan.js';
@@ -114,9 +114,12 @@ test('the real launcher stops a live start with no release file, and says why in
   try {
     cpSync(join(root, 'deploy'), join(dir, 'deploy'), { recursive: true, filter: (src) => !/[\\/]live-settings\.json$/.test(src) });
     assert.equal(existsSync(join(dir, 'deploy', 'live-settings.json')), false);
-    const run = spawnSync(process.execPath, [join(dir, 'deploy', 'release.js'), 'start', 'a'.repeat(64)], { env: { PATH: process.env.PATH, ARCHIE_PROBE: 'isolation', ARCHIE_VAULT_FILE: '/nonexistent/keys.json' }, encoding: 'utf8', timeout: 20000 });
+    mkdirSync(join(dir, 'logs'));
+    const run = spawnSync(process.execPath, [join(dir, 'deploy', 'release.js'), 'start', 'a'.repeat(64)], { env: { PATH: process.env.PATH, ARCHIE_PROBE: 'isolation', ARCHIE_VAULT_FILE: '/nonexistent/keys.json', ARCHIE_LOG_DIR: join(dir, 'logs') }, encoding: 'utf8', timeout: 20000 });
     assert.notEqual(run.status, 0);
     assert.match(run.stderr, /stopped before serving \(The release settings file is missing\)/);
+    const [day] = readdirSync(join(dir, 'logs'));
+    assert.match(readFileSync(join(dir, 'logs', day), 'utf8'), /^\S+Z start: stopped before serving \(The release settings file is missing\)\n$/, 'the operator reads the same line in the day log');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
