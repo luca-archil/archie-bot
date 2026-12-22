@@ -11,7 +11,7 @@ const SERVICES = Object.keys(RUNTIME_ROLES);
 const GRANTS = {
   gateway: {
     surface_events: 'ID', runs: 'IU', chores: 'I', threads: 'IU', connect_links: 'ID', live_sessions: 'IUD', owner_dms: 'IU', triggers: 'IUD',
-    wake_command_results: 'IU', tool_approvals: 'U', relay_grants: 'U', profile_facts: 'IUD', profiles: 'IU',
+    wake_command_results: 'IU', profile_facts: 'IUD', profiles: 'IU',
   },
   web: {
     bots: 'IU', bot_connections: 'IUD', connections: 'IUD', connection_secrets: 'IUD', connect_links: 'IUD',
@@ -26,9 +26,30 @@ const GRANTS = {
     owner_dms: 'ID', connections: 'UD',
   },
 };
-// What a program cannot read: tables whose rows it has no business seeing. (Secrets tables only hold vault names, never tokens.)
+// What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.
+// A table or column that is not here is not readable, so a new one is not until somebody writes it down. It has none of the approval or
+// grant tables (a press goes through tool_approval_press), no connection, session, secret or usage table, no hash of a sign-in link and
+// nothing of a run's text. PostgreSQL also wants SELECT on a column that only appears in a WHERE, a SET or an ON CONFLICT.
+const READS = {
+  gateway: {
+    users: ['id', 'claude_signed_in', 'login_expired_at', 'sandbox_id', 'deleting_at', 'time_zone'],
+    identities: ['user_id', 'surface', 'workspace_id', 'external_user_id', 'created_at'],
+    bots: ['id', 'user_id', 'name', 'job', 'display_name', 'avatar_id', 'avatar_png', 'ready_at', 'created_at', 'deleted_at'],
+    bot_discord_apps: ['bot_id', 'user_id', 'app_id', 'bot_user_id', 'version', 'status', 'sync_profile', 'synced_name', 'synced_avatar'],
+    surface_events: ['dedupe_key', 'answer', 'user_id', 'created_at'],
+    threads: ['surface', 'workspace_id', 'channel_id', 'thread_id', 'user_id', 'bot_id', 'session_id'],
+    runs: ['id', 'user_id', 'bot_id', 'trigger_id', 'trigger_kind', 'reply_to', 'status', 'created_at', 'finished_at', 'claim_id', 'lease_until', 'wake_state'],
+    owner_dms: ['user_id', 'surface', 'workspace_id', 'external_user_id', 'channel_id', 'app', 'verif'],
+    connect_links: ['expires_at'],
+    live_sessions: ['id', 'claim', 'session', 'resuming_ms'],
+    triggers: '*', // change_wake_trigger takes whole rows
+    wake_command_results: ['user_id', 'request_id', 'result'],
+    profile_facts: ['id', 'user_id', 'bot_id', 'status', 'text', 'fingerprint', 'created_at', 'decided_at'],
+    profiles: ['user_id', 'rev', 'removed_rev', 'saved_facts', 'saved_bytes'],
+  },
+};
+// The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
-  gateway: ['connection_secrets', 'discord_secrets', 'gateway_copy_ack', 'web_sessions', 'oauth_states'],
   web: [],
   worker: ['web_sessions', 'oauth_states'],
 };
@@ -38,6 +59,9 @@ const COLUMN_UPDATES = { gateway: { users: ['created_at'] }, web: {}, worker: {}
 
 // Sequences a trigger on a table the program writes takes a value from. Never discord_app_generation: only the routines below take one.
 const SEQUENCE_USAGE = { web: ['connections_gen_seq', 'bot_connections_gen_seq'], worker: ['connections_gen_seq', 'bot_connections_gen_seq'], gateway: [] };
+
+/** What the gateway may read: table -> its columns, or '*'. Nothing else. */
+export const GATEWAY_READS = Object.freeze(READS.gateway);
 
 /** Tables each program may INSERT, UPDATE or DELETE on (some by named column only). */
 export const RUNTIME_WRITES = Object.freeze(Object.fromEntries(SERVICES.map((s) => [s, Object.freeze([...new Set([...Object.keys(GRANTS[s]), ...Object.keys(COLUMN_UPDATES[s])])].sort())])));
@@ -59,14 +83,39 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_synced_avatar(uuid, integer, text)': ['gateway'],
   'discord_app_synced_name(uuid, integer, text)': ['gateway'],
   'discord_app_sync_note(uuid, integer, text)': ['gateway'],
+  'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
 });
+
+/** The one way the gateway reaches an approval: the owner's press on the card that was sent for it. Migration 0028. */
+export function toolApprovalPressSql() {
+  return `-- A press on a tool card, in one call. It counts only from the owner, on the message, service, workspace and person the card was sent
+-- to, while that is still their recorded direct message, and while the approval is pending and in time. made: this press decided. Otherwise
+-- what the approval came to, for the same person on the same card; no row for anybody else. Never the call, its text or its grant.
+CREATE FUNCTION tool_approval_press(p_user uuid, p_approval uuid, p_yes boolean, p_surface text, p_workspace text, p_actor text, p_channel text, p_message text)
+RETURNS TABLE (status text, outcome text, made boolean) LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  RETURN QUERY UPDATE tool_approvals a SET status = CASE WHEN p_yes THEN 'approved' ELSE 'declined' END, decided_at = now()
+    WHERE a.id = p_approval AND a.user_id = p_user AND a.status = 'pending' AND a.expires_at > now()
+      AND a.card_surface = p_surface AND a.card_workspace = p_workspace AND a.card_actor = p_actor
+      AND a.card_ref->>'channelId' = p_channel AND a.card_ref->>'messageId' = p_message
+      AND EXISTS (SELECT 1 FROM owner_dms d WHERE d.user_id = a.user_id AND d.surface = a.card_surface AND d.workspace_id = a.card_workspace
+        AND d.external_user_id = a.card_actor AND d.channel_id = a.card_ref->>'channelId' AND d.verif = a.card_dm)
+    RETURNING a.status, NULL::text, true;
+  IF FOUND THEN RETURN; END IF;
+  RETURN QUERY SELECT CASE WHEN a.status = 'approved' AND a.expires_at < now() THEN 'expired' ELSE a.status END, a.outcome, false FROM tool_approvals a
+    WHERE a.id = p_approval AND a.user_id = p_user AND a.card_surface = p_surface AND a.card_workspace = p_workspace AND a.card_actor = p_actor
+      AND a.card_ref->>'channelId' = p_channel AND a.card_ref->>'messageId' = p_message;
+END
+$f$;
+`;
+}
 
 const PRIV = { I: 'INSERT', U: 'UPDATE', D: 'DELETE' };
 const lit = (value) => `'${String(value).replaceAll("'", "''")}'`;
 
 /**
  * The SQL that puts the role layout in place in the current schema, safe to run twice: create the roles if missing, take every right
- * from PUBLIC and the roles, then give each role exactly what is above. Run by the admin login, by migrations 0025 and 0026 and again after a
+ * from PUBLIC and the roles (also what new tables would be given), then give each role exactly what is above. Run by the admin login, by migrations 0025 and 0026 and again after a
  * restore (pg_restore --no-owner --no-privileges drops the privileges, not the roles).
  */
 export function runtimeLayoutSql() {
@@ -74,9 +123,14 @@ export function runtimeLayoutSql() {
   for (const service of SERVICES) {
     const role = lit(RUNTIME_ROLES[service]);
     lines.push(`  EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', s, ${role});`);
-    lines.push(`  FOR t IN SELECT c.relname FROM pg_class c WHERE c.relnamespace = s::regnamespace AND c.relkind IN ('r', 'p') AND c.relname NOT LIKE 'slack\\_managed\\_%' AND c.relname <> ALL (ARRAY[${NO_READ[service].map(lit).join(', ')}]::text[]) LOOP`);
-    lines.push(`    EXECUTE format('GRANT SELECT ON %I.%I TO %I', s, t, ${role});`);
-    lines.push('  END LOOP;');
+    for (const [table, columns] of Object.entries(READS[service] ?? {})) {
+      lines.push(`  EXECUTE format('GRANT SELECT${columns === '*' ? '' : ` (${columns.join(', ')})`} ON %I.%I TO %I', s, ${lit(table)}, ${role});`);
+    }
+    if (!READS[service]) {
+      lines.push(`  FOR t IN SELECT c.relname FROM pg_class c WHERE c.relnamespace = s::regnamespace AND c.relkind IN ('r', 'p') AND c.relname NOT LIKE 'slack\\_managed\\_%' AND c.relname <> ALL (ARRAY[${NO_READ[service].map(lit).join(', ')}]::text[]) LOOP`);
+      lines.push(`    EXECUTE format('GRANT SELECT ON %I.%I TO %I', s, t, ${role});`);
+      lines.push('  END LOOP;');
+    }
     for (const [table, privs] of Object.entries(GRANTS[service])) {
       const allowed = [...privs].map((p) => PRIV[p]);
       const update = allowed.includes('UPDATE');
@@ -110,10 +164,14 @@ BEGIN
     EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I', s, r);
     EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM %I', s, r);
     EXECUTE format('REVOKE ALL ON SCHEMA %I FROM %I', s, r);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON TABLES FROM %I', s, r);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM %I', s, r);
   END LOOP;
   EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM PUBLIC', s);
   EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM PUBLIC', s);
   EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM PUBLIC', s);
+  EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON TABLES FROM PUBLIC', s);
+  EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM PUBLIC', s);
 ${lines.join('\n')}
 ${routineLines().join('\n')}
 END

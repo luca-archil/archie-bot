@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { connect, migrateDown, migrateUp } from '@archie/db';
-import { openTestDb } from '../../db/test/helpers.js';
+import { asService, openTestDb } from '../../db/test/helpers.js';
 import { createDuePicker, createPageFetcher, createTriggerStore, createWakeStep, triggerCommand, triggerRoutes } from '../src/index.js';
 
 async function fixture(t, time = '2027-03-12T17:00:00Z') {
@@ -177,7 +177,7 @@ test('chat commands dedupe an add request and scope list, pause and delete to th
   const f = await fixture(t);
   const command = triggerCommand('schedule');
   const run = async (user, args, requestId) => (await command.run({
-    user: { id: user }, args, db: f.db, requestId, bots: user === f.user ? [{ id: f.bot, name: 'helper' }] : [],
+    user: { id: user }, args, db: asService(f.db, 'gateway'), requestId, bots: user === f.user ? [{ id: f.bot, name: 'helper' }] : [],
   })).answer;
   const [first, repeat] = await Promise.all([
     run(f.user, 'add helper every 3h | Check in', 'slack:test-command'),

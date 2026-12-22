@@ -7,7 +7,7 @@ import { createRouter } from '@archie/gateway/router';
 import { createConnectLink, openSession, redeemLink, startSignIn, takeState } from '@archie/web/access';
 import { createWorker } from '@archie/worker';
 import { connect, migrateUp } from '@archie/db';
-import { openTestDb } from '../../db/test/helpers.js';
+import { asService, openTestDb } from '../../db/test/helpers.js';
 import { accountRoutes } from '../../../apps/web/src/api/account.js';
 import { createDeleteAccount } from '../../../apps/worker/src/steps/delete-account.js';
 import { createLimitNotifier, createLimitStep, quotaReset } from '../../../apps/worker/src/steps/limits.js';
@@ -505,7 +505,7 @@ test('an account with a pending first key stays locked until the worker can clea
 
 test('signed-out owners get unstored private links for confirmation and sign-in recovery', async (t) => {
   const f = await fixture(t);
-  const route = createRouter({ db: f.db, origin: 'https://archie.example', botsOn: false, allowed: () => true, surfaces: {} });
+  const route = createRouter({ db: asService(f.db, 'gateway'), origin: 'https://archie.example', botsOn: false, allowed: () => true, surfaces: {} });
   for (const [text, settings] of [['delete-account', true], ['sign-in', false]]) {
     const command = { kind: 'command', dedupeKey: text, surface: 'slack', workspaceId: 'T1', externalUserId: 'U1', text };
     const first = await route(command);

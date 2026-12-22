@@ -10,7 +10,7 @@ import { createRouter, MAX_QUEUED } from '@archie/gateway/router';
 import { createSlack } from '@archie/slack';
 import { createFakeSlack } from '@archie/slack/fake';
 import { toolPress } from '../src/presses/tool.js';
-import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
@@ -38,7 +38,7 @@ async function start(t, o = {}) {
   const discord = fakeDiscord();
   const surfaces = { slack: createSlack({ ...fake, fetch: fake.fetch }), discord };
   const logged = [];
-  const route = createRouter({ db, surfaces, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true, ...o });
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true, ...o });
   const server = createGateway(loadConfig({}), { surfaces, route, log: (...x) => logged.push(JSON.stringify(x)) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -60,6 +60,28 @@ async function person(surface, externalUserId, workspaceId = surface === 'slack'
 }
 const count = async (table, where = 'true', params = []) => (await db.query(`SELECT count(*)::int AS n FROM ${table} WHERE ${where}`, params)).rows[0].n;
 const until = async (ok) => { for (let i = 0; i < 300; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail('never happened'); };
+
+test('every command there is runs with the rights the gateway has', async () => {
+  const who = id();
+  await person('discord', who);
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces: { discord: fakeDiscord() }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true, watchAllowed: () => true });
+  let n = 0;
+  const say = async (text) => { const r = await route({ kind: 'command', dedupeKey: `d:${who}:all:${n += 1}`, surface: 'discord', workspaceId: '', externalUserId: who, text }); assert.ok(r?.answer, text); return r.answer; };
+  const used = new Set();
+  const all = async (...texts) => { for (const t of texts) { used.add(t.split(' ')[0]); answers[t] = await say(t); } };
+  const answers = {};
+  await all('list', 'connect', 'sign-in', 'new extra "be extra"', 'edit notes name Fox', 'memory', 'forget 12345678');
+  for (const [kind, add] of [['schedule', 'every 3h | look'], ['task', `${new Date(Date.now() + 86_400_000).toISOString()} | look`], ['watch', 'https://example.com/ | look']]) {
+    await all(`${kind} list`, `${kind} add notes ${add}`);
+    const trigger = /[\da-f-]{36}/.exec(answers[`${kind} add notes ${add}`])?.[0];
+    assert.ok(trigger, answers[`${kind} add notes ${add}`]);
+    await all(`${kind} list notes`, `${kind} pause ${trigger}`, `${kind} resume ${trigger}`, `${kind} delete ${trigger}`);
+    for (const [did, said] of [['pause', 'paused'], ['resume', 'resumed'], ['delete', 'deleted']]) assert.match(answers[`${kind} ${did} ${trigger}`], new RegExp(`${said}\\.$`));
+  }
+  await all('delete notes', 'delete notes yes', 'delete-account');
+  const { COMMANDS } = await import('../src/commands/index.js');
+  assert.deepEqual([...used].sort(), COMMANDS.map((c) => c.name).sort(), 'a new command is added here');
+});
 
 test('a second chat service works with no change to the gateway or the router', async (t) => {
   const w = await start(t);
@@ -293,7 +315,7 @@ test('a bot\'s own Discord app: no name needed, answers come back through it, an
   const via = 'discord:777000000000000001';
   const said = [];
   const own = { whisper: async (to, text) => said.push(['whisper', text]), reply: async (to, text) => said.push(['reply', text]), dm: async (to, text) => said.push(['dm', text]) };
-  const route = createRouter({ db, surfaces: { discord: own, [via]: own }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true });
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces: { discord: own, [via]: own }, origin: 'https://archie.example.com', botsOn: true, allowed: () => true, toolsAllowed: () => true });
   const who = id();
   const user = await person('discord', who);
   const [{ id: other }] = (await db.query("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, 'second', 'be second', now()) RETURNING id", [user])).rows;
@@ -408,7 +430,7 @@ test('concurrent messages compete for one remaining queue slot without leaving a
     SELECT user_id, id, 'message', '{}'::jsonb FROM bots CROSS JOIN generate_series(1, $2::int) WHERE user_id = $1`,
   [user, MAX_QUEUED - 1]);
   const surface = fakeDiscord();
-  const route = createRouter({ db, surfaces: { discord: surface }, botsOn: true, allowed: () => true });
+  const route = createRouter({ db: asService(db, 'gateway'), surfaces: { discord: surface }, botsOn: true, allowed: () => true });
   const message = (n) => ({
     kind: 'message', surface: 'discord', workspaceId: '', externalUserId: who, channelId: 'c',
     threadId: `t${n}`, dedupeKey: `d:${who}:${n}`, private: false, text: 'hello',

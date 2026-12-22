@@ -175,6 +175,10 @@ interval (e.g. 15 min free, 1 min paid).
 - Content from chats, email and MCP is untrusted input (prompt injection). Actions that send, post or spend need a
   per-bot permission and, by default, a confirmation in chat.
 - Per-user caps on bots, runs/day, watches, VM minutes and tokens.
+- The gateway's database login reads only the tables and columns named in `GATEWAY_READS` (`packages/db/src/runtime.js`, migration 0028).
+  A new table or column is unreadable to it until it is added there, and new tables give no program a right by default. It can't read
+  or write tool approvals: a press on an approval card goes through `tool_approval_press`, which checks the owner and that very card.
+  The web and worker logins still read every table except a named list.
 
 ### Provisioning (`packages/provision`, step 4)
 

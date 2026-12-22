@@ -5,7 +5,7 @@ import pg from 'pg';
 import { migrateUp } from '@archie/db';
 import { tokenName } from '@archie/discord';
 import { manageOwnApps } from '../src/own-apps.js';
-import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
@@ -27,7 +27,8 @@ async function world({ withApp = true } = {}) {
     return surface;
   };
   w.surfaces.discord = { dm: async (to, text) => { w.dms.push([to.externalUserId, text]); } };
-  w.manager = () => manageOwnApps({ db, vault: w.vault, surfaces: w.surfaces, route: async () => ({}), log: (...a) => w.logged.push(a), make: w.make, pollMs: 3_600_000 });
+  w.db = asService(db, 'gateway');
+  w.manager = () => manageOwnApps({ db: w.db, vault: w.vault, surfaces: w.surfaces, route: async () => ({}), log: (...a) => w.logged.push(a), make: w.make, pollMs: 3_600_000 });
   return w;
 }
 
@@ -137,7 +138,7 @@ test('the profile is left alone until the owner has agreed to it', async (t) => 
 test('only the owner is heard, only in a direct message, and nothing once the installation is over', async (t) => {
   const w = await world();
   const heardBy = [];
-  const m = manageOwnApps({ db, vault: w.vault, surfaces: w.surfaces, route: async (x) => { heardBy.push(x); return {}; }, log: () => {}, make: w.make, pollMs: 3_600_000 });
+  const m = manageOwnApps({ db: asService(db, 'gateway'), vault: w.vault, surfaces: w.surfaces, route: async (x) => { heardBy.push(x); return {}; }, log: () => {}, make: w.make, pollMs: 3_600_000 });
   t.after(() => m.stop());
   await m.tick();
   const hear = w.made[0].hear;
@@ -159,7 +160,7 @@ test('an app that will not start is tried again with a backoff, not at every loo
   let at = 1_000;
   let tries = 0;
   w.make = () => ({ listen: async () => { tries += 1; throw new Error('no network'); } });
-  const m = manageOwnApps({ db, vault: w.vault, surfaces: w.surfaces, route: async () => ({}), log: () => {}, make: w.make, pollMs: 3_600_000, now: () => at });
+  const m = manageOwnApps({ db: asService(db, 'gateway'), vault: w.vault, surfaces: w.surfaces, route: async () => ({}), log: () => {}, make: w.make, pollMs: 3_600_000, now: () => at });
   t.after(() => m.stop());
   await m.tick();
   await m.tick();
@@ -173,8 +174,8 @@ test('a profile write failure logs SQLSTATE without the raw database message', a
   const w = await world();
   const secret = 'postgres://example:private-value@db.example/archie';
   const error = Object.assign(new pg.DatabaseError(secret, 0, 'error'), { code: '23514', table: 'bot_discord_apps' });
-  const query = db.query;
-  t.mock.method(db, 'query', (sql, params) => {
+  const query = w.db.query;
+  t.mock.method(w.db, 'query', (sql, params) => {
     if (sql.includes('discord_app_synced_name')) throw error;
     return query(sql, params);
   });
