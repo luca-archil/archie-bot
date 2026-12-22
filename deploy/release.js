@@ -4,8 +4,10 @@ process.on('SIGUSR1', () => {});
 // Identifies the running process independently of the provider's service metadata.
 // ARCHIE_RELEASE_PREP is only ever set by this file, for the one step that runs as the worker's user (see below).
 const prep = process.env.ARCHIE_RELEASE_PREP !== undefined;
-const [entry, release] = prep ? process.env.ARCHIE_RELEASE_PREP.split(' ') : process.argv.slice(2);
-if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry)) throw new Error('Invalid release command');
+const [entry, release, attempt, ...others] = prep ? process.env.ARCHIE_RELEASE_PREP.split(' ') : process.argv.slice(2);
+// attempt: the operator's id of a first switch to a login per program (switch-logins.js); a start outside one has none.
+if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry) || others.length
+  || (attempt !== undefined && (entry !== 'start' || !/^[a-f0-9]{32}$/.test(attempt)))) throw new Error('Invalid release command');
 // The release's own settings (deploy/live-settings.json, in the image), before anything reads the environment. A start with no file, a
 // file that is not complete and valid, or a probe stops; only a rehearsal that says ARCHIE_SETTINGS=env keeps its own environment.
 if (!prep && entry === 'start') {
@@ -120,7 +122,7 @@ if (entry === 'start') {
     }
     // Then a database login for each program. The admin's stays with this step; no program starts without its own.
     try {
-      return await loginsOnStart({ adminUrl: process.env.DATABASE_URL, log });
+      return await loginsOnStart({ adminUrl: process.env.DATABASE_URL, attempt, log });
     } catch (error) {
       throw await stopped('logins', error, 'Making the database logins failed');
     }
@@ -141,7 +143,7 @@ if (entry === 'start') {
       const { forApp } = await import('./start.js');
       const { keepStartLines } = await import('./disk-log.js');
       // The worker's user may not write the day log (the folder is the supervisor's), so this process saves that step's lines.
-      const env = { ...forApp('worker', process.env, [], true), ARCHIE_RELEASE_PREP: `${entry} ${release}` };
+      const env = { ...forApp('worker', process.env, [], true), ARCHIE_RELEASE_PREP: [entry, release, attempt].filter(Boolean).join(' ') };
       delete env.ARCHIE_LOG_DIR;
       const child = fork(fileURLToPath(new URL('./drop.js', import.meta.url)), ['worker', fileURLToPath(import.meta.url)], { env, stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
       const lines = keepStartLines(child.stdout, { log, other: (line) => console.log(line) });

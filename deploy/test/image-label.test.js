@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { checkImageLogins, checkImageSettings, LOGINS_LABEL, readImageSettingsHash, SETTINGS_LABEL } from '../image-label.js';
+import { checkImageLogins, checkImageSettings, LOGINS_LABEL, LOGINS_VALUE, readImageSettingsHash, SETTINGS_LABEL } from '../image-label.js';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const hash = 'a'.repeat(64);
 
 // A stand-in registry: serves the token, the manifests and the config blob, by digest, from local bytes.
-function registry({ label = hash, logins = 'program', index = true, tamper = false, status = 200 } = {}) {
+function registry({ label = hash, logins = LOGINS_VALUE, index = true, tamper = false, status = 200 } = {}) {
   const config = Buffer.from(JSON.stringify({ config: { Labels: { ...(label === null ? {} : { [SETTINGS_LABEL]: label }), ...(logins === null ? {} : { [LOGINS_LABEL]: logins }) } } }));
   const child = Buffer.from(JSON.stringify({ config: { digest: `sha256:${sha(config)}` } }));
   const top = index

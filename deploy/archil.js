@@ -1,8 +1,8 @@
 // Operator-side deployment. All resource calls are supplied by the caller.
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
-import { PRE_LOADER_HOST_IMAGES, fallbackLogins, separateUsersEnv } from './archil-plan.js';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, separateUsersEnv } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkImageLogins } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
@@ -10,6 +10,7 @@ import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
 import { preMigrationFailedKey, preMigrationMarkerKey } from './pre-migration-backup.js';
 import { FACTS_PATTERN } from './pg-tls-facts.js';
+import { createSwitchLogins } from './switch-logins.js';
 
 
 const dataPath = '/mnt/archil';
@@ -57,7 +58,10 @@ export function checkPreMigrationMarker(bytes, release, settings) {
 
 const safeTime = (at) => typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(at) ? at : null;
 const revision = (id, phase) => createHash('sha256').update(id).update(':').update(phase).digest('hex');
-const command = (entry, build) => ['node', 'deploy/release.js', entry, build];
+// attempt: only for the image of a first switch to a database login per program, for as long as that image is the recorded one.
+const command = (entry, build, attempt) => ['node', 'deploy/release.js', entry, build, ...(attempt === undefined ? [] : [attempt])];
+// Nothing listens on this port: a rehearsed clean-up fails the way an unreachable database does (rehearseFailure: cleanup-unreachable).
+const UNREACHABLE = 'postgresql://nobody@127.0.0.1:1/none';
 const imageRef = (source) => {
   if (typeof source !== 'string' || !/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/i.test(source)) {
     throw new Error('Use an OCI image reference pinned by digest');
@@ -65,7 +69,7 @@ const imageRef = (source) => {
   return source;
 };
 
-export function createArchilDeployment({ resources, record, maintenance, checkHealth, region, checkLogins = checkImageLogins }) {
+export function createArchilDeployment({ resources, record, maintenance, checkHealth, region, checkLogins = checkImageLogins, logins = createSwitchLogins(), hold = async () => {} }) {
   async function state() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
@@ -99,10 +103,10 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   const getService = (value, key) => resources.getService(key, value[key]);
   const newDisk = async (key) => (await resources.createDisk(key, { ...DISK_OWNER, mode: 0o700 })).id;
   const newDatabase = async (key) => (await resources.createDatabase(key)).id;
-  async function ready(value, key, image, entry, phase) {
+  async function ready(value, key, image, entry, phase, attempt) {
     const build = revision(image, phase);
     const service = await getService(value, key);
-    if (service.imageId !== image || service.command?.join(' ') !== command(entry, build).join(' ') || !await checkHealth(endpoint(service), build)) {
+    if (service.imageId !== image || service.command?.join(' ') !== command(entry, build, attempt).join(' ') || !await checkHealth(endpoint(service), build)) {
       throw new Error('Expected revision did not become healthy');
     }
     return endpoint(service);
@@ -172,7 +176,69 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { origin, keeperOrigin };
   }
 
-  async function update({ source, registryAuth, migrationPolicy, releaseRevision, releaseSettings }) {
+  // Ends the logins of the recorded switch over the operator's own admin connection. Never throws: the old image comes back either way.
+  async function endLogins(value, databaseUrl) {
+    const { attempt, place } = value.loginSwitch;
+    const about = { deployment: value.deployment, database: value.database, image: value.image, attempt };
+    try {
+      const { ended } = await logins.end({ databaseUrl: databaseUrl ?? (await getDatabase(value)).connectionString, place, attempt });
+      return { complete: true, ended, ...about };
+    } catch (error) {
+      return { complete: false, reason: /^[A-Z][A-Z0-9_]{1,40}$/.test(String(error?.code ?? error?.reason)) ? error.code ?? error.reason : 'ERROR', ...about };
+    }
+  }
+  // Closed for good: the attempt leaves the record's open work and stays as evidence.
+  function closeSwitch(value, { ended, lateStart }) {
+    const { attempt, step } = value.loginSwitch;
+    delete value.loginSwitch;
+    value.endedSwitches = [...(value.endedSwitches ?? []), { attempt, step, ended, ...(lateStart ? { lateStart } : {}), at: new Date().toISOString() }];
+  }
+  /** Finishes the clean-up an earlier failed switch could not confirm. Its old image already runs. */
+  async function settleSwitch(value) {
+    const fallback = await endLogins(value);
+    if (!fallback.complete) throw Object.assign(new HostingRefusal('FALLBACK_INCOMPLETE', {}, 'The logins of an earlier failed switch are not confirmed ended'), { fallback });
+    closeSwitch(value, fallback);
+    await record.write(value);
+    return fallback;
+  }
+
+  // A failed update: the recorded image starts again. Before a login per program was ever recorded that image does not know the new
+  // logins, so the operator ends them first (switch-logins.js). Whatever comes of that, and of recording it, the old image comes back.
+  // loginSwitch.state says how far it got: open, ending, ended. A run that stops on the way is carried on from here by the next update.
+  async function fallBack(value, origin, failure, rehearsal) {
+    let fallback;
+    const seal = () => record.write(value).then(() => true, () => false);
+    if (value.loginSwitch) {
+      value.loginSwitch = { ...value.loginSwitch, state: 'ending', step: failure.reason };
+      await seal();
+      fallback = await endLogins(value, rehearsal === 'cleanup-unreachable' ? UNREACHABLE : undefined);
+      if (fallback.complete) {
+        value.loginSwitch = { ...value.loginSwitch, state: 'ended' };
+        if (!await seal()) {
+          value.loginSwitch = { ...value.loginSwitch, state: 'ending' };
+          fallback = { ...fallback, complete: false, reason: 'RECORD_WRITE' };
+        }
+      }
+      failure.fallback = fallback;
+    }
+    try {
+      await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app'), value.launchAttempt) });
+      if (await ready(value, 'app', value.image, 'start', 'app', value.launchAttempt) !== origin) throw new Error('Rollback service address changed');
+    } catch (error) { throw fallback && error && typeof error === 'object' ? Object.assign(error, { fallback }) : error; }
+    if (fallback?.complete && rehearsal === 'after-ready') {
+      // The old image serves again. A start of the ended attempt that comes only now must be refused and leave no login.
+      const { attempt, place } = value.loginSwitch;
+      fallback.lateStart = await (async () => logins.lateStart({ databaseUrl: (await getDatabase(value)).connectionString, place, attempt }))().then(() => 'refused', () => 'NOT-PROVEN');
+    }
+    if (fallback?.complete) closeSwitch(value, fallback);
+    resources.finishImage(false);
+    delete value.replacementImage;
+    delete value.replacementSource;
+    await record.write(value);
+    throw failure;
+  }
+
+  async function update({ mode, source, registryAuth, migrationPolicy, releaseRevision, releaseSettings, rehearseFailure }) {
     const pinned = imageRef(source);
     const value = await state();
     if (!value.configured) throw new Error('Finish creating the service before updating');
@@ -187,13 +253,16 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       if (PRE_LOADER_HOST_IMAGES.includes(String(value.source).slice(-64))) throw new HostingRefusal('ROLLBACK_FLOOR');
     }
     fallbackLogins(value); // refuses when the image a failed update would restore is below the floor
+    const first = value.programLogins === undefined;
+    if (rehearseFailure !== undefined && !(first && mode === 'test' && REHEARSED_FAILURES.includes(rehearseFailure))) throw new HostingRefusal('REHEARSAL');
     await resources.preflight({ checkNames: false });
+    if (value.loginSwitch && !value.replacementImage) await settleSwitch(value);
     if (pinned === value.source && !value.replacementImage) return;
     if (migrationPolicy !== 'backward-compatible') throw new Error('Image rollback requires backward-compatible migrations');
     if (value.replacementSource && pinned !== value.replacementSource) throw new Error('Finish the recorded update before selecting another image');
-    // After the first switch no image without a login per program may run, not even until its marker is read: asked of the registry
+    // No image without a login per program, marked with its attempt, may run, not even until its marker is read: asked of the registry
     // before the image is imported, in a rehearsal without a release file too.
-    if (value.programLogins !== undefined) await checkLogins(pinned);
+    await checkLogins(pinned);
     const data = await getDisk(value, 'data');
     const app = await getService(value, 'app');
     const origin = endpoint(app);
@@ -205,22 +274,40 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (releaseRevision === undefined && !value.replacementImage && value.rehearsalMarker !== true) {
       throw new HostingRefusal('RELEASE_SETTINGS', {}, 'This test service has no rehearsal marker; recreate it before updating');
     }
+    // An earlier run stopped while it was going back to the old image: finish that, never take the rejected image after all.
+    if (value.loginSwitch && value.loginSwitch.state !== 'open') {
+      return fallBack(value, origin, new HostingRefusal(value.loginSwitch.step, {}, 'Update failed and the old image was restored'));
+    }
+    // The first switch: if it fails, the operator must be able to end its logins, so it must reach the database before anything changes.
+    let place;
+    if (first) {
+      if (!value.loginSwitch && app.imageId !== value.image) throw new HostingRefusal('PENDING_OPERATION', {}, 'The running image was started for no recorded attempt');
+      const databaseUrl = (await getDatabase(value)).connectionString;
+      try { place = await logins.inspect({ databaseUrl, place: value.loginSwitch?.place, attempt: value.loginSwitch?.attempt }); } catch (error) {
+        throw new HostingRefusal({ LOGINS_UNCLEAR: 'LOGINS_UNCLEAR', DATABASE_CHANGED: 'DATABASE_CHECK' }[error?.code] ?? 'DB_CONNECT', { cause: error }, 'The first switch needs the database before anything changes');
+      }
+    }
     if (!value.replacementImage) {
       value.replacementSource = pinned;
       await allocate(value, 'replacementImage', async () => (await resources.buildImage('replacementImage', { source: pinned, registryAuth })).imageId);
     }
-    // No database connection from here (the operator's outbound path doesn't carry Postgres): the new image backs up
-    // and migrates its own database when it starts (pre-migration-backup.js, migrate-on-start.js). Here we only read
-    // the backup's marker on the data disk, never the dump.
+    // The attempt is recorded before the image starts, so whatever it makes can be told apart and ended.
+    if (first && !value.loginSwitch) {
+      value.loginSwitch = { attempt: randomBytes(16).toString('hex'), place, state: 'open' };
+      await record.write(value);
+    }
+    const attempt = value.loginSwitch?.attempt;
+    // The new image backs up and migrates its own database when it starts (pre-migration-backup.js, migrate-on-start.js). Here we
+    // only read the backup's marker on the data disk, never the dump. The operator's own connection is for a first switch's logins only.
     // Each step names itself, so a rollback says where the update stopped; the step code is all the CLI prints.
     let step = 'UPDATE_APP';
     let failure;
     try {
       if (app.imageId !== value.replacementImage) await resources.updateApp({
-        imageId: value.replacementImage, command: command('start', revision(value.replacementImage, 'app')),
+        imageId: value.replacementImage, command: command('start', revision(value.replacementImage, 'app'), attempt),
       });
       step = 'READY_TIMEOUT';
-      const address = await ready(value, 'app', value.replacementImage, 'start', 'app');
+      const address = await ready(value, 'app', value.replacementImage, 'start', 'app', attempt);
       step = 'ADDRESS';
       if (address !== origin) throw new Error('Service address changed');
       step = 'MARKER_MISSING';
@@ -229,23 +316,25 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'), releaseRevision === undefined ? undefined : releaseSettings);
       step = 'LOGINS_MISSING';
       if (!saysProgramLogins(marker)) throw new Error('The image does not give each program its own database login');
+      if (first) await logins.confirm({ databaseUrl: (await getDatabase(value)).connectionString, place: value.loginSwitch.place, attempt });
+      if (rehearseFailure !== undefined) {
+        // Test only: the candidate is healthy and serving. Whoever rehearses captures it, and then it is always rejected.
+        step = 'REHEARSED_FAILURE';
+        await hold({ attempt });
+        throw new Error('Rejected as the rehearsal asked');
+      }
     } catch (error) {
       if (step === 'MARKER_INVALID' && error?.code === 'MARKER_NO_DUMP') step = 'MARKER_NO_DUMP';
       if (step === 'MARKER_INVALID' && error?.code === 'MARKER_SETTINGS') step = 'SETTINGS_MISMATCH';
       failure = new HostingRefusal(step, { cause: error }, 'Update failed and the old image was restored');
     }
-    if (failure) {
-      await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app')) });
-      if (await ready(value, 'app', value.image, 'start', 'app') !== origin) throw new Error('Rollback service address changed');
-      resources.finishImage(false);
-      delete value.replacementImage;
-      delete value.replacementSource;
-      await record.write(value);
-      throw failure;
-    }
+    if (failure) return fallBack(value, origin, failure, rehearseFailure);
     value.source = pinned;
     value.image = value.replacementImage;
     value.programLogins = value.image;
+    // A restart of this image keeps its command, so the attempt stays with it until another image is recorded.
+    if (first) value.launchAttempt = attempt; else delete value.launchAttempt;
+    delete value.loginSwitch;
     if (releaseRevision !== undefined) { value.settingsRevision = releaseRevision; value.settingsDigest = releaseSettings; }
     resources.finishImage(true);
     delete value.replacementImage;
@@ -275,7 +364,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (app.imageId !== value.image) throw new Error('Running image does not match deployment record');
     const origin = endpoint(app);
     await resources.setAppSecrets(secrets);
-    if (await ready(value, 'app', value.image, 'start', 'app') !== origin) throw new Error('Service address changed');
+    if (await ready(value, 'app', value.image, 'start', 'app', value.launchAttempt) !== origin) throw new Error('Service address changed');
     return { origin, set: Object.keys(secrets).sort() };
   }
 
@@ -313,6 +402,10 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   async function clearPending() {
     const value = await record.read();
     if (!value.pending && value.replacementImage) return dropPendingImage(value);
+    if (!value.pending && value.loginSwitch) {
+      await resources.preflight({ checkNames: false });
+      return { cleared: await settleSwitch(value) };
+    }
     const slot = value.pending;
     if (!['app', 'keeper'].includes(slot) || value[slot] || value.pendingIdentity) throw new HostingRefusal('PENDING_SLOT');
     // A request that left may still be carried out later, so no listing clears it. Only the sealed record's own
@@ -335,6 +428,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     await resources.preflight({ checkNames: false });
     const app = await getService(value, 'app');
     if (app.imageId !== value.image || app.imageId === value.replacementImage) throw new HostingRefusal('PENDING_SLOT');
+    // The request to start it may still be carried out: its attempt is ended first, so a late start makes no logins.
+    if (value.loginSwitch) await settleSwitch(value);
     const evidence = { droppedImage: value.replacementImage, source: value.replacementSource ?? null, appImage: app.imageId };
     resources.finishImage(false);
     delete value.replacementImage;

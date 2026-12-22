@@ -136,7 +136,7 @@ function fixture(overrides = {}) {
   };
   const deployment = (next = cfg, journal = record, controllerRecord = journal) => {
     const guard = createHostingGuard({ archil, postgres, diskControl, imageControl, record: journal, cfg: next, fence });
-    const controller = createArchilDeployment({
+    const controller = createArchilDeployment({ ...noDatabase,
       resources: guard.deployment, record: controllerRecord, region: next.region, checkHealth: async () => true,
       maintenance: { async migrate() {}, async backup() {}, async checkBackup() {}, async restore() {} },
     });
@@ -151,6 +151,9 @@ function fixture(overrides = {}) {
     create: () => deployment().controller.create({ ...cfg, env: { ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIE_SETTINGS: 'env' } }),
   };
 }
+
+// The registry and the database side of a first switch, which have their own tests (image-label.test.js, switch-logins.test.js).
+const noDatabase = { checkLogins: async () => {}, logins: { inspect: async () => ({}), confirm: async () => {}, end: async () => ({ ended: 0 }) } };
 
 test('the isolation probe switch is accepted on a test rehearsal only, with its one value', () => {
   const ok = { ...FIXTURE, env: { ARCHIE_PROBE: 'isolation' } };
@@ -233,6 +236,43 @@ test('an update plan names the image a failed update goes back to and which data
   plan({ programLogins: 'img-recorded' }, separate);
   assert.throws(() => plan({ programLogins: 'img-other' }), { reason: 'LOGIN_FLOOR' });
   assert.equal(hostingPlan({ action: 'create', cfg, state: {}, recordFile: '/private/live.json', revision: 'fixture' }).fallback, undefined);
+});
+
+test('a first switch\'s plan: the way back, a rehearsed failure and an unfinished attempt are all shown and bound', () => {
+  const state = { image: 'img-recorded', source: `ghcr.io/example/archie@sha256:${'9'.repeat(64)}` };
+  const backupKey = randomBytes(32).toString('base64');
+  const plan = (cfg = FIXTURE, more = {}, action = 'update') => hostingPlan({ action, cfg: { ...cfg, backupKey }, state: { ...state, ...more }, recordFile: '/private/test.json', revision: 'fixture' });
+  const plain = plan();
+  assert.match(plain.fallback, /first ends the new image's database logins/);
+  for (const field of ['rehearseFailure', 'unfinishedSwitch']) assert.equal(field in plain, false);
+  for (const rehearseFailure of ['after-ready', 'cleanup-unreachable']) {
+    const cfg = parseHostingSettings(JSON.stringify({ ...FIXTURE, rehearseFailure }));
+    assert.match(plan(cfg).rehearseFailure, new RegExp(`^${rehearseFailure} \\(test only\\).*ALWAYS REJECTED`));
+    assert.notEqual(plan(cfg).fingerprint, plain.fingerprint);
+  }
+  assert.throws(() => parseHostingSettings(JSON.stringify({ ...FIXTURE, rehearseFailure: 'other' })), /Invalid/);
+  const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'),
+    env: { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID } };
+  parseHostingSettings(JSON.stringify(live));
+  assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, rehearseFailure: 'after-ready' })), /Invalid/, 'never live');
+  const attempt = 'a'.repeat(32);
+  const left = { loginSwitch: { attempt, state: 'ending', step: 'READY_TIMEOUT' } };
+  assert.match(plan(FIXTURE, left).unfinishedSwitch, new RegExp(`${attempt} .*ended first`));
+  assert.match(plan(FIXTURE, { loginSwitch: { attempt, state: 'open' } }).unfinishedSwitch, /carried on/);
+  assert.match(plan(FIXTURE, left, 'clear-pending').clear, new RegExp(`end the database logins of failed attempt ${attempt}.*nothing else`));
+  assert.throws(() => plan(FIXTURE, {}, 'clear-pending'), /No pending/);
+});
+
+test('the guard starts an app with one attempt id at most, and nothing else after the release', async () => {
+  const f = fixture();
+  await f.create();
+  const { guard } = f.deployment();
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  const base = app.command.slice(0, 4);
+  await guard.deployment.updateApp({ command: [...base, 'a'.repeat(32)] });
+  for (const extra of [['A'.repeat(32)], ['a'.repeat(31)], ['--inspect'], ['a'.repeat(32), 'a'.repeat(32)], [undefined]]) {
+    await assert.rejects(guard.deployment.updateApp({ command: [...base, ...extra] }), /does not match/, String(extra));
+  }
 });
 
 test('plan floor: a live plan refuses an image from before the settings loader, a rehearsal may use it', () => {
@@ -425,11 +465,11 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
       async readFile(id, key) {
         read.push([id, key]);
         const app = [...f.services.values()].find(({ name }) => name === f.names.app);
-        return Buffer.from(JSON.stringify({ release: app.command.at(-1), pending: ['0042'], dump: true, dumpBytes: 4096, vault: true, logins: 'program' }));
+        return Buffer.from(JSON.stringify({ release: app.command[3], pending: ['0042'], dump: true, dumpBytes: 4096, vault: true, logins: 'program' }));
       },
     } });
   const read = [];
-  const deployment = createArchilDeployment({ resources: updated.deployment, record: f.record, region: f.cfg.region,
+  const deployment = createArchilDeployment({ ...noDatabase, resources: updated.deployment, record: f.record, region: f.cfg.region,
     checkHealth: async () => true, maintenance: {} });
   await deployment.update({ ...updateCfg, migrationPolicy: 'backward-compatible' });
   const dataId = (await f.record.read()).entries.data.id;
@@ -919,7 +959,7 @@ test('clear-pending drops a pending image that never ran, keeps it retained, and
   const source = (c) => `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${c.repeat(64)}`;
   // An update that built its replacement and stopped before the switch (as the live run of Dec 19 did).
   // The operator stops after building the image and before the switch: every service update fails, the rollback's too.
-  const stopping = (cfg) => createArchilDeployment({
+  const stopping = (cfg) => createArchilDeployment({ ...noDatabase,
     resources: { ...f.deployment(cfg).guard.deployment, async updateApp() { throw new Error('stand-in stop'); } },
     record: f.record, region: cfg.region, checkHealth: async () => true, maintenance: {} });
   const b = { ...f.cfg, source: source('b') };

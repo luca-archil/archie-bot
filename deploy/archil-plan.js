@@ -128,7 +128,9 @@ export const consoleHeld = (cfg) => cfg.mode === 'live' && !cfg.healthOnly;
  * say separateUsers: "off": then the variable is left out altogether, as on the live service, which was made before it existed.
  */
 export const separateUsersEnv = ({ mode, separateUsers }) => (mode === 'test' && separateUsers === 'off' ? {} : { ARCHIE_SEPARATE_USERS: 'on' });
-const FIELDS = new Set(['separateUsers', 'apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
+/** A test's first switch that is always rejected, to rehearse the way back (archil.js update). Never live. */
+export const REHEARSED_FAILURES = Object.freeze(['after-ready', 'cleanup-unreachable']);
+const FIELDS = new Set(['rehearseFailure', 'separateUsers', 'apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
 const text = (v) => typeof v === 'string' && v.length > 0 && v === v.trim() && !/[\r\n\0]/.test(v);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (entry, fields) => object(entry) && Object.keys(entry).every((field) => fields.has(field));
@@ -167,6 +169,7 @@ export function parseHostingSettings(raw) {
         || !['live', 'test'].includes(cfg.mode)
         // A rehearsal of a service without separate users (separateUsersEnv): said in full, and never for live.
         || (cfg.separateUsers !== undefined && (cfg.mode !== 'test' || cfg.separateUsers !== 'off'))
+        || (cfg.rehearseFailure !== undefined && (cfg.mode !== 'test' || !REHEARSED_FAILURES.includes(cfg.rehearseFailure)))
         || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
         || (cfg.migrationPolicy !== undefined && cfg.migrationPolicy !== 'backward-compatible')
         // The record's seal: 32 random bytes, kept only in these private settings. Live needs one; a test rehearsal
@@ -328,7 +331,7 @@ function fallbackOf(state, cfg) {
   if (cfg.releaseRevision !== undefined && cfg.env.ARCHIE_SEPARATE_USERS !== 'off') {
     throw new HostingRefusal('LOGIN_FLOOR', {}, 'The first release with a database login per program must run without separate users');
   }
-  return `if the new image is not ready, image ${image} starts again, and ITS PROGRAMS GET THE ADMIN DATABASE LOGIN, as they have today; only until a release with a login per program is recorded`;
+  return `if the new image is not ready, image ${image} starts again, and ITS PROGRAMS GET THE ADMIN DATABASE LOGIN, as they have today; only until a release with a login per program is recorded. The operator first ends the new image's database logins over its own admin connection to the recorded database, and says whether that is confirmed`;
 }
 
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
@@ -342,8 +345,10 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   if (action === 'cleanup' && cfg.mode !== 'test') throw new Error('Cleanup only accepts a test rehearsal');
   // clear-pending also drops a pending replacement image that never ran: an update that stopped after building it.
   const pendingImage = action === 'clear-pending' && !state.pending && state.entries?.replacementImage;
-  if (action === 'clear-pending' && !pendingImage && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
-  if (action === 'clear-pending' && !pendingImage && !(state.install?.slot === state.pending && state.install.sent === false && !state.installSent)) {
+  // Or it finishes ending the logins of a failed first switch, and nothing else.
+  const pendingLogins = action === 'clear-pending' && !state.pending && !pendingImage && state.loginSwitch !== undefined;
+  if (action === 'clear-pending' && !pendingImage && !pendingLogins && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
+  if (action === 'clear-pending' && !pendingImage && !pendingLogins && !(state.install?.slot === state.pending && state.install.sent === false && !state.installSent)) {
     throw new Error('The install request may have been sent; its marker cannot be cleared');
   }
   if (action === 'restore' && !/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(backup ?? '')) {
@@ -381,6 +386,12 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
       secrets: `set ${liveSecretNames(cfg).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
     } : {}),
     ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
+    ...(action === 'update' && cfg.rehearseFailure !== undefined ? {
+      rehearseFailure: `${cfg.rehearseFailure} (test only): the new image is ALWAYS REJECTED once it is healthy and captured, and the recorded image starts again${cfg.rehearseFailure === 'cleanup-unreachable' ? '; ending its logins is made to fail' : ''}`,
+    } : {}),
+    ...(['update', 'clear-pending'].includes(action) && state.loginSwitch ? {
+      unfinishedSwitch: `attempt ${state.loginSwitch.attempt} (${state.loginSwitch.state}): ${state.loginSwitch.state === 'open' && action === 'update' ? 'carried on' : 'its database logins are ended first, and nothing else happens unless that is confirmed'}`,
+    } : {}),
     ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),
     ...(action === 'adopt' ? {
       adopt: `keep this record and every recorded ID; remove the pending ${state.pending} marker only if each recorded resource reads back by ID, name and creation time, no planned name is in use elsewhere, and recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; creates and deletes nothing on Archil`,
@@ -389,7 +400,8 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     } : {}),
     ...(pendingImage ? {
       clear: `drop pending image ${pendingImage.id} (source ${pendingImage.source}) from the record only if the recorded app service runs recorded image ${state.entries.image?.id}; it stays retained, never deleted; changes nothing on Archil`,
-    } : action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: 'not sent: the guard refused before the request' } : {}),
+    } : pendingLogins ? { clear: `end the database logins of failed attempt ${state.loginSwitch.attempt} in the recorded database, and nothing else` }
+      : action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: 'not sent: the guard refused before the request' } : {}),
   };
   // Bind to all settings, including credentials and the exact journal. Only
   // the commitment is printed, never credential values or their raw hashes.

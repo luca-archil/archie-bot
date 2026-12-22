@@ -66,7 +66,8 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       // An earlier operator may have died with a write piece still running: let it end before anything is sent.
       await fence.waitOut();
       const imageToDrop = action === 'clear-pending' && !state.pending && state.entries?.replacementImage;
-      if (['clear-pending', 'adopt'].includes(action) ? !imageToDrop && !['app', 'keeper'].includes(state.pending)
+      const loginsToEnd = action === 'clear-pending' && !state.pending && state.loginSwitch;
+      if (['clear-pending', 'adopt'].includes(action) ? !imageToDrop && !loginsToEnd && !['app', 'keeper'].includes(state.pending)
         : state.pending && (state.pending !== pendingImage || !state.entries?.[state.pending])) {
         throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier create needs reconciliation');
       }
