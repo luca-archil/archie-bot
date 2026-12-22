@@ -7,6 +7,7 @@ import { checkPreMigrationMarker, createArchilDeployment, deploymentRecord } fro
 import { preMigrationMarkerKey } from '../pre-migration-backup.js';
 import { psqlEnv } from '../pg-tools.js';
 import { HostingRefusal, describeFailure } from '../hosting-reason.js';
+import { PRE_LOADER_HOST_IMAGES } from '../archil-plan.js';
 
 const image = (digit) => `ghcr.io/example/archie@sha256:${digit.repeat(64)}`;
 
@@ -22,6 +23,7 @@ async function fixture(t) {
   const updates = [];
   const markers = new Map();
   let markerMode = 'backed-up';
+  let markerSettings = 'env';
   let failCreate = false;
   let failSwitch = false;
   let healthyImage;
@@ -107,7 +109,9 @@ async function fixture(t) {
     finishImage() {},
     retireUnusedImage() { calls.push('retire-image'); },
   };
-  const make = () => createArchilDeployment({
+  // Test-mode services carry the rehearsal marker, as the operator's create gives them (unless a test says it has none).
+  let legacy = false;
+  const makeBare = () => createArchilDeployment({
     resources, record: {
       read: record.read,
       async write(value) {
@@ -127,7 +131,7 @@ async function fixture(t) {
       if (ok && markerMode !== 'none' && !markers.has(preMigrationMarkerKey(expectedRelease))) {
         const pending = markerMode === 'nothing-pending' ? [] : ['0042'];
         const dump = markerMode === 'backed-up';
-        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: markerMode === 'other-release' ? 'd'.repeat(64) : expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false }));
+        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: markerMode === 'other-release' ? 'd'.repeat(64) : expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false, settings: markerSettings }));
       }
       return ok;
     },
@@ -140,8 +144,12 @@ async function fixture(t) {
     await record.write({ region: 'aws-us-west-2', source, data: data.id, backups: backups.id, database: database.id, image: source });
     calls.length = 0;
   }
-  return { make, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
-    healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, marker: (mode) => { markerMode = mode; }, failRestoreRecord: () => { failRestoreRecord = true; } };
+  const make = () => {
+    const deployment = makeBare();
+    return { ...deployment, create: (options) => deployment.create(options.releaseRevision === undefined && !legacy ? { ...options, env: { ...options.env, ARCHIE_SETTINGS: 'env' } } : options) };
+  };
+  return { make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
+    healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
 test('creation resumes from recorded IDs and keeps keeper settings and the record free of secrets', async (t) => {
@@ -211,6 +219,91 @@ test('update never connects to the database, leaves service settings intact, and
   await f.make().update(update);
   assert.equal((await f.make().status()).origin, 'https://archie.example.com');
   assert.equal((await f.record.read()).image, image('b'));
+});
+
+test('the release file revision only goes up, and a failed update never advances it', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 2 });
+  assert.equal((await f.record.read()).settingsRevision, 2);
+  const before = f.updates.length;
+  // An older file (a lower revision) is refused before any service change.
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 1 }), { reason: 'RELEASE_SETTINGS_OLD' });
+  assert.equal(f.updates.length, before);
+  // A failed readiness rolls back to the old image and leaves the recorded revision where it was.
+  f.stale(f.services.get('svc-archie').command.at(-1));
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 3 }), /old image was restored/);
+  assert.equal((await f.record.read()).settingsRevision, 2);
+  f.stale(null);
+  f.healthy(image('b'));
+  await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 3 });
+  assert.equal((await f.record.read()).settingsRevision, 3);
+  // The same revision again is fine (a release that only changes code).
+  f.healthy(image('c'));
+  await f.make().update({ source: image('c'), migrationPolicy: 'backward-compatible', releaseRevision: 3 });
+});
+
+test('the same revision must carry the same file, and the started image must have read the planned file', async (t) => {
+  const planned = 'a'.repeat(64);
+  const other = 'b'.repeat(64);
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 2, releaseSettings: planned });
+  const policy = { migrationPolicy: 'backward-compatible', releaseRevision: 2 };
+  // Equal revision, a different file: refused before any change (a different image makes no difference).
+  const before = f.updates.length;
+  await assert.rejects(f.make().update({ source: image('b'), ...policy, releaseSettings: other }), { reason: 'RELEASE_SETTINGS_CHANGED' });
+  assert.equal(f.updates.length, before);
+  // The image started, but its marker says it read another file than the plan's: rolled back, record unchanged.
+  f.markerSettings(other);
+  await assert.rejects(f.make().update({ source: image('b'), ...policy, releaseSettings: planned }), (error) => error.reason === 'SETTINGS_MISMATCH' && /old image was restored/.test(error.message));
+  assert.equal((await f.record.read()).image, image('a'));
+  // The same file read: accepted, and the digest is recorded with the revision.
+  f.markers.clear();
+  f.markerSettings(planned);
+  f.healthy(image('b'));
+  await f.make().update({ source: image('b'), ...policy, releaseSettings: planned });
+  const done = await f.record.read();
+  assert.equal(done.settingsDigest, planned);
+  assert.equal(done.settingsRevision, 2);
+  // A higher revision may carry a new file.
+  f.markers.clear();
+  f.markerSettings(other);
+  f.healthy(image('c'));
+  await f.make().update({ source: image('c'), migrationPolicy: 'backward-compatible', releaseRevision: 3, releaseSettings: other });
+  assert.equal((await f.record.read()).settingsDigest, other);
+});
+
+test('secrets go only with the release file the running release was recorded with', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 2, releaseSettings: 'a'.repeat(64) });
+  await assert.rejects(f.make().setSecrets({}, { releaseSettings: 'b'.repeat(64) }), { reason: 'RELEASE_SETTINGS_CHANGED' });
+  await assert.rejects(f.make().setSecrets({}, {}), { reason: 'RELEASE_SETTINGS_CHANGED' });
+});
+
+test('a test service made before the rehearsal marker refuses an image update before any write', async (t) => {
+  const f = await fixture(t);
+  await f.makeLegacy().create({ source: image('a'), keeper: false });
+  const before = f.updates.length;
+  const imports = f.calls.length;
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' }), { reason: 'RELEASE_SETTINGS' });
+  assert.equal(f.updates.length, before);
+  assert.equal(f.calls.length, imports, 'no image import or any other write');
+  assert.equal((await f.record.read()).image, image('a'));
+});
+
+test('rollback floor: once a loader release is recorded, an update never goes on from a pre-loader image; the first loader release may still roll back to today\'s', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false });
+  const old = `ghcr.io/example/archie@sha256:${PRE_LOADER_HOST_IMAGES[0]}`;
+  // No revision recorded yet: the first loader release rolls back to the old image as before (nothing is revoked yet).
+  f.stale(f.services.get('svc-archie').command.at(-1));
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 1 }), /old image was restored/);
+  assert.equal((await f.record.read()).settingsRevision, undefined);
+  f.stale(null);
+  // A record with a revision whose current image is from before the loader cannot be rolled back to: refused before any change.
+  await f.record.write({ ...(await f.record.read()), source: old, settingsRevision: 1 });
+  const before = f.updates.length;
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 1 }), { reason: 'ROLLBACK_FLOOR' });
+  assert.equal(f.updates.length, before);
 });
 
 test('update reads only the new release\'s marker and rolls back when migrations ran without a backup', async (t) => {

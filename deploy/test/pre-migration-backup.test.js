@@ -129,7 +129,7 @@ test('release.js migrates nothing when the backup fails, and prints no connectio
   const bin = join(dataPath, 'bin');
   await mkdir(bin);
   await writeFile(join(bin, 'pg_dump'), '#!/bin/sh\necho "pg_dump (PostgreSQL) 17.6 (Debian 17.6-0+deb13u1)"\n', { mode: 0o755 });
-  const env = { PATH: `${bin}:${process.env.PATH}`, DATABASE_URL: 'postgres://archie:pw-secret@127.0.0.1:1/archie',
+  const env = { ARCHIE_SETTINGS: 'env', PATH: `${bin}:${process.env.PATH}`, DATABASE_URL: 'postgres://archie:pw-secret@127.0.0.1:1/archie',
     ARCHIE_VAULT_FILE: join(dataPath, 'keys.json'), ARCHIE_LOG_DIR: join(dataPath, 'logs') };
   const result = await promisify(execFile)(process.execPath, [script, 'start', release('e')], { env, timeout: 60_000 })
     .then(() => ({ code: 0, stderr: '' }), (error) => ({ code: error.code, stderr: String(error.stderr) }));

@@ -3,6 +3,14 @@
 const prep = process.env.ARCHIE_RELEASE_PREP !== undefined;
 const [entry, release] = prep ? process.env.ARCHIE_RELEASE_PREP.split(' ') : process.argv.slice(2);
 if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry)) throw new Error('Invalid release command');
+// The release's own settings (deploy/live-settings.json, in the image), before anything reads the environment. A start with no file, a
+// file that is not complete and valid, or a probe stops; only a rehearsal that says ARCHIE_SETTINGS=env keeps its own environment.
+if (!prep && entry === 'start') {
+  try { (await import('./live-settings.js')).prepareEnv(process.env); } catch (error) {
+    console.error(`start: stopped before serving (${error?.code === 'LIVE_SETTINGS' ? error.message : 'ERROR'})`);
+    throw error;
+  }
+}
 // The image starts as root. With separate users the disks get their owners and modes now, and the backup and migrations run
 // as the worker's user (they need the data disk and the database, nothing else); the launcher then starts the three
 // programs, each as its own user. Without them everything runs as the image's user, as it always did. Never as root.

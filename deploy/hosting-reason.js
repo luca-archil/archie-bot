@@ -4,6 +4,14 @@ export const REASONS = Object.freeze([
   'RECORD_MISMATCH', // a recorded resource no longer matches what was recorded at creation
   'PENDING_OPERATION', // the record holds an incomplete operation that must be resolved first
   'INSTALL_FIELDS', // the install request carries a field the guard does not check
+  'RELEASE_SETTINGS', // the release's settings file is missing or not valid
+  'RELEASE_SETTINGS_MISMATCH', // a private plain setting differs from the release's file
+  'RELEASE_SETTINGS_OLD', // the release's settings file has a lower revision than the one the record accepted
+  'RELEASE_SETTINGS_CHANGED', // the same revision as the record's but a different file
+  'SETTINGS_MISMATCH', // the selected or started image carries or read a different release file than the plan's
+  'IMAGE_LABEL', // the registry could not give the image's release settings label
+  'ROLLBACK_FLOOR', // the image a failed update would restore is from before the settings loader, after a loader release
+  'HEALTH_ENV_SETTINGS', // a health-only environment's rehearsal marker does not match its mode
   'INSTALL_SETTINGS', // slot, launch command, port, auth mode or stop settings differ from the plan
   'IMAGE_CHECK', // the recorded image could not be read, or is not ready, or its source or marker differ
   'HEALTH_ENV_KEY', // an Archil variable or the operator key in a health-only service

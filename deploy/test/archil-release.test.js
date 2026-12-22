@@ -44,7 +44,7 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   function launch(entry, env) {
     const child = spawn(process.execPath, ['deploy/release.js', entry, revision], {
       cwd: new URL('../..', import.meta.url),
-      env: { PATH: process.env.PATH, ...env },
+      env: { PATH: process.env.PATH, ARCHIE_SETTINGS: 'env', ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';

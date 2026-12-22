@@ -2,6 +2,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { PRE_LOADER_HOST_IMAGES } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
@@ -36,12 +37,14 @@ const endpoint = ({ hostname }) => {
   return `https://${hostname}`;
 };
 /** A release's pre-migration marker must be this release's, and name a dump whenever migrations were pending. */
-export function checkPreMigrationMarker(bytes, release) {
+export function checkPreMigrationMarker(bytes, release, settings) {
   const marker = JSON.parse(Buffer.from(bytes).toString('utf8'));
   if (marker?.release !== release || !Array.isArray(marker.pending)) throw new Error('Pre-migration marker is not this release\'s');
   if (marker.pending.length && !(marker.dump === true && Number.isInteger(marker.dumpBytes) && marker.dumpBytes > 0)) {
     throw Object.assign(new Error('Migrations were pending without a pre-migration backup'), { code: 'MARKER_NO_DUMP' });
   }
+  // The file the started image read must be the one the plan showed (its hash), not another valid one baked into the image.
+  if (settings !== undefined && marker.settings !== settings) throw Object.assign(new Error('The image read another release settings file'), { code: 'MARKER_SETTINGS' });
   return marker;
 }
 
@@ -97,7 +100,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     }
     return endpoint(service);
   }
-  async function create({ source, registryAuth, env = {}, keeper = false }) {
+  async function create({ source, registryAuth, env = {}, keeper = false, releaseRevision, releaseSettings }) {
     const pinned = imageRef(source);
     const value = await state();
     await resources.preflight();
@@ -122,6 +125,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       ARCHIE_DISCORD_FILE: `${dataPath}/discord-keys.json`,
       ARCHIE_SEPARATE_USERS: 'on', // each program as its own user (deploy/isolate.js); own Discord apps stay off without it
       ARCHIE_LOG_DIR: `${dataPath}/logs`,
+      // The mode's marker from the first start, before the final environment arrives (a rehearsal's image may have a release file).
+      ...(env.ARCHIE_SETTINGS === 'env' ? { ARCHIE_SETTINGS: 'env' } : {}),
     };
     // No ARCHIE_BACKUP_DIR: without a second-disk mount the service has no independent place for archives, so the
     // only backup is the operator's, written to the backups disk through the object API, which restore reads.
@@ -149,15 +154,28 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       } });
       await ready(value, 'app', value.image, 'start', 'app');
       value.configured = true;
+      if (releaseRevision !== undefined) { value.settingsRevision = releaseRevision; value.settingsDigest = releaseSettings; }
+      // The service's environment is not read back from the platform: the record says whether it was made with the rehearsal marker.
+      if (env.ARCHIE_SETTINGS === 'env') value.rehearsalMarker = true;
       await record.write(value);
     }
     return { origin, keeperOrigin };
   }
 
-  async function update({ source, registryAuth, migrationPolicy }) {
+  async function update({ source, registryAuth, migrationPolicy, releaseRevision, releaseSettings }) {
     const pinned = imageRef(source);
     const value = await state();
     if (!value.configured) throw new Error('Finish creating the service before updating');
+    // The release file's revision only goes up (an older file could bring back a setting a newer one turned off), and once a
+    // release with the settings loader is recorded, an automatic rollback must never restore an image from before it. Both are
+    // checked before anything changes, not after a failed readiness. (The first loader release rolls back to today's image: nothing
+    // has been revoked yet, no revision is recorded.)
+    if (releaseRevision !== undefined && value.settingsRevision !== undefined) {
+      if (releaseRevision < value.settingsRevision) throw new HostingRefusal('RELEASE_SETTINGS_OLD');
+      // The same revision is a code-only release: it must carry the very same file, not another one at the same number.
+      if (releaseRevision === value.settingsRevision && releaseSettings !== value.settingsDigest) throw new HostingRefusal('RELEASE_SETTINGS_CHANGED');
+      if (PRE_LOADER_HOST_IMAGES.includes(String(value.source).slice(-64))) throw new HostingRefusal('ROLLBACK_FLOOR');
+    }
     await resources.preflight({ checkNames: false });
     if (pinned === value.source && !value.replacementImage) return;
     if (migrationPolicy !== 'backward-compatible') throw new Error('Image rollback requires backward-compatible migrations');
@@ -167,6 +185,11 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const origin = endpoint(app);
     if (app.imageId !== value.image && app.imageId !== value.replacementImage) {
       throw new Error('Running image does not match deployment record');
+    }
+    // A test service made before the rehearsal marker would start this image with no marker, and a release file inside the image
+    // would win. Refuse before the image is imported: the record must say the service was made with the marker (the platform read does not return its environment).
+    if (releaseRevision === undefined && !value.replacementImage && value.rehearsalMarker !== true) {
+      throw new HostingRefusal('RELEASE_SETTINGS', {}, 'This test service has no rehearsal marker; recreate it before updating');
     }
     if (!value.replacementImage) {
       value.replacementSource = pinned;
@@ -189,9 +212,10 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       step = 'MARKER_MISSING';
       const marker = await data.getObject(preMigrationMarkerKey(revision(value.replacementImage, 'app')));
       step = 'MARKER_INVALID';
-      checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'));
+      checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'), releaseRevision === undefined ? undefined : releaseSettings);
     } catch (error) {
       if (step === 'MARKER_INVALID' && error?.code === 'MARKER_NO_DUMP') step = 'MARKER_NO_DUMP';
+      if (step === 'MARKER_INVALID' && error?.code === 'MARKER_SETTINGS') step = 'SETTINGS_MISMATCH';
       failure = new HostingRefusal(step, { cause: error }, 'Update failed and the old image was restored');
     }
     if (failure) {
@@ -205,6 +229,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     }
     value.source = pinned;
     value.image = value.replacementImage;
+    if (releaseRevision !== undefined) { value.settingsRevision = releaseRevision; value.settingsDigest = releaseSettings; }
     resources.finishImage(true);
     delete value.replacementImage;
     delete value.replacementSource;
@@ -220,9 +245,11 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   // Luca's typed secrets (archil-cli.js secrets): one guarded update of the running revision, then its health check.
   // A vault key that doesn't open every entry of the live vault file is refused before anything changes: sending it
   // would lock away every saved tool key and sign-in.
-  async function setSecrets(secrets) {
+  async function setSecrets(secrets, { releaseSettings } = {}) {
     const value = await state();
     if (!value.configured || value.replacementImage) throw new Error('Secrets go only to a configured service with no update in progress');
+    // The prompts were derived from the checkout's release file: it must be the file the running release was recorded with.
+    if (releaseSettings !== value.settingsDigest) throw new HostingRefusal('RELEASE_SETTINGS_CHANGED', {}, 'The release settings file is not the running release\'s');
     await resources.preflight({ checkNames: false });
     try { checkVaultSealedWith(secrets?.ARCHIE_VAULT_KEY, await readVault()); } catch {
       throw new HostingRefusal('SECRETS', {}, 'ARCHIE_VAULT_KEY does not open the vault file archie already has');

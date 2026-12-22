@@ -14,7 +14,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build image
-        run: docker build --pull --tag archie-host:check .
+        run: |
+          # The image carries the sha256 of its release settings file as a label: the operator reads it from the registry,
+          # by digest, and refuses unless it equals the plan's file hash. Main has no file, so its label says none.
+          label=none
+          [ -f deploy/live-settings.json ] && label=$(sha256sum deploy/live-settings.json | cut -d' ' -f1)
+          docker build --pull --label "org.archie.release-settings=$label" --tag archie-host:check .
+          # The label must be the hash of the file the image really holds.
+          if [ "$label" != none ]; then
+            inside=$(docker run --rm archie-host:check sha256sum deploy/live-settings.json | cut -d' ' -f1)
+            [ "$inside" = "$label" ] || { echo "The image's release settings file is not the one its label names"; exit 1; }
+          fi
+      - name: Check the release settings file as the image's loader reads it
+        run: |
+          # A release branch carries deploy/live-settings.json: the real file is checked here, before the image can be published.
+          # Main has none, so its example is mounted in its place and the loader's file mode is still exercised.
+          workdir=$(docker image inspect -f '{{.Config.WorkingDir}}' archie-host:check)
+          file=deploy/live-settings.json
+          [ -f "$file" ] || file=deploy/live-settings.example.json
+          docker run --rm -v "$PWD/$file:$workdir/deploy/live-settings.json:ro" archie-host:check \
+            node -e "import('./deploy/live-settings.js').then((m) => { m.withLiveSettings({}); console.log('release settings file ok'); }, (e) => { console.error(e.message); process.exit(1); })"
       - name: Start with a disposable PostgreSQL
         run: |
           network=archie-image-check
@@ -52,8 +71,12 @@ jobs:
           docker run --rm --user node --network "$network" -e DATABASE_URL archie-host:check sh -ec 'test "$(id -un)" = node; PGSSLMODE=require pg_dump --schema-only --no-password -d "$DATABASE_URL" >/dev/null'
           # The live start command (archil.js), with a data disk the image's user owns at the live path: the start step
           # (pre-migration check, backup folder, migrate) runs before the service, and its day log says how it went.
+          # A release branch carries its real file and starts in file mode, as live does. Main has none, so its smoke start is a
+          # rehearsal (ARCHIE_SETTINGS=env), as a live start without a file refuses.
+          rehearsal=()
+          [ -f deploy/live-settings.json ] || rehearsal=(-e ARCHIE_SETTINGS=env)
           release=$(printf 'c%.0s' {1..64})
-          docker run -d --name "$app" --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json \
+          docker run -d --name "$app" --network "$network" -e DATABASE_URL "${rehearsal[@]}" -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json \
             -e ARCHIE_LOG_DIR=/mnt/archil/logs --tmpfs /mnt/archil:uid=1000,gid=1000,mode=0700 -p 127.0.0.1::8080 \
             archie-host:check node deploy/release.js start "$release"
           address=$(docker port "$app" 8080/tcp)

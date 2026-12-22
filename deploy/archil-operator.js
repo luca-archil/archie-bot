@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn } from 'node:child_process';
 import { Archil } from 'disk';
 import { postgres } from '@archildata/postgres';
+import { readReleaseSettings, withReleaseSettings } from './live-settings.js';
 import { readHostingSettings, authenticatedRecord, hostingPlan, confirmHostingPlan } from './archil-plan.js';
 import { createDiskControl } from './archil-disk-control.js';
 import { createImageControl } from './archil-image-control.js';
@@ -12,6 +13,7 @@ import { createHostingGuard } from './archil-guard.js';
 import { deploymentRecord } from './archil.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { createExecFence } from './exec-fence.js';
+import { checkImageSettings } from './image-label.js';
 
 function flock(fd) {
   return new Promise((resolve, reject) => {
@@ -35,7 +37,7 @@ export async function verifyHostingCheckout(directory = fileURLToPath(new URL('.
   return { root, revision: git(['rev-parse', 'HEAD']) };
 }
 
-export async function runHostingOperation({ action, planOnly, settingsFile, recordFile, backup, confirmed, operate }) {
+export async function runHostingOperation({ action, planOnly, settingsFile, recordFile, backup, confirmed, operate, checkImage = checkImageSettings }) {
   const { root, revision } = await verifyHostingCheckout();
   const settings = await realpath(settingsFile);
   const journalFolder = await realpath(dirname(recordFile));
@@ -47,7 +49,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       || ((await stat(settings)).mode & 0o077) || ((await stat(journalFolder)).mode & 0o077)) {
     throw new Error('Keep the private settings and deployment record outside the checkout');
   }
-  const cfg = await readHostingSettings(settings);
+  const cfg = withReleaseSettings(await readHostingSettings(settings), readReleaseSettings());
   const storage = deploymentRecord(recordFile);
   const record = authenticatedRecord(storage, cfg);
   const lock = await open(`${recordFile}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
@@ -69,6 +71,8 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
         throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier create needs reconciliation');
       }
     }
+    // The selected image must carry exactly the release file the plan shows, read from the registry by digest, before any write.
+    if (['create', 'update'].includes(action)) await checkImage(cfg);
     const archil = new Archil({
       region: cfg.region, apiKey: cfg.apiKey, timeout: 30,
       baseUrl: 'https://control.green.us-west-2.aws.prod.archil.com',

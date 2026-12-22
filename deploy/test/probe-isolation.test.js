@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { extraGroups } from '../probe-isolation.js';
 
 const release = new URL('../release.js', import.meta.url).pathname;
-const run = (probe) => spawnSync(process.execPath, [release, 'start', 'a'.repeat(64)], { env: { PATH: process.env.PATH, ARCHIE_PROBE: probe, ARCHIE_PROBE_EXIT: 'on', ARCHIE_VAULT_FILE: '/nonexistent/keys.json', ARCHIE_DISCORD_FILE: '/nonexistent/d.json' }, encoding: 'utf8', timeout: 20_000 });
+const run = (probe) => spawnSync(process.execPath, [release, 'start', 'a'.repeat(64)], { env: { PATH: process.env.PATH, ARCHIE_SETTINGS: 'env', ARCHIE_PROBE: probe, ARCHIE_PROBE_EXIT: 'on', ARCHIE_VAULT_FILE: '/nonexistent/keys.json', ARCHIE_DISCORD_FILE: '/nonexistent/d.json' }, encoding: 'utf8', timeout: 20_000 });
 
 test('the probe fails closed: not root, or a value that is not isolation, ends non-zero and starts nothing', () => {
   for (const value of ['isolation', 'slack-coloc', 'other', 'constructor', '']) {
@@ -24,7 +24,7 @@ test('the result is written to the data disk\'s day log, and without the exit sw
   const { join } = await import('node:path');
   const dir = mkdtempSync(join(tmpdir(), 'probe-log-'));
   const exited = [];
-  const child = spawn(process.execPath, [release, 'start', 'a'.repeat(64)], { env: { PATH: process.env.PATH, ARCHIE_PROBE: 'isolation', ARCHIE_LOG_DIR: dir, ARCHIE_VAULT_FILE: '/nonexistent/keys.json', ARCHIE_DISCORD_FILE: '/nonexistent/d.json' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [release, 'start', 'a'.repeat(64)], { env: { PATH: process.env.PATH, ARCHIE_SETTINGS: 'env', ARCHIE_PROBE: 'isolation', ARCHIE_LOG_DIR: dir, ARCHIE_VAULT_FILE: '/nonexistent/keys.json', ARCHIE_DISCORD_FILE: '/nonexistent/d.json' }, stdio: ['ignore', 'pipe', 'pipe'] });
   child.on('exit', (code) => exited.push(code));
   let out = '';
   child.stdout.on('data', (d) => { out += d; });

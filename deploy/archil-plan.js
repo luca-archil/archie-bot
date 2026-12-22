@@ -8,10 +8,15 @@ const LIVE_NAMES = Object.freeze({
   data: 'archie-data', backups: 'archie-backups', keeperDisk: 'archie-keeper', database: 'archie-db',
   app: 'archie', keeper: 'archie-keeper', restoreDisk: 'archie-restore-data', restoreDatabase: 'archie-restore-db',
 });
+// The plain settings a release file carries (deploy/live-settings.js): never secrets, never people lists.
+export const SETTING_NAMES = Object.freeze([
+  'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
+  'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SEPARATE_USERS',
+]);
 const SERVICE_ENV = new Set([
   'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX',
+  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SETTINGS',
 ]);
 // Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
 // may already use this archie: the plan shows the list, so approving it is approving who gets tools.
@@ -19,7 +24,7 @@ const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
 // Split as packages/core/src/config.js does, so the plan and the app read the same list. Empty means nobody. Turning
 // tools off sets it empty rather than leaving it out: if Archil merges env, a missing name would keep the old list.
 const peopleOf = (value) => (value ?? '').split(/[\s,]+/).filter(Boolean);
-function toolsPeopleProblem(env) {
+export function toolsPeopleProblem(env) {
   if (env.ARCHIE_TOOLS_PEOPLE === undefined) return false;
   const tools = peopleOf(env.ARCHIE_TOOLS_PEOPLE);
   const allowed = new Set(peopleOf(env.ARCHIE_ALLOWED_PEOPLE).filter((p) => PERSON.test(p)));
@@ -35,6 +40,30 @@ export const GATE_PASSED_IMAGE_IDS = Object.freeze([
 ]);
 export const GATE_PASSED_IMAGE_ID = GATE_PASSED_IMAGE_IDS[0];
 const IMAGE_ENV = ['ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID'];
+// The host images from before the release settings loader (deploy/live-settings.js): every one that was planned or built for live
+// until now. A live plan refuses them, so a rollback cannot go below the loader and bring back a setting a release file turned
+// off. An older image is reachable only through a reviewed change to this list. (Test rehearsals may use any image.)
+export const PRE_LOADER_HOST_IMAGES = Object.freeze([
+  '1c1801c0d4aa974fb4bb63b07f075a2deeb79851a906f58669c9123d79139079',
+  '0d07a46fd982e50b0d1aa21f37dd700a7de504351d73f510563d3bbd5d1d029f',
+  'fb42a451f76bec40ee2bc4a6ffa3e3d71ac5cb4bfc7736c44844d7f241642d99',
+  'f07852db0244f1a871f8b21f57831c038f7e10075c25a857ffeaecf37f905b17',
+  '906b0b3f7e5f70acd1be12fe7ec7ab40561ec26f60bbe18369a8d3ed32d4dd68',
+  'b4abe6a0e16692161dfc7a470da8aed402c6287fbcde1f9f7fb4bb3bf4c9cbd0',
+  '9590a9c6866619115c21b1530922cabb8c8eae45bd84c6d3e375ff6f2632d186',
+  'df207f4a2c528ccfbcbf84a7192c88c5e5ec2a0a14d9033d94f6cc4e158e13f2',
+  '85038cc382acd792adc0900a5fe23be2d2199a157ac36f9fd9ea7a6756bbcf19',
+  '3f7b565fc4dab14aeea52cc8ec95922c3ab557cb0a6e1c429418d39677d828be',
+  'f5b2601ae4f25bdd7f0f911d5aff45b47f0ea8fa6329f004eba46c9f93d1c344',
+  '957df3c9f3be920abe4ac7d4c2bd5435a4356c78e797326ab2df304a10498c72',
+  '79ceb30dfbe8270c9b0d673df17d4a9c057e692a4bfc80f707a86117e4a803db',
+  'af300131ed9758c9fd0716f1682811a5b3d5a4b88dfa5477508e4020cb67a53f',
+  '80378d08ea9d4d183a0f82dd48178e9b100de57bcbd18ef9084b1fed01ab0999',
+  'c0612b2e2590e2226ee9f3426c0ff2b5993d28fb2611c60d85d9b22875f59ba2',
+  '30f867abf39592c71addbf85d62884659e57dac080f6696e1d3308cc37528196',
+  '9d18cd2488c44724e636fbbf1062e53ac7bf66a67e36311b87963172f5c8fcc9',
+  'dc04bcb4dbbc06a83b21c1413497b3673c824af891eca3d8e99bf4a53e365f3e',
+]);
 // Live secrets never come from the settings: Spindle sends keys only as a header, so in a request body they would be
 // placeholders. Luca types them after create, at the secrets command's hidden prompts or one-time form (the Archil
 // console has no env editor); releases send no env, so they stay (notes/plan/live-secrets-without-console.md).
@@ -57,7 +86,7 @@ const DISCORD_SETTINGS = {
   DISCORD_APP_ID: /^[0-9]{17,20}$/,
   DISCORD_PUBLIC_KEY: /^[a-f0-9]{64}$/,
 };
-const discordSettingsProblem = (env) => {
+export const discordSettingsProblem = (env) => {
   const names = Object.keys(DISCORD_SETTINGS);
   if (names.every((name) => env[name] === undefined)) return false;
   return !names.every((name) => typeof env[name] === 'string' && DISCORD_SETTINGS[name].test(env[name]));
@@ -116,6 +145,7 @@ export function parseHostingSettings(raw) {
     const includesArchilKey = (value) => value.includes(operatorKey) || (runtimeKey !== null && value.includes(runtimeKey));
     if (!operatorKey || runtimeKey === '' || operatorKey === runtimeKey
         || cfg.region !== 'aws-us-west-2' || typeof cfg.keeper !== 'boolean'
+        || (cfg.mode === 'live' && PRE_LOADER_HOST_IMAGES.includes(String(cfg.source).slice(-64)))
         || !text(cfg.source) || !/^ghcr\.io\/luca-archil\/archie-bot\/archie-host@sha256:[a-f0-9]{64}$/.test(cfg.source)
         // Without registryAuth the public image is pulled anonymously; a half-set pair is refused.
         || (cfg.registryAuth !== undefined && (!only(cfg.registryAuth, new Set(['username', 'password']))
@@ -125,6 +155,8 @@ export function parseHostingSettings(raw) {
         // The isolation and slack-coloc probes (deploy/probe-*.js) run on a test rehearsal only; live never accepts it.
         || (cfg.env?.ARCHIE_PROBE !== undefined && (cfg.mode !== 'test' || !['isolation', 'slack-coloc'].includes(cfg.env.ARCHIE_PROBE) || cfg.healthOnly))
         || (cfg.env.ARCHIE_DB_POOL_MAX !== undefined && !validPoolSize(cfg.env.ARCHIE_DB_POOL_MAX))
+        // ARCHIE_SETTINGS=env tells a test rehearsal to take its settings from the environment, not the image's file: never live.
+        || (cfg.env?.ARCHIE_SETTINGS !== undefined && (cfg.mode !== 'test' || cfg.env.ARCHIE_SETTINGS !== 'env'))
         || toolsPeopleProblem(cfg.env) || discordSettingsProblem(cfg.env)
         || (cfg.registryAuth !== undefined && [cfg.registryAuth.username, cfg.registryAuth.password].some(includesArchilKey))
         || !['live', 'test'].includes(cfg.mode)
@@ -158,9 +190,14 @@ export function parseHostingSettings(raw) {
  * gets no secret (they're typed in the console, CONSOLE_SECRETS).
  */
 export function serviceEnv(cfg) {
-  if (cfg.healthOnly) return { ...cfg.env };
-  if (consoleHeld(cfg)) return { ...cfg.env, ARCHIL_REGION: cfg.region };
-  return { ...cfg.env, ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIL_REGION: cfg.region };
+  // A rehearsal keeps its own settings (the image may carry a release's file or none); a live service never has this name.
+  const rehearsal = cfg.mode === 'test' ? { ARCHIE_SETTINGS: 'env' } : {};
+  if (cfg.healthOnly) return { ...cfg.env, ...rehearsal };
+  // Values read from the release file for the plan and prompts are not sent as environment: the file in the image is the one source.
+  const own = cfg.releaseSettings === undefined ? cfg.env : Object.fromEntries(Object.entries(cfg.env).filter(([name]) => !SETTING_NAMES.includes(name)));
+  const env = { ...own, ...rehearsal };
+  if (consoleHeld(cfg)) return { ...env, ARCHIL_REGION: cfg.region };
+  return { ...env, ARCHIL_API_KEY: cfg.runtimeApiKey, ARCHIL_REGION: cfg.region };
 }
 
 /** True when an environment holds no Archil variable and no value containing the operator key. */
@@ -301,6 +338,9 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     runtime: cfg.healthOnly ? 'health-only: no Archil key in the service'
       : consoleHeld(cfg) ? 'none sent: Luca types the runtime key and secrets in the Archil console' : 'runtime Archil key in the service',
     sandboxImage: cfg.env.ARCHIE_SANDBOX_IMAGE_ID ?? 'none: bots stay off',
+    // The release file the prompts and this preview were read from (its hash), or none for a rehearsal.
+    releaseSettings: cfg.releaseSettings ?? 'none',
+    ...(cfg.releaseRevision !== undefined ? { releaseRevision: cfg.releaseRevision } : {}),
     // Only when set, so plans without it keep their output.
     ...(cfg.env.ARCHIE_TOOLS_PEOPLE !== undefined ? { toolsPeople: peopleOf(cfg.env.ARCHIE_TOOLS_PEOPLE) } : {}),
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',
