@@ -758,6 +758,15 @@ test('diagnose reads only a recorded image\'s marker, failure and day logs, scru
   assert.equal(result.marker, null);
   assert.deepEqual(result.failed, { release: 'this release', step: 'backup', reason: 'ERROR', detail: 'pg_dump exit 1, version-mismatch', facts: null,
     at: '2026-12-19T07:02:00.000Z' });
+  // Facts: a record in the fixed format shows; a forged one with a bare host name or a synthetic secret reads as null.
+  const key = `backups/pre-${release.slice(0, 16)}/failed.json`;
+  const good = 'installed libpq 19.1-1.pgdg13+1; installed openssl 3.5.1-1+deb13u1; bundle ok; service certenv none; sslmode verify-full; root system; port 443';
+  for (const [facts, want] of [[good, good], [good.replace('19.1-1.pgdg13+1', 'db-host.example.test'), null], [good.replace('bundle ok', 'bundle hunter2-synthetic'), null]]) {
+    files.set(key, JSON.stringify({ release, step: 'backup', reason: 'PG_DUMP', detail: 'pg_dump exit 1, tls', facts, at: '2026-12-19T07:02:00.000Z' }));
+    const again = await controller.diagnose(imageId);
+    assert.equal(again.failed.facts, want);
+    assert.doesNotMatch(JSON.stringify(again), /db-host\.example|hunter2/);
+  }
   const found = result.logs.find((entry) => entry.day === day);
   assert.equal(found.lines.length, 200);
   assert.equal(found.lines[0], 'line 50');

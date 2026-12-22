@@ -55,7 +55,7 @@ const STDERR_CLASSES = [
   ['version-mismatch', /version mismatch/i],
   ['root-certificate', /root certificate/i],
   // TLS failures, finest first: each is a fixed class, and none of the text is kept. A bare "tls" is what is left.
-  ['client-cert', /client certificate|certificate required|sslcert|sslkey/i],
+  ['client-cert', /client certificate|alert certificate required|could not (?:load|read) (?:SSL )?(?:certificate|private key)|private key file/i],
   ['hostname', /does not match host name|certificate for .* does not match|hostname mismatch/i],
   ['cert-verify', /certificate verify failed|self[- ]signed|unable to get (?:local )?issuer|certificate has expired|unknown ca|bad certificate|unable to verify/i],
   ['alpn', /no application protocol|\balpn (?:negotiation|protocol|extension)|application protocol/i],
