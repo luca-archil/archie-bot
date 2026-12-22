@@ -46,11 +46,12 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
     for (const { ref } of rows) await vault.delete(ref);
     await db.query('SELECT discord_secrets_finish($1, $2::text[])', [userId ?? null, rows.map((r) => r.ref)]);
   }
-  const botOf = async (userId, name) => {
-    const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, String(name)]);
+  const botRow = async (userId, name) => {
+    const { rows: [bot] } = await db.query('SELECT id, discord_unlinks FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, String(name)]);
     if (!bot) throw new Refused('no_such_bot');
-    return bot.id;
+    return bot;
   };
+  const botOf = async (userId, name) => (await botRow(userId, name)).id;
   /** Unlinked first (every older generation stops, and none comes back: the next one is a new number), then the token is deleted, then the row. */
   async function drop(userId, botId, { sweeping = true } = {}) {
     await db.query('SELECT discord_apps_drop($1, $2)', [userId, botId]);
@@ -63,7 +64,8 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
     async set(userId, botName, token) {
       // Only where the programs are proven to run as separate users (see deploy/isolate.js); removing is always allowed.
       if (!vault || !attach) throw new Refused('discord_off');
-      const botId = await botOf(userId, botName);
+      // Read before anything else: an unlink from here on ends this save, however far it has got.
+      const { id: botId, discord_unlinks: unlinks } = await botRow(userId, botName);
       const secret = String(token ?? '').trim();
       let app;
       try { app = await inspect(secret); } catch (err) {
@@ -73,8 +75,8 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       if (reserved.appIds?.includes(app.appId) || reserved.botUserIds?.includes(app.botUserId)) throw new Refused('reserved_app');
       // The database takes a generation of its own for this attempt (never used before, never again), builds the vault name from the owner,
       // bot, app and that generation, and puts it on record as pending before it is in the vault, so an account deletion or a crash finds
-      // it. No row points at it yet. Nothing comes back when the owner is going or the bot is not theirs.
-      const { rows: [slot] } = await db.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3)', [userId, botId, app.appId]);
+      // it. No row points at it yet. Nothing comes back when the owner is going, the bot is not theirs, or it was unlinked meanwhile.
+      const { rows: [slot] } = await db.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3, $4)', [userId, botId, app.appId, unlinks]);
       if (!slot) throw new Refused('changed');
       const { gen, ref } = slot;
       const lose = async (code) => {
@@ -87,7 +89,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       let done;
       try {
         // One routine call: the secret's row is locked (so a sweep waits, and finds it active), the generation on record is still
-        // the one the database kept with the reservation, and the owner and bot still exist; only then is the app row written, this token made
+        // the one the database kept with the reservation, the bot was not unlinked since the save began, and the owner and bot still exist; only then is the app row written, this token made
         // active and the one it replaces retired. Anything else changed, and this save is undone.
         ({ rows: [done] } = await db.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7) AS n',
           [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen]));

@@ -148,6 +148,45 @@ test('two saves at once: one wins, the other is told it changed and its secret i
   assert.equal((await db.query("SELECT 1 FROM discord_secrets WHERE state <> 'active'")).rows.length, 0);
 });
 
+// An unlink ends every save that began before it: wherever the save had got to, whether the bot had an app yet, and whether the
+// unlink's clean-up has run (the row is gone) or not (the row is still there, disabled).
+for (const [linked, first] of [[true, 'a new token'], [false, 'a first app']]) {
+  for (const [cleaned, after] of [[true, 'after its clean-up'], [false, 'before its clean-up']]) {
+    for (const at of ['inspect', 'vault']) {
+      test(`an unlink during a save of ${first} (${at === 'inspect' ? 'while Discord is asked' : 'while the token is sealed'}) ends that save, ${after}`, async (t) => {
+        const { db, userId, sealed, apps, botId, vault } = await start(t);
+        if (linked) await apps.set(userId, 'scout', TOKEN);
+        const id = await botId('scout');
+        const unlink = () => (cleaned ? apps.remove(userId, 'scout') : apps.disable(userId, id));
+        const saving = createDiscordApps({
+          db, log: () => {},
+          vault: { ...vault, set: async (k, v, o) => { const ok = await vault.set(k, v, o); if (at === 'vault') await unlink(); return ok; } },
+          inspect: async () => { if (at === 'inspect') await unlink(); return { appId: APP, botUserId: '222222222222222222', name: 'Scout app', isPublic: false }; },
+        });
+        await assert.rejects(saving.set(userId, 'scout', TOKEN), { code: 'changed' });
+        assert.equal((await db.query("SELECT 1 FROM bot_discord_apps WHERE status <> 'disabled'")).rows.length, 0, 'still unlinked');
+        await apps.sweep(userId);
+        assert.equal(sealed.size, 0, 'no token is left');
+        await apps.set(userId, 'scout', TOKEN);
+        assert.equal((await db.query("SELECT 1 FROM bot_discord_apps WHERE status = 'ok'")).rows.length, 1, 'a save that begins after the unlink works');
+      });
+    }
+  }
+}
+
+test('an unlink of one bot leaves a save for another bot alone, and a save works over a row an unlink has not cleaned up', async (t) => {
+  const { db, userId, apps, botId, vault } = await start(t);
+  const id = await botId('scout');
+  const saving = createDiscordApps({
+    db, log: () => {}, vault: { ...vault, set: async (k, v, o) => { await apps.remove(userId, 'other'); return vault.set(k, v, o); } },
+    inspect: async () => ({ appId: APP, botUserId: '222222222222222222', name: 'Scout app', isPublic: false }),
+  });
+  await saving.set(userId, 'scout', TOKEN);
+  await apps.disable(userId, id);
+  await apps.set(userId, 'scout', TOKEN);
+  assert.deepEqual((await db.query('SELECT bot_id, status FROM bot_discord_apps')).rows, [{ bot_id: id, status: 'ok' }]);
+});
+
 test('account deletion unlinks every app first, with new generations', async (t) => {
   const { db, userId, apps, botId } = await start(t);
   await apps.set(userId, 'scout', TOKEN);
