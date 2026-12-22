@@ -11,11 +11,12 @@ test('reactions: leading [react: name] lines are taken out, at most two, only al
 });
 
 test('reactions: only lines at the very start count, and ordinary text is left alone', () => {
-  const later = 'Hello\n[react: fire]\nbye';
-  assert.deepEqual(takeReactions(later), { names: [], text: later });
+  assert.deepEqual(takeReactions('Hello\n[react: fire]\nbye'), { names: [], text: 'Hello\nbye' }, 'too late to react, and never posted');
+  const code = 'Write this:\n```\n[react: fire]\n```';
+  assert.deepEqual(takeReactions(code), { names: [], text: code }, 'code stays whole');
   const about = 'React: the library, [react: fire] inline';
   assert.deepEqual(takeReactions(about), { names: [], text: about });
-  assert.deepEqual(takeReactions('[react: fire] and more'), { names: [], text: '[react: fire] and more' });
+  assert.deepEqual(takeReactions('[react: fire] and more'), { names: ['fire'], text: 'and more' }, 'the directive is never posted');
 });
 
 test('reactions: a reply still being written shows nothing of an unfinished directive', () => {
@@ -27,4 +28,110 @@ test('reactions: a reply still being written shows nothing of an unfinished dire
 
 test('reactions: every allowed name is a short name and has a character', () => {
   for (const [name, char] of Object.entries(REACTIONS)) { assert.match(name, /^[a-z0-9_]+$/); assert.ok(char.length > 0); }
+});
+
+test('reactions: a bot that asked for an emoji not on the list and corrected itself: the correction is never in the reply', () => {
+  // Luca's test, Dec 22: "Not in list. Use smile" was posted in Discord.
+  for (const reply of [
+    '[react: wave]\nNot in list. Use smile\n[react: smile]\nHey!',
+    '[react: wave]\n\nNot in list. Use smile.\n\n[react: smile]\n\nHey!',
+    '[react: wave] Not in list. Use smile\n[react: smile]\nHey!',
+    '[react: wave] Not in list. Use smile. [react: smile]\nHey!',
+    '[react: wave]\nNot in list.\nUse smile.\n[react: smile]\nHey!',
+    '[react: wave]\nnot on the list, use :smile: instead\nHey!',
+    '[react: wave] Not in list. Use smile. Hey!',
+    '[react: wave]\nNot in list. Use smile\nHey!',
+    '[react: wave]\nNot in list.\nUse smile.\nHey!',
+    'Not in list. Use smile\n[react: smile]\nHey!',
+    'Not in list. Use smile. [react: smile]\nHey!',
+  ]) assert.deepEqual(takeReactions(reply), { names: ['smile'], text: 'Hey!' }, reply);
+  assert.deepEqual(takeReactions('[react: wave]\nNot in list. Use smile'), { names: ['smile'], text: '' });
+});
+
+test('reactions: an emoji not on the list is skipped silently, however it is written', () => {
+  for (const name of ['wave', ':wave:', '👋', '+1', 'thumbs up', '']) assert.deepEqual(takeReactions(`[react: ${name}]\nHey!`), { names: [], text: 'Hey!' }, name);
+  for (const name of [':smile:', '😄', 'Smile']) assert.deepEqual(takeReactions(`[react: ${name}]\nHey!`), { names: ['smile'], text: 'Hey!' }, name);
+  assert.deepEqual(takeReactions('[react: ❤]'), { names: ['heart'], text: '' }, 'with or without the variation selector');
+  assert.deepEqual(takeReactions('[react: skull]'), { names: ['thumbsup'], text: '' }, 'nothing else to show: a plain reaction, not an error');
+});
+
+test('reactions: an answer that only resembles a correction is kept, in the reply and in the preview', () => {
+  for (const answer of [
+    'Milk is not on the list.', 'No, use the blue one.', 'Hey there!', 'Version 2 is supported.', 'Not on the list.',
+    'Not on the list: fire insurance. You can add it online.', 'Fire is not on the list.', 'Not on the list. Use fire insurance.',
+    'Not in list. Use smile emojis in the title', 'Not in list. Use wave', 'Not on the list. Use heart-healthy oil.', 'Not in list. Use 100.5 ml',
+  ]) {
+    for (const [reply, text] of [
+      [answer, answer],
+      [`[react: wave]\n${answer}`, answer],
+      [`[react: wave]\n${answer}\n[react: smile]\nMore.`, `${answer}\nMore.`],
+      [`[react: smile]\n${answer}`, answer],
+    ]) {
+      assert.equal(takeReactions(reply).text, text, reply);
+      if (text !== 'Not on the list.') assert.equal(previewText(reply), text, reply); // that one could still go on as a correction
+    }
+  }
+  assert.deepEqual(takeReactions('[react: smile]\nNot in list. Use smile'), { names: ['smile'], text: 'Not in list. Use smile' }, 'only beside one that is not on the list');
+  assert.deepEqual(takeReactions('Not in list. Use smile'), { names: [], text: 'Not in list. Use smile' }, 'or beside the one it names');
+  assert.deepEqual(takeReactions('Not in list. Use smile\n[react: fire]\nOk'), { names: [], text: 'Not in list. Use smile\nOk' });
+  assert.deepEqual(takeReactions('[react: wave]\nHey!\n[react: smile]\nHow are you?'), { names: [], text: 'Hey!\nHow are you?' });
+  assert.deepEqual(takeReactions('[react: wave]\nHey, see [react: fire] here'), { names: [], text: 'Hey, see [react: fire] here' });
+});
+
+test('reactions: code blocks stay whole, whatever fence they use', () => {
+  const D = '[react: smile]';
+  for (const code of [
+    `Like so:\n\`\`\`\n${D}\n\`\`\`\nDone`, `Like so:\n~~~\n${D}\n~~~\nDone`, `Like so:\n\`\`\`\`md\n\`\`\`\n${D}\n\`\`\`\n${D}\n\`\`\`\`\nDone`,
+    `Like so:\n~~~\n\`\`\`\n${D}\n~~~`, `Like so:\n\`\`\`\n\`\`\`js\n${D}\n\`\`\``, `1. Like so:\n    \`\`\`\n    ${D}\n    \`\`\``, `Like so:\n\n    ${D}`, `Like so:\n\`\`\`\n${D}`,
+  ]) {
+    assert.equal(takeReactions(code).text, code);
+    assert.equal(previewText(code), code);
+    assert.equal(takeReactions(`[react: fire]\n${code}`).text, code);
+  }
+  assert.equal(takeReactions(`Like so:\n\`\`\`\nx\n\`\`\`\n${D}\nDone`).text, 'Like so:\n```\nx\n```\nDone', 'after the block it is a directive again');
+  assert.equal(takeReactions(`\`\`\`x\`\`\` is code\n${D}\nDone`).text, '```x``` is code\nDone', 'code within a line opens no block');
+});
+
+test('reactions: a correction is never shown while the reply is being written, however far it is', () => {
+  for (const whole of [
+    '[react: wave]\nNot in list. Use smile\n[react: smile]\nHey!', '[react: wave]\n\nNot in the list,\nuse :smile: instead.\n\n[react: :smile:]\n\nHey!',
+    '[react: wave] Not in list. Use smile. [react: smile] Hey!', '[react: wave]\nNot in list. Use smile\nHey!',
+    '[react: wave] Not in list. Use smile [react: smile]\nHey!', 'Not in list. Use smile [react: smile]\nHey!', 'Not in list. Use smile![react: smile]\nHey!', 'Not in list. Use smile\n[react: :😄:]\nHey!', 'Not in list. Use smile [react:  :smile: ] Hey!',
+    'Not in list. Use smile\n[react: smile]\nHey!', 'Not on the list; use smile! [react: 😄]\nHey!', 'NOT IN LIST: USE SMILE\n\n[React: Smile]\nHey!',
+  ]) {
+    for (let n = 1; n < whole.length; n++) assert.ok('Hey!'.startsWith(previewText(whole.slice(0, n))), `${JSON.stringify(whole.slice(0, n))} shows ${JSON.stringify(previewText(whole.slice(0, n)))}`);
+    assert.equal(previewText(whole), 'Hey!');
+    assert.deepEqual(takeReactions(whole), { names: ['smile'], text: 'Hey!' });
+  }
+});
+
+test('reactions: the preview shows the text as soon as it cannot be a correction any more', () => {
+  for (const [held, shown] of [['Not in', 'Not in s'], ['[react: wave]\nNot on the list', '[react: wave]\nNot on the list of'], ['[react: wave]\nNot in list. Use fire', '[react: wave]\nNot in list. Use fire o'],
+    ['Not in list. Use smile\n', 'Not in list. Use smile\nO'], ['Not in list. Use smile\n[react: s', 'Not in list. Use smile\n[react: fire]\nOk']]) {
+    assert.equal(previewText(held), '', held);
+    assert.match(previewText(shown), /^Not /, shown);
+  }
+  assert.equal(previewText('[react: smile]\nNot in'), 'Not in', 'nothing to correct');
+  assert.equal(previewText('Hello\n[react: fi'), 'Hello');
+});
+
+test('reactions: an indented code block right at the start or right after a reaction is code', () => {
+  for (const indent of ['    ', '\t', '  \t']) {
+    const code = `${indent}[react: smile]\n${indent}console.log(1)`;
+    assert.deepEqual(takeReactions(code), { names: [], text: code });
+    for (const gap of ['\n', '\n\n', ' \n  \n']) assert.deepEqual(takeReactions(`[react: fire]${gap}${code}`), { names: ['fire'], text: code });
+    assert.deepEqual(takeReactions(`[react: wave]\nNot in list. Use smile\n\n${code}`), { names: ['smile'], text: code });
+    assert.equal(previewText(`[react: fire]\n\n${code}`), code);
+  }
+  assert.deepEqual(takeReactions('[react: fire]\n   [react: smile]\n  Hi'), { names: ['fire', 'smile'], text: 'Hi' }, 'less than that is not code');
+  assert.deepEqual(takeReactions('[react: fire]      Hi'), { names: ['fire'], text: 'Hi' });
+});
+
+test('reactions: words spread over lines or into a code block are not a correction, and nothing of them is lost', () => {
+  for (const answer of ['Not in list. Use\n\n    smile\n    console.log(1)', 'Not in list. Use\nsmile', 'Not\nin list. Use smile', 'Not in list.\n\nUse smile', 'Not in list.\n    use smile\n    console.log(1)', 'Not in list.\n\tuse smile']) {
+    for (const reply of [`[react: wave]\n${answer}`, `${answer}\n\n[react: smile]`]) {
+      assert.deepEqual(takeReactions(reply), { names: [], text: answer }, reply);
+      assert.equal(previewText(reply), answer, reply);
+    }
+  }
 });
