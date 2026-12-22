@@ -22,7 +22,8 @@ test('0015: old bots keep everything, new fields start empty, down removes only 
     assert.deepEqual([old.name, old.job, old.icon], ['old', 'Answer about owls', 'owl']);
     const added = (await columns(db)).filter((c) => !without.includes(c));
     assert.ok(added.length >= 3, `0015 adds the persona fields (added: ${added})`);
-    for (const c of added) assert.ok(old[c] === null || old[c] === '' || old[c] === false, `${c} starts empty for an old bot`);
+    assert.equal(old.discord_unlinks, 0, '0026 counts from none');
+    for (const c of added.filter((name) => name !== 'discord_unlinks')) assert.ok(old[c] === null || old[c] === '' || old[c] === false, `${c} starts empty for an old bot`);
     await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'new', 'x')", [user.id]); // a bot made after works with no persona given
     await migrateDown(db, { steps: later });
     assert.deepEqual(await columns(db), without, 'down removes exactly what up added');
