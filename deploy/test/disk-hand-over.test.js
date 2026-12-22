@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { earlyLine } from '../disk-log.js';
@@ -29,6 +29,7 @@ test('without separate users, what an image that ran as root left on the disk is
   const { dir, env } = disk(t);
   symlinkSync(join(dir, 'outside'), join(dir, 'data/link'));
   const [vault, dump] = [join(dir, 'data/keys.json'), join(dir, 'data/backups/pre-a/database.dump')];
+  utimesSync(dump, new Date('2026-12-01'), new Date('2026-12-01')); // an old file: on an Archil disk a new one's time still settles after the write
   const [before, written, outside] = [changed(vault), statSync(dump).mtimeMs, changed(join(dir, 'outside'))];
   const link = changed(join(dir, 'data/link'));
   await pause();
