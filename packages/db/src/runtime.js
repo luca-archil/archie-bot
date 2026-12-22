@@ -47,6 +47,7 @@ export const RUNTIME_WRITES = Object.freeze(Object.fromEntries(SERVICES.map((s) 
 export const RUNTIME_ROUTINES = Object.freeze({
   'discord_apps_drop(uuid, uuid)': ['web', 'worker'],
   'discord_secret_reserve(uuid, uuid, text, integer)': ['web'],
+  'discord_secret_reserve(uuid, uuid, text)': ['web'], // for the image before 0026, which a failed update goes back to
   'discord_secret_abandon(uuid, text)': ['web'],
   'discord_secrets_close(uuid, integer)': ['web', 'worker'],
   'discord_secrets_close_user(uuid)': ['worker'],
@@ -179,12 +180,13 @@ export async function requireRuntimeLogin(db, service, login) {
  * login (their owner), in migrations 0025 and 0026. runtimeLayoutSql() pins each one's search path and grants EXECUTE to the right programs only.
  */
 export function runtimeRoutinesSql() {
-  return `-- Unlinks. The bot's count of unlinks goes up first: discord_app_attach holds the bot's row while it checks that count, so an attach
--- is either finished here already (and its app is unlinked below) or comes after, finds another count and does nothing. That holds
+  return `-- Unlinks. The bot's count of unlinks goes up first: discord_app_attach holds the count's row while it checks it, so an attach is
+-- either finished here already (and its app is unlinked below) or comes after, finds another count and does nothing. That holds
 -- whether or not the bot has an app now, and whether or not the unlinked row has been cleaned up.
 CREATE FUNCTION discord_apps_drop(p_user uuid, p_bot uuid) RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $f$
 BEGIN
-  UPDATE bots SET discord_unlinks = discord_unlinks + 1 WHERE user_id = p_user AND (p_bot IS NULL OR id = p_bot);
+  INSERT INTO discord_unlinks AS u (bot_id, n) SELECT b.id, 1 FROM bots b WHERE b.user_id = p_user AND (p_bot IS NULL OR b.id = p_bot) ORDER BY b.id
+    ON CONFLICT (bot_id) DO UPDATE SET n = u.n + 1;
   WITH retire AS (
     UPDATE discord_secrets s SET state = 'retired' FROM bot_discord_apps b
      WHERE b.user_id = p_user AND (p_bot IS NULL OR b.bot_id = p_bot) AND b.status <> 'disabled' AND s.state = 'active' AND s.user_id = p_user
@@ -196,14 +198,17 @@ $f$;
 
 -- The database allocates the generation and binds the reservation: the name is built here from the owner, bot, app and the generation
 -- taken here, the owner and bot must exist and belong together, and the generation on record now (none: no app yet) is kept with the
--- reservation, for attach to check. p_unlinks is the bot's count of unlinks that the save read before it did anything else; it is kept
--- too. No row comes back when the owner is going, the bot is not theirs, or the bot was unlinked since the save began.
+-- reservation, for attach to check. p_unlinks is the bot's count of unlinks (discord_unlinks, 0 without a row) that the save read before it
+-- did anything else; it is kept too, and the count gets its row here, for attach to hold. No row comes back when the owner is going, the bot is not theirs, or the bot was unlinked since the save began.
 CREATE FUNCTION discord_secret_reserve(p_user uuid, p_bot uuid, p_app text, p_unlinks integer) RETURNS TABLE (gen integer, ref text)
 LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE g integer; r text; w integer;
 BEGIN
   PERFORM 1 FROM bots b JOIN users u ON u.id = b.user_id
-   WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND b.discord_unlinks = p_unlinks AND u.deleting_at IS NULL FOR SHARE OF u;
+   WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND u.deleting_at IS NULL FOR SHARE OF u;
+  IF NOT FOUND THEN RETURN; END IF;
+  INSERT INTO discord_unlinks (bot_id, n) VALUES (p_bot, 0) ON CONFLICT (bot_id) DO NOTHING;
+  PERFORM 1 FROM discord_unlinks c WHERE c.bot_id = p_bot AND c.n = p_unlinks;
   IF NOT FOUND THEN RETURN; END IF;
   SELECT a.version INTO w FROM bot_discord_apps a WHERE a.bot_id = p_bot AND a.user_id = p_user;
   g := nextval('discord_app_generation');
@@ -211,6 +216,12 @@ BEGIN
   INSERT INTO discord_secrets (ref, user_id, state, replaces, unlinks) VALUES (r, p_user, 'pending', w, p_unlinks);
   RETURN QUERY SELECT g, r;
 END
+$f$;
+
+-- The same for a program that does not pass the count (the image before migration 0026, after a failed update went back to it): the
+-- count is read here, so its saves work, and an unlink after the reservation ends them.
+CREATE FUNCTION discord_secret_reserve(p_user uuid, p_bot uuid, p_app text) RETURNS TABLE (gen integer, ref text) LANGUAGE sql SECURITY DEFINER AS $f$
+  SELECT r.gen, r.ref FROM discord_secret_reserve(p_user, p_bot, p_app, coalesce((SELECT c.n FROM discord_unlinks c WHERE c.bot_id = p_bot), 0)) r;
 $f$;
 
 CREATE FUNCTION discord_secret_abandon(p_user uuid, p_ref text) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
@@ -237,8 +248,8 @@ $f$;
 
 -- The name of the new token is derived here from the owner, bot, app and generation (it must be the pending, open name that
 -- discord_secret_reserve made for this owner). The generation it may replace is the one kept with that reservation, and the name it
--- replaces is derived from the row being replaced: the caller passes neither. The bot's row is held from the check of its unlinks to
--- the end, so no unlink comes in between (see discord_apps_drop).
+-- replaces is derived from the row being replaced: the caller passes neither. The count of unlinks is held from its check to the
+-- end, so no unlink comes in between (see discord_apps_drop).
 CREATE FUNCTION discord_app_attach(p_bot uuid, p_user uuid, p_app_id text, p_bot_user_id text, p_name text, p_public boolean,
   p_gen integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE
@@ -249,7 +260,7 @@ DECLARE
 BEGIN
   SELECT s.replaces, s.unlinks INTO seen, began FROM discord_secrets s WHERE s.ref = new_ref AND s.user_id = p_user AND s.state = 'pending' AND NOT s.closed FOR UPDATE;
   IF NOT FOUND THEN RETURN 0; END IF;
-  PERFORM 1 FROM bots b WHERE b.id = p_bot AND b.user_id = p_user AND b.discord_unlinks = began FOR SHARE;
+  PERFORM 1 FROM discord_unlinks c WHERE c.bot_id = p_bot AND c.n = began FOR SHARE;
   IF NOT FOUND THEN RETURN 0; END IF;
   IF seen IS NOT NULL THEN
     WITH prev AS (SELECT 'discord/' || user_id || '/' || bot_id || '/' || app_id || '/' || version AS ref FROM bot_discord_apps

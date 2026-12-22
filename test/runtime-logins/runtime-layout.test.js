@@ -48,7 +48,7 @@ test('the programs have no right on the Discord own-app tables to write, nor its
   try {
     for (const service of Object.keys(RUNTIME_ROLES)) {
       for (const privilege of ['USAGE', 'UPDATE']) assert.equal((await db.query("SELECT has_sequence_privilege($1, 'discord_app_generation', $2) AS ok", [RUNTIME_ROLES[service], privilege])).rows[0].ok, false, `${service} ${privilege} discord_app_generation`);
-      for (const table of ['bot_discord_apps', 'discord_secrets']) {
+      for (const table of ['bot_discord_apps', 'discord_secrets', 'discord_unlinks']) {
         for (const privilege of ['INSERT', 'DELETE']) assert.equal((await db.query('SELECT has_table_privilege($1, $2::regclass, $3) AS ok', [RUNTIME_ROLES[service], table, privilege])).rows[0].ok, false, `${service} ${privilege} ${table}`);
         assert.equal((await db.query("SELECT has_any_column_privilege($1, $2::regclass, 'UPDATE') AS ok", [RUNTIME_ROLES[service], table])).rows[0].ok, false, `${service} UPDATE ${table}`);
       }
@@ -87,7 +87,7 @@ async function owner(db, name = 'u') {
 const discord = (db) => ({
   // unlinks: the count the save read when it began (now, unless given)
   reserve: async (o, app = '111', unlinks = null) => {
-    const began = unlinks ?? (await db.query('SELECT discord_unlinks AS n FROM bots WHERE id = $1', [o.bot])).rows[0].n;
+    const began = unlinks ?? (await db.query('SELECT n FROM discord_unlinks WHERE bot_id = $1', [o.bot])).rows[0]?.n ?? 0;
     return (await as(db, 'web', (tx) => tx.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3, $4)', [o.user, o.bot, app, began]))).rows[0];
   },
   attach: (o, gen, app = '111') => as(db, 'web', (tx) => tx.query("SELECT discord_app_attach($1, $2, $3, $4, 'App', false, $5) AS n", [o.bot, o.user, app, `9${app}`, gen])).then((r) => r.rows[0].n),
@@ -159,6 +159,30 @@ test('a reservation replaces only the generation it was made for: the database r
     assert.equal(await attach(a, fourth.gen), 0, 'the later rotation lost: another token replaced the one it saw');
     assert.equal(await state(third.ref), 'active');
     assert.deepEqual(await version(a), { version: third.gen, status: 'ok' });
+  } finally { await db.close(); }
+});
+
+test('the image before 0026 still works on the migrated database: its save, its unlink, and an unlink during its save', async () => {
+  const db = await migrated();
+  try {
+    const o = await owner(db); const { attach } = discord(db);
+    // What that image runs (apps/web/src/discord-apps.js at 6671e4c), as the web program.
+    const reserve = async () => (await as(db, 'web', (tx) => tx.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3)', [o.user, o.bot, '111']))).rows[0];
+    const drop = () => as(db, 'web', (tx) => tx.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot]));
+    assert.equal(await attach(o, (await reserve()).gen), 1, 'first app');
+    assert.equal(await attach(o, (await reserve()).gen), 1, 'a new token');
+    await drop();
+    assert.equal(await attach(o, (await reserve()).gen), 1, 'after an unlink');
+    const late = await reserve();
+    await drop();
+    assert.equal(await attach(o, late.gen), 0, 'an unlink after the reservation ends the save');
+    const other = await owner(db, 'other');
+    assert.equal((await as(db, 'web', (tx) => tx.query('SELECT gen FROM discord_secret_reserve($1, $2, $3)', [o.user, other.bot, '111']))).rows.length, 0, 'another owner\'s bot');
+    for (const service of ['web', 'worker', 'gateway']) {
+      await denied(as(db, service, (tx) => tx.query('UPDATE discord_unlinks SET n = 0')));
+      await denied(as(db, service, (tx) => tx.query('INSERT INTO discord_unlinks (bot_id, n) VALUES ($1, 5)', [other.bot])));
+      await denied(as(db, service, (tx) => tx.query('DELETE FROM discord_unlinks')));
+    }
   } finally { await db.close(); }
 });
 

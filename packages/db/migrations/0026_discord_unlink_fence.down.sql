@@ -1,5 +1,5 @@
 -- Back to the three routines of 0025, word for word, with the same rights.
-DROP FUNCTION discord_apps_drop(uuid, uuid), discord_secret_reserve(uuid, uuid, text, integer), discord_app_attach(uuid, uuid, text, text, text, boolean, integer);
+DROP FUNCTION discord_apps_drop(uuid, uuid), discord_secret_reserve(uuid, uuid, text, integer), discord_secret_reserve(uuid, uuid, text), discord_app_attach(uuid, uuid, text, text, text, boolean, integer);
 
 CREATE FUNCTION discord_apps_drop(p_user uuid, p_bot uuid) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
   WITH retire AS (
@@ -79,4 +79,4 @@ BEGIN
 END
 $down$;
 ALTER TABLE discord_secrets DROP COLUMN unlinks;
-ALTER TABLE bots DROP COLUMN discord_unlinks;
+DROP TABLE discord_unlinks;

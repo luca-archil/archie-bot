@@ -55,6 +55,7 @@ const schema = new Map(Object.entries({
   connection_secrets: 'pkey user_id_fkey',
   connections: 'pkey auth_check host_idx id_user_id_key status_check tool_check user_id_fkey user_id_provider_key',
   discord_secrets: 'pkey state_check user_id_fkey',
+  discord_unlinks: 'pkey bot_id_fkey',
   identities: 'pkey one_per_service_idx owner_key surface_check surface_workspace_id_external_user_id_key user_id_fkey',
   live_sessions: 'pkey',
   machine_slots: 'pkey slot_check user_id_fkey user_id_key',

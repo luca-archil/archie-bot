@@ -47,7 +47,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
     await db.query('SELECT discord_secrets_finish($1, $2::text[])', [userId ?? null, rows.map((r) => r.ref)]);
   }
   const botRow = async (userId, name) => {
-    const { rows: [bot] } = await db.query('SELECT id, discord_unlinks FROM bots WHERE user_id = $1 AND name = $2 AND deleted_at IS NULL', [userId, String(name)]);
+    const { rows: [bot] } = await db.query('SELECT b.id, coalesce((SELECT c.n FROM discord_unlinks c WHERE c.bot_id = b.id), 0) AS unlinks FROM bots b WHERE b.user_id = $1 AND b.name = $2 AND b.deleted_at IS NULL', [userId, String(name)]);
     if (!bot) throw new Refused('no_such_bot');
     return bot;
   };
@@ -65,7 +65,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       // Only where the programs are proven to run as separate users (see deploy/isolate.js); removing is always allowed.
       if (!vault || !attach) throw new Refused('discord_off');
       // Read before anything else: an unlink from here on ends this save, however far it has got.
-      const { id: botId, discord_unlinks: unlinks } = await botRow(userId, botName);
+      const { id: botId, unlinks } = await botRow(userId, botName);
       const secret = String(token ?? '').trim();
       let app;
       try { app = await inspect(secret); } catch (err) {
