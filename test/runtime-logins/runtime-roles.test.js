@@ -246,9 +246,34 @@ test('each app program checks its runtime login before it serves', { skip }, () 
     assert.match(text, /requireRuntimeLogin/, `apps/${app}/src/main.js must refuse to start on the wrong login`);
   }
 });
-test.todo('a reconnect after the database drops a connection is checked again: a new pool connection with the wrong session_user is refused');
-test.todo('no app program environment holds the migration or backup login: the launcher gives each program only its own URL');
-test.todo('a stale process still holding the old elevated credential is refused after cutover, and a rollback to the old release does not bring it back');
+// Reviewer point 1, cutover design in notes/plan/scoped-runtime-logins.md: the client runs requireRuntimeLogin on every NEW pool
+// connection, and a program without the right login never serves. Assumed signature: connectRuntime(url, { service, ... }).
+const realServer = skip || (!process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)');
+test('a runtime connection fails closed on the admin login, and re-checks the login on every new connection', { skip: realServer, timeout: 90_000 }, async () => {
+  const db = await migrated();
+  const url = new URL(process.env.TEST_DATABASE_URL);
+  const name = `rt_test_cut_${Math.random().toString(16).slice(2, 8)}`;
+  const extra = `rt_test_extra_${Math.random().toString(16).slice(2, 8)}`;
+  try {
+    await assert.rejects(archieDb.connectRuntime(process.env.TEST_DATABASE_URL, { service: 'web', connectTimeoutMs: 10_000, statementTimeoutMs: 10_000 }), /runtime login|isolated/i, 'the admin URL never serves an app');
+    await db.query(`CREATE ROLE ${name} LOGIN PASSWORD 'x' IN ROLE ${RUNTIME_ROLES.web}`);
+    await db.query(`CREATE ROLE ${extra} NOLOGIN`);
+    url.username = name; url.password = 'x';
+    const c = await archieDb.connectRuntime(url.toString(), { service: 'web', connectTimeoutMs: 10_000, statementTimeoutMs: 10_000 });
+    try {
+      await c.exec(`SET search_path TO ${db.schema}`).catch(() => {});
+      assert.equal((await c.query('SELECT session_user AS u')).rows[0].u, name);
+      // the server drops every connection of this login, then the login gains a second role: the next connection must be refused
+      await db.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1', [name]);
+      await db.query(`GRANT ${extra} TO ${name}`);
+      await assert.rejects(async () => { for (let i = 0; i < 5; i += 1) await c.query('SELECT 1'); }, /runtime login|isolated|terminat|closed/i);
+    } finally { await c.close().catch(() => {}); }
+  } finally {
+    for (const role of [name, extra]) { await db.query(`DROP OWNED BY ${role}`).catch(() => {}); await db.query(`DROP ROLE IF EXISTS ${role}`).catch(() => {}); }
+    await db.close();
+  }
+});
+// The cutover seams (launcher environment, per-launch logins, rollback) are in runtime-cutover.test.js.
 test.todo('a restore of an already-migrated database (real pg_restore --no-owner --no-privileges) opens to apps only after applyRuntimeLayout');
 
 // This one does not wait for the feature: no app program may carry the means to migrate, so the admin login can stay out of them.
