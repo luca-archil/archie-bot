@@ -241,10 +241,27 @@ jobs:
             done
             [ $programs = 3 ] || fail "$programs programs, not 3"
             [ "$(grep -c . <<<"$(sort -u <<<"$passwords")")" = 3 ] || fail 'not three different passwords'
-            # The launcher was started with the admin login: no user the programs run as can read that.
+            # The launcher was started with the admin login (control). No user the programs run as can get at it: not in what any process was
+            # started with, the launcher's memory or open files, a file in the container or on the disk, or Node's debugger.
+            sudo grep -qa admin-fixture "/proc/$launcher/environ" || fail 'control: the launcher was not started with the admin login'
             for user in 1000 10001 10002 10003; do
-              ! docker exec --user "$user" app cat /proc/1/environ >/dev/null 2>&1 || fail "user $user can read what the launcher was started with"
+              as() { docker exec -i -e DATABASE_URL= --user "$user" app sh -c "$1"; }
+              ! as ': </proc/1/environ' 2>/dev/null || fail "user $user can read what the launcher was started with"
+              ! as ': </proc/1/mem' 2>/dev/null || fail "user $user can open the launcher's memory"
+              ! as 'ls /proc/1/fd/' >/dev/null 2>&1 || fail "user $user can see the launcher's open files"
+              found=$(as 'cat > /tmp/look; { grep -laFf /tmp/look /proc/[0-9]*/environ; find / -xdev -type f ! -path "/proc/*" ! -path "/sys/*" ! -path /tmp/look -exec grep -laFf /tmp/look {} +; grep -rlaFf /tmp/look /mnt/archil; } 2>/dev/null; rm /tmp/look' <<<admin-fixture || true)
+              [ -z "$found" ] || fail "user $user found the admin login: $found"
+              as 'kill -USR1 1' 2>/dev/null || true
             done
+            sleep 1
+            ! docker logs app 2>&1 | grep -q 'Debugger listening' || fail "the launcher's debugger opened"
+            curl -fsS --max-time 5 "http://$address/healthz" >/dev/null || fail 'the service stopped when it was signalled'
+            # No program was left a connection of the launcher's.
+            sockets() { sudo find "/proc/$1/fd" -lname 'socket:*' -printf '%l\n' | sort -u; }
+            for pid in $(pgrep -P "$launcher"); do
+              [ -z "$(comm -12 <(sockets "$launcher") <(sockets "$pid"))" ] || fail 'a program holds a connection of the launcher'
+            done
+            [ $users = on ] || docker logs app 2>&1 | grep -q 'start: the admin database login cannot be read' || fail 'the start did not check the admin login itself'
             # No password in any log or on the disk, and no verifier in the server's log.
             kept=$(sudo grep -rhaFf <(grep . <<<"$passwords") "$disk" | wc -l); said=$( (docker logs app; docker logs "$db") 2>&1 | grep -cFf <(grep . <<<"$passwords") || true)
             [ "$kept$said" = 00 ] || fail 'a password was printed or kept'

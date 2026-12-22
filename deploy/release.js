@@ -1,3 +1,6 @@
+// Node opens its debugger on SIGUSR1, and through it any program of the same user could read this process's memory, the admin login
+// included. A listener of our own replaces that; it is set before anything else runs.
+process.on('SIGUSR1', () => {});
 // Identifies the running process independently of the provider's service metadata.
 // ARCHIE_RELEASE_PREP is only ever set by this file, for the one step that runs as the worker's user (see below).
 const prep = process.env.ARCHIE_RELEASE_PREP !== undefined;
@@ -70,7 +73,7 @@ if (entry === 'start') {
     const { preMigrationBackup, failureCode, recordStartFailure } = await import('./pre-migration-backup.js');
     const { failureDetail } = await import('./hosting-reason.js');
     const { migrateOnStart } = await import('./migrate-on-start.js');
-    const { checkLogins, loginsOnStart } = await import('./runtime-logins.js');
+    const { adminLoginReadable, checkLogins, loginsOnStart } = await import('./runtime-logins.js');
     const { toolMajor } = await import('./pg-tools.js');
     const { pgTlsFacts } = await import('./pg-tls-facts.js');
     const { dirname } = await import('node:path');
@@ -133,8 +136,14 @@ if (entry === 'start') {
       if (code !== 0) { const stop = new Error('The backup or migration step failed'); said.add(stop); log('start: the backup or migration step failed'); throw stop; }
       logins = checkLogins(handed, process.env.DATABASE_URL);
     }
-    // From here on this process has no admin login to pass on. (The environment the system shows for it is the one it was started with:
-    // Linux lets only root read that, since this process gave up root.)
+    // The system keeps showing the environment a process was started with, the admin login included. Linux lets only root read it once a
+    // process has given up root. The programs share this user when they have none of their own, so it is tried here, as they could.
+    if (!separate) {
+      const open = await adminLoginReadable(process.env.DATABASE_URL);
+      log(`start: the admin database login ${open ? 'can' : 'cannot'} be read from a process of the programs' user`);
+      if (open && process.env.NODE_ENV === 'production') throw Object.assign(new Error('The admin database login is open to the programs'), { code: 'ADMIN_LOGIN_OPEN' });
+    }
+    // From here on this process has no admin login to pass on.
     for (const name of Object.keys(process.env)) if (/DATABASE_URL$|^PG/.test(name)) delete process.env[name];
     // This process wrote today's log as root: what it created goes to the supervisor, who writes it from here on.
     if (separate) await ownTree(process.env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid).catch(() => {});

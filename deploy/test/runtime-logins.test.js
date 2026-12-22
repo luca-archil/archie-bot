@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { test } from 'node:test';
-import { connect, connectRuntime, migrateUp } from '@archie/db';
+import { RUNTIME_ROUTINES, connect, connectRuntime, migrateUp } from '@archie/db';
 import { openTestDb } from '../../packages/db/test/helpers.js';
-import { checkLogins, loginsOnStart, retireLaunchLogins, scramVerifier } from '../runtime-logins.js';
+import { adminLoginReadable, checkLogins, loginsOnStart, retireLaunchLogins, scramVerifier } from '../runtime-logins.js';
 import { childEnv, start } from '../start.js';
 
 const testDb = process.env.TEST_DATABASE_URL;
@@ -147,4 +147,65 @@ test('a program\'s environment has its own login and name, and no trace of the a
 
 test('the launcher refuses to run backups, which need the admin login, next to a login per program', () => {
   assert.throws(() => start({ env: { PORT: '0', ARCHIE_BACKUP_DIR: '/b' }, logins: set(), launch: () => assert.fail('started a program') }), /ARCHIE_BACKUP_DIR/);
+});
+
+// Without separate users a break-in at one program can reach the logins of all three (Red Team, gate 4), so what counts is all they can do together.
+test('the three logins together: no higher role, no managed Slack, no writing of own-app records but through the routines', real, async (t) => {
+  const { db, go } = await place(t);
+  const urls = await go();
+  const admin = (await db.query('SELECT current_user AS name')).rows[0].name;
+  for (const service of SERVICES) {
+    const session = await open(urls, service);
+    try {
+      for (const role of [admin, 'pg_read_all_data', 'pg_execute_server_program', ...SERVICES.filter((s) => s !== service).map((s) => nameIn(urls[s]))]) {
+        await assert.rejects(session.query(`SET ROLE "${role}"`), { code: '42501' }, `${service} became ${role}`);
+      }
+      await assert.rejects(session.query('SELECT rolpassword FROM pg_authid'), { code: '42501' });
+    } finally { await session.close(); }
+  }
+  const names = SERVICES.map((s) => nameIn(urls[s]));
+  const may = async (what, privileges) => (await db.query(`SELECT DISTINCT c.relname FROM pg_class c, unnest($1::text[]) l(login), unnest($3::text[]) p(name)
+    WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p') AND c.relname LIKE $2 AND has_table_privilege(l.login, c.oid, p.name) ORDER BY 1`, [names, what, privileges])).rows.map((r) => r.relname);
+  assert.ok((await may('bots', ['SELECT'])).length, 'control: the question finds a right that is there');
+  const managed = await db.query("SELECT count(*)::int AS n FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relkind = 'r' AND relname LIKE 'slack\\_managed\\_%'");
+  assert.ok(managed.rows[0].n > 0, 'control: there are managed Slack tables');
+  assert.deepEqual(await may('slack\\_managed\\_%', ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']), []);
+  for (const table of ['bot_discord_apps', 'discord_secrets', 'discord_unlinks']) assert.deepEqual(await may(table, ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']), []);
+  const { rows } = await db.query(`SELECT DISTINCT p.oid::regprocedure::text AS name FROM pg_proc p, unnest($1::text[]) l(login)
+    WHERE p.pronamespace = current_schema()::regnamespace AND p.prosecdef AND has_function_privilege(l.login, p.oid, 'EXECUTE')`, [names]);
+  const plain = (name) => name.replace(/^.*\./, '').replaceAll(' ', '');
+  assert.deepEqual(rows.map((r) => plain(r.name)).sort(), Object.keys(RUNTIME_ROUTINES).map(plain).sort());
+});
+
+test('an admin password that a process still shows is found, as it is written or decoded; one that is closed is not', async (t) => {
+  const { mkdir, mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const proc = await mkdtemp(join(tmpdir(), 'archie-proc-'));
+  t.after(() => rm(proc, { recursive: true, force: true }));
+  const admin = 'postgresql://boss:made%2Fup-1@db.example/archie';
+  await mkdir(join(proc, '12'));
+  await mkdir(join(proc, 'self')); // not a process number
+  await mkdir(join(proc, '7')); // no file: closed or gone
+  await writeFile(join(proc, '12', 'environ'), 'PATH=/bin\0DATABASE_URL=postgresql://archie_web_ab:other@db.example/archie\0');
+  assert.equal(await adminLoginReadable(admin, proc), false);
+  for (const value of [admin, 'made/up-1']) {
+    await writeFile(join(proc, '12', 'environ'), `PATH=/bin\0X=${value}\0`);
+    assert.equal(await adminLoginReadable(admin, proc), true);
+  }
+});
+
+test('the release process does not open Node\'s debugger when it is signalled', { timeout: 20_000 }, async () => {
+  const { once } = await import('node:events');
+  const child = spawn(process.execPath, ['deploy/release.js', 'keeper', 'a'.repeat(64)], { cwd: new URL('../..', import.meta.url), env: { PATH: process.env.PATH, PORT: '0', ARCHIE_HEALTH_URL: 'http://127.0.0.1:9/healthz' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { said += chunk; });
+  await new Promise((resolve) => { setTimeout(resolve, 2000); });
+  child.kill('SIGUSR1');
+  await new Promise((resolve) => { setTimeout(resolve, 1000); });
+  assert.equal(child.exitCode, null, said);
+  assert.equal(child.signalCode, null, 'the signal ended it');
+  child.kill('SIGKILL');
+  await once(child, 'close');
+  assert.doesNotMatch(said, /Debugger listening/);
 });

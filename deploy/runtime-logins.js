@@ -4,6 +4,7 @@
 // schema, service, launch and state it is for. Only logins with exactly that comment are ever changed or dropped, and an existing name is
 // never taken over. The password is made here, reaches the server only as a SCRAM verifier, and goes to its program in memory.
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { readFile, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RUNTIME_ROLES, applyRuntimeLayout, connect, connectRuntime } from '@archie/db';
 
@@ -167,6 +168,19 @@ export async function loginsOnStart({ adminUrl, limits = LOGIN_LIMITS, sleep = d
     } catch (error) { failure = error; }
   }
   throw failure;
+}
+
+/** Whether this process's user can read the admin's password in the environment any process was started with, its own included. */
+export async function adminLoginReadable(adminUrl, proc = '/proc') {
+  const { password } = new URL(adminUrl);
+  const secrets = [password, decodeURIComponent(password)].filter(Boolean);
+  if (!secrets.length) return false;
+  for (const pid of await readdir(proc)) {
+    if (!/^\d+$/.test(pid)) continue;
+    const given = await readFile(`${proc}/${pid}/environ`, 'utf8').catch(() => ''); // not ours to read, or gone
+    if (secrets.some((secret) => given.includes(secret))) return true;
+  }
+  return false;
 }
 
 /** The three addresses as they must be, or an error: what came over the channel is checked again before a program gets any of it. */
