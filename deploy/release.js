@@ -58,7 +58,7 @@ if (!prep && process.getuid?.() === 0) {
 if (entry === 'start') {
   // From its first line, a start writes to the data disk's day log as well as the console, so a start that stops
   // before the service runs still says why there (archil.js diagnose reads it). Codes and versions only.
-  const { diskLogs } = await import('./disk-log.js');
+  const { diskLogs, printed } = await import('./disk-log.js');
   const save = diskLogs(process.env.ARCHIE_LOG_DIR, (line) => console.error(line));
   const log = (line) => { console.log(line); save?.(`${new Date().toISOString()} ${line}\n`); };
   const said = new WeakSet();
@@ -103,7 +103,7 @@ if (entry === 'start') {
       throw await stopped('migrate', error, 'Migration on start failed');
     }
     };
-    if (prep) { await steps(); process.exit(0); }
+    if (prep) { await steps(); await printed(); process.exit(0); }
     if (!separate) await steps();
     else {
       const { fork } = await import('node:child_process');
@@ -126,6 +126,7 @@ if (entry === 'start') {
   } catch (error) {
     // Anything else that stops a start before the service runs: a module that will not load, a missing setting.
     if (!said.has(error)) log(`start: stopped before serving (${/^[A-Z][A-Z0-9_]{1,40}$/.test(String(error?.code)) ? error.code : 'ERROR'})`);
+    if (prep) await printed(); // why it stopped is what the day log needs most
     throw error;
   }
   const service = start();

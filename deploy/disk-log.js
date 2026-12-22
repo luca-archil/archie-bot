@@ -68,3 +68,6 @@ export async function keepStartLines(stream, { log, other }) {
     if (/^start: [\x20-\x7e]{1,500}$/.test(line)) log(line); else other(line);
   }
 }
+
+/** Once everything this process has printed so far is out: with stdout a pipe, a process that ends loses what is still queued. */
+export const printed = (stream = process.stdout) => new Promise((resolve) => { stream.write('', () => resolve()); });
