@@ -191,22 +191,20 @@ test('deleting a user cascades to that user\'s Discord rows only, and only a ser
   try {
     const a = await seedDiscordOwner(db, 'a');
     const b = await seedDiscordOwner(db, 'b');
-    // "Declared to delete users" is the DELETE right itself: the web program writes users (sign-up, settings) but never deletes one.
-    const deleters = [];
-    for (const s of SERVICES) if ((await db.query("SELECT has_table_privilege($1, 'users', 'DELETE') AS ok", [RUNTIME_ROLES[s]])).rows[0].ok) deleters.push(s);
+    // Said here, not read from the rights under test: the worker alone ends accounts. Web and gateway write users but never delete one.
+    const deleters = ['worker'];
     const others = SERVICES.filter((s) => !deleters.includes(s));
     for (const service of others) {
       await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM users WHERE id = $1', [a.user]); }));
     }
-    assert.ok(deleters.length > 0, 'some service deletes users (the worker does today)');
     for (const service of deleters) {
       // direct deletes of the Discord rows, and of a bot (which cascades to its app), are not the way an account ends
       for (const table of ['bot_discord_apps', 'discord_secrets']) {
         await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query(`DELETE FROM ${table}`); }));
       }
-      if (!RUNTIME_WRITES[service].includes('bots')) {
-        await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM bots WHERE id = $1', [b.bot]); }));
-      }
+    }
+    for (const service of SERVICES) {
+      await refused(db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM bots WHERE id = $1', [b.bot]); }));
     }
     const service = deleters[0];
     await db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); await tx.query('DELETE FROM users WHERE id = $1', [a.user]); });

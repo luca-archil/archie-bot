@@ -2,7 +2,9 @@
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, runtimeLayoutSql, runtimeRoutinesSql, migrateUp, applyRuntimeLayout, requireRuntimeLogin } from '@archie/db';
+import { RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, runtimeLayoutSql, runtimeRoutinesSql, migrateUp, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
+import { tokenName } from '@archie/discord';
+import { createConnectLink } from '../../apps/web/src/access.js';
 import { openTestDb } from '../../packages/db/test/helpers.js';
 
 const migrated = async () => { const db = await openTestDb(); await migrateUp(db); return db; };
@@ -23,10 +25,11 @@ test('every declared write is a real grant, and every grant is declared', async 
   } finally { await db.close(); }
 });
 
-test('the programs have no right on the Discord own-app tables beyond the gateway status reports; the routines do the writing', async () => {
+test('the programs have no right on the Discord own-app tables to write, nor its generation sequence; the routines do the writing', async () => {
   const db = await migrated();
   try {
-    for (const service of ['web', 'worker']) {
+    for (const service of Object.keys(RUNTIME_ROLES)) {
+      for (const privilege of ['USAGE', 'UPDATE']) assert.equal((await db.query("SELECT has_sequence_privilege($1, 'discord_app_generation', $2) AS ok", [RUNTIME_ROLES[service], privilege])).rows[0].ok, false, `${service} ${privilege} discord_app_generation`);
       for (const table of ['bot_discord_apps', 'discord_secrets']) {
         for (const privilege of ['INSERT', 'DELETE']) assert.equal((await db.query('SELECT has_table_privilege($1, $2::regclass, $3) AS ok', [RUNTIME_ROLES[service], table, privilege])).rows[0].ok, false, `${service} ${privilege} ${table}`);
         assert.equal((await db.query("SELECT has_any_column_privilege($1, $2::regclass, 'UPDATE') AS ok", [RUNTIME_ROLES[service], table])).rows[0].ok, false, `${service} UPDATE ${table}`);
@@ -45,33 +48,158 @@ test('the programs have no right on the Discord own-app tables beyond the gatewa
   } finally { await db.close(); }
 });
 
-test('the Discord routines do what the programs\' own SQL did: attach, rotate, drop, sweep', async () => {
+/** Run fn with every statement under one program's role, as that program would. */
+const as = (db, service, fn) => db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); return fn(tx); });
+const denied = (promise) => assert.rejects(promise, { code: '42501' });
+
+async function owner(db, name = 'u') {
+  const user = crypto.randomUUID(); const bot = crypto.randomUUID();
+  await db.query('INSERT INTO users (id, display_name) VALUES ($1, $2)', [user, name]);
+  await db.query('INSERT INTO bots (id, user_id, name) VALUES ($1, $2, $3)', [bot, user, 'b']);
+  return { user, bot };
+}
+const discord = (db) => ({
+  reserve: (o, app = '111') => as(db, 'web', (tx) => tx.query('SELECT gen, ref, was, old_ref FROM discord_secret_reserve($1, $2, $3)', [o.user, o.bot, app])).then((r) => r.rows[0]),
+  attach: (o, gen, was, app = '111') => as(db, 'web', (tx) => tx.query("SELECT discord_app_attach($1, $2, $3, $4, 'App', false, $5, $6) AS n", [o.bot, o.user, app, `9${app}`, gen, was])).then((r) => r.rows[0].n),
+  state: async (ref) => (await db.query('SELECT state FROM discord_secrets WHERE ref = $1', [ref])).rows[0]?.state,
+});
+
+test('the Discord routines, as the web program: reserve, attach, rotate, drop, sweep', async () => {
   const db = await migrated();
   try {
-    const user = crypto.randomUUID(); const bot = crypto.randomUUID();
-    await db.query('INSERT INTO users (id, display_name) VALUES ($1, $2)', [user, 'u']);
-    await db.query('INSERT INTO bots (id, user_id, name) VALUES ($1, $2, $3)', [bot, user, 'b']);
-    const ref = (gen) => `discord/${user}/${bot}/111/${gen}`;
-    const gen = async () => (await db.query("SELECT nextval('discord_app_generation')::int AS g")).rows[0].g;
-    const attach = async (g, was, old) => (await db.query('SELECT discord_app_attach($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS n', [bot, user, '111', '222', 'App', false, g, was, ref(g), old])).rows[0].n;
-    const g1 = await gen();
-    assert.equal((await db.query('SELECT discord_secret_reserve($1, $2) AS ok', [user, ref(g1)])).rows[0].ok, true);
-    assert.equal(await attach(g1, null, null), 1, 'first attach');
-    assert.equal((await db.query('SELECT state FROM discord_secrets WHERE ref = $1', [ref(g1)])).rows[0].state, 'active');
-    const g2 = await gen();
-    await db.query('SELECT discord_secret_reserve($1, $2)', [user, ref(g2)]);
-    assert.equal(await attach(g2, g1 + 5, ref(g1)), 0, 'a stale generation changes nothing');
-    assert.equal(await attach(g2, g1, ref(g1)), 1, 'rotation');
-    assert.equal((await db.query('SELECT state FROM discord_secrets WHERE ref = $1', [ref(g1)])).rows[0].state, 'retired');
-    await db.query('SELECT discord_apps_drop($1, $2)', [user, bot]);
-    const { rows: [app] } = await db.query('SELECT status, version FROM bot_discord_apps WHERE bot_id = $1', [bot]);
-    assert.equal(app.status, 'disabled'); assert.ok(app.version > g2);
-    const { rows: closed } = await db.query('SELECT ref FROM discord_secrets_close($1, 0)', [user]);
-    assert.deepEqual(closed.map((r) => r.ref).sort(), [ref(g1), ref(g2)].sort());
-    await db.query('SELECT discord_secrets_finish($1, $2::text[])', [user, closed.map((r) => r.ref)]);
+    const o = await owner(db); const { reserve, attach, state } = discord(db);
+    const one = await reserve(o);
+    assert.equal(one.ref, tokenName({ userId: o.user, botId: o.bot, appId: '111', gen: one.gen }), 'the name the database builds is the name the vault uses');
+    assert.equal(one.was, null);
+    assert.equal(await attach(o, one.gen, null), 1, 'first attach');
+    assert.equal(await state(one.ref), 'active');
+    const two = await reserve(o);
+    assert.equal(two.was, one.gen); assert.equal(two.old_ref, one.ref); assert.ok(two.gen > one.gen);
+    assert.equal(await attach(o, two.gen, one.gen + 1000), 0, 'a stale generation changes nothing');
+    assert.equal(await attach(o, two.gen, one.gen), 1, 'rotation');
+    assert.equal(await state(one.ref), 'retired'); assert.equal(await state(two.ref), 'active');
+    await as(db, 'web', (tx) => tx.query('SELECT discord_apps_drop($1, $2)', [o.user, o.bot]));
+    const { rows: [app] } = await db.query('SELECT status, version FROM bot_discord_apps WHERE bot_id = $1', [o.bot]);
+    assert.equal(app.status, 'disabled'); assert.ok(app.version > two.gen);
+    const { rows: closed } = await as(db, 'web', (tx) => tx.query('SELECT ref FROM discord_secrets_close($1, 0)', [o.user]));
+    assert.deepEqual(closed.map((r) => r.ref).sort(), [one.ref, two.ref].sort());
+    await as(db, 'web', (tx) => tx.query('SELECT discord_secrets_finish($1, $2::text[])', [o.user, closed.map((r) => r.ref)]));
     assert.equal(Number((await db.query('SELECT count(*) AS n FROM discord_secrets')).rows[0].n), 0);
     assert.equal(Number((await db.query('SELECT count(*) AS n FROM bot_discord_apps')).rows[0].n), 0);
   } finally { await db.close(); }
+});
+
+test('the Discord routines refuse anything that does not belong together: another owner, bot, app or generation', async () => {
+  const db = await migrated();
+  try {
+    const a = await owner(db, 'a'); const b = await owner(db, 'b'); const { reserve, attach, state } = discord(db);
+    assert.equal(await reserve({ user: a.user, bot: b.bot }), undefined, 'no reservation for another owner\'s bot');
+    const mine = await reserve(a); const theirs = await reserve(b, '222');
+    assert.equal(await attach(a, mine.gen + 1000, null), 0, 'a generation nobody reserved');
+    assert.equal(await attach(a, mine.gen, null, '333'), 0, 'another app than the one reserved');
+    assert.equal(await attach(a, theirs.gen, null, '222'), 0, 'another owner\'s reservation');
+    assert.equal(await attach({ user: a.user, bot: b.bot }, theirs.gen, null, '222'), 0, 'another owner\'s bot');
+    assert.equal(Number((await db.query('SELECT count(*) AS n FROM bot_discord_apps')).rows[0].n), 0);
+    await as(db, 'web', (tx) => tx.query('SELECT discord_secret_abandon($1, $2)', [a.user, theirs.ref]));
+    assert.equal(await state(theirs.ref), 'pending', 'one owner cannot abandon another\'s');
+    assert.equal(await attach(b, theirs.gen, null, '222'), 1);
+    await as(db, 'web', (tx) => tx.query('SELECT discord_secret_abandon($1, $2)', [b.user, theirs.ref]));
+    assert.equal(await state(theirs.ref), 'active', 'a token in use cannot be abandoned');
+    await as(db, 'web', (tx) => tx.query('SELECT discord_secrets_finish($1, $2::text[])', [b.user, [theirs.ref]]));
+    assert.equal(await state(theirs.ref), 'active', 'nor deleted before it is closed');
+    await db.query('UPDATE discord_secrets SET closed = true WHERE ref = $1', [theirs.ref]);
+    await as(db, 'web', (tx) => tx.query('SELECT discord_secrets_finish($1, $2::text[])', [a.user, [theirs.ref]]));
+    assert.equal(await state(theirs.ref), 'active', 'nor deleted in another owner\'s name');
+    await db.query('UPDATE users SET deleting_at = now() WHERE id = $1', [a.user]);
+    assert.equal(await reserve(a), undefined, 'no reservation for an account that is going');
+    assert.equal(await attach(a, mine.gen, null), 0, 'nor an attach');
+  } finally { await db.close(); }
+});
+
+test('the gateway reports on an app only for the generation it runs, and cannot touch the owner\'s consent', async () => {
+  const db = await migrated();
+  try {
+    const o = await owner(db); const { reserve, attach } = discord(db);
+    const { gen } = await reserve(o); await attach(o, gen, null);
+    const gateway = (sql, params) => as(db, 'gateway', (tx) => tx.query(sql, params)).then((r) => r.rows);
+    const row = async () => (await db.query('SELECT status, told, synced_name, synced_avatar, sync_note FROM bot_discord_apps')).rows[0];
+    const fresh = await row();
+    for (const g of [gen - 1, gen + 1]) {
+      assert.deepEqual(await gateway('SELECT discord_app_mark_broken($1, $2) AS user_id', [o.bot, g]), []);
+      assert.deepEqual(await gateway('SELECT discord_app_mark_told($1, $2) AS user_id', [o.bot, g]), []);
+      await gateway("SELECT discord_app_synced_name($1, $2, 'n')", [o.bot, g]);
+      await gateway("SELECT discord_app_synced_avatar($1, $2, 'p')", [o.bot, g]);
+      await gateway("SELECT discord_app_sync_note($1, $2, 'failed')", [o.bot, g]);
+    }
+    assert.deepEqual(await row(), fresh, 'another generation changes nothing');
+    await gateway("SELECT discord_app_synced_name($1, $2, 'n')", [o.bot, gen]);
+    await gateway("SELECT discord_app_synced_avatar($1, $2, 'p')", [o.bot, gen]);
+    await gateway("SELECT discord_app_sync_note($1, $2, 'failed')", [o.bot, gen]);
+    for (const routine of ['discord_app_mark_broken', 'discord_app_mark_told']) {
+      assert.deepEqual(await gateway(`SELECT ${routine}($1, $2) AS user_id`, [o.bot, gen]), [{ user_id: o.user }]);
+      assert.deepEqual(await gateway(`SELECT ${routine}($1, $2) AS user_id`, [o.bot, gen]), [], 'once');
+    }
+    assert.deepEqual(await row(), { status: 'broken', told: true, synced_name: 'n', synced_avatar: 'p', sync_note: 'failed' });
+    for (const column of ['sync_profile', 'app_name', 'is_public', 'status', 'version']) await denied(gateway(`UPDATE bot_discord_apps SET ${column} = ${column}`));
+    await denied(gateway('SELECT discord_app_sync_profile($1, $2, true)', [o.user, o.bot]));
+  } finally { await db.close(); }
+});
+
+test('rights a program needs beyond its obvious writes: the owner lock, sign-in links, approvals pruning, bots from chat, revoked tools', async () => {
+  const db = await migrated();
+  try {
+    const o = await owner(db);
+    await as(db, 'gateway', async (tx) => {
+      assert.equal((await tx.query('SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE', [o.user])).rows.length, 1);
+      assert.match(await createConnectLink(tx, { origin: 'https://a.test', surface: 'discord', externalUserId: '1' }), /#connect=/);
+    });
+    for (const column of ['id', 'plan', 'deleting_at', 'sandbox_id']) await denied(as(db, 'gateway', (tx) => tx.query(`UPDATE users SET ${column} = ${column}`)));
+    await as(db, 'worker', (tx) => tx.query("DELETE FROM tool_approvals WHERE created_at < now() - interval '7 days'"));
+    // Found by running the programs' own tests with every statement tried under its role: the worker's sign-in links, bots made
+    // from chat, and revoked tools cleared when a sandbox starts.
+    await as(db, 'worker', async (tx) => {
+      assert.match(await createConnectLink(tx, { origin: 'https://a.test', surface: 'discord', externalUserId: '2' }), /#connect=/);
+      await tx.query("INSERT INTO bots (user_id, name) VALUES ($1, 'chatmade')", [o.user]);
+      await tx.query("DELETE FROM connections WHERE user_id = $1 AND status = 'revoked'", [o.user]);
+    });
+  } finally { await db.close(); }
+});
+
+test('the login check, on real logins: only the issued login of the service, with its rights in effect and nothing of its own', { skip: !process.env.TEST_DATABASE_URL && 'needs TEST_DATABASE_URL (a real server)', timeout: 90_000 }, async () => {
+  const db = await migrated();
+  const url = new URL(process.env.TEST_DATABASE_URL);
+  const names = [];
+  const make = async (grant, more) => {
+    const name = `rt_check_${crypto.randomUUID().slice(0, 8)}`; names.push(name);
+    await db.query(`CREATE ROLE ${name} LOGIN PASSWORD 'x'`);
+    await db.query(`GRANT ${RUNTIME_ROLES.web} TO ${name}${grant}`);
+    if (more) await db.exec(more(name));
+    return name;
+  };
+  const open = (name, login = name) => { url.username = name; url.password = 'x'; return connectRuntime(url.toString(), { service: 'web', login, max: 1, connectTimeoutMs: 10_000 }); };
+  const no = { code: 'DB_RUNTIME_LOGIN' };
+  try {
+    const good = await make('');
+    const c = await open(good);
+    try {
+      await requireRuntimeLogin(c, 'web', good);
+      await assert.rejects(requireRuntimeLogin(c, 'web', `${good}x`), no);
+      // A right gained while running is caught at the next new connection.
+      await db.query(`GRANT SELECT ON ${db.schema}.users TO ${good}`);
+      await db.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1', [good]);
+      await assert.rejects(async () => { for (let i = 0; i < 20; i += 1) { await c.query('SELECT 1').catch((err) => { if (err.code === no.code) throw err; }); await new Promise((done) => { setTimeout(done, 250); }); } }, no);
+    } finally { await c.close(); }
+    await assert.rejects(open(await make(''), good), no, 'another login of the same service');
+    await assert.rejects(open(await make(' WITH INHERIT FALSE')), no, 'a membership whose rights are not in effect');
+    await assert.rejects(open(await make('', (n) => `GRANT ${RUNTIME_ROLES.worker} TO ${n}`)), no, 'a second role');
+    await assert.rejects(open(await make('', (n) => `ALTER ROLE ${n} CREATEDB`)), no, 'an elevated attribute');
+    await assert.rejects(open(await make('', (n) => `CREATE SCHEMA ${n} AUTHORIZATION ${n}`)), no, 'a schema of its own');
+    await assert.rejects(open(await make('', (n) => `GRANT UPDATE (plan) ON ${db.schema}.users TO ${n}`)), no, 'a column right of its own');
+    await assert.rejects(open(await make('', (n) => `GRANT EXECUTE ON FUNCTION ${db.schema}.discord_apps_drop(uuid, uuid) TO ${n}`)), no, 'a routine of its own');
+  } finally {
+    for (const name of names) { await db.query(`DROP OWNED BY ${name}`).catch(() => {}); await db.query(`DROP ROLE IF EXISTS ${name}`).catch(() => {}); }
+    await db.close();
+  }
 });
 
 test('applyRuntimeLayout is safe to run twice and keeps the layout', async () => {

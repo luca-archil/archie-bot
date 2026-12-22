@@ -14,14 +14,20 @@ log('memory-view', memoryView()); // read-only: which memory limit files this co
 const origin = config.web.origin ?? `http://localhost:${config.web.port}`;
 // Set by the launcher once each program has its own database login (phase A of the scoped logins): then this program refuses any other login.
 const scopedLogins = process.env.ARCHIE_RUNTIME_LOGINS === 'on';
+// The one login the launcher issued to this program for this launch. A login for the same service from another launch is refused too.
+const runtimeLogin = process.env.ARCHIE_RUNTIME_LOGIN;
+if (scopedLogins && !runtimeLogin) {
+  log('database login refused', { error: 'ARCHIE_RUNTIME_LOGIN is not set' });
+  process.exit(1);
+}
 const db = await connectRuntime(config.databaseUrl, {
-  service: scopedLogins ? 'web' : undefined,
+  service: scopedLogins ? 'web' : undefined, login: scopedLogins ? runtimeLogin : undefined,
   onIdleError: (err) => log('database connection lost', dbError(err)),
 }).catch((err) => {
   log('database unavailable', dbError(err));
   process.exit(1);
 });
-if (db && scopedLogins) await requireRuntimeLogin(db, 'web').catch((err) => {
+if (db && scopedLogins) await requireRuntimeLogin(db, 'web', runtimeLogin).catch((err) => {
   log('database login refused', dbError(err));
   process.exit(1);
 });

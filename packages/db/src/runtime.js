@@ -10,9 +10,8 @@ const SERVICES = Object.keys(RUNTIME_ROLES);
 // runs today (its own SQL, the typed functions it calls and the library code it uses), so a program works with exactly its writes.
 const GRANTS = {
   gateway: {
-    surface_events: 'ID', runs: 'IU', chores: 'I', threads: 'IU', live_sessions: 'IUD', owner_dms: 'IU', triggers: 'IUD',
+    surface_events: 'ID', runs: 'IU', chores: 'I', threads: 'IU', connect_links: 'ID', live_sessions: 'IUD', owner_dms: 'IU', triggers: 'IUD',
     wake_command_results: 'IU', tool_approvals: 'U', relay_grants: 'U', profile_facts: 'IUD', profiles: 'IU',
-    bot_discord_apps: 'U',
   },
   web: {
     bots: 'IU', bot_connections: 'IUD', connections: 'IUD', connection_secrets: 'IUD', connect_links: 'IUD',
@@ -21,10 +20,10 @@ const GRANTS = {
     owner_dms: 'ID', relay_grants: 'IUD', tool_approvals: 'IU', machine_slots: 'IUD', run_launches: 'IUD', user_locks: 'IU',
   },
   worker: {
-    usage_events: 'I', users: 'UD', bots: 'U', chores: 'U', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'D',
+    usage_events: 'I', users: 'UD', bots: 'IU', chores: 'U', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
-    user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IU',
-    owner_dms: 'ID', connections: 'U',
+    user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
+    owner_dms: 'ID', connections: 'UD',
   },
 };
 // What a program cannot read: tables whose rows it has no business seeing. (Secrets tables only hold vault names, never tokens.)
@@ -33,26 +32,32 @@ const NO_READ = {
   web: [],
   worker: ['web_sessions', 'oauth_states'],
 };
-// Never changed by any runtime login: who owns an app, and which Discord generation is current (the generation, app and bot user
-// are changed only inside the typed routines below). The gateway only reports on its apps, so its UPDATE is column by column.
-const BOT_DISCORD_APP_FENCED = ['bot_id', 'user_id', 'version', 'app_id', 'bot_user_id'];
-const SEQUENCE_USAGE = { web: ['discord_app_generation', 'connections_gen_seq', 'bot_connections_gen_seq'], worker: ['connections_gen_seq', 'bot_connections_gen_seq'], gateway: [] };
+// UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
+// account-deletion fence, and PostgreSQL needs UPDATE on one column for either lock; created_at is the one column that means nothing.
+const COLUMN_UPDATES = { gateway: { users: ['created_at'] }, web: {}, worker: {} };
 
-/** Tables each program may INSERT, UPDATE or DELETE on. */
-export const RUNTIME_WRITES = Object.freeze(Object.fromEntries(SERVICES.map((s) => [s, Object.freeze(Object.keys(GRANTS[s]).sort())])));
+// Sequences a trigger on a table the program writes takes a value from. Never discord_app_generation: only the routines below take one.
+const SEQUENCE_USAGE = { web: ['connections_gen_seq', 'bot_connections_gen_seq'], worker: ['connections_gen_seq', 'bot_connections_gen_seq'], gateway: [] };
 
-// The typed routines (SECURITY DEFINER, static SQL, search path pinned, no PUBLIC execute) through which the Discord own-app
-// tables are written: no program has INSERT, UPDATE or DELETE on bot_discord_apps or discord_secrets (except the gateway's
-// column-by-column status reports). name(args) -> programs that may execute it.
+/** Tables each program may INSERT, UPDATE or DELETE on (some by named column only). */
+export const RUNTIME_WRITES = Object.freeze(Object.fromEntries(SERVICES.map((s) => [s, Object.freeze([...new Set([...Object.keys(GRANTS[s]), ...Object.keys(COLUMN_UPDATES[s])])].sort())])));
+
+// The typed routines (SECURITY DEFINER, static SQL, search path pinned, no PUBLIC execute) through which the Discord own-app tables are
+// written: no program has INSERT, UPDATE or DELETE on bot_discord_apps or discord_secrets. signature -> programs that may execute it.
 export const RUNTIME_ROUTINES = Object.freeze({
   'discord_apps_drop(uuid, uuid)': ['web', 'worker'],
-  'discord_secret_reserve(uuid, text)': ['web'],
-  'discord_secret_abandon(text)': ['web'],
+  'discord_secret_reserve(uuid, uuid, text)': ['web'],
+  'discord_secret_abandon(uuid, text)': ['web'],
   'discord_secrets_close(uuid, integer)': ['web', 'worker'],
   'discord_secrets_close_user(uuid)': ['worker'],
   'discord_secrets_finish(uuid, text[])': ['web', 'worker'],
-  'discord_app_attach(uuid, uuid, text, text, text, boolean, integer, integer, text, text)': ['web'],
+  'discord_app_attach(uuid, uuid, text, text, text, boolean, integer, integer)': ['web'],
   'discord_app_sync_profile(uuid, uuid, boolean)': ['web'],
+  'discord_app_mark_broken(uuid, integer)': ['gateway'],
+  'discord_app_mark_told(uuid, integer)': ['gateway'],
+  'discord_app_synced_avatar(uuid, integer, text)': ['gateway'],
+  'discord_app_synced_name(uuid, integer, text)': ['gateway'],
+  'discord_app_sync_note(uuid, integer, text)': ['gateway'],
 });
 
 const PRIV = { I: 'INSERT', U: 'UPDATE', D: 'DELETE' };
@@ -73,19 +78,17 @@ export function runtimeLayoutSql() {
     lines.push('  END LOOP;');
     for (const [table, privs] of Object.entries(GRANTS[service])) {
       const allowed = [...privs].map((p) => PRIV[p]);
-      let update = allowed.includes('UPDATE');
+      const update = allowed.includes('UPDATE');
       for (const privilege of allowed.filter((p) => p !== 'UPDATE')) lines.push(`  EXECUTE format('GRANT ${privilege} ON %I.%I TO %I', s, ${lit(table)}, ${role});`);
-      if (update && table === 'bot_discord_apps') {
-        const closed = new Set(BOT_DISCORD_APP_FENCED);
-        lines.push(`  EXECUTE format('GRANT UPDATE (%s) ON %I.%I TO %I', (SELECT string_agg(quote_ident(a.attname), ', ') FROM pg_attribute a WHERE a.attrelid = format('%I.%I', s, ${lit(table)})::regclass AND a.attnum > 0 AND NOT a.attisdropped AND a.attname NOT IN (${[...closed].map(lit).join(', ')})), s, ${lit(table)}, ${role});`);
-      } else if (update) {
-        lines.push(`  EXECUTE format('GRANT UPDATE ON %I.%I TO %I', s, ${lit(table)}, ${role});`);
-      }
+      if (update) lines.push(`  EXECUTE format('GRANT UPDATE ON %I.%I TO %I', s, ${lit(table)}, ${role});`);
       if (allowed.includes('INSERT')) {
         lines.push(`  FOR q IN SELECT sq.relname FROM pg_depend d JOIN pg_class sq ON sq.oid = d.objid AND sq.relkind = 'S' WHERE d.refobjid = format('%I.%I', s, ${lit(table)})::regclass AND d.deptype IN ('a', 'i') LOOP`);
         lines.push(`    EXECUTE format('GRANT USAGE ON SEQUENCE %I.%I TO %I', s, q, ${role});`);
         lines.push('  END LOOP;');
       }
+    }
+    for (const [table, columns] of Object.entries(COLUMN_UPDATES[service])) {
+      lines.push(`  EXECUTE format('GRANT UPDATE (${columns.map(() => '%I').join(', ')}) ON %I.%I TO %I', ${columns.map(lit).join(', ')}, s, ${lit(table)}, ${role});`);
     }
     for (const sequence of SEQUENCE_USAGE[service]) {
       lines.push(`  IF to_regclass(format('%I.%I', s, ${lit(sequence)})) IS NOT NULL THEN EXECUTE format('GRANT USAGE ON SEQUENCE %I.%I TO %I', s, ${lit(sequence)}, ${role}); END IF;`);
@@ -134,51 +137,78 @@ export async function applyRuntimeLayout(db) {
   await db.exec(runtimeLayoutSql());
 }
 
-// One query, no schema names: the login must be the physical login, with no elevated attribute, and a member (direct or through
-// another role) of its service's role and of nothing else.
-export const RUNTIME_LOGIN_CHECK = `SELECT
-  (SELECT count(*) FROM pg_roles r WHERE r.rolname = session_user AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb
-    AND NOT r.rolbypassrls AND NOT r.rolreplication AND r.rolcanlogin) = 1
+// One query, no schema names. The login must be the physical login (session_user = current_user), with no elevated attribute, an
+// effective member (membership and inherited privileges) of its service's role and of no other role, owning nothing (relations,
+// functions, types, schemas, the database) and holding no direct grant of its own on any relation, column, function, schema or the
+// database: everything it can do comes through its one group role. $2, when given, is the one login name the launcher issued.
+export const RUNTIME_LOGIN_CHECK = `WITH me AS (SELECT oid FROM pg_roles WHERE rolname = session_user)
+SELECT
+  EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = session_user AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb
+    AND NOT r.rolbypassrls AND NOT r.rolreplication AND r.rolcanlogin)
   AND session_user = current_user
-  AND pg_has_role(session_user, $1, 'MEMBER')
+  AND ($2::text IS NULL OR session_user = $2::text)
+  AND pg_has_role(session_user, $1, 'MEMBER') AND pg_has_role(session_user, $1, 'USAGE')
   AND NOT EXISTS (SELECT 1 FROM pg_roles o WHERE o.rolname NOT IN (session_user, $1) AND pg_has_role(session_user, o.oid, 'MEMBER'))
-  AND NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = (SELECT oid FROM pg_roles WHERE rolname = session_user))
+  AND NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = (SELECT oid FROM me))
+  AND NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.proowner = (SELECT oid FROM me))
+  AND NOT EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = (SELECT oid FROM me) AND t.typrelid = 0)
+  AND NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = (SELECT oid FROM me))
+  AND NOT EXISTS (SELECT 1 FROM pg_database d WHERE d.datdba = (SELECT oid FROM me))
+  AND NOT EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) x WHERE x.grantee = (SELECT oid FROM me))
+  AND NOT EXISTS (SELECT 1 FROM pg_attribute t, aclexplode(t.attacl) x WHERE x.grantee = (SELECT oid FROM me))
+  AND NOT EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) x WHERE x.grantee = (SELECT oid FROM me))
+  AND NOT EXISTS (SELECT 1 FROM pg_namespace n, aclexplode(n.nspacl) x WHERE x.grantee = (SELECT oid FROM me))
+  AND NOT EXISTS (SELECT 1 FROM pg_database d, aclexplode(d.datacl) x WHERE x.grantee = (SELECT oid FROM me))
   AS ok`;
 
 /**
  * A program calls this before it serves, and does not serve if it throws: its login must be exactly its service's runtime login.
- * @param {{ query: Function }} db  @param {'gateway'|'web'|'worker'} service
+ * With `login`, it must also be the one login the launcher issued for this launch (not another login for the same service).
+ * @param {{ query: Function }} db  @param {'gateway'|'web'|'worker'} service  @param {string} [login]
  */
-export async function requireRuntimeLogin(db, service) {
+export async function requireRuntimeLogin(db, service, login) {
   const role = RUNTIME_ROLES[service];
   if (!role) throw new Error(`unknown runtime service ${String(service)}`);
-  const { rows } = await db.query(RUNTIME_LOGIN_CHECK, [role]);
+  const { rows } = await db.query(RUNTIME_LOGIN_CHECK, [role, login ?? null]);
   if (rows[0]?.ok !== true) throw Object.assign(new Error(`this database login is not an isolated ${role} runtime login`), { code: 'DB_RUNTIME_LOGIN' });
 }
 
 /**
- * The routines that write the Discord own-app tables. Each is the exact statement the web or worker program ran before, with typed
- * arguments, so behaviour is the same; what changes is that the program no longer has any right to those tables. Created by the admin
+ * The routines that write the Discord own-app tables. They take typed arguments and check them
+ * here, not in the program: the database picks the generation, builds every vault name itself and ties it to its owner, bot and app. Created by the admin
  * login (their owner), in migration 0025. runtimeLayoutSql() pins each one's search path and grants EXECUTE to the right programs only.
  */
 export function runtimeRoutinesSql() {
   return `CREATE FUNCTION discord_apps_drop(p_user uuid, p_bot uuid) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
   WITH retire AS (
     UPDATE discord_secrets s SET state = 'retired' FROM bot_discord_apps b
-     WHERE b.user_id = p_user AND (p_bot IS NULL OR b.bot_id = p_bot) AND b.status <> 'disabled' AND s.state = 'active'
+     WHERE b.user_id = p_user AND (p_bot IS NULL OR b.bot_id = p_bot) AND b.status <> 'disabled' AND s.state = 'active' AND s.user_id = p_user
        AND s.ref = 'discord/' || b.user_id || '/' || b.bot_id || '/' || b.app_id || '/' || b.version RETURNING 1)
   UPDATE bot_discord_apps SET status = 'disabled', version = nextval('discord_app_generation'), updated_at = now()
    WHERE user_id = p_user AND ((p_bot IS NULL AND status <> 'disabled') OR bot_id = p_bot);
 $f$;
 
-CREATE FUNCTION discord_secret_reserve(p_user uuid, p_ref text) RETURNS boolean LANGUAGE sql SECURITY DEFINER AS $f$
-  WITH saved AS (
-    INSERT INTO discord_secrets (ref, user_id, state) SELECT p_ref, id, 'pending' FROM users WHERE id = p_user AND deleting_at IS NULL FOR SHARE RETURNING 1)
-  SELECT EXISTS (SELECT 1 FROM saved);
+-- The database allocates the generation and binds the reservation: the name is built here from the owner, bot, app and the generation
+-- taken here, the owner and bot must exist and belong together, and the generation on record now comes back (and the name it
+-- stands for) for attach to check. No row comes back when the owner is going or the bot is not theirs.
+CREATE FUNCTION discord_secret_reserve(p_user uuid, p_bot uuid, p_app text) RETURNS TABLE (gen integer, ref text, was integer, old_ref text)
+LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE g integer; r text; w integer; o text;
+BEGIN
+  PERFORM 1 FROM bots b JOIN users u ON u.id = b.user_id
+   WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND u.deleting_at IS NULL FOR SHARE OF u;
+  IF NOT FOUND THEN RETURN; END IF;
+  SELECT a.version, 'discord/' || a.user_id || '/' || a.bot_id || '/' || a.app_id || '/' || a.version INTO w, o
+    FROM bot_discord_apps a WHERE a.bot_id = p_bot AND a.user_id = p_user;
+  g := nextval('discord_app_generation');
+  r := 'discord/' || p_user || '/' || p_bot || '/' || p_app || '/' || g;
+  INSERT INTO discord_secrets (ref, user_id, state) VALUES (r, p_user, 'pending');
+  RETURN QUERY SELECT g, r, w, o;
+END
 $f$;
 
-CREATE FUNCTION discord_secret_abandon(p_ref text) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
-  UPDATE discord_secrets SET state = 'abandoned' WHERE ref = p_ref;
+CREATE FUNCTION discord_secret_abandon(p_user uuid, p_ref text) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  UPDATE discord_secrets SET state = 'abandoned' WHERE ref = p_ref AND user_id = p_user AND state = 'pending';
 $f$;
 
 CREATE FUNCTION discord_secrets_close(p_user uuid, p_pending_ms integer) RETURNS TABLE (ref text, user_id uuid) LANGUAGE sql SECURITY DEFINER AS $f$
@@ -193,33 +223,39 @@ CREATE FUNCTION discord_secrets_close_user(p_user uuid) RETURNS void LANGUAGE sq
   UPDATE discord_secrets SET closed = true WHERE user_id = p_user;
 $f$;
 
+-- Deletes only names that are already closed (and, given an owner, only that owner's), and disabled apps.
 CREATE FUNCTION discord_secrets_finish(p_user uuid, p_refs text[]) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
-  WITH gone AS (DELETE FROM discord_secrets WHERE ref = ANY (p_refs) AND closed RETURNING 1)
+  WITH gone AS (DELETE FROM discord_secrets WHERE ref = ANY (p_refs) AND closed AND (p_user IS NULL OR user_id = p_user) RETURNING 1)
   DELETE FROM bot_discord_apps WHERE status = 'disabled' AND (p_user IS NULL OR user_id = p_user);
 $f$;
 
+-- The name of the new token is derived here from the owner, bot, app and generation (it must be the pending, open name that
+-- discord_secret_reserve made for this owner), and the name it replaces is derived from the row being replaced, never passed in.
 CREATE FUNCTION discord_app_attach(p_bot uuid, p_user uuid, p_app_id text, p_bot_user_id text, p_name text, p_public boolean,
-  p_gen integer, p_was integer, p_ref text, p_old_ref text) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE n integer;
+  p_gen integer, p_was integer) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE
+  n integer;
+  new_ref text := 'discord/' || p_user || '/' || p_bot || '/' || p_app_id || '/' || p_gen;
 BEGIN
   IF p_was IS NOT NULL THEN
-    WITH lock AS (SELECT 1 FROM discord_secrets WHERE ref = p_ref AND state = 'pending' AND NOT closed FOR UPDATE),
+    WITH lock AS (SELECT 1 FROM discord_secrets WHERE ref = new_ref AND user_id = p_user AND state = 'pending' AND NOT closed FOR UPDATE),
+      prev AS (SELECT 'discord/' || user_id || '/' || bot_id || '/' || app_id || '/' || version AS ref FROM bot_discord_apps
+          WHERE bot_id = p_bot AND user_id = p_user AND version = p_was),
       done AS (UPDATE bot_discord_apps SET app_id = p_app_id, bot_user_id = p_bot_user_id, app_name = p_name, is_public = p_public, status = 'ok', told = false, sync_note = NULL,
           sync_profile = CASE WHEN app_id = p_app_id AND status <> 'disabled' THEN sync_profile ELSE false END,
           synced_name = CASE WHEN app_id = p_app_id THEN synced_name END, synced_avatar = CASE WHEN app_id = p_app_id THEN synced_avatar END,
-          version = p_gen, updated_at = now() WHERE bot_id = p_bot AND user_id = p_user AND version = p_was
+          version = p_gen, updated_at = now() WHERE bot_id = p_bot AND user_id = p_user AND version = p_was AND p_gen > p_was
           AND EXISTS (SELECT 1 FROM lock) AND EXISTS (SELECT 1 FROM users WHERE id = p_user AND deleting_at IS NULL) RETURNING 1),
-      claim AS (UPDATE discord_secrets SET state = 'active' WHERE ref = p_ref AND EXISTS (SELECT 1 FROM done)),
-      old AS (UPDATE discord_secrets SET state = 'retired' WHERE ref = p_old_ref AND EXISTS (SELECT 1 FROM done) RETURNING 1)
+      claim AS (UPDATE discord_secrets SET state = 'active' WHERE ref = new_ref AND user_id = p_user AND EXISTS (SELECT 1 FROM done)),
+      old AS (UPDATE discord_secrets SET state = 'retired' WHERE user_id = p_user AND ref = (SELECT ref FROM prev) AND ref <> new_ref AND EXISTS (SELECT 1 FROM done) RETURNING 1)
     SELECT count(*)::int INTO n FROM done;
   ELSE
-    WITH lock AS (SELECT 1 FROM discord_secrets WHERE ref = p_ref AND state = 'pending' AND NOT closed FOR UPDATE),
+    WITH lock AS (SELECT 1 FROM discord_secrets WHERE ref = new_ref AND user_id = p_user AND state = 'pending' AND NOT closed FOR UPDATE),
       done AS (INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, is_public, version)
           SELECT b.id, b.user_id, p_app_id, p_bot_user_id, p_name, p_public, p_gen FROM bots b JOIN users u ON u.id = b.user_id
           WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND u.deleting_at IS NULL
           AND EXISTS (SELECT 1 FROM lock) ON CONFLICT (bot_id) DO NOTHING RETURNING 1),
-      claim AS (UPDATE discord_secrets SET state = 'active' WHERE ref = p_ref AND EXISTS (SELECT 1 FROM done)),
-      old AS (UPDATE discord_secrets SET state = 'retired' WHERE ref = p_old_ref AND EXISTS (SELECT 1 FROM done) RETURNING 1)
+      claim AS (UPDATE discord_secrets SET state = 'active' WHERE ref = new_ref AND user_id = p_user AND EXISTS (SELECT 1 FROM done))
     SELECT count(*)::int INTO n FROM done;
   END IF;
   RETURN n;
@@ -231,6 +267,27 @@ CREATE FUNCTION discord_app_sync_profile(p_user uuid, p_bot uuid, p_on boolean) 
     UPDATE bot_discord_apps SET sync_profile = p_on, sync_note = NULL, updated_at = now()
      WHERE bot_id = p_bot AND user_id = p_user AND status <> 'disabled' RETURNING 1)
   SELECT count(*)::int FROM changed;
+$f$;
+
+-- What the gateway reports about an app it runs, each only for the generation it was running (an unlink or a new token moves it on).
+CREATE FUNCTION discord_app_mark_broken(p_bot uuid, p_gen integer) RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER AS $f$
+  UPDATE bot_discord_apps SET status = 'broken', updated_at = now() WHERE bot_id = p_bot AND version = p_gen AND status = 'ok' RETURNING user_id;
+$f$;
+
+CREATE FUNCTION discord_app_mark_told(p_bot uuid, p_gen integer) RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER AS $f$
+  UPDATE bot_discord_apps SET told = true WHERE bot_id = p_bot AND version = p_gen AND NOT told RETURNING user_id;
+$f$;
+
+CREATE FUNCTION discord_app_synced_avatar(p_bot uuid, p_gen integer, p_value text) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  UPDATE bot_discord_apps SET synced_avatar = p_value WHERE bot_id = p_bot AND version = p_gen;
+$f$;
+
+CREATE FUNCTION discord_app_synced_name(p_bot uuid, p_gen integer, p_value text) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  UPDATE bot_discord_apps SET synced_name = p_value WHERE bot_id = p_bot AND version = p_gen;
+$f$;
+
+CREATE FUNCTION discord_app_sync_note(p_bot uuid, p_gen integer, p_note text) RETURNS void LANGUAGE sql SECURITY DEFINER AS $f$
+  UPDATE bot_discord_apps SET sync_note = p_note WHERE bot_id = p_bot AND version = p_gen;
 $f$;
 `;
 }

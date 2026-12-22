@@ -124,7 +124,7 @@ function poolSize(value) {
  * program on the wrong login (the admin one, or one that gained a role) never serves.
  */
 export async function connectRuntime(databaseUrl, {
-  service, connectTimeoutMs = 60_000, queryTimeoutMs = 15_000, statementTimeoutMs,
+  service, login, connectTimeoutMs = 60_000, queryTimeoutMs = 15_000, statementTimeoutMs,
   defaultMax = 10, max = process.env.ARCHIE_DB_POOL_MAX ?? defaultMax, onIdleError = () => {},
 } = {}) {
   const connecting = new Set();
@@ -143,7 +143,7 @@ export async function connectRuntime(databaseUrl, {
           const failure = cause ?? Object.assign(new Error(`this database login is not an isolated ${role} runtime login`), { code: 'DB_RUNTIME_LOGIN' });
           Promise.resolve(this.end()).catch(() => {}).finally(() => callback(failure));
         };
-        this.query(RUNTIME_LOGIN_CHECK, [role], (checkError, result) => {
+        this.query(RUNTIME_LOGIN_CHECK, [role, login ?? null], (checkError, result) => {
           if (checkError || result?.rows?.[0]?.ok !== true) refuse(checkError);
           else callback();
         });

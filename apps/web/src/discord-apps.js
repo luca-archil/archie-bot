@@ -5,7 +5,6 @@ import { dbError } from '@archie/db';
 //
 // The generation is bot_discord_apps.version. A new token, and an unlink, each take a new one; whatever was made for an older
 // one (a live connection, a reply, a profile change) finds out with fence() and stops.
-import { tokenName } from '@archie/discord';
 import { Refused } from './onboarding.js';
 
 /**
@@ -72,15 +71,14 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
         throw new Refused(err.refused ? 'bad_token' : 'discord_unreachable');
       }
       if (reserved.appIds?.includes(app.appId) || reserved.botUserIds?.includes(app.botUserId)) throw new Refused('reserved_app');
-      const { rows: [was] } = await db.query('SELECT version, app_id, sync_profile FROM bot_discord_apps WHERE bot_id = $1 AND user_id = $2', [botId, userId]);
-      // A generation of its own for this attempt, never used before and never again, and so a name of its own in the vault.
-      const { rows: [{ gen }] } = await db.query("SELECT nextval('discord_app_generation')::int AS gen");
-      const ref = tokenName({ userId, botId, appId: app.appId, gen });
-      // Pending on record before it is in the vault, so an account deletion or a crash finds it. No row points at it yet.
-      const { rows: [{ saved }] } = await db.query('SELECT discord_secret_reserve($1, $2) AS saved', [userId, ref]);
-      if (!saved) throw new Refused('changed');
+      // The database takes a generation of its own for this attempt (never used before, never again), builds the vault name from the owner,
+      // bot, app and that generation, and puts it on record as pending before it is in the vault, so an account deletion or a crash finds
+      // it. No row points at it yet. Nothing comes back when the owner is going or the bot is not theirs.
+      const { rows: [slot] } = await db.query('SELECT gen, ref, was FROM discord_secret_reserve($1, $2, $3)', [userId, botId, app.appId]);
+      if (!slot) throw new Refused('changed');
+      const { gen, ref, was } = slot;
       const lose = async (code) => {
-        await db.query('SELECT discord_secret_abandon($1)', [ref]);
+        await db.query('SELECT discord_secret_abandon($1, $2)', [userId, ref]);
         await sweep(userId).catch((err) => log('discord token sweep failed', dbError(err)));
         throw new Refused(code);
       };
@@ -91,9 +89,8 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
         // One routine call (one statement inside): the secret's row is locked (so a sweep waits, and finds it active), the generation that was
         // read is still the one on record, and the owner and bot still exist; only then is the app row written, this token made
         // active and the one it replaces retired. Anything else changed, and this save is undone.
-        const oldRef = was ? tokenName({ userId, botId, appId: was.app_id, gen: was.version }) : null;
-        ({ rows: [done] } = await db.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS n',
-          [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen, was?.version ?? null, ref, oldRef]));
+        ({ rows: [done] } = await db.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7, $8) AS n',
+          [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen, was ?? null]));
       } catch (err) {
         if (err.code === '23505') return lose('app_taken');
         await lose('changed').catch(() => {});
