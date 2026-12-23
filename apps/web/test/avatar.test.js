@@ -113,7 +113,7 @@ test('avatar: a decode starts only when its memory fits inside the service limit
   assert.equal(await processAvatar(good(), { room: () => false }).then(() => 'ok', (e) => e.code), 'no_room');
   assert.equal(await processAvatar(good(), { room: () => true }).then(() => 'ok', (e) => e.code), 'ok');
   // The limit and the use both come from the container's own files; the env can only tighten the limit; anything unread is closed.
-  const read = (map) => (f) => { if (f in map) return map[f]; throw new Error('none'); };
+  const read = (map) => (f) => { if (f in map) return map[f]; throw Object.assign(new Error('none'), { code: 'ENOENT' }); };
   const v2 = (limit, current) => ({ '/sys/fs/cgroup/memory.max': String(limit * mb), '/sys/fs/cgroup/memory.current': String(current * mb) });
   assert.deepEqual(memoryBudget({}, read({})), { cap: null, used: null });
   assert.equal(memoryRoom(memoryBudget({}, read({})), 10 * mb), false, 'nothing readable: closed');
@@ -130,4 +130,87 @@ test('avatar: a decode starts only when its memory fits inside the service limit
   assert.equal(memoryRoom(memoryBudget({}, read(v2(2048, 1200))), 100 * mb), false);
   assert.equal(memoryRoom(memoryBudget({}, read(v2(2048, 600))), 100 * mb), true);
   assert.equal(memoryRoom({ cap: 400 * mb, used: 10 * mb }, 10 * mb), false, `one decode of ${DECODE_MB} MB doesn't fit in 400 MB`);
+});
+
+// What the live service's startup line showed on Dec 23: the real root cgroup, no limit file anywhere, Node reports none.
+const MB = 1048576;
+const GONE = () => { throw Object.assign(new Error('none'), { code: 'ENOENT' }); };
+const DENIED = () => { throw Object.assign(new Error('no'), { code: 'EACCES' }); };
+const meminfo = (total, available) => `MemTotal:       ${total} kB\nMemFree:        1 kB\nMemAvailable:   ${available} kB\nSwapTotal:      0 kB\n`;
+const TOTAL = 8339853312;
+const LIVE = { '/proc/self/cgroup': '0::/\n', '/sys/fs/cgroup/cgroup.controllers': 'cpuset cpu io memory hugetlb pids\n', '/proc/meminfo': meminfo(TOTAL / 1024, 7643032) };
+const reader = (map) => (f) => { const v = map[f]; return v === undefined ? GONE() : typeof v === 'function' ? v() : v; };
+const budget = (files = {}, env = {}, node = () => 0) => memoryBudget({ ARCHIE_MACHINE_MB: '8192', ...env }, reader({ ...LIVE, ...files }), node);
+const CLOSED = { cap: null, used: null };
+
+test('avatar: with no limit to read, the machine itself is the limit, only when the operator named its size', () => {
+  const used = TOTAL - 7643032 * 1024;
+  assert.deepEqual(budget(), { cap: TOTAL, used }, 'the measured total, not the setting');
+  assert.equal(memoryRoom(budget(), 100 * MB), true);
+  for (const size of [undefined, '', '0', 'on', '-8192', '8192.0', '8e3', ' 8192', '8192MB']) assert.deepEqual(budget({}, { ARCHIE_MACHINE_MB: size }), CLOSED, `size ${size}`);
+  for (const size of ['4096', '7900', '8400', '16384']) assert.deepEqual(budget({}, { ARCHIE_MACHINE_MB: size }), CLOSED, `not this machine: ${size}`);
+  // 95 to 100% of the size, both ends in, nothing above.
+  const size = 8192 * 1024;
+  const at = (total) => budget({ '/proc/meminfo': meminfo(total, 1000) }).cap;
+  assert.equal(at(size), size * 1024);
+  assert.equal(at(size + 1), null);
+  assert.equal(at(Math.ceil(size * 0.95)), Math.ceil(size * 0.95) * 1024);
+  assert.equal(at(Math.ceil(size * 0.95) - 1), null);
+  assert.equal(at(64 * 1024 * 1024), null, 'the memory of a whole host');
+});
+
+test('avatar: the machine is the limit only from its real root cgroup, with no limit hidden or reported', () => {
+  for (const [why, files] of Object.entries({
+    'a cgroup of its own whose files are not shown': { '/proc/self/cgroup': '0::/service/a\n' },
+    'v1 beside v2': { '/proc/self/cgroup': '4:memory:/x\n0::/\n' },
+    'its place is not known': { '/proc/self/cgroup': GONE },
+    'the cgroup files are not mounted': { '/sys/fs/cgroup/cgroup.controllers': GONE },
+    'the memory controller is not listed': { '/sys/fs/cgroup/cgroup.controllers': 'cpu pids\n' },
+    'a limit file that can not be read': { '/sys/fs/cgroup/memory.max': DENIED },
+    'a use file that can not be read': { '/sys/fs/cgroup/memory.current': DENIED },
+    'a limit without its use': { '/sys/fs/cgroup/memory.max': String(4096 * MB) },
+    'use without a limit': { '/sys/fs/cgroup/memory.current': String(100 * MB) },
+    'a cgroup that says max': { '/sys/fs/cgroup/memory.max': 'max\n', '/sys/fs/cgroup/memory.current': String(100 * MB) },
+    'a v1 limit without its use': { '/sys/fs/cgroup/memory/memory.limit_in_bytes': String(4096 * MB) },
+  })) assert.deepEqual(budget(files), CLOSED, why);
+  for (const node of [() => 2048 * MB, () => undefined, () => NaN, () => -1, () => { throw new Error('x'); }]) assert.deepEqual(budget({}, {}, node), CLOSED, String(node));
+  assert.equal(budget({}, {}, () => 2 ** 64).cap, TOTAL, 'Node says no limit with a huge number too');
+});
+
+test('avatar: missing or impossible machine numbers are refused', () => {
+  const total = TOTAL / 1024;
+  for (const text of [GONE, DENIED, '', `MemTotal: ${total} kB\n`, 'MemAvailable: 5 kB\n', meminfo(total, total), meminfo(total, total + 1), meminfo(total, -5), meminfo(total, 'x'), meminfo(0, 0),
+    meminfo(total, 5000) + meminfo(total, 6000), meminfo(total, 5000).replaceAll('kB', 'MB')]) assert.deepEqual(budget({ '/proc/meminfo': text }), CLOSED, String(text));
+  let reads = 0;
+  budget({ '/proc/meminfo': () => { reads += 1; return LIVE['/proc/meminfo']; } });
+  assert.equal(reads, 1, 'both numbers come from one read');
+});
+
+test('avatar: a lower limit anywhere counts, and memory the gateway and worker use leaves no room', () => {
+  const cg = (at, limit, used) => ({ [`/sys/fs/cgroup${at}/memory.max`]: `${limit * MB}\n`, [`/sys/fs/cgroup${at}/memory.current`]: `${used * MB}\n` });
+  assert.deepEqual(budget(cg('', 2048, 900)), { cap: 2048 * MB, used: 900 * MB }, 'a limit that is there is used, not the machine');
+  const inside = { '/proc/self/cgroup': '0::/a/b\n' };
+  assert.deepEqual(budget({ ...inside, ...cg('/a', 1024, 500), ...cg('/a/b', 4096, 400) }), { cap: 1024 * MB, used: 500 * MB }, 'the level above has the lower one');
+  assert.deepEqual(budget({ ...inside, ...cg('/a', 4096, 500), ...cg('/a/b', 1024, 400) }), { cap: 1024 * MB, used: 400 * MB }, 'its own has the lower one');
+  assert.deepEqual(budget({ ...inside, ...cg('/a/b', 4096, 400), '/sys/fs/cgroup/a/memory.max': String(1024 * MB) }), CLOSED, 'one of them has no use');
+  assert.deepEqual(budget({ ...inside, ...cg('/a/b', 4096, 400), '/sys/fs/cgroup/a/memory.max': DENIED }), CLOSED, 'one of them can not be read');
+  assert.deepEqual(budget({ ...cg('', 4096, 400), ...cg('/../x', 1024, 10), '/proc/self/cgroup': '0::/../x\n' }), { cap: 4096 * MB, used: 400 * MB }, 'a place outside the root is not followed');
+  assert.equal(budget(cg('', 4096, 400), {}, () => 1024 * MB).cap, 1024 * MB, 'the one Node reports');
+  assert.equal(budget({}, { AVATAR_MEMORY_MB: '1024' }).cap, 1024 * MB, 'the setting lowers the machine too');
+  assert.equal(budget({}, { AVATAR_MEMORY_MB: '99999' }).cap, TOTAL, 'and never raises it');
+  // Lowered to 900 MB, the level with the most in use is the tight one, not the one that was lower before.
+  assert.deepEqual(budget({ ...inside, ...cg('/a', 2048, 600), ...cg('/a/b', 1024, 100) }, { AVATAR_MEMORY_MB: '900' }), { cap: 900 * MB, used: 600 * MB });
+  // 70% of the total, less one decode, is the most that may be in use; web's own share is small in both.
+  const most = Math.floor((TOTAL * 0.7 - DECODE_MB * MB) / 1024);
+  const total = TOTAL / 1024;
+  assert.equal(memoryRoom(budget({ '/proc/meminfo': meminfo(total, total - most) }), 100 * MB), true);
+  assert.equal(memoryRoom(budget({ '/proc/meminfo': meminfo(total, total - most - 1) }), 100 * MB), false);
+});
+
+test('avatar: memory is looked at again right before each picture, also one that waited', async () => {
+  let asked = 0;
+  const room = () => { asked += 1; return asked === 1; };
+  const said = await Promise.all([1, 2, 3].map(() => processAvatar(good(), { room }).then(() => 'ok', (e) => e.code)));
+  assert.deepEqual(said, ['ok', 'no_room', 'no_room']);
+  assert.equal(asked, 3);
 });
