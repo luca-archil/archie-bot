@@ -447,7 +447,8 @@ jobs:
           sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
           for discord in absent present; do
             launch=$(openssl rand -hex 16); key=(); last=("no-discord-key:$launch")
-            [ $discord = absent ] || { key=(-e ARCHIE_DISCORD_KEY); last=(); }
+            # As when a person links it: the app counts as working only once its token is saved, or the gateway rightly says that it is broken.
+            [ $discord = absent ] || { key=(-e ARCHIE_DISCORD_KEY); last=(); sql "UPDATE bot_discord_apps SET status = 'broken'"; }
             docker run -d --name app --network "$network" "${mounts[@]}" -e DATABASE_URL -e ARCHIE_VAULT_KEY "${key[@]}" -e ARCHIE_SEPARATE_USERS=on \
               -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up \
               -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
@@ -486,7 +487,10 @@ jobs:
             # The image's own code, as that program's user and with exactly what that program was given; that it is isolated comes from this
             # start's own health answer (image-probe.js says why).
             as() { sudo cat "/proc/${pids[$1]}/environ" | docker exec -i -e ISOLATION="$(header isolation)" --user "${users[$1]}" app node deploy/test/image-probe.js "$2" "$person" "$bot" 2>&1 || true; }
-            [ $discord = absent ] || [ "$(as web save)" = saved ] || fail 'web cannot save a token'
+            if [ $discord = present ]; then
+              saved=$(as web save); [ "$saved" = saved ] || fail "web cannot save a token: $saved"
+              sql "UPDATE bot_discord_apps SET status = 'ok'"
+            fi
             sleep 35 # the gateway looks at the apps every 15 seconds, web at its copy every 5
             tried=$(reached helped); linked=$(as web link); by_link=$(($(reached helped) - tried))
             tried=$(reached helped); sending=$(as worker send); by_send=$(($(reached helped) - tried))
