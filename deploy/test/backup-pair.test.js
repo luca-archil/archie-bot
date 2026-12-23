@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { connect } from '@archie/db';
+import { RUNTIME_ROLES, RUNTIME_ROUTINES, applyRuntimeLayout, connect, migrateUp } from '@archie/db';
 import { openVault } from '../../apps/web/src/vault.js';
 import { capturePair } from '../backup-pair.js';
 import { adaptRestorePrologue, restorePair } from '../restore-pair.js';
@@ -138,4 +138,39 @@ test('only the unsupported restore startup setting is omitted on PostgreSQL 16',
   assert.equal(await readFile(file, 'utf8'), sql);
   await adaptRestorePrologue(file, 160000);
   assert.equal(await readFile(file, 'utf8'), sql.replace('SET transaction_timeout = 0;', ' '.repeat('SET transaction_timeout = 0;'.length)));
+});
+
+test('after a real dump and restore, the layout leaves the programs only the owner-right routines given to one', { skip: !testUrl }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'archie-restore-rights-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const admin = await connect(testUrl);
+  const names = [];
+  t.after(async () => {
+    try { for (const name of names) await admin.query(`DROP DATABASE ${name}`); }
+    finally { await admin.close(); }
+  });
+  const emptyDatabase = async () => {
+    const name = 'backup_test_' + randomBytes(8).toString('hex');
+    await admin.query(`CREATE DATABASE ${name}`);
+    names.push(name);
+    const url = new URL(testUrl);
+    url.pathname = '/' + name;
+    return url.href;
+  };
+  const open = async (db) => (await db.query(`SELECT DISTINCT p.oid::regprocedure::text AS name FROM pg_proc p, unnest($1::text[]) r(role)
+    WHERE p.pronamespace = current_schema()::regnamespace AND p.prosecdef AND has_function_privilege(r.role, p.oid, 'EXECUTE')`, [Object.values(RUNTIME_ROLES)])).rows.map((r) => r.name.replaceAll(' ', '')).sort();
+  const given = Object.entries(RUNTIME_ROUTINES).filter(([, services]) => services.length).map(([name]) => name.replaceAll(' ', '')).sort();
+
+  const [source, destination] = [await emptyDatabase(), await emptyDatabase()];
+  const db = await connect(source);
+  try { await migrateUp(db); assert.deepEqual(await open(db), given); } finally { await db.close(); }
+  const archive = join(workspace, 'database.dump');
+  await postgresTool('pg_dump', ['--format=custom', '--no-password'], source, { output: createWriteStream(archive, { flags: 'wx', mode: 0o600 }) });
+  await restorePair({ databaseUrl: destination, backup: 'rights', dump: await readFile(archive), readVault: async () => null });
+  const restored = await connect(destination);
+  try {
+    assert.ok((await open(restored)).some((name) => name.startsWith('slack_managed_')), 'control: the restore opened the managed Slack routines');
+    await applyRuntimeLayout(restored);
+    assert.deepEqual(await open(restored), given);
+  } finally { await restored.close(); }
 });
