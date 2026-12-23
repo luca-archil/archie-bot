@@ -456,11 +456,32 @@ test('the only routines with the owner\'s rights that a program can execute are 
     const given = Object.entries(RUNTIME_ROUTINES).filter(([, services]) => services.length).map(([name]) => name.replaceAll(' ', '')).sort();
     assert.deepEqual((await open()).sort(), given);
     // A restore brings a routine back with the right every new one has: PUBLIC may execute it.
-    for (const name of Object.keys(RUNTIME_ROUTINES)) await db.exec(`GRANT EXECUTE ON FUNCTION ${name} TO PUBLIC`);
-    assert.ok((await open()).includes('users_deletion_names()'), 'control: the restore opened it');
+    const { rows: [{ s }] } = await db.query('SELECT quote_ident(current_schema()) AS s');
+    const managed = async () => (await db.query("SELECT p.oid::regprocedure::text AS name, p.proacl::text AS acl FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.proname LIKE 'slack\\_managed\\_%' ORDER BY 1")).rows;
+    const before = await managed();
+    await applyRuntimeLayout(db);
+    assert.deepEqual(await managed(), before, 'without a restore the managed Slack routines keep the rights they have');
+    await db.exec(`GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${s} TO PUBLIC`);
+    for (const name of ['users_deletion_names()', 'slack_managed_begin(uuid)']) assert.ok((await open()).includes(name), `control: the restore opened ${name}`);
     await applyRuntimeLayout(db);
     assert.deepEqual((await open()).sort(), given);
+    assert.deepEqual(await managed(), before, 'and the managed Slack roles keep theirs');
   } finally { await db.close(); }
+});
+
+test('a managed Slack routine that cannot be closed stops the start, instead of staying open behind a warning', async () => {
+  const db = await migrated();
+  const role = `rt_test_other_${Math.random().toString(16).slice(2, 8)}`;
+  try {
+    let sql; await applyRuntimeLayout({ exec: async (text) => { sql = text; } });
+    const close = sql.slice(sql.indexOf('DO $managed$'));
+    const { rows: [{ s }] } = await db.query('SELECT quote_ident(current_schema()) AS s');
+    await db.exec(`CREATE ROLE ${role}; GRANT USAGE ON SCHEMA ${s} TO ${role}`);
+    const run = () => db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${role}`); await tx.query(close); });
+    await run(); // closed already: nothing to do, also for a login that does not own them
+    await db.exec('GRANT EXECUTE ON FUNCTION slack_managed_begin(uuid) TO PUBLIC');
+    await assert.rejects(run(), /stays open/);
+  } finally { await db.exec(`DROP OWNED BY ${role}; DROP ROLE ${role}`).catch(() => {}); await db.close(); }
 });
 
 test('applyRuntimeLayout is safe to run twice and keeps the layout', async () => {

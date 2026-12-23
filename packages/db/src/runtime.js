@@ -217,9 +217,28 @@ function routineLines() {
   return out;
 }
 
+// A restore brings the managed Slack routines back with the right every new one has: PUBLIC may execute them. Migrations 0022 and 0024 took
+// it away, but do not run again. Where they still hold there is nothing to do, and the admin login, which does not own them then, could not.
+// A right that cannot be taken away is only a warning to PostgreSQL, so that is checked. Kept out of runtimeLayoutSql(), which migrations hold.
+const CLOSE_MANAGED_SLACK = `DO $managed$
+DECLARE
+  roles constant text[] := ARRAY[${Object.values(RUNTIME_ROLES).map(lit).join(', ')}];
+  f regprocedure;
+BEGIN
+  FOR f IN SELECT p.oid FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND p.proname LIKE 'slack\\_managed\\_%'
+    AND EXISTS (SELECT 1 FROM unnest(roles) r WHERE has_function_privilege(r, p.oid, 'EXECUTE')) LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, %I, %I, %I', f, roles[1], roles[2], roles[3]);
+    IF EXISTS (SELECT 1 FROM unnest(roles) r WHERE has_function_privilege(r, f, 'EXECUTE')) THEN
+      RAISE EXCEPTION 'a managed Slack routine stays open to the programs' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+  END LOOP;
+END
+$managed$;
+`;
+
 /** Put the role layout back: after a restore, and safe to run again. Run by the admin login, before any program connects. */
 export async function applyRuntimeLayout(db) {
-  await db.exec(runtimeLayoutSql());
+  await db.exec(runtimeLayoutSql() + CLOSE_MANAGED_SLACK);
 }
 
 // One query, no schema names. The login must be the physical login (session_user = current_user), with no elevated attribute, an
