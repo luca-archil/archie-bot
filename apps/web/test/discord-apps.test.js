@@ -215,3 +215,25 @@ test('the fence reads the owner and the bot live: an account that is going, or a
   await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [id]);
   await assert.rejects(appFence(db, { botId: id, gen: version })(), { fenced: true });
 });
+
+test('signed out or taken off at any point of a save: no app is switched on and no token stays, and that is what is said', async (t) => {
+  for (let n = 1; ; n++) {
+    const { db, userId, sealed, apps } = await start(t);
+    const asked = [];
+    const claim = async (tx) => { asked.push(!!tx); if (asked.length >= n) throw Object.assign(new Error('over'), { code: 'signed_out' }); };
+    let err = null;
+    try { await apps.set(userId, 'scout', TOKEN, { claim }); } catch (e) { err = e; }
+    if (!err) { assert.deepEqual(asked, [false, false, true], 'after Discord, under the lock of the vault, and in the transaction'); break; }
+    assert.equal(err.code, 'signed_out');
+    assert.deepEqual([sealed.size, (await db.query('SELECT 1 FROM discord_secrets')).rows.length, (await db.query('SELECT 1 FROM bot_discord_apps')).rows.length], [0, 0, 0], `lost at ${n}`);
+    assert.ok(n < 10);
+  }
+});
+
+test('a token whose write was never answered stays on record, so that a later sweep finds it', async (t) => {
+  const { db, userId, vault } = await start(t);
+  const apps = createDiscordApps({ db, log: () => {}, vault: { ...vault, set: async () => { throw new Error('no answer'); } },
+    inspect: async () => ({ appId: APP, botUserId: '222222222222222222', name: 'Scout app', isPublic: false }) });
+  await assert.rejects(apps.set(userId, 'scout', TOKEN), /no answer/);
+  assert.deepEqual((await db.query('SELECT state, closed FROM discord_secrets')).rows, [{ state: 'pending', closed: false }]);
+});

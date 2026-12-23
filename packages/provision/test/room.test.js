@@ -326,3 +326,20 @@ test("an id of something that isn't ours, in any id column: refused before any c
     }
   }
 });
+
+test('a claim lost right before a machine is made: none is, and nobody waits for one that was never asked for', async () => {
+  for (let n = 1; ; n++) {
+    const { api, prov } = await setup({ max: 1 });
+    const [a, b] = await users(2);
+    let asked = 0;
+    const gone = new Error('not theirs any more');
+    let err = null;
+    try { await prov.provisionUser(a, { claim: async () => { asked += 1; if (asked >= n) throw gone; } }); } catch (e) { err = e; }
+    if (!err) { assert.ok(n > 3); break; }
+    assert.equal(err, gone);
+    assert.equal(api.calls.filter(([op]) => op === 'createSandbox').length, 0);
+    assert.equal((await db.query('SELECT 1 FROM machine_slots WHERE create_sent_at IS NOT NULL')).rows.length, 0, `lost at ${n}`);
+    await prov.provisionUser(b); // the only place is free for the next
+    assert.ok(n < 30);
+  }
+});

@@ -19,7 +19,7 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   const vault = env.ARCHIE_VAULT_KEY && env.ARCHIE_VAULT_FILE ? openVault({ file: env.ARCHIE_VAULT_FILE, key: env.ARCHIE_VAULT_KEY, group: groupOf(env.ARCHIE_VAULT_GROUP) }) : null;
   const { region, imageId, gatePassedImageId, maxMachines } = config.archil;
   const toolsAllowed = people?.toolsAllowed ?? allowList(config.toolsPeople);
-  const connections = createConnections({ db, vault, open: (user) => isInvited(db, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
+  const connections = createConnections({ db, vault, open: (user, tx = db) => isInvited(tx, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
     if (!provisioner) throw new Error('machines are off');
     return provisioner.applyTools(user);
   } });

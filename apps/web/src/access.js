@@ -158,10 +158,14 @@ export async function openSession(db, userId, by = null) {
   return rows.length ? id : null;
 }
 
-/** The live session with this id, or null. */
-export async function findSession(db, id) {
+/** The live session with this id, or null. hold: db is a transaction, and until it ends neither a sign-out nor the account's deletion gets in. */
+export async function findSession(db, id, { hold = false } = {}) {
   if (typeof id !== 'string' || !TOKEN_RE.test(id)) return null;
-  const { rows } = await db.query('SELECT s.user_id, s.expires_at, s.opened_by FROM web_sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = $1 AND s.expires_at > now() AND u.deleting_at IS NULL', [hash(id)]);
+  // Held in the same order as addAccount and a deletion take them: the user first.
+  const { rows } = await db.query(hold ? `WITH owner AS (
+        SELECT u.id FROM users u WHERE u.id = (SELECT user_id FROM web_sessions WHERE id_hash = $1) AND u.deleting_at IS NULL FOR SHARE
+      ) SELECT s.user_id, s.expires_at, s.opened_by FROM web_sessions s JOIN owner ON owner.id = s.user_id WHERE s.id_hash = $1 AND s.expires_at > now() FOR SHARE OF s`
+    : 'SELECT s.user_id, s.expires_at, s.opened_by FROM web_sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = $1 AND s.expires_at > now() AND u.deleting_at IS NULL', [hash(id)]);
   if (!rows[0]) return null;
   const [surface, externalUserId] = rows[0].opened_by?.split(':') ?? [];
   // by: null for a session from before this was kept
@@ -172,9 +176,9 @@ export async function closeSession(db, id) {
   await db.query('DELETE FROM web_sessions WHERE id_hash = $1', [hash(id)]);
 }
 
-/** Is this still someone who may use archie? @param {(who: object) => boolean|Promise<boolean>} allowed   allowList() in packages/core */
+/** Is this still someone who may use archie? db may be a transaction: then the answer holds until it ends. @param {(who: object, db: object) => boolean|Promise<boolean>} allowed   allowList() in packages/core */
 export async function isInvited(db, userId, allowed) {
   const { rows } = await db.query('SELECT surface, external_user_id FROM identities WHERE user_id = $1', [userId]);
-  for (const r of rows) if (await allowed({ surface: r.surface, externalUserId: r.external_user_id })) return true;
+  for (const r of rows) if (await allowed({ surface: r.surface, externalUserId: r.external_user_id }, db)) return true;
   return false;
 }

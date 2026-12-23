@@ -79,8 +79,8 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
   const userRow = (id) => one('SELECT display_name, sandbox_id, sandbox_image_id, claude_auth, claude_signed_in, claude_checked_at FROM users WHERE id = $1', [id]);
   const keyRef = (userId) => `anthropic/${userId}`;
   /** Throws if the account is being deleted. Looked at inside the vault's own lock: the deletion of the key comes after, or nothing is written. */
-  async function saveKey(userId, key) {
-    const allowed = async () => (await rows('SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NULL', [userId])).length > 0;
+  async function saveKey(userId, key, claim) {
+    const allowed = async () => { await claim?.(); return (await rows('SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NULL', [userId])).length > 0; };
     if (!await vault.set(keyRef(userId), key, { allowed })) throw new Error('the account is being deleted');
   }
   /**
@@ -119,10 +119,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
   const forget = (userId) => db.query('UPDATE users SET claude_auth = NULL, claude_signed_in = false, claude_checked_at = NULL WHERE id = $1', [userId]);
 
   /** Ask Claude for one word and keep only "works: yes or no" and when. */
-  async function look(userId) {
+  async function look(userId, claim) {
     checkedAt.set(userId, Date.now());
     const auth = await keyRow(userId) ? 'api_key' : 'plan';
-    const r = await provisioner.checkClaude(userId);
+    const r = await provisioner.checkClaude(userId, { claim });
     // Out of quota still means the sign-in is good. Too busy, or no usable answer, says nothing about it.
     if (!['busy', 'error'].includes(r.reason)) {
       await db.query(`WITH changed AS (
@@ -177,7 +177,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
         try {
           for (let pause = roomMs; ;) {
             await claim?.(); // it can wait here for hours
-            try { await provisioner.provisionUser(userId); break; } catch (err) {
+            try { await provisioner.provisionUser(userId, { claim }); break; } catch (err) {
               if (!(err instanceof MachineLimitError)) throw err;
               machineWaits.add(userId);
               await new Promise((r) => { setTimeout(r, pause).unref(); });
@@ -201,7 +201,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       await needGate(userId);
       if (await keyRow(userId)) throw new Refused('key_in_use');
       await claim?.();
-      const term = await provisioner.openLogin(userId, options);
+      const term = await provisioner.openLogin(userId, { ...options, claim });
       attach(term);
       const { exitCode, unresolved } = await term.done;
       if (unresolved) throw new Error('the sign-in could not be confirmed over');
@@ -217,7 +217,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       await needGate(userId);
       await claim?.();
       if (Date.now() - (checkedAt.get(userId) ?? 0) < CHECK_EVERY_MS) throw new Refused('too_soon');
-      return look(userId);
+      return look(userId, claim);
     }),
 
     /**
@@ -242,10 +242,9 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
         checkedAt.set(userId, Date.now());
         const r = await provisioner.tryClaudeKey(userId, key.trim(), async (check) => {
           if (!works(check)) return false;
-          await claim?.();
-          await saveKey(userId, key.trim());
+          await saveKey(userId, key.trim(), claim);
           return true;
-        });
+        }, { claim });
         if (works(r)) {
           // Last, once the vault and the machine agree.
           try {

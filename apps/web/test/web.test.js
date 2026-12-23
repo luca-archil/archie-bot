@@ -868,7 +868,7 @@ test('own API key: a deletion that overtakes a key being replaced stays the last
       if (writes === 1 && ok) throw new VaultWriteUncertain(new Error('disk'));
       return ok;
     };
-    try { assert.deepEqual(await setKey(OTHER_KEY), { error: 'failed' }); } finally { w.vault.set = set; }
+    try { assert.deepEqual(await setKey(OTHER_KEY), { error: at === 1 ? 'signed_out' : 'failed' }); } finally { w.vault.set = set; }
     assert.equal(writes, at === 1 ? 1 : 2);
     assert.equal(await w.vault.get(ref), left, `deleted before write ${at}`);
     await db.query('UPDATE users SET deleting_at = NULL WHERE id = $1', [user]);
@@ -1224,11 +1224,71 @@ test('work that waits is asked again before the part that counts: room for a mac
   const saved = [];
   const provisioner = { approved: true, imageId: 'i', provisionUser: async () => { asked += 1; on = false; throw new MachineLimitError('full'); },
     tryClaudeKey: async (_, key, keep) => { on = false; await keep({ ok: true }); }, applyClaudeKey: async () => {} };
-  const o = createOnboarding({ db, provisioner, vault: { set: async (ref) => { saved.push(ref); return true; }, get: async () => null, delete: async () => {} }, roomMs: 5 });
+  const o = createOnboarding({ db, provisioner, vault: { set: async (ref, _, { allowed }) => { if (!await allowed()) return false; saved.push(ref); return true; }, get: async () => null, delete: async () => {} }, roomMs: 5 });
   await assert.rejects(o.startMachine(user, { claim }), (e) => e.code === 'signed_out');
   assert.equal(asked, 1);
   assert.equal((await o.state(user)).machine, 'ready', 'not a machine that failed');
   on = true;
   await assert.rejects(o.setKey(user, API_KEY, { claim }), (e) => e.code === 'signed_out');
   assert.deepEqual(saved, []);
+});
+
+test('whoever asked is asked about again behind every lock: each piece of work on the machine gets their claim', async () => {
+  const { rows: [{ id: user }] } = await db.query("INSERT INTO users (sandbox_id, sandbox_image_id) VALUES ('s-claims', 'i') RETURNING id");
+  const got = {};
+  const provisioner = { approved: true, imageId: 'i', applyClaudeKey: async () => {},
+    provisionUser: async (_, o) => { got.machine = o?.claim; },
+    openLogin: async (_, o) => { got.login = o.claim; return { done: Promise.resolve({ exitCode: 1, unresolved: false }) }; },
+    checkClaude: async (_, o) => { got.check = o?.claim; return { ok: false, reason: 'not_signed_in', detail: null }; },
+    tryClaudeKey: async (_user, _key, _keep, o) => { got.key = o?.claim; return { ok: false, reason: 'key_refused', detail: null }; } };
+  const o = createOnboarding({ db, provisioner, vault: { set: async () => true, get: async () => null, delete: async () => {} }, roomMs: 5 });
+  const claim = async () => {};
+  await o.startMachine(user, { claim });
+  await o.signIn(user, { claim }, () => {});
+  await o.check(user, { claim });
+  await o.setKey(user, API_KEY, { claim });
+  assert.deepEqual(got, { machine: claim, login: claim, check: claim, key: claim });
+});
+
+test('adding an account: a sign-out that comes after the last look waits until it is added, and one before it stops it', async (t) => {
+  let during = null;
+  const w = await start(t, { allowed: async (who) => { await during?.(who); return true; } });
+  for (const when of ['after', 'before']) {
+    const me = await w.signIn();
+    const id = /archie_session=([^;]+)/.exec(me.cookie)[1];
+    const externalUserId = `${Math.floor(Math.random() * 1e15)}`;
+    const linkId = randomBytes(32).toString('hex');
+    await db.query("INSERT INTO connect_links (token_hash, surface, workspace_id, external_user_id, expires_at) VALUES ($1, 'discord', '', $2, now() + interval '5 minutes')", [linkId, externalUserId]);
+    const offer = await offerAccount(db, { id: linkId }, id, 'sam');
+    const { id: shown } = await offeredAccount(db, id, offer);
+    const added = async () => (await db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [externalUserId])).rows.length;
+    const cookie = `${me.cookie}; __Host-archie_adding=${offer.secret}.${Buffer.from('sam').toString('base64url')}`;
+    let out = null;
+    let had = null;
+    during = async (who) => {
+      if (out) return;
+      // The account's own last look, in the transaction: the sign-out begins now, and must find the account there when it is done.
+      if (when === 'after' && who.externalUserId === externalUserId) {
+        out = closeSession(db, id).then(async () => { had = await added(); });
+        await new Promise((r) => { setTimeout(r, 100); });
+      }
+    };
+    if (when === 'before') during = async () => { if (!out) { out = closeSession(db, id); await out; } };
+    const r = await w.post('/api/adding', { add: true, id: shown }, { cookie });
+    during = null;
+    await out;
+    assert.deepEqual([r.status, await added(), had], when === 'after' ? [200, 1, 1] : [401, 0, null], when);
+  }
+});
+
+test('an answer to another sign-in does not end the one under way in this browser', async (t) => {
+  const w = await start(t);
+  const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
+  const mine = await w.begin(await w.link(who));
+  const code = `code.T1.${who.externalUserId}`;
+  for (const state of ['', `slack.${'x'.repeat(43)}`]) {
+    const r = await fetch(`${w.origin}/auth/callback?${new URLSearchParams({ state, code })}`, { redirect: 'manual', headers: { cookie: mine.cookie } });
+    assert.deepEqual([r.headers.get('location'), r.headers.getSetCookie()], ['/?problem=start_again', []]);
+  }
+  assert.equal((await w.back(mine, code)).to, '/');
 });

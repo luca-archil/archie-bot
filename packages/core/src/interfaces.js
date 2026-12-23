@@ -138,7 +138,7 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
  * signed-in person: ids in `body` are checked against `user`.
  * claim: throws once the person's session or place on the list is over. The server asked after reading the body; ask again after waiting for
  * anything, before the work that counts.
- * @typedef {(user: { id: string }, body: object, o: { db: object, onboarding: object, connections: object|null, origin: string, claim: () => Promise<void> }) => Promise<object>} ApiHandler
+ * @typedef {(user: { id: string }, body: object, o: { db: object, onboarding: object, connections: object|null, origin: string, claim: (tx?: object) => Promise<void> }) => Promise<object>} ApiHandler
  */
 
 /**

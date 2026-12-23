@@ -411,3 +411,43 @@ test('asking for a key without a refresh never signs in again, even when the tok
   assert.equal(await w.c.key(await row()), 'renewed-token-8', 'asked normally it renews');
   assert.ok(w.tool.calls.length > calls);
 });
+
+test('taken off or signed out at any point of connecting: nothing is switched on and no key stays; what they had is only replaced by someone who may', async (t) => {
+  for (const by of ['open', 'claim']) {
+    for (let n = 1; ; n++) {
+      const w = await setup(t);
+      const { set } = w.vault;
+      let vault = false;
+      w.vault.set = async (k, v, { allowed }) => set(k, v, { allowed: async () => { vault = true; try { return await allowed(); } finally { vault = false; } } });
+      const asked = [];
+      let counting = false;
+      const over = (who) => async (tx) => {
+        if (!counting || who !== by) return false;
+        asked.push(tx ? 'in the transaction' : vault ? 'under the lock' : 'before');
+        return asked.length >= n;
+      };
+      const c = createConnections({ db: w.db, vault: w.vault, fetch: w.tool.fetch, now: () => w.time, open: async (_, tx) => !await over('open')(tx) });
+      const claim = async (tx) => { if (await over('claim')(tx)) throw Object.assign(new Error('signed out'), { code: 'signed_out' }); };
+      await c.add(w.sam.id, KEYED, back);
+      const had = [...w.sealed.keys()];
+      counting = true;
+      let err = null;
+      try { await c.add(w.sam.id, { ...KEYED, key: 'a-newer-key' }, { ...back, claim }); } catch (e) { err = e; }
+      const [tool] = await c.list(w.sam.id);
+      if (!err) {
+        assert.deepEqual(asked.slice(-3), ['in the transaction', 'under the lock', 'in the transaction']);
+        assert.equal(tool.state, 'ready');
+        break;
+      }
+      assert.equal(err.code, by === 'open' ? 'not_open' : 'signed_out', `lost at ${n}`);
+      assert.ok(![...w.sealed.values()].join().includes('a-newer-key'), `lost at ${n}: the key is gone`);
+      const recorded = asked.includes('under the lock');
+      if (!recorded) assert.deepEqual([tool.state, [...w.sealed.keys()]], ['ready', had], `lost at ${n}: what they had goes on`);
+      else {
+        assert.notEqual(tool.state, 'ready', `lost at ${n}`);
+        assert.deepEqual((await w.db.query('SELECT ref FROM connection_secrets')).rows, [], `lost at ${n}`);
+      }
+      assert.ok(n < 20);
+    }
+  }
+});

@@ -85,18 +85,26 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
         await sweep(userId).catch((err) => log('discord token sweep failed', dbError(err)));
         throw new Refused(code);
       };
-      const written = await vault.set(ref, secret, { allowed: async () => (await db.query('SELECT 1 FROM discord_secrets WHERE ref = $1 AND NOT closed', [ref])).rows.length === 1 });
-      if (!written) return lose('changed');
       let done;
+      let lost; // what the claim said, as against a write whose answer never came: that one stays on record as it is
+      const mine = async (tx) => { try { await claim?.(tx); } catch (err) { lost = err; throw err; } };
+      let written;
       try {
+        // Asked under the vault's lock, and once more in the transaction that switches the app on: whoever is taken off the list or signs
+        // out before that is done gets no app, and what was saved for it is undone below.
+        written = await vault.set(ref, secret, { allowed: async () => { await mine(); return (await db.query('SELECT 1 FROM discord_secrets WHERE ref = $1 AND NOT closed', [ref])).rows.length === 1; } });
         // One routine call: the secret's row is locked (so a sweep waits, and finds it active), the generation on record is still
         // the one the database kept with the reservation, the bot was not unlinked since the save began, and the owner and bot still exist; only then is the app row written, this token made
         // active and the one it replaces retired. Anything else changed, and this save is undone.
-        ({ rows: [done] } = await db.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7) AS n',
-          [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen]));
+        if (written) {
+          ({ rows: [done] } = await db.transaction(async (tx) => {
+            await mine(tx);
+            return tx.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7) AS n', [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen]);
+          }));
+        }
       } catch (err) {
         if (err.code === '23505') return lose('app_taken');
-        await lose('changed').catch(() => {});
+        if (written || err === lost) await lose('changed').catch(() => {});
         throw err;
       }
       if (!done?.n) return lose('changed');

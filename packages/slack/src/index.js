@@ -212,11 +212,12 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       const message = failed ? FAILED : text;
       if (!message) return;
       const url = responseUrls.get(incoming);
-      if (!url) return send(await open(incoming.externalUserId, o), null, message, o);
+      if (!url) return send(await open(incoming.externalUserId, o), null, message, o); // open() asks o.check last
       // The callback URL is its own credential. Keep it out of routing state
       // and logs, and send it neither the bot token nor a redirect.
       const body = answer(message);
       if (incoming.kind === 'press') body.replace_original = false;
+      await o?.check?.(); // outside the try: its answer is the caller's, and there is nothing to wait for after it
       try {
         const response = await fetch(url, {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),

@@ -85,13 +85,16 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     res.end(JSON.stringify(body));
   };
   /** The session with this id, while it lasts, its owner is on the list, and so is the chat account they signed in with. */
-  const live = async (id) => {
-    const session = await findSession(db, id);
-    return session && (!session.by || await allowed(session.by)) && await isInvited(db, session.user, allowed) ? session : null;
+  const live = async (id, tx = null) => {
+    const session = await findSession(tx ?? db, id, { hold: !!tx });
+    return session && (!session.by || await allowed(session.by, tx ?? db)) && await isInvited(tx ?? db, session.user, allowed) ? session : null;
   };
   const sessionOf = (req) => live(cookies(req)[SESSION]);
-  /** Throws once that session, or its owner's place on the list, is over. For work that waited: a slow body, another service, room for a machine. */
-  const still = async (id) => { if (!await live(id)) throw new Refused('signed_out'); };
+  /**
+   * Throws once that session, or its owner's place on the list, is over. For work that waited: a slow body, another service, room for a machine.
+   * tx: in the transaction that makes something count. A sign-out or a change of the list then comes before it, or after all of it.
+   */
+  const still = async (id, tx) => { if (!await live(id, tx)) throw new Refused('signed_out'); };
   const userOf = async (req) => (await sessionOf(req))?.user ?? null;
 
   async function json(req, max = BODY_MAX, tooBig = 'bad_request') {
@@ -114,12 +117,13 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const state = url.searchParams.get('state');
     const change = people?.surfaceOf(state); // a sign-in for one change of the list: it opens no session
     const begun = change ? PEOPLE_STATE : STATE;
+    // The browser that comes back must be the one that started. If not, a sign-in this one did start is left as it is.
+    const ours = !!state && same(cookies(req)[begun], state);
     const back = (code, set = [], next = '/') => {
-      res.writeHead(303, { ...headers, location: code ? `/?problem=${code}` : next, 'set-cookie': [cookie(begun, '', 0), ...set] });
+      res.writeHead(303, { ...headers, location: code ? `/?problem=${code}` : next, 'set-cookie': [...(ours ? [cookie(begun, '', 0)] : []), ...set] });
       res.end();
     };
-    // The browser that comes back must be the one that started.
-    if (!state || !same(cookies(req)[begun], state)) return back('start_again');
+    if (!ours) return back('start_again');
     const link = change ? { surface: change } : await takeState(db, state);
     if (!link) return back('link_expired');
     const code = url.searchParams.get('code');
@@ -163,7 +167,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const [state, code, iss] = ['state', 'code', 'iss'].map((k) => url.searchParams.get(k));
     if (!code) return back('cancelled');
     try {
-      await connections.finish(user, { state, code, iss, redirectUri: `${origin}${url.pathname}` }, { claim: () => still(id) });
+      await connections.finish(user, { state, code, iss, redirectUri: `${origin}${url.pathname}` }, { claim: (tx) => still(id, tx) });
     } catch (err) {
       if (err instanceof Refused) return back(err.code);
       if (!(err instanceof ToolError)) log('tool sign-in failed', dbError(err));
@@ -290,18 +294,22 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       const { add, id: shown } = await json(req);
       await still(id);
       if (typeof add !== 'boolean' || typeof shown !== 'string') throw new Refused('bad_request');
-      const account = await offeredAccount(db, id, offerIn(req));
-      // Another tab may have put another account here since the page asked.
-      if (!account || shown !== account.id) throw new Refused('offer_over');
-      if (add && !await allowed(account)) throw new Refused('not_invited');
-      if (!await (add ? addAccount(db, id, account.id) : dropOffer(db, account.id))) throw new Refused('offer_over');
+      // One transaction, so that nobody is signed out or taken off the list between the last look and the account being added.
+      await db.transaction(async (tx) => {
+        if (add) await still(id, tx);
+        const account = await offeredAccount(tx, id, offerIn(req));
+        // Another tab may have put another account here since the page asked.
+        if (!account || shown !== account.id) throw new Refused('offer_over');
+        if (add && !await allowed(account, tx)) throw new Refused('not_invited');
+        if (!await (add ? addAccount(tx, id, account.id) : dropOffer(tx, account.id))) throw new Refused('offer_over');
+      });
       if (add) log('account added', { user });
       return send(res, 200, { ok: true }, { 'set-cookie': cookie(ADDING, '', 0) });
     }
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });
     const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req);
-    const claim = () => still(id);
+    const claim = (tx) => still(id, tx);
     await claim(); // the body can take its time
     return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, origin, claim }));
   }

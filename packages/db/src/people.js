@@ -168,11 +168,12 @@ $f$;
 
 /**
  * One program's question to the policy. A database that does not answer throws, and the caller must then let nothing through.
- * @returns {{ allowed(who: { surface: string, externalUserId: string }): Promise<boolean>, toolsAllowed(who: object): Promise<boolean> }}
+ * tx: asked in that transaction, the answer holds until it ends, because a change of the list waits for it.
+ * @returns {{ allowed(who: { surface: string, externalUserId: string }, tx?: object): Promise<boolean>, toolsAllowed(who: object, tx?: object): Promise<boolean> }}
  */
 export function createPeople(db) {
-  const ask = async (who, tools) => (await db.query('SELECT people_may($1, $2) AS ok', [`${who.surface}:${who.externalUserId}`, tools])).rows[0]?.ok === true;
-  return { allowed: (who) => ask(who, false), toolsAllowed: (who) => ask(who, true) };
+  const ask = async (who, tools, tx = db) => (await tx.query('SELECT people_may($1, $2) AS ok', [`${who.surface}:${who.externalUserId}`, tools])).rows[0]?.ok === true;
+  return { allowed: (who, tx) => ask(who, false, tx), toolsAllowed: (who, tx) => ask(who, true, tx) };
 }
 
 /**
