@@ -2,7 +2,8 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, requireReadsFloor, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
+import { isDeepStrictEqual } from 'node:util';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkImageFloor } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
@@ -79,7 +80,7 @@ const imageRef = (source) => {
 const readsDatabase = (origin) => fetch(`${origin}/avatar/${randomBytes(16).toString('hex')}.png`, { redirect: 'error', signal: AbortSignal.timeout(10_000) }).then((res) => res.body?.cancel(), () => {});
 
 export function createArchilDeployment({ resources, record, maintenance, checkHealth, region, checkFloor = checkImageFloor, logins = createSwitchLogins(), wakeWeb = readsDatabase, hold = async () => {},
-  readPass = readIsolation, keyWait = { windowMs: HEALTH_WINDOW_MS, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), now: Date.now } }) {
+  readPass = readIsolation, keyWait = { windowMs: HEALTH_WINDOW_MS, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), now: () => performance.now() } }) {
   async function state() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
@@ -144,7 +145,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const baseEnv = {
       DATABASE_URL: database.connectionString,
       ARCHIE_VAULT_FILE: `${dataPath}/keys.json`,
-      ARCHIE_DISCORD_FILE: `${dataPath}/discord-keys.json`,
+      // Not in a practice run: live's environment does not have the name, and one that had it hid that (isolate.js discordFile).
+      ...(mode === 'test' ? {} : { ARCHIE_DISCORD_FILE: `${dataPath}/discord-keys.json` }),
       ...separateUsersEnv({ mode, separateUsers }), // each program as its own user; own Discord apps stay off without it
       ARCHIE_LOG_DIR: `${dataPath}/logs`,
       // The mode's marker from the first start, before the final environment arrives (a rehearsal's image may have a release file).
@@ -618,6 +620,123 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { origin: endpoint(app), discordKey: 'absent', next: 'update' };
   }
 
+  // What the stopped image of release-1-return leaves in the day log when it stops at its disk step (release.js), with one of the words that
+  // only it has. A start with no-discord-key looks for the key before that step, and stops there with another line if it is present.
+  const PAST_KEY_CHECK = new RegExp(`^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z) start: stopped before serving \\(preparing the disk or giving up root: (?:${RELEASE_1_RETURN.stops.join('|')})\\)$`);
+  const release1Versions = Array.from({ length: RELEASE_1_RETURN.applied }, (_, i) => String(i + 1).padStart(4, '0'));
+  async function release1Evidence(value, writtenAt) {
+    const refuse = (what) => new HostingRefusal('RETURN_EVIDENCE', {}, what);
+    const data = await getDisk(value, 'data');
+    const release = revision(value.replacementImage, 'app');
+    if (await optional(data, 'discord-keys.json')) throw new HostingRefusal('DISCORD_KEYS_FILE');
+    for (const key of [preMigrationMarkerKey(release), preMigrationFailedKey(release)]) {
+      if (await optional(data, key)) throw refuse('The stopped image got further than its disk step');
+    }
+    const days = [1, 0].map((ago) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10));
+    const logs = await Promise.all(days.map((day) => optional(data, `logs/${day}.log`)));
+    const lines = logs.filter(Boolean).flatMap((log) => Buffer.from(log).toString('utf8').split('\n')).filter(Boolean);
+    if (lines.some((line) => line.includes('DISCORD_KEY_PRESENT'))) throw new HostingRefusal('DISCORD_KEY_PRESENT');
+    if (lines.some((line) => line.includes(`start: release ${release.slice(0, 16)} starting`))) throw refuse('The stopped image got further than its disk step');
+    // Only lines from well after the update's write, and each start once: a line that is there twice is one stop.
+    const from = new Date(writtenAt + RELEASE_1_RETURN.settleMs).toISOString();
+    const times = new Set();
+    for (const line of lines.reverse()) {
+      const at = PAST_KEY_CHECK.exec(line)?.[1];
+      if (!(at > from)) break;
+      times.add(at);
+    }
+    if (times.size < 20) throw refuse('The day log does not end with the stopped image at its disk step');
+    let stored;
+    let applied;
+    try {
+      const { connectionString: databaseUrl } = await getDatabase(value);
+      stored = await logins.ownApps({ databaseUrl });
+      applied = await logins.applied({ databaseUrl });
+    } catch (error) {
+      throw new HostingRefusal('DB_CONNECT', { cause: error }, 'The database must show its migrations and that it holds no own Discord app');
+    }
+    if (!isDeepStrictEqual(applied, release1Versions)) throw refuse('The database is not at the migration that release 1 left');
+    if (stored) throw new HostingRefusal('OWN_APP_ROWS');
+    return times.size;
+  }
+
+  // A stopped update to the image of RELEASE_1_RETURN is taken back by a signed step: what fallBack does once the launch has said that there is no
+  // key, on other evidence that the approvers accepted. The image and the command are sent, never an environment.
+  async function returnToRelease1({ source, releaseSettings, writtenAt: signed }) {
+    const value = await state();
+    requireRelease1Return(value, imageRef(source));
+    returnWrittenAt(signed);
+    if (releaseSettings === undefined) throw new HostingRefusal('RELEASE_SETTINGS');
+    await resources.preflight({ checkNames: false });
+    const app = await getService(value, 'app');
+    const origin = endpoint(app);
+    const runs = (service, imageId, launch) => service.imageId === imageId && isDeepStrictEqual(service.command, command('start', revision(imageId, 'app'), launch));
+    const { replacementLaunch: launch, replacementImage: stopped } = value;
+    // An earlier run of this step may have sent it already. Then nothing is sent again: only its health is asked, and the record finished.
+    if (!(value.release1Return?.launch === launch && runs(app, value.image, recordedLaunch(value)))) {
+      const untouched = async () => {
+        let service;
+        try { service = await resources.readServiceWrite('app', app.id); } catch (error) {
+          throw new HostingRefusal('RETURN_EVIDENCE', { cause: error }, 'Archil gives no time for the last write of the service');
+        }
+        if (!runs(service, stopped, { keyless: launch })) throw new HostingRefusal('PENDING_OPERATION', {}, 'The app does not run the stopped launch');
+        // As text, to the last digit.
+        if (service.writtenAt !== signed) throw new HostingRefusal('RETURN_EVIDENCE', {}, 'The last write of the service is not the stopped update\'s');
+      };
+      await untouched();
+      // From here until well after the update is sent, no start of the stopped image can migrate (archil-plan.js RELEASE_1_RETURN).
+      let lock;
+      try { lock = await logins.holdMigrations({ databaseUrl: (await getDatabase(value)).connectionString }); } catch (error) {
+        throw error?.code === 'MIGRATING' ? new HostingRefusal('RETURN_EVIDENCE', { cause: error }, 'The stopped image is migrating')
+          : new HostingRefusal('DB_CONNECT', { cause: error }, 'The migration lock could not be taken');
+      }
+      let sent = false;
+      try {
+        value.release1Return = { launch, image: stopped, stops: await release1Evidence(value, returnWrittenAt(signed)), writtenAt: signed, at: new Date().toISOString() };
+        await record.write(value);
+        try {
+          // Looked at again right before it is sent. Archil's update takes no condition, so the approvers also keep everyone else off the service.
+          await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app'), recordedLaunch(value)) }, {
+            lastLook: async () => {
+              await untouched();
+              try { await lock.held(); } catch (error) { throw new HostingRefusal('DB_CONNECT', { cause: error }, 'The migration lock was lost'); }
+              sent = true;
+            },
+          });
+        } catch (error) {
+          if (['PENDING_OPERATION', 'RETURN_EVIDENCE', 'DB_CONNECT'].includes(error?.reason)) throw error;
+          throw new HostingRefusal('UPDATE_APP', { cause: error });
+        }
+      } finally {
+        // Held for the whole time, whatever Archil answered. A look that fails says nothing sure: the server may still hold the lock for this
+        // session, so only the deadline ends it. A lock can't be lost and come back in one session, so one look that starts after the deadline speaks for all of it.
+        const until = keyWait.now() + RELEASE_1_RETURN.holdMs;
+        const look = () => lock.held().then(() => true, () => false);
+        while (sent && keyWait.now() < until) { await keyWait.sleep(5000); if (keyWait.now() < until) await look(); } // keeps the connection in use
+        const fenced = sent && await look();
+        await lock.release().catch(() => {});
+        // Not recorded counts as not known, also for a later run that only waits for release 1's health.
+        if (fenced) { value.release1Return.fenced = true; await record.write(value).catch(() => { delete value.release1Return.fenced; }); }
+      }
+    }
+    let address;
+    try { address = await ready(value, 'app', value.image, 'start', 'app', recordedLaunch(value)); } catch (error) {
+      throw new HostingRefusal('READY_TIMEOUT', { cause: error }, 'Release 1 did not become healthy; the update is still recorded as stopped');
+    }
+    if (address !== origin) throw new HostingRefusal('ADDRESS');
+    let after;
+    try { after = await logins.applied({ databaseUrl: (await getDatabase(value)).connectionString }); } catch (error) {
+      throw new HostingRefusal('DB_CONNECT', { cause: error }, 'Release 1 is healthy, but the database did not show its migrations');
+    }
+    resources.finishImage(false);
+    for (const field of ['replacementImage', 'replacementSource', 'replacementLaunch', 'keyAbsence']) delete value[field];
+    await record.write(value);
+    // Release 1 runs and the record says so, but this must not look like a full way back.
+    if (!isDeepStrictEqual(after, release1Versions)) throw new HostingRefusal('RETURN_MIGRATED', {}, 'Release 1 is healthy, but the stopped image had migrated the database');
+    if (value.release1Return.fenced !== true) throw new HostingRefusal('RETURN_UNFENCED', {}, 'Release 1 is healthy and the database is as it was, but the migration lock is not known to have held');
+    return { origin, restored: value.image, retained: stopped };
+  }
+
   async function status() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
@@ -764,5 +883,5 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { image: image.id, release, marker, failed, logs };
   }
 
-  return { create, update, status, restore, clearPending, adoptPending, setSecrets, checkIsolation, removeDiscordKey, readVault, readDiscordVault, diagnose };
+  return { create, update, status, restore, clearPending, adoptPending, setSecrets, checkIsolation, removeDiscordKey, returnToRelease1, readVault, readDiscordVault, diagnose };
 }

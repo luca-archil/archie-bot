@@ -37,6 +37,21 @@ export function createDiskControl({ apiKey, region, fetchDisk = fetch }) {
       }
       return services.map((item) => ({ id: item.service_id, name: item.name }));
     },
+    // The SDK reads the time of a service's last write as a Date, which drops its microseconds. Here it is the text that Archil sent, with
+    // the image and the command from the same answer.
+    async readService(diskId, serviceId) {
+      if (!/^dsk-[a-f0-9]{16}$/.test(diskId) || !/^svc-[\w-]+$/.test(serviceId)) throw new Error('Invalid recorded service');
+      const response = await fetchDisk(`${url}/${diskId}/services/${serviceId}`, {
+        method: 'GET', headers: { authorization: `Bearer ${apiKey}` }, redirect: 'error', signal: AbortSignal.timeout(30_000),
+      });
+      if (response.status !== 200) throw new Error('Archil did not return the service');
+      const result = await response.json();
+      const service = result?.data;
+      if (result?.success !== true || service?.service_id !== serviceId || typeof service.updated_at !== 'string') {
+        throw new Error('Archil did not return the service and the time of its last write');
+      }
+      return { imageId: service.image_id, command: service.command, writtenAt: service.updated_at };
+    },
     // Reads a file through the control host's files API: no S3, which Spindle's key does not reach. Archil answers
     // 501 for a link or special file, so a link is never followed. A missing file throws with status 404.
     async readFile(diskId, key) {

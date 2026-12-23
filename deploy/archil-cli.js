@@ -12,9 +12,11 @@ async function main([command, settingsFile, recordFile, ...rest]) {
   const action = planOnly ? rest.shift() : command;
   // isolation-check changes nothing but the record (archil.js checkIsolation).
   const readOnly = ['status', 'diagnose', 'isolation-check'].includes(action);
-  if (!['create', 'update', 'status', 'diagnose', 'isolation-check', 'restore', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove'].includes(action) || !settingsFile
+  if (!['create', 'update', 'status', 'diagnose', 'isolation-check', 'restore', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return'].includes(action) || !settingsFile
       || !recordFile || (planOnly && readOnly)) throw new Error('Invalid deployment command');
   const backup = action === 'restore' ? rest.shift() : undefined;
+  // release-1-return <time>: Archil's time of the stopped update's write, as its watcher saw it. The plan's fingerprint binds it.
+  const writtenAt = action === 'release-1-return' ? rest.shift() : undefined;
   // diagnose <image ID>: read-only, like status, so no plan or confirmation (archil.js diagnose).
   const imageId = action === 'diagnose' ? rest.shift() : undefined;
   if (action === 'diagnose' && !/^[a-f0-9]{64}$/.test(imageId ?? '')) throw new Error('Use diagnose <recorded image ID>');
@@ -28,7 +30,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
   if ((planOnly || readOnly) && rest.length) throw new Error('Unexpected arguments');
   const confirmed = planOnly || readOnly ? undefined : confirmedArgument(rest);
   const result = await runHostingOperation({
-    action, planOnly, settingsFile, recordFile, backup, confirmed,
+    action, planOnly, settingsFile, recordFile, backup, writtenAt, confirmed,
     operate: async ({ guard, record, cfg, state }) => {
       const deployment = createArchilDeployment({
         resources: guard.deployment, record, maintenance: createMaintenance({ backupKey: backupKeyOf(cfg), vaultKey: cfg.env?.ARCHIE_VAULT_KEY }), checkHealth,
@@ -47,6 +49,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
       }
       if (action === 'diagnose') return deployment.diagnose(imageId);
       if (action === 'isolation-check') return deployment.checkIsolation({ releaseSettings: cfg.releaseSettings });
+      if (action === 'release-1-return') return deployment.returnToRelease1({ source: cfg.source, releaseSettings: cfg.releaseSettings, writtenAt });
       if (action === 'clear-pending') return deployment.clearPending();
       if (action === 'adopt') return deployment.adoptPending();
       return deployment[action](action === 'restore' ? backup : {

@@ -13,7 +13,7 @@ import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
 import { withLiveSettings, withReleaseSettings } from '../live-settings.js';
 import { HostingRefusal, REASONS, describeFailure } from '../hosting-reason.js';
-import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
+import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, RELEASE_1_RETURN, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
 
 const FIXTURE = {
   mode: 'test', deployment: 'rehearsal24', region: 'aws-us-west-2', keeper: true,
@@ -98,6 +98,7 @@ function fixture(overrides = {}) {
   const diskControl = {
     // Stands in for Archil's own list, read apart from the SDK's.
     async listServices(id) { return read(disks, id).serviceRecords().map((item) => ({ id: item.id, name: item.name })); },
+    async readService(id, service) { return { disk: read(disks, id).id, service, writtenAt: '2026-12-23T06:54:31.061916Z' }; },
     // Files go through the control host, never S3: a read, and one exec per piece of a write (one for these).
     async readFile(id, key) {
       read(disks, id);
@@ -282,6 +283,42 @@ test('the guard starts an app with one attempt id at most, and nothing else afte
   for (const extra of [['A'.repeat(32)], ['a'.repeat(31)], ['--inspect'], ['a'.repeat(32), 'a'.repeat(32)], [undefined]]) {
     await assert.rejects(guard.deployment.updateApp({ command: [...base, ...extra] }), /does not match/, String(extra));
   }
+});
+
+test('the exact time of the last write is read for the recorded service only, as the text that Archil sent', async () => {
+  const f = fixture();
+  await f.create();
+  const { guard } = f.deployment();
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  assert.deepEqual([(await guard.deployment.readServiceWrite('app', app.id)).service, (await guard.deployment.readServiceWrite('app', app.id)).writtenAt], [app.id, '2026-12-23T06:54:31.061916Z']);
+  await assert.rejects(guard.deployment.readServiceWrite('app', 'svc-other'), /does not match/);
+
+  const [disk, service] = ['dsk-0123456789abcdef', 'svc-b3c3-1'];
+  const good = { success: true, data: { service_id: service, image_id: 'i1', command: ['a'], updated_at: '2026-12-23T06:54:31.061916Z' } };
+  const asked = [];
+  const ask = (body, status = 200) => createDiskControl({ apiKey: 'k', region: FIXTURE.region, fetchDisk: async (url, { method }) => { asked.push([method, new URL(url).pathname]); return { status, json: async () => body }; } }).readService(disk, service);
+  assert.deepEqual(await ask(good), { imageId: 'i1', command: ['a'], writtenAt: '2026-12-23T06:54:31.061916Z' });
+  assert.deepEqual(asked, [['GET', `/api/disks/${disk}/services/${service}`]]);
+  for (const other of [{ ...good, success: false }, { success: true }, { ...good, data: { ...good.data, service_id: 'svc-2' } }, { ...good, data: { ...good.data, updated_at: undefined } }]) {
+    await assert.rejects(ask(other), /did not return the service and the time/);
+  }
+  await assert.rejects(ask(good, 404), /did not return the service/);
+  const never = createDiskControl({ apiKey: 'k', region: FIXTURE.region, fetchDisk: assert.fail });
+  await assert.rejects(never.readService('../x', service), /Invalid recorded service/);
+  await assert.rejects(never.readService(disk, 'svc-1/../..'), /Invalid recorded service/);
+});
+
+test('the last look of an update sees the service as it is after everything else was read, and can stop it', async () => {
+  const f = fixture();
+  await f.create();
+  const { guard } = f.deployment();
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  const [before, next] = [app.command, [...app.command.slice(0, 4), 'a'.repeat(32)]];
+  const looks = [];
+  await assert.rejects(guard.deployment.updateApp({ command: next }, { lastLook: async (service) => { looks.push(service.command); throw new Error('changed'); } }), /changed/);
+  assert.deepEqual([looks, app.command], [[before], before], 'nothing sent');
+  await guard.deployment.updateApp({ command: next }, { lastLook: async (service) => { looks.push(service.command); } });
+  assert.deepEqual([looks.length, [...f.services.values()].find(({ name }) => name === f.names.app).command], [2, next]);
 });
 
 test('plan floor: a live plan refuses an image from before the settings loader, a rehearsal may use it', () => {
@@ -713,6 +750,21 @@ test('a setup that stopped before the service resumes on the recorded disks and 
   assert.equal(made('image'), 2);
 });
 
+test('a practice run starts without ARCHIE_DISCORD_FILE, as live does, and with separate users on', async () => {
+  for (const about of [HEALTH_ONLY, {}]) {
+    const f = fixture(about);
+    await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+    const { env } = [...f.services.values()].find(({ name }) => name === f.names.app);
+    assert.equal(env.ARCHIE_VAULT_FILE, '/mnt/archil/keys.json');
+    assert.equal(env.ARCHIE_SEPARATE_USERS, 'on');
+    assert.ok(!('ARCHIE_DISCORD_FILE' in env));
+  }
+  // A live service made from nothing still gets it: only the one that exists is from before the name.
+  const f = fixture({ ...HEALTH_ONLY, mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64') });
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+  assert.equal([...f.services.values()].find(({ name }) => name === f.names.app).env.ARCHIE_DISCORD_FILE, '/mnt/archil/discord-keys.json');
+});
+
 // A controller whose install step can be changed just before the guard checks it, as one rehearsal run would see it.
 function installingWith(f, before, cfg = f.cfg, journal = f.record) {
   const { guard } = f.deployment(cfg, journal);
@@ -734,6 +786,8 @@ test('each refused app install names its step with a code from the fixed list', 
     ['HEALTH_ENV_KEY', () => (options) => ({ ...options, env: { ...options.env, ARCHIL_REGION: 'aws-us-west-2' } })],
     ['HEALTH_ENV_NAMES', () => (options) => ({ ...options, env: { ...options.env, NODE_OPTIONS: '--inspect' } })],
     ['HEALTH_ENV_FILES', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_LOG_DIR: '/tmp' } })],
+    // Live has no such name, so a practice run may not have it either: it would hide what an image does without it.
+    ['HEALTH_ENV_NAMES', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_DISCORD_FILE: '/mnt/archil/discord-keys.json' } })],
     // A rehearsal's marker is exactly 'env' and always present; a missing or other marker is refused.
     ['HEALTH_ENV_SETTINGS', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_SETTINGS: 'file' } })],
     ['HEALTH_ENV_SETTINGS', () => (options) => ({ ...options, env: Object.fromEntries(Object.entries(options.env).filter(([name]) => name !== 'ARCHIE_SETTINGS')) })],
@@ -1473,6 +1527,23 @@ test('the plan says when a failed update starts nothing again, and plans the rem
     assert.throws(() => plan('discord-key-remove', state, cfg), { reason: 'PENDING_OPERATION' });
   }
   assert.throws(() => plan('discord-key-remove', stopped, { ...cfg, releaseSettings: undefined }), /Only a live service/);
+});
+
+test('release-1-return is planned only for the live update it was made for, and its plan says what the approvers accept', () => {
+  const [to, from] = [RELEASE_1_RETURN.to, RELEASE_1_RETURN.from].map((digest) => `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${digest}`);
+  const cfg = { ...discordLive({ ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' }), source: from, releaseSettings: 'f'.repeat(64) };
+  const state = { configured: true, image: 'i1', source: to, programLogins: 'i1', replacementImage: 'i2', replacementSource: from, replacementLaunch: 'e'.repeat(32), keyAbsence: 'unknown' };
+  const plan = (more = {}, on = cfg, writtenAt = '2026-12-23T06:54:31.061916Z') => hostingPlan({ action: 'release-1-return', cfg: on, state: { ...state, ...more }, recordFile: '/private/live.json', revision: 'fixture', writtenAt });
+  assert.match(plan().release1Return, new RegExp(`starts recorded image i1 .*${RELEASE_1_RETURN.to}.*i2; sends the image and the command only, no environment.*WOULD TAKE A DISCORD KEY.*${state.replacementLaunch}.*06:54:31.061916Z.*a minute after.*migration 26.*NOT PROVEN BY THIS ACTION.*Dec 21 until this action has finished.*BOTH APPROVERS COMPARE THAT TIME WITH THE UPDATE'S WATCHER`));
+  assert.equal(plan().secrets, undefined);
+  assert.notEqual(plan().fingerprint, plan({ replacementLaunch: 'd'.repeat(32) }).fingerprint, 'signed for this launch only');
+  assert.notEqual(plan().fingerprint, plan({}, cfg, '2026-12-23T06:54:31.062Z').fingerprint, 'and for this write only');
+  for (const none of [null, '', 'now', '2026-12-23', '2026-13-23T06:54:31Z', '2026-12-23T06:54:31Z more']) assert.throws(() => plan({}, cfg, none), /Give the time/);
+  for (const more of [{ source: from }, { replacementSource: to }, { keyAbsence: 'absent' }, { keyAbsence: undefined }, { replacementImage: undefined }, { pending: 'app' }, { discordKey: { state: 'started' } }]) {
+    assert.throws(() => plan(more), { reason: 'PENDING_OPERATION' }, JSON.stringify(more));
+  }
+  assert.throws(() => plan({}, { ...cfg, releaseSettings: undefined }), /Only the live service/);
+  assert.throws(() => plan({}, { ...cfg, mode: 'test' }), /Only the live service/);
 });
 
 test('the Discord key has an action of its own, planned only for a recorded release that may have it', () => {

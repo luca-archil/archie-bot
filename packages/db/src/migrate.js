@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 export const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations/', import.meta.url));
-const LOCK_ID = 7_202_612; // arbitrary, constant across processes
+export const MIGRATION_LOCK = 7_202_612; // arbitrary, constant across processes
 const FILE_RE = /^(\d{4})_([a-z0-9_]+)\.(up|down)\.sql$/;
 
 /** List migrations in order; each must have both an up and a down file. */
@@ -44,11 +44,11 @@ export async function appliedVersions(db) {
 }
 
 async function withLock(db, fn) {
-  await db.query('SELECT pg_advisory_lock($1)', [LOCK_ID]);
+  await db.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK]);
   try {
     return await fn();
   } finally {
-    await db.query('SELECT pg_advisory_unlock($1)', [LOCK_ID]);
+    await db.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK]);
   }
 }
 

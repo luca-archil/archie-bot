@@ -6,11 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createServer } from 'node:tls';
-import { connectRuntime, migrateUp, pgConnectionString } from '@archie/db';
+import { MIGRATION_LOCK, connectRuntime, listMigrations, migrateUp, pgConnectionString } from '@archie/db';
 import { openTestDb } from '../../packages/db/test/helpers.js';
 import { loginsDigest } from '../isolation-pass.js';
 import { asAdmin, loginsOnStart, retireLaunchLogins } from '../runtime-logins.js';
-import { createSwitchLogins, operatorUrl } from '../switch-logins.js';
+import { createSwitchLogins, holdMigrations, operatorUrl } from '../switch-logins.js';
 
 const testDb = process.env.TEST_DATABASE_URL;
 const real = { skip: !testDb && 'needs TEST_DATABASE_URL (a real server)', timeout: 60_000 };
@@ -278,6 +278,29 @@ test('over a real socket: TLS from the first byte, and a certificate that is not
   }
 });
 
+test('while the operator holds the migration lock no start can migrate, and it never waits for a start that is migrating', real, async () => {
+  const db = await openTestDb(); // nothing migrated yet
+  const other = await openTestDb();
+  try {
+    const lock = await holdMigrations({ databaseUrl: testDb });
+    await lock.held();
+    await assert.rejects(holdMigrations({ databaseUrl: testDb }), { code: 'MIGRATING' });
+    let migrated = false;
+    const start = migrateUp(db).then((versions) => { migrated = true; return versions; });
+    await new Promise((resolve) => { setTimeout(resolve, 500); });
+    assert.equal(migrated, false);
+    assert.equal((await other.query('SELECT to_regclass($1) IS NULL AS untouched', [`${db.schema}.schema_migrations`])).rows[0].untouched, true);
+    await lock.release();
+    assert.equal((await start).length, (await listMigrations()).length, 'the waiting start goes on');
+    await assert.rejects(lock.held());
+    // Lost with its session, and held() says so.
+    const lost = await holdMigrations({ databaseUrl: testDb });
+    await other.query("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = $1 AND granted", [MIGRATION_LOCK]);
+    await assert.rejects(lost.held());
+    await lost.release().catch(() => {});
+  } finally { await db.close(); await other.close(); }
+});
+
 test('the rights look takes only the running start\'s three logins in the recorded database', real, async (t) => {
   const { db, databaseUrl, launch, operator, here } = await place(t);
   const urls = await launch();
@@ -294,4 +317,5 @@ test('the rights look takes only the running start\'s three logins in the record
   await launch(); // a restart: other logins
   await assert.rejects(ask(), { code: 'LOGINS_MISSING' });
   assert.equal(await operator.ownApps({ databaseUrl, place: here }), false);
+  assert.deepEqual(await operator.applied({ databaseUrl, place: here }), (await listMigrations()).map((m) => m.version));
 });
