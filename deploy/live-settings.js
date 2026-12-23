@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { validPoolSize } from '@archie/db';
-import { GATE_PASSED_IMAGE_IDS, SETTING_NAMES, discordSettingsProblem } from './archil-plan.js';
+import { GATE_PASSED_IMAGE_IDS, SETTING_NAMES, discordSettingsProblem, readsImageFile } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 
 export { SETTING_NAMES };
@@ -89,11 +89,15 @@ export function prepareEnv(target = process.env, options) {
  * the plan's fingerprint through the file's hash). Only for a live, non-health-only plan: the operator runs from the release's
  * checkout, whose deploy/live-settings.json is the image's file. No file, an invalid one, or a plain setting in the private
  * settings that differs from it (including Discord set there while the file turns it off) is refused before any write.
+ * A rehearsal of live's update (readsImageFile) reads it for its update and isolation-check only: it is created on the image before,
+ * whose own file this checkout does not have.
  * @param {object} cfg  parsed private hosting settings
  * @param {string|null} text  the file's text, or null when there is none
+ * @param {string} [action]  what the operator was asked to do
  */
-export function withReleaseSettings(cfg, text) {
-  if (cfg.mode !== 'live' || cfg.healthOnly) return cfg;
+export function withReleaseSettings(cfg, text, action) {
+  const rehearsed = readsImageFile(cfg) && ['update', 'isolation-check'].includes(action);
+  if ((cfg.mode !== 'live' && !rehearsed) || cfg.healthOnly) return cfg;
   const refuse = (reason) => new HostingRefusal(reason, {}, 'The release settings file does not fit these settings');
   if (text === null) throw refuse('RELEASE_SETTINGS');
   let settings;

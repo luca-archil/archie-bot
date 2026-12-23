@@ -12,7 +12,7 @@ const source = (c) => `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${c.rep
 
 // The operator's real entry point, run as for live: from a committed checkout with a release file, on a sealed record in a file, with the
 // real registry check. Only the network is a stand-in: the registry is down, and Archil and the database are objects here.
-async function live(t) {
+async function live(t, { settings = {}, separateUsers = 'off' } = {}) {
   const folder = await realpath(await mkdtemp(join(tmpdir(), 'archie-operator-')));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const checkout = join(folder, 'checkout');
@@ -23,7 +23,7 @@ async function live(t) {
   await cp(join(root, 'package.json'), join(checkout, 'package.json'));
   await symlink(join(root, 'node_modules'), join(checkout, 'node_modules'));
   const release = JSON.parse(await readFile(join(root, 'deploy/live-settings.example.json'), 'utf8'));
-  release.env.ARCHIE_SEPARATE_USERS = 'off';
+  release.env.ARCHIE_SEPARATE_USERS = separateUsers;
   await writeFile(join(checkout, 'deploy/live-settings.json'), JSON.stringify(release));
   const git = (args) => execFileSync('git', args, { cwd: checkout, env: { PATH: process.env.PATH }, stdio: 'ignore' });
   git(['init', '--quiet']);
@@ -35,7 +35,7 @@ async function live(t) {
 
   const image = release.env.ARCHIE_SANDBOX_IMAGE_ID;
   const cfg = { mode: 'live', deployment: 'live', region: 'aws-us-west-2', keeper: false, apiKey: 'fake-operator-key', sealKey: randomBytes(32).toString('base64'),
-    backupKey: randomBytes(32).toString('base64'), source: source('b'), env: { ARCHIE_SANDBOX_IMAGE_ID: image, ARCHIE_GATE_PASSED_IMAGE_ID: image }, migrationPolicy: 'backward-compatible' };
+    backupKey: randomBytes(32).toString('base64'), source: source('b'), env: { ARCHIE_SANDBOX_IMAGE_ID: image, ARCHIE_GATE_PASSED_IMAGE_ID: image }, migrationPolicy: 'backward-compatible', ...settings };
   const settingsFile = join(journal, 'settings.json');
   const recordFile = join(journal, 'record.json');
   await writeFile(settingsFile, JSON.stringify(cfg), { mode: 0o600 });
@@ -60,7 +60,7 @@ async function live(t) {
   let operated = 0;
   const update = async () => {
     const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, env: { PATH: process.env.PATH }, encoding: 'utf8' }).trim();
-    const plan = hostingPlan({ action: 'update', cfg: withReleaseSettings(cfg, JSON.stringify(release)), state: await record().read(), recordFile, revision });
+    const plan = hostingPlan({ action: 'update', cfg: withReleaseSettings(cfg, JSON.stringify(release), 'update'), state: await record().read(), recordFile, revision });
     const run = runHostingOperation({ action: 'update', settingsFile, recordFile, confirmed: plan.fingerprint,
       operate: ({ record: sealed, cfg: confirmed }) => {
         operated += 1;
@@ -72,7 +72,13 @@ async function live(t) {
     return { plan, error: await run.then(() => null, (error) => error) };
   };
   const check = (operate) => runHostingOperation({ action: 'isolation-check', settingsFile, recordFile, operate }).then((result) => ({ result }), (error) => ({ error }));
-  return { check, seal, update, app, asked, ended, operated: () => operated, read: () => record().read() };
+  const preview = async (action) => {
+    const shown = [];
+    console.log = (text) => shown.push(text);
+    await runHostingOperation({ action, planOnly: true, settingsFile, recordFile });
+    return JSON.parse(shown[0]);
+  };
+  return { preview, check, seal, update, app, asked, ended, operated: () => operated, read: () => record().read() };
 }
 const attempt = 'c'.repeat(32);
 const loginSwitch = { attempt, place: { system: '1', oid: '2', name: 'archie', schema: 'public' }, state: 'open' };
@@ -117,4 +123,21 @@ test('isolation-check needs no confirmed plan, and does not start over an operat
   await f.seal({ replacementImage: 'img-new', replacementSource: source('b') });
   assert.equal((await f.check(look)).error.reason, 'PENDING_OPERATION');
   assert.equal(ran, 1);
+});
+
+test('a rehearsal of live\'s update: its create names no release file, its update is held to the checkout\'s, by the registry too', async (t) => {
+  const practice = { mode: 'test', deployment: 'livestep01', runtimeApiKey: 'fake-runtime-key', settingsFile: 'image', separateUsers: 'off', env: {} };
+  const f = await live(t, { separateUsers: 'on', settings: practice });
+  assert.equal((await f.preview('create')).releaseSettings, 'none', 'it is made on the image before');
+  await f.seal({ programLogins: 'img-old' });
+  const { plan, error } = await f.update();
+  assert.match(plan.releaseSettings, /^[a-f0-9]{64}$/);
+  assert.match(plan.fallback, /^ONLY IF THE NEW IMAGE'S OWN LAUNCH/, 'the Discord key rule is live\'s');
+  assert.match(error.message, /registry down/);
+  assert.deepEqual([f.asked.length > 0, f.operated()], [true, 0], 'the registry is asked first, as for live');
+  // The control: an ordinary rehearsal reads no release file and is not held to one.
+  const g = await live(t, { separateUsers: 'on', settings: { ...practice, settingsFile: undefined } });
+  await g.seal({ programLogins: 'img-old' });
+  const ordinary = await g.update();
+  assert.deepEqual([ordinary.plan.releaseSettings, g.asked.length, g.operated()], ['none', 0, 1]);
 });

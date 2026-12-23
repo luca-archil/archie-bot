@@ -1212,6 +1212,27 @@ test('rehearsed failure: held while healthy, always rejected, and a late start o
   assert.equal(f.updates.length, now);
 });
 
+test('the rehearsal of live\'s update may go back on purpose after the first switch: the release before starts again, then the same update goes in', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ mode: 'test', separateUsers: 'off', source: image('a'), keeper: false });
+  assert.equal((await f.record.read()).programLogins, image('a'), 'release 1 has a login per program');
+  const app = () => f.services.get('svc-archie');
+  const next = { mode: 'test', settingsFile: 'image', source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 3 };
+  await assert.rejects(f.make().update({ ...next, rehearseFailure: 'cleanup-unreachable' }), { reason: 'REHEARSAL' }, 'there are no logins to end');
+  await assert.rejects(f.make().update({ ...next, settingsFile: undefined, rehearseFailure: 'after-ready' }), { reason: 'REHEARSAL' }, 'no other rehearsal');
+  await assert.rejects(f.make().update({ ...next, mode: 'live', rehearseFailure: 'after-ready' }), { reason: 'REHEARSAL' }, 'never live');
+  assert.equal(app().imageId, image('a'));
+  await assert.rejects(f.make().update({ ...next, rehearseFailure: 'after-ready' }), { reason: 'REHEARSED_FAILURE' });
+  assert.equal(f.holds.length, 1);
+  assert.equal(f.holds[0].image, image('b'), 'held while the new image serves');
+  assert.match(f.holds[0].attempt, /^[a-f0-9]{32}$/, 'an id to answer with');
+  const back = await f.record.read();
+  assert.deepEqual([app().imageId, app().command.length, back.image, back.replacementImage, back.keyAbsence, back.settingsRevision], [image('a'), 4, image('a'), undefined, undefined, undefined]);
+  await f.make().update(next);
+  const done = await f.record.read();
+  assert.deepEqual([app().imageId, done.image, done.withoutDiscordKey, done.settingsRevision], [image('b'), image('b'), image('b'), 3]);
+});
+
 test('a rehearsal stopped during its hold is rejected by the next run, also when that one asks for no rehearsal', async (t) => {
   const f = await firstSwitch(t);
   // The operator dies while the healthy new image is held: nothing after the record of the attempt was written.

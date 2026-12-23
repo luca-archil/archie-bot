@@ -3,7 +3,7 @@ import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, readsImageFile, requireDiscordKeyStep, requireKeyRemoval, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkImageFloor } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
@@ -293,7 +293,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     throw failure;
   }
 
-  async function update({ mode, source, registryAuth, migrationPolicy, releaseRevision, releaseSettings, rehearseFailure }) {
+  async function update({ mode, source, registryAuth, migrationPolicy, releaseRevision, releaseSettings, rehearseFailure, settingsFile }) {
     const pinned = imageRef(source);
     const value = await state();
     if (!value.configured) throw new Error('Finish creating the service before updating');
@@ -310,7 +310,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     fallbackLogins(value); // refuses when the image a failed update would restore is below the floor
     requireReadsFloor(value); // the same
     const first = value.programLogins === undefined;
-    if (rehearseFailure !== undefined && !(first && mode === 'test' && REHEARSED_FAILURES.includes(rehearseFailure))) throw new HostingRefusal('REHEARSAL');
+    // After the first switch only the rehearsal of live's own update goes back on purpose: to the release before, on the disk the new one used.
+    const rehearsable = first ? REHEARSED_FAILURES : readsImageFile({ mode, settingsFile }) ? ['after-ready'] : [];
+    if (rehearseFailure !== undefined && !(mode === 'test' && rehearsable.includes(rehearseFailure))) throw new HostingRefusal('REHEARSAL');
     await resources.preflight({ checkNames: false });
     if (value.loginSwitch && !value.replacementImage) await settleSwitch(value);
     if (pinned === value.source && !value.replacementImage) return;
@@ -412,7 +414,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       if (rehearseFailure !== undefined) {
         // Test only: the candidate is healthy and serving. Whoever rehearses captures it, and then it is always rejected.
         step = 'REHEARSED_FAILURE';
-        await hold({ attempt, sessions: confirmed?.sessions });
+        await hold({ attempt: attempt ?? launch.keyless, sessions: confirmed?.sessions });
         throw new Error('Rejected as the rehearsal asked');
       }
     } catch (error) {

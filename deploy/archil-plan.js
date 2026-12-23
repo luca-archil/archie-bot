@@ -183,9 +183,16 @@ export const consoleHeld = (cfg) => cfg.mode === 'live' && !cfg.healthOnly;
  * say separateUsers: "off": then the variable is left out altogether, as on the live service, which was made before it existed.
  */
 export const separateUsersEnv = ({ mode, separateUsers }) => (mode === 'test' && separateUsers === 'off' ? {} : { ARCHIE_SEPARATE_USERS: 'on' });
+/**
+ * A rehearsal of live's own update (settingsFile: "image"): made without ARCHIE_SETTINGS=env, so each image runs with the release file inside
+ * it, as on live, and an update is held to that file. That file names live's chat apps, so the copy takes no chat secret, or any other
+ * setting but a vault key: without a token Slack and Discord stay off (PRACTICE_ENV).
+ */
+export const readsImageFile = (cfg) => cfg.mode === 'test' && cfg.settingsFile === 'image';
+const PRACTICE_ENV = new Set(['ARCHIE_VAULT_KEY']);
 /** A test's first switch that is always rejected, to rehearse the way back (archil.js update). Never live. */
 export const REHEARSED_FAILURES = Object.freeze(['after-ready', 'cleanup-unreachable']);
-const FIELDS = new Set(['rehearseFailure', 'separateUsers', 'apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
+const FIELDS = new Set(['settingsFile', 'rehearseFailure', 'separateUsers', 'apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
 const text = (v) => typeof v === 'string' && v.length > 0 && v === v.trim() && !/[\r\n\0]/.test(v);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (entry, fields) => object(entry) && Object.keys(entry).every((field) => fields.has(field));
@@ -224,6 +231,8 @@ export function parseHostingSettings(raw) {
         || !['live', 'test'].includes(cfg.mode)
         // A rehearsal of a service without separate users (separateUsersEnv): said in full, and never for live.
         || (cfg.separateUsers !== undefined && (cfg.mode !== 'test' || cfg.separateUsers !== 'off'))
+        // Separate users off as well: then only the image's file can turn them on, as on live.
+        || (cfg.settingsFile !== undefined && (!readsImageFile(cfg) || cfg.healthOnly || cfg.separateUsers !== 'off' || !only(cfg.env, PRACTICE_ENV)))
         || (cfg.rehearseFailure !== undefined && (cfg.mode !== 'test' || !REHEARSED_FAILURES.includes(cfg.rehearseFailure)))
         || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
         || (cfg.migrationPolicy !== undefined && cfg.migrationPolicy !== 'backward-compatible')
@@ -255,8 +264,9 @@ export function parseHostingSettings(raw) {
  * gets no secret (they're typed in the console, CONSOLE_SECRETS).
  */
 export function serviceEnv(cfg) {
-  // A rehearsal keeps its own settings (the image may carry a release's file or none); a live service never has this name.
-  const rehearsal = cfg.mode === 'test' ? { ARCHIE_SETTINGS: 'env' } : {};
+  // A rehearsal keeps its own settings (the image may carry a release's file or none), unless it rehearses live's update (readsImageFile);
+  // a live service never has this name.
+  const rehearsal = cfg.mode === 'test' && !readsImageFile(cfg) ? { ARCHIE_SETTINGS: 'env' } : {};
   if (cfg.healthOnly) return { ...cfg.env, ...rehearsal };
   // Values read from the release file for the plan and prompts are not sent as environment: the file in the image is the one source.
   const own = cfg.releaseSettings === undefined ? cfg.env : Object.fromEntries(Object.entries(cfg.env).filter(([name]) => !SETTING_NAMES.includes(name)));
@@ -298,6 +308,7 @@ const mac = (key, value) => createHmac('sha256', key).update(JSON.stringify(orde
 const immutable = (state, cfg) => state.version === 2 && state.mode === cfg.mode
   && (state.healthOnly === true) === (cfg.healthOnly === true)
   && state.separateUsers === cfg.separateUsers // made one way, never carried on the other
+  && state.settingsFile === cfg.settingsFile // the same
   && state.region === cfg.region && state.deployment === cfg.deployment && object(state.entries) && Array.isArray(state.retainedImages);
 
 const sealOf = (cfg) => (cfg.sealKey !== undefined ? Buffer.from(cfg.sealKey, 'base64') : cfg.apiKey);
@@ -339,7 +350,8 @@ export function authenticatedRecord(storage, cfg) {
     async write(value) {
       const body = {
         ...value, version: 2, mode: cfg.mode, region: cfg.region, deployment: cfg.deployment,
-        ...(cfg.healthOnly ? { healthOnly: true } : {}), ...(cfg.separateUsers !== undefined ? { separateUsers: cfg.separateUsers } : {}), entries: load(), retainedImages,
+        ...(cfg.healthOnly ? { healthOnly: true } : {}), ...(cfg.separateUsers !== undefined ? { separateUsers: cfg.separateUsers } : {}),
+        ...(cfg.settingsFile !== undefined ? { settingsFile: cfg.settingsFile } : {}), entries: load(), retainedImages,
       };
       await storage.write({ body, seal: mac(sealOf(cfg), body) });
       latest = body;
@@ -477,6 +489,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     ...(cfg.releaseRevision !== undefined ? { releaseRevision: cfg.releaseRevision } : {}),
     // Only when set, so plans without it keep their output.
     ...(cfg.separateUsers !== undefined ? { separateUsers: 'off: the image runs without separate users, as live does (test only)' } : {}),
+    ...(cfg.settingsFile !== undefined ? { settingsFile: 'image: the service runs with the release file inside its image, as live does, and gets no chat secret (test only)' } : {}),
     ...(cfg.env.ARCHIE_TOOLS_PEOPLE !== undefined ? { toolsPeople: peopleOf(cfg.env.ARCHIE_TOOLS_PEOPLE) } : {}),
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),

@@ -888,6 +888,45 @@ test('separate users: a record keeps the choice it was made with, so neither set
   }
 });
 
+const PRACTICE = { settingsFile: 'image', separateUsers: 'off', env: { ARCHIE_VAULT_KEY: Buffer.alloc(32, 7).toString('base64') } };
+
+test('a rehearsal of live\'s update takes a vault key and nothing else, only with separate users off, and never on live', () => {
+  const parse = (change) => parseHostingSettings(JSON.stringify({ ...FIXTURE, ...PRACTICE, ...change }));
+  assert.equal(parse({}).settingsFile, 'image');
+  assert.equal(parse({ env: {} }).settingsFile, 'image');
+  const names = [...CONSOLE_SECRETS.filter((name) => name !== 'ARCHIE_VAULT_KEY'), 'ARCHIE_ALLOWED_PEOPLE', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_SETTINGS', 'DISCORD_APP_ID', 'SLACK_APP_ID', 'ARCHIE_OWN_APPS'];
+  for (const name of names) assert.throws(() => parse({ env: { [name]: name === 'ARCHIE_SETTINGS' ? 'env' : name === 'ARCHIE_PROBE' ? 'isolation' : '' } }), /Invalid/, name);
+  for (const bad of [{ separateUsers: undefined }, { settingsFile: 'env' }, { settingsFile: true }, { settingsFile: null }, { settingsFile: '' }, { healthOnly: true, runtimeApiKey: undefined, env: {} }]) {
+    assert.throws(() => parse(bad), /Invalid/, JSON.stringify(bad));
+  }
+  const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'), env: { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID } };
+  assert.ok(parseHostingSettings(JSON.stringify(live)));
+  assert.throws(() => parseHostingSettings(JSON.stringify({ ...live, settingsFile: 'image' })), /Invalid/);
+  // The preview says it, and its fingerprint is another than that of the same rehearsal without it.
+  const plan = (cfg) => hostingPlan({ action: 'create', cfg, state: {}, recordFile: '/private/test.json', revision: 'fixture' });
+  const ordinary = { ...FIXTURE, ...PRACTICE, settingsFile: undefined };
+  assert.match(plan({ ...FIXTURE, ...PRACTICE }).settingsFile, /^image: .*no chat secret/);
+  assert.equal('settingsFile' in plan(ordinary), false);
+  assert.notEqual(plan({ ...FIXTURE, ...PRACTICE }).fingerprint, plan(ordinary).fingerprint);
+});
+
+test('a rehearsal of live\'s update is made as live is: no marker, no separate users, no Discord file; the image\'s file decides', async () => {
+  const f = fixture(PRACTICE);
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+  const { env } = [...f.services.values()].find(({ name }) => name === f.names.app);
+  assert.deepEqual(Object.keys(env).sort(), ['ARCHIE_KEEPER_URL', 'ARCHIE_LOG_DIR', 'ARCHIE_VAULT_FILE', 'ARCHIE_VAULT_KEY', 'ARCHIE_WATCH_PEOPLE', 'ARCHIE_WEB_URL', 'ARCHIL_API_KEY', 'ARCHIL_REGION', 'DATABASE_URL']);
+  // What each release's start makes of that same environment: release 1's file leaves separate users off, release 2's turns them on.
+  const file = (revision, change) => JSON.stringify({ version: 1, revision, env: { SLACK_APP_ID: 'A0FIXTURE1', SLACK_TEAM_ID: 'T0FIXTURE1', SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '100000000000000001', DISCORD_PUBLIC_KEY: 'a'.repeat(64),
+    ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_DB_POOL_MAX: '5', ...change } });
+  for (const value of ['off', 'on']) assert.equal(withLiveSettings(env, { read: () => file(1, { ARCHIE_SEPARATE_USERS: value, ARCHIE_OWN_APPS: value }) }).ARCHIE_SEPARATE_USERS, value);
+  // The record says how it was made, so no other rehearsal's settings carry it on, and these carry on no other's.
+  assert.deepEqual([(await f.record.read()).settingsFile, (await f.record.read()).rehearsalMarker], ['image', undefined]);
+  await assert.rejects(authenticatedRecord(f.storage, without(f.cfg, 'settingsFile')).read(), /does not match/);
+  const other = fixture(without(PRACTICE, 'settingsFile'));
+  await other.deployment().controller.create({ ...other.cfg, env: serviceEnv(other.cfg) });
+  await assert.rejects(authenticatedRecord(other.storage, { ...other.cfg, settingsFile: 'image' }).read(), /does not match/);
+});
+
 test('secrets: the update leaves separate users to the release file: off there sends no name, on there sends on', async () => {
   for (const [value, expected] of [['off', undefined], ['on', 'on']]) {
     const file = JSON.stringify({ version: 1, revision: 1, env: { SLACK_APP_ID: 'A0FIXTURE1', SLACK_TEAM_ID: 'T0FIXTURE1', SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '',

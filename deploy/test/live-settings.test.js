@@ -168,6 +168,14 @@ test('the plan, the secret prompts and the start read one release file (withRele
   assert.equal(withReleaseSettings(rehearsal, null), rehearsal);
   const health = { mode: 'live', healthOnly: true, env: {} };
   assert.equal(withReleaseSettings(health, null), health);
+  // A rehearsal of live's own update is held to the file by its update and its isolation-check, and by nothing else.
+  const practice = { mode: 'test', settingsFile: 'image', separateUsers: 'off', env: {} };
+  for (const action of ['update', 'isolation-check']) {
+    assert.match(withReleaseSettings(practice, file(good), action).releaseSettings, /^[a-f0-9]{64}$/);
+    assert.throws(() => withReleaseSettings(practice, null, action), { reason: 'RELEASE_SETTINGS' });
+    assert.equal(withReleaseSettings(rehearsal, null, action), rehearsal);
+  }
+  for (const action of ['create', 'status', 'cleanup', 'restore', undefined]) assert.equal(withReleaseSettings(practice, null, action), practice);
 });
 
 test('the start records the hash of the file it read, and nothing from the environment can stand in for it', async () => {

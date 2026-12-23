@@ -49,7 +49,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       || ((await stat(settings)).mode & 0o077) || ((await stat(journalFolder)).mode & 0o077)) {
     throw new Error('Keep the private settings and deployment record outside the checkout');
   }
-  const cfg = withReleaseSettings(await readHostingSettings(settings), readReleaseSettings());
+  const cfg = withReleaseSettings(await readHostingSettings(settings), readReleaseSettings(), action);
   const storage = deploymentRecord(recordFile);
   const record = authenticatedRecord(storage, cfg);
   const lock = await open(`${recordFile}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
