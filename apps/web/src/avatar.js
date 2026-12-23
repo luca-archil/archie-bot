@@ -21,14 +21,15 @@ const MEMORY_MB = 128;
 /**
  * Whether a decode may start. The web process shares its memory with the gateway and the worker, so what all of them use counts,
  * not this process's alone. The limit and the use come from one of two places, never a mix:
- *  1. the container's own files (cgroup v2 memory.max and memory.current, at the root and at every level down to this process's own
- *     cgroup, or v1 limit_in_bytes and usage_in_bytes). Of several limits, the one that leaves the least room counts. A limit
- *     that can't be read, or has no use beside it, is closed, and never falls through to 2;
+ *  1. this process's own cgroup and every level above it that can be seen (v2 memory.max and memory.current, or v1 limit_in_bytes and
+ *     usage_in_bytes), found through the mount that really holds them (place). Of several limits, the one that leaves the least
+ *     room counts. A limit that can't be read, or has no use beside it, is closed, and never falls through to 2;
  *  2. the machine itself (machineBudget), only where no limit exists to be read and the operator has named the machine's size.
  * AVATAR_MEMORY_MB, and a limit Node reports, can only make the limit smaller. A decode (DECODE_MB, budgeted) starts only if the use
  * plus it stays under 70% of the limit. This is asked right before each picture is made, for one that waited too.
- * If the limit or the use can't be read, no picture is taken (fails closed): a guess is never put in place of a reading.
- * AVATAR_CGROUP_DIR points at another place for these files (the tests use it); it is not set in production.
+ * If the place, the limit or the use can't be told, no picture is taken (fails closed): a guess is never put in place of a reading.
+ * A limit set above what this process can see (outside its cgroup namespace or its machine) can't be found here.
+ * AVATAR_FILES_ROOT is a stand-in for / where these files are read (the tests use it); it is not set in production.
  */
 export const DECODE_MB = 300;
 const MB = 1048576;
@@ -36,14 +37,32 @@ const ROOM = 0.7;
 const CLOSED = { cap: null, used: null };
 const NO_LIMIT = 2 ** 50; // v1 and Node say "no limit" with a huge number
 const number = (text) => { const n = Number(String(text).trim()); return Number.isFinite(n) && n > 0 && n < NO_LIMIT ? n : null; };
+const plain = (at) => /^\/[\w./@:-]*$/.test(at) && !at.split('/').includes('..');
 
-/** The cgroup v2 directories from the root down to this process's own; just the root when its place can't be told. */
-function levels(own) {
-  const at = own?.split('\n').find((l) => l.startsWith('0::'))?.slice(3).trim();
-  if (!at || !/^\/[\w./@:-]*$/.test(at)) return [''];
-  const parts = at.split('/').filter(Boolean);
-  if (parts.includes('..')) return [''];
-  return ['', ...parts.map((_, i) => `/${parts.slice(0, i + 1).join('/')}`)];
+/**
+ * Where this process's memory is counted: its place (/proc/self/cgroup) matched with the one mount that shows that hierarchy
+ * (/proc/self/mountinfo). Null when they don't fit: a mount kept from outside this cgroup namespace has a root of "/..", and its files
+ * are of some other group. The same for an odd path, a place outside the mount, or something mounted twice, over it or inside it.
+ */
+function place(get) {
+  const own = (get('/proc/self/cgroup').text ?? '').split('\n').filter(Boolean).map((l) => { const [id, names, ...at] = l.split(':'); return { id, names: (names ?? '').split(','), at: at.join(':') }; });
+  const v1 = own.find((l) => l.names.includes('memory'));
+  const mine = v1 ?? own.find((l) => l.id === '0' && l.names[0] === '');
+  const base = v1 ? '/sys/fs/cgroup/memory' : '/sys/fs/cgroup';
+  const mounts = (get('/proc/self/mountinfo').text ?? '').split('\n').filter(Boolean).map((l) => { const f = l.split(' '); const end = f.indexOf('-', 6); return { root: f[3], point: f[4], type: f[end + 1], options: (f[end + 3] ?? '').split(',') }; });
+  const here = mounts.filter((m) => m.point === base || m.point?.startsWith(`${base}/`));
+  const [mount] = here;
+  if (!mine || here.length !== 1 || mount.point !== base || mount.type !== (v1 ? 'cgroup' : 'cgroup2') || (v1 && !mount.options.includes('memory'))) return null;
+  if (!plain(mine.at)) return null; // and so an odd mount root never fits below
+  const top = mount.root === '/' ? '' : mount.root;
+  if (mine.at !== mount.root && !mine.at.startsWith(`${top}/`)) return null;
+  const parts = mine.at.slice(top.length).split('/').filter(Boolean);
+  const dirs = [base, ...parts.map((_, i) => `${base}/${parts.slice(0, i + 1).join('/')}`)];
+  return {
+    files: dirs.map((d) => (v1 ? [`${d}/memory.limit_in_bytes`, `${d}/memory.usage_in_bytes`] : [`${d}/memory.max`, `${d}/memory.current`])),
+    // v2 only, this process at "/" and the mount showing that same "/"; and /proc/meminfo is the kernel's, not one put over it.
+    root: own.length === 1 && !v1 && mine.at === '/' && mount.root === '/' && mounts.filter((m) => /^cgroup2?$/.test(m.type)).length === 1 && !mounts.some((m) => m.point === '/proc/meminfo'),
+  };
 }
 
 /**
@@ -52,14 +71,14 @@ function levels(own) {
  *  - ARCHIE_MACHINE_MB names the machine's size (never defaulted), and MemTotal is 95 to 100% of it (the kernel keeps a little). The
  *    measured total is the limit, never the setting. Set it only for a service known to have a machine of its own: the numbers of a
  *    shared one would look the same;
- *  - this process sits in the machine's real root cgroup: its place is "/" and the memory controller is listed there. Only the real root
- *    has the controller without a memory.max, so no limit is hidden from us;
+ *  - this process sits in the machine's real root cgroup: place says it is at the root of what is mounted, and the memory controller is
+ *    listed there. The top of a mere namespace would then have a memory.max; only the real root has the controller without one;
  *  - Node reports no limit either.
  */
-function machineBudget(env, get, own, dir, node) {
+function machineBudget(env, get, node) {
   const size = /^[1-9]\d{0,7}$/.test(env.ARCHIE_MACHINE_MB ?? '') ? Number(env.ARCHIE_MACHINE_MB) * MB : null;
-  if (!size || own?.trim() !== '0::/' || !(node === 0 || node >= NO_LIMIT)) return CLOSED;
-  if (!get(`${dir}/cgroup.controllers`).text?.trim().split(/\s+/).includes('memory')) return CLOSED;
+  if (!size || !(node === 0 || node >= NO_LIMIT)) return CLOSED;
+  if (!get('/sys/fs/cgroup/cgroup.controllers').text?.trim().split(/\s+/).includes('memory')) return CLOSED;
   const info = get('/proc/meminfo').text ?? ''; // read once, so both numbers are of the same moment
   const field = (name) => { const all = [...info.matchAll(new RegExp(`^${name}:\\s+(\\d+) kB$`, 'gm'))]; return all.length === 1 ? Number(all[0][1]) * 1024 : null; };
   const [total, available] = [field('MemTotal'), field('MemAvailable')];
@@ -69,17 +88,16 @@ function machineBudget(env, get, own, dir, node) {
 
 export function memoryBudget(env = process.env, read = (f) => readFileSync(f, 'utf8'), nodeLimit = () => process.constrainedMemory?.()) {
   // absent: there is no such file. Any other failure is not the same as "no limit".
-  const get = (f) => { try { return { text: String(read(f)) }; } catch (error) { return { absent: error?.code === 'ENOENT' }; } };
-  const dir = env.AVATAR_CGROUP_DIR || '/sys/fs/cgroup';
-  const own = get('/proc/self/cgroup').text;
-  const pairs = [...levels(own).map((at) => [`${dir}${at}/memory.max`, `${dir}${at}/memory.current`]), [`${dir}/memory/memory.limit_in_bytes`, `${dir}/memory/memory.usage_in_bytes`]];
+  const get = (f) => { try { return { text: String(read(`${env.AVATAR_FILES_ROOT ?? ''}${f}`)) }; } catch (error) { return { absent: error?.code === 'ENOENT' }; } };
+  const at = place(get);
+  if (!at) return CLOSED;
   let node;
   try { node = nodeLimit(); } catch { /* not known */ }
   const set = number(env.AVATAR_MEMORY_MB);
   const lower = Math.min(number(node) ?? Infinity, set ? set * MB : Infinity); // may tighten, never replaces a reading
   let found = null;
   let nothing = true; // not one of the files is there
-  for (const [limit, use] of pairs.map((pair) => pair.map(get))) {
+  for (const [limit, use] of at.files.map((pair) => pair.map(get))) {
     if (!limit.absent || !use.absent) nothing = false;
     if (limit.absent) continue;
     const [bytes, used] = [number(limit.text), number(use.text)];
@@ -89,7 +107,7 @@ export function memoryBudget(env = process.env, read = (f) => readFileSync(f, 'u
     if (!found || cap * ROOM - used < found.cap * ROOM - found.used) found = { cap, used };
   }
   if (found) return found;
-  const machine = nothing ? machineBudget(env, get, own, dir, node) : CLOSED;
+  const machine = nothing && at.root ? machineBudget(env, get, node) : CLOSED;
   return machine.cap ? { cap: Math.min(machine.cap, lower), used: machine.used } : CLOSED;
 }
 export function memoryRoom(budget = memoryBudget(), rss = process.memoryUsage().rss) {

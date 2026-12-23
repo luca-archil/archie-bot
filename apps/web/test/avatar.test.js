@@ -8,6 +8,8 @@ import { createServer } from 'node:http';
 import { processAvatar, ImageRefused, RUNNING, WAITING, memoryBudget, memoryRoom, DECODE_MB } from '../src/avatar.js';
 import { PIXELS_MAX } from '../src/avatar-core.js';
 
+// One line of /proc/self/mountinfo, as the kernel writes it.
+const mountinfo = ({ root = '/', point = '/sys/fs/cgroup', type = 'cgroup2', options = 'rw' } = {}) => `29 24 0:25 ${root} ${point} rw,nosuid shared:4 - ${type} ${type} ${options}\n`;
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const chunk = (type, data) => {
   const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
@@ -113,7 +115,9 @@ test('avatar: a decode starts only when its memory fits inside the service limit
   assert.equal(await processAvatar(good(), { room: () => false }).then(() => 'ok', (e) => e.code), 'no_room');
   assert.equal(await processAvatar(good(), { room: () => true }).then(() => 'ok', (e) => e.code), 'ok');
   // The limit and the use both come from the container's own files; the env can only tighten the limit; anything unread is closed.
-  const read = (map) => (f) => { if (f in map) return map[f]; throw Object.assign(new Error('none'), { code: 'ENOENT' }); };
+  const V2 = { '/proc/self/cgroup': '0::/\n', '/proc/self/mountinfo': mountinfo() };
+  const V1 = { '/proc/self/cgroup': '4:memory:/\n', '/proc/self/mountinfo': mountinfo({ point: '/sys/fs/cgroup/memory', type: 'cgroup', options: 'rw,memory' }) };
+  const read = (own, base = V2) => (f) => { const map = { ...base, ...own }; if (f in map) return map[f]; throw Object.assign(new Error('none'), { code: 'ENOENT' }); };
   const v2 = (limit, current) => ({ '/sys/fs/cgroup/memory.max': String(limit * mb), '/sys/fs/cgroup/memory.current': String(current * mb) });
   assert.deepEqual(memoryBudget({}, read({})), { cap: null, used: null });
   assert.equal(memoryRoom(memoryBudget({}, read({})), 10 * mb), false, 'nothing readable: closed');
@@ -124,8 +128,8 @@ test('avatar: a decode starts only when its memory fits inside the service limit
   assert.equal(memoryBudget({ AVATAR_MEMORY_MB: '4096' }, read(v2(2048, 900))).cap, 2048 * mb, 'the env can not raise it');
   assert.equal(memoryBudget({ AVATAR_MEMORY_MB: '1024' }, read(v2(2048, 900))).cap, 1024 * mb, 'but can lower it');
   assert.equal(memoryBudget({}, read({ '/sys/fs/cgroup/memory.max': 'max\n', '/sys/fs/cgroup/memory.current': String(900 * mb) })).cap, null, '"max" means no limit');
-  assert.deepEqual(memoryBudget({}, read({ '/sys/fs/cgroup/memory/memory.limit_in_bytes': String(2048 * mb), '/sys/fs/cgroup/memory/memory.usage_in_bytes': String(500 * mb) })), { cap: 2048 * mb, used: 500 * mb }, 'cgroup v1');
-  assert.deepEqual(memoryBudget({ AVATAR_CGROUP_DIR: '/x' }, read({ '/x/memory.max': String(1024 * mb), '/x/memory.current': String(10 * mb) })), { cap: 1024 * mb, used: 10 * mb }, 'another place');
+  assert.deepEqual(memoryBudget({}, read({ '/sys/fs/cgroup/memory/memory.limit_in_bytes': String(2048 * mb), '/sys/fs/cgroup/memory/memory.usage_in_bytes': String(500 * mb) }, V1), () => 0), { cap: 2048 * mb, used: 500 * mb }, 'cgroup v1');
+  assert.deepEqual(memoryBudget({ AVATAR_FILES_ROOT: '/x' }, read(Object.fromEntries(Object.entries({ ...V2, ...v2(1024, 10) }).map(([f, v]) => [`/x${f}`, v])), {}), () => 0), { cap: 1024 * mb, used: 10 * mb }, 'another place');
   // The container's own count includes the gateway and the worker: 2 GiB with 1200 MB in use has no room (1200 + 300 is over 70%), 600 MB in use has.
   assert.equal(memoryRoom(memoryBudget({}, read(v2(2048, 1200))), 100 * mb), false);
   assert.equal(memoryRoom(memoryBudget({}, read(v2(2048, 600))), 100 * mb), true);
@@ -138,7 +142,7 @@ const GONE = () => { throw Object.assign(new Error('none'), { code: 'ENOENT' });
 const DENIED = () => { throw Object.assign(new Error('no'), { code: 'EACCES' }); };
 const meminfo = (total, available) => `MemTotal:       ${total} kB\nMemFree:        1 kB\nMemAvailable:   ${available} kB\nSwapTotal:      0 kB\n`;
 const TOTAL = 8339853312;
-const LIVE = { '/proc/self/cgroup': '0::/\n', '/sys/fs/cgroup/cgroup.controllers': 'cpuset cpu io memory hugetlb pids\n', '/proc/meminfo': meminfo(TOTAL / 1024, 7643032) };
+const LIVE = { '/proc/self/cgroup': '0::/\n', '/proc/self/mountinfo': `22 1 0:20 / /proc rw - proc proc rw\n${mountinfo()}`, '/sys/fs/cgroup/cgroup.controllers': 'cpuset cpu io memory hugetlb pids\n', '/proc/meminfo': meminfo(TOTAL / 1024, 7643032) };
 const reader = (map) => (f) => { const v = map[f]; return v === undefined ? GONE() : typeof v === 'function' ? v() : v; };
 const budget = (files = {}, env = {}, node = () => 0) => memoryBudget({ ARCHIE_MACHINE_MB: '8192', ...env }, reader({ ...LIVE, ...files }), node);
 const CLOSED = { cap: null, used: null };
@@ -162,8 +166,17 @@ test('avatar: with no limit to read, the machine itself is the limit, only when 
 test('avatar: the machine is the limit only from its real root cgroup, with no limit hidden or reported', () => {
   for (const [why, files] of Object.entries({
     'a cgroup of its own whose files are not shown': { '/proc/self/cgroup': '0::/service/a\n' },
-    'v1 beside v2': { '/proc/self/cgroup': '4:memory:/x\n0::/\n' },
+    'v1 beside v2': { '/proc/self/cgroup': '4:cpu:/x\n0::/\n' },
+    'memory counted by v1': { '/proc/self/cgroup': '4:memory:/x\n0::/\n' },
     'its place is not known': { '/proc/self/cgroup': GONE },
+    'a mount kept from outside its namespace': { '/proc/self/mountinfo': mountinfo({ root: '/..' }) },
+    'a mount of a part of the tree': { '/proc/self/mountinfo': mountinfo({ root: '/web' }) },
+    'the mounts are not known': { '/proc/self/mountinfo': GONE },
+    'mounted twice': { '/proc/self/mountinfo': mountinfo() + mountinfo() },
+    'mounted in a second place': { '/proc/self/mountinfo': mountinfo() + mountinfo({ point: '/mnt/cgroup' }) },
+    'something mounted over a file in it': { '/proc/self/mountinfo': mountinfo() + mountinfo({ point: '/sys/fs/cgroup/memory.max', type: 'tmpfs' }) },
+    'not a cgroup mount': { '/proc/self/mountinfo': mountinfo({ type: 'tmpfs' }) },
+    'a meminfo of someone else': { '/proc/self/mountinfo': mountinfo() + mountinfo({ point: '/proc/meminfo', type: 'fuse.lxcfs' }) },
     'the cgroup files are not mounted': { '/sys/fs/cgroup/cgroup.controllers': GONE },
     'the memory controller is not listed': { '/sys/fs/cgroup/cgroup.controllers': 'cpu pids\n' },
     'a limit file that can not be read': { '/sys/fs/cgroup/memory.max': DENIED },
@@ -171,7 +184,6 @@ test('avatar: the machine is the limit only from its real root cgroup, with no l
     'a limit without its use': { '/sys/fs/cgroup/memory.max': String(4096 * MB) },
     'use without a limit': { '/sys/fs/cgroup/memory.current': String(100 * MB) },
     'a cgroup that says max': { '/sys/fs/cgroup/memory.max': 'max\n', '/sys/fs/cgroup/memory.current': String(100 * MB) },
-    'a v1 limit without its use': { '/sys/fs/cgroup/memory/memory.limit_in_bytes': String(4096 * MB) },
   })) assert.deepEqual(budget(files), CLOSED, why);
   for (const node of [() => 2048 * MB, () => undefined, () => NaN, () => -1, () => { throw new Error('x'); }]) assert.deepEqual(budget({}, {}, node), CLOSED, String(node));
   assert.equal(budget({}, {}, () => 2 ** 64).cap, TOTAL, 'Node says no limit with a huge number too');
@@ -194,7 +206,22 @@ test('avatar: a lower limit anywhere counts, and memory the gateway and worker u
   assert.deepEqual(budget({ ...inside, ...cg('/a', 4096, 500), ...cg('/a/b', 1024, 400) }), { cap: 1024 * MB, used: 400 * MB }, 'its own has the lower one');
   assert.deepEqual(budget({ ...inside, ...cg('/a/b', 4096, 400), '/sys/fs/cgroup/a/memory.max': String(1024 * MB) }), CLOSED, 'one of them has no use');
   assert.deepEqual(budget({ ...inside, ...cg('/a/b', 4096, 400), '/sys/fs/cgroup/a/memory.max': DENIED }), CLOSED, 'one of them can not be read');
-  assert.deepEqual(budget({ ...cg('', 4096, 400), ...cg('/../x', 1024, 10), '/proc/self/cgroup': '0::/../x\n' }), { cap: 4096 * MB, used: 400 * MB }, 'a place outside the root is not followed');
+// A place that can't be matched with what is mounted: the numbers there are of some other group, whatever they say.
+  for (const [why, at, root] of [['a character we do not read', '/web+decode', '/'], ['outside its namespace', '/../x', '/'], ['a deleted group', '/x (deleted)', '/'], ['a mount kept from outside', '/', '/../..'],
+    ['a mount of another part', '/b/web', '/a'], ['a name that only starts the same', '/ab', '/a']]) {
+    assert.deepEqual(budget({ ...cg('', 4096, 200), '/proc/self/cgroup': `0::${at}\n`, '/proc/self/mountinfo': mountinfo({ root }) }), CLOSED, why);
+  }
+  assert.deepEqual(budget({ ...cg('', 4096, 200), '/proc/self/mountinfo': mountinfo({ type: 'tmpfs' }) }), CLOSED, 'files that are not a cgroup');
+  // Only its own part of the tree is mounted: the mount's top is /a.
+  const part = { '/proc/self/cgroup': '0::/a/b\n', '/proc/self/mountinfo': mountinfo({ root: '/a' }) };
+  assert.deepEqual(budget({ ...part, ...cg('', 4096, 500), ...cg('/b', 1024, 400) }), { cap: 1024 * MB, used: 400 * MB });
+  // v1: the same, in the memory controller's own mount.
+  const v1 = (at, limit, used) => ({ [`/sys/fs/cgroup/memory${at}/memory.limit_in_bytes`]: `${limit}\n`, [`/sys/fs/cgroup/memory${at}/memory.usage_in_bytes`]: `${used * MB}\n` });
+  const old = { '/proc/self/cgroup': '4:memory:/web\n3:cpu,cpuacct:/web\n0::/\n', '/proc/self/mountinfo': mountinfo({ point: '/sys/fs/cgroup/memory', type: 'cgroup', options: 'rw,memory' }) + mountinfo({ point: '/sys/fs/cgroup/unified' }) };
+  assert.deepEqual(budget({ ...old, ...v1('', '9223372036854771712', 900), ...v1('/web', 512 * MB, 200) }), { cap: 512 * MB, used: 200 * MB }, "v1: its own limit, below a top that has none");
+  assert.deepEqual(budget({ ...old, ...v1('', 4096 * MB, 900), '/sys/fs/cgroup/memory/web/memory.limit_in_bytes': String(512 * MB) }), CLOSED, 'v1: a limit without its use');
+  assert.deepEqual(budget({ ...old, ...v1('', '9223372036854771712', 900) }), CLOSED, 'v1 without a limit is not the machine');
+  assert.deepEqual(budget({ ...old, ...v1('', 4096 * MB, 900), '/proc/self/mountinfo': mountinfo({ point: '/sys/fs/cgroup/memory', type: 'cgroup', options: 'rw,cpu' }) }), CLOSED, 'v1: a mount of another controller');
   assert.equal(budget(cg('', 4096, 400), {}, () => 1024 * MB).cap, 1024 * MB, 'the one Node reports');
   assert.equal(budget({}, { AVATAR_MEMORY_MB: '1024' }).cap, 1024 * MB, 'the setting lowers the machine too');
   assert.equal(budget({}, { AVATAR_MEMORY_MB: '99999' }).cap, TOTAL, 'and never raises it');

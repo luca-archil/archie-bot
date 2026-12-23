@@ -42,8 +42,12 @@ export async function startWorld({ people, machines, env: more = {} }) {
   const happened = () => watching?.();
   const base = await mkdtemp(path.join(tmpdir(), 'archie-e2e-'));
   // This machine has no service limit to read, so the picture memory check reads a stand-in: a large limit, little in use.
-  const cgroup = path.join(base, 'cgroup');
-  await mkdir(cgroup);
+  const files = path.join(base, 'machine-files');
+  const cgroup = path.join(files, 'sys/fs/cgroup');
+  await mkdir(cgroup, { recursive: true });
+  await mkdir(path.join(files, 'proc/self'), { recursive: true });
+  await writeFile(path.join(files, 'proc/self/cgroup'), '0::/\n');
+  await writeFile(path.join(files, 'proc/self/mountinfo'), '29 24 0:25 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw\n');
   await writeFile(path.join(cgroup, 'memory.max'), String(16 * 1024 ** 3));
   await writeFile(path.join(cgroup, 'memory.current'), String(100 * 1024 ** 2));
   const database = await startDatabase(happened);
@@ -60,7 +64,7 @@ export async function startWorld({ people, machines, env: more = {} }) {
   };
   // Nothing from this machine's environment goes in, so a real key here can't reach the app.
   const env = {
-    AVATAR_CGROUP_DIR: cgroup, ...(machines ? { ARCHIE_MAX_MACHINES: String(machines) } : {}), PATH: process.env.PATH, HOME: base, PORT: String(port), ARCHIE_WEB_URL: origin, DATABASE_URL: database.url,
+    AVATAR_FILES_ROOT: files, ...(machines ? { ARCHIE_MAX_MACHINES: String(machines) } : {}), PATH: process.env.PATH, HOME: base, PORT: String(port), ARCHIE_WEB_URL: origin, DATABASE_URL: database.url,
     ARCHIL_API_KEY: secrets.archil, ARCHIL_REGION: 'aws-us-east-1', ARCHIE_SANDBOX_IMAGE_ID: archil.imageId, ARCHIE_GATE_PASSED_IMAGE_ID: archil.imageId,
     SLACK_APP_ID: slack.appId, SLACK_TEAM_ID: slack.teamId, SLACK_CLIENT_ID: 'slack-client', SLACK_CLIENT_SECRET: secrets.slackClient,
     SLACK_SIGNING_SECRET: secrets.slackSigning, SLACK_BOT_TOKEN: secrets.slackBot,
