@@ -82,7 +82,62 @@ test('own app: a live connection that is another bot than the recorded one ends 
   assert.deepEqual(hopeless, ['wrong_bot']);
 });
 
-test('own app: only direct messages are heard: a server message, even one that mentions the bot, is dropped before anything is looked up', async (t) => {
+test('own app in a server: only its owner is heard, only with a mention, and nothing is looked up for anybody else', async (t) => {
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  const heard = [];
+  const asked = [];
+  let over = false;
+  const d = createDiscord({ ...fake, publicKey: undefined, live: { waitMs: 5, tickMs: 20 },
+    own: own({ hears: async (who) => { asked.push(who); return who === '1'; }, fence: async () => { if (over) throw Object.assign(new Error('fenced'), { refused: true }); } }) });
+  const stop = d.listen(async (m) => { heard.push(m); });
+  t.after(() => stop());
+  await until(fake.connected, 'connected');
+  const lookups = () => fake.calls.filter(([how, path]) => how === 'GET' && path.startsWith('/channels/')).length;
+  fake.chat('1', 'just people talking');
+  fake.chat('1', 'everybody', { mention_everyone: true });
+  fake.mention('2', 'can I use it?');
+  await until(() => asked.length, 'the stranger to be checked');
+  await new Promise((r) => { setTimeout(r, 100); });
+  assert.deepEqual([heard.length, asked, lookups()], [0, ['2'], 0], 'the owner without a mention, and a stranger with one');
+  const m = fake.mention('1', 'you there?');
+  await until(() => heard.length, 'the owner');
+  assert.deepEqual([heard[0].text, heard[0].private, heard[0].channelId, heard[0].threadId, heard[0].via, heard[0].botId, heard[0].gen], ['you there?', false, '300', m.id, 'discord:321', BOT, 1]);
+  assert.deepEqual(heard[0].react, { channelId: '300', messageId: m.id });
+  assert.ok(heard[0].dedupeKey.startsWith('discord:321:message:'));
+  over = true;
+  fake.mention('1', 'and now?');
+  await new Promise((r) => { setTimeout(r, 100); });
+  assert.deepEqual([heard.length, asked.length], [1, 2], 'an installation that is over asks and hears nothing');
+});
+
+test('own app in a server: the answer is a reply in the channel, a reply to it goes on with the same conversation, and a thread is one of its own', async (t) => {
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  const heard = [];
+  const d = createDiscord({ ...fake, publicKey: undefined, live: { waitMs: 5, tickMs: 20 }, own: own({ hears: async (who) => who === '1' }) });
+  const stop = d.listen(async (m) => { heard.push(m); });
+  t.after(() => stop());
+  await until(fake.connected, 'connected');
+  const first = fake.mention('1', 'hello');
+  await until(() => heard.length === 1, 'the first');
+  await d.reply(heard[0], 'hi');
+  const said = fake.messages.at(-1);
+  assert.deepEqual([said.channel, said.answers, said.text, said.pings], ['300', first.id, 'hi', { parse: [] }]);
+  await d.react(heard[0].react, 'thumbsup');
+  assert.deepEqual(fake.reactions.map((r) => [r.channel, r.message]), [['300', first.id]]);
+  fake.mention('1', 'and then?', { type: 19, message_reference: { message_id: said.id }, referenced_message: { id: said.id, author: { id: fake.self }, message_reference: { message_id: first.id } } });
+  await until(() => heard.length === 2, 'the reply');
+  assert.equal(heard[1].threadId, first.id);
+  fake.channels.set('301', { id: '301', type: 11, parent_id: '300' });
+  fake.mention('1', 'in here', { channel_id: '301' });
+  await until(() => heard.length === 3, 'the thread');
+  assert.deepEqual([heard[2].channelId, heard[2].threadId], ['300', '301']);
+  await d.reply(heard[2], 'yes');
+  assert.equal(fake.messages.at(-1).channel, '301');
+});
+
+test('own app: without a way to tell who its owner is nobody in a server is heard, and a group of people never is', async (t) => {
   const fake = await createFakeDiscord({ appId: '321' }).start();
   t.after(() => fake.stop());
   const heard = [];
@@ -90,8 +145,9 @@ test('own app: only direct messages are heard: a server message, even one that m
   const stop = d.listen(async (m) => { heard.push(m.text); });
   t.after(() => stop());
   await until(fake.connected, 'connected');
-  fake.chat('1', 'just people talking');
+  fake.channels.set('500', { id: '500', type: 3 });
   fake.mention('1', 'you there?');
+  fake.dmFrom('1', 'in a group', { channel_id: '500' });
   fake.dmFrom('1', 'a direct one');
   await until(() => heard.length, 'the direct message');
   await new Promise((r) => { setTimeout(r, 100); });

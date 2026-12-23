@@ -136,7 +136,7 @@ test('the profile is left alone until the owner has agreed to it', async (t) => 
   assert.deepEqual(w.profiles, []);
 });
 
-test('only the owner is heard, only in a direct message, and nothing once the installation is over', async (t) => {
+test('only the owner is heard, in a direct message or a server, and nothing once the installation is over', async (t) => {
   const w = await world();
   const heardBy = [];
   const m = manageOwnApps({ db: asService(db, 'gateway'), vault: w.vault, surfaces: w.surfaces, route: async (x) => { heardBy.push(x); return {}; }, log: () => {}, make: w.make, pollMs: 3_600_000 });
@@ -147,13 +147,18 @@ test('only the owner is heard, only in a direct message, and nothing once the in
   const mine = `9${n}`;
   await hear({ ...base, externalUserId: mine, private: true });
   await hear({ ...base, externalUserId: 'x1', private: true });
-  await hear({ ...base, externalUserId: mine, private: false }); // a server: not in this version
+  await hear({ ...base, externalUserId: mine, private: false }); // in a server
+  await hear({ ...base, externalUserId: 'x1', private: false });
   await hear({ ...base, externalUserId: mine, private: true, gen: 0 });
-  assert.equal(heardBy.length, 1);
+  await hear({ ...base, externalUserId: mine, private: false, gen: 0 });
+  assert.deepEqual(heardBy.map((x) => [x.externalUserId, x.private]), [[mine, true], [mine, false]]);
+  const { hears } = w.made[0].own; // what the app asks before it looks anything up in a server
+  assert.deepEqual([await hears(mine), await hears('x1')], [true, false]);
   // Unlinked in the database: the very next message is dropped, with no waiting for a cache to run out.
   await db.query("UPDATE bot_discord_apps SET status = 'disabled' WHERE bot_id = $1", [w.bot.id]);
   await hear({ ...base, externalUserId: mine, private: true });
-  assert.equal(heardBy.length, 1);
+  await hear({ ...base, externalUserId: mine, private: false });
+  assert.equal(heardBy.length, 2);
 });
 
 test('an app that will not start is tried again with a backoff, not at every look', async (t) => {

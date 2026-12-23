@@ -125,12 +125,13 @@ function createFakeDiscord() {
       const sent = [];
       const calls = [];
       const profiles = [];
+      const reacted = []; // { channel, message, emoji }
       const hidden = new Set(); // channels the bot cannot see
       const gone = new Set(); // messages that were deleted in the channel
       const heard = new Set(); // ids of messages in channels: Discord has no channel by such an id, until a thread is made on it
       const threads = new Map(); // a thread's id (the message it grew from) -> its channel
       const app = {
-        token, appId, botUserId, name, messages: sent, calls, profiles, rejectToken: false, rejected: 0,
+        token, appId, botUserId, name, messages: sent, reactions: reacted, calls, profiles, rejectToken: false, rejected: 0,
         threads,
         /** The person deletes a message (the one the bot was about to answer). */
         /** The bot cannot see this channel (no access). */
@@ -150,10 +151,11 @@ function createFakeDiscord() {
           return app.send({ id: String(++n), channel_id: `9${user}`, author: { id: user, username: `person${user}`, bot: false }, content, mentions: [], type: 0, timestamp: new Date().toISOString() });
         },
         /** A message in a server channel; mention: whether it names the bot (Discord only sends the words of those that do). */
-        inChannel(channel, user, content, { mention = true, guild = '400' } = {}) {
+        inChannel(channel, user, content, { mention = true, guild = '400', answering = null } = {}) { // answering: what the app said, that this is a reply to
           heard.add(String(n + 1));
           return app.send({ id: String(++n), channel_id: channel, guild_id: guild, author: { id: user, username: `person${user}`, bot: false },
-            content: mention ? `<@${botUserId}> ${content}` : content, mentions: mention ? [{ id: botUserId }] : [], type: 0, timestamp: new Date().toISOString() });
+            content: mention ? `<@${botUserId}> ${content}` : content, mentions: mention ? [{ id: botUserId }] : [], type: answering ? 19 : 0,
+            ...(answering ? { message_reference: { message_id: answering.id }, referenced_message: { id: answering.id, author: { id: botUserId, bot: true }, message_reference: { message_id: answering.reference } } } : {}), timestamp: new Date().toISOString() });
         },
         attach(ws) { live2.add(ws); ws.on('close', () => live2.delete(ws)); },
         rest(req, path2, body2) {
@@ -172,6 +174,8 @@ function createFakeDiscord() {
           const unknown = /^channels\/(\d+)\//.exec(path2);
           if (unknown && heard.has(unknown[1]) && !threads.has(unknown[1]) && !/\/threads$/.test(path2)) return { status: 404, json: { message: 'Unknown Channel', code: 10003 } };
           if (/^channels\/\d+\/typing$/.test(path2) && req.method === 'POST') return { status: 204, raw: '' };
+          const react = /^channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(path2);
+          if (react && req.method === 'PUT') { reacted.push({ channel: react[1], message: react[2], emoji: decodeURIComponent(react[3]) }); return { status: 204, raw: '' }; }
           const m = /^channels\/(\d+)\/messages(?:\/(\d+))?$/.exec(path2);
           if (!m) return null;
           const { content, message_reference: ref } = JSON.parse(body2);

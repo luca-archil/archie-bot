@@ -65,12 +65,12 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     // A saved session belongs to one installation (app and generation): a new token, or an unlink, leaves none to resume.
     if (forget) await db.query('DELETE FROM live_sessions WHERE id = $1', [sessionId(one.appId, one.version)]).catch(() => {});
   }
-  /** Only the owner is heard, and only in a direct message. Anything else is dropped with no answer at all, and so is anything for an installation that is over. */
+  const isOwner = async (row, externalUserId) => (await db.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'discord' AND workspace_id = '' AND external_user_id = $2", [row.user_id, externalUserId])).rows.length > 0;
+  /** Only the owner is heard: in a direct message, or in a server where they mention the bot. Anybody else is dropped with no answer at all, and so is anything for an installation that is over. */
   const gate = (row, entry) => async (m) => {
-    if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id || !m.private) return null;
+    if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
     try { await entry.fence(); } catch { return null; }
-    const { rows: [who] } = await db.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'discord' AND workspace_id = '' AND external_user_id = $2", [row.user_id, m.externalUserId]);
-    if (!who) return null;
+    if (!await isOwner(row, m.externalUserId)) return null;
     return hear(m);
   };
   async function open(row) {
@@ -84,7 +84,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     const mine = () => running.get(row.bot_id) === entry; // a close handler of an older connection must not touch the new one
     const surface = make({
       appId: row.app_id, botToken: token, log, fetch,
-      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence },
+      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: (externalUserId) => isOwner(row, externalUserId) },
       live: { onHopeless: () => { if (mine()) broken(row).catch((err) => log('could not mark it broken', dbError(err))); } },
     });
     surfaces[`discord:${row.app_id}`] = surface;

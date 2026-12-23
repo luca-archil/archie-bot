@@ -149,16 +149,22 @@ can't tell if it went through. In that last case, check the tool before you try 
 
 ## 8. Own Discord app for a bot (when your operator has turned it on)
 
-A bot can have its own Discord application, for direct messages from you only. Servers and channels stay with the
-shared archie bot.
+A bot can have its own Discord application. It answers only you: in direct messages, and in a server channel or thread
+when you mention it (`@itsname`). To go on with a conversation in a channel, reply to its answer with the mention left
+on; a new mention starts a new conversation. Anybody else who mentions it gets no answer.
+
+**Everyone in the channel can read its answers, and they can use what the bot knows about you**, as with the shared
+archie. Ask private things in a direct message.
 
 1. In Discord's developer portal (discord.com/developers/applications), make a **New Application**, one per bot.
    archie's own application is refused, and so is one that another bot uses.
 2. On the **Bot** tab, choose **Reset Token** and copy it. Paste it only into archie's web page, never into a chat.
-3. From the **OAuth2** URL Generator (scope `bot`; permissions View Channels, Send Messages, Read Message History and
-   Add Reactions), add the bot to your server. Turn off **Public Bot**, so nobody else can add it.
+3. From the **OAuth2** URL Generator (scope `bot`; permissions View Channels, Send Messages,
+   Send Messages in Threads, Read Message History and Add Reactions), add the bot to your server. Turn off **Public Bot**, so nobody else can add it.
 4. On archie's web page, on the bot's card, choose **Give it its own Discord app**, paste the token and **Save token**.
-5. Send the new bot a direct message in Discord.
+5. Send the new bot a direct message in Discord, or mention it in a channel it can see.
+
+The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
 
 **Back to the shared archie** on the card undoes it and deletes the stored token. To attach the app again, paste a
 token again.

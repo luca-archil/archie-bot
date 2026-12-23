@@ -73,6 +73,7 @@ function caller(botToken, fetch, fence = null) {
  * One app, on any number of servers.
  * own: { botId } when this app belongs to one bot alone: it has no commands or interactions, says no name before its words
  *   (the app's own name is the bot's), and what it hears carries botId and via, so the answer goes back through this app.
+ *   own.hears(externalUserId) says whether a person may talk to it; in a server it is asked before anything is looked up, and without it nobody there is heard.
  * @param {{ appId: string, publicKey?: string|null, botToken: string, own?: { botId: string }|null, fetch?: typeof globalThis.fetch, now?: () => number,
  *   log?: (event: string, fields?: object) => void, live?: object, typingMs?: number }} o   only the gateway needs the public key
  */
@@ -136,15 +137,21 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
   async function message(m, self) {
     if (![0, 19].includes(m.type) || !m.author?.id || m.author.bot || m.webhook_id) return null;
     const dmed = !m.guild_id;
-    if (own && !dmed) return null; // an own app answers direct messages only, and looks nothing up for anything else
     if (!dmed && !m.mentions?.some((u) => u.id === self)) return null;
+    // An own app in a server hears its owner only. Asked first, so that nobody else there can make it call Discord.
+    if (own && !dmed) {
+      try { await own.fence(); } catch { return null; }
+      if (!await own.hears?.(m.author.id)) return null;
+    }
+    const alone = dmed && await oneToOne(m.channel_id);
+    if (own && dmed && !alone) return null; // a group of people is neither a server nor a direct message
     const parent = dmed ? null : await parentOf(m.channel_id);
     // Inline in a channel, a conversation is the message that began it: our answers reply to it, so a person who replies to
     // one of them (Discord shows the message they answer) goes on in the same conversation.
     const answered = m.referenced_message;
     const root = !dmed && !parent && answered?.author?.id === self && typeof answered.message_reference?.message_id === 'string' ? answered.message_reference.message_id : null;
     return {
-      kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: dmed && await oneToOne(m.channel_id),
+      kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: alone,
       ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}),
       react: { channelId: m.channel_id, messageId: m.id },
       ...(m.message_reference ? { inReply: true } : {}),
