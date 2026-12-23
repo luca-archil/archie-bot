@@ -3,7 +3,7 @@
 // Every test gets its own schema (archie_test_<random>) on the search path and drops only that
 // schema when it closes, so the public schema and its migration ledger are never touched.
 import { randomBytes } from 'node:crypto';
-import { connect } from '@archie/db';
+import { connect, RUNTIME_ROLES } from '@archie/db';
 
 export async function openTestDb() {
   const url = process.env.TEST_DATABASE_URL;
@@ -44,6 +44,12 @@ export async function openTestDb() {
       }
     },
   };
+}
+
+/** The same database as one program has it: every statement runs under its role, so a right it lacks fails the test. */
+export function asService(db, service) {
+  const transaction = (fn) => db.transaction(async (tx) => { await tx.query(`SET LOCAL ROLE ${RUNTIME_ROLES[service]}`); return fn(tx); });
+  return { query: (sql, params) => transaction((tx) => tx.query(sql, params)), transaction };
 }
 
 export async function tableNames(db) {

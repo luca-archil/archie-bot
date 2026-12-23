@@ -19,7 +19,7 @@ import { createOnboarding } from '@archie/web';
 import { createWorker } from '@archie/worker';
 import { STEPS } from '../src/steps/index.js';
 import { withoutRealFetch } from './no-real-fetch.js';
-import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -27,6 +27,12 @@ const until = async (ok, what = 'that') => { for (let i = 0; i < 500; i++) { con
 
 let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
+/** The database with the gateway's rights. A test that puts its own db.query in place (a database that is away) is still heard. */
+const gatewayDb = () => {
+  const { query } = db;
+  const own = asService(db, 'gateway');
+  return { ...own, query: (...a) => (db.query === query ? own.query(...a) : db.query(...a)) };
+};
 after(() => db.close());
 
 /** @param {{ bot?: (x: { text: string, resume: string|null, say: (t: string) => void }) => Promise<object|void>, botsOn?: boolean }} [o] */
@@ -59,7 +65,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
   const { provisioner, onboarding } = process();
   const surfaces = on === 'slack' ? { slack: createSlack({ ...fake, fetch: fake.fetch, statusMs: 20 }) } : { discord: createDiscord({ ...fake, typingMs: 20, live: { waitMs: 5 } }) };
   const origin = 'https://archie.example.com';
-  const route = createRouter({ db, surfaces, origin, botsOn, allowed: () => true });
+  const route = createRouter({ db: gatewayDb(), surfaces, origin, botsOn, allowed: () => true });
   const gateway = createGateway(loadConfig({}), { surfaces, route, log });
   gateway.listen(0, '127.0.0.1');
   await once(gateway, 'listening');

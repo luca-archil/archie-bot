@@ -2,15 +2,17 @@
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
+import { RUNTIME_ROLES, RUNTIME_WRITES, RUNTIME_ROUTINES, GATEWAY_READS, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, listMigrations, migrateUp, migrateDown, applyRuntimeLayout, connectRuntime, requireRuntimeLogin } from '@archie/db';
 import { tokenName } from '@archie/discord';
 import { createConnectLink } from '../../apps/web/src/access.js';
-import { openTestDb } from '../../packages/db/test/helpers.js';
+import { createApprovals } from '@archie/connectors';
+import { createTriggerStore } from '@archie/triggers';
+import { asService, openTestDb } from '../../packages/db/test/helpers.js';
 
 const migrated = async () => { const db = await openTestDb(); await migrateUp(db); return db; };
 
 const routines = async (db) => Object.fromEntries((await db.query(`SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS def, p.proacl::text AS acl
-  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%') ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
+  FROM pg_proc p WHERE p.pronamespace = current_schema()::regnamespace AND (p.proname LIKE 'discord\\_%' OR p.proname LIKE 'account\\_deletion\\_%' OR p.proname = 'tool_approval_press') ORDER BY 1`)).rows.map((r) => [r.name, [r.def, r.acl]]));
 
 /** What each program may do: every table, column and routine right in this schema. */
 const rights = async (db) => (await db.query(`SELECT r.rolname, c.relname AS name, a.privilege_type AS may FROM pg_class c, aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
@@ -18,10 +20,11 @@ const rights = async (db) => (await db.query(`SELECT r.rolname, c.relname AS nam
   UNION ALL SELECT r.rolname, c.relname || '.' || t.attname, a.privilege_type FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid, aclexplode(t.attacl) a JOIN pg_roles r ON r.oid = a.grantee
     WHERE c.relnamespace = current_schema()::regnamespace AND r.rolname = ANY($1) ORDER BY 1, 2, 3`, [Object.values(RUNTIME_ROLES)])).rows;
 
-test('the migrations leave exactly the routines and the layout that runtime.js builds; undoing 0027 leaves those of 0026, and undoing 0026 those of 0025', async () => {
-  const file = readFileSync('packages/db/migrations/0027_account_deletion_authority.up.sql', 'utf8');
-  assert.ok(file.endsWith(runtimeLayoutSql()), 'the layout 0027 applies is the one runtime.js builds');
-  assert.ok(file.includes(accountDeletionGuardSql()), 'and so are the guards');
+test('the migrations leave exactly the routines and the layout that runtime.js builds; undoing 0028 leaves those of 0027, and so on back to 0025', async () => {
+  const file = readFileSync('packages/db/migrations/0028_gateway_named_reads.up.sql', 'utf8');
+  assert.ok(file.endsWith(runtimeLayoutSql()), 'the layout 0028 applies is the one runtime.js builds');
+  const file27 = readFileSync('packages/db/migrations/0027_account_deletion_authority.up.sql', 'utf8');
+  assert.ok(file27.includes(accountDeletionGuardSql()), 'and so are the guards of 0027');
   const db = await openTestDb();
   try {
     await migrateUp(db);
@@ -34,9 +37,14 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const migratedTo = await routines(db);
     assert.equal(Object.keys(migratedTo).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const rebuild = async (sql) => { await db.exec(`DROP FUNCTION ${Object.keys(await routines(db)).join(', ')}`); await db.exec(sql); return routines(db); };
-    assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${runtimeLayoutSql()}`), migratedTo);
+    assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${toolApprovalPressSql()}\n${runtimeLayoutSql()}`), migratedTo);
     const migratedRights = await rights(db);
-    await migrateDown(db, { steps: later });
+    await migrateDown(db, { steps: later - 1 });
+    const [at27, rights27] = [await routines(db), await rights(db)];
+    assert.ok(rights27.some((r) => r.rolname === RUNTIME_ROLES.gateway && r.name === 'relay_grants' && r.may === 'SELECT'), 'the image before gets back the reads it had');
+    await db.exec(file27.slice(file27.indexOf('DO $layout$')));
+    assert.deepEqual([await routines(db), await rights(db)], [at27, rights27], 'undoing 0028 leaves the rights of 0027');
+    await migrateDown(db, { steps: 1 });
     assert.deepEqual(await guards(), [], 'the old image writes the chores itself again');
     const [at26, rights26] = [await routines(db), await rights(db)];
     assert.ok(rights26.some((r) => r.rolname === RUNTIME_ROLES.worker && r.name === 'users' && r.may === 'DELETE'), 'the old image gets back what it had');
@@ -51,6 +59,107 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     assert.deepEqual(await routines(db), migratedTo);
     assert.deepEqual(await rights(db), migratedRights);
     assert.deepEqual(await guards(), guarded);
+  } finally { await db.close(); }
+});
+
+/** table -> the columns of it a role can really read, however it got the right (its own, PUBLIC's, a column's or the table's). */
+const readable = async (db, role) => {
+  const { rows } = await db.query(`SELECT c.relname AS t, array_agg(a.attname::text ORDER BY a.attname) FILTER (WHERE has_column_privilege($1, c.oid, a.attnum, 'SELECT')) AS cols, count(*)::int AS n
+    FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+    WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f') GROUP BY 1`, [role]);
+  return Object.fromEntries(rows.filter((r) => r.cols).map((r) => [r.t, r.cols.length === r.n ? '*' : r.cols]));
+};
+// '*' above when it can read every column there is.
+const named = async (db) => Object.fromEntries(await Promise.all(Object.entries(GATEWAY_READS).map(async ([t, cols]) => {
+  const { rows } = await db.query('SELECT attname::text AS c FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped', [t]);
+  return [t, cols.length === rows.length ? '*' : [...cols].sort()];
+})));
+
+test('the gateway reads the tables and columns on its list and nothing else; a new table or column is not readable, whatever new tables would be given', async () => {
+  const db = await migrated();
+  const role = RUNTIME_ROLES.gateway;
+  try {
+    assert.deepEqual(await readable(db, role), await named(db));
+    // Said here, not read from the list under test.
+    for (const table of ['tool_approvals', 'relay_grants', 'connections', 'bot_connections', 'connection_secrets', 'discord_secrets', 'discord_unlinks', 'gateway_copy_ack', 'web_sessions', 'oauth_states', 'usage_events', 'chores', 'schema_migrations',
+      ...(await db.query("SELECT relname FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relkind = 'r' AND relname LIKE 'slack\\_managed\\_%'")).rows.map((r) => r.relname)]) {
+      await denied(as(db, 'gateway', (tx) => tx.query(`SELECT count(*) FROM ${table}`)));
+    }
+    for (const [table, column] of [['connect_links', 'token_hash'], ['connect_links', 'external_user_id'], ['runs', 'event'], ['runs', 'error'], ['users', 'display_name'], ['users', 'profile_disk_id'], ['bot_discord_apps', 'app_name'], ['bots', 'home_channel']]) {
+      await db.query(`SELECT ${column} FROM ${table}`); // it exists
+      await denied(as(db, 'gateway', (tx) => tx.query(`SELECT ${column} FROM ${table}`)));
+    }
+    await db.exec("CREATE TABLE brand_new (id int, secret text); INSERT INTO brand_new VALUES (1, 'x')");
+    for (const table of Object.keys(GATEWAY_READS)) { // a column that comes later, on every table of the list
+      await db.exec(`ALTER TABLE ${table} ADD COLUMN brand_new text`);
+      await denied(as(db, 'gateway', (tx) => tx.query(`SELECT brand_new FROM ${table}`)), table);
+      await denied(as(db, 'gateway', (tx) => tx.query(`SELECT * FROM ${table}`)), table);
+    }
+    // Schedules are still made and changed, by a routine that names its columns.
+    const { user, bot } = await owner(db);
+    const store = createTriggerStore(asService(db, 'gateway'));
+    const made = await store.create(user, bot, 'schedule', { when: 'every 3h', prompt: 'look' });
+    assert.equal((await store.pause(user, 'schedule', made.id)).enabled, false);
+    assert.equal((await store.resume(user, 'schedule', made.id)).enabled, true);
+    assert.equal(await store.remove(user, 'schedule', made.id), true);
+    await denied(as(db, 'gateway', (tx) => tx.query('SELECT id FROM brand_new')));
+
+    // A database where everything was open: the wide reads of before, a right of PUBLIC, one on a column, and defaults for tables to come.
+    await db.exec(`GRANT SELECT ON ALL TABLES IN SCHEMA ${db.schema} TO ${role}; GRANT SELECT ON brand_new TO PUBLIC; GRANT SELECT (token_hash) ON connect_links TO ${role};
+      ALTER DEFAULT PRIVILEGES IN SCHEMA ${db.schema} GRANT SELECT ON TABLES TO ${role}, PUBLIC`);
+    await db.exec('CREATE TABLE opened (id int)');
+    await as(db, 'gateway', (tx) => tx.query('SELECT id FROM opened'));
+    await applyRuntimeLayout(db);
+    await db.exec('CREATE TABLE newer (id int)');
+    assert.deepEqual(await readable(db, role), await named(db));
+  } finally { await db.close(); }
+});
+
+test('undoing 0028 gives the gateway its earlier reads back, and doing it again ends them', async () => {
+  const db = await migrated();
+  const role = RUNTIME_ROLES.gateway;
+  try {
+    const wakes = async () => (await db.query("SELECT prosrc FROM pg_proc WHERE proname = 'change_wake_trigger' AND pronamespace = current_schema()::regnamespace")).rows[0].prosrc;
+    const first = readFileSync(new URL('../../packages/db/migrations/0006_wakes.up.sql', import.meta.url), 'utf8');
+    const [now, routine] = [await readable(db, role), await wakes()];
+    assert.doesNotMatch(routine, /\.\*|RETURNING \*|ROWTYPE/);
+    await migrateDown(db, { steps: (await listMigrations()).filter((m) => m.version >= '0028').length });
+    const before = await readable(db, role);
+    assert.equal(before.tool_approvals, '*');
+    assert.equal(before.web_sessions, undefined);
+    assert.ok(first.includes(await wakes()), 'the wake routine is the one of 0006 again');
+    await migrateUp(db);
+    assert.equal(await wakes(), routine);
+    assert.deepEqual(await readable(db, role), now);
+  } finally { await db.close(); }
+});
+
+test('the gateway decides an approval only by the owner\'s press on its card, and can neither read nor write one', async () => {
+  const db = await migrated();
+  try {
+    const { user, bot } = await owner(db);
+    const one = async (sql, params) => (await db.query(sql, params)).rows[0];
+    await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'U1')", [user]);
+    const dm = await one("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) VALUES ($1, 'slack', 'T1', 'U1', 'D1', 'A1') RETURNING verif", [user]);
+    const run = await one("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'message', '{}') RETURNING id", [user, bot]);
+    const conn = await one("INSERT INTO connections (user_id, provider, secret_ref, url, name, host, auth) VALUES ($1, 'mcp:x', 'r', 'https://x.example', 'x', 'x.example', 'none') RETURNING id", [user]);
+    const asked = await one(`INSERT INTO tool_approvals (user_id, bot_id, run_id, connection_id, tool, args_json, digest, expires_at, card_surface, card_workspace, card_actor, card_dm, card_ref)
+      VALUES ($1, $2, $3, $4, 't', '{"private":1}', 'd', now() + interval '1 hour', 'slack', 'T1', 'U1', $5, '{"channelId":"D1","messageId":"M1"}') RETURNING id`, [user, bot, run.id, conn.id, dm.verif]);
+    const approvals = createApprovals({ db: asService(db, 'gateway') });
+    const press = { userId: user, id: asked.id, yes: true, message: { channelId: 'D1', messageId: 'M1' }, surface: 'slack', workspaceId: 'T1', actor: 'U1' };
+    for (const wrong of [{ userId: crypto.randomUUID() }, { actor: 'U2' }, { workspaceId: 'T2' }, { surface: 'discord' }, { message: { channelId: 'D1', messageId: 'M2' } }, { message: { channelId: 'D2', messageId: 'M1' } }, { message: null }]) {
+      assert.equal(await approvals.decide({ ...press, ...wrong }), null, JSON.stringify(wrong));
+    }
+    const status = async () => (await one('SELECT status FROM tool_approvals WHERE id = $1', [asked.id])).status;
+    await db.query('UPDATE owner_dms SET verif = gen_random_uuid()');
+    assert.equal(await approvals.decide(press), 'over', 'the direct message is not the one the card went to any more');
+    assert.equal(await status(), 'pending');
+    await db.query('UPDATE owner_dms SET verif = $1', [dm.verif]);
+    for (const sql of ["UPDATE tool_approvals SET status = 'approved'", 'UPDATE relay_grants SET revoked_at = now()', 'SELECT args_json FROM tool_approvals', 'SELECT id FROM relay_grants']) await denied(as(db, 'gateway', (tx) => tx.query(sql)));
+    assert.equal(await approvals.decide(press), 'approved');
+    assert.equal(await approvals.decide({ ...press, yes: false }), 'approved', 'the first answer counts');
+    assert.equal(await status(), 'approved');
+    for (const service of ['web', 'worker']) await denied(createApprovals({ db: asService(db, service) }).decide(press));
   } finally { await db.close(); }
 });
 
