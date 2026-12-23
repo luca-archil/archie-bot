@@ -45,9 +45,6 @@ function saysProgramLogins(bytes) {
   try { return JSON.parse(Buffer.from(bytes).toString('utf8')).logins === 'program'; } catch { return false; }
 }
 
-/** Whether the started image says that its environment has no ARCHIE_DISCORD_KEY. One that doesn't say is not taken as absent. */
-const saysNoDiscordKey = (marker) => marker.discordKey === 'absent';
-
 export function checkPreMigrationMarker(bytes, release, settings) {
   const marker = JSON.parse(Buffer.from(bytes).toString('utf8'));
   if (marker?.release !== release || !Array.isArray(marker.pending)) throw new Error('Pre-migration marker is not this release\'s');
@@ -62,7 +59,11 @@ export function checkPreMigrationMarker(bytes, release, settings) {
 const safeTime = (at) => typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(at) ? at : null;
 const revision = (id, phase) => createHash('sha256').update(id).update(':').update(phase).digest('hex');
 // attempt: only for the image of a first switch to a database login per program, for as long as that image is the recorded one.
-const command = (entry, build, attempt) => ['node', 'deploy/release.js', entry, build, ...(attempt === undefined ? [] : [attempt])];
+// keyless: only for an image step that must find no Discord key, for as long as its image is the recorded one and the key's step was not
+// started. Every start with it stops before it touches anything if the key is there (release.js).
+const command = (entry, build, { attempt, keyless } = {}) => ['node', 'deploy/release.js', entry, build,
+  ...(attempt === undefined ? [] : [attempt]), ...(keyless === undefined ? [] : [`no-discord-key:${keyless}`])];
+const recordedLaunch = (value) => ({ attempt: value.launchAttempt, keyless: value.keylessLaunch });
 // Nothing listens on this port: a rehearsed clean-up fails the way an unreachable database does (rehearseFailure: cleanup-unreachable).
 const UNREACHABLE = 'postgresql://nobody@127.0.0.1:1/none';
 const imageRef = (source) => {
@@ -110,10 +111,11 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   const getService = (value, key) => resources.getService(key, value[key]);
   const newDisk = async (key) => (await resources.createDisk(key, { ...DISK_OWNER, mode: 0o700 })).id;
   const newDatabase = async (key) => (await resources.createDatabase(key)).id;
-  async function ready(value, key, image, entry, phase, attempt) {
+  async function ready(value, key, image, entry, phase, launch = {}, stopped) {
     const build = revision(image, phase);
     const service = await getService(value, key);
-    if (service.imageId !== image || service.command?.join(' ') !== command(entry, build, attempt).join(' ') || !await checkHealth(endpoint(service), build)) {
+    if (service.imageId !== image || service.command?.join(' ') !== command(entry, build, launch).join(' ')
+      || !await checkHealth(endpoint(service), build, { keyless: launch.keyless, stopped })) {
       throw new Error('Expected revision did not become healthy');
     }
     return endpoint(service);
@@ -232,8 +234,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       failure.fallback = fallback;
     }
     try {
-      await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app'), value.launchAttempt) });
-      if (await ready(value, 'app', value.image, 'start', 'app', value.launchAttempt) !== origin) throw new Error('Rollback service address changed');
+      await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app'), recordedLaunch(value)) });
+      if (await ready(value, 'app', value.image, 'start', 'app', recordedLaunch(value)) !== origin) throw new Error('Rollback service address changed');
     } catch (error) { throw fallback && error && typeof error === 'object' ? Object.assign(error, { fallback: { ...fallback, restored: false } }) : error; }
     if (fallback) fallback.restored = true;
     if (fallback?.complete && value.loginSwitch.rehearsal === 'after-ready') {
@@ -250,6 +252,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     resources.finishImage(false);
     delete value.replacementImage;
     delete value.replacementSource;
+    delete value.replacementLaunch;
     if (!await seal()) {
       if (fallback) Object.assign(fallback, fallback.complete ? { complete: false, reason: 'RECORD_WRITE' } : {});
       else throw new Error('The old image was restored, but the record could not be written');
@@ -321,29 +324,40 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       await record.write(value);
     }
     const attempt = value.loginSwitch?.attempt;
+    // Own Discord apps open with ARCHIE_DISCORD_KEY, so it goes in by its own signed step, only after a release is accepted without it.
+    // Archil's reads don't return a service's environment, so the image is started in a way that refuses the key and says, in the answer that
+    // shows it healthy, that this very launch has none. Once the key's step was started, it may be there.
+    const wantsNoKey = releaseRevision !== undefined && value.discordKey === undefined;
+    if (wantsNoKey && value.replacementLaunch === undefined) {
+      value.replacementLaunch = randomBytes(16).toString('hex');
+      await record.write(value);
+    }
+    const launch = { attempt, keyless: wantsNoKey ? value.replacementLaunch : undefined };
+    const start = command('start', revision(value.replacementImage, 'app'), launch);
     // The new image backs up and migrates its own database when it starts (pre-migration-backup.js, migrate-on-start.js). Here we
     // only read the backup's marker on the data disk, never the dump. The operator's own connection is for a first switch's logins only.
     // Each step names itself, so a rollback says where the update stopped; the step code is all the CLI prints.
     let step = 'UPDATE_APP';
     let failure;
     try {
-      if (app.imageId !== value.replacementImage) await resources.updateApp({
-        imageId: value.replacementImage, command: command('start', revision(value.replacementImage, 'app'), attempt),
-      });
+      if (app.imageId !== value.replacementImage || app.command?.join(' ') !== start.join(' ')) await resources.updateApp({ imageId: value.replacementImage, command: start });
       step = 'READY_TIMEOUT';
-      const address = await ready(value, 'app', value.replacementImage, 'start', 'app', attempt);
+      // A start that found the key says so in the day log, with this launch's id. That line can only end the wait, never accept anything.
+      const stopped = wantsNoKey ? async () => {
+        const log = await optional(data, `logs/${new Date().toISOString().slice(0, 10)}.log`).catch(() => null);
+        if (!log || !Buffer.from(log).includes(`(DISCORD_KEY_PRESENT ${launch.keyless})`)) return false;
+        step = 'DISCORD_KEY_PRESENT';
+        return true;
+      } : undefined;
+      const address = await ready(value, 'app', value.replacementImage, 'start', 'app', launch, stopped);
       step = 'ADDRESS';
       if (address !== origin) throw new Error('Service address changed');
       step = 'MARKER_MISSING';
       const marker = await data.getObject(preMigrationMarkerKey(revision(value.replacementImage, 'app')));
       step = 'MARKER_INVALID';
-      const checked = checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'), releaseRevision === undefined ? undefined : releaseSettings);
+      checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'), releaseRevision === undefined ? undefined : releaseSettings);
       step = 'LOGINS_MISSING';
       if (!saysProgramLogins(marker)) throw new Error('The image does not give each program its own database login');
-      // Own Discord apps open with this key, so it goes in by its own signed step, only after a release is accepted without it. Archil's
-      // reads don't return a service's environment: the image is the only one that can say. Once that step was started, it may be there.
-      step = 'DISCORD_KEY_PRESENT';
-      if (releaseRevision !== undefined && value.discordKey === undefined && !saysNoDiscordKey(checked)) throw new Error('The service has ARCHIE_DISCORD_KEY, or the image does not say');
       let confirmed;
       if (first) {
         step = 'LOGINS_UNUSED';
@@ -366,7 +380,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     value.image = value.replacementImage;
     value.programLogins = value.image;
     // Recorded in the same write as the image: from here on a failed update goes back to this one, and the key's step may follow.
-    if (releaseRevision !== undefined && value.discordKey === undefined) value.withoutDiscordKey = value.image; else delete value.withoutDiscordKey;
+    if (wantsNoKey) value.withoutDiscordKey = value.image; else delete value.withoutDiscordKey;
+    if (wantsNoKey) value.keylessLaunch = launch.keyless; else delete value.keylessLaunch;
+    delete value.replacementLaunch;
     // A restart of this image keeps its command, so the attempt stays with it until another image is recorded.
     if (first) value.launchAttempt = attempt; else delete value.launchAttempt;
     delete value.loginSwitch;
@@ -418,10 +434,11 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (discordKeyStep) {
       value.discordKey = { state: 'started', image: value.image };
       delete value.withoutDiscordKey;
+      delete value.keylessLaunch; // its command would refuse the key
       await record.write(value);
     }
     await resources.setAppSecrets(secrets, { discordKey });
-    if (await ready(value, 'app', value.image, 'start', 'app', value.launchAttempt) !== origin) throw new Error('Service address changed');
+    if (await ready(value, 'app', value.image, 'start', 'app', recordedLaunch(value)) !== origin) throw new Error('Service address changed');
     if (discordKeyStep) {
       value.discordKey = { ...value.discordKey, state: 'set' };
       await record.write(value);
@@ -495,6 +512,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     resources.finishImage(false);
     delete value.replacementImage;
     delete value.replacementSource;
+    delete value.replacementLaunch;
     value.clearedPending = [...(Array.isArray(value.clearedPending) ? value.clearedPending : []), evidence];
     await record.write(value);
     return { cleared: evidence };

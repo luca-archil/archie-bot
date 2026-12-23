@@ -10,13 +10,19 @@ export const HEALTH_MARGIN_MS = 90_000;
 // The pre-migration backup runs first and the programs' database logins are made last, each inside its own bound.
 export const HEALTH_WINDOW_MS = PRE_MIGRATION_WORST_CASE_MS + MIGRATION_WORST_CASE_MS + LOGIN_WORST_CASE_MS + HEALTH_MARGIN_MS;
 
-export async function checkHealth(origin, build, { fetchHealth = fetch, sleep = delay, now = Date.now, windowMs = HEALTH_WINDOW_MS } = {}) {
+// keyless: the launch id of an image step that must have no Discord key (archil.js update). The launcher that serves says both, in this answer.
+// stopped: asked now and then while there is no such answer; true ends the wait, because that start will never serve.
+export async function checkHealth(origin, build, { keyless, stopped, fetchHealth = fetch, sleep = delay, now = Date.now, windowMs = HEALTH_WINDOW_MS } = {}) {
   const deadline = now() + windowMs;
+  const says = (headers) => headers.get('x-archie-release') === build
+    && (keyless === undefined || (headers.get('x-archie-launch') === keyless && headers.get('x-archie-discord-key') === 'absent'));
+  let tries = 0;
   do {
     try {
       const response = await fetchHealth(`${origin}/healthz`, { redirect: 'error', signal: AbortSignal.timeout(4000) });
-      if (response.ok && response.headers.get('x-archie-release') === build && (await response.json()).ok === true) return true;
+      if (response.ok && says(response.headers) && (await response.json()).ok === true) return true;
     } catch { /* give the new service time to wake and migrate */ }
+    if (stopped && ++tries % 5 === 0 && await stopped()) return false;
     await sleep(2000);
   } while (now() < deadline);
   return false;

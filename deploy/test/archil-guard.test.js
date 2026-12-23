@@ -471,7 +471,7 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
       async readFile(id, key) {
         read.push([id, key]);
         const app = [...f.services.values()].find(({ name }) => name === f.names.app);
-        return Buffer.from(JSON.stringify({ release: app.command[3], pending: ['0042'], dump: true, dumpBytes: 4096, vault: true, logins: 'program', discordKey: 'absent' }));
+        return Buffer.from(JSON.stringify({ release: app.command[3], pending: ['0042'], dump: true, dumpBytes: 4096, vault: true, logins: 'program' }));
       },
     } });
   const read = [];
@@ -1403,6 +1403,31 @@ test('discord secrets: typed with the Slack set only when Discord is on, each ch
   const plan = hostingPlan({ action: 'secrets', cfg: both, state: { configured: true }, recordFile: '/private/live.json', revision: 'fixture' });
   assert.ok(Object.values(plan).join(' ').includes('DISCORD_BOT_TOKEN, DISCORD_CLIENT_SECRET on '));
   assert.ok(!JSON.stringify(plan).includes('ARCHIE_DISCORD_KEY'));
+});
+
+test('the start command keeps the refusal of the Discord key through a secrets update, and loses it only with the key', async () => {
+  const live = discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' });
+  const f = fixture(live);
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  const { deployment } = f.deployment().guard;
+  const [attempt, keyless] = ['a'.repeat(32), `no-discord-key:${'b'.repeat(32)}`];
+  const plain = app.command;
+  const start = (...more) => deployment.updateApp({ imageId: app.imageId, command: [...plain, ...more] });
+  for (const more of [[keyless, attempt], [keyless, keyless], [attempt, attempt], [`${attempt} ${keyless}`], ['no-discord-key:'], [`${keyless}0`], [attempt, keyless, 'x'], [[keyless]], [undefined]]) {
+    await assert.rejects(start(...more), { reason: 'RECORD_MISMATCH' }, JSON.stringify(more));
+  }
+  const secrets = {
+    ARCHIL_API_KEY: `key-${'r'.repeat(40)}`, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64'), SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16),
+    SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture', DISCORD_BOT_TOKEN: DISCORD.botToken, DISCORD_CLIENT_SECRET: DISCORD.clientSecret,
+  };
+  for (const more of [[keyless], [attempt, keyless]]) {
+    await start(...more);
+    await deployment.setAppSecrets(secrets);
+    assert.deepEqual(app.command, [...plain, ...more]);
+    await deployment.setAppSecrets({ ...secrets, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') }, { discordKey: true });
+    assert.deepEqual(app.command, [...plain, ...more.filter((part) => part !== keyless)]);
+  }
 });
 
 test('the Discord key has an action of its own, planned only for a recorded release that may have it', () => {

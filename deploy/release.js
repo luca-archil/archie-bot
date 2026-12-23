@@ -4,10 +4,17 @@ process.on('SIGUSR1', () => {});
 // Identifies the running process independently of the provider's service metadata.
 // ARCHIE_RELEASE_PREP is only ever set by this file, for the one step that runs as the worker's user (see below).
 const prep = process.env.ARCHIE_RELEASE_PREP !== undefined;
-const [entry, release, attempt, ...others] = prep ? process.env.ARCHIE_RELEASE_PREP.split(' ') : process.argv.slice(2);
+const args = prep ? process.env.ARCHIE_RELEASE_PREP.split(' ') : process.argv.slice(2);
+// no-discord-key:<launch id>, last, on an app: the operator's image step (archil.js update). This process must have no ARCHIE_DISCORD_KEY.
+const keyless = !prep && args[0] === 'start' ? /^no-discord-key:([a-f0-9]{32})$/.exec(args.at(-1))?.[1] : undefined;
+if (keyless) args.pop();
+const [entry, release, attempt, ...others] = args;
 // attempt: the operator's id of a first switch to a login per program (switch-logins.js); a start outside one has none.
 if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry) || others.length
   || (attempt !== undefined && (entry !== 'start' || !/^[a-f0-9]{32}$/.test(attempt)))) throw new Error('Invalid release command');
+// Before anything else, the backup and migrations included: the key opens the users' own Discord apps and goes in by a step of its own, so
+// a start of the image step that finds it, even empty, does nothing. The operator waits for this line with its launch id.
+if (keyless && process.env.ARCHIE_DISCORD_KEY !== undefined) throw await stoppedEarly(`DISCORD_KEY_PRESENT ${keyless}`);
 // The release's own settings (deploy/live-settings.json, in the image), before anything reads the environment. A start with no file, a
 // file that is not complete and valid, or a probe stops; only a rehearsal that says ARCHIE_SETTINGS=env keeps its own environment.
 if (!prep && entry === 'start') {
@@ -111,8 +118,7 @@ if (entry === 'start') {
     };
     const steps = async () => {
     try {
-      await preMigrationBackup({ databaseUrl: process.env.DATABASE_URL, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, dumpMajor, log,
-        discordKey: process.env.ARCHIE_DISCORD_KEY === undefined ? 'absent' : 'present' });
+      await preMigrationBackup({ databaseUrl: process.env.DATABASE_URL, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, dumpMajor, log });
     } catch (error) {
       throw await stopped('backup', error, 'Pre-migration backup failed');
     }
@@ -172,7 +178,10 @@ if (entry === 'start') {
   const service = start({ logins });
   for (const name of Object.keys(logins)) delete logins[name]; // each program has its own now; nothing here needs them
   service.server.prependListener('request', (req, res) => {
-    if (req.url === '/healthz') res.setHeader('x-archie-release', release);
+    if (req.url !== '/healthz') return;
+    res.setHeader('x-archie-release', release);
+    // This process checked it above, and its answer is its own: no program is asked, and none can write it.
+    if (keyless) { res.setHeader('x-archie-launch', keyless); res.setHeader('x-archie-discord-key', 'absent'); }
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, service.stop);
   process.exitCode = await service.done;

@@ -26,7 +26,7 @@ async function fixture(t, { applied = ['0001', '0002'], vault = '{"k":"sealed"}'
   const calls = [];
   const run = (over = {}) => preMigrationBackup({
     databaseUrl: 'postgres://archie:pw-secret@db.example.com:5432/archie?sslmode=verify-full', dataPath, vaultPath,
-    release: release('a'), discordKey: 'absent', log: () => {},
+    release: release('a'), log: () => {},
     connect: async () => { calls.push('connect'); return { close: async () => { calls.push('close'); } }; },
     appliedVersions: async () => applied,
     listMigrations: async () => MIGRATIONS,
@@ -115,31 +115,6 @@ test('after part of the migrations, the backup from before the first one stays t
   await run('again');
   assert.equal(await dumpAt(f), 'again');
   assert.ok(!(await readdir(join(f.backups, preMigrationFolder(release('a'))))).includes('retry'));
-});
-
-test('every start says afresh whether it has the Discord key, and the rest of a marker that stays is unchanged', async (t) => {
-  const f = await fixture(t);
-  const folder = join(f.backups, preMigrationFolder(release('a')));
-  const read = async () => JSON.parse(await readFile(join(folder, 'complete.json'), 'utf8'));
-  const marker = await f.run({ discordKey: 'present' });
-  assert.equal(marker.discordKey, 'present');
-  const migrated = { appliedVersions: async () => ['0001', '0002', '0003'] };
-  for (const discordKey of ['absent', 'present', 'absent']) {
-    assert.deepEqual(await f.run({ ...migrated, discordKey }), { ...marker, discordKey });
-    assert.deepEqual(await read(), { ...marker, discordKey });
-    assert.equal((await stat(join(folder, 'complete.json'))).mode & 0o777, 0o600);
-    assert.deepEqual((await readdir(folder)).sort(), ['complete.json', 'database.dump', 'vault.json']);
-  }
-  // A marker from an image that did not say, and a try that keeps the backup from before the first migration.
-  await writeFile(join(folder, 'complete.json'), JSON.stringify({ ...marker, discordKey: undefined }));
-  assert.equal((await f.run({ ...migrated, discordKey: 'present' })).discordKey, 'present');
-  const half = await fixture(t, { applied: ['0001'] });
-  await half.run({ discordKey: 'present' });
-  await half.run({ appliedVersions: async () => ['0001', '0002'], discordKey: 'absent' });
-  const kept = JSON.parse(await readFile(join(half.dataPath, preMigrationMarkerKey(release('a'))), 'utf8'));
-  assert.deepEqual([kept.discordKey, kept.pending], ['absent', ['0002', '0003']]);
-  // A failed rewrite stops the start: an old answer is never left standing behind a healthy service.
-  await assert.rejects(f.run({ ...migrated, discordKey: 'absent', move: async () => { throw new Error('disk'); } }), /disk/);
 });
 
 test('nothing pending, or a new database: no dump, but a marker that says why', async (t) => {

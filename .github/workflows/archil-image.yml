@@ -207,7 +207,7 @@ jobs:
           for line in 'start: pre-migration backup taken \([1-9][0-9]* pending, [1-9][0-9]* bytes\)$' 'start: database schema up to date, applied 0016'; do
             grep -qE "$line" <<<"$lines" || fail "separate users: the day log is missing: $line" app
           done
-          sudo jq -e '.dump == true and .dumpBytes > 0 and .discordKey == "absent"' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail 'separate users: no backup, or no word that there is no Discord key' app
+          sudo jq -e '.dump == true and .dumpBytes > 0' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail 'separate users: no whole backup' app
           echo 'ok: separate users, backup and migration lines in the day log'
       - name: Each program on its own database login, with and without separate users
         # On one disk and database: separate users off, on, off again. The server asks for passwords (SCRAM) and logs every statement.
@@ -227,19 +227,37 @@ jobs:
           export DATABASE_URL ARCHIE_VAULT_KEY ARCHIE_DISCORD_KEY
           release=$(printf 'c%.0s' {1..64}); earlier=none
           sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
-          # The last start has no Discord key: the operator can't read the environment, so the marker of the same release must say so anew.
-          # The one before it is how a release with own Discord apps first starts: apps on, separate users, and no key yet.
+          # An image step's start says no-discord-key and a launch id. With the key in its environment, even empty, it must stop before it writes
+          # to the database or the disk (but for its line in the day log) and never answer.
+          launch=$(openssl rand -hex 16)
+          for key in ARCHIE_DISCORD_KEY ARCHIE_DISCORD_KEY=; do
+            sudo mkdir -p "$disk/logs"; sudo chown 1000:1000 "$disk/logs"
+            docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY -e "$key" -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=on -e ARCHIE_OWN_APPS=on \
+              -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
+              -v "$disk:/mnt/archil" archie-host:check node deploy/release.js start "$release" "no-discord-key:$launch" >/dev/null
+            code=$(timeout 60 docker wait app) || fail 'an image step with a Discord key kept running'
+            [ "$code" != 0 ] || fail 'an image step with a Discord key ended well'
+            sudo sh -c "cat '$disk'/logs/*.log" | grep -qF "start: stopped before serving (DISCORD_KEY_PRESENT $launch)" || fail 'no line in the day log'
+            [ "$(sudo ls -A "$disk")" = logs ] || fail 'an image step with a Discord key wrote to the disk'
+            [ "$(sql "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" = 0 ] || fail 'an image step with a Discord key migrated'
+            [ "$(sql "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'archie%'")" = 0 ] || fail 'an image step with a Discord key made logins'
+            docker rm -f app >/dev/null; sudo rm -rf "$disk/logs"
+          done
+          # The third start is how a release with own Discord apps first starts: apps on, separate users, and no key yet.
           for run in off:present:off on:present:off on:absent:on off:absent:off; do
-            IFS=: read -r users said apps <<<"$run"; key=(); [ $said = absent ] || key=(-e ARCHIE_DISCORD_KEY)
-            echo "separate users $users, Discord key $said, own apps $apps"
+            IFS=: read -r users discord apps <<<"$run"; key=(-e ARCHIE_DISCORD_KEY); keyless=()
+            [ $discord = present ] || { key=(); launch=$(openssl rand -hex 16); keyless=("no-discord-key:$launch"); }
+            echo "separate users $users, Discord key $discord, own apps $apps"
             docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY "${key[@]}" -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users -e ARCHIE_OWN_APPS=$apps \
               -e SLACK_APP_ID=A0TEST -e SLACK_TEAM_ID=T0TEST -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up \
               -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
-              -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" >/dev/null
+              -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" "${keyless[@]}" >/dev/null
             address=$(docker port app 8080/tcp); healthy=no
             for attempt in {1..45}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && { healthy=yes; break; }; sleep 1; done
             [ $healthy = yes ] || fail "did not start with separate users $users"
-            sudo jq -e --arg said "$said" '.discordKey == $said' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail "the marker does not say that the Discord key is $said"
+            # The operator can't read the environment: the answer that shows an image step healthy must name its launch and say there is no key.
+            says=$(curl -fsS --max-time 5 -D - -o /dev/null "http://$address/healthz" | tr -d '\r' | { grep -iE '^x-archie-(launch|discord-key):' || true; } | tr 'A-Z' 'a-z' | sort | xargs)
+            [ "$says" = "$([ $discord = present ] || echo "x-archie-discord-key: absent x-archie-launch: $launch")" ] || fail "the health answer says: $says"
             # The server's side: three logins, all in use, no session of the admin's, and none left of the launch before.
             logins=$(sql "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'archie%' ORDER BY 1")
             [ "$(sed -E 's/_[0-9a-f]{16}$//' <<<"$logins" | xargs)" = 'archie_gateway archie_web archie_worker' ] || fail "not one login each: $logins"
@@ -260,7 +278,7 @@ jobs:
               own=$(sed -n 's/^ARCHIE_RUNTIME_LOGIN=//p' <<<"$given"); grep -qx "$own" <<<"$logins" || fail 'a program without a login of this launch'
               [ "$(grep -oE 'archie_(gateway|web|worker)_[0-9a-f]{16}' <<<"$given" | sort -u)" = "$own" ] || fail "a program was given another's login"
               grep -qx "ARCHIE_OWN_APPS=$apps" <<<"$given" || fail "a program was not told that own apps are $apps"
-              [ $said = present ] || ! grep -q '^ARCHIE_DISCORD_KEY=' <<<"$given" || fail 'a program has a Discord key that nobody set'
+              [ $discord = present ] || ! grep -q '^ARCHIE_DISCORD_KEY=' <<<"$given" || fail 'a program has a Discord key that nobody set'
               passwords+=$(sed -nE 's#^DATABASE_URL=[a-z]+://[^:]+:([^@]+)@.*#\1#p' <<<"$given")$'\n'
             done
             [ $programs = 3 ] || fail "$programs programs, not 3"

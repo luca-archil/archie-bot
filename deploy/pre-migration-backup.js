@@ -48,22 +48,6 @@ async function readJson(path) {
   catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return null; throw error; }
 }
 
-/**
- * A marker that stays through a restart keeps saying what it said about the backup, but whether this start had the Discord key is said
- * afresh: the service's environment can change under one release, and the operator can't read it (archil.js update). Never the key itself.
- */
-async function sayDiscordKey(folder, marker, discordKey, { move, sync }) {
-  if (marker.discordKey === discordKey) return marker;
-  const said = { ...marker, discordKey };
-  const staged = join(folder, 'complete.json.new');
-  await rm(staged, { force: true });
-  await writeFile(staged, JSON.stringify(said), { flag: 'wx', mode: 0o600 });
-  await sync(staged);
-  await move(staged, join(folder, 'complete.json'));
-  await sync(folder);
-  return said;
-}
-
 /** Whether folder holds this release's whole backup from before migrations that are applied by now. */
 async function holdsEarlierState(folder, marker, release, pending) {
   if (marker?.release !== release || marker.dump !== true || !Array.isArray(marker.pending)) return false;
@@ -149,11 +133,10 @@ async function expire(directory, keep) {
 }
 
 /**
- * discordKey: 'present' or 'absent', whether this start's environment names ARCHIE_DISCORD_KEY; it goes in the marker.
  * @returns {Promise<object>} the marker written, or the one already there when nothing is pending
  */
 export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, release, connect, appliedVersions, listMigrations,
-  capture = capturePair, move = rename, sync = syncPath, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, discordKey, log = console.log }) {
+  capture = capturePair, move = rename, sync = syncPath, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, log = console.log }) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   if (!dataPath) throw new Error('ARCHIE_VAULT_FILE is not set: it names the data disk the pre-migration backup goes on');
   const directory = join(dataPath, BACKUPS_FOLDER);
@@ -174,10 +157,7 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
   const done = new Set(applied);
   const pending = (await listMigrations()).map((m) => m.version).filter((v) => !done.has(v));
   const existing = await readJson(join(folder, 'complete.json'));
-  if (!pending.length && existing?.release === release) {
-    log('start: nothing pending, this release\'s backup marker stays');
-    return sayDiscordKey(folder, existing, discordKey, { move, sync });
-  }
+  if (!pending.length && existing?.release === release) { log('start: nothing pending, this release\'s backup marker stays'); return existing; }
 
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700); // mkdir's mode applies only when it creates the folder
@@ -207,7 +187,7 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
         await syncPath(join(staged, 'vault.json'));
       }
     }
-    const marker = { release, pending, dump: take, dumpBytes, vault: !!vault, logins: 'program', discordKey, settings: /^[a-f0-9]{64}$/.test(process.env.ARCHIE_RELEASE_SETTINGS ?? '') ? process.env.ARCHIE_RELEASE_SETTINGS : 'env', createdAt: new Date(clock()).toISOString() };
+    const marker = { release, pending, dump: take, dumpBytes, vault: !!vault, logins: 'program', settings: /^[a-f0-9]{64}$/.test(process.env.ARCHIE_RELEASE_SETTINGS ?? '') ? process.env.ARCHIE_RELEASE_SETTINGS : 'env', createdAt: new Date(clock()).toISOString() };
     await writeFile(join(staged, 'complete.json'), JSON.stringify(marker), { flag: 'wx', mode: 0o600 });
     await syncPath(join(staged, 'complete.json'));
     await syncPath(staged);
@@ -215,7 +195,6 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
     const keep = await holdsEarlierState(folder, existing, release, pending);
     await publish(staged, keep ? join(folder, RETRY) : folder, { move, sync });
     if (keep) {
-      await sayDiscordKey(folder, existing, discordKey, { move, sync });
       await rm(join(folder, 'failed.json'), { force: true }).catch(() => {}); // an earlier try's, as when the folder is replaced
       log('start: kept the backup from before this release\'s first migration');
     }

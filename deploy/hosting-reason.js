@@ -12,7 +12,7 @@ export const REASONS = Object.freeze([
   'IMAGE_LABEL', // the registry could not give the image's release settings label
   'LOGIN_FLOOR', // the image to go back to is not the one recorded with a database login per program, or a first switch asks for more than that
   'LOGINS_MISSING', // the selected or started image does not give each program its own database login
-  'DISCORD_KEY_PRESENT', // the started image has ARCHIE_DISCORD_KEY in its environment, or does not say: that key has a step of its own
+  'DISCORD_KEY_PRESENT', // the new image found ARCHIE_DISCORD_KEY in its environment and stopped before it did anything: that key has a step of its own
   'DISCORD_KEY_EARLY', // the Discord key's step on a release that was not accepted without it, has own apps off, or has no named-read record
   'DISCORD_KEYS_FILE', // the data disk already has a Discord token file, though the record never had the key put in
   'LOGINS_UNUSED', // the started image's web or worker is not seen using its own database login
