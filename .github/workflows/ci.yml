@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   # npm test, split by file over machines that run at the same time. Each has its own Postgres, so files still never
-  # share a database; on one machine they run one after another, as before. The check named `test` is at the end.
+  # share a database; on one machine they run one after another. test/shards.js decides which
+  # file goes where, so that they finish together. The check named `test` is at the end.
   test-part:
     strategy:
       fail-fast: false
