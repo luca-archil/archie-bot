@@ -409,6 +409,63 @@ jobs:
             docker stop -t 20 app >/dev/null; docker rm app >/dev/null
           done
           echo 'ok: release 1 starts on this database, and this image after it'
+      - name: Start on exactly the names live's environment has, with separate users and own Discord apps on
+        # What stopped release 2 on Dec 23: every start above brings ARCHIE_DISCORD_FILE along, and live has no such name. This one brings
+        # deploy/test/live-environment.env and nothing else. Discord, Slack and Archil lead nowhere: no made-up key leaves this machine.
+        run: |
+          set -euo pipefail
+          network=archie-live-check; db=archie-live-db; disk=$(mktemp -d); logs=$(mktemp -d)
+          trap 'docker rm -f "$db" app >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; sudo rm -rf "$disk" "$logs"' EXIT
+          fail() { echo "FAIL: $1"; docker logs app 2>&1 | tail -40; exit 1; }
+          file=deploy/live-settings.json; mounts=()
+          if ! { [ -f $file ] && jq -e '.env.ARCHIE_OWN_APPS == "on" and .env.ARCHIE_SEPARATE_USERS == "on"' $file >/dev/null; }; then
+            jq '.env += { ARCHIE_OWN_APPS: "on", ARCHIE_SEPARATE_USERS: "on", DISCORD_APP_ID: "100000000000000001", DISCORD_PUBLIC_KEY: ("a" * 64) }' deploy/live-settings.example.json >"$logs/settings.json"
+            chmod 0755 "$logs"; chmod 0644 "$logs/settings.json"; mounts=(-v "$logs/settings.json:/app/deploy/live-settings.json:ro")
+          fi
+          docker network create "$network" >/dev/null
+          docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=fixture public.ecr.aws/docker/library/postgres:17 \
+            -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key >/dev/null
+          for attempt in {1..30}; do docker exec "$db" pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+          docker exec "$db" pg_isready -h 127.0.0.1
+          DATABASE_URL="postgresql://postgres:fixture@$db:5432/postgres"; ARCHIE_VAULT_KEY=$(openssl rand -base64 32); export DATABASE_URL ARCHIE_VAULT_KEY
+          # The disk as release 1 leaves it: the image user's, with a vault that has something in it, and no Discord file.
+          sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
+          docker run --rm --user node --network none -e ARCHIE_VAULT_KEY -v "$disk:/mnt/archil" archie-host:check node --input-type=module -e "
+            import { openVault } from '/app/apps/web/src/vault.js';
+            await openVault({ file: '/mnt/archil/keys.json', key: process.env.ARCHIE_VAULT_KEY }).set('fixture', 'kept');"
+          nowhere=(); for host in discord.com gateway.discord.gg slack.com control.green.us-west-2.aws.prod.archil.com; do nowhere+=(--add-host "$host:127.0.0.1"); done
+          release=$(printf 'c%.0s' {1..64}); launch=$(openssl rand -hex 16)
+          docker run -d --name app --network "$network" "${nowhere[@]}" "${mounts[@]}" --env-file deploy/test/live-environment.env \
+            -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" "no-discord-key:$launch" >/dev/null
+          # Control: the names this start does without are not in its environment, from the image either.
+          ! docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' app | grep -E '^ARCHIE_(DISCORD_|SEPARATE_USERS|OWN_APPS|SETTINGS)' || fail 'control: this start was given a name live does not have'
+          address=$(docker port app 8080/tcp); healthy=no
+          for attempt in {1..60}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && { healthy=yes; break; }; sleep 1; done
+          [ $healthy = yes ] || fail 'this image does not start on the names live has'
+          nonce=$(openssl rand -hex 16)
+          heard=$(curl -fsS --max-time 5 -H "x-archie-nonce: $nonce" -D - -o /dev/null "http://$address/healthz" | tr -d '\r' | tr 'A-Z' 'a-z')
+          header() { sed -n "s/^x-archie-$1: //p" <<<"$heard"; }
+          says="$(header launch)/$(header discord-key)/$(header isolation)/$(header nonce)"
+          [ "$says" = "$launch/absent/proven/$nonce" ] || fail "the health answer says $says"
+          # Web and worker are told where the Discord tokens go, beside the vault; the gateway is not.
+          programs=0
+          for pid in $(pgrep -P "$(docker inspect -f '{{.State.Pid}}' app)"); do
+            given=$(sudo cat "/proc/$pid/environ" | tr '\0' '\n'); programs=$((programs + 1))
+            place=$(sed -n 's/^ARCHIE_DISCORD_FILE=//p' <<<"$given")
+            case "$(sed -n 's/^ARCHIE_RUNTIME_LOGIN=//p' <<<"$given")" in
+              archie_gateway_*) [ -z "$place" ] || fail 'the gateway was told where the Discord tokens are' ;;
+              archie_web_*|archie_worker_*) [ "$place" = /mnt/archil/discord-keys.json ] || fail "a program was told the Discord tokens are at '$place'" ;;
+              *) fail 'a program without a login of its own' ;;
+            esac
+          done
+          [ $programs = 3 ] || fail "$programs programs, not 3"
+          [ "$(sudo stat -c '%u:%g %a' "$disk/keys.json")" = '10002:10020 640' ] || fail 'the vault was not handed to web'
+          docker exec --user 10002:10020 app node --input-type=module -e "
+            import { openVault } from '/app/apps/web/src/vault.js';
+            process.exit(await openVault({ file: process.env.ARCHIE_VAULT_FILE, key: process.env.ARCHIE_VAULT_KEY, group: 10020 }).get('fixture') === 'kept' ? 0 : 1);" || fail 'web cannot read the vault it finds'
+          [ -z "$(sudo find "$disk" -name 'discord-keys.json*')" ] || fail 'a Discord token file without its key'
+          curl -fsS --max-time 5 "http://$address/healthz" >/dev/null || fail 'the service stopped'
+          echo 'ok: started on exactly the names live has'
       - name: The release's first start without the Discord key, with its own settings file, and then with a made-up key
         # The baked release file, own apps and separate users on, the real launcher, a disposable PostgreSQL (Red Team, Dec 23). An app is
         # stored that was never linked here, so that there is something to connect. Discord's names lead to a counter. Then the same with a
@@ -447,11 +504,13 @@ jobs:
           sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
           for discord in absent present; do
             launch=$(openssl rand -hex 16); key=(); last=("no-discord-key:$launch")
+            # The two names live has only once the key's own step has sent them (archil-guard.js setAppSecrets).
+            sent=(); [ $discord = absent ] || sent=(-e ARCHIE_SEPARATE_USERS=on -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json)
             # As when a person links it: the app counts as working only once its token is saved, or the gateway rightly says that it is broken.
             [ $discord = absent ] || { key=(-e ARCHIE_DISCORD_KEY); last=(); sql "UPDATE bot_discord_apps SET status = 'broken'"; }
-            docker run -d --name app --network "$network" "${mounts[@]}" -e DATABASE_URL -e ARCHIE_VAULT_KEY "${key[@]}" -e ARCHIE_SEPARATE_USERS=on \
+            docker run -d --name app --network "$network" "${mounts[@]}" -e DATABASE_URL -e ARCHIE_VAULT_KEY "${key[@]}" "${sent[@]}" \
               -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up \
-              -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
+              -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
               -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" "${last[@]}" >/dev/null
             address=$(docker port app 8080/tcp); healthy=no
             for attempt in {1..60}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && { healthy=yes; break; }; sleep 1; done
