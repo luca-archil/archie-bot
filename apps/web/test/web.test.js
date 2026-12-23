@@ -804,18 +804,22 @@ test('own API key: one that works is replaced only by one that works', async (t)
   w.archil.run = run;
   await stands('the check broke off');
 
-  // The new key can't be taken off the machine again: Claude isn't used there until it is.
-  let calls = 0;
-  w.claude.broken = 'garbage';
-  w.archil.updateNetwork = async (...a) => { if (calls++) throw new Error('no answer'); return updateNetwork(...a); };
-  assert.deepEqual(await setKey(OTHER_KEY), { error: 'failed' });
-  w.claude.broken = null;
-  assert.ok(policy().includes(OTHER_KEY));
-  await assert.rejects(w.provisioner.checkClaude(user), /still being changed or removed/);
-  assert.equal((await w.post('/api/claude/check', {}, me)).status, 500);
-  w.archil.updateNetwork = updateNetwork;
-  await w.post('/api/claude/check', {}, me); // settles it first; the check itself may be too soon
-  await stands('settled later');
+  // The new key can't be taken off the machine again, whether the check answered or broke off: Claude isn't used there until it is.
+  for (const answered of [true, false]) {
+    let calls = 0;
+    if (answered) w.claude.broken = 'garbage';
+    else w.archil.run = async (...a) => { if (a[1].includes('claude')) throw new Error('no answer'); return run(...a); };
+    w.archil.updateNetwork = async (...a) => { if (calls++) throw new Error('no answer'); return updateNetwork(...a); };
+    assert.deepEqual(await setKey(OTHER_KEY), { error: 'failed' });
+    w.claude.broken = null;
+    w.archil.run = run;
+    assert.ok(policy().includes(OTHER_KEY));
+    await assert.rejects(w.provisioner.checkClaude(user), /still being changed or removed/);
+    assert.equal((await w.post('/api/claude/check', {}, me)).status, 500);
+    w.archil.updateNetwork = updateNetwork;
+    await w.post('/api/claude/check', {}, me); // settles it first; the check itself may be too soon
+    await stands(`settled later, ${answered}`);
+  }
 
   assert.equal((await setKey(OTHER_KEY)).ok, true);
   assert.equal(await w.vault.get(ref), OTHER_KEY);
@@ -823,28 +827,34 @@ test('own API key: one that works is replaced only by one that works', async (t)
 
   // The last write fails, or arrives with its answer lost, and the machine can't be reached after it: the key in the
   // vault and the one on the machine are never two different ones while Claude may be used.
-  const { query } = db;
+  const { transaction } = db;
   let next = API_KEY;
   for (const arrives of [false, true]) for (const reachable of [true, false]) {
     const why = JSON.stringify({ arrives, reachable });
     let cut = false;
-    db.query = async (sql, ...a) => {
-      if (!sql.includes("claude_auth = 'api_key'")) return query.call(db, sql, ...a);
-      if (arrives) await query.call(db, sql, ...a);
-      cut = true;
-      throw new Error('connection lost');
+    db.transaction = async (fn) => {
+      const out = await transaction.call(db, (tx) => fn({ query: async (sql, ...a) => {
+        cut ||= sql.includes("claude_auth = 'api_key'");
+        if (sql.includes("claude_auth = 'api_key'") && !arrives) throw new Error('connection lost');
+        return tx.query(sql, ...a);
+      } }));
+      if (cut && arrives) throw new Error('connection lost');
+      return out;
     };
     w.archil.updateNetwork = async (...a) => { if (cut && !reachable) throw new Error('no answer'); return updateNetwork(...a); };
     let res;
-    try { res = await setKey(next); } finally { db.query = query; }
+    try { res = await setKey(next); } finally { db.transaction = transaction; }
     assert.ok(cut, why);
     assert.deepEqual(res, arrives || reachable ? { ok: true, reason: null, detail: null } : { error: 'failed' }, why);
+    // Told that it failed, the person still has the key from before.
+    if (!arrives && !reachable) next = next === API_KEY ? OTHER_KEY : API_KEY;
     assert.equal(await w.vault.get(ref), next, why);
-    assert.ok(policy().includes(next), why);
+    if (arrives || reachable) assert.ok(policy().includes(next), why);
     if (!arrives && !reachable) await assert.rejects(w.provisioner.checkClaude(user), /still being changed or removed/, why);
     w.archil.updateNetwork = updateNetwork;
     await w.post('/api/claude/check', {}, me);
     assert.equal((await w.provisioner.checkClaude(user)).ok, true, why);
+    assert.ok(policy().includes(next), why);
     next = next === API_KEY ? OTHER_KEY : API_KEY;
   }
 });
@@ -879,7 +889,7 @@ test('own API key: a deletion that overtakes a key being replaced stays the last
 
 test('own API key: a first key is not left in the vault when the database goes away, whenever that happens', async (t) => {
   const w = await start(t);
-  const { query } = db;
+  const { query, transaction } = db;
   for (const from of [/INSERT INTO connections/, /INSERT INTO run_launches/, /claude_auth = 'api_key'/]) {
     const me = await w.signIn();
     await w.machine(me);
@@ -889,8 +899,13 @@ test('own API key: a first key is not left in the vault when the database goes a
       if (away) throw new Error('database is away');
       return query.call(db, sql, ...a);
     };
+    db.transaction = (fn) => transaction.call(db, (tx) => fn({ query: async (sql, ...a) => {
+      away ||= from.test(sql);
+      if (away) throw new Error('database is away');
+      return tx.query(sql, ...a);
+    } }));
     let res;
-    try { res = await (await w.post('/api/claude/key', { key: API_KEY }, me)).json(); } finally { db.query = query; }
+    try { res = await (await w.post('/api/claude/key', { key: API_KEY }, me)).json(); } finally { Object.assign(db, { query, transaction }); }
     assert.ok(away, String(from));
     assert.deepEqual(res, { error: 'failed' });
     assert.deepEqual(JSON.parse(await readFile(w.file, 'utf8').catch(() => '{}')), {}, String(from));
@@ -916,15 +931,19 @@ test('own API key: a first key is not left in the vault when the database goes a
     let cut = false;
     db.query = async (sql, ...a) => {
       if (cut && ((!asks && /SELECT secret_ref/.test(sql)) || (!revokes && /SET status = 'revoked'/.test(sql)))) throw new Error('connection lost');
-      const r = await query.call(db, sql, ...a);
-      if (!sql.includes("claude_auth = 'api_key'")) return r;
+      return query.call(db, sql, ...a);
+    };
+    db.transaction = async (fn) => {
+      let last = false;
+      const out = await transaction.call(db, (tx) => fn({ query: (sql, ...a) => { last ||= sql.includes("claude_auth = 'api_key'"); return tx.query(sql, ...a); } }));
+      if (!last) return out;
       cut = true;
       throw new Error('connection lost');
     };
     w.vault.delete = async (...a) => { if (!deletes) throw new Error('disk full'); return del(...a); };
     w.archil.updateNetwork = async (...a) => { if (cut) throw new Error('no answer'); return updateNetwork(...a); };
     let res;
-    try { res = await (await w.post('/api/claude/key', { key: API_KEY }, me)).json(); } finally { db.query = query; }
+    try { res = await (await w.post('/api/claude/key', { key: API_KEY }, me)).json(); } finally { Object.assign(db, { query, transaction }); }
     const { rows: [{ id }] } = await db.query('SELECT id FROM users ORDER BY created_at DESC LIMIT 1');
     if (asks) {
       assert.equal(res.ok, true, why);
@@ -939,6 +958,99 @@ test('own API key: a first key is not left in the vault when the database goes a
     assert.equal(await w.vault.get(`anthropic/${id}`), null);
     assert.ok(!JSON.stringify([...w.archil.sandboxes.values()].map((x) => x.spec.network)).includes(API_KEY), why);
   }
+});
+
+// The claim is lost at the first question, at the second, and so on, until the key gets through; the machine is asleep each time.
+for (const first of [true, false]) {
+  test(`own API key: signed out or taken off at any point of giving ${first ? 'a first key' : 'another key'}: it is not switched on, and what was there stays`, async (t) => {
+    const w = await start(t);
+    const user = async () => (await db.query('SELECT id FROM users ORDER BY created_at DESC LIMIT 1')).rows[0].id;
+    const policy = (s) => JSON.stringify(s.spec.network);
+    const o = createOnboarding({ db, provisioner: w.provisioner, vault: w.vault, log: () => {} });
+    const seen = new Set();
+    for (let n = 1; ; n++) {
+      const me = await w.signIn();
+      await w.machine(me);
+      const id = await user();
+      if (!first) assert.equal((await o.setKey(id, API_KEY)).ok, true);
+      const s = [...w.archil.sandboxes.values()].at(-1);
+      const before = policy(s);
+      const row = async () => (await db.query("SELECT secret_ref, status FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [id])).rows;
+      const had = await row();
+      await w.provisioner.pauseUser(id);
+      w.archil.calls.length = 0;
+      let asked = 0;
+      let inside = false;
+      let err = null;
+      try {
+        await o.setKey(id, OTHER_KEY, { claim: async (tx) => {
+          asked += 1;
+          if (tx) inside = true;
+          if (asked >= n) throw new Refused('signed_out');
+        } });
+      } catch (e) { err = e; }
+      const networks = w.archil.calls.filter(([m]) => m === 'updateNetwork').length;
+      if (!err) {
+        assert.ok(inside, 'asked in the transaction that switches it on');
+        assert.equal(await w.vault.get(`anthropic/${id}`), OTHER_KEY);
+        assert.ok(policy(s).includes(OTHER_KEY));
+        break;
+      }
+      const why = `lost at ${n}`;
+      assert.equal(err.code, 'signed_out', why);
+      assert.deepEqual(await row(), had, why);
+      assert.equal(await w.vault.get(`anthropic/${id}`), first ? null : API_KEY, why);
+      assert.equal(policy(s), before, why);
+      // Lost before the machine was sent the key: it is sent nothing at all, and not woken for that either.
+      const ran = w.archil.calls.some(([m, , a]) => m === 'run' && a?.[1] !== 'end');
+      if (!networks) seen.add(s.status === 'paused' ? 'asleep' : 'awake');
+      else seen.add(inside ? 'at the end' : ran ? 'after the check' : 'sent');
+      assert.ok(n < 30);
+    }
+    assert.deepEqual([...seen], ['asleep', 'awake', 'sent', 'after the check', 'at the end']);
+  });
+}
+
+for (const answers of [true, false]) test(`own API key: when the one from before cannot be put back either${answers ? '' : ' and the machine does not answer'}, the new one is taken out instead of being switched on later`, async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const { rows: [{ id }] } = await db.query('SELECT id FROM users ORDER BY created_at DESC LIMIT 1');
+  const vault = { ...w.vault, set: async (ref, key, o) => { if (key === API_KEY && on === false) throw new Error('disk full'); return w.vault.set(ref, key, o); } };
+  let on = true;
+  const o = createOnboarding({ db, provisioner: w.provisioner, vault, log: () => {} });
+  assert.equal((await o.setKey(id, API_KEY)).ok, true);
+  const { updateNetwork } = w.archil;
+  w.archil.updateNetwork = async (...a) => { if (!on && !answers) throw new Error('no answer'); return updateNetwork(...a); };
+  await assert.rejects(o.setKey(id, OTHER_KEY, { claim: async (tx) => { if (tx) { on = false; throw new Refused('signed_out'); } } }), (e) => !answers || e.code === 'signed_out');
+  await assert.rejects(w.provisioner.checkClaude(id), /being changed or removed/);
+  on = true;
+  await o.check(id).catch(() => {}); // the next call settles it
+  assert.equal(await w.vault.get(`anthropic/${id}`), null);
+  assert.ok(![...w.archil.sandboxes.values()].some((s) => JSON.stringify(s.spec.network).includes(OTHER_KEY)));
+  assert.equal((await db.query("SELECT 1 FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [id])).rows.length, 0);
+});
+
+test('own API key: a save that has to be settled asks again before the new key is switched on', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const { rows: [{ id }] } = await db.query('SELECT id FROM users ORDER BY created_at DESC LIMIT 1');
+  const o = createOnboarding({ db, provisioner: w.provisioner, vault: w.vault, log: () => {} });
+  assert.equal((await o.setKey(id, API_KEY)).ok, true);
+  const { transaction } = db;
+  let on = true;
+  db.transaction = (fn) => transaction.call(db, (tx) => fn({ query: async (sql, ...a) => {
+    if (sql.includes("claude_auth = 'api_key'")) { on = false; throw new Error('connection lost'); }
+    return tx.query(sql, ...a);
+  } }));
+  try {
+    await assert.rejects(o.setKey(id, OTHER_KEY, { claim: async () => { if (!on) throw new Refused('signed_out'); } }), (e) => e.code === 'signed_out');
+  } finally { db.transaction = transaction; }
+  assert.equal(await w.vault.get(`anthropic/${id}`), API_KEY);
+  assert.equal((await w.provisioner.checkClaude(id)).ok, true);
+  const policy = JSON.stringify([...w.archil.sandboxes.values()].map((s) => s.spec.network));
+  assert.ok(policy.includes(API_KEY) && !policy.includes(OTHER_KEY));
 });
 
 test('bots: at most three, names are checked, and one that broke off is finished by asking again', async (t) => {

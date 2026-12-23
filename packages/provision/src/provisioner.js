@@ -798,24 +798,26 @@ export function createProvisioner({
      * answer and save it. Unless that returns true, the policy from before is put back, without needing the store.
      * If this rejects, the policy may still hold the new key: call applyClaudeKey before Claude is used again.
      * claim: as for addBot. Putting the policy back is not asked: that has to happen whoever may still use archie.
+     * onSend: called right before the machine is first sent the key. If this rejects without that, there is nothing to put back.
      * @param {(check: { ok: boolean, reason: string|null, detail: string|null }) => Promise<boolean>} keep
      */
-    tryClaudeKey: (userId, key, keep, { claim } = {}) => exclusive(userId, async (lease) => {
+    tryClaudeKey: (userId, key, keep, { claim, onSend } = {}) => exclusive(userId, async (lease) => {
       const user = await loadUser(userId);
       needApproved(user.sandboxImageId);
       const s = await wake(user, lease, claim);
       // After waking, which may have taken a tool out. One taken away from here on is still recorded, and goes next.
       const before = await networkOf(userId, user.sandboxImageId);
       const trying = await networkOf(userId, user.sandboxImageId, key);
+      let sent = false;
       let kept = false;
       try {
-        await lease.act((send) => send(() => api.updateNetwork(s.id, trying)), { claim });
+        await lease.act((send) => send(() => { sent = true; onSend?.(); return api.updateNetwork(s.id, trying); }), { claim });
         const check = await ask(userId, lease, s, true, claim);
         await lease.hold();
         kept = await keep(check);
         return check;
       } finally {
-        if (!kept) await lease.act((send) => send(() => api.updateNetwork(s.id, before ?? {})));
+        if (sent && !kept) await lease.act((send) => send(() => api.updateNetwork(s.id, before ?? {})));
       }
     }, { claim }),
 

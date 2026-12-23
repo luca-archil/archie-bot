@@ -99,17 +99,20 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
     if ((await userRow(userId)).sandbox_image_id !== provisioner.imageId) throw new Refused('old_machine');
     await settleKey(userId);
   }
-  /** A key that was being removed or tried may still be added at egress. Finish that first; if it fails, nothing is sent. */
-  async function settleKey(userId) {
+  /**
+   * A key that was being removed or tried may still be added at egress. Finish that first; if it fails, nothing is sent.
+   * claim: only for a new key, asked in the transaction that switches it on.
+   */
+  async function settleKey(userId, claim) {
     const status = (await keyRow(userId))?.status;
     if (status === 'revoked') await dropKey(userId);
     if (status === 'error') {
       await vault?.confirm?.();
       await provisioner.applyClaudeKey(userId);
-      await keyStands(userId);
+      await db.transaction(async (tx) => { await keyStands(userId, tx); await claim?.(tx); });
     }
   }
-  const keyStands = (userId) => db.query("UPDATE connections SET status = 'active' WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
+  const keyStands = (userId, tx = db) => tx.query("UPDATE connections SET status = 'active' WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
 
   /** Claude answered this account. Being too busy to answer proves nothing about it. */
   const works = (r) => r.ok || r.reason === 'usage_limit';
@@ -234,6 +237,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       const ref = keyRef(userId);
       const old = await keyRow(userId) ? await vault.get(ref) : null;
       await claim?.();
+      let lost; // what the claim said, as against a write whose answer never came
+      const mine = async (tx) => { try { await claim?.(tx); } catch (err) { lost = err; throw err; } };
+      let sent = false; // the machine may have the new key
+      let saved = false; // the vault has it
       // On record first: until this is settled, Claude isn't used on that machine.
       await db.query(`INSERT INTO connections (user_id, provider, status) VALUES ($1, 'anthropic', 'revoked')
         ON CONFLICT (user_id, provider) DO UPDATE SET status = 'error'`, [userId]);
@@ -241,19 +248,25 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
         if (!old) await forget(userId);
         checkedAt.set(userId, Date.now());
         const r = await provisioner.tryClaudeKey(userId, key.trim(), async (check) => {
+          sent = true;
           if (!works(check)) return false;
           await saveKey(userId, key.trim(), claim);
+          saved = true;
           return true;
-        }, { claim });
+        }, { claim, onSend: () => { sent = true; } });
         if (works(r)) {
-          // Last, once the vault and the machine agree.
+          // Last, once the vault and the machine agree. The claim is asked in the same transaction: whoever is taken off the list or
+          // signs out before it is done gets no new key. After the rows, which this holds by then, so that nobody can get in between.
           try {
-            await db.query(`WITH k AS (UPDATE connections SET secret_ref = $2, status = 'active' WHERE user_id = $1 AND provider = 'anthropic')
-              UPDATE users SET claude_auth = 'api_key', claude_signed_in = true, claude_checked_at = now(), ${clearClaudeState} WHERE id = $1`, [userId, ref]);
+            await db.transaction(async (tx) => {
+              await tx.query(`WITH k AS (UPDATE connections SET secret_ref = $2, status = 'active' WHERE user_id = $1 AND provider = 'anthropic')
+                UPDATE users SET claude_auth = 'api_key', claude_signed_in = true, claude_checked_at = now(), ${clearClaudeState} WHERE id = $1`, [userId, ref]);
+              await mine(tx);
+            });
           } catch (err) {
             // It may have been saved with only the answer lost. Then the key is in use everywhere, which is what was asked.
             if ((await keyRow(userId).catch(() => null))?.status === 'active') return r;
-            if (old) { await settleKey(userId); return r; }
+            if (old) { await settleKey(userId, mine); return r; }
             // Either of these alone keeps Claude from using the key, so one failing doesn't stop the other.
             await Promise.allSettled([vault.delete(ref), dropKey(userId)]);
             throw err;
@@ -265,12 +278,20 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
         else await db.query("DELETE FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [userId]);
         return ['busy', 'error'].includes(r.reason) ? { ...r, reason: 'key_unchecked' } : r;
       } catch (err) {
-        if (err instanceof VaultWriteUncertain && old) {
+        if (!sent) {
+          // Nothing but the note above has changed, so the machine is left alone: it may be asleep, and the person no longer allowed to wake it.
+          await (old ? keyStands(userId) : db.query("DELETE FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [userId]))
+            .catch((e) => log('key not settled', { user: userId, error: e.name }));
+          throw err;
+        }
+        if (old && (saved || err instanceof VaultWriteUncertain)) {
           // Put back the previous key durably before lifting the key-use fence.
-          // If the disk still fails, leave the change pending.
+          // If the disk still fails, leave the change pending. But a key whose owner may no longer use archie must not be what a later
+          // call finds and switches on: then it is taken out, and they give one again.
           try { await saveKey(userId, old); }
           catch (e) {
             log('key not settled', { user: userId, error: e.name });
+            if (lost) await db.query("UPDATE connections SET status = 'revoked' WHERE user_id = $1 AND provider = 'anthropic'", [userId]).catch(() => {});
             throw err;
           }
         }
