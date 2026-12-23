@@ -74,6 +74,12 @@ test('live logins that a start made can do exactly the layout; one right more or
     [`GRANT UPDATE (deleting_at) ON users TO ${role.worker}`, `REVOKE UPDATE (deleting_at) ON users FROM ${role.worker}`, 'worker', 'column'],
     [`GRANT TRUNCATE ON runs TO ${role.web}`, `REVOKE TRUNCATE ON runs FROM ${role.web}`, 'web', 'table'],
     [`GRANT SELECT ON runs TO ${role.web} WITH GRANT OPTION`, `REVOKE GRANT OPTION FOR SELECT ON runs FROM ${role.web}`, 'web', 'table'],
+    // The same rights as the layout's, with the right to hand them on.
+    [`GRANT SELECT (id) ON bots TO ${role.gateway} WITH GRANT OPTION`, `REVOKE GRANT OPTION FOR SELECT (id) ON bots FROM ${role.gateway}`, 'gateway', 'column'],
+    [`GRANT USAGE ON SEQUENCE connections_gen_seq TO ${role.web} WITH GRANT OPTION`, `REVOKE GRANT OPTION FOR USAGE ON SEQUENCE connections_gen_seq FROM ${role.web}`, 'web', 'sequence'],
+    [`GRANT EXECUTE ON FUNCTION discord_app_mark_told(uuid, integer) TO ${role.gateway} WITH GRANT OPTION`, `REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION discord_app_mark_told(uuid, integer) FROM ${role.gateway}`, 'gateway', 'routine'],
+    [`GRANT EXECUTE ON FUNCTION plain() TO ${role.worker} WITH GRANT OPTION`, `REVOKE ALL ON FUNCTION plain() FROM ${role.worker}`, 'worker', 'routine'],
+    [`GRANT USAGE ON SCHEMA public TO ${role.web} WITH GRANT OPTION`, `REVOKE GRANT OPTION FOR USAGE ON SCHEMA public FROM ${role.web}`, 'web', 'schema'],
     ['GRANT SELECT ON elsewhere.notes TO PUBLIC', 'REVOKE SELECT ON elsewhere.notes FROM PUBLIC', 'gateway', 'table'],
     ['GRANT USAGE ON SEQUENCE elsewhere.notes_id_seq TO PUBLIC', 'REVOKE USAGE ON SEQUENCE elsewhere.notes_id_seq FROM PUBLIC', 'gateway', 'sequence'],
     [`GRANT USAGE ON SEQUENCE discord_app_generation TO ${role.web}`, `REVOKE USAGE ON SEQUENCE discord_app_generation FROM ${role.web}`, 'web', 'sequence'],

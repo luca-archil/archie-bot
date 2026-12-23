@@ -1430,6 +1430,18 @@ test('the start command keeps the refusal of the Discord key through a secrets u
     assert.deepEqual(app.command, [...plain, ...more]);
     await deployment.setAppSecrets({ ...secrets, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') }, { discordKey: true });
     assert.deepEqual(app.command, [...plain, ...more.filter((part) => part !== keyless)]);
+    // The last look comes after everything the update is made of was read, and what it throws keeps the update from being sent.
+    await start(...more);
+    const parent = f.disks.get(app.diskId ?? [...f.disks.keys()].find((id) => f.disks.get(id).name === f.names.data));
+    const { update } = parent.services;
+    const order = [];
+    parent.services.update = (...args) => { order.push('update'); return update.apply(parent.services, args); };
+    const withKeyNow = { ...secrets, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') };
+    await assert.rejects(deployment.setAppSecrets(withKeyNow, { discordKey: true, lastLook: async () => { order.push('look'); throw new Error('another start'); } }), /another start/);
+    assert.deepEqual([order, app.command], [['look'], [...plain, ...more]]);
+    await deployment.setAppSecrets(withKeyNow, { discordKey: true, lastLook: async () => { order.push('look'); } });
+    assert.deepEqual(order, ['look', 'look', 'update']);
+    parent.services.update = update;
     // The key's removal: the same start with a new launch id, and an environment that does not name the key.
     await start(...more);
     await deployment.setAppSecrets(secrets, { keyless: 'c'.repeat(32) });

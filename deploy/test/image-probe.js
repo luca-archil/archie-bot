@@ -1,13 +1,18 @@
 // For the image check (.github/workflows/archil-image.yml), which mounts this file into the built image: what the image's own code does
 // for an own Discord app when it is given exactly what one of the running programs was given. That (/proc/<pid>/environ) comes in on stdin.
 // Not part of the image. `rights` and `listen` run in containers of their own.
+//
+// link, save and send are this helper, not the running program: the same code, user, login and environment. One thing the environment cannot
+// show is ARCHIE_ISOLATED, which drop.js sets inside the program once the launcher has found the three apart. The workflow passes it on as
+// ISOLATION, straight from the health answer of that very start. What the helper sends to Discord goes to a counter of its own.
+import dns from 'node:dns';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { loadConfig, ownAppsOn } from '@archie/core';
 import { connect } from '@archie/db';
 import { tokenName } from '@archie/discord';
 
-export const TOKEN = 'made-up-token';
+const TOKEN = 'made-up-token-that-no-app-has'; // shaped like one, or it would be refused before Discord is asked
 const APP = { appId: '555000000000000001', gen: 1 };
 
 /** Prints one word on what happened; the workflow compares it. */
@@ -29,11 +34,13 @@ const modes = {
   link: (user) => asProgram(async ({ discordApps }) => discordApps.set(user, 'fixture', TOKEN).then(() => 'linked', (error) => error.code ?? error.message)),
   /** web: a token as it is after a link that went well. */
   save: (user, bot) => asProgram(async ({ discordVault }) => { await discordVault.set(tokenName({ userId: user, botId: bot, ...APP }), TOKEN); return 'saved'; }),
-  /** worker: an answer that has to go out through the app. */
+  /** worker: an answer goes out through the app, as far as Discord's address: the workflow counts that it got there. */
   send: (user, bot) => asProgram(async ({ discordVault }, db) => {
     const { ownSurfaces } = await import('../../apps/worker/src/own-surfaces.js');
     const surfaceOf = ownSurfaces({ db, vault: ownAppsOn(process.env) ? discordVault : null, surfaces: {} });
-    return await surfaceOf({ via: `discord:${APP.appId}`, surface: 'discord', userId: user, botId: bot, gen: APP.gen }) ? 'can send' : 'cannot send';
+    const surface = await surfaceOf({ via: `discord:${APP.appId}`, surface: 'discord', userId: user, botId: bot, gen: APP.gen });
+    if (!surface) return 'cannot send';
+    return surface.post({ channelId: '555000000000000003' }, 'An answer').then(() => 'sent', (error) => `tried to send: ${error.message}`);
   }),
   /** gateway: the app's token from web's copy. */
   copy: async (user, bot) => {
@@ -51,7 +58,12 @@ function given() {
   for (const line of env) process.env[line.slice(0, line.indexOf('='))] = line.slice(line.indexOf('=') + 1);
 }
 async function asProgram(work) {
+  const isolation = process.env.ISOLATION;
   given();
+  if (process.env.ARCHIE_ISOLATED !== undefined) throw new Error('the environment itself says that it is isolated');
+  if (isolation === 'proven') process.env.ARCHIE_ISOLATED = isolation;
+  const { lookup } = dns;
+  dns.lookup = (host, ...rest) => lookup(host === 'discord.com' ? 'discord-of-the-helper' : host, ...rest);
   const { createMachines } = await import('../../apps/web/src/machines.js');
   const db = await connect(process.env.DATABASE_URL);
   try { return await work(await createMachines({ config: loadConfig(process.env), env: process.env, db, log: () => {} }), db); } finally { await db.close(); }

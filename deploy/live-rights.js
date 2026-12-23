@@ -5,6 +5,8 @@
 import { RUNTIME_RIGHTS, RUNTIME_ROLES, RUNTIME_ROUTINES } from '@archie/db';
 import { refuse } from './runtime-logins.js';
 
+const grantable = (list) => [...list, ...list.map((p) => `${p} WITH GRANT OPTION`)]; // a program that may hand a right on opens it to another
+const quoted = (list) => `ARRAY[${list.map((p) => `'${p}'`).join(', ')}]`;
 const PRIV = { I: 'INSERT', U: 'UPDATE', D: 'DELETE' };
 
 const SYSTEM = "n.nspname IN ('pg_catalog', 'information_schema') OR n.nspname ~ '^pg_(toast|temp_|toast_temp_)'";
@@ -18,19 +20,20 @@ const MEMBER = `SELECT 1 WHERE NOT pg_has_role($1, $2, 'USAGE') OR pg_has_role($
 const OWNER = "SELECT 1 FROM pg_shdepend d WHERE d.refclassid = 'pg_authid'::regclass AND d.deptype = 'o' AND d.refobjid IN (SELECT oid FROM pg_roles WHERE rolname IN ($1, $2)) LIMIT 1";
 const TABLES = `SELECT n.nspname = current_schema() AS here, c.relname AS name, c.relkind AS kind, array(SELECT p FROM unnest($2::text[]) p WHERE has_table_privilege($1, c.oid, p)) AS has
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT (${SYSTEM})`;
-const COLUMNS = `SELECT n.nspname = current_schema() AS here, c.relname AS name, a.attname AS col, array(SELECT p FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) p WHERE has_column_privilege($1, c.oid, a.attnum, p)) AS has
+const COLUMNS = `SELECT n.nspname = current_schema() AS here, c.relname AS name, a.attname AS col, array(SELECT p FROM unnest(${quoted(grantable(['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']))}) p WHERE has_column_privilege($1, c.oid, a.attnum, p)) AS has
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid AND NOT a.attisdropped
   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT (${SYSTEM})`; // also the system columns: xmin and ctid come with a whole table only
-const SEQUENCES = `SELECT n.nspname = current_schema() AS here, c.relname AS name, array(SELECT p FROM unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) p WHERE has_sequence_privilege($1, c.oid, p)) AS has,
+const SEQUENCES = `SELECT n.nspname = current_schema() AS here, c.relname AS name, array(SELECT p FROM unnest(${quoted(grantable(['USAGE', 'SELECT', 'UPDATE']))}) p WHERE has_sequence_privilege($1, c.oid, p)) AS has,
   (SELECT t.relname FROM pg_depend d JOIN pg_class t ON t.oid = d.refobjid AND t.relnamespace = c.relnamespace WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i') LIMIT 1) AS owner
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'S' AND NOT (${SYSTEM})`;
-const SCHEMA = `SELECT 1 FROM pg_namespace n WHERE has_schema_privilege($1, n.oid, 'CREATE') OR (n.nspname = current_schema() AND NOT has_schema_privilege($1, n.oid, 'USAGE')) LIMIT 1`;
-const DATABASE = "SELECT 1 WHERE has_database_privilege($1, current_database(), 'CREATE')";
+const SCHEMA = `SELECT 1 FROM pg_namespace n WHERE has_schema_privilege($1, n.oid, 'CREATE, USAGE WITH GRANT OPTION') OR (n.nspname = current_schema() AND NOT has_schema_privilege($1, n.oid, 'USAGE')) LIMIT 1`;
+const DATABASE = "SELECT 1 WHERE has_database_privilege($1, current_database(), 'CREATE, CONNECT WITH GRANT OPTION, TEMPORARY WITH GRANT OPTION')";
 // A routine of ours that runs with its caller's rights gives nobody more. One that runs with its owner's rights must be on the list, and one
 // in another language than SQL or PL/pgSQL (an extension's) can do things that no right on a table speaks of.
 const ROUTINES = `WITH listed AS (SELECT s, to_regprocedure(quote_ident(current_schema()) || '.' || s) AS f FROM unnest($2::text[]) s)
   SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang
   WHERE NOT (${SYSTEM}) AND (p.prosecdef OR l.lanname NOT IN ('sql', 'plpgsql')) AND has_function_privilege($1, p.oid, 'EXECUTE') AND p.oid NOT IN (SELECT f FROM listed WHERE f IS NOT NULL)
+  UNION ALL SELECT 1 FROM pg_proc p WHERE has_function_privilege($1, p.oid, 'EXECUTE WITH GRANT OPTION')
   UNION ALL SELECT 1 FROM listed WHERE f IS NULL OR NOT has_function_privilege($1, f, 'EXECUTE') LIMIT 1`;
 // PostgreSQL keeps the rights its own objects were made with (pg_init_privs). What it did not open to PUBLIC then (password hashes, files of
 // the server, large objects, other sessions) must not be open to a program, and nothing of its own may be written, but pg_settings.
@@ -39,7 +42,7 @@ const SYSTEM_OBJECTS = `SELECT 1 FROM pg_init_privs i JOIN pg_proc p ON i.classo
   UNION ALL SELECT 1 FROM pg_init_privs i JOIN pg_class c ON i.classoid = 'pg_class'::regclass AND c.oid = i.objoid
     WHERE i.privtype = 'i' AND i.objsubid = 0 AND has_table_privilege($1, c.oid, 'SELECT') AND NOT EXISTS (SELECT 1 FROM aclexplode(i.initprivs) x WHERE x.grantee = 0 AND x.privilege_type = 'SELECT')
   UNION ALL SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('pg_catalog', 'information_schema') AND c.relkind IN ('r', 'v')
-    AND (has_table_privilege($1, c.oid, 'INSERT, DELETE, TRUNCATE, TRIGGER') OR (c.relname <> 'pg_settings' AND has_any_column_privilege($1, c.oid, 'INSERT, UPDATE'))) LIMIT 1`;
+    AND (has_table_privilege($1, c.oid, 'INSERT, DELETE, TRUNCATE, TRIGGER, SELECT WITH GRANT OPTION') OR (c.relname <> 'pg_settings' AND has_any_column_privilege($1, c.oid, 'INSERT, UPDATE')) OR has_any_column_privilege($1, c.oid, 'SELECT WITH GRANT OPTION, UPDATE WITH GRANT OPTION')) LIMIT 1`;
 // A right to set one of the server's guarded settings, such as the one that turns triggers off (PostgreSQL 15 and later keep them here).
 const PARAMETERS = "SELECT 1 FROM pg_parameter_acl WHERE has_parameter_privilege($1, parname, 'SET, ALTER SYSTEM') LIMIT 1";
 
@@ -70,9 +73,8 @@ export async function checkRights(db, logins) {
   await db.transaction(async ({ query }) => {
     await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
     const { rows: [{ version }] } = await query("SELECT current_setting('server_version_num')::int AS version");
-    // MAINTAIN is new in 17. "WITH GRANT OPTION" would let a program open its rights to another.
-    const plain = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', ...(version >= 170000 ? ['MAINTAIN'] : [])];
-    const onTables = [...plain, ...plain.map((p) => `${p} WITH GRANT OPTION`)];
+    // MAINTAIN is new in 17.
+    const onTables = grantable( ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', ...(version >= 170000 ? ['MAINTAIN'] : [])]);
     for (const [service, role] of Object.entries(RUNTIME_ROLES)) {
       const login = logins[service];
       const differs = (part) => Object.assign(refuse('RIGHTS_DIFFER', 'a program\'s login can do something else than its layout says'), { service, part });

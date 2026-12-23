@@ -414,7 +414,7 @@ jobs:
         run: |
           set -euo pipefail
           network=archie-key-check; db=archie-key-db; disk=$(mktemp -d); logs=$(mktemp -d)
-          trap 'docker rm -f "$db" app discord >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; sudo rm -rf "$disk" "$logs"' EXIT
+          trap 'docker rm -f "$db" app discord helped >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; sudo rm -rf "$disk" "$logs"' EXIT
           fail() { echo "FAIL: $1"; docker logs app 2>&1 | tail -40; exit 1; }
           file=deploy/live-settings.json; mounts=(-v "$PWD/deploy/test/image-probe.js:/app/deploy/test/image-probe.js:ro"); kind='the baked release file'
           # Main has no file, and a release may have own apps off: then a made-up one takes its place, and the last line says so.
@@ -427,11 +427,17 @@ jobs:
           docker network create "$network" >/dev/null
           docker run -d --name "$db" --network "$network" -e POSTGRES_PASSWORD=admin-fixture public.ecr.aws/docker/library/postgres:17 \
             -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key >/dev/null
+          # One counter for the running programs, and one for the helper that links and sends below: the gateway tries again by itself.
           docker run -d --name discord --network "$network" --network-alias discord.com --network-alias gateway.discord.gg "${mounts[@]}" archie-host:check node deploy/test/image-probe.js listen >/dev/null
+          docker run -d --name helped --network "$network" --network-alias discord-of-the-helper "${mounts[@]}" archie-host:check node deploy/test/image-probe.js listen >/dev/null
           for attempt in {1..30}; do docker exec "$db" pg_isready -q -h 127.0.0.1 && break; sleep 1; done
           docker exec "$db" pg_isready -h 127.0.0.1
           sql() { docker exec "$db" psql -U postgres -qAtc "$1"; }
-          reached() { docker logs discord 2>&1 | grep -c '^connection' || true; }
+          reached() { docker logs "$1" 2>&1 | grep -c '^connection' || true; }
+          for counter in discord helped; do
+            for attempt in {1..15}; do docker logs $counter 2>&1 | grep -c '^listening' >/dev/null && break; sleep 1; done
+            docker logs $counter 2>&1 | grep -c '^listening' >/dev/null || fail "control: $counter does not listen"
+          done
           DATABASE_URL="postgresql://postgres:admin-fixture@$db:5432/postgres"; ARCHIE_VAULT_KEY=$(openssl rand -base64 32); ARCHIE_DISCORD_KEY=$(openssl rand -base64 32)
           export DATABASE_URL ARCHIE_VAULT_KEY ARCHIE_DISCORD_KEY
           rights() { docker run --rm --network "$network" -e DATABASE_URL "${mounts[@]}" archie-host:check node deploy/test/image-probe.js rights "$@" 2>&1 || true; }
@@ -475,22 +481,25 @@ jobs:
             done
             [ "$(printf '%s\n' "${!pids[@]}" | sort | xargs)" = 'gateway web worker' ] || fail "not the three programs: ${!pids[*]}"
             declare -A users=([gateway]=10001:10001 [web]=10002:10020 [worker]=10003:10020)
-            # The image's own code, as that program's user and with exactly what that program was given.
-            as() { sudo cat "/proc/${pids[$1]}/environ" | docker exec -i --user "${users[$1]}" app node deploy/test/image-probe.js "$2" "$person" "$bot" 2>&1 || true; }
+            # The image's own code, as that program's user and with exactly what that program was given; that it is isolated comes from this
+            # start's own health answer (image-probe.js says why).
+            as() { sudo cat "/proc/${pids[$1]}/environ" | docker exec -i -e ISOLATION="$(header isolation)" --user "${users[$1]}" app node deploy/test/image-probe.js "$2" "$person" "$bot" 2>&1 || true; }
             [ $discord = absent ] || [ "$(as web save)" = saved ] || fail 'web cannot save a token'
             sleep 35 # the gateway looks at the apps every 15 seconds, web at its copy every 5
-            before_link=$(reached); linked=$(as web link); sending=$(as worker send); copy=$(as gateway copy)
-            records=$(sql 'SELECT count(*) FROM gateway_copy_ack')
-            echo "Discord key $discord: link: $linked; send: $sending; the gateway's copy: $copy; copies on record: $records; connections to Discord before the link: $before_link, after: $(reached)"
+            tried=$(reached helped); linked=$(as web link); by_link=$(($(reached helped) - tried))
+            tried=$(reached helped); sending=$(as worker send); by_send=$(($(reached helped) - tried))
+            copy=$(as gateway copy); records=$(sql 'SELECT count(*) FROM gateway_copy_ack'); by_programs=$(reached discord)
+            echo "Discord key $discord. The running programs: copies on record: $records; connections to Discord: $by_programs."
+            echo "  The helper with a program's user and environment: link: $linked, connections: $by_link; send: $sending, connections: $by_send; the gateway's copy: $copy"
             if [ $discord = absent ]; then
-              [ "$linked/$sending/$copy/$records/$(reached)" = 'discord_off/cannot send/no copy/0/0' ] || fail 'without the key an own-app way is open'
+              [ "$records/$by_programs/$linked/$by_link/$sending/$by_send/$copy" = '0/0/discord_off/0/cannot send/0/no copy' ] || fail 'without the key an own-app way is open'
               [ -z "$(sudo find "$disk" -name 'discord-keys.json*')" ] || fail 'a Discord token file without its key'
               [ "$(sql 'SELECT count(*) FROM discord_secrets')" = 0 ] || fail 'a token was put on record without the key'
             else
-              [ "$sending/$copy/$records" = 'can send/has the token/1' ] || fail 'control: with the key a way is not open'
-              [[ "$linked" != discord_off && "$linked" != linked ]] || fail "control: a link was not tried: $linked"
-              [ "$before_link" -gt 0 ] || fail 'control: the gateway did not try to connect the app'
-              [ "$(reached)" -gt "$before_link" ] || fail 'control: the link did not ask Discord'
+              [ "$records/$copy" = '1/has the token' ] || fail 'control: web did not publish the copy'
+              [ "$by_programs" -gt 0 ] || fail 'control: the gateway did not try to connect the app'
+              [[ "$linked" = discord_unreachable && "$by_link" -gt 0 ]] || fail 'control: the link did not ask Discord'
+              [[ "$sending" == 'tried to send: '* && "$by_send" -gt 0 ]] || fail 'control: the answer did not go to Discord'
               # The gateway can open neither vault; the worker, who may, opens both. Nor may the worker read the gateway's copy.
               docker exec --user 10002:10020 app node --input-type=module -e "
                 import { openVault } from '/app/apps/web/src/vault.js';

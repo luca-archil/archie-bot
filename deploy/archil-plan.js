@@ -464,11 +464,11 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
       secrets: `set ${liveSecretNames(cfg, { discordKey: asksDiscordKey(action, state) }).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
     } : {}),
     ...(action === 'discord-key' ? {
-      discordKey: `opens own Discord apps on recorded image ${state.image}; ${state.discordKey ? 'this step was started before and is sent again' : 'refused if the data disk already has a Discord token file, and unless the running start is still the one in isolationPass'}; it is recorded as set only when a new start proves that web and worker have the key, the gateway does not, and its database logins have exactly their rights; once it starts there is NO WAY BACK: a failure or a lost answer is fixed by running it again or by a newer release, never by an older image`,
+      discordKey: `opens own Discord apps on recorded image ${state.image}; ${state.discordKey ? 'this step was started before and is sent again; refused unless the running start proves that it already has a key, or, without one, is the one in isolationPass' : 'refused if the data disk already has a Discord token file, and unless the running start is still the one in isolationPass'}; it is recorded as set only when a new start proves that web and worker have the key, the gateway does not, and its database logins have exactly their rights; once it starts there is NO WAY BACK: a failure or a lost answer is fixed by running it again or by a newer release, never by an older image`,
     } : {}),
     // What the two who approve this plan are asked to look at (Red Team, Dec 22): it is part of the fingerprint they confirm.
-    ...(action === 'discord-key' && state.discordKey === undefined ? {
-      isolationPass: { review: 'BOTH APPROVERS REVIEW THIS PASS. The running start\'s launcher found its three programs apart and without the key, and the database showed their logins with exactly their rights. Any restart makes it worthless: run isolation-check and plan again', ...state.livePass },
+    ...(action === 'discord-key' && state.discordKey?.state !== 'set' && state.livePass ? {
+      isolationPass: { review: 'BOTH APPROVERS REVIEW THIS PASS. The running start\'s launcher found its three programs apart and without the key, and the database showed their logins with exactly their rights. Any restart makes it worthless: run isolation-check and plan again. A restart in the moment between the last look and Archil\'s handling of the update cannot be seen: the new start then checks its own programs before it uses the key', ...state.livePass },
     } : {}),
     ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
     ...(action === 'update' && cfg.rehearseFailure !== undefined && !takenBack ? {

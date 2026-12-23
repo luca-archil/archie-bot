@@ -112,7 +112,7 @@ async function fixture(t) {
       if (failSwitch) { failSwitch = false; return Promise.reject(Object.assign(new Error('stand-in refusal'), { status: 409, code: 'conflict' })); }
       return disks.get('disk-archie-data').services.update('svc-archie', options);
     },
-    async setAppSecrets(_, { discordKey: withKey, keyless }) {
+    async setAppSecrets(_, { discordKey: withKey, keyless, lastLook }) {
       if (keyless) {
         const kept = await record.read();
         secretsSent.push({ keyless, recorded: [kept.replacementLaunch, kept.keyAbsence] });
@@ -122,6 +122,8 @@ async function fixture(t) {
         if (!mergesEnv) discordKey = false;
         return;
       }
+      pass.duringPreparation?.(); // the disk, service, image and database are read again here
+      await lastLook?.();
       secretsSent.push({ discordKey: withKey, recorded: (await record.read()).discordKey?.state });
       if (loseSecrets) { loseSecrets = false; throw new Error('lost answer'); }
       const app = services.get('svc-archie'); // as archil-guard.js: with the key, not as an image step that refuses it
@@ -692,7 +694,7 @@ test('the Discord key goes in only after a release is recorded without it, and f
   f.loseSecrets();
   await assert.rejects(f.make().setSecrets(secrets, step), /lost answer/);
   const started = await f.record.read();
-  assert.deepEqual(started.discordKey, { state: 'started', image: started.image });
+  assert.deepEqual(started.discordKey, { state: 'started', image: started.image, startups: ['1'.repeat(32)], keylessLaunch: accepted.keylessLaunch });
   assert.deepEqual(f.secretsSent, [{ discordKey: true, recorded: 'started' }]);
   assert.equal(f.updates.length, images, 'no older image was started');
   // The same step again; with tokens saved, only the key that opens them.
@@ -764,6 +766,8 @@ test('the isolation pass is recorded for one start of one service, image, settin
   }
   await assert.rejects(f.make().checkIsolation({ releaseSettings: 'b'.repeat(64) }), { reason: 'RELEASE_SETTINGS_CHANGED' });
   await f.record.write({ ...before, discordKey: { state: 'started', image: before.image } });
+  await assert.rejects(check(), { reason: 'ISOLATION_PASS' }, 'the running start still has the key of a wrong above');
+  await f.record.write({ ...before, discordKey: { state: 'set', image: before.image } });
   await assert.rejects(check(), { reason: 'DISCORD_KEY_EARLY' });
 });
 
@@ -787,6 +791,52 @@ test('at key entry the start is looked at again: any restart, change or missing 
   }
 });
 
+test('a restart while the write is prepared sends nothing, and until a key has arrived every way to send one needs a pass for the running start', async (t) => {
+  const { f, check, enter } = await keyless(t);
+  const ordinary = () => f.make().setSecrets({ ARCHIE_VAULT_KEY: Buffer.alloc(32, 1).toString('base64'), ARCHIE_DISCORD_KEY: Buffer.alloc(32, 2).toString('base64') }, { releaseSettings: 'a'.repeat(64) });
+  const refused = { reason: 'ISOLATION_PASS' };
+  await check();
+  f.pass.duringPreparation = () => { f.pass.starts++; };
+  await assert.rejects(enter(), refused);
+  assert.deepEqual([f.secretsSent, (await f.record.read()).discordKey.state], [[], 'started'], 'recorded, and nothing sent');
+  // As after a crash between the record and the write: the running start has no key, and nobody signed for it.
+  f.pass.duringPreparation = undefined;
+  await assert.rejects(enter(), refused);
+  await assert.rejects(ordinary(), refused);
+  // A new pass for this start opens the key's step, never the ordinary update.
+  await check();
+  await assert.rejects(ordinary(), refused);
+  f.pass.silent = true;
+  await assert.rejects(enter(), refused);
+  f.pass.silent = false;
+  assert.deepEqual(f.secretsSent, []);
+  assert.equal((await enter()).discordKey, 'set');
+});
+
+test('sent again, the key is not confirmed by a start that was there before, also when that start did not answer at first', async (t) => {
+  const { f, check, enter } = await keyless(t);
+  await check();
+  f.loginFail.rights = undefined;
+  f.failWrites((next) => next.discordKey?.state === 'set');
+  await assert.rejects(enter(), /record write failure/); // start 2 has the key; the record does not say so
+  f.failWrites(undefined);
+  f.pass.noRestart = true;
+  const sent = f.secretsSent.length;
+  f.pass.silent = true;
+  await assert.rejects(enter(), { reason: 'ISOLATION_PASS' });
+  assert.equal(f.secretsSent.length, sent, 'no start to compare with: nothing sent');
+  f.pass.silent = false;
+  await assert.rejects(enter(), { reason: 'DISCORD_KEY_UNCONFIRMED' });
+  assert.deepEqual((await f.record.read()).discordKey.startups, ['1'.repeat(32), '2'.repeat(32)]);
+  // That start has a key, so an ordinary update may carry it; it finishes nothing.
+  await f.make().setSecrets({ ARCHIE_VAULT_KEY: Buffer.alloc(32, 1).toString('base64'), ARCHIE_DISCORD_KEY: Buffer.alloc(32, 2).toString('base64') }, { releaseSettings: 'a'.repeat(64) });
+  assert.equal((await f.record.read()).discordKey.state, 'started');
+  f.pass.noRestart = false;
+  assert.equal((await enter()).discordKey, 'set');
+  await enter(); // from 'set' too, the confirmed start stays one of those before
+  assert.deepEqual((await f.record.read()).discordKey.startups, ['1', '2', '3'].map((n) => n.repeat(32)));
+});
+
 test('the key counts as set only by a new start that has it and is proven from both sides; until then only forward', async (t) => {
   const { f, check, enter } = await keyless(t);
   await check();
@@ -808,7 +858,7 @@ test('the key counts as set only by a new start that has it and is proven from b
     wrong(k.f);
     await assert.rejects(k.enter(), (error) => error.reason === 'DISCORD_KEY_UNCONFIRMED' || /record write failure/.test(error.message));
     const kept = await k.f.record.read();
-    assert.deepEqual([kept.discordKey, kept.withoutDiscordKey, k.f.updates.length], [{ state: 'started', image: image('b') }, undefined, images], 'no way back, and none was taken');
+    assert.deepEqual([kept.discordKey, kept.withoutDiscordKey, k.f.updates.length], [{ state: 'started', image: image('b'), startups: ['1'.repeat(32)], keylessLaunch: kept.discordKey.keylessLaunch }, undefined, images], 'no way back, and none was taken');
   }
 });
 
