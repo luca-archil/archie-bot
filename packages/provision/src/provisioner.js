@@ -821,14 +821,14 @@ export function createProvisioner({
       }
     }, { claim }),
 
-    /** Put the user's current choice (own API key or not) into the sandbox's egress policy. No run is going on then. */
-    applyClaudeKey: (userId) => exclusive(userId, async (lease) => {
+    /** Put the user's current choice (own API key or not) into the sandbox's egress policy. No run is going on then. claim: as for addBot. */
+    applyClaudeKey: (userId, { claim } = {}) => exclusive(userId, async (lease) => {
       const user = await loadUser(userId);
       if (await claudeKey(userId, { forPolicy: true })) needApproved(user.sandboxImageId); // before waking anything
-      const s = await wake(user, lease);
+      const s = await wake(user, lease, claim);
       const policy = await networkOf(userId, user.sandboxImageId); // after it: waking may have taken a tool out
-      await lease.act((send) => send(() => api.updateNetwork(s.id, policy ?? {})));
-    }),
+      await lease.act((send) => send(() => api.updateNetwork(s.id, policy ?? {})), { claim });
+    }, { claim }),
 
     /**
      * A tool was disconnected, or taken from a bot: take its key, address and mount out of the sandbox now. Runs may be

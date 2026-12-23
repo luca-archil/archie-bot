@@ -968,7 +968,14 @@ for (const first of [true, false]) {
     const policy = (s) => JSON.stringify(s.spec.network);
     const o = createOnboarding({ db, provisioner: w.provisioner, vault: w.vault, log: () => {} });
     const seen = new Set();
+    const { updateNetwork } = w.archil;
+    let gone = false;
+    w.archil.updateNetwork = async (id, network) => {
+      assert.ok(!gone || !JSON.stringify(network).includes(OTHER_KEY), 'refused, and the new key is sent again');
+      return updateNetwork(id, network);
+    };
     for (let n = 1; ; n++) {
+      gone = false;
       const me = await w.signIn();
       await w.machine(me);
       const id = await user();
@@ -986,7 +993,7 @@ for (const first of [true, false]) {
         await o.setKey(id, OTHER_KEY, { claim: async (tx) => {
           asked += 1;
           if (tx) inside = true;
-          if (asked >= n) throw new Refused('signed_out');
+          if (asked >= n) { gone = true; throw new Refused('signed_out'); }
         } });
       } catch (e) { err = e; }
       const networks = w.archil.calls.filter(([m]) => m === 'updateNetwork').length;
@@ -1044,13 +1051,34 @@ test('own API key: a save that has to be settled asks again before the new key i
     if (sql.includes("claude_auth = 'api_key'")) { on = false; throw new Error('connection lost'); }
     return tx.query(sql, ...a);
   } }));
+  const { updateNetwork } = w.archil;
+  const sentAfter = [];
+  w.archil.updateNetwork = async (s, network) => { if (!on) sentAfter.push(JSON.stringify(network).includes(OTHER_KEY)); return updateNetwork(s, network); };
   try {
     await assert.rejects(o.setKey(id, OTHER_KEY, { claim: async () => { if (!on) throw new Refused('signed_out'); } }), (e) => e.code === 'signed_out');
   } finally { db.transaction = transaction; }
+  assert.deepEqual(sentAfter, [false], 'only the key from before is sent');
   assert.equal(await w.vault.get(`anthropic/${id}`), API_KEY);
   assert.equal((await w.provisioner.checkClaude(id)).ok, true);
   const policy = JSON.stringify([...w.archil.sandboxes.values()].map((s) => s.spec.network));
   assert.ok(policy.includes(API_KEY) && !policy.includes(OTHER_KEY));
+});
+
+test('own API key: refused once is refused, also when the next question would be answered with yes', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const { rows: [{ id }] } = await db.query('SELECT id FROM users ORDER BY created_at DESC LIMIT 1');
+  const o = createOnboarding({ db, provisioner: w.provisioner, vault: w.vault, log: () => {} });
+  assert.equal((await o.setKey(id, API_KEY)).ok, true);
+  const { updateNetwork } = w.archil;
+  let refused = 0;
+  const sentAfter = [];
+  w.archil.updateNetwork = async (s, network) => { if (refused) sentAfter.push(JSON.stringify(network).includes(OTHER_KEY)); return updateNetwork(s, network); };
+  await assert.rejects(o.setKey(id, OTHER_KEY, { claim: async (tx) => { if (tx && !refused++) throw new Refused('signed_out'); } }), (e) => e.code === 'signed_out');
+  assert.deepEqual(sentAfter, [false], 'only the key from before is sent');
+  assert.equal(await w.vault.get(`anthropic/${id}`), API_KEY);
+  assert.equal((await w.provisioner.checkClaude(id)).ok, true);
 });
 
 test('bots: at most three, names are checked, and one that broke off is finished by asking again', async (t) => {

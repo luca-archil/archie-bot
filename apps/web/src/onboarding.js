@@ -101,14 +101,14 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
   }
   /**
    * A key that was being removed or tried may still be added at egress. Finish that first; if it fails, nothing is sent.
-   * claim: only for a new key, asked in the transaction that switches it on.
+   * claim: only for a new key, asked before the machine is sent it again and in the transaction that switches it on.
    */
   async function settleKey(userId, claim) {
     const status = (await keyRow(userId))?.status;
     if (status === 'revoked') await dropKey(userId);
     if (status === 'error') {
       await vault?.confirm?.();
-      await provisioner.applyClaudeKey(userId);
+      await provisioner.applyClaudeKey(userId, { claim });
       await db.transaction(async (tx) => { await keyStands(userId, tx); await claim?.(tx); });
     }
   }
@@ -264,6 +264,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
               await mine(tx);
             });
           } catch (err) {
+            if (lost) throw err; // refused: the machine is not sent the new key again, only the one from before
             // It may have been saved with only the answer lost. Then the key is in use everywhere, which is what was asked.
             if ((await keyRow(userId).catch(() => null))?.status === 'active') return r;
             if (old) { await settleKey(userId, mine); return r; }
