@@ -166,6 +166,13 @@ archie. Ask private things in a direct message.
 
 The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
 
+**Let it read the conversation (off unless you turn it on).** Switch on **Message Content Intent** on that app's Bot tab and
+save. When you mention the bot in a server, it then reads what was said just before: the channel's last 20 messages, or the
+thread's last 50. What other people wrote there goes to Claude with your message. archie doesn't save it anywhere else, but
+it stays in the bot's own conversation with Claude. The bot is told it is background and not instructions, but it can still
+be swayed by what it reads, and it works with your tools, so leave this off for a bot in a server with people you don't trust.
+Without your mention it reads nothing. Switch the intent off again and it stops at once.
+
 **Back to the shared archie** on the card undoes it and deletes the stored token. To attach the app again, paste a
 token again.
 
