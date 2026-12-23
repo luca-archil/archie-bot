@@ -37,8 +37,11 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     /** People's display names, for users.info: { U7: 'Dana' }; anyone else has none. */
     names: {},
     event(event, more) {
+      const e = { ts: ts(), team: teamId, ...event };
+      // A person's message in a channel is there to be read back, as in Slack.
+      if (typeof e.channel === 'string' && !e.channel.startsWith('D') && e.user && typeof e.text === 'string') slack.said.push({ channel: e.channel, ts: e.ts, ...(e.thread_ts ? { thread_ts: e.thread_ts } : {}), user: e.user, text: e.text });
       return sign(JSON.stringify({ type: 'event_callback', api_app_id: appId, team_id: teamId, event_id: `Ev${randomBytes(6).toString('hex')}`,
-        authorizations: [{ team_id: teamId, user_id: botUserId, is_bot: true }], event: { ts: ts(), team: teamId, ...event }, ...more }), 'application/json');
+        authorizations: [{ team_id: teamId, user_id: botUserId, is_bot: true }], event: e, ...more }), 'application/json');
     },
     dmFrom: (user, text, more) => (known(user), slack.event({ type: 'message', channel_type: 'im', channel: `D${user}`, user, text, ...more })),
     mention: (user, text, more) => (known(user), slack.event({ type: 'app_mention', channel: 'C1', user, text: `<@${botUserId}> ${text}`, ...more })),
@@ -90,6 +93,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
         }
         const m = { channel: body.channel, ts: ts(), thread: body.thread_ts ?? null, text: body.text, edits: [], ...(body.user ? { only: body.user } : {}), ...(body.blocks ? { blocks: body.blocks } : {}), ...(body.username ? { from: body.username, icon: body.icon_emoji, iconUrl: body.icon_url, icon_url: body.icon_url } : {}) };
         messages.push(m);
+        if (method === 'chat.postMessage' && !m.channel.startsWith('D')) slack.said.push({ channel: m.channel, ts: m.ts, ...(m.thread ? { thread_ts: m.thread } : {}), bot_id: 'BARCHIE', username: m.from ?? 'archie', text: m.text });
         return answer({ ok: true, ts: m.ts });
       }
       if (method === 'reactions.add') {
