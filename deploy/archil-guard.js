@@ -203,7 +203,8 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     return env.DATABASE_URL === current ? null : 'HEALTH_ENV_DATABASE_URL';
   }
 
-  async function updateApp(options) {
+  // lastLook: is given the service as Archil has it right before the update is sent; throwing sends nothing.
+  async function updateApp(options, { lastLook } = {}) {
     required(Object.keys(options).every((key) => ['imageId', 'command', 'env'].includes(key))
       && launchCommand(options.command, 'start'));
     const parent = await disk('data');
@@ -219,6 +220,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
         && asChosen(options.env) && options.env.ARCHIE_WEB_URL === `https://${app.hostname}`);
       if (ARCHIE_KEEPER_URL) required(ARCHIE_KEEPER_URL === `https://${(await service('keeper')).hostname}`);
     }
+    if (lastLook) await lastLook(await service('app'));
     await parent.services.update(app.id, options);
   }
 
@@ -336,8 +338,8 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     async getService(slot, id) {
       const item = await service(slot);
       required(item.id === id);
-      const { name, hostname, status, imageId, command } = item;
-      return { id, name, hostname, status, imageId, command };
+      const { name, hostname, status, imageId, command, updatedAt } = item;
+      return { id, name, hostname, status, imageId, command, updatedAt };
     },
   });
 

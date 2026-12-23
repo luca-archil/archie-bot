@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createServer } from 'node:tls';
-import { connectRuntime, migrateUp, pgConnectionString } from '@archie/db';
+import { connectRuntime, listMigrations, migrateUp, pgConnectionString } from '@archie/db';
 import { openTestDb } from '../../packages/db/test/helpers.js';
 import { loginsDigest } from '../isolation-pass.js';
 import { asAdmin, loginsOnStart, retireLaunchLogins } from '../runtime-logins.js';
@@ -294,4 +294,5 @@ test('the rights look takes only the running start\'s three logins in the record
   await launch(); // a restart: other logins
   await assert.rejects(ask(), { code: 'LOGINS_MISSING' });
   assert.equal(await operator.ownApps({ databaseUrl, place: here }), false);
+  assert.deepEqual(await operator.applied({ databaseUrl, place: here }), (await listMigrations()).map((m) => m.version));
 });

@@ -2,7 +2,7 @@
 // back does not know these logins, so nothing on the service would ever end them: the operator does, over its own admin connection.
 // Only logins that carry the attempt's id, for exactly the recorded database and schema, are touched. Anything else that looks like a
 // launch login makes the outcome unclear, and then nothing is changed. Agreed with Red Team, Dec 22 (notes/feat/failed-switch-logins).
-import { isLocalDatabase } from '@archie/db';
+import { appliedVersions, isLocalDatabase } from '@archie/db';
 import { loginsDigest } from './isolation-pass.js';
 import { checkRights, ownAppRows } from './live-rights.js';
 import { asAdmin, fence, loginsOnStart, placeOf, recorded, refuse, retire } from './runtime-logins.js';
@@ -126,6 +126,9 @@ export function createSwitchLogins({ limits = SWITCH_LIMITS, sleep = (ms) => new
 
     /** Whether anything of an own Discord app is stored. Before an update changes anything. */
     ownApps: ({ databaseUrl, place }) => on(databaseUrl, place, ownAppRows),
+
+    /** The versions in the database's own migration ledger. Changes nothing. */
+    applied: ({ databaseUrl, place }) => on(databaseUrl, place, appliedVersions),
 
     /** Ends the attempt: fenced first, then no sign-in, no session, no role. Returns only when the server has shown there are none. */
     end: ({ databaseUrl, place, attempt, settled }) => on(databaseUrl, place, async (db) => {
