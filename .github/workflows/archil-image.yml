@@ -298,8 +298,10 @@ jobs:
               names=$(sed 's/.*/"&"/' <<<"$logins" | paste -sd,)
               [ "$(header logins)" = "$(printf '["%s",[%s]]' "$startup" "$names" | sha256sum | cut -d' ' -f1)" ] || fail 'the pass is not for the logins in the database'
             else [ -z "$(header startup)$(header logins)" ] || fail 'a start without separate users has a pass'; fi
+            # Nothing of an own app may be stored, except where web has a copy to publish: it signs for the copy, and takes that back when it stops.
+            empty=true; [ "$apps/$discord" != on/present ] || empty=false
             # shellcheck disable=SC2086
-            differs=$(rights $logins true); [ "$differs" = ok ] || fail "the logins' rights on the database: $differs"
+            differs=$(rights $logins $empty); [ "$differs" = ok ] || fail "the logins' rights on the database: $differs"
             # The programs' side: what each was started with, read from outside the container.
             launcher=$(docker inspect -f '{{.State.Pid}}' app); programs=0; passwords=
             for pid in $(pgrep -P "$launcher"); do
