@@ -96,6 +96,8 @@ const NODE_CODES = new Set([
 export const TOOL_NAMES = Object.freeze(['pg_dump', 'pg_restore', 'psql']);
 export const TOOL_CLASSES = Object.freeze(['missing', 'library', 'version-mismatch', 'root-certificate', 'client-cert', 'hostname', 'cert-verify', 'alpn', 'protocol', 'handshake', 'tls', 'auth', 'connect',
   'snapshot', 'permission', 'other']);
+/** In what a program's login can differ from its layout (live-rights.js). */
+export const RIGHTS_PARTS = Object.freeze(['login', 'member', 'owner', 'table', 'column', 'sequence', 'schema', 'database', 'routine', 'system', 'parameter']);
 const CLIENT_MESSAGES = [
   ['connect-timeout', /connection timeout/i],
   ['no-tls', /does not support SSL/i],
@@ -111,6 +113,8 @@ export function failureDetail(error) {
       const majors = major(e.clientMajor) && major(e.serverMajor) ? ` ${e.clientMajor}, server ${e.serverMajor}` : '';
       return `${e.toolName}${majors}${Number.isInteger(e.toolExit) ? ` exit ${e.toolExit}` : ''}, ${e.toolClass}`;
     }
+    // Which program's login can do something else than its layout says, and in what part (live-rights.js).
+    if (e.code === 'RIGHTS_DIFFER' && ['gateway', 'web', 'worker'].includes(e.service) && RIGHTS_PARTS.includes(e.part)) return `${e.service} ${e.part}`;
     if (typeof e.code === 'string' && NODE_CODES.has(e.code)) return e.code;
     if (typeof e.code === 'string' && /^[0-9A-Z]{5}$/.test(e.code) && typeof e.severity === 'string') return `SQLSTATE ${e.code}`;
     if (!(e instanceof HostingRefusal) && typeof e.message === 'string') {
