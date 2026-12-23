@@ -3,7 +3,7 @@ import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, requirePeopleFloor, requirePeopleOwner, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, peopleLaunch, requirePeopleFloor, requirePeopleKept, requirePeopleStep, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkImageFloor } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
@@ -63,9 +63,10 @@ const revision = (id, phase) => createHash('sha256').update(id).update(':').upda
 // attempt: only for the image of a first switch to a database login per program, for as long as that image is the recorded one.
 // keyless: only for an image step that must find no Discord key, for as long as its image is the recorded one and the key's step was not
 // started. Every start with it stops before it touches anything if the key is there (release.js).
-const command = (entry, build, { attempt, keyless } = {}) => ['node', 'deploy/release.js', entry, build,
-  ...(attempt === undefined ? [] : [attempt]), ...(keyless === undefined ? [] : [`no-discord-key:${keyless}`])];
-const recordedLaunch = (value) => ({ attempt: value.launchAttempt, keyless: value.keylessLaunch });
+// people: only once the list of people is recorded, and then on every start (archil-plan.js peopleLaunch).
+const command = (entry, build, { attempt, people, keyless } = {}) => ['node', 'deploy/release.js', entry, build,
+  ...(attempt === undefined ? [] : [attempt]), ...(people === undefined ? [] : [people]), ...(keyless === undefined ? [] : [`no-discord-key:${keyless}`])];
+const recordedLaunch = (value) => ({ attempt: value.launchAttempt, people: peopleLaunch(value), keyless: value.keylessLaunch });
 // Nothing listens on this port: a rehearsed clean-up fails the way an unreachable database does (rehearseFailure: cleanup-unreachable).
 const UNREACHABLE = 'postgresql://nobody@127.0.0.1:1/none';
 const imageRef = (source) => {
@@ -244,7 +245,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     // is a signed step.
     if (keyHeld(value)) {
       if (value.replacementLaunch) {
-        await ready(value, 'app', value.replacementImage, 'start', 'app', { attempt: value.loginSwitch?.attempt, keyless: value.replacementLaunch },
+        await ready(value, 'app', value.replacementImage, 'start', 'app', { attempt: value.loginSwitch?.attempt, people: peopleLaunch(value), keyless: value.replacementLaunch },
           { heard: heardAbsent(value), stopped: async () => !keyHeld(value), windowMs: 20_000 }).catch(() => {});
       }
       if (keyHeld(value)) {
@@ -293,7 +294,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     throw failure;
   }
 
-  async function update({ mode, source, registryAuth, migrationPolicy, releaseRevision, releaseSettings, rehearseFailure, peopleOwner }) {
+  async function update({ mode, source, registryAuth, migrationPolicy, releaseRevision, releaseSettings, rehearseFailure, peopleOwner, env }) {
     const pinned = imageRef(source);
     const value = await state();
     if (!value.configured) throw new Error('Finish creating the service before updating');
@@ -310,7 +311,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     fallbackLogins(value); // refuses when the image a failed update would restore is below the floor
     requireReadsFloor(value); // the same
     requirePeopleFloor(value); // the same
-    requirePeopleOwner(value, peopleOwner, pinned);
+    requirePeopleKept(value, { peopleOwner, env });
     const first = value.programLogins === undefined;
     if (rehearseFailure !== undefined && !(first && mode === 'test' && REHEARSED_FAILURES.includes(rehearseFailure))) throw new HostingRefusal('REHEARSAL');
     await resources.preflight({ checkNames: false });
@@ -329,7 +330,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (releaseRevision === undefined && keyHeld(value)) throw new HostingRefusal('DISCORD_KEY_UNKNOWN', {}, 'Finish the update with its release file');
     // No image without a login per program, marked with its attempt, or whose gateway reads more than the named columns may run, not even
     // until its marker is read: asked of the registry before the image is imported, in a rehearsal without a release file too.
-    await checkFloor(pinned, { people: peopleOwner !== undefined });
+    await checkFloor(pinned, { people: value.peopleList !== undefined });
     const data = await getDisk(value, 'data');
     // Own apps' tokens on the disk mean that the key was there before its own step ever ran: nobody accounted for them. Before any write.
     if (releaseRevision !== undefined && value.discordKey === undefined && await optional(data, 'discord-keys.json')) throw new HostingRefusal('DISCORD_KEYS_FILE');
@@ -381,7 +382,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       if (value.keylessLaunch === undefined) value.keyAbsence = 'unknown';
     }
     if (first || wantsNoKey) await record.write(value);
-    const launch = { attempt, keyless: wantsNoKey ? value.replacementLaunch : undefined };
+    const launch = { attempt, people: peopleLaunch(value), keyless: wantsNoKey ? value.replacementLaunch : undefined };
     const start = command('start', revision(value.replacementImage, 'app'), launch);
     // The new image backs up and migrates its own database when it starts (pre-migration-backup.js, migrate-on-start.js). Here we
     // only read the backup's marker on the data disk, never the dump. The operator's own connection is for a first switch's logins only.
@@ -427,7 +428,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     value.source = pinned;
     value.image = value.replacementImage;
     value.programLogins = value.image;
-    if (peopleOwner !== undefined) value.peopleList = { image: value.image, owner: peopleOwner }; // the same, by its own label
+    if (value.peopleList) value.peopleList = { ...value.peopleList, image: value.image }; // the floor goes along, by its own label
     value.namedReads = value.image; // by its label, read above: from this write on no image before the named reads starts again
     // Recorded in the same write as the image: from here on a failed update goes back to this one, and the key's step may follow.
     if (wantsNoKey) value.withoutDiscordKey = value.image; else delete value.withoutDiscordKey;
@@ -442,6 +443,33 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     delete value.replacementImage;
     delete value.replacementSource;
     await record.write(value);
+  }
+
+  /**
+   * Switches the list of people on, or gives it another owner: the accepted image starts again and goes by the list in the database.
+   * Written down before that start is sent, and never taken back (Red Team, Dec 23): the start may already have changed the list when its
+   * answer is lost. So nothing falls back here; run again, it sends the same start again.
+   */
+  async function switchPeople({ source, releaseSettings, peopleOwner, env }) {
+    const value = await state();
+    const target = requirePeopleStep(value, { source: imageRef(source), releaseSettings, peopleOwner, env });
+    await checkFloor(value.source, { people: true });
+    await resources.preflight({ checkNames: false });
+    const app = await getService(value, 'app');
+    if (app.imageId !== value.image) throw new HostingRefusal('PENDING_OPERATION', {}, 'Running image does not match deployment record');
+    const origin = endpoint(app);
+    value.peopleList = { ...target, image: value.image };
+    await record.write(value);
+    try { await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app'), recordedLaunch(value)) }); } catch (error) {
+      throw new HostingRefusal('UPDATE_APP', { cause: error }, 'Archil did not confirm the start');
+    }
+    let address;
+    try { address = await ready(value, 'app', value.image, 'start', 'app', recordedLaunch(value)); } catch (error) {
+      throw new HostingRefusal('READY_TIMEOUT', { cause: error }, 'The start that goes by the list did not become healthy');
+    }
+    if (address !== origin) throw new HostingRefusal('ADDRESS', {}, 'Service address changed');
+    // Not yet "on": the start before this one has the same release and may be the one that answered. The programs will say it themselves.
+    return { origin, peopleList: 'started', owner: target.owner };
   }
 
   /** A file of the data disk, or null when there is none. */
@@ -613,7 +641,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     value.keyAbsence = 'unknown';
     await record.write(value);
     await resources.setAppSecrets(secrets, { keyless: value.replacementLaunch });
-    const launch = { attempt: value.loginSwitch?.attempt, keyless: value.replacementLaunch };
+    const launch = { attempt: value.loginSwitch?.attempt, people: peopleLaunch(value), keyless: value.replacementLaunch };
     let found = false;
     await ready(value, 'app', value.replacementImage, 'start', 'app', launch, { heard: heardAbsent(value), stopped: async () => {
       found = keyHeld(value) && await foundKey(value).catch(() => false);
@@ -886,5 +914,5 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { image: image.id, release, marker, failed, logs };
   }
 
-  return { create, update, status, restore, clearPending, adoptPending, setSecrets, checkIsolation, removeDiscordKey, returnToRelease1, readVault, readDiscordVault, diagnose };
+  return { create, update, status, restore, clearPending, adoptPending, setSecrets, checkIsolation, removeDiscordKey, returnToRelease1, switchPeople, readVault, readDiscordVault, diagnose };
 }

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { CONSOLE_SECRETS, consoleHeld, hostingNames, keyless, liveSecretProblem, separateUsersEnv, serviceEnv } from './archil-plan.js';
+import { CONSOLE_SECRETS, consoleHeld, hostingNames, isPeopleLaunch, keyless, liveSecretProblem, separateUsersEnv, serviceEnv } from './archil-plan.js';
 import { HostingRefusal, refusal } from './hosting-reason.js';
 import { DISK_OWNER, writeDiskFile } from './disk-files.js';
 
@@ -10,11 +10,15 @@ const SERVICES = { app: 'data', keeper: 'keeperDisk' };
 const BACKUP_MEMBER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\/(database\.dump|vault\.json|complete\.json)$/;
 // Reads only, on the data disk: a release's pre-migration marker or start failure, and a day's service log (diagnose).
 const DATA_READS = [/^backups\/pre-[a-f0-9]{16}\/(complete|failed)\.json$/, /^logs\/\d{4}-\d{2}-\d{2}\.log$/];
-// After the release, on an app only: the attempt of a first switch to a database login per program (switch-logins.js), then the launch id
-// of an image step that must have no Discord key (archil.js update). Either can be there without the other.
+// After the release, on an app only: the attempt of a first switch to a database login per program (switch-logins.js), then whose list of
+// people it goes by (archil-plan.js peopleLaunch), then the launch id of an image step that must have no Discord key (archil.js update).
+// Each can be there without the others.
 const isAttempt = (value) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const isKeyless = (value) => typeof value === 'string' && /^no-discord-key:[a-f0-9]{32}$/.test(value);
-const launchParts = (parts) => parts.slice(isAttempt(parts[0]) ? 1 : 0);
+const launchParts = (parts) => {
+  const rest = parts.slice(isAttempt(parts[0]) ? 1 : 0);
+  return rest.slice(isPeopleLaunch(rest[0]) ? 1 : 0);
+};
 const launchCommand = (command, entry) => Array.isArray(command)
   && (command.length === 4 || (entry === 'start' && launchParts(command.slice(4)).every((part, at) => at === 0 && isKeyless(part))))
   && command[0] === 'node' && command[1] === 'deploy/release.js' && command[2] === entry
@@ -48,6 +52,9 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       && identifier(item.id) && typeof item.createdAt === 'string');
     return item;
   };
+
+  // The one place every start goes through: once the list of people is recorded, a start says exactly the recorded one, and before that none.
+  const saysPeople = (command) => required(Array.isArray(command) && command.filter((part) => String(part).startsWith('people:')).join(' ') === (record.peopleLaunch ?? ''), 'PEOPLE_LAUNCH');
 
   function matched(item, resource) {
     required(resource && (resource.id ?? resource.imageId) === item.id
@@ -154,6 +161,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       && launchCommand(options.command, slot === 'app' ? 'start' : 'keeper')
       && options.port === 8080 && options.authMode === 'public'
       && options.stopSignal === 'SIGTERM' && options.stopTimeoutSeconds === 30, 'INSTALL_SETTINGS');
+    if (slot === 'app') saysPeople(options.command);
     await step('IMAGE_CHECK', () => verifyImage(options.imageId));
     if (cfg.healthOnly && slot === 'app') {
       const unhealthy = await healthEnv(options.env, []);
@@ -209,6 +217,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   async function updateApp(options, { lastLook } = {}) {
     required(Object.keys(options).every((key) => ['imageId', 'command', 'env'].includes(key))
       && launchCommand(options.command, 'start'));
+    saysPeople(options.command);
     const parent = await disk('data');
     const app = await service('app');
     const imageId = options.imageId ?? app.imageId;
@@ -253,6 +262,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     // With the Discord key the image must not be started as one that refuses it.
     // keyless: a new launch id for one that refuses it (archil.js removeDiscordKey).
     const command = discordKey || launch ? [...app.command.filter((part) => !isKeyless(part)), ...(launch ? [`no-discord-key:${launch}`] : [])] : app.command;
+    saysPeople(command);
     await lastLook?.();
     try {
       await parent.services.update(app.id, { imageId: app.imageId, command, env });

@@ -14,7 +14,8 @@ export const REASONS = Object.freeze([
   'READS_FLOOR', // the image to go back to is not the one recorded as reading the gateway's tables by name
   'PEOPLE_FLOOR', // the image to go back to is not the one recorded as going by the list of people in the database
   'PEOPLE_MISSING', // the selected image does not say that it goes by the list of people in the database
-  'PEOPLE_OWNER', // the list of people is recorded as on, but the settings name no owner; or another one without another image
+  'PEOPLE_LAUNCH', // a start whose command does not say what the record says about the list of people
+  'PEOPLE_OWNER', // the settings don't name the owner, workspace and app that the list of people is recorded with, or name none that is whole
   'READS_MISSING', // the selected image does not say that its gateway reads only named tables and columns
   'LOGINS_MISSING', // the selected or started image does not give each program its own database login
   'DISCORD_KEY_PRESENT', // the new image found ARCHIE_DISCORD_KEY in its environment and stopped before it did anything. An older image that would take the key is not started: discord-key-remove comes next

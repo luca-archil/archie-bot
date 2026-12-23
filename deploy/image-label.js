@@ -56,7 +56,7 @@ export async function readImageSettingsHash(source, options) { return settingsOf
 const settingsOf = ({ [SETTINGS_LABEL]: label }) => (typeof label === 'string' && /^[a-f0-9]{64}$/.test(label) ? label : undefined);
 
 /** Refuse before any write unless the selected image carries exactly the release settings file the plan shows. */
-export async function checkImageSettings(cfg, options) {
+export async function checkImageSettings(cfg, { people = false, ...options } = {}) {
   if (!cfg.releaseSettings || cfg.healthOnly) return;
   const labels = await readImageLabels(cfg.source, options);
   const label = settingsOf(labels);
@@ -65,12 +65,12 @@ export async function checkImageSettings(cfg, options) {
       ? 'The selected image carries no release settings label (an image from before the release settings file)'
       : 'The selected image carries another release settings file than the plan\'s');
   }
-  requireFloor(labels, { people: cfg.peopleOwner !== undefined });
+  requireFloor(labels, { people });
 }
 
 /**
  * Refuse unless the image says that it gives each program its own database login, and that its gateway reads by name only.
- * people: and that it goes by the list of people in the database.
+ * people: and that it goes by the list of people in the database when its command says so (archil-plan.js peopleLaunch).
  */
 export async function checkImageFloor(source, { people = false, ...options } = {}) { requireFloor(await readImageLabels(source, options), { people }); }
 function requireFloor(labels, { people }) {

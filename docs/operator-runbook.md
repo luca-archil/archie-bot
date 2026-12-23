@@ -245,6 +245,13 @@ Rollback floor: a live plan refuses every host image from before the loader (`PR
 
 Once an image was accepted this way it refuses the key itself, so a later failed update goes back to it at once.
 
+**The list of people's own step.** Not usable yet: no image has the label `org.archie.people-list`. An `update` never switches the list on; with `peopleOwner` in the private settings its plan says STAYS OFF. After an image that knows the list was accepted, the action `people`, with its own plan and sign-off, starts that same image again so that it goes by the list in the database instead of the environment. Only `peopleOwner` can change the list, through the release's own app.
+
+- There is no way back. The sealed record says so (`peopleList`) before the start is sent, and keeps it if the start fails or its answer is lost. From then on every start carries the owner and a restore id in its command, taken from the record, and the guard sends no other. An image that does not know the list refuses such a command.
+- If it fails, archie may be down. Run `people` again, or `update` to another image that knows the list.
+- Another owner takes the same action again, never an `update`.
+- The restore id is made from the ids of the recorded disk and database, so a backup restored into new ones brings a list that is held until the owner confirms it. A database that Archil itself turns back in place keeps its id: that is not seen.
+
 **The Discord key's own step.** The ordinary `secrets` action does not ask for `ARCHIE_DISCORD_KEY`. It goes in with the action `discord-key`, with its own plan and sign-off, at the same prompts or `--form PORT`. Every secret is typed again, because one update resends the whole environment. It is refused (DISCORD_KEY_EARLY) unless the release has separate users and own apps on, the running image was accepted by an `update` without the key, that image is recorded as reading the gateway's tables by name, and an isolation pass is recorded for it. From the step's start every `secrets` update asks for the key too.
 
 1. `isolation-check` records the pass. It changes nothing on Archil or in the database and needs no plan. It asks the running service itself, without a cache, whether its launcher found the three programs apart and without the key; it checks in the database that the logins that can sign in are that start's three and can do exactly what their layout says, and that nothing of an own Discord app is stored; then it asks the service again. The pass names the service, image, settings, start and database.

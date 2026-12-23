@@ -75,12 +75,12 @@ test('the login and read labels alone are read the same way, with no release fil
   await assert.rejects(checkImageFloor(down.source, { fetchImpl: down.fetchImpl }), { reason: 'IMAGE_LABEL' });
 });
 
-test('with an owner in the settings the image must say that it goes by the list of people in the database', async () => {
+test('for a start that goes by the list the image must say that it goes by the list of people in the database', async () => {
   const run = (people, on) => {
     const r = registry({ people });
     return Promise.all([
       checkImageFloor(r.source, { fetchImpl: r.fetchImpl, people: on }),
-      checkImageSettings({ releaseSettings: hash, source: r.source, ...(on ? { peopleOwner: 'slack:UOWNER' } : {}) }, { fetchImpl: r.fetchImpl }),
+      checkImageSettings({ releaseSettings: hash, source: r.source }, { fetchImpl: r.fetchImpl, people: on }),
     ]);
   };
   await run(PEOPLE_VALUE, true);
@@ -88,6 +88,6 @@ test('with an owner in the settings the image must say that it goes by the list 
   for (const people of [null, 'environment', '']) {
     const r = registry({ people });
     await assert.rejects(checkImageFloor(r.source, { fetchImpl: r.fetchImpl, people: true }), { reason: 'PEOPLE_MISSING' });
-    await assert.rejects(checkImageSettings({ releaseSettings: hash, source: r.source, peopleOwner: 'slack:UOWNER' }, { fetchImpl: r.fetchImpl }), { reason: 'PEOPLE_MISSING' });
+    await assert.rejects(checkImageSettings({ releaseSettings: hash, source: r.source }, { fetchImpl: r.fetchImpl, people: true }), { reason: 'PEOPLE_MISSING' });
   }
 });

@@ -35,7 +35,7 @@ async function live(t) {
 
   const image = release.env.ARCHIE_SANDBOX_IMAGE_ID;
   const cfg = { mode: 'live', deployment: 'live', region: 'aws-us-west-2', keeper: false, apiKey: 'fake-operator-key', sealKey: randomBytes(32).toString('base64'),
-    backupKey: randomBytes(32).toString('base64'), source: source('b'), env: { ARCHIE_SANDBOX_IMAGE_ID: image, ARCHIE_GATE_PASSED_IMAGE_ID: image }, migrationPolicy: 'backward-compatible' };
+    backupKey: randomBytes(32).toString('base64'), source: source('b'), env: { ARCHIE_SANDBOX_IMAGE_ID: image, ARCHIE_GATE_PASSED_IMAGE_ID: image }, migrationPolicy: 'backward-compatible', peopleOwner: 'slack:UOWNER' };
   const settingsFile = join(journal, 'settings.json');
   const recordFile = join(journal, 'record.json');
   await writeFile(settingsFile, JSON.stringify(cfg), { mode: 0o600 });
@@ -47,6 +47,7 @@ async function live(t) {
     await sealed.write({ image: 'img-old', source: source('a'), database: 'db-1', data: 'disk-1', app: 'app-1', configured: true, ...state });
   };
 
+  const confirmedCfg = withReleaseSettings(cfg, JSON.stringify(release));
   const asked = [];
   const registry = globalThis.fetch;
   globalThis.fetch = async (url) => { asked.push(String(url)); throw new Error('registry down'); };
@@ -72,7 +73,16 @@ async function live(t) {
     return { plan, error: await run.then(() => null, (error) => error) };
   };
   const check = (operate) => runHostingOperation({ action: 'isolation-check', settingsFile, recordFile, operate }).then((result) => ({ result }), (error) => ({ error }));
-  return { check, seal, update, app, asked, ended, operated: () => operated, read: () => record().read() };
+  // Stops where the image is asked about: what it is asked is all this shows.
+  const asks = async (action) => {
+    const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, env: { PATH: process.env.PATH }, encoding: 'utf8' }).trim();
+    const plan = hostingPlan({ action, cfg: confirmedCfg, state: await record().read(), recordFile, revision });
+    let options;
+    await assert.rejects(runHostingOperation({ action, settingsFile, recordFile, confirmed: plan.fingerprint, operate: assert.fail,
+      checkImage: async (given, more) => { options = [given.source, more]; throw new Error('asked'); } }), /asked/);
+    return options;
+  };
+  return { asks, confirmedCfg, check, seal, update, app, asked, ended, operated: () => operated, read: () => record().read() };
 }
 const attempt = 'c'.repeat(32);
 const loginSwitch = { attempt, place: { system: '1', oid: '2', name: 'archie', schema: 'public' }, state: 'open' };
@@ -117,4 +127,15 @@ test('isolation-check needs no confirmed plan, and does not start over an operat
   await f.seal({ replacementImage: 'img-new', replacementSource: source('b') });
   assert.equal((await f.check(look)).error.reason, 'PENDING_OPERATION');
   assert.equal(ran, 1);
+});
+
+test('the image must know the list of people for the people action, and for every update once the list is recorded', async (t) => {
+  const f = await live(t);
+  const { env, releaseSettings } = f.confirmedCfg;
+  const accepted = { source: source('b'), image: 'img-old', programLogins: 'img-old', namedReads: 'img-old', settingsDigest: releaseSettings };
+  await f.seal(accepted);
+  assert.deepEqual(await f.asks('update'), [source('b'), { people: false }]);
+  assert.deepEqual(await f.asks('people'), [source('b'), { people: true }]);
+  await f.seal({ ...accepted, peopleList: { owner: 'slack:UOWNER', workspace: env.SLACK_TEAM_ID, app: env.SLACK_APP_ID, image: 'img-old' } });
+  assert.deepEqual(await f.asks('update'), [source('b'), { people: true }]);
 });
