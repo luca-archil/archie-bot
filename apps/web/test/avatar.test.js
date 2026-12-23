@@ -206,20 +206,36 @@ test('avatar: a lower limit anywhere counts, and memory the gateway and worker u
   assert.deepEqual(budget({ ...inside, ...cg('/a', 4096, 500), ...cg('/a/b', 1024, 400) }), { cap: 1024 * MB, used: 400 * MB }, 'its own has the lower one');
   assert.deepEqual(budget({ ...inside, ...cg('/a/b', 4096, 400), '/sys/fs/cgroup/a/memory.max': String(1024 * MB) }), CLOSED, 'one of them has no use');
   assert.deepEqual(budget({ ...inside, ...cg('/a/b', 4096, 400), '/sys/fs/cgroup/a/memory.max': DENIED }), CLOSED, 'one of them can not be read');
-// A place that can't be matched with what is mounted: the numbers there are of some other group, whatever they say.
+  // Use without a limit beside it, below or above a level that has both (Red Team's case: 4096/1500 above, 900 in use below).
+  assert.deepEqual(budget({ ...inside, ...cg('/a', 4096, 1500), '/sys/fs/cgroup/a/b/memory.current': String(900 * MB) }), CLOSED, 'its own limit is missing');
+  assert.deepEqual(budget({ ...inside, ...cg('/a/b', 4096, 400), '/sys/fs/cgroup/a/memory.current': String(900 * MB) }), CLOSED, 'the limit above is missing');
+  assert.deepEqual(budget({ ...inside, ...cg('/a/b', 4096, 400), '/sys/fs/cgroup/a/memory.max': 'max\n' }), CLOSED, 'no limit, and its use is missing');
+  assert.deepEqual(budget({ ...inside, ...cg('/a/b', 4096, 400), '/sys/fs/cgroup/a/memory.max': 'max\n', '/sys/fs/cgroup/a/memory.current': DENIED }), CLOSED, 'no limit, and its use can not be read');
+  assert.deepEqual(budget({ ...inside, ...cg('/a', 4096, 500) }), { cap: 4096 * MB, used: 500 * MB }, 'neither file: counted by the level above');
+  // Node's limit (or the setting) may be the one of a level that says max: what that level uses counts against it.
+  const open = { ...inside, ...cg('/a/b', 4096, 400), '/sys/fs/cgroup/a/memory.max': 'max\n', '/sys/fs/cgroup/a/memory.current': String(900 * MB) };
+  assert.deepEqual(budget(open), { cap: 4096 * MB, used: 400 * MB }, 'no lower limit: the level without one does not count');
+  assert.deepEqual(budget(open, {}, () => 1024 * MB), { cap: 1024 * MB, used: 900 * MB });
+  assert.deepEqual(budget(open, { AVATAR_MEMORY_MB: '1024' }), { cap: 1024 * MB, used: 900 * MB });
+  assert.deepEqual(budget({ ...open, '/sys/fs/cgroup/a/b/memory.max': 'max\n' }, {}, () => 1024 * MB), CLOSED, 'only Node says there is a limit');
+  // A place that can't be matched with what is mounted: the numbers there are of some other group, whatever they say.
   for (const [why, at, root] of [['a character we do not read', '/web+decode', '/'], ['outside its namespace', '/../x', '/'], ['a deleted group', '/x (deleted)', '/'], ['a mount kept from outside', '/', '/../..'],
     ['a mount of another part', '/b/web', '/a'], ['a name that only starts the same', '/ab', '/a']]) {
     assert.deepEqual(budget({ ...cg('', 4096, 200), '/proc/self/cgroup': `0::${at}\n`, '/proc/self/mountinfo': mountinfo({ root }) }), CLOSED, why);
   }
   assert.deepEqual(budget({ ...cg('', 4096, 200), '/proc/self/mountinfo': mountinfo({ type: 'tmpfs' }) }), CLOSED, 'files that are not a cgroup');
-  // Only its own part of the tree is mounted: the mount's top is /a.
-  const part = { '/proc/self/cgroup': '0::/a/b\n', '/proc/self/mountinfo': mountinfo({ root: '/a' }) };
-  assert.deepEqual(budget({ ...part, ...cg('', 4096, 500), ...cg('/b', 1024, 400) }), { cap: 1024 * MB, used: 400 * MB });
+  // Only its own part of the tree is mounted: what the groups above it use is not shown (Red Team's case, and one level down).
+  const part = { '/proc/self/cgroup': '0::/service/web\n', '/proc/self/mountinfo': mountinfo({ root: '/service/web' }) };
+  assert.deepEqual(budget({ ...part, ...cg('', 4096, 200) }, {}, () => 1024 * MB), CLOSED);
+  assert.deepEqual(budget({ ...part, ...cg('', 4096, 200) }), CLOSED);
+  assert.deepEqual(budget({ ...part, '/proc/self/mountinfo': mountinfo({ root: '/service' }), ...cg('', 4096, 500), ...cg('/web', 1024, 400) }), CLOSED);
   // v1: the same, in the memory controller's own mount.
   const v1 = (at, limit, used) => ({ [`/sys/fs/cgroup/memory${at}/memory.limit_in_bytes`]: `${limit}\n`, [`/sys/fs/cgroup/memory${at}/memory.usage_in_bytes`]: `${used * MB}\n` });
   const old = { '/proc/self/cgroup': '4:memory:/web\n3:cpu,cpuacct:/web\n0::/\n', '/proc/self/mountinfo': mountinfo({ point: '/sys/fs/cgroup/memory', type: 'cgroup', options: 'rw,memory' }) + mountinfo({ point: '/sys/fs/cgroup/unified' }) };
   assert.deepEqual(budget({ ...old, ...v1('', '9223372036854771712', 900), ...v1('/web', 512 * MB, 200) }), { cap: 512 * MB, used: 200 * MB }, "v1: its own limit, below a top that has none");
   assert.deepEqual(budget({ ...old, ...v1('', 4096 * MB, 900), '/sys/fs/cgroup/memory/web/memory.limit_in_bytes': String(512 * MB) }), CLOSED, 'v1: a limit without its use');
+  assert.deepEqual(budget({ ...old, ...v1('', 4096 * MB, 1500), '/sys/fs/cgroup/memory/web/memory.usage_in_bytes': String(900 * MB) }), CLOSED, 'v1: use without its limit');
+  assert.deepEqual(budget({ ...old, ...v1('', 4096 * MB, 900), '/proc/self/mountinfo': mountinfo({ root: '/web', point: '/sys/fs/cgroup/memory', type: 'cgroup', options: 'rw,memory' }) }), CLOSED, 'v1: a mount of only its own part');
   assert.deepEqual(budget({ ...old, ...v1('', '9223372036854771712', 900) }), CLOSED, 'v1 without a limit is not the machine');
   assert.deepEqual(budget({ ...old, ...v1('', 4096 * MB, 900), '/proc/self/mountinfo': mountinfo({ point: '/sys/fs/cgroup/memory', type: 'cgroup', options: 'rw,cpu' }) }), CLOSED, 'v1: a mount of another controller');
   assert.equal(budget(cg('', 4096, 400), {}, () => 1024 * MB).cap, 1024 * MB, 'the one Node reports');

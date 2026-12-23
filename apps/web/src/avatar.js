@@ -23,9 +23,10 @@ const MEMORY_MB = 128;
  * not this process's alone. The limit and the use come from one of two places, never a mix:
  *  1. this process's own cgroup and every level above it that can be seen (v2 memory.max and memory.current, or v1 limit_in_bytes and
  *     usage_in_bytes), found through the mount that really holds them (place). Of several limits, the one that leaves the least
- *     room counts. A limit that can't be read, or has no use beside it, is closed, and never falls through to 2;
+ *     room counts. A level that shows only one of its two files, or one that can't be read, is closed, and never falls through to 2;
  *  2. the machine itself (machineBudget), only where no limit exists to be read and the operator has named the machine's size.
- * AVATAR_MEMORY_MB, and a limit Node reports, can only make the limit smaller. A decode (DECODE_MB, budgeted) starts only if the use
+ * AVATAR_MEMORY_MB, and a limit Node reports, can only make the limit smaller, at every level (Node doesn't say which one its limit is
+ * of, so a level that has no limit of its own then counts with this one). A decode (DECODE_MB, budgeted) starts only if the use
  * plus it stays under 70% of the limit. This is asked right before each picture is made, for one that waited too.
  * If the place, the limit or the use can't be told, no picture is taken (fails closed): a guess is never put in place of a reading.
  * A limit set above what this process can see (outside its cgroup namespace or its machine) can't be found here.
@@ -42,7 +43,8 @@ const plain = (at) => /^\/[\w./@:-]*$/.test(at) && !at.split('/').includes('..')
 /**
  * Where this process's memory is counted: its place (/proc/self/cgroup) matched with the one mount that shows that hierarchy
  * (/proc/self/mountinfo). Null when they don't fit: a mount kept from outside this cgroup namespace has a root of "/..", and its files
- * are of some other group. The same for an odd path, a place outside the mount, or something mounted twice, over it or inside it.
+ * are of some other group. The same for a mount of only a part of the tree (what the groups above it use can't be seen, and they may
+ * have the lower limit), an odd path, or something mounted twice, over it or inside it.
  */
 function place(get) {
   const own = (get('/proc/self/cgroup').text ?? '').split('\n').filter(Boolean).map((l) => { const [id, names, ...at] = l.split(':'); return { id, names: (names ?? '').split(','), at: at.join(':') }; });
@@ -53,15 +55,13 @@ function place(get) {
   const here = mounts.filter((m) => m.point === base || m.point?.startsWith(`${base}/`));
   const [mount] = here;
   if (!mine || here.length !== 1 || mount.point !== base || mount.type !== (v1 ? 'cgroup' : 'cgroup2') || (v1 && !mount.options.includes('memory'))) return null;
-  if (!plain(mine.at)) return null; // and so an odd mount root never fits below
-  const top = mount.root === '/' ? '' : mount.root;
-  if (mine.at !== mount.root && !mine.at.startsWith(`${top}/`)) return null;
-  const parts = mine.at.slice(top.length).split('/').filter(Boolean);
+  if (mount.root !== '/' || !plain(mine.at)) return null;
+  const parts = mine.at.split('/').filter(Boolean);
   const dirs = [base, ...parts.map((_, i) => `${base}/${parts.slice(0, i + 1).join('/')}`)];
   return {
     files: dirs.map((d) => (v1 ? [`${d}/memory.limit_in_bytes`, `${d}/memory.usage_in_bytes`] : [`${d}/memory.max`, `${d}/memory.current`])),
     // v2 only, this process at "/" and the mount showing that same "/"; and /proc/meminfo is the kernel's, not one put over it.
-    root: own.length === 1 && !v1 && mine.at === '/' && mount.root === '/' && mounts.filter((m) => /^cgroup2?$/.test(m.type)).length === 1 && !mounts.some((m) => m.point === '/proc/meminfo'),
+    root: own.length === 1 && !v1 && mine.at === '/' && mounts.filter((m) => /^cgroup2?$/.test(m.type)).length === 1 && !mounts.some((m) => m.point === '/proc/meminfo'),
   };
 }
 
@@ -96,17 +96,20 @@ export function memoryBudget(env = process.env, read = (f) => readFileSync(f, 'u
   const set = number(env.AVATAR_MEMORY_MB);
   const lower = Math.min(number(node) ?? Infinity, set ? set * MB : Infinity); // may tighten, never replaces a reading
   let found = null;
+  let limited = false; // a level has a limit of its own
   let nothing = true; // not one of the files is there
   for (const [limit, use] of at.files.map((pair) => pair.map(get))) {
-    if (!limit.absent || !use.absent) nothing = false;
-    if (limit.absent) continue;
+    if (limit.absent && use.absent) continue; // memory isn't counted at this level, but at one above it
+    nothing = false;
     const [bytes, used] = [number(limit.text), number(use.text)];
-    if (!bytes && (limit.text?.trim() === 'max' || Number(limit.text) >= NO_LIMIT)) continue; // says it has no limit
-    if (!bytes || !used) return CLOSED; // a limit that can't be read, or one without its use, could be the lowest
-    const cap = Math.min(bytes, lower);
+    const none = limit.text?.trim() === 'max' || Number(limit.text) >= NO_LIMIT; // says it has no limit
+    if (!used || (!bytes && !none)) return CLOSED; // half of the pair is missing or can't be read: this level could be the tight one
+    if (bytes) limited = true;
+    const cap = Math.min(bytes ?? Infinity, lower);
+    if (cap === Infinity) continue;
     if (!found || cap * ROOM - used < found.cap * ROOM - found.used) found = { cap, used };
   }
-  if (found) return found;
+  if (limited) return found;
   const machine = nothing && at.root ? machineBudget(env, get, node) : CLOSED;
   return machine.cap ? { cap: Math.min(machine.cap, lower), used: machine.used } : CLOSED;
 }
