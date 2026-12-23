@@ -26,7 +26,8 @@ record files. Where a value is a secret, it is written `<like-this>`.
 
 Run from a clean checkout of the commit you are releasing. `SETTINGS` and `RECORD` are your own files:
 
-Actions: `create`, `update`, `clear-pending`, `adopt`, `secrets` and `restore`. In the examples below, replace `ACTION` with
+Actions: `create`, `update`, `clear-pending`, `adopt`, `secrets` and `restore`, plus `discord-key`, `discord-key-remove`
+and `release-1-return` (all under [Release settings](#release-settings-deploylive-settingsjson), with `isolation-check`). In the examples below, replace `ACTION` with
 exactly one of `create`, `update`, `clear-pending` or `adopt`; never type the choices together.
 
 ```sh
@@ -63,8 +64,8 @@ Things that catch people:
   or `plan` refuses with reason `UNCODED`.
 - `update` needs a record whose `configured` is true (set only after the service's ready check passes), a backup key and a
   `migrationPolicy` of `backward-compatible`.
-- The live service's environment changes only through `secrets`. It resends the whole environment, because reads never
-  return it. `update` sends only the image and command.
+- The live service's environment changes only through `secrets`, `discord-key` and `discord-key-remove`. Each resends the
+  whole environment, because reads never return it. `update` and `release-1-return` send only the image and command.
 - Keep the settings and record files off any shared channel.
 
 ## The release check
@@ -174,7 +175,7 @@ Clean-up is not part of a security run.
 
 ## A stuck account deletion (gateway copy record)
 
-*Applies once the gateway copy change (PR 121) is released. The `gateway_copy_ack` table doesn't exist before that.*
+*Applies to releases with the gateway copy change (PR 121), including release 2. Older ones have no `gateway_copy_ack` table.*
 
 **When:** an account deletion keeps retrying with "The gateway copy of the tokens has not been cleared yet", and the row
 that holds the person belongs to a run that has not cleared it. A running web program clears its own holds within

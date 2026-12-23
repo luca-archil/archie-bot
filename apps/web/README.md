@@ -41,7 +41,7 @@ Log lines are fixed words, a user id and an error's class. Never log an error's 
 
 ## Not proven yet
 
-- Everything runs on fakes: no real Slack or Discord app, sandbox or Claude login has been used. Whether `claude auth
+- The tests run on fakes: they use no real Slack or Discord app, sandbox or Claude login. Whether `claude auth
   login` behaves on Archil's terminal, and whether an egress header replaces the placeholder key, needs the real thing.
 - Archil's proxy decrypts traffic to `api.anthropic.com` in every user's sandbox already (`drain_on_pause` in the
   default policy), and adds the key there for users with their own.
@@ -49,4 +49,3 @@ Log lines are fixed words, a user id and an error's class. Never log an error's 
   Archil keeps any of them, or who there could see them. Find out before real logins.
 - A sign-in or check is on record before it starts, so after a crash the next bot run or change ends it first. While
   it is open, workers in other processes wait for it.
-- Deleting a user doesn't remove their vault entry yet (there is no delete flow).
