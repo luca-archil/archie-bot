@@ -112,18 +112,60 @@ scenario('DA2 a bad or borrowed token is refused and nothing is kept', { needs }
   assert.deepEqual(await secretStore(), before2, 'nothing was stored');
 });
 
-scenario('DA3 only the owner is heard, and only in a direct message: others, and any channel, get nothing', { needs }, async () => {
+scenario('DA3 only the owner is heard: others get nothing, in a direct message or a channel, and nor does the owner without a mention', { needs }, async () => {
   const before2 = { all: everything(), runs: await runs() };
   owl.dmFrom(OTHER, 'what is your job'); // a person of archie, but not the owner of this bot
   owl.dmFrom(STRANGER, 'what is your job');
   owl.inChannel(SERVER_CHANNEL, OTHER, 'what is your job');
   owl.inChannel(SERVER_CHANNEL, STRANGER, 'what is your job');
-  owl.inChannel(SERVER_CHANNEL, OWNER, 'what is your job'); // the owner, mentioning the bot, in a server
   owl.inChannel(SERVER_CHANNEL, OWNER, 'what is your job', { mention: false });
   await settle();
   assert.equal(everything(), before2.all, 'nobody answered anybody');
   assert.equal(await runs(), before2.runs, 'no bot was run for them');
   assert.ok(!(await w.db.query("SELECT 1 FROM identities WHERE external_user_id = $1", [STRANGER])).rows.length, 'no account was made for the stranger');
+});
+
+scenario('DA11 the owner mentions the bot in a server: it answers there, reacts, and keeps each conversation apart', { needs }, async () => {
+  const shared = w.discord.messages.length;
+  /** Say something there and wait for the app's next answer. */
+  const ask = async (channel, text, o) => {
+    const had = owl.messages.length;
+    owl.inChannel(channel, OWNER, text, o);
+    const id = owl.lastId;
+    return { id, said: await until(() => owl.messages.slice(had).find((m) => m.channel === channel && m.text), `an answer to "${text}"`) };
+  };
+  const first = await ask(SERVER_CHANNEL, 'reply raw: [react: thumbsup]\\nOwls it is');
+  assert.deepEqual([first.said.text, first.said.reference], ['Owls it is', first.id], 'inline, as a reply to the message, without a name in front');
+  await until(() => owl.reactions.length, 'the reaction');
+  assert.deepEqual(owl.reactions.map((r) => [r.channel, r.message]), [[SERVER_CHANNEL, first.id]]);
+
+  const next = await ask(SERVER_CHANNEL, 'what did I say before', { answering: first.said });
+  assert.match(next.said.text, /Before this you said: .*Owls it is/, 'a reply goes on with the conversation');
+  const fresh = await ask(SERVER_CHANNEL, 'what did I say before');
+  assert.match(fresh.said.text, /said: nothing/, 'a new mention is a new conversation, and knows nothing of the direct messages');
+
+  const thread = '5000000000000077';
+  owl.threads.set(thread, SERVER_CHANNEL);
+  await ask(thread, 'hello thread');
+  assert.match((await ask(thread, 'what did I say before')).said.text, /hello thread/, 'a thread is one conversation');
+  assert.equal(w.discord.messages.length, shared, 'nothing went through the shared archie');
+
+  const elsewhere = await ask('5000000000000002', 'what is your job', { guild: '401' });
+  assert.match(elsewhere.said.text, /owls/, 'in another server too');
+});
+
+scenario('DA12 a thread that is deleted while the bot works: its answer is not said in the channel, or anywhere', { needs }, async () => {
+  const thread = '5000000000000088';
+  owl.threads.set(thread, SERVER_CHANNEL);
+  const had = everything();
+  const before2 = await runs();
+  owl.inChannel(thread, OWNER, 'take 4 seconds and tell me a secret');
+  await until(async () => await runs() > before2, 'the bot to start');
+  owl.deleteThread(thread);
+  const ended = await until(async () => (await w.db.query("SELECT error FROM runs WHERE reply_to->>'threadId' = $1 AND finished_at IS NOT NULL", [thread])).rows[0], 'the run to end');
+  assert.equal(ended.error, 'reply not delivered');
+  await settle();
+  assert.equal(everything(), had, 'nothing was said');
 });
 
 scenario('DA4 the channel routes and tables are gone', { needs }, async () => {
