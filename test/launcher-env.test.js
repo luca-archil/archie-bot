@@ -89,7 +89,8 @@ test('separate users: giving up root is proved (no way back, no capability), and
     assert.deepEqual(calls.map((c) => c[0]), ['groups', 'gid', 'uid', 'uid']);
   }
   // A process that can go back to root is refused.
-  await assert.rejects(drop({ uid: me, gid: process.getgid(), groups: [] }, { ...proc, setuid: () => {} }), /could not give up root/);
+  await assert.rejects(drop({ uid: me, gid: process.getgid(), groups: [] }, { ...proc, setuid: () => {} }), { code: 'ROOT_KEPT', message: /could not give up root/ });
+  if (me !== 0) await assert.rejects(drop({ uid: me, gid: process.getgid(), groups: [] }, { ...proc, geteuid: () => 0 }), { code: 'USER_NOT_CHANGED' });
 });
 
 test('separate users: web and worker get a list too (families of names), and the gateway still the shorter one', async () => {
@@ -243,6 +244,7 @@ test('preparing never follows a link: not as the root, not inside, not for a vau
     await writeFile(join(dir, 'real'), 'x');
     await symlink(join(dir, 'real'), join(dir, 'data/keys.json'));
     await assert.rejects(prepare({ env: { ARCHIE_VAULT_FILE: join(dir, 'data/keys.json'), ARCHIE_DISCORD_FILE: join(dir, 'data/d.json') }, getuid: () => 0 }), /link|EPERM/);
+    await assert.rejects(ownTree(join(dir, 'root-link'), process.getuid(), process.getgid()), { code: 'DISK_LINK' });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
@@ -298,14 +300,29 @@ test('the folder for the gateway\'s copy is only made under a path whose every f
   const { join } = await import('node:path');
   const { requireTrusted } = await import('../deploy/isolate.js');
   await assert.rejects(requireTrusted('relative/path'), /absolute/);
+  await assert.rejects(requireTrusted('/proc/self/cwd'), { code: 'RUNTIME_FOLDER_LINK' }); // /proc/self is a link of the system's own
   const base = await mkdtemp(join(tmpdir(), 'trusted-'));
   try {
     await mkdir(join(base, 'real'));
     await symlink(join(base, 'real'), join(base, 'link'));
     await assert.rejects(requireTrusted(join(base, 'link')), /link or file|not root's|others can change/, 'a link on the way');
-    await assert.rejects(requireTrusted(join(base, 'real')), /not root's/, 'a folder of an ordinary user on the way (this test runs as one)');
+    await assert.rejects(requireTrusted(join(base, 'real')), { code: 'RUNTIME_FOLDER_OWNER', message: /not root's/ }, 'a folder of an ordinary user on the way (this test runs as one)');
   } finally { await rm(base, { recursive: true, force: true }); }
   if (process.getuid() !== 0) await assert.rejects(requireTrusted('/mnt/archil/home'), /./, 'the data disk and the home disk are not root\'s');
+});
+
+test('every refusal of the disk step has a word of its own that the day log can say, and the runbook lists it', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../deploy/isolate.js', import.meta.url), 'utf8');
+  const runbook = await readFile(new URL('../docs/operator-runbook.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /throw new Error\(/, 'without a word the log says only ERROR');
+  const words = [...source.matchAll(/throw refuse\('([^']*)'/g)].map(([, word]) => word);
+  assert.equal(words.length, 12);
+  assert.equal(new Set(words).size, words.length);
+  for (const word of words) {
+    assert.match(word, /^[A-Z][A-Z0-9_]{1,40}$/); // what release.js lets through
+    assert.ok(word !== 'ERROR' && runbook.includes(`\`${word}\``), word);
+  }
 });
 
 test('own Discord apps off: with separate users no program is given the place or key of the copy; web and worker keep the vault, the gateway never has it', async () => {

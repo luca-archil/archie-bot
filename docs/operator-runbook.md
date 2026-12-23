@@ -145,7 +145,8 @@ Record the lines (check names and PASS or FAIL only) in the run's result note.
 - **Save raw diagnose output only in a private file outside the checkout** and share checked excerpts, never the whole
   output, and not in a PR. A whole-account inventory stays private.
 - `start: stopped before serving (preparing the disk or giving up root: WORD)` names why the disk step refused: `NOT_ROOT`, `NO_VAULT_FILE`,
-  `DISCORD_FILE_ELSEWHERE`, `BACKUP_DIR`, `DISK_LINK`, `RUNTIME_FOLDER` (`_LINK`, `_OWNER`, `_OPEN`), `ROOT_KEPT`, `CAPABILITIES_KEPT`,
+  `DISCORD_FILE_ELSEWHERE`, `BACKUP_DIR`, `DISK_LINK`, `RUNTIME_FOLDER`, `RUNTIME_FOLDER_LINK`,
+  `RUNTIME_FOLDER_OWNER`, `RUNTIME_FOLDER_OPEN`, `ROOT_KEPT`, `CAPABILITIES_KEPT`,
   `USER_NOT_CHANGED`, or a system code such as `EACCES`. `ERROR` is anything without a word.
 - The console cannot be read from the CLI. If a program writes only to the console, diagnose won't see it; the program
   has to write to the day log.

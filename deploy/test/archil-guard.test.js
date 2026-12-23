@@ -722,6 +722,10 @@ test('a practice run starts without ARCHIE_DISCORD_FILE, as live does, and with 
     assert.equal(env.ARCHIE_SEPARATE_USERS, 'on');
     assert.ok(!('ARCHIE_DISCORD_FILE' in env));
   }
+  // A live service made from nothing still gets it: only the one that exists is from before the name.
+  const f = fixture({ ...HEALTH_ONLY, mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64') });
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+  assert.equal([...f.services.values()].find(({ name }) => name === f.names.app).env.ARCHIE_DISCORD_FILE, '/mnt/archil/discord-keys.json');
 });
 
 // A controller whose install step can be changed just before the guard checks it, as one rehearsal run would see it.
