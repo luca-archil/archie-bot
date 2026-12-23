@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { connect, migrateDown, migrateUp } from '@archie/db';
-import { openTestDb } from '../../db/test/helpers.js';
+import { asService, openTestDb } from '../../db/test/helpers.js';
 import { checkFact, createMemoryStore, factPress, fingerprint, forgetCommand, LIMITS, memoryCommand, memoryRoutes, suggestionCard } from '../src/index.js';
 
 let db;
@@ -149,7 +149,7 @@ test('there is a limit to open suggestions, to those in a day and to saved facts
   const [a, b] = await open(kim);
   assert.equal((await store.decide(kim.userId, a.id, true)).status, 'saved');
   assert.equal((await store.decide(kim.userId, b.id, true)).status, 'full');
-  assert.match(await factPress.run({ user: { id: kim.userId }, action: `fact:save:${(await open(kim))[0].id}`, db }), /no room/);
+  assert.match(await factPress.run({ user: { id: kim.userId }, action: `fact:save:${(await open(kim))[0].id}`, db: asService(db, 'gateway') }), /no room/);
 });
 
 test('forget: by code, id or text; gone from the database and the profile; nobody else\'s', async () => {
@@ -182,17 +182,17 @@ test('the card shows the exact text and carries only its id; its buttons answer 
   assert.deepEqual(card.buttons.map((b) => b.label), ['Save', 'Discard']);
   for (const b of card.buttons) { assert.ok(b.action.length <= 100 && factPress.handles(b.action)); assert.ok(!b.action.includes('bold')); }
   for (const a of ['', 'fact:save:', `fact:steal:${id}`, `fact:save:${id}x`, `x fact:save:${id}`]) assert.equal(factPress.handles(a), false);
-  const press = (who, b) => factPress.run({ user: { id: who.userId }, action: b.action, db });
+  const press = (who, b) => factPress.run({ user: { id: who.userId }, action: b.action, db: asService(db, 'gateway') });
   assert.equal(await press(kim, card.buttons[0]), null);
   assert.match(await press(sam, card.buttons[0]), /^Saved/);
   assert.match(await press(sam, card.buttons[1]), /^Saved/);
-  assert.equal(await factPress.run({ user: { id: sam.userId }, action: `fact:save:${'-'.repeat(36)}`, db }), null);
+  assert.equal(await factPress.run({ user: { id: sam.userId }, action: `fact:save:${'-'.repeat(36)}`, db: asService(db, 'gateway') }), null);
 });
 
 test('/archie memory and /archie forget: the person\'s own, and the list is not kept', async () => {
   const [sam, kim] = [await person(), await person()];
   const id = await suggested(sam);
-  const run = (command, who, args = '') => command.run({ user: { id: who.userId }, args, db });
+  const run = (command, who, args = '') => command.run({ user: { id: who.userId }, args, db: asService(db, 'gateway') });
   assert.match((await run(memoryCommand, sam)).answer, /1 more is waiting/);
   await store.decide(sam.userId, id, true);
   const list = await run(memoryCommand, sam);

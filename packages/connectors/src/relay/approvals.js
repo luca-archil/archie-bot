@@ -138,12 +138,11 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
      * @returns {Promise<'approved'|'declined'|'over'|null>} null: not theirs, or not that card
      */
     async decide({ userId, id, yes, message, surface, workspaceId, actor }) {
-      const [r] = await rows(`UPDATE tool_approvals SET status = CASE WHEN $3 THEN 'approved' ELSE 'declined' END, decided_at = now()
-        WHERE id = $1 AND user_id = $2 AND status = 'pending' AND expires_at > now() AND card_ref IS NOT NULL
-          AND card_surface = $6 AND card_workspace = $7 AND card_actor = $8 AND ${RECIPIENT('tool_approvals')} AND card_ref->>'channelId' = $4 AND card_ref->>'messageId' = $5 RETURNING status`, [id, userId, yes, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? '')]);
-      if (r) return r.status;
-      const [mine] = await rows("SELECT CASE WHEN status = 'approved' AND expires_at < now() THEN 'expired' ELSE status END AS status, outcome FROM tool_approvals WHERE id = $1 AND user_id = $2 AND card_surface = $5 AND card_workspace = $6 AND card_actor = $7 AND card_ref->>'channelId' = $3 AND card_ref->>'messageId' = $4", [id, userId, String(message?.channelId ?? ''), String(message?.messageId ?? ''), String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? '')]);
-      return mine ? endedKey(mine) ?? 'over' : null;
+      // The database decides (tool_approval_press, migration 0028): the gateway, which takes presses, can read and write no approval itself.
+      const [r] = await rows('SELECT status, outcome, made FROM tool_approval_press($1, $2, $3, $4, $5, $6, $7, $8)',
+        [userId, id, yes, String(surface ?? ''), String(workspaceId ?? ''), String(actor ?? ''), String(message?.channelId ?? ''), String(message?.messageId ?? '')]);
+      if (r?.made) return r.status;
+      return r ? endedKey(r) ?? 'over' : null;
     },
 
     /** The call was sent (or not). Until this is written an approval that was used counts as unknown. */

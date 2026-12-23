@@ -2,13 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { connect, migrateUp } from '@archie/db';
 import { liveSession } from '../src/live-session.js';
-import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 test('the newest process has the live session; an older one can\'t write over it', async (t) => {
   const db = await openTestDb();
   t.after(() => db.close());
   await migrateUp(db);
-  const [one, two, other] = [liveSession(db, 'discord:1'), liveSession(db, 'discord:1'), liveSession(db, 'discord:2')];
+  const [one, two, other] = [liveSession(asService(db, 'gateway'), 'discord:1'), liveSession(asService(db, 'gateway'), 'discord:1'), liveSession(asService(db, 'gateway'), 'discord:2')];
   const session = { id: 's', url: 'wss://x', self: '9', seq: 4 };
   assert.deepEqual(await one.load(), { session: null, wait: 0 });
   assert.equal(await one.save(session), true);
@@ -16,7 +16,7 @@ test('the newest process has the live session; an older one can\'t write over it
   assert.equal(await one.save({ ...session, seq: 99 }), false);
   assert.equal(await two.save({ ...session, seq: 5 }), true);
   assert.equal(await two.save({ ...session, seq: 6 }, 59_999.5), true);
-  for (const p of [liveSession(db, 'discord:1'), liveSession(db, 'discord:1')]) {
+  for (const p of [liveSession(asService(db, 'gateway'), 'discord:1'), liveSession(asService(db, 'gateway'), 'discord:1')]) {
     const { session: { seq }, wait } = await p.load();
     assert.ok(seq === 6 && wait === 60_000, 'the next ones wait for the one that is coming back');
   }

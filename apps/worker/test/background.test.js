@@ -13,7 +13,7 @@ import { STEPS } from '../src/steps/index.js';
 import { withoutRealFetch } from './no-real-fetch.js';
 import { MachineLimitError } from '@archie/provision';
 import { Refused } from '@archie/web';
-import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
@@ -209,7 +209,7 @@ test('steps hear once how a run ended, also when its first worker comes back aft
 test('a task added by the default gateway command is picked up by the default worker steps', async (t) => {
   const w = await start(t, { steps: STEPS });
   await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
-  const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+  const route = createRouter({ db: asService(db, 'gateway'), origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
   const due = new Date(Date.now() + 60_000).toISOString();
   const command = {
     kind: 'command', dedupeKey: 'stand-in:task', surface: 'discord', workspaceId: '', externalUserId: w.who,
@@ -231,7 +231,7 @@ test('a task added by the default gateway command is picked up by the default wo
 test('pausing or deleting a queued wake keeps the worker from launching it', async (t) => {
   const w = await start(t, { steps: STEPS });
   await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
-  const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+  const route = createRouter({ db: asService(db, 'gateway'), origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
   const call = (key, text) => route({
     kind: 'command', dedupeKey: `stand-in:${key}`, surface: 'discord', workspaceId: '', externalUserId: w.who, text,
   });
@@ -264,7 +264,7 @@ test('a Slack retry after losing the router dedupe insert cannot undo a newer re
       failPause = false;
       throw new Error('dedupe write lost');
     }
-    return db.query(sql, params);
+    return asService(db, 'gateway').query(sql, params);
   } };
   const route = createRouter({ db: lossyDb, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
   const call = (key, text) => route({
@@ -314,7 +314,7 @@ test('pause and delete cancel a claimed wake before dispatch, including a held w
   })] });
   t.after(() => { for (const gate of released.values()) gate.resolve(); });
   await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
-  const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+  const route = createRouter({ db: asService(db, 'gateway'), origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
   for (const action of ['pause', 'delete']) {
     const trigger = await one(`INSERT INTO triggers (bot_id, kind, spec)
       VALUES ($1, 'schedule', '{"everyMinutes":60,"text":"wake"}') RETURNING id`, [w.bot]);
@@ -357,7 +357,7 @@ for (const scenario of ['before retry', 'during the final notice', 'during claim
     } });
     t.after(() => { resumeWorker.resolve(); resumeNotification.resolve(); });
     await db.query('UPDATE users SET sandbox_id = $2 WHERE id = $1', [w.user, `stand-in-${w.user}`]);
-    const route = createRouter({ db, origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
+    const route = createRouter({ db: asService(db, 'gateway'), origin: 'https://a.example', surfaces: {}, botsOn: true, allowed: () => true });
     const call = (key, text) => route({
       kind: 'command', dedupeKey: `stand-in:task-before-exec-${w.who}-${key}`, surface: 'discord', workspaceId: '',
       externalUserId: w.who, text,
