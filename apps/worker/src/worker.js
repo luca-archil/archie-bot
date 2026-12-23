@@ -50,10 +50,11 @@ const NEW_BOT = {
  * @param {import('@archie/core').CreateStep[]} [o.steps]
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, discordVault = null, profileWrites = false, relayOn = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, discordVault = null, ownApps = false, profileWrites = false, relayOn = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
-  const surfaceOf = ownSurfaces({ db, vault: discordVault, surfaces, log });
+  // With own apps off nothing goes out through one, but the vault stays: deleting an account still deletes its saved tokens.
+  const surfaceOf = ownSurfaces({ db, vault: ownApps ? discordVault : null, surfaces, log });
   // With the tool relay on, a run's own time stops while a card waits for the person (provision/clock.js); off, nothing changes.
   const waited = relayOn ? async (runId) => (await rows('SELECT run_waited_ms($1) AS ms', [runId]))[0]?.ms ?? 0 : undefined; // the same count the relay uses (a function in the database)
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;

@@ -241,7 +241,7 @@ test('the day log is never written through a link', async () => {
 
 test('separate users: the gateway gets the key and folder of web\'s copy and not the Discord vault; only web and the gateway get the key', async () => {
   const { forApp } = await import('../deploy/start.js');
-  const env = { PATH: '/bin', ARCHIE_DISCORD_KEY: 'k1', ARCHIE_DISCORD_FILE: '/d/discord.json', ARCHIE_GATEWAY_KEY: 'k2', ARCHIE_GATEWAY_DIR: '/tmp/gw', ARCHIE_VAULT_KEY: 'k3' };
+  const env = { PATH: '/bin', ARCHIE_DISCORD_KEY: 'k1', ARCHIE_DISCORD_FILE: '/d/discord.json', ARCHIE_GATEWAY_KEY: 'k2', ARCHIE_GATEWAY_DIR: '/tmp/gw', ARCHIE_VAULT_KEY: 'k3', ARCHIE_OWN_APPS: 'on' };
   const gateway = forApp('gateway', env, [], true);
   assert.deepEqual([gateway.ARCHIE_GATEWAY_KEY, gateway.ARCHIE_GATEWAY_DIR], ['k2', '/tmp/gw']);
   assert.ok(!('ARCHIE_DISCORD_KEY' in gateway) && !('ARCHIE_DISCORD_FILE' in gateway) && !('ARCHIE_VAULT_KEY' in gateway));
@@ -279,4 +279,29 @@ test('the folder for the gateway\'s copy is only made under a path whose every f
     await assert.rejects(requireTrusted(join(base, 'real')), /not root's/, 'a folder of an ordinary user on the way (this test runs as one)');
   } finally { await rm(base, { recursive: true, force: true }); }
   if (process.getuid() !== 0) await assert.rejects(requireTrusted('/mnt/archil/home'), /./, 'the data disk and the home disk are not root\'s');
+});
+
+test('own Discord apps off: with separate users no program is given the place or key of the copy; web and worker keep the vault, the gateway never has it', async () => {
+  const all = { PATH: '/bin', ARCHIE_DISCORD_KEY: 'd', ARCHIE_DISCORD_FILE: 'df', ARCHIE_GATEWAY_DIR: '/run/x', ARCHIE_GATEWAY_KEY: 'gk' };
+  for (const value of ['off', undefined, 'yes', '']) {
+    const env = { ...all, ARCHIE_OWN_APPS: value };
+    for (const name of ['gateway', 'web', 'worker']) {
+      const got = forApp(name, env, [], true);
+      assert.equal('ARCHIE_GATEWAY_DIR' in got || 'ARCHIE_GATEWAY_KEY' in got, false, `${name} ${value}`);
+      assert.equal('ARCHIE_DISCORD_KEY' in got && 'ARCHIE_DISCORD_FILE' in got, name !== 'gateway', `${name} ${value}`);
+      assert.equal('ARCHIE_DISCORD_KEY' in got || 'ARCHIE_DISCORD_FILE' in got, name !== 'gateway', `${name} ${value}`);
+    }
+  }
+  const on = (name) => forApp(name, { ...all, ARCHIE_OWN_APPS: 'on' }, [], true);
+  assert.equal(on('web').ARCHIE_GATEWAY_KEY, 'gk');
+  assert.equal(on('gateway').ARCHIE_GATEWAY_KEY, 'gk');
+  assert.equal(on('gateway').ARCHIE_OWN_APPS, 'on');
+  assert.equal('ARCHIE_GATEWAY_KEY' in on('worker'), false);
+  assert.equal('ARCHIE_DISCORD_KEY' in on('gateway'), false);
+});
+
+test('own Discord apps need both the release setting and the proof of separate users', async () => {
+  const { ownAppsOn } = await import('@archie/core');
+  assert.equal(ownAppsOn({ ARCHIE_OWN_APPS: 'on', ARCHIE_ISOLATED: 'proven' }), true);
+  for (const env of [{}, { ARCHIE_OWN_APPS: 'on' }, { ARCHIE_ISOLATED: 'proven' }, { ARCHIE_OWN_APPS: 'off', ARCHIE_ISOLATED: 'proven' }, { ARCHIE_OWN_APPS: 'ON', ARCHIE_ISOLATED: 'proven' }, { ARCHIE_OWN_APPS: 'on', ARCHIE_ISOLATED: 'yes' }]) assert.equal(ownAppsOn(env), false, JSON.stringify(env));
 });

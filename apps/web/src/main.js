@@ -1,4 +1,4 @@
-import { allowList, loadConfig, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
+import { allowList, loadConfig, ownAppsOn, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
 import { connectRuntime, dbError, requireRuntimeLogin } from '@archie/db';
 import { createMachines } from './machines.js';
 import { createOAuth } from './oauth.js';
@@ -47,8 +47,8 @@ const server = createWeb({
 const sweepApps = () => discordApps?.sweep().catch((err) => log('discord token sweep failed', dbError(err)));
 sweepApps();
 setInterval(sweepApps, 10 * 60_000).unref();
-// With separate users the gateway does not read the Discord vault: it reads this copy (see projection.js).
-const publisher = env.ARCHIE_GATEWAY_DIR && env.ARCHIE_GATEWAY_KEY && discordVault ? createPublisher({ dir: `${env.ARCHIE_GATEWAY_DIR}/gateway-pub`, key: env.ARCHIE_GATEWAY_KEY, db, vault: discordVault, log }) : null;
+// With separate users the gateway does not read the Discord vault: it reads this copy (see projection.js). None is made while own apps are off.
+const publisher = ownAppsOn(env) && env.ARCHIE_GATEWAY_DIR && env.ARCHIE_GATEWAY_KEY && discordVault ? createPublisher({ dir: `${env.ARCHIE_GATEWAY_DIR}/gateway-pub`, key: env.ARCHIE_GATEWAY_KEY, db, vault: discordVault, log }) : null;
 publisher?.start();
 server.listen(config.web.port, config.host, () => {
   process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js
