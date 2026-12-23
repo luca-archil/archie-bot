@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { vaultKeyRules } from '../archil-maintenance.js';
 import { createArchilDeployment } from '../archil.js';
 import { createDiskControl } from '../archil-disk-control.js';
 import { createHostingGuard } from '../archil-guard.js';
@@ -1380,7 +1381,12 @@ test('discord secrets: typed with the Slack set only when Discord is on, each ch
     SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16), SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture',
   };
   const typed = { ...slack, DISCORD_BOT_TOKEN: DISCORD.botToken, DISCORD_CLIENT_SECRET: DISCORD.clientSecret, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') };
-  assert.equal(liveSecretProblem(typed, both), null);
+  const withKey = { discordKey: true };
+  assert.deepEqual(liveSecretNames(both, withKey), [...LIVE_SECRETS, ...DISCORD_SECRETS, 'ARCHIE_DISCORD_KEY']);
+  assert.equal(liveSecretProblem(typed, both, withKey), null);
+  assert.equal(liveSecretProblem(typed, both), 'SECRET_NAMES', 'the Discord key is not taken with the rest');
+  assert.equal(liveSecretProblem(without(typed, 'ARCHIE_DISCORD_KEY'), both), null);
+  assert.equal(liveSecretProblem(without(typed, 'ARCHIE_DISCORD_KEY'), both, withKey), 'SECRET_NAMES', 'nor left out once it is in');
   assert.equal(liveSecretProblem(slack, slackOnly), null, 'Slack only still needs the five');
   assert.equal(liveSecretProblem(typed, slackOnly), 'SECRET_NAMES', 'Discord secrets without Discord settings are refused');
   assert.equal(liveSecretProblem(slack, both), 'SECRET_NAMES', 'Discord settings without its secrets are refused');
@@ -1391,11 +1397,48 @@ test('discord secrets: typed with the Slack set only when Discord is on, each ch
     [{ DISCORD_CLIENT_SECRET: DISCORD.botToken }, 'DISCORD_CLIENT_SECRET'],
     [{ ARCHIE_DISCORD_KEY: 'not a key' }, 'ARCHIE_DISCORD_KEY'], [{ ARCHIE_DISCORD_KEY: slack.ARCHIE_VAULT_KEY }, 'SECRET_REUSED'],
   ]) {
-    assert.equal(liveSecretProblem({ ...typed, ...change }, both), name, JSON.stringify(Object.keys(change)));
+    assert.equal(liveSecretProblem({ ...typed, ...change }, both, withKey), name, JSON.stringify(Object.keys(change)));
   }
-  // The plan lists all eight names and no value.
+  // The plan lists the names and no value.
   const plan = hostingPlan({ action: 'secrets', cfg: both, state: { configured: true }, recordFile: '/private/live.json', revision: 'fixture' });
-  assert.ok(Object.values(plan).join(' ').includes('DISCORD_BOT_TOKEN, DISCORD_CLIENT_SECRET, ARCHIE_DISCORD_KEY'));
+  assert.ok(Object.values(plan).join(' ').includes('DISCORD_BOT_TOKEN, DISCORD_CLIENT_SECRET on '));
+  assert.ok(!JSON.stringify(plan).includes('ARCHIE_DISCORD_KEY'));
+});
+
+test('the Discord key has an action of its own, planned only for a recorded release that may have it', () => {
+  const live = (env) => discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on', ...env });
+  const ready = { configured: true, image: 'i2', withoutDiscordKey: 'i2', namedReads: 'i2' };
+  const plan = (state, env = {}, action = 'discord-key') => hostingPlan({ action, cfg: live(env), state, recordFile: '/private/live.json', revision: 'fixture' });
+  assert.match(plan(ready).secrets, /DISCORD_CLIENT_SECRET, ARCHIE_DISCORD_KEY on /);
+  assert.match(plan(ready).discordKey, /recorded image i2; refused if .* NO WAY BACK/);
+  const early = { reason: 'DISCORD_KEY_EARLY' };
+  assert.throws(() => plan(without(ready, 'withoutDiscordKey')), early, 'accepted before images said so');
+  assert.throws(() => plan({ ...ready, withoutDiscordKey: 'i1' }), early, 'another image was');
+  assert.throws(() => plan(without(ready, 'namedReads')), early);
+  assert.throws(() => plan({ ...ready, namedReads: 'i1' }), early);
+  assert.throws(() => plan(ready, { ARCHIE_OWN_APPS: 'off' }), early);
+  assert.throws(() => plan(ready, { ARCHIE_SEPARATE_USERS: 'off' }), early);
+  assert.throws(() => plan({ ...ready, replacementImage: 'i3' }), /no update in progress/);
+  // Started: the same step again, and every secrets update, asks for the key.
+  const started = { ...without(ready, 'withoutDiscordKey'), discordKey: { state: 'started', image: 'i2' } };
+  assert.match(plan(started).discordKey, /finished now/);
+  assert.match(plan(started, {}, 'secrets').secrets, /ARCHIE_DISCORD_KEY on /);
+  assert.throws(() => plan({ ...started, image: 'i3' }), early, 'a newer image without the named-read record');
+});
+
+test('the form makes a new Discord key only the first time, and a wrong one is refused by name', () => {
+  const [vault, right, wrong] = [1, 2, 3].map(() => randomBytes(32).toString('base64'));
+  const typed = { ARCHIE_VAULT_KEY: vault, ARCHIE_DISCORD_KEY: right };
+  const connector = vaultWith(vault, { 'tool:1:linear': 'token' });
+  const tokens = vaultWith(right, { 'discord/1/2/3/1': 'token' });
+  const first = vaultKeyRules(connector, () => null, { discordKey: true });
+  assert.equal(first.check(typed), null);
+  assert.deepEqual(first.form.makeable, ['ARCHIE_DISCORD_KEY']);
+  const later = vaultKeyRules(connector, () => null, { discordKey: true, discordStarted: true, discordVault: tokens });
+  assert.equal(later.check(typed), null);
+  assert.equal(later.check({ ...typed, ARCHIE_DISCORD_KEY: wrong }), 'ARCHIE_DISCORD_KEY');
+  assert.equal(later.form.makeable, undefined);
+  assert.match(later.form.hints.ARCHIE_DISCORD_KEY, /same Discord key/);
 });
 
 test('secrets input: hidden prompts re-ask a malformed value, and the one-time form needs the plan code and closes after use', async () => {
@@ -1498,7 +1541,6 @@ test('secrets input: hidden prompts re-ask a malformed value, and the one-time f
 });
 
 test('secrets: the vault key rules follow the live vault file: no file offers a new key, a file needs the key that opens it', async () => {
-  const { vaultKeyRules } = await import('../archil-maintenance.js');
   const { secretsFromForm } = await import('../secret-input.js');
   const key = randomBytes(32).toString('base64');
   const wrong = randomBytes(32).toString('base64');

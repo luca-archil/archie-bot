@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createCipheriv } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +12,13 @@ import { holdForCapture } from '../rehearsal-hold.js';
 import { PRE_LOADER_HOST_IMAGES } from '../archil-plan.js';
 
 const image = (digit) => `ghcr.io/example/archie@sha256:${digit.repeat(64)}`;
+
+/** A token file with one entry, sealed as the vault seals it. */
+function sealedWith(key, name = 'discord/1/2/3/1') {
+  const iv = Buffer.alloc(12, 7);
+  const c = createCipheriv('aes-256-gcm', Buffer.from(key, 'base64'), iv).setAAD(Buffer.from(name));
+  return JSON.stringify({ [name]: Buffer.concat([iv, c.update('token', 'utf8'), c.final(), c.getAuthTag()]).toString('base64') });
+}
 
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'archie-deployment-'));
@@ -29,6 +37,8 @@ async function fixture(t) {
   let markerDiscordKey = 'absent';
   let failCreate = false;
   let failSwitch = false;
+  const secretsSent = [];
+  let loseSecrets = false;
   let healthyImage;
   let staleRelease;
   let failRestoreRecord = false;
@@ -98,6 +108,10 @@ async function fixture(t) {
       if (failSwitch) { failSwitch = false; return Promise.reject(Object.assign(new Error('stand-in refusal'), { status: 409, code: 'conflict' })); }
       return disks.get('disk-archie-data').services.update('svc-archie', options);
     },
+    async setAppSecrets(_, { discordKey }) {
+      secretsSent.push({ discordKey, recorded: (await record.read()).discordKey?.state });
+      if (loseSecrets) { loseSecrets = false; throw new Error('lost answer'); }
+    },
     async getDisk(slot, id) {
       const disk = verified(await archil.disks.get(id), slot, id);
       if (slot !== 'data') return disk;
@@ -166,7 +180,7 @@ async function fixture(t) {
     const deployment = makeBare();
     return { ...deployment, create: (options) => deployment.create(options.releaseRevision === undefined && !legacy ? { ...options, env: { ...options.env, ARCHIE_SETTINGS: 'env' } } : options) };
   };
-  return { failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
+  return { secretsSent, loseSecrets: () => { loseSecrets = true; }, failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
     unlabelled, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, markerDiscordKey: (value) => { markerDiscordKey = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
@@ -400,6 +414,81 @@ test('a release is accepted only when its image says that the service has no Dis
     await f.make().update(release);
     assert.equal((await f.record.read()).image, image('b'));
   }
+});
+
+test('a Discord token file on the disk before the key ever went in stops a release before any write', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
+  f.markers.set('discord-keys.json', '{}');
+  const [updates, calls] = [f.updates.length, f.calls.filter((c) => c === 'build').length];
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 }), { reason: 'DISCORD_KEYS_FILE' });
+  assert.equal(f.updates.length, updates);
+  assert.equal(f.calls.filter((c) => c === 'build').length, calls, 'the image is not even imported');
+});
+
+test('the Discord key goes in only after a release is recorded without it, and from its start on only forward', async (t) => {
+  const settings = 'a'.repeat(64);
+  const [vault, key, wrong] = [1, 2, 3].map((n) => Buffer.alloc(32, n).toString('base64'));
+  const secrets = { ARCHIE_VAULT_KEY: vault, ARCHIE_DISCORD_KEY: key };
+  const step = { releaseSettings: settings, discordKeyStep: true };
+  const early = { reason: 'DISCORD_KEY_EARLY' };
+  const f = await fixture(t);
+  f.markerSettings(settings);
+  const release = (letter, releaseRevision) => ({ source: image(letter), migrationPolicy: 'backward-compatible', releaseRevision, releaseSettings: settings });
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1, releaseSettings: settings });
+  await assert.rejects(f.make().setSecrets(secrets, step), early, 'no release was accepted without the key');
+  // A release that failed leaves nothing that would let the key in.
+  f.markerDiscordKey('present');
+  await assert.rejects(f.make().update(release('b', 2)), { reason: 'DISCORD_KEY_PRESENT' });
+  assert.equal((await f.record.read()).withoutDiscordKey, undefined);
+  f.markers.clear();
+  f.markerDiscordKey('absent');
+  await f.make().update(release('b', 2));
+  const accepted = await f.record.read();
+  assert.equal(accepted.withoutDiscordKey, accepted.image, 'in the same write as the image');
+  await assert.rejects(f.make().setSecrets(secrets, step), early, 'not recorded as reading by name');
+  await f.record.write({ ...accepted, namedReads: accepted.image });
+  await assert.rejects(f.make().setSecrets(secrets, { ...step, releaseSettings: 'b'.repeat(64) }), { reason: 'RELEASE_SETTINGS_CHANGED' });
+  f.markers.set('discord-keys.json', '{}');
+  await assert.rejects(f.make().setSecrets(secrets, step), { reason: 'DISCORD_KEYS_FILE' });
+  f.markers.delete('discord-keys.json');
+  assert.deepEqual(f.secretsSent, [], 'nothing sent by any refusal');
+  assert.equal((await f.record.read()).discordKey, undefined);
+  // Archil's answer is lost: it was recorded as started before it was sent, and nothing goes back.
+  const images = f.updates.length;
+  f.loseSecrets();
+  await assert.rejects(f.make().setSecrets(secrets, step), /lost answer/);
+  const started = await f.record.read();
+  assert.deepEqual(started.discordKey, { state: 'started', image: started.image });
+  assert.deepEqual(f.secretsSent, [{ discordKey: true, recorded: 'started' }]);
+  assert.equal(f.updates.length, images, 'no older image was started');
+  // The same step again finishes it; with tokens saved, only the key that opens them.
+  f.markers.set('discord-keys.json', sealedWith(key));
+  await assert.rejects(f.make().setSecrets({ ...secrets, ARCHIE_DISCORD_KEY: wrong }, step), { reason: 'SECRETS' });
+  await f.make().setSecrets(secrets, step);
+  assert.equal((await f.record.read()).discordKey.state, 'set');
+  // An ordinary secrets update now carries the key too, and a newer release goes in with it present.
+  await f.make().setSecrets(secrets, { releaseSettings: settings });
+  assert.equal(f.secretsSent.at(-1).discordKey, true);
+  f.markerDiscordKey('present');
+  f.healthy(image('c'));
+  await f.make().update(release('c', 3));
+  const newer = await f.record.read();
+  assert.equal(newer.image, image('c'));
+  assert.equal(newer.withoutDiscordKey, undefined);
+  assert.equal(newer.discordKey.state, 'set');
+});
+
+test('a failed write of the start of the key step sends nothing', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
+  await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 });
+  const value = await f.record.read();
+  await f.record.write({ ...value, namedReads: value.image });
+  f.failWrites((next) => next.discordKey !== undefined);
+  const [vault, key] = [1, 2].map((n) => Buffer.alloc(32, n).toString('base64'));
+  await assert.rejects(f.make().setSecrets({ ARCHIE_VAULT_KEY: vault, ARCHIE_DISCORD_KEY: key }, { discordKeyStep: true }));
+  assert.deepEqual(f.secretsSent, []);
 });
 
 test('a rolled-back update names the step it stopped at, with only a code and Archil\'s status', async (t) => {

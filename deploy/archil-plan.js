@@ -75,11 +75,26 @@ export const LIVE_SECRETS = Object.freeze(['ARCHIL_API_KEY', 'ARCHIE_VAULT_KEY',
   'SLACK_BOT_TOKEN']);
 // Discord is optional: it is on when the settings carry its application id (and public key). Then its two secrets are typed
 // with the rest, at the same hidden prompts or form, and a Discord archie can't be set without them.
+export const DISCORD_SECRETS = Object.freeze(['DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET']);
 // ARCHIE_DISCORD_KEY seals the Discord vault, where each bot's own Discord app token lives: a key of its own, 32 bytes like the vault's.
-export const DISCORD_SECRETS = Object.freeze(['DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'ARCHIE_DISCORD_KEY']);
+// It opens own apps, so it first goes in by its own action (discord-key), never with the rest. From then on (state.discordKey) every
+// secrets update asks for it again, because each one resends the whole environment.
 export const discordOn = (cfg) => cfg.env?.DISCORD_APP_ID !== undefined;
-/** The names typed for these settings: the Slack set, plus Discord's two when Discord is on. */
-export const liveSecretNames = (cfg) => (discordOn(cfg) ? [...LIVE_SECRETS, ...DISCORD_SECRETS] : LIVE_SECRETS);
+/** The names typed for these settings: the Slack set, plus Discord's two when Discord is on, plus the Discord key when it is asked for. */
+export const liveSecretNames = (cfg, { discordKey = false } = {}) => [...LIVE_SECRETS, ...(discordOn(cfg) ? DISCORD_SECRETS : []), ...(discordKey ? ['ARCHIE_DISCORD_KEY'] : [])];
+/** Whether this action asks for the Discord key: its own step does, and every secrets update after that step was started. */
+export const asksDiscordKey = (action, state) => action === 'discord-key' || (action === 'secrets' && state.discordKey !== undefined);
+/**
+ * Refuses the Discord key's step unless the recorded release may have it: accepted while its image said the key was absent (or the step
+ * was already started: from then on it only goes forward), and recorded as reading the gateway's tables by name (state.namedReads, the
+ * image it was recorded for).
+ */
+export function requireDiscordKeyStep(state) {
+  if (!state.image || (state.discordKey === undefined && state.withoutDiscordKey !== state.image)) {
+    throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'The running image was not accepted without the Discord key');
+  }
+  if (state.namedReads !== state.image) throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'The running image is not recorded as reading the gateway tables by name');
+}
 // Shapes from Discord's developer portal: the application id is a snowflake, the public key 32 bytes in hex, the bot token
 // three dot-separated base64url parts, the client secret a 32-character string. Loose enough to take a longer one.
 const DISCORD_SETTINGS = {
@@ -105,8 +120,8 @@ const SECRET_SHAPES = {
  * The name of the first typed secret that is missing or malformed, or null. Only a name is returned, never a value.
  * The runtime key must not be the operator key, and no two secrets, nor the seal or backup key, may be the same.
  */
-export function liveSecretProblem(secrets, cfg) {
-  const names = liveSecretNames(cfg);
+export function liveSecretProblem(secrets, cfg, asked) {
+  const names = liveSecretNames(cfg, asked);
   if (!object(secrets) || Object.keys(secrets).length !== names.length) return 'SECRET_NAMES';
   for (const name of names) {
     const value = secrets[name];
@@ -341,9 +356,15 @@ function fallbackOf(state, cfg) {
 export const takesSwitchBack = (state) => state.loginSwitch !== undefined && Boolean(state.replacementImage);
 
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
-  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets'].includes(action)) throw new Error('Unknown hosting action');
-  if (action === 'secrets' && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
+  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key'].includes(action)) throw new Error('Unknown hosting action');
+  if (['secrets', 'discord-key'].includes(action) && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
     throw new Error('Secrets go only to a configured live service with no update in progress');
+  }
+  if (action === 'discord-key') {
+    if (cfg.env.ARCHIE_OWN_APPS !== 'on' || cfg.env.ARCHIE_SEPARATE_USERS !== 'on') {
+      throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'The Discord key needs a release with separate users and own Discord apps on');
+    }
+    requireDiscordKeyStep(state);
   }
   if (action === 'adopt' && (!['app', 'keeper'].includes(state.pending) || 'install' in state || 'installSent' in state)) {
     throw new Error('Adopt only takes a pending service marker from a record that predates the install mark');
@@ -391,8 +412,11 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
     ...(['update', 'restore'].includes(action) ? { backupSeal: cfg.backupKey !== undefined ? 'its own backup key' : 'ARCHIE_VAULT_KEY (test only)' } : {}),
-    ...(action === 'secrets' ? {
-      secrets: `set ${liveSecretNames(cfg).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
+    ...(['secrets', 'discord-key'].includes(action) ? {
+      secrets: `set ${liveSecretNames(cfg, { discordKey: asksDiscordKey(action, state) }).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
+    } : {}),
+    ...(action === 'discord-key' ? {
+      discordKey: `opens own Discord apps on recorded image ${state.image}; ${state.discordKey ? 'this step was started before and is finished now' : 'refused if the data disk already has a Discord token file'}; once it starts there is NO WAY BACK: a failure or a lost answer is fixed by running it again or by a newer release, never by an older image`,
     } : {}),
     ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
     ...(action === 'update' && cfg.rehearseFailure !== undefined && !takenBack ? {

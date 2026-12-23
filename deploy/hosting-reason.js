@@ -13,6 +13,8 @@ export const REASONS = Object.freeze([
   'LOGIN_FLOOR', // the image to go back to is not the one recorded with a database login per program, or a first switch asks for more than that
   'LOGINS_MISSING', // the selected or started image does not give each program its own database login
   'DISCORD_KEY_PRESENT', // the started image has ARCHIE_DISCORD_KEY in its environment, or does not say: that key has a step of its own
+  'DISCORD_KEY_EARLY', // the Discord key's step on a release that was not accepted without it, has own apps off, or has no named-read record
+  'DISCORD_KEYS_FILE', // the data disk already has a Discord token file, though the record never had the key put in
   'LOGINS_UNUSED', // the started image's web or worker is not seen using its own database login
   'SWITCH_INTERRUPTED', // an earlier run stopped in the middle of a first switch, so it was taken back
   'LOGINS_UNCLEAR', // the database holds a launch login that this switch cannot account for, so none was touched

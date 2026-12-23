@@ -2,7 +2,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, requireDiscordKeyStep, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkImageLogins } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
@@ -290,6 +290,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     // before the image is imported, in a rehearsal without a release file too.
     await checkLogins(pinned);
     const data = await getDisk(value, 'data');
+    // Own apps' tokens on the disk mean that the key was there before its own step ever ran: nobody accounted for them. Before any write.
+    if (releaseRevision !== undefined && value.discordKey === undefined && await optional(data, 'discord-keys.json')) throw new HostingRefusal('DISCORD_KEYS_FILE');
     const app = await getService(value, 'app');
     const origin = endpoint(app);
     if (app.imageId !== value.image && app.imageId !== value.replacementImage) {
@@ -339,9 +341,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       step = 'LOGINS_MISSING';
       if (!saysProgramLogins(marker)) throw new Error('The image does not give each program its own database login');
       // Own Discord apps open with this key, so it goes in by its own signed step, only after a release is accepted without it. Archil's
-      // reads don't return a service's environment: the image is the only one that can say.
+      // reads don't return a service's environment: the image is the only one that can say. Once that step was started, it may be there.
       step = 'DISCORD_KEY_PRESENT';
-      if (releaseRevision !== undefined && !saysNoDiscordKey(checked)) throw new Error('The service has ARCHIE_DISCORD_KEY, or the image does not say');
+      if (releaseRevision !== undefined && value.discordKey === undefined && !saysNoDiscordKey(checked)) throw new Error('The service has ARCHIE_DISCORD_KEY, or the image does not say');
       let confirmed;
       if (first) {
         step = 'LOGINS_UNUSED';
@@ -363,6 +365,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     value.source = pinned;
     value.image = value.replacementImage;
     value.programLogins = value.image;
+    // Recorded in the same write as the image: from here on a failed update goes back to this one, and the key's step may follow.
+    if (releaseRevision !== undefined && value.discordKey === undefined) value.withoutDiscordKey = value.image; else delete value.withoutDiscordKey;
     // A restart of this image keeps its command, so the attempt stays with it until another image is recorded.
     if (first) value.launchAttempt = attempt; else delete value.launchAttempt;
     delete value.loginSwitch;
@@ -373,29 +377,55 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     await record.write(value);
   }
 
+  /** A file of the data disk, or null when there is none. */
+  async function optional(disk, key) {
+    try { return await disk.getObject(key); } catch (error) { if (error?.status === 404) return null; throw error; }
+  }
+
   /** The live vault file as it is (sealed), or null when there is none yet: only then may a new ARCHIE_VAULT_KEY be made. */
   async function readVault() {
-    const data = await getDisk(await state(), 'data');
-    try { return await data.getObject('keys.json'); } catch (error) { if (error?.status === 404) return null; throw error; }
+    return optional(await getDisk(await state(), 'data'), 'keys.json');
   }
+  /** The bots' own Discord app tokens, sealed the same way with ARCHIE_DISCORD_KEY, or null when there are none yet. */
+  const readDiscordVault = async () => optional(await getDisk(await state(), 'data'), 'discord-keys.json');
 
   // Luca's typed secrets (archil-cli.js secrets): one guarded update of the running revision, then its health check.
   // A vault key that doesn't open every entry of the live vault file is refused before anything changes: sending it
   // would lock away every saved tool key and sign-in.
-  async function setSecrets(secrets, { releaseSettings } = {}) {
+  // discordKeyStep: this is the Discord key's own action. It is recorded as started before anything is sent, so after a crash or a lost
+  // answer nothing takes the service for one without the key; there is no way back from it, only the same step again or a newer release.
+  async function setSecrets(secrets, { releaseSettings, discordKeyStep = false } = {}) {
     const value = await state();
     if (!value.configured || value.replacementImage) throw new Error('Secrets go only to a configured service with no update in progress');
     // The prompts were derived from the checkout's release file: it must be the file the running release was recorded with.
     if (releaseSettings !== value.settingsDigest) throw new HostingRefusal('RELEASE_SETTINGS_CHANGED', {}, 'The release settings file is not the running release\'s');
+    if (discordKeyStep) requireDiscordKeyStep(value);
+    const discordKey = discordKeyStep || value.discordKey !== undefined;
     await resources.preflight({ checkNames: false });
+    if (discordKey) {
+      const tokens = await readDiscordVault();
+      if (tokens && value.discordKey === undefined) throw new HostingRefusal('DISCORD_KEYS_FILE');
+      try { checkVaultSealedWith(secrets?.ARCHIE_DISCORD_KEY, tokens); } catch {
+        throw new HostingRefusal('SECRETS', {}, 'ARCHIE_DISCORD_KEY does not open the Discord token file archie already has');
+      }
+    }
     try { checkVaultSealedWith(secrets?.ARCHIE_VAULT_KEY, await readVault()); } catch {
       throw new HostingRefusal('SECRETS', {}, 'ARCHIE_VAULT_KEY does not open the vault file archie already has');
     }
     const app = await getService(value, 'app');
     if (app.imageId !== value.image) throw new Error('Running image does not match deployment record');
     const origin = endpoint(app);
-    await resources.setAppSecrets(secrets);
+    if (discordKeyStep) {
+      value.discordKey = { state: 'started', image: value.image };
+      delete value.withoutDiscordKey;
+      await record.write(value);
+    }
+    await resources.setAppSecrets(secrets, { discordKey });
     if (await ready(value, 'app', value.image, 'start', 'app', value.launchAttempt) !== origin) throw new Error('Service address changed');
+    if (discordKeyStep) {
+      value.discordKey = { ...value.discordKey, state: 'set' };
+      await record.write(value);
+    }
     return { origin, set: Object.keys(secrets).sort() };
   }
 
@@ -542,5 +572,5 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { image: image.id, release, marker, failed, logs };
   }
 
-  return { create, update, status, restore, clearPending, adoptPending, setSecrets, readVault, diagnose };
+  return { create, update, status, restore, clearPending, adoptPending, setSecrets, readVault, readDiscordVault, diagnose };
 }

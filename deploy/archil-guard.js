@@ -222,8 +222,9 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   // service's environment or merges into it, and reads never return env, so this one update resends everything create
   // set, rebuilt here from the settings and fresh reads (never from the caller), plus the secrets, with the running
   // image and command: right either way, and nothing else changes.
-  async function setAppSecrets(secrets) {
-    required(consoleHeld(cfg) && liveSecretProblem(secrets, cfg) === null, 'SECRETS');
+  // discordKey: whether ARCHIE_DISCORD_KEY must be among them (archil.js says, from the record); otherwise it is refused by name.
+  async function setAppSecrets(secrets, { discordKey = false } = {}) {
+    required(consoleHeld(cfg) && liveSecretProblem(secrets, cfg, { discordKey }) === null, 'SECRETS');
     const parent = await disk('data');
     const app = await service('app');
     await verifyImage(app.imageId);

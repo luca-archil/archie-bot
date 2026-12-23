@@ -1,6 +1,6 @@
 import { createArchilDeployment } from './archil.js';
 import { createMaintenance, vaultKeyRules } from './archil-maintenance.js';
-import { backupKeyOf, liveSecretNames, liveSecretProblem, serviceEnv } from './archil-plan.js';
+import { asksDiscordKey, backupKeyOf, liveSecretNames, liveSecretProblem, serviceEnv } from './archil-plan.js';
 import { confirmedArgument, runHostingOperation } from './archil-operator.js';
 import { checkHealth } from './health-check.js';
 import { describeFailure, describeFallback } from './hosting-reason.js';
@@ -11,33 +11,37 @@ async function main([command, settingsFile, recordFile, ...rest]) {
   const planOnly = command === 'plan';
   const action = planOnly ? rest.shift() : command;
   const readOnly = ['status', 'diagnose'].includes(action);
-  if (!['create', 'update', 'status', 'diagnose', 'restore', 'clear-pending', 'adopt', 'secrets'].includes(action) || !settingsFile
+  if (!['create', 'update', 'status', 'diagnose', 'restore', 'clear-pending', 'adopt', 'secrets', 'discord-key'].includes(action) || !settingsFile
       || !recordFile || (planOnly && readOnly)) throw new Error('Invalid deployment command');
   const backup = action === 'restore' ? rest.shift() : undefined;
   // diagnose <image ID>: read-only, like status, so no plan or confirmation (archil.js diagnose).
   const imageId = action === 'diagnose' ? rest.shift() : undefined;
   if (action === 'diagnose' && !/^[a-f0-9]{64}$/.test(imageId ?? '')) throw new Error('Use diagnose <recorded image ID>');
   // Secrets: hidden terminal prompts, or with --form <port> a one-time form (a Spindle ! command has no terminal).
-  const formPort = action === 'secrets' && rest[0] === '--form' ? Number(rest.splice(0, 2)[1]) : undefined;
+  const typed = ['secrets', 'discord-key'].includes(action);
+  const formPort = typed && rest[0] === '--form' ? Number(rest.splice(0, 2)[1]) : undefined;
   if (formPort !== undefined && !(Number.isInteger(formPort) && formPort >= 1024 && formPort <= 65535)) throw new Error('Use --form <port 1024-65535>');
-  if (action === 'secrets' && !planOnly && formPort === undefined && !process.stdin.isTTY) {
+  if (typed && !planOnly && formPort === undefined && !process.stdin.isTTY) {
     throw new Error('The secrets prompts need a terminal; without one, use --form <port>');
   }
   if ((planOnly || readOnly) && rest.length) throw new Error('Unexpected arguments');
   const confirmed = planOnly || readOnly ? undefined : confirmedArgument(rest);
   const result = await runHostingOperation({
     action, planOnly, settingsFile, recordFile, backup, confirmed,
-    operate: async ({ guard, record, cfg }) => {
+    operate: async ({ guard, record, cfg, state }) => {
       const deployment = createArchilDeployment({
         resources: guard.deployment, record, maintenance: createMaintenance({ backupKey: backupKeyOf(cfg), vaultKey: cfg.env?.ARCHIE_VAULT_KEY }), checkHealth,
         region: cfg.region, hold: (seen) => holdForCapture({ file: `${recordFile}.captured`, ...seen }),
       });
-      if (action === 'secrets') {
+      if (typed) {
+        const asked = { discordKey: asksDiscordKey(action, state) };
         // With a vault file, the typed key must open it, and no new one is offered; without one, any well-formed key.
-        const { check, form } = vaultKeyRules(await deployment.readVault(), (secrets) => liveSecretProblem(secrets, cfg));
-        const secrets = formPort === undefined ? await secretsFromTerminal(liveSecretNames(cfg), check)
-          : await secretsFromForm(liveSecretNames(cfg), check, { ...form, port: formPort });
-        return deployment.setSecrets(secrets, { releaseSettings: cfg.releaseSettings });
+        const { check, form } = vaultKeyRules(await deployment.readVault(), (secrets) => liveSecretProblem(secrets, cfg, asked), {
+          ...asked, discordStarted: state.discordKey !== undefined, discordVault: asked.discordKey ? await deployment.readDiscordVault() : null,
+        });
+        const secrets = formPort === undefined ? await secretsFromTerminal(liveSecretNames(cfg, asked), check)
+          : await secretsFromForm(liveSecretNames(cfg, asked), check, { ...form, port: formPort });
+        return deployment.setSecrets(secrets, { releaseSettings: cfg.releaseSettings, discordKeyStep: action === 'discord-key' });
       }
       if (action === 'diagnose') return deployment.diagnose(imageId);
       if (action === 'clear-pending') return deployment.clearPending();
