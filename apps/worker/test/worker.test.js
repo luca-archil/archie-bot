@@ -178,6 +178,7 @@ test('slack: "is thinking…" is cleared when the run is lost mid-way, which is 
   go();
   await until(() => w.fake.statuses.at(-1)?.status === '', 'cleared');
   await idle();
+  await until(() => w.fake.texts(`D${who}`, '4.2').length, 'it is told'); // the run is closed first, then the person is told
   const seen = w.fake.statuses.map((x) => x.status);
   assert.ok(seen.slice(0, -1).every((x) => x === 'is thinking…') && seen.at(-1) === '' && seen.length >= 2, 'thinking, maybe again, then cleared once');
   assert.deepEqual(w.fake.texts(`D${who}`, '4.2').map((x) => /interrupted/.test(x)), [true]);
