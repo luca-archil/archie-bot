@@ -243,6 +243,20 @@ export function contract(label, make) {
         assert.deepEqual(h.audiences(text), [], 'no copy anywhere else: not in the room, not in another message');
       });
 
+      test('a deferred answer is asked about right before it is sent: once the caller says no, nothing goes out', async () => {
+        for (const failed of [false, true]) {
+          const text = `late ${word()}`;
+          const { incoming, request } = await h.hear('command', { user, text: 'link' });
+          if (!s.finish || !s.defer?.(incoming)) return;
+          const over = Object.assign(new Error('not yours any more'), { mine: true });
+          await assert.rejects(s.finish(incoming, text, failed, { check: async () => { throw over; } }), (e) => e === over);
+          assert.deepEqual(h.shown(request, user).filter(Boolean), []);
+          assert.deepEqual(h.audiences(text), []);
+          await s.finish(incoming, text, false, { check: async () => {} });
+          assert.ok(h.shown(request, user).includes(text));
+        }
+      });
+
       test('an answer given in place (no defer) is the exact text, shown to that person only', async (t) => {
         if (needs(t, h.can?.plainCommand, 'every command of this service is deferred')) return;
         const text = `plain ${word()}`;
@@ -540,6 +554,16 @@ export function contract(label, make) {
         await stop();
         assert.equal(await h.stoppedWorking(), true, 'and taken away again');
         await stop();
+      });
+
+      test('working() asks check() before it shows anything', async (t) => {
+        if (needs(t, s.working && h.can?.working, 'no working indicator')) return;
+        h.showStatus();
+        const at = await conversation();
+        const seen = h.statusTrace().length;
+        const stop = new Error('the claim has gone');
+        await assert.rejects(s.working(at, { check: async () => { throw stop; } }), (e) => e === stop);
+        assert.equal(h.statusTrace().length, seen);
       });
     });
 

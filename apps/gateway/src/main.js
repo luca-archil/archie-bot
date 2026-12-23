@@ -54,7 +54,7 @@ const ownApps = any && ownAppsOn(env);
 const copy = ownApps && env.ARCHIE_GATEWAY_DIR && env.ARCHIE_GATEWAY_KEY ? openProjection({ dir: `${env.ARCHIE_GATEWAY_DIR}/gateway-pub`, key: env.ARCHIE_GATEWAY_KEY }) : null;
 const discordVault = copy ? null : ownApps && env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY }) : null;
 const vault = copy ?? (discordVault && { get: (name) => discordVault.get(name) }); // read only: it can't write or delete
-const own = vault ? manageOwnApps({ db, vault, surfaces, route, log }) : null;
+const own = vault ? manageOwnApps({ db, vault, surfaces, route, log, allowed: allowList(config.allowed) }) : null;
 own?.tick();
 const stops = await Promise.all(Object.entries(surfaces).filter(([, s]) => s.listen)
   .map(([name, s]) => s.listen(listener(route, log), liveSession(db, `${name}:${config[name].appId}`))));

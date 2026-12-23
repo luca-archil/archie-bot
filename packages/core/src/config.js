@@ -89,12 +89,26 @@ function people(value, name = 'ARCHIE_ALLOWED_PEOPLE') {
 }
 
 /**
+ * Whoever asks awaits the answer: it may also come from the database (createPeople() in packages/db).
  * The check for who may use this archie: `allowed({ surface, externalUserId })`. With no list, nobody may.
  * @param {readonly string[]} [list] from `config.allowed`
  */
 export function allowList(list = []) {
   const set = new Set(list);
   return ({ surface, externalUserId }) => set.has(`${surface}:${externalUserId}`);
+}
+
+/** The first of these people who fits `at` and passes the check, asked one by one. */
+export async function firstAllowed(people, at, allowed) {
+  for (const who of people) if (at(who) && await allowed(who)) return who;
+  return undefined;
+}
+
+/** All of these people who pass the check. Not list.filter(allowed): an answer still on its way counts as yes there. */
+export async function allAllowed(people, allowed) {
+  const out = [];
+  for (const who of people) if (await allowed(who)) out.push(who);
+  return out;
 }
 
 function missingInputs(config) {

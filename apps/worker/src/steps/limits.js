@@ -1,4 +1,5 @@
 import { dbError } from '@archie/db';
+import { firstAllowed } from '@archie/core';
 import { createConnectLink } from '@archie/web/access';
 
 const RETRY_UNKNOWN_MS = 15 * 60_000;
@@ -31,7 +32,7 @@ export function createLimitNotifier({ db, surfaces, origin, allowed = () => fals
          WHERE u.id = $1 AND u.deleting_at IS NULL AND ($4 <> 'login_expired' OR NOT u.claude_signed_in)
          ORDER BY (i.surface = $2 AND i.workspace_id = $3) DESC NULLS LAST, i.created_at, i.id`,
         [run.user_id, run.to?.surface ?? null, run.to?.workspaceId ?? null, notice.kind]);
-      target = rows.find((identity) => allowed(identity) && surfaces[identity.surface]);
+      target = await firstAllowed(rows, (identity) => surfaces[identity.surface], allowed);
       if (!target) return false;
       if (notice.kind === 'login_expired') {
         const link = await createConnectLink(db, { ...target, origin });
@@ -44,7 +45,9 @@ It works once, for 15 minutes, and only for you.`;
       // No message was attempted. It is safe to retry.
       throw Object.assign(new Error('Could not prepare the owner notice', { cause: err }), { refused: true });
     }
-    await surfaces[target.surface].dm(target, text);
+    const check = async () => { if (!await allowed(target)) throw Object.assign(new Error('not invited any more'), { refused: true }); };
+    await check(); // making the link took a moment
+    await surfaces[target.surface].dm(target, text, { check });
     return true;
   };
 }

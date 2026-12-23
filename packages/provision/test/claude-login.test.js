@@ -216,3 +216,77 @@ test('adapter: terminal and network calls have the shape the SDK takes', async (
   assert.deepEqual(calls, [['run', "'claude' 'it'\\''s'", { user: 'root', cwd: '/', timeoutSeconds: 5, terminal: { cols: 80, rows: 24 }, collectOutput: false }],
     ['input', 'x'], ['resize', { cols: 1, rows: 2 }], ['network', DEFAULT_NETWORK]]);
 });
+
+// A claim is the caller's word that this person may still use archie. It can go at any wait, so each of these is tried with it lost
+// at the first question, at the second, and so on, until the work gets through.
+const gone = Object.assign(new Error('not yours any more'), { code: 'signed_out' });
+const KEY = 'sk-ant-api03-tried';
+const WORK = {
+  provisionUser: (w, claim) => w.prov.provisionUser(w.userId, { claim }),
+  openLogin: async (w, claim) => { const t = await w.prov.openLogin(w.userId, { cols: 80, rows: 24, onOutput: () => {}, claim }); t.close(); await t.done; },
+  checkClaude: (w, claim) => w.prov.checkClaude(w.userId, { claim }),
+  tryClaudeKey: (w, claim) => w.prov.tryClaudeKey(w.userId, KEY, async () => { w.kept += 1; return false; }, { claim }),
+};
+const COUNTS = { provisionUser: ['createSandbox', 'startSandbox'], openLogin: ['openTerminal'], checkClaude: ['run'], tryClaudeKey: ['run'] };
+for (const [name, work] of Object.entries(WORK)) {
+  test(`${name}: once the claim is lost, wherever that is, the part that counts is not sent, and the claim's own answer comes back`, async () => {
+    for (let n = 1; ; n++) {
+      const w = await setup({ onTerminal: () => {}, onRun: async ({ argv }) => (argv[1] === 'end' ? {} : { stdout: said() }) });
+      w.kept = 0;
+      // The machine is asleep for the sign-in and checks, and gone for provisionUser.
+      if (name === 'provisionUser') { w.api.sandboxes.get(w.sandboxId).status = 'stopped'; } else await w.prov.pauseUser(w.userId);
+      const policy = JSON.stringify(w.api.sandboxes.get(w.sandboxId).spec.network);
+      w.api.calls.length = 0;
+      let asked = 0;
+      const claim = async () => { asked += 1; w.api.calls.push(['claim']); if (asked >= n) throw gone; };
+      const counted = () => COUNTS[name].flatMap(w.of).filter(([, , a]) => a?.[1] !== 'end').length;
+      let err = null;
+      try { await work(w, claim); } catch (e) { err = e; }
+      assert.equal(JSON.stringify(w.api.sandboxes.get(w.sandboxId).spec.network), policy, `lost at ${n}: the policy is as it was`);
+      assert.deepEqual(await w.store.listLaunches(w.userId), [], `lost at ${n}`);
+      if (!err) {
+        assert.equal(counted(), 1);
+        const { calls } = w.api;
+        const first = (ops) => calls.findIndex(([op, , a]) => ops.includes(op) && a?.[1] !== 'end');
+        assert.equal(calls[first(COUNTS[name]) - 1][0], 'claim', 'nothing is waited for between the last question and the part that counts');
+        if (name === 'tryClaudeKey') assert.equal(calls[first(['updateNetwork']) - 1][0], 'claim', 'nor before the key goes to the machine');
+        break;
+      }
+      assert.equal(err, gone, `lost at ${n}`);
+      assert.deepEqual([counted(), w.kept], [0, 0], `lost at ${n}`);
+      assert.ok(n < 30);
+    }
+  });
+}
+
+test('a claim lost while the lock was waited for: a sign-in, a check, a key and a machine are not begun', async () => {
+  const w = await setup({ onTerminal: () => {}, onRun: async ({ argv }) => (argv[1] === 'end' ? {} : { stdout: said() }) });
+  w.kept = 0;
+  let on = true;
+  const claim = async () => { if (!on) throw gone; };
+  const first = await w.prov.openLogin(w.userId, { cols: 80, rows: 24, onOutput: () => {}, claim });
+  const waiting = Object.values(WORK).map((work) => assert.rejects(work(w, claim), (e) => e === gone));
+  await tick(30);
+  w.api.calls.length = 0;
+  on = false;
+  first.close();
+  await first.done;
+  await Promise.all(waiting);
+  assert.deepEqual(w.api.calls.filter(([op, , a]) => !['getSandbox', 'getDisk'].includes(op) && a?.[1] !== 'end'), []);
+});
+
+test('a claim lost while an earlier sign-in is being settled is said as that, not as a run that may still be going', async () => {
+  let stuck = true;
+  const w = await setup({ onTerminal: () => {}, onRun: async ({ argv }) => (argv[1] === 'end' ? { exitCode: stuck ? 1 : 0 } : { stdout: said() }) });
+  const { stopSandbox } = w.api;
+  w.api.stopSandbox = async () => { throw new Error('no answer'); };
+  await assert.rejects(w.prov.checkClaude(w.userId), UnresolvedRunError);
+  w.api.stopSandbox = stopSandbox;
+  stuck = false;
+  let asked = 0;
+  await assert.rejects(w.prov.provisionUser(w.userId, { claim: async () => { asked += 1; if (asked === 2) throw gone; } }), (e) => e === gone);
+  assert.equal(asked, 2);
+  assert.equal((await w.store.listLaunches(w.userId)).length, 1, 'it is still on record');
+  await w.prov.provisionUser(w.userId);
+  assert.deepEqual(await w.store.listLaunches(w.userId), []);
+});

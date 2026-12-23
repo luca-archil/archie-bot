@@ -1,6 +1,6 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { NotFromSurface, ACTION_MAX, ICON, REACTIONS, senderName, split as cut } from '@archie/core';
+import { NotFromSurface, ACTION_MAX, ICON, REACTIONS, repeating, senderName, split as cut } from '@archie/core';
 
 const SKEW_S = 5 * 60;
 const TEXT_IN = 20_000;
@@ -28,12 +28,13 @@ const CONVERSATION = /^[CDG][A-Z0-9]+$/;
  * One app in one workspace. It answers in direct messages, and in channels where it was mentioned or posts for a trigger.
  * It writes only in channels it is already in: it never joins or lists channels. The only people it may start a direct
  * message with are those on ARCHIE_ALLOWED_PEOPLE.
- * @param {{ appId: string, teamId: string, allowed: readonly string[], signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
- *   allowed: config.allowed, like ['slack:U0123ABC']; the gateway needs both secrets, the worker only the token
+ * @param {{ appId: string, teamId: string, allowed: readonly string[]|((who: { surface: string, externalUserId: string }) => boolean|Promise<boolean>), signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
+ *   allowed: config.allowed, like ['slack:U0123ABC'], or a function like allowList() gives, asked each time; the gateway needs both secrets, the worker only the token
  */
 export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = null }) {
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
-  if (!Array.isArray(allowed)) throw new TypeError('Slack needs the list of allowed people');
+  if (!Array.isArray(allowed) && typeof allowed !== 'function') throw new TypeError('Slack needs the list of allowed people');
+  const mayOpen = async (externalUserId) => (typeof allowed === 'function' ? await allowed({ surface: 'slack', externalUserId }) === true : allowed.includes(`slack:${externalUserId}`));
 
   const responseUrls = new WeakMap();
   const answer = (text) => (text ? { response_type: 'ephemeral', text: escape(text) } : {});
@@ -159,7 +160,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
 
   /** archie's direct message with someone on the list. Anyone else is never written to first. */
   async function open(externalUserId, o) {
-    if (typeof externalUserId !== 'string' || !/^[A-Z0-9]+$/.test(externalUserId) || !allowed.includes(`slack:${externalUserId}`)) {
+    if (typeof externalUserId !== 'string' || !/^[A-Z0-9]+$/.test(externalUserId) || !await mayOpen(externalUserId)) {
       throw Object.assign(new Error('Slack: archie only starts direct messages with allowed people'), { refused: true });
     }
     const { channel } = await call('conversations.open', { users: externalUserId }, o);
@@ -184,7 +185,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
         const f = new URLSearchParams(text);
         if (f.has('payload')) return press(f.get('payload'));
         if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id') || !f.get('trigger_id')) return null;
-        return withResponse({ kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) }, f.get('response_url'));
+        return withResponse({ kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), ...(f.get('channel_id') ? { channelId: f.get('channel_id') } : {}), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) }, f.get('response_url'));
       }
       let body;
       try { body = JSON.parse(text); } catch { throw new NotFromSlack('not JSON'); }
@@ -207,15 +208,16 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
 
     answer,
     defer: (incoming) => incoming.kind === 'press' || responseUrls.has(incoming) ? {} : null,
-    async finish(incoming, text, failed) {
+    async finish(incoming, text, failed, o) {
       const message = failed ? FAILED : text;
       if (!message) return;
       const url = responseUrls.get(incoming);
-      if (!url) return send(await open(incoming.externalUserId), null, message);
+      if (!url) return send(await open(incoming.externalUserId, o), null, message, o); // open() asks o.check last
       // The callback URL is its own credential. Keep it out of routing state
       // and logs, and send it neither the bot token nor a redirect.
       const body = answer(message);
       if (incoming.kind === 'press') body.replace_original = false;
+      await o?.check?.(); // outside the try: its answer is the caller's, and there is nothing to wait for after it
       try {
         const response = await fetch(url, {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
@@ -235,12 +237,11 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
      * minutes without a message ("A two minute timeout applies"), so it is set again every 90 s until stop().
      * If the worker dies mid-run the status stays up until Slack's own timeout clears it.
      */
-    async working({ channelId, threadId }) {
-      const set = (status) => call('assistant.threads.setStatus', { channel_id: channelId, thread_ts: threadId, status });
-      await set('is thinking…');
-      const timer = setInterval(() => { set('is thinking…').catch(() => {}); }, statusMs);
-      timer.unref?.();
-      return () => { clearInterval(timer); return set('').then(() => {}, () => {}); };
+    async working({ channelId, threadId }, o) {
+      const set = (status, how) => call('assistant.threads.setStatus', { channel_id: channelId, thread_ts: threadId, status }, how);
+      const again = repeating((how) => set('is thinking…', how), o);
+      await again.start(statusMs);
+      return () => { again.stop(); return set('').then(() => {}, () => {}); };
     },
 
     /** Post in a thread. Returns what edit() needs. */
@@ -272,8 +273,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       await call('chat.update', { channel: channelId, ts: messageId, text: escape(text), ...(card ? { blocks: [] } : {}) }, o);
     },
     /** Only this person sees it, in the thread they wrote in. */
-    async whisper({ channelId, threadId, externalUserId }, text) {
-      await call('chat.postEphemeral', { channel: channelId, user: externalUserId, text: escape(text), thread_ts: threadId });
+    async whisper({ channelId, threadId, externalUserId }, text, o) {
+      await call('chat.postEphemeral', { channel: channelId, user: externalUserId, text: escape(text), thread_ts: threadId }, o);
     },
     async dm({ externalUserId, as }, text, o) {
       const channelId = await open(externalUserId, o);

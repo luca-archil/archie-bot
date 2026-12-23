@@ -328,3 +328,36 @@ test('a pause waiting behind an enqueue lock cancels the run that commits first'
   }
   assert.deepEqual((await f.db.query('SELECT status FROM runs WHERE trigger_id = $1', [trigger.id])).rows, [{ status: 'cancelled' }]);
 });
+
+test('checks that answer later, as the list in the database does, count as their answer and not as yes', async (t) => {
+  const f = await fixture(t);
+  await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+  const task = await f.store.create(f.user, f.bot, 'task', { due: '2027-03-12T18:00:00Z', prompt: 'do this' });
+  f.move('2027-03-12T18:00:00Z');
+  let fetched = 0;
+  const fetchPage = async () => { fetched++; return { hash: 'a', text: 'page' }; };
+  await f.picker({ allowed: async () => false, fetchPage }).tick();
+  assert.deepEqual([fetched, (await f.runs()).length], [0, 0], 'not on the list');
+  // Off the general list, however they are on the one for watches.
+  await f.picker({ allowed: async () => false, watchAllowed: async () => true, fetchPage }).tick();
+  assert.deepEqual([fetched, (await f.runs()).length], [0, 0], 'only on the list for watches');
+  await f.picker({ allowed: async () => true, watchAllowed: async () => false, fetchPage }).tick();
+  assert.deepEqual([fetched, (await f.runs()).map((r) => r.trigger_id)], [0, [task.id]], 'no watches');
+  await f.picker({ allowed: async () => true, fetchPage }).tick();
+  assert.equal(fetched, 1);
+});
+
+test('the cap notice goes with the chat account it is for, asked again before each try', async (t) => {
+  const f = await fixture(t);
+  await f.db.query(`UPDATE bots SET home_channel = '{"surface":"slack","workspaceId":"T1","externalUserId":"U1"}' WHERE id = $1`, [f.bot]);
+  const cap = (day) => f.db.query("INSERT INTO background_run_days (bot_id, day, started) VALUES ($1, $2, 20)", [f.bot, day]);
+  await cap('2027-03-12');
+  let on = true;
+  const tried = Promise.withResolvers();
+  const failed = Promise.withResolvers();
+  const step = createWakeStep({ db: f.db, clock: f.clock, allowed: async (who) => on && f.allowed(who), log: (event) => { if (/notice/.test(event)) failed.resolve(); },
+    surfaces: { slack: { async dm(target, text, o) { on = false; tried.resolve(); await o.check(); assert.fail('sent'); } } } });
+  await step.tick();
+  await tried.promise;
+  await failed.promise;
+});

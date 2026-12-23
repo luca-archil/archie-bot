@@ -399,14 +399,16 @@ export function createProvisioner({
       }
       let over;
       let cause;
+      let gone; // the caller's claim: that says nothing about the run, so it is passed on as it is
+      const mine = claim && (async () => { try { await claim(); } catch (err) { gone = err; throw err; } });
       try {
         let s = assertOwned(await api.getSandbox(run.sandboxId), user);
-        if (s?.status === 'paused' && s.id === user.sandboxId) s = await wakeOnce(user, lease, claim);
-        await claim?.();
+        if (s?.status === 'paused' && s.id === user.sandboxId) s = await wakeOnce(user, lease, mine);
+        await mine?.();
         over = !s || DOWN.has(s.status) || await endRun(s.id, run.handle);
         if (over) await store.removeLaunch(run.handle);
       } catch (err) {
-        if (err instanceof OwnershipError || err instanceof MachineLimitError) throw err;
+        if (err === gone || err instanceof OwnershipError || err instanceof MachineLimitError) throw err;
         over = false;
         cause = err;
       }
@@ -428,10 +430,10 @@ export function createProvisioner({
    * Rejects when the lease or claim is lost meanwhile: what was started must then be ended.
    */
   async function whileHeld(lease, start, { claim, ready, signal = lease.signal } = {}) {
-    try { await claim?.(); await lease.hold(); await ready?.(); signal.throwIfAborted(); } catch (err) { throw new NotStarted('not started', { cause: err }); }
+    try { await lease.hold(); await claim?.(); await ready?.(); signal.throwIfAborted(); } catch (err) { throw new NotStarted('not started', { cause: err }); }
     let lost;
     const ended = new Promise((_, reject) => { lost = () => reject(signal.reason); signal.addEventListener('abort', lost, { once: true }); });
-    const check = async () => { signal.throwIfAborted(); await lease.hold(); await ready?.(); signal.throwIfAborted(); };
+    const check = async () => { signal.throwIfAborted(); await lease.hold(); await claim?.(); await ready?.(); signal.throwIfAborted(); };
     return Promise.race([sending.run({ check }, start), ended]).finally(() => signal.removeEventListener('abort', lost));
   }
 
@@ -440,12 +442,12 @@ export function createProvisioner({
    * afterwards it is confirmed over, or the sandbox is stopped. If neither works it stays on record, and no bot runs
    * and nothing changes for this user until a later call settles it.
    */
-  async function alone(userId, lease, s, runId, fn) {
+  async function alone(userId, lease, s, runId, fn, claim) {
     const handle = randomUUID();
     await store.addLaunch({ handle, userId, botId: null, sandboxId: s.id, runId, leaseId: lease.id });
     let out;
     let failure = null;
-    try { out = await whileHeld(lease, () => fn(handle)); } catch (err) { failure = err; }
+    try { out = await whileHeld(lease, () => fn(handle), { claim }); } catch (err) { failure = err; }
     if (failure instanceof NotStarted) {
       await store.removeLaunch(handle);
       throw failure.cause;
@@ -460,7 +462,7 @@ export function createProvisioner({
   }
 
   /** One request to Claude with no tools, in a sandbox that is up. */
-  async function ask(userId, lease, s, ownKey) {
+  async function ask(userId, lease, s, ownKey, claim) {
     let stdout = '';
     let exitCode;
     await alone(userId, lease, s, 'check', async (handle) => {
@@ -469,7 +471,7 @@ export function createProvisioner({
       const dec = new TextDecoder();
       for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
       ({ exitCode } = await proc.wait());
-    });
+    }, claim);
     return readCheck({ stdout, exitCode, ownKey });
   }
 
@@ -482,9 +484,9 @@ export function createProvisioner({
 
     /**
      * Create (or finish creating) the user's home and profile disks and sandbox. Safe to call again. A sandbox made
-     * from another image is replaced; everything worth keeping is on the disks.
+     * from another image is replaced; everything worth keeping is on the disks. claim: as for addBot.
      */
-    provisionUser: (userId) => exclusive(userId, (lease) => lease.act(async (send) => {
+    provisionUser: (userId, { claim } = {}) => exclusive(userId, (lease) => lease.act(async (send) => {
       let user = await loadUser(userId);
       const bots = await store.listBotDisks(userId);
       let s = await ownedSandbox(user);
@@ -521,12 +523,14 @@ export function createProvisioner({
           labels: { ...labels, ...names.sandboxLabels(userId) },
           ...(policy ? { network: policy } : {}),
         });
+        let asked = false;
         s = await starting(send, async () => {
+          asked = true;
           try { return await make(); } catch (err) {
             if (saidNo(err?.status, err?.code) && !sending.getStore()?.unclear) await heard();
             throw err;
           }
-        });
+        }).catch(async (err) => { if (!asked) await heard(); throw err; }); // stopped before anything was sent: no machine to wait for
         // Recorded before its state is checked, so a failed one can be retried or deleted.
         await send.record(() => store.updateUser(userId, { sandboxId: s.id, sandboxImageId: imageId }));
         await heard();
@@ -539,7 +543,7 @@ export function createProvisioner({
         throw new Error(`sandbox ${s.id} is ${s.status}; try again shortly`);
       }
       return { homeDiskId: user.homeDiskId, profileDiskId: user.profileDiskId, sandboxId: s.id };
-    })),
+    }, { claim }), { claim }),
 
     /**
      * Write one file under the profile disk's profile/ folder, from trusted code outside the sandbox (bots have
@@ -739,12 +743,12 @@ export function createProvisioner({
      * Open Anthropic's own sign-in (`claude auth login`, nothing else) on a terminal in the user's sandbox. It holds
      * the user's lock: no bot runs while the person types, and it waits for, or is refused by, a run that isn't over.
      * What is typed and printed passes through here and is never stored or logged.
-     * @param {{ cols: number, rows: number, onOutput: (data: Uint8Array) => void, signal?: AbortSignal, maxMs?: number }} o
+     * @param {{ cols: number, rows: number, onOutput: (data: Uint8Array) => void, signal?: AbortSignal, maxMs?: number, claim?: () => Promise<void> }} o  claim: as for addBot, and asked right before it opens
      * @returns {Promise<{ write: (text: string) => Promise<void>, resize: (size: {cols: number, rows: number}) => Promise<void>,
      *   close: () => void, done: Promise<{ exitCode: number|null, unresolved: boolean }> }>}  done: after every process of it
      *   is gone, or unresolved if that couldn't be confirmed
      */
-    openLogin: (userId, { cols, rows, onOutput, signal, maxMs = 10 * 60_000 }) => new Promise((opened, failed) => {
+    openLogin: (userId, { cols, rows, onOutput, signal, claim, maxMs = 10 * 60_000 }) => new Promise((opened, failed) => {
       let finish;
       const done = new Promise((r) => { finish = r; });
       exclusive(userId, async (lease) => {
@@ -752,7 +756,7 @@ export function createProvisioner({
         const user = await loadUser(userId);
         needApproved(user.sandboxImageId);
         await claudeKey(userId); // throws while a key is still being removed
-        const s = await wake(user, lease);
+        const s = await wake(user, lease, claim);
         signal?.throwIfAborted();
         let exitCode = null;
         let close;
@@ -771,56 +775,60 @@ export function createProvisioner({
           })();
           pump.catch(() => {}); // a broken connection: ended below like a close
           await Promise.race([pump.catch(() => {}), closed]);
-        }).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', close); });
+        }, claim).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', close); });
         return exitCode;
-      }).then((exitCode) => finish({ exitCode, unresolved: false }),
+      }, { claim }).then((exitCode) => finish({ exitCode, unresolved: false }),
         (err) => { failed(err); finish({ exitCode: null, unresolved: err instanceof UnresolvedRunError }); });
     }),
 
     /**
      * Ask Claude Code for a one-word reply, with no tools, to see whether the user's sign-in or key works.
+     * claim: as for addBot, and asked right before Claude is.
      * @returns {Promise<{ ok: boolean, reason: string|null, detail: string|null }>}  see readCheck()
      */
-    checkClaude: (userId) => exclusive(userId, async (lease) => {
+    checkClaude: (userId, { claim } = {}) => exclusive(userId, async (lease) => {
       const user = await loadUser(userId);
       needApproved(user.sandboxImageId);
       const ownKey = !!await claudeKey(userId);
-      return ask(userId, lease, await wake(user, lease), ownKey);
-    }),
+      return ask(userId, lease, await wake(user, lease, claim), ownKey, claim);
+    }, { claim }),
 
     /**
      * Try a key that isn't the user's yet: put it into the egress policy, check it, and let `keep` decide from the
      * answer and save it. Unless that returns true, the policy from before is put back, without needing the store.
      * If this rejects, the policy may still hold the new key: call applyClaudeKey before Claude is used again.
+     * claim: as for addBot. Putting the policy back is not asked: that has to happen whoever may still use archie.
+     * onSend: called right before the machine is first sent the key. If this rejects without that, there is nothing to put back.
      * @param {(check: { ok: boolean, reason: string|null, detail: string|null }) => Promise<boolean>} keep
      */
-    tryClaudeKey: (userId, key, keep) => exclusive(userId, async (lease) => {
+    tryClaudeKey: (userId, key, keep, { claim, onSend } = {}) => exclusive(userId, async (lease) => {
       const user = await loadUser(userId);
       needApproved(user.sandboxImageId);
-      const s = await wake(user, lease);
+      const s = await wake(user, lease, claim);
       // After waking, which may have taken a tool out. One taken away from here on is still recorded, and goes next.
       const before = await networkOf(userId, user.sandboxImageId);
       const trying = await networkOf(userId, user.sandboxImageId, key);
+      let sent = false;
       let kept = false;
       try {
-        await lease.act((send) => send(() => api.updateNetwork(s.id, trying)));
-        const check = await ask(userId, lease, s, true);
+        await lease.act((send) => send(() => { sent = true; onSend?.(); return api.updateNetwork(s.id, trying); }), { claim });
+        const check = await ask(userId, lease, s, true, claim);
         await lease.hold();
         kept = await keep(check);
         return check;
       } finally {
-        if (!kept) await lease.act((send) => send(() => api.updateNetwork(s.id, before ?? {})));
+        if (sent && !kept) await lease.act((send) => send(() => api.updateNetwork(s.id, before ?? {})));
       }
-    }),
+    }, { claim }),
 
-    /** Put the user's current choice (own API key or not) into the sandbox's egress policy. No run is going on then. */
-    applyClaudeKey: (userId) => exclusive(userId, async (lease) => {
+    /** Put the user's current choice (own API key or not) into the sandbox's egress policy. No run is going on then. claim: as for addBot. */
+    applyClaudeKey: (userId, { claim } = {}) => exclusive(userId, async (lease) => {
       const user = await loadUser(userId);
       if (await claudeKey(userId, { forPolicy: true })) needApproved(user.sandboxImageId); // before waking anything
-      const s = await wake(user, lease);
+      const s = await wake(user, lease, claim);
       const policy = await networkOf(userId, user.sandboxImageId); // after it: waking may have taken a tool out
-      await lease.act((send) => send(() => api.updateNetwork(s.id, policy ?? {})));
-    }),
+      await lease.act((send) => send(() => api.updateNetwork(s.id, policy ?? {})), { claim });
+    }, { claim }),
 
     /**
      * A tool was disconnected, or taken from a bot: take its key, address and mount out of the sandbox now. Runs may be

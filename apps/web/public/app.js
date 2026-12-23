@@ -364,6 +364,29 @@ function greet(text, title) {
 }
 const stopped = (code) => welcome(PROBLEMS[code] ?? PROBLEMS.failed, WELCOME_TITLES[code] ?? 'That didn’t work.');
 
+/** What the owner proposed in the chat, after their sign-in for it. Nothing has changed until they press the button. */
+async function changePeople() {
+  const { id, action, person, tools, held, owner, list } = await call('/api/people');
+  const named = (p) => `${p.person}${p.tools ? ' (may connect tools)' : ''}`;
+  const [title, text, yes] = action === 'allow' ? ['Let them in?', `${person} may use archie${tools ? ', and may connect their own tools' : ', but may not connect tools'}.`, 'Allow']
+    : action === 'remove' ? ['Take them off?', `${person} may no longer use archie. Their bots stop, and nothing more is sent to them.`, 'Remove']
+      : held ? ['Is this list right?', 'archie was restored from a backup, so only you get in until you confirm who else may. Somebody you took off since that backup can be on it again.', 'Yes, let them in']
+        : ['Who may use archie', '', null];
+  const waits = held && action !== 'look'; // saved, but the restored list is still to be confirmed as a whole
+  greet(waits ? `${text} archie was restored from a backup, so still only you get in until you confirm the whole list.` : text, title);
+  draw('crew', figures.bots[0].figure);
+  $('welcome-more').textContent = `${action === 'look' ? 'The list' : 'The list now'}: ${[`${owner} (you)`, ...list.map(named)].join(', ')}.`;
+  show('welcome-more', true);
+  if (!yes) return;
+  $('connect').textContent = yes;
+  show('connect', true);
+  $('connect').disabled = false;
+  $('connect').onclick = async () => {
+    $('connect').disabled = true;
+    try { await call('/api/people', { id }); greet(waits ? 'It is saved. Only you get in until you confirm the list: write /archie people in the chat.' : 'It counts from now on. You can close this page.', 'Done'); draw('crew', figures.bots[0].figure); } catch (err) { stopped(err.code); }
+  };
+}
+
 /** Show one screen. A new one takes the focus to its heading, so it is read out and Tab starts there. */
 function go(id, colour, inside = false) {
   for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== id;
@@ -1124,12 +1147,13 @@ $('adding-yes').onclick = answer(true);
 $('adding-no').onclick = answer(false);
 
 const token = /^#connect=([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
+const change = /^#people(?:=([\da-f-]{36}))?$/.exec(location.hash); // the owner changes who may use archie: the link from the chat, or back from its sign-in
 const came = new URLSearchParams(location.search).get('problem');
 const account = location.hash === '#account'; // from /archie delete-account
 const toolsFirst = location.hash === '#tools'; // back from a tool's sign-in
 const atTool = sessionStorage.getItem(AT_TOOL);
 sessionStorage.removeItem(AT_TOOL);
-history.replaceState(null, '', unasked ? '/#add' : '/'); // the link's secret doesn't stay in the address bar or the history
+history.replaceState(null, '', unasked ? '/#add' : change && !change[1] ? '/#people' : '/'); // the link's secret doesn't stay in the address bar or the history
 if (token) {
   welcome('They live in your chat. Give each one a name and a job, then just message it.');
   show('connect', true);
@@ -1138,6 +1162,17 @@ if (token) {
     $('connect').disabled = true;
     try { location.assign((await call('/api/connect', { token })).url); } catch (err) { stopped(err.code); }
   };
+} else if (change?.[1]) {
+  greet('Sign in once more with your own chat account, so that archie knows it’s you. You’ll see the change before it counts.', 'Who may use archie');
+  draw('crew', figures.bots[0].figure);
+  show('connect', true);
+  show('connect-note', true);
+  $('connect').onclick = async () => {
+    $('connect').disabled = true;
+    try { location.assign((await call('/api/people/start', { proposal: change[1] })).url); } catch (err) { stopped(err.code); }
+  };
+} else if (change) {
+  await changePeople().catch((err) => stopped(err.code));
 } else {
   watchSession();
   const slow = setTimeout(() => { if (shown === null) { greet('', 'One moment…'); draw('crew', figures.asleep); } }, 400);

@@ -29,7 +29,7 @@ async function open(answers, browser = new Set()) {
   const AbortSignal = { timeout: () => ({ ended: new Promise((_, no) => { giveUp = () => no(new Error('timed out')); }) }) };
   const fetch = async (path, { signal } = {}) => {
     signal?.ended.catch(() => {}); // only the wait that is raced below may fail
-    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await answers.other?.(path) ?? {};
+    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await answers.other?.(path) ?? {};
     return { ok: status === 200, status, json: async () => body };
   };
   const on = {};
@@ -645,4 +645,44 @@ test('a preset fills in the form and says how it connects, and one already conne
   assert.equal(asked, 0, 'a pick connects nothing by itself');
   page.$('tool-url').oninput();
   assert.equal(page.$('tool-key-where').hidden, true);
+});
+
+test('the owner sees the change and the list after signing in for it, and it counts only when they press the button', async () => {
+  const LIST = [{ person: 'slack:UANN', tools: true }, { person: 'discord:5', tools: false }];
+  for (const [action, held, title, text, button] of [
+    ['allow', false, /Let them in/, /slack:U0NEW may use archie, but may not connect tools/, 'Allow'],
+    ['remove', false, /Take them off/, /slack:U0NEW may no longer use archie/, 'Remove'],
+    ['look', true, /list right/, /restored from a backup/, 'Yes, let them in'],
+    ['look', false, /Who may use archie/, /^$/, null],
+  ]) {
+    const asked = [];
+    const answers = { hash: '#people', people: async (path) => { asked.push(path); return { body: { id: 'p1', action, person: action === 'look' ? null : 'slack:U0NEW', tools: false, held, owner: 'slack:UOWNER', list: LIST } }; } };
+    const page = await open(answers);
+    assert.match(page.$('welcome-title').textContent, title);
+    assert.match(page.$('welcome-text').textContent, text);
+    assert.match(page.$('welcome-more').textContent, /slack:UOWNER \(you\), slack:UANN \(may connect tools\), discord:5\./);
+    assert.equal(page.$('connect').hidden, !button);
+    assert.equal(asked.length, 1, 'nothing is changed by looking');
+    if (!button) continue;
+    assert.equal(page.$('connect').textContent, button);
+    await page.$('connect').onclick();
+    assert.equal(asked.length, 2);
+    assert.match(page.$('welcome-title').textContent, /Done/);
+    assert.equal(page.$('connect').hidden, true);
+  }
+  for (const action of ['allow', 'remove']) {
+    const page = await open({ hash: '#people', people: async () => ({ body: { id: 'p1', action, person: 'slack:U0NEW', tools: false, held: true, owner: 'slack:UOWNER', list: LIST } }) });
+    assert.match(page.$('welcome-text').textContent, /slack:U0NEW may[^]*still only you get in until you confirm the whole list/);
+    await page.$('connect').onclick();
+    assert.match(page.$('welcome-text').textContent, /saved. Only you get in until you confirm the list/);
+  }
+  const over = await open({ hash: '#people', people: async () => ({ status: 409, body: { error: 'link_expired' } }) });
+  assert.match(over.$('welcome-text').textContent, /expired or was already used/);
+  const id = '0b7c2f7e-1111-4222-8333-444455556666';
+  const asked = [];
+  const link = await open({ hash: `#people=${id}`, people: async (path) => { asked.push(path); return { status: 409, body: { error: 'link_expired' } }; } });
+  assert.deepEqual([asked, link.$('connect').hidden], [[], false], 'opening the link does nothing by itself');
+  await link.$('connect').onclick();
+  assert.deepEqual(asked, ['/api/people/start']);
+  assert.match(link.$('welcome-text').textContent, /expired or was already used/);
 });

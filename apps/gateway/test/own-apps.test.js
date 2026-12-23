@@ -28,7 +28,7 @@ async function world({ withApp = true } = {}) {
   };
   w.surfaces.discord = { dm: async (to, text) => { w.dms.push([to.externalUserId, text]); } };
   w.db = asService(db, 'gateway');
-  w.manager = () => manageOwnApps({ db: w.db, vault: w.vault, surfaces: w.surfaces, route: async () => ({}), log: (...a) => w.logged.push(a), make: w.make, pollMs: 3_600_000 });
+  w.manager = () => manageOwnApps({ db: w.db, vault: w.vault, surfaces: w.surfaces, route: async () => ({}), log: (...a) => w.logged.push(a), make: w.make, pollMs: 3_600_000, allowed: (who) => w.allowed?.(who) ?? true });
   return w;
 }
 
@@ -187,4 +187,17 @@ test('a profile write failure logs SQLSTATE without the raw database message', a
   assert.equal(fields.code, '23514');
   assert.equal(fields.table, 'bot_discord_apps');
   assert.ok(!JSON.stringify(w.logged).includes(secret));
+});
+
+test('an owner who may not use archie any more is not told that the app broke', async (t) => {
+  for (const told of [true, false]) {
+    const w = await world();
+    w.token = null;
+    w.allowed = () => told;
+    const m = w.manager();
+    t.after(() => m.stop());
+    await m.tick();
+    await new Promise((r) => { setTimeout(r, 30); });
+    assert.equal(w.dms.length, told ? 1 : 0);
+  }
 });

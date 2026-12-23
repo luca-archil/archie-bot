@@ -289,6 +289,24 @@ test('slack: archie never starts a direct message with someone who is not on the
   assert.throws(() => createSlack({ appId: 'A1', teamId: 'T1', botToken: 'x' }), /allowed people/);
 });
 
+test('slack: the list may also be a question asked each time; anything but a clear yes sends nothing', async () => {
+  const fake = createFakeSlack({ strangers: true });
+  let answer = async () => true;
+  const asked = [];
+  const slack = createSlack({ ...fake, allowed: (who) => { asked.push(who); return answer(); }, fetch: fake.fetch });
+  await slack.dm({ externalUserId: 'ULUCA' }, 'one');
+  assert.deepEqual(asked, [{ surface: 'slack', externalUserId: 'ULUCA' }]);
+  const before = fake.calls.length;
+  for (const no of [async () => false, async () => undefined, async () => 1]) {
+    answer = no;
+    await assert.rejects(slack.dm({ externalUserId: 'ULUCA' }, 'two'), (e) => e.refused === true);
+  }
+  answer = async () => { throw new Error('database away'); };
+  await assert.rejects(slack.dm({ externalUserId: 'ULUCA' }, 'two'), /database away/);
+  assert.equal(fake.calls.length, before, 'Slack was not even asked');
+  assert.deepEqual(fake.texts('DULUCA'), ['one']);
+});
+
 test('slack: the manifest asks for direct messages, mentions and the command, and nothing that reads channels', async () => {
   const { readFile } = await import('node:fs/promises');
   const m = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));

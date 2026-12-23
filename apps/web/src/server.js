@@ -17,7 +17,9 @@ import { Refused } from './onboarding.js';
 
 const SESSION = '__Host-archie_session';
 const STATE = '__Host-archie_state';
+const PEOPLE_STATE = '__Host-archie_people_state'; // that sign-in's own, so that neither ends the other in the same browser
 const ADDING = '__Host-archie_adding'; // an account that waits for the person's yes: <secret>.<its name>
+const PEOPLE = '__Host-archie_people'; // the owner's sign-in for one change of who may use archie
 const BODY_MAX = 16 * 1024;
 const AVATAR_BODY_MAX = 1536 * 1024; // a 1 MB picture as base64, plus its envelope
 const FRAME_MAX = 16 * 1024;
@@ -59,13 +61,13 @@ function cookies(req) {
 
 /**
  * @param {{ db: object, origin: string, oauth: object, onboarding: object, allowed?: (who: { surface: string, externalUserId: string }) => boolean, api?: Record<string, import('@archie/core').ApiHandler>, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
- *   allowed: allowList() in packages/core; without it, nobody
+ *   allowed: allowList() in packages/core; without it, nobody. people: createPeopleChange(db); without it, the list can't be changed here
  */
 const RELAY_AT_ONCE = 32;
 const RELAY_BODY_MS = 10_000;
 const RELAY_STREAM = { afterMs: 10_000, everyMs: 15_000 };
 
-export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, relay = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, relay = null, people = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
   let relaying = 0; // relay requests being read or answered
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
@@ -82,12 +84,17 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     res.writeHead(status, { ...headers, 'content-type': 'application/json', ...more });
     res.end(JSON.stringify(body));
   };
-  /** The session with this id, while it lasts and its owner is on the list. */
-  const live = async (id) => {
-    const session = await findSession(db, id);
-    return session && await isInvited(db, session.user, allowed) ? session : null;
+  /** The session with this id, while it lasts, its owner is on the list, and so is the chat account they signed in with. */
+  const live = async (id, tx = null) => {
+    const session = await findSession(tx ?? db, id, { hold: !!tx });
+    return session && (!session.by || await allowed(session.by, tx ?? db)) && await isInvited(tx ?? db, session.user, allowed) ? session : null;
   };
   const sessionOf = (req) => live(cookies(req)[SESSION]);
+  /**
+   * Throws once that session, or its owner's place on the list, is over. For work that waited: a slow body, another service, room for a machine.
+   * tx: in the transaction that makes something count. A sign-out or a change of the list then comes before it, or after all of it.
+   */
+  const still = async (id, tx) => { if (!await live(id, tx)) throw new Refused('signed_out'); };
   const userOf = async (req) => (await sessionOf(req))?.user ?? null;
 
   async function json(req, max = BODY_MAX, tooBig = 'bad_request') {
@@ -107,14 +114,17 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
 
   /** Back from Slack or Discord. Every way it can go wrong ends on the page with a fixed code. */
   async function callback(req, res, url) {
+    const state = url.searchParams.get('state');
+    const change = people?.surfaceOf(state); // a sign-in for one change of the list: it opens no session
+    const begun = change ? PEOPLE_STATE : STATE;
+    // The browser that comes back must be the one that started. If not, a sign-in this one did start is left as it is.
+    const ours = !!state && same(cookies(req)[begun], state);
     const back = (code, set = [], next = '/') => {
-      res.writeHead(303, { ...headers, location: code ? `/?problem=${code}` : next, 'set-cookie': [cookie(STATE, '', 0), ...set] });
+      res.writeHead(303, { ...headers, location: code ? `/?problem=${code}` : next, 'set-cookie': [...(ours ? [cookie(begun, '', 0)] : []), ...set] });
       res.end();
     };
-    const state = url.searchParams.get('state');
-    // The browser that comes back must be the one that started.
-    if (!state || !same(cookies(req)[STATE], state)) return back('start_again');
-    const link = await takeState(db, state);
+    if (!ours) return back('start_again');
+    const link = change ? { surface: change } : await takeState(db, state);
     if (!link) return back('link_expired');
     const code = url.searchParams.get('code');
     if (!code) return back('cancelled');
@@ -125,9 +135,13 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       log('identify failed', { surface: link.surface, ...dbError(err) });
       return back('provider_failed');
     }
+    if (change) {
+      const { proof, problem } = await people.signed(state, change, who);
+      return proof ? back(null, [cookie(PEOPLE, proof, STATE_TTL_MS)], '/#people') : back(problem);
+    }
     // The link is for one account. Anyone else who gets hold of it stops here, and it stays usable for its owner.
     if (who.externalUserId !== link.externalUserId || who.workspaceId !== link.workspaceId) return back('wrong_account');
-    if (!allowed(link)) return back('not_invited');
+    if (!await allowed(link)) return back('not_invited');
     // Signed in here already: an account nobody has yet can join that archie, but only once the person says so.
     const here = link.accountSettings ? null : await sessionOf(req);
     const place = here && await accountPlace(db, link, here.user);
@@ -138,7 +152,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     }
     const user = await redeemLink(db, link, who.name);
     if (!user) return back('link_expired');
-    const session = await openSession(db, user);
+    const session = await openSession(db, user, link);
     if (!session) return back('link_expired');
     log('signed in', { user });
     return back(null, [cookie(SESSION, session, SESSION_TTL_MS)], link.accountSettings ? '/#account' : '/');
@@ -147,13 +161,15 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
   /** Back from a tool's own sign-in. It only counts for the signed-in person who started it. */
   async function toolCallback(req, res, url) {
     const back = (code) => { res.writeHead(303, { ...headers, location: code ? `/?problem=${code}` : '/#tools' }); res.end(); };
+    const id = cookies(req)[SESSION];
     const user = await userOf(req);
     if (!user) return back('signed_out');
     const [state, code, iss] = ['state', 'code', 'iss'].map((k) => url.searchParams.get(k));
     if (!code) return back('cancelled');
     try {
-      await connections.finish(user, { state, code, iss, redirectUri: `${origin}${url.pathname}` });
+      await connections.finish(user, { state, code, iss, redirectUri: `${origin}${url.pathname}` }, { claim: (tx) => still(id, tx) });
     } catch (err) {
+      if (err instanceof Refused) return back(err.code);
       if (!(err instanceof ToolError)) log('tool sign-in failed', dbError(err));
       return back(err instanceof ToolError ? err.code : 'failed');
     }
@@ -194,6 +210,10 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       const offer = offerIn(req);
       const account = await offeredAccount(db, session.id, offer);
       return account ? send(res, 200, { id: account.id, surface: account.surface, name: offer.name }) : send(res, 409, { error: 'offer_over' });
+    }
+    if (people && at === 'GET /api/people') {
+      const asked = await people.shown(cookies(req)[PEOPLE]);
+      return asked ? send(res, 200, asked) : send(res, 409, { error: 'link_expired' });
     }
     if (req.method !== 'POST') return send(res, 404, { error: 'not_found' });
     // The tool relay: from a bot's sandbox, with a grant and no cookie. Everything else about the request is the relay's to check.
@@ -251,35 +271,53 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (!oauth.configured(started.surface)) throw new Refused('not_configured');
       return send(res, 200, { url: oauth.authorizeUrl(started.surface, started) }, { 'set-cookie': cookie(STATE, started.state, STATE_TTL_MS) });
     }
+    if (people && at === 'POST /api/people/start') {
+      const started = await people.start((await json(req)).proposal);
+      if (!started) throw new Refused('link_expired');
+      if (!oauth.configured(started.surface)) throw new Refused('not_configured');
+      return send(res, 200, { url: oauth.authorizeUrl(started.surface, started) }, { 'set-cookie': cookie(PEOPLE_STATE, started.state, STATE_TTL_MS) });
+    }
+    if (people && at === 'POST /api/people') {
+      if (!await people.confirm(cookies(req)[PEOPLE], (await json(req)).id)) throw new Refused('link_expired');
+      log('people changed');
+      return send(res, 200, { ok: true }, { 'set-cookie': cookie(PEOPLE, '', 0) });
+    }
+    const id = cookies(req)[SESSION];
     const user = await userOf(req);
     if (!user) return send(res, 401, { error: 'signed_out' });
     if (at === 'POST /api/logout') {
-      const id = cookies(req)[SESSION];
       await closeSession(db, id);
       for (const t of terminals) if (t.session === id) t.end();
       return send(res, 200, { ok: true }, { 'set-cookie': cookie(SESSION, '', 0) });
     }
     if (at === 'POST /api/adding') {
-      const id = cookies(req)[SESSION];
       const { add, id: shown } = await json(req);
+      await still(id);
       if (typeof add !== 'boolean' || typeof shown !== 'string') throw new Refused('bad_request');
-      const account = await offeredAccount(db, id, offerIn(req));
-      // Another tab may have put another account here since the page asked.
-      if (!account || shown !== account.id) throw new Refused('offer_over');
-      if (add && !allowed(account)) throw new Refused('not_invited');
-      if (!await (add ? addAccount(db, id, account.id) : dropOffer(db, account.id))) throw new Refused('offer_over');
+      // One transaction, so that nobody is signed out or taken off the list between the last look and the account being added.
+      await db.transaction(async (tx) => {
+        if (add) await still(id, tx);
+        const account = await offeredAccount(tx, id, offerIn(req));
+        // Another tab may have put another account here since the page asked.
+        if (!account || shown !== account.id) throw new Refused('offer_over');
+        if (add && !await allowed(account, tx)) throw new Refused('not_invited');
+        if (!await (add ? addAccount(tx, id, account.id) : dropOffer(tx, account.id))) throw new Refused('offer_over');
+      });
       if (add) log('account added', { user });
       return send(res, 200, { ok: true }, { 'set-cookie': cookie(ADDING, '', 0) });
     }
     const run = Object.hasOwn(api, at) && api[at];
     if (!run) return send(res, 404, { error: 'not_found' });
-    return send(res, 200, await run({ id: user }, at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req), { db, onboarding, connections, discordApps, origin }));
+    const body = at === 'POST /api/bots/avatar' ? await json(req, AVATAR_BODY_MAX, 'image_too_big') : await json(req);
+    const claim = (tx) => still(id, tx);
+    await claim(); // the body can take its time
+    return send(res, 200, await run({ id: user }, body, { db, onboarding, connections, discordApps, origin, claim }));
   }
 
   const server = http.createServer((req, res) => {
     handle(req, res).catch((err) => {
       if (res.headersSent) { res.destroy(); return; }
-      if (err instanceof Refused) send(res, err.code === 'bad_request' ? 400 : 409, { error: err.code }, { connection: 'close' });
+      if (err instanceof Refused) send(res, { bad_request: 400, signed_out: 401 }[err.code] ?? 409, { error: err.code }, { connection: 'close' });
       else {
         log('request failed', dbError(err));
         send(res, 500, { error: 'failed' }, { connection: 'close' });
@@ -334,6 +372,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
         const { exitCode } = await onboarding.signIn(user, {
           ...size,
           signal: gone.signal,
+          claim: () => still(id),
           onOutput: (data) => {
             printed += data.length;
             if (printed > PRINTED_MAX || ws.bufferedAmount > BEHIND_MAX) stop('too_much_output');

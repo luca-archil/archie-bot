@@ -14,8 +14,8 @@
  * @property {string} [action]            presses: the button's id, at most ACTION_MAX characters. Only something to look
  *   up: it says neither what the button does nor who may press it, and a person can send any
  * @property {object} [message]           presses: the card, as card() returned it
- * @property {string} [channelId]         messages only, as are the next two
- * @property {string} [threadId]          the thread it is in, or starts
+ * @property {string} [channelId]         messages, and commands where the service says it: where it was written
+ * @property {string} [threadId]          messages only, as is the next one: the thread it is in, or starts
  * @property {boolean} [private]          nobody else can read that channel
  * @property {boolean} [inReply]          messages only: true when the person wrote it as a reply to some message (a Discord
  *   reply, a Slack thread reply). Leave it out for a fresh message. The router lets a fresh channel message that names no
@@ -44,7 +44,7 @@ export class NotFromSurface extends Error {}
  *   request. text: what a command says, to that person only
  * @property {(incoming: Incoming) => object|null} [defer]   the acknowledgement to send before running the handler.
  *   Return null for an interaction that uses the normal answer(). Then finish() is used for acknowledged interactions.
- * @property {(incoming: Incoming, text: string|null, failed?: boolean) => Promise<void>} [finish]   with defer: what
+ * @property {(incoming: Incoming, text: string|null, failed?: boolean, o?: { check?: () => Promise<void> }) => Promise<void>} [finish]   with defer: what
  *   answer() would have said. failed: it wasn't done, and the person has to be told, whatever they did
  * @property {(onIncoming: (m: Incoming) => Promise<string|null>, store?: object) => () => Promise<void>} [listen]   for a
  *   service that sends events over a live connection: opens it, and returns what closes it. store: { load, save }, keeps
@@ -54,10 +54,11 @@ export class NotFromSurface extends Error {}
  *   thread; returns what edit() takes. check: called before it is sent again by itself; stops that by throwing
  * @property {(message: object, text: string, o?: { check?: () => Promise<void> }) => Promise<void>} edit     replace a posted message's text. An error has
  *   `refused: true` if it surely wasn't done; otherwise it may have been
- * @property {(target: object, text: string) => Promise<void>} whisper   post in a thread so only one person sees it
- * @property {(target: object) => Promise<() => Promise<void>>} [working]   show that the bot is at work in that thread
+ * @property {(target: object, text: string, o?: { check?: () => Promise<void> }) => Promise<void>} whisper   post in a thread so only one person sees it
+ * @property {(target: object, o?: { check?: () => Promise<void> }) => Promise<() => Promise<void>>} [working]   show that the bot is at work in that thread
  *   (Slack: "is thinking…", Discord: typing) until the returned stop() is called. Throws when it can't show it; a
- *   surface without it, or whose working() threw, gets an "On it…" message instead. stop() never throws.
+ *   surface without it, or whose working() threw, gets an "On it…" message instead. stop() never throws. check: called each
+ *   time it is shown again; what it throws ends that for good
  * @property {boolean} [whispersByDm]   it can't do that in a channel: a whisper is a direct message
  * @property {(target: { channelId: string }, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} post   into
  *   a channel, in no thread; returns what edit() takes
@@ -135,7 +136,9 @@ export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'rep
 /**
  * Web routes: a file in apps/web/src/api, and a line in its index.js: { 'POST /api/x': handler }. Only ever for the
  * signed-in person: ids in `body` are checked against `user`.
- * @typedef {(user: { id: string }, body: object, o: { db: object, onboarding: object, connections: object|null, origin: string }) => Promise<object>} ApiHandler
+ * claim: throws once the person's session or place on the list is over. The server asked after reading the body; ask again after waiting for
+ * anything, before the work that counts.
+ * @typedef {(user: { id: string }, body: object, o: { db: object, onboarding: object, connections: object|null, origin: string, claim: (tx?: object) => Promise<void> }) => Promise<object>} ApiHandler
  */
 
 /**

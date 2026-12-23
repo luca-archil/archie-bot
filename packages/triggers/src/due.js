@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { allAllowed } from '@archie/core';
 import { createPageFetcher } from './page.js';
 import { localDay, nextRun, parseWhen } from './time.js';
 
@@ -64,7 +65,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
     const { rows } = await db.query(
       `SELECT DISTINCT i.user_id, i.surface, i.external_user_id AS "externalUserId"
        FROM identities i WHERE EXISTS (${scope})`, params);
-    return rows.filter(allowed);
+    return allAllowed(rows, allowed);
   }
 
   const ownersOf = (identities) => [...new Set(identities.map(({ user_id }) => user_id))];
@@ -72,6 +73,9 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
   async function invited(userId) {
     return (await eligibleIdentities('SELECT 1 FROM users u WHERE u.id = $1 AND i.user_id = u.id AND u.deleting_at IS NULL', [userId])).length > 0;
   }
+
+  /** The daily limit notice: for its owner, and if it goes to one chat account, for that one. */
+  const mayTell = async ({ user_id: userId, home_channel: to }) => await invited(userId) && (!to?.externalUserId || await allowed(to));
 
   async function releaseWatch(trigger, claim, next = trigger.due_token) {
     await db.query('UPDATE triggers SET watch_claim = NULL, next_run_at = $3 WHERE id = $1 AND watch_claim = $2',
@@ -89,10 +93,10 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
          AND b.id = t.bot_id AND ${READY} RETURNING t.last_hash`,
         [trigger.id, trigger.due_token, new Date(next), claim]);
       if (!taken) return;
-      const admitted = async () => (await eligibleIdentities(
+      const admitted = async () => (await allAllowed(await eligibleIdentities(
         `SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id
          WHERE t.id = $1 AND t.enabled AND t.watch_claim = $2 AND b.user_id = i.user_id AND ${READY}`,
-        [trigger.id, claim])).some(watchAllowed);
+        [trigger.id, claim]), watchAllowed)).length > 0;
       if (!await admitted()) return releaseWatch(trigger, claim);
       let page = null;
       try { page = await fetchPage(trigger.spec.url, { admitted }); } catch (err) {
@@ -120,7 +124,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
   }
 
   return {
-    invited,
+    mayTell,
     async tick() {
       const now = new Date(clock());
       const identities = await eligibleIdentities(
@@ -128,7 +132,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
          WHERE b.user_id = i.user_id AND t.enabled AND t.next_run_at <= $1 AND ${READY}`, [now]);
       if (!identities.length) return;
       const owners = ownersOf(identities);
-      const watchOwners = ownersOf(identities.filter(watchAllowed));
+      const watchOwners = ownersOf(await allAllowed(identities, watchAllowed));
       const { rows } = await db.query(
         `WITH due AS NOT MATERIALIZED (
            SELECT t.id, t.kind, t.spec, t.created_at, t.next_run_at, t.next_run_at::text AS due_token, u.time_zone AS timezone, b.user_id

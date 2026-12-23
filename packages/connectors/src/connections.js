@@ -15,7 +15,7 @@ const FRESH_MS = 15 * 60_000;
  * @param {{ query: Function }} o.db
  * @param {{ get: Function, set: Function, delete: Function }|null} o.vault
  * @param {string[]} [o.reserved]  names no tool may have, next to the built-in ones (archie's own)
- * @param {(userId: string) => Promise<boolean>} [o.open]  who may have tools; without it, nobody
+ * @param {(userId: string, tx?: { query: Function }) => Promise<boolean>} [o.open]  who may have tools; without it, nobody. tx: asked in that transaction, so the answer holds until it ends
  * @param {(userId: string) => Promise<void>} [o.apply]  put what's connected now into the person's sandbox
  */
 export function createConnections({ db, vault, reserved = [], fetch = safeFetch, now = Date.now, apply = async () => {}, open = async () => false }) {
@@ -39,29 +39,47 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     if (!mine && rows.length >= MAX_TOOLS) throw new ToolError('too_many', `You can connect ${MAX_TOOLS} tools at most.`);
   }
 
-  /** Save it under a new vault entry, so a refresh still going on for the old one can't undo it. */
-  async function save(userId, { name, url, auth, secret = null, expiresAt = null }) {
+  /**
+   * Save it under a new vault entry, so a refresh still going on for the old one can't undo it. The person may have been taken off
+   * a list, or signed out, while the tool was waited for: asked in the transaction that puts it on record (which takes the place of
+   * the tool they had), under the vault's lock, and in the transaction that switches it on.
+   */
+  async function save(userId, { name, url, auth, secret = null, expiresAt = null }, claim) {
+    let lost; // what may() said, as against a write whose answer never came: that one stays on record
+    const may = async (tx) => { try { await claim?.(tx); await onlyIfOpen(userId, tx); } catch (err) { lost = err; throw err; } };
     const ref = secret ? `tools/${userId}/${randomUUID()}` : null;
     await check(userId, name, url);
     // On record before it's in the vault, so deleting the account finds it: FOR SHARE, so either this is there before the
     // account is marked for deletion, or it's refused. Not used until it's active.
     let row;
     try {
-      ({ rows: [row] } = await db.query(`WITH c AS (INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status, expires_at)
+      ({ rows: [row] } = await db.transaction(async (tx) => {
+        await may(tx);
+        return tx.query(`WITH c AS (INSERT INTO connections (user_id, provider, name, url, host, auth, secret_ref, status, expires_at)
         SELECT id, 'mcp:' || $2, $2, $3, $4, $5, $6, 'error', $7 FROM users WHERE id = $1 AND deleting_at IS NULL
           AND (SELECT count(*) FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%' AND provider <> 'mcp:' || $2) < ${MAX_TOOLS}
         FOR SHARE OF users
         ON CONFLICT (user_id, provider) DO UPDATE SET auth = EXCLUDED.auth, secret_ref = EXCLUDED.secret_ref, status = 'error', expires_at = EXCLUDED.expires_at
           WHERE connections.url = EXCLUDED.url AND connections.status <> 'revoked' RETURNING id, user_id, secret_ref),
         s AS (INSERT INTO connection_secrets (ref, user_id) SELECT secret_ref, user_id FROM c WHERE secret_ref IS NOT NULL)
-        SELECT id FROM c`, [userId, name, url.href, url.hostname, auth, ref, expiresAt]));
+        SELECT id FROM c`, [userId, name, url.href, url.hostname, auth, ref, expiresAt]);
+      }));
     } catch (err) {
       if (err.code === '23505') throw new ToolError('address_taken', 'You already have a tool at that address.');
       throw err;
     }
     if (!row) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
-    const written = !ref || await write(ref, secret);
-    const saved = written && await db.query("UPDATE connections SET status = 'active' WHERE id = $1 AND secret_ref IS NOT DISTINCT FROM $2 AND status = 'error' RETURNING id", [row.id, ref]);
+    let saved;
+    try {
+      saved = (!ref || await write(ref, secret, may)) && await db.transaction(async (tx) => {
+        await may(tx);
+        return tx.query("UPDATE connections SET status = 'active' WHERE id = $1 AND secret_ref IS NOT DISTINCT FROM $2 AND status = 'error' RETURNING id", [row.id, ref]);
+      });
+    } catch (err) {
+      // Never switched on, so nothing may keep the key.
+      if (err === lost && ref) await db.query("UPDATE connections SET secret_ref = NULL WHERE id = $1 AND secret_ref = $2 AND status = 'error'", [row.id, ref]).then(() => sweep(userId)).catch(() => {});
+      throw err;
+    }
     await sweep(userId);
     if (!saved || !saved.rows.length) throw new ToolError('changed', 'Something changed in the meantime. Try again.');
     return { name, auth };
@@ -81,8 +99,8 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   }
 
   /** Only while it's on record and not closed. @returns {Promise<boolean>} written */
-  const write = (ref, secret) => vault.set(ref, JSON.stringify(secret), {
-    allowed: async () => (await db.query('SELECT 1 FROM connection_secrets WHERE ref = $1 AND NOT closed', [ref])).rows.length > 0,
+  const write = (ref, secret, may) => vault.set(ref, JSON.stringify(secret), {
+    allowed: async () => { await may?.(); return (await db.query('SELECT 1 FROM connection_secrets WHERE ref = $1 AND NOT closed', [ref])).rows.length > 0; },
   });
 
   /** A token that lasts the coming run, or null if the person has to sign in again. */
@@ -104,7 +122,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     return kept.rows.length ? fresh.secret.access : null;
   }
 
-  const onlyIfOpen = async (userId) => { if (!await open(userId)) throw new ToolError('not_open', "Connecting your own tools isn't open yet."); };
+  const onlyIfOpen = async (userId, tx) => { if (!await open(userId, tx)) throw new ToolError('not_open', "Connecting your own tools isn't open yet."); };
 
   return {
     /** May they connect tools? Someone who may not any more can still turn off and disconnect what they have. */
@@ -120,10 +138,11 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     },
 
     /**
-     * Connect a tool. With a key it's done at once; without one the tool is asked what it wants.
+     * Connect a tool. With a key it's done at once; without one the tool is asked what it wants. claim: throws once they may not any more;
+     * asked again after each wait for the tool, and with a transaction when the tool is switched on in it.
      * @returns {Promise<{ name: string, auth: string } | { signIn: string, state: string }>}  signIn: where to send the person
      */
-    async add(userId, { name: n, url: u, key }, { redirectUri }) {
+    async add(userId, { name: n, url: u, key }, { redirectUri, claim }) {
       await onlyIfOpen(userId);
       needVault();
       const name = toolName(n);
@@ -132,26 +151,29 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (key) {
         const access = toolKey(key);
         notInAddress(access, { name, url });
-        return save(userId, { name, url, auth: 'key', secret: { access } });
+        return save(userId, { name, url, auth: 'key', secret: { access } }, claim);
       }
       const seen = await signIn.look(url.href);
-      if (seen.open) return save(userId, { name, url, auth: 'none' });
+      await claim?.();
+      if (seen.open) return save(userId, { name, url, auth: 'none' }, claim);
       if (!seen.signIn) throw new ToolError('needs_key', 'That tool needs a key or token. Make one in its settings and connect it with that.');
       const s = await signIn.start(seen.signIn, { redirectUri });
+      await claim?.();
       for (const [k, p] of pending) if (p.until < now() || p.userId === userId) pending.delete(k);
       pending.set(s.state, { userId, name, url, until: now() + PENDING_MS, ...s.pending });
       return { signIn: s.url, state: s.state };
     },
 
     /** They're back from the tool's sign-in. Only the person who started it, once, within 10 minutes. */
-    async finish(userId, { state, code, iss, redirectUri }) {
+    async finish(userId, { state, code, iss, redirectUri }, { claim } = {}) {
       await onlyIfOpen(userId);
       const p = pending.get(state);
       if (!p || p.userId !== userId || p.until < now() || !code) throw new ToolError('sign_in_expired', 'That sign-in has expired. Start it again.');
       pending.delete(state);
       if (!signIn.from(p, { redirectUri, iss })) throw new ToolError('sign_in_expired', 'That sign-in came back from somewhere else. Start it again.');
       const { secret, expiresAt } = await signIn.finish(p, code);
-      return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt });
+      await claim?.();
+      return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt }, claim);
     },
 
     /** The tool's key, for the relay to add to its own requests. A row as the relay checked it. */

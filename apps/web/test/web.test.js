@@ -10,14 +10,15 @@ import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
-import { connect, migrateUp } from '@archie/db';
-import { createPgStore, createProvisioner } from '@archie/provision';
-import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createWeb, openVault, TEMPLATES } from '../src/index.js';
+import { connect, migrateUp, startPeople } from '@archie/db';
+import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
+import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
+import { Refused } from '../src/onboarding.js';
 import { VaultWriteUncertain } from '../src/vault.js';
 import { accountPlace, addAccount, closeSession, dropOffer, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
-import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
 
 const LOGIN_CODE = 'login-code-4f1d9a';
@@ -60,7 +61,7 @@ function fakeProviders(seen) {
 }
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
-async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs, allowed = () => true } = {}) {
+async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs, allowed = () => true, people = null } = {}) {
   const claude = { signedIn: false, acceptKeys: true, refusal: null };
   const typed = [];
   const archil = createFakeArchil({
@@ -103,7 +104,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
   const origin = `http://127.0.0.1:${port}`;
   const oauth = createOAuth({ redirectUri: `${origin}/auth/callback`, fetch: fakeProviders(seen),
     slack: { clientId: 'slack-id', clientSecret: 'slack-client-secret' }, discord: { clientId: 'discord-id', clientSecret: 'discord-client-secret' } });
-  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed });
+  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed, people });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   const terminals = new Set();
@@ -582,7 +583,8 @@ test('terminal: one at a time, ended when the page goes away or signs out, with 
 });
 
 test('terminal: it ends with its web session, whether it is idle, starting or open, and only with its own', async (t) => {
-  const w = await start(t, { recheckMs: 20 });
+  // Not shorter: a page that hasn't answered the last ping by the next look is cut off without a word.
+  const w = await start(t, { recheckMs: 300 });
   const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
   const me = await w.signIn(who);
   await w.machine(me);
@@ -614,7 +616,7 @@ test('terminal: it ends with its web session, whether it is idle, starting or op
   const open = await w.terminal(again, { type: null });
   await opened(open);
   await w.post('/api/logout', {}, other);
-  await sleep(60);
+  await sleep(700); // looked at twice
   assert.deepEqual(open.messages, [{ opened: true }]);
   await db.query("UPDATE web_sessions SET expires_at = now() - interval '1 second'");
   await open.closed;
@@ -802,18 +804,22 @@ test('own API key: one that works is replaced only by one that works', async (t)
   w.archil.run = run;
   await stands('the check broke off');
 
-  // The new key can't be taken off the machine again: Claude isn't used there until it is.
-  let calls = 0;
-  w.claude.broken = 'garbage';
-  w.archil.updateNetwork = async (...a) => { if (calls++) throw new Error('no answer'); return updateNetwork(...a); };
-  assert.deepEqual(await setKey(OTHER_KEY), { error: 'failed' });
-  w.claude.broken = null;
-  assert.ok(policy().includes(OTHER_KEY));
-  await assert.rejects(w.provisioner.checkClaude(user), /still being changed or removed/);
-  assert.equal((await w.post('/api/claude/check', {}, me)).status, 500);
-  w.archil.updateNetwork = updateNetwork;
-  await w.post('/api/claude/check', {}, me); // settles it first; the check itself may be too soon
-  await stands('settled later');
+  // The new key can't be taken off the machine again, whether the check answered or broke off: Claude isn't used there until it is.
+  for (const answered of [true, false]) {
+    let calls = 0;
+    if (answered) w.claude.broken = 'garbage';
+    else w.archil.run = async (...a) => { if (a[1].includes('claude')) throw new Error('no answer'); return run(...a); };
+    w.archil.updateNetwork = async (...a) => { if (calls++) throw new Error('no answer'); return updateNetwork(...a); };
+    assert.deepEqual(await setKey(OTHER_KEY), { error: 'failed' });
+    w.claude.broken = null;
+    w.archil.run = run;
+    assert.ok(policy().includes(OTHER_KEY));
+    await assert.rejects(w.provisioner.checkClaude(user), /still being changed or removed/);
+    assert.equal((await w.post('/api/claude/check', {}, me)).status, 500);
+    w.archil.updateNetwork = updateNetwork;
+    await w.post('/api/claude/check', {}, me); // settles it first; the check itself may be too soon
+    await stands(`settled later, ${answered}`);
+  }
 
   assert.equal((await setKey(OTHER_KEY)).ok, true);
   assert.equal(await w.vault.get(ref), OTHER_KEY);
@@ -821,28 +827,34 @@ test('own API key: one that works is replaced only by one that works', async (t)
 
   // The last write fails, or arrives with its answer lost, and the machine can't be reached after it: the key in the
   // vault and the one on the machine are never two different ones while Claude may be used.
-  const { query } = db;
+  const { transaction } = db;
   let next = API_KEY;
   for (const arrives of [false, true]) for (const reachable of [true, false]) {
     const why = JSON.stringify({ arrives, reachable });
     let cut = false;
-    db.query = async (sql, ...a) => {
-      if (!sql.includes("claude_auth = 'api_key'")) return query.call(db, sql, ...a);
-      if (arrives) await query.call(db, sql, ...a);
-      cut = true;
-      throw new Error('connection lost');
+    db.transaction = async (fn) => {
+      const out = await transaction.call(db, (tx) => fn({ query: async (sql, ...a) => {
+        cut ||= sql.includes("claude_auth = 'api_key'");
+        if (sql.includes("claude_auth = 'api_key'") && !arrives) throw new Error('connection lost');
+        return tx.query(sql, ...a);
+      } }));
+      if (cut && arrives) throw new Error('connection lost');
+      return out;
     };
     w.archil.updateNetwork = async (...a) => { if (cut && !reachable) throw new Error('no answer'); return updateNetwork(...a); };
     let res;
-    try { res = await setKey(next); } finally { db.query = query; }
+    try { res = await setKey(next); } finally { db.transaction = transaction; }
     assert.ok(cut, why);
     assert.deepEqual(res, arrives || reachable ? { ok: true, reason: null, detail: null } : { error: 'failed' }, why);
+    // Told that it failed, the person still has the key from before.
+    if (!arrives && !reachable) next = next === API_KEY ? OTHER_KEY : API_KEY;
     assert.equal(await w.vault.get(ref), next, why);
-    assert.ok(policy().includes(next), why);
+    if (arrives || reachable) assert.ok(policy().includes(next), why);
     if (!arrives && !reachable) await assert.rejects(w.provisioner.checkClaude(user), /still being changed or removed/, why);
     w.archil.updateNetwork = updateNetwork;
     await w.post('/api/claude/check', {}, me);
     assert.equal((await w.provisioner.checkClaude(user)).ok, true, why);
+    assert.ok(policy().includes(next), why);
     next = next === API_KEY ? OTHER_KEY : API_KEY;
   }
 });
@@ -867,7 +879,7 @@ test('own API key: a deletion that overtakes a key being replaced stays the last
       if (writes === 1 && ok) throw new VaultWriteUncertain(new Error('disk'));
       return ok;
     };
-    try { assert.deepEqual(await setKey(OTHER_KEY), { error: 'failed' }); } finally { w.vault.set = set; }
+    try { assert.deepEqual(await setKey(OTHER_KEY), { error: at === 1 ? 'signed_out' : 'failed' }); } finally { w.vault.set = set; }
     assert.equal(writes, at === 1 ? 1 : 2);
     assert.equal(await w.vault.get(ref), left, `deleted before write ${at}`);
     await db.query('UPDATE users SET deleting_at = NULL WHERE id = $1', [user]);
@@ -877,7 +889,7 @@ test('own API key: a deletion that overtakes a key being replaced stays the last
 
 test('own API key: a first key is not left in the vault when the database goes away, whenever that happens', async (t) => {
   const w = await start(t);
-  const { query } = db;
+  const { query, transaction } = db;
   for (const from of [/INSERT INTO connections/, /INSERT INTO run_launches/, /claude_auth = 'api_key'/]) {
     const me = await w.signIn();
     await w.machine(me);
@@ -887,8 +899,13 @@ test('own API key: a first key is not left in the vault when the database goes a
       if (away) throw new Error('database is away');
       return query.call(db, sql, ...a);
     };
+    db.transaction = (fn) => transaction.call(db, (tx) => fn({ query: async (sql, ...a) => {
+      away ||= from.test(sql);
+      if (away) throw new Error('database is away');
+      return tx.query(sql, ...a);
+    } }));
     let res;
-    try { res = await (await w.post('/api/claude/key', { key: API_KEY }, me)).json(); } finally { db.query = query; }
+    try { res = await (await w.post('/api/claude/key', { key: API_KEY }, me)).json(); } finally { Object.assign(db, { query, transaction }); }
     assert.ok(away, String(from));
     assert.deepEqual(res, { error: 'failed' });
     assert.deepEqual(JSON.parse(await readFile(w.file, 'utf8').catch(() => '{}')), {}, String(from));
@@ -914,15 +931,19 @@ test('own API key: a first key is not left in the vault when the database goes a
     let cut = false;
     db.query = async (sql, ...a) => {
       if (cut && ((!asks && /SELECT secret_ref/.test(sql)) || (!revokes && /SET status = 'revoked'/.test(sql)))) throw new Error('connection lost');
-      const r = await query.call(db, sql, ...a);
-      if (!sql.includes("claude_auth = 'api_key'")) return r;
+      return query.call(db, sql, ...a);
+    };
+    db.transaction = async (fn) => {
+      let last = false;
+      const out = await transaction.call(db, (tx) => fn({ query: (sql, ...a) => { last ||= sql.includes("claude_auth = 'api_key'"); return tx.query(sql, ...a); } }));
+      if (!last) return out;
       cut = true;
       throw new Error('connection lost');
     };
     w.vault.delete = async (...a) => { if (!deletes) throw new Error('disk full'); return del(...a); };
     w.archil.updateNetwork = async (...a) => { if (cut) throw new Error('no answer'); return updateNetwork(...a); };
     let res;
-    try { res = await (await w.post('/api/claude/key', { key: API_KEY }, me)).json(); } finally { db.query = query; }
+    try { res = await (await w.post('/api/claude/key', { key: API_KEY }, me)).json(); } finally { Object.assign(db, { query, transaction }); }
     const { rows: [{ id }] } = await db.query('SELECT id FROM users ORDER BY created_at DESC LIMIT 1');
     if (asks) {
       assert.equal(res.ok, true, why);
@@ -937,6 +958,127 @@ test('own API key: a first key is not left in the vault when the database goes a
     assert.equal(await w.vault.get(`anthropic/${id}`), null);
     assert.ok(!JSON.stringify([...w.archil.sandboxes.values()].map((x) => x.spec.network)).includes(API_KEY), why);
   }
+});
+
+// The claim is lost at the first question, at the second, and so on, until the key gets through; the machine is asleep each time.
+for (const first of [true, false]) {
+  test(`own API key: signed out or taken off at any point of giving ${first ? 'a first key' : 'another key'}: it is not switched on, and what was there stays`, async (t) => {
+    const w = await start(t);
+    const user = async () => (await db.query('SELECT id FROM users ORDER BY created_at DESC LIMIT 1')).rows[0].id;
+    const policy = (s) => JSON.stringify(s.spec.network);
+    const o = createOnboarding({ db, provisioner: w.provisioner, vault: w.vault, log: () => {} });
+    const seen = new Set();
+    const { updateNetwork } = w.archil;
+    let gone = false;
+    w.archil.updateNetwork = async (id, network) => {
+      assert.ok(!gone || !JSON.stringify(network).includes(OTHER_KEY), 'refused, and the new key is sent again');
+      return updateNetwork(id, network);
+    };
+    for (let n = 1; ; n++) {
+      gone = false;
+      const me = await w.signIn();
+      await w.machine(me);
+      const id = await user();
+      if (!first) assert.equal((await o.setKey(id, API_KEY)).ok, true);
+      const s = [...w.archil.sandboxes.values()].at(-1);
+      const before = policy(s);
+      const row = async () => (await db.query("SELECT secret_ref, status FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [id])).rows;
+      const had = await row();
+      await w.provisioner.pauseUser(id);
+      w.archil.calls.length = 0;
+      let asked = 0;
+      let inside = false;
+      let err = null;
+      try {
+        await o.setKey(id, OTHER_KEY, { claim: async (tx) => {
+          asked += 1;
+          if (tx) inside = true;
+          if (asked >= n) { gone = true; throw new Refused('signed_out'); }
+        } });
+      } catch (e) { err = e; }
+      const networks = w.archil.calls.filter(([m]) => m === 'updateNetwork').length;
+      if (!err) {
+        assert.ok(inside, 'asked in the transaction that switches it on');
+        assert.equal(await w.vault.get(`anthropic/${id}`), OTHER_KEY);
+        assert.ok(policy(s).includes(OTHER_KEY));
+        break;
+      }
+      const why = `lost at ${n}`;
+      assert.equal(err.code, 'signed_out', why);
+      assert.deepEqual(await row(), had, why);
+      assert.equal(await w.vault.get(`anthropic/${id}`), first ? null : API_KEY, why);
+      assert.equal(policy(s), before, why);
+      // Lost before the machine was sent the key: it is sent nothing at all, and not woken for that either.
+      const ran = w.archil.calls.some(([m, , a]) => m === 'run' && a?.[1] !== 'end');
+      if (!networks) seen.add(s.status === 'paused' ? 'asleep' : 'awake');
+      else seen.add(inside ? 'at the end' : ran ? 'after the check' : 'sent');
+      assert.ok(n < 30);
+    }
+    assert.deepEqual([...seen], ['asleep', 'awake', 'sent', 'after the check', 'at the end']);
+  });
+}
+
+for (const answers of [true, false]) test(`own API key: when the one from before cannot be put back either${answers ? '' : ' and the machine does not answer'}, the new one is taken out instead of being switched on later`, async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const { rows: [{ id }] } = await db.query('SELECT id FROM users ORDER BY created_at DESC LIMIT 1');
+  const vault = { ...w.vault, set: async (ref, key, o) => { if (key === API_KEY && on === false) throw new Error('disk full'); return w.vault.set(ref, key, o); } };
+  let on = true;
+  const o = createOnboarding({ db, provisioner: w.provisioner, vault, log: () => {} });
+  assert.equal((await o.setKey(id, API_KEY)).ok, true);
+  const { updateNetwork } = w.archil;
+  w.archil.updateNetwork = async (...a) => { if (!on && !answers) throw new Error('no answer'); return updateNetwork(...a); };
+  await assert.rejects(o.setKey(id, OTHER_KEY, { claim: async (tx) => { if (tx) { on = false; throw new Refused('signed_out'); } } }), (e) => !answers || e.code === 'signed_out');
+  await assert.rejects(w.provisioner.checkClaude(id), /being changed or removed/);
+  on = true;
+  await o.check(id).catch(() => {}); // the next call settles it
+  assert.equal(await w.vault.get(`anthropic/${id}`), null);
+  assert.ok(![...w.archil.sandboxes.values()].some((s) => JSON.stringify(s.spec.network).includes(OTHER_KEY)));
+  assert.equal((await db.query("SELECT 1 FROM connections WHERE user_id = $1 AND provider = 'anthropic'", [id])).rows.length, 0);
+});
+
+test('own API key: a save that has to be settled asks again before the new key is switched on', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const { rows: [{ id }] } = await db.query('SELECT id FROM users ORDER BY created_at DESC LIMIT 1');
+  const o = createOnboarding({ db, provisioner: w.provisioner, vault: w.vault, log: () => {} });
+  assert.equal((await o.setKey(id, API_KEY)).ok, true);
+  const { transaction } = db;
+  let on = true;
+  db.transaction = (fn) => transaction.call(db, (tx) => fn({ query: async (sql, ...a) => {
+    if (sql.includes("claude_auth = 'api_key'")) { on = false; throw new Error('connection lost'); }
+    return tx.query(sql, ...a);
+  } }));
+  const { updateNetwork } = w.archil;
+  const sentAfter = [];
+  w.archil.updateNetwork = async (s, network) => { if (!on) sentAfter.push(JSON.stringify(network).includes(OTHER_KEY)); return updateNetwork(s, network); };
+  try {
+    await assert.rejects(o.setKey(id, OTHER_KEY, { claim: async () => { if (!on) throw new Refused('signed_out'); } }), (e) => e.code === 'signed_out');
+  } finally { db.transaction = transaction; }
+  assert.deepEqual(sentAfter, [false], 'only the key from before is sent');
+  assert.equal(await w.vault.get(`anthropic/${id}`), API_KEY);
+  assert.equal((await w.provisioner.checkClaude(id)).ok, true);
+  const policy = JSON.stringify([...w.archil.sandboxes.values()].map((s) => s.spec.network));
+  assert.ok(policy.includes(API_KEY) && !policy.includes(OTHER_KEY));
+});
+
+test('own API key: refused once is refused, also when the next question would be answered with yes', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const { rows: [{ id }] } = await db.query('SELECT id FROM users ORDER BY created_at DESC LIMIT 1');
+  const o = createOnboarding({ db, provisioner: w.provisioner, vault: w.vault, log: () => {} });
+  assert.equal((await o.setKey(id, API_KEY)).ok, true);
+  const { updateNetwork } = w.archil;
+  let refused = 0;
+  const sentAfter = [];
+  w.archil.updateNetwork = async (s, network) => { if (refused) sentAfter.push(JSON.stringify(network).includes(OTHER_KEY)); return updateNetwork(s, network); };
+  await assert.rejects(o.setKey(id, OTHER_KEY, { claim: async (tx) => { if (tx && !refused++) throw new Refused('signed_out'); } }), (e) => e.code === 'signed_out');
+  assert.deepEqual(sentAfter, [false], 'only the key from before is sent');
+  assert.equal(await w.vault.get(`anthropic/${id}`), API_KEY);
+  assert.equal((await w.provisioner.checkClaude(id)).ok, true);
 });
 
 test('bots: at most three, names are checked, and one that broke off is finished by asking again', async (t) => {
@@ -1088,4 +1230,206 @@ test('vault: an entry opens only under its own name and key', async () => {
   await writeFile(file, JSON.stringify(all));
   await assert.rejects(openVault({ file, key: randomBytes(32).toString('base64') }).get('a'));
   assert.throws(() => openVault({ file, key: 'short' }), /32 bytes/);
+});
+
+test('a change of who may use archie counts after the owner signs in for it again and says yes, in that browser', async (t) => {
+  const own = await openTestDb();
+  t.after(() => own.close());
+  await migrateUp(own);
+  const w = await start(t, { people: createPeopleChange(asService(own, 'web')) });
+  const listed = async () => (await own.query('SELECT person FROM people ORDER BY person')).rows.map((r) => r.person);
+  const propose = async (surface, action, person) => {
+    const [workspaceId, id, app] = surface === 'slack' ? ['T1', 'UOWNER', 'A1'] : ['', '12345', 'D9'];
+    await startPeople(own, { owner: `${surface}:${id}`, workspaceId, app, generation: 'g1', first: { people: ['slack:UANN'], tools: [] } });
+    const { rows: [user] } = await own.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+    await own.query('INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [user.id, surface, workspaceId, id]);
+    await own.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) SELECT user_id, surface, workspace_id, external_user_id, 'D1', $2 FROM identities WHERE external_user_id = $1 ON CONFLICT DO NOTHING", [id, app]);
+    return (await own.query("SELECT * FROM people_propose($1, $2, $3, 'D1', $4, $5, false, $6)", [surface, workspaceId, id, action, person, randomUUID()])).rows[0].proposal;
+  };
+  const begin = async (proposal) => {
+    const res = await w.post('/api/people/start', { proposal });
+    const { url, error } = await res.json();
+    return { status: res.status, error, url: url && new URL(url), cookie: res.headers.get('set-cookie')?.split(';')[0], state: url && new URL(url).searchParams.get('state') };
+  };
+  const back = async (begun, code, cookie = begun.cookie) => {
+    const res = await fetch(`${w.origin}/auth/callback?${new URLSearchParams({ state: begun.state, ...(code ? { code } : { error: 'access_denied' }) })}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+    const set = res.headers.getSetCookie();
+    assert.ok(!set.some((c) => c.startsWith('__Host-archie_session=')), 'it signs nobody in');
+    return { to: res.headers.get('location'), proof: set.find((c) => c.startsWith('__Host-archie_people='))?.split(';')[0], set };
+  };
+  const look = async (cookie) => { const r = await fetch(`${w.origin}/api/people`, { headers: cookie ? { cookie } : {} }); return [r.status, await r.json()]; };
+
+  for (const [surface, owner, person] of [['slack', 'code.T1.UOWNER', 'slack:U0NEW'], ['discord', 'code..12345', 'discord:99999']]) {
+    const proposal = await propose(surface, 'allow', person);
+    const before = await listed();
+    // Everybody and everything that is not the owner's own new sign-in.
+    for (const wrong of ['code.T1.UANN', 'code.T2.UOWNER', 'code..99999']) assert.deepEqual([(await back(await begin(proposal), wrong)).to], ['/?problem=wrong_account'], wrong);
+    assert.equal((await back(await begin(proposal), null)).to, '/?problem=cancelled');
+    const begun = await begin(proposal);
+    assert.equal(begun.url.host, surface === 'slack' ? 'slack.com' : 'discord.com');
+    assert.equal((await back(begun, owner, null)).to, '/?problem=start_again', 'another browser');
+    assert.equal((await back({ ...begun, state: begun.state.replace(/^people\.\w+/, 'people.teams') }, owner)).to, '/?problem=start_again');
+    const session = await w.signIn({ surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` });
+    for (const cookie of [undefined, session.cookie, `__Host-archie_people=${proposal}.${'x'.repeat(43)}`, `__Host-archie_people=${proposal}`]) {
+      assert.deepEqual(await look(cookie), [409, { error: 'link_expired' }]);
+      assert.equal((await w.post('/api/people', { id: proposal }, { cookie })).status, 409);
+    }
+    const r = await back(begun, owner);
+    assert.equal(r.to, '/#people');
+    assert.ok(!r.set.some((c) => c.startsWith('__Host-archie_state=')), 'an ordinary sign-in begun in the same browser goes on');
+    assert.match(r.set.find((c) => c.startsWith('__Host-archie_people=')), /; Path=\/; Secure; HttpOnly; SameSite=Lax/);
+    assert.equal((await back(begun, owner)).to, '/?problem=link_expired', 'a sign-in counts once');
+    const [status, shown] = await look(r.proof);
+    assert.deepEqual([status, shown.id, shown.action, shown.person, shown.tools, shown.held], [200, proposal, 'allow', person, false, false]);
+    assert.deepEqual(shown.list.map((p) => p.person), before);
+    assert.equal((await w.post('/api/people', { id: proposal }, { cookie: r.proof, from: 'https://evil.example' })).status, 403);
+    assert.equal((await w.post('/api/people', { id: randomUUID() }, { cookie: r.proof })).status, 409, 'the page showed another one');
+    assert.deepEqual(await listed(), before, 'nothing before the yes');
+    const yes = await w.post('/api/people', { id: proposal }, { cookie: r.proof });
+    assert.deepEqual([yes.status, yes.headers.get('set-cookie').split(';')[0]], [200, '__Host-archie_people=']);
+    assert.deepEqual(await listed(), [...before, person].sort());
+    assert.equal((await w.post('/api/people', { id: proposal }, { cookie: r.proof })).status, 409, 'once');
+    assert.deepEqual([(await begin(proposal)).status, (await begin('nonsense')).status, (await begin(undefined)).status], [409, 409, 409]);
+  }
+  assert.ok(!logged.some((l) => /U0NEW|99999/.test(l)), 'nobody is named in the log');
+});
+
+test('without the switch there is no way to change the list on the page', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  assert.deepEqual([(await w.post('/api/people/start', { proposal: randomUUID() }, me)).status, (await w.post('/api/people', { id: randomUUID() }, me)).status], [404, 404]);
+  assert.equal((await fetch(`${w.origin}/api/people`, { headers: me })).status, 404);
+});
+
+test('an ordinary sign-in and the owner\'s for a change can be under way in one browser: each ends only itself', async (t) => {
+  const people = { surfaceOf: (s) => (s?.startsWith('people.') ? 'slack' : null), start: async () => ({ state: 'people.slack.x', surface: 'slack', workspaceId: 'T1' }), signed: async () => ({ proof: 'p' }) };
+  const w = await start(t, { people });
+  const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
+  const mine = await w.begin(await w.link(who));
+  const change = await w.post('/api/people/start', { proposal: randomUUID() });
+  const both = `${mine.cookie}; ${change.headers.get('set-cookie').split(';')[0]}`;
+  assert.notEqual(mine.cookie.split('=')[0], both.split('; ')[1].split('=')[0]);
+  const code = `code.T1.${who.externalUserId}`;
+  const r = await fetch(`${w.origin}/auth/callback?${new URLSearchParams({ state: 'people.slack.x', code })}`, { redirect: 'manual', headers: { cookie: both } });
+  assert.equal(r.headers.get('location'), '/#people');
+  assert.deepEqual(r.headers.getSetCookie().map((c) => c.split('=')[0]).sort(), ['__Host-archie_people', '__Host-archie_people_state']);
+  assert.equal((await w.back({ state: mine.state, cookie: both }, code)).to, '/');
+});
+
+test('a session goes with the chat account it was opened with, though another of theirs may stay', async (t) => {
+  const gone = new Set();
+  const w = await start(t, { allowed: async (who) => !gone.has(who.externalUserId) });
+  const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
+  const me = await w.signIn(who);
+  const other = `${Math.floor(Math.random() * 1e15)}`;
+  await db.query("INSERT INTO identities (user_id, surface, external_user_id) SELECT user_id, 'discord', $2 FROM identities WHERE external_user_id = $1", [who.externalUserId, other]);
+  const there = await w.signIn({ surface: 'discord', workspaceId: '', externalUserId: other });
+  gone.add(who.externalUserId);
+  assert.equal((await fetch(`${w.origin}/api/state`, { headers: me })).status, 401);
+  assert.equal((await fetch(`${w.origin}/api/state`, { headers: there })).status, 200);
+  await db.query('UPDATE web_sessions SET opened_by = NULL WHERE opened_by = $1', [`slack:${who.externalUserId}`]);
+  assert.equal((await fetch(`${w.origin}/api/state`, { headers: me })).status, 200, 'one from before that was kept: any account of theirs');
+});
+
+test('taken off while the request is still being sent: what it asked for never begins', async (t) => {
+  let on = true;
+  const w = await start(t, { allowed: async () => on });
+  const me = await w.signIn();
+  await w.machine(me);
+  const http = await import('node:http');
+  const slow = async (p, body) => {
+    on = true;
+    const req = http.request(w.origin + p, { method: 'POST', headers: { ...me, origin: w.origin, 'content-type': 'application/json' } });
+    const answer = new Promise((yes, no) => { req.on('response', yes).on('error', no); });
+    const text = JSON.stringify(body);
+    req.write(text.slice(0, 3));
+    await sleep(60); // the server let it in and is reading
+    on = false;
+    req.end(text.slice(3));
+    const res = await answer;
+    res.resume();
+    return res.statusCode;
+  };
+  const bots = async () => (await db.query("SELECT 1 FROM bots WHERE name = 'heldback'")).rows.length;
+  for (const [p, body] of [['/api/bots', { name: 'heldback', job: 'x' }], ['/api/provision', {}], ['/api/claude/key', { key: API_KEY }], ['/api/adding', { add: true, id: 'x' }]]) assert.equal(await slow(p, body), 401, p);
+  assert.equal(await bots(), 0);
+  on = true;
+  assert.equal((await w.state(me)).machine, 'ready');
+});
+
+test('work that waits is asked again before the part that counts: room for a machine, and a key that was being tried', async () => {
+  const { rows: [{ id: user }] } = await db.query("INSERT INTO users (sandbox_id, sandbox_image_id) VALUES ('s-wait', 'i') RETURNING id");
+  let on = true;
+  const claim = async () => { if (!on) throw new Refused('signed_out'); };
+  let asked = 0;
+  const saved = [];
+  const provisioner = { approved: true, imageId: 'i', provisionUser: async () => { asked += 1; on = false; throw new MachineLimitError('full'); },
+    tryClaudeKey: async (_, key, keep) => { on = false; await keep({ ok: true }); }, applyClaudeKey: async () => {} };
+  const o = createOnboarding({ db, provisioner, vault: { set: async (ref, _, { allowed }) => { if (!await allowed()) return false; saved.push(ref); return true; }, get: async () => null, delete: async () => {} }, roomMs: 5 });
+  await assert.rejects(o.startMachine(user, { claim }), (e) => e.code === 'signed_out');
+  assert.equal(asked, 1);
+  assert.equal((await o.state(user)).machine, 'ready', 'not a machine that failed');
+  on = true;
+  await assert.rejects(o.setKey(user, API_KEY, { claim }), (e) => e.code === 'signed_out');
+  assert.deepEqual(saved, []);
+});
+
+test('whoever asked is asked about again behind every lock: each piece of work on the machine gets their claim', async () => {
+  const { rows: [{ id: user }] } = await db.query("INSERT INTO users (sandbox_id, sandbox_image_id) VALUES ('s-claims', 'i') RETURNING id");
+  const got = {};
+  const provisioner = { approved: true, imageId: 'i', applyClaudeKey: async () => {},
+    provisionUser: async (_, o) => { got.machine = o?.claim; },
+    openLogin: async (_, o) => { got.login = o.claim; return { done: Promise.resolve({ exitCode: 1, unresolved: false }) }; },
+    checkClaude: async (_, o) => { got.check = o?.claim; return { ok: false, reason: 'not_signed_in', detail: null }; },
+    tryClaudeKey: async (_user, _key, _keep, o) => { got.key = o?.claim; return { ok: false, reason: 'key_refused', detail: null }; } };
+  const o = createOnboarding({ db, provisioner, vault: { set: async () => true, get: async () => null, delete: async () => {} }, roomMs: 5 });
+  const claim = async () => {};
+  await o.startMachine(user, { claim });
+  await o.signIn(user, { claim }, () => {});
+  await o.check(user, { claim });
+  await o.setKey(user, API_KEY, { claim });
+  assert.deepEqual(got, { machine: claim, login: claim, check: claim, key: claim });
+});
+
+test('adding an account: a sign-out that comes after the last look waits until it is added, and one before it stops it', async (t) => {
+  let during = null;
+  const w = await start(t, { allowed: async (who) => { await during?.(who); return true; } });
+  for (const when of ['after', 'before']) {
+    const me = await w.signIn();
+    const id = /archie_session=([^;]+)/.exec(me.cookie)[1];
+    const externalUserId = `${Math.floor(Math.random() * 1e15)}`;
+    const linkId = randomBytes(32).toString('hex');
+    await db.query("INSERT INTO connect_links (token_hash, surface, workspace_id, external_user_id, expires_at) VALUES ($1, 'discord', '', $2, now() + interval '5 minutes')", [linkId, externalUserId]);
+    const offer = await offerAccount(db, { id: linkId }, id, 'sam');
+    const { id: shown } = await offeredAccount(db, id, offer);
+    const added = async () => (await db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [externalUserId])).rows.length;
+    const cookie = `${me.cookie}; __Host-archie_adding=${offer.secret}.${Buffer.from('sam').toString('base64url')}`;
+    let out = null;
+    let had = null;
+    during = async (who) => {
+      if (out) return;
+      // The account's own last look, in the transaction: the sign-out begins now, and must find the account there when it is done.
+      if (when === 'after' && who.externalUserId === externalUserId) {
+        out = closeSession(db, id).then(async () => { had = await added(); });
+        await new Promise((r) => { setTimeout(r, 100); });
+      }
+    };
+    if (when === 'before') during = async () => { if (!out) { out = closeSession(db, id); await out; } };
+    const r = await w.post('/api/adding', { add: true, id: shown }, { cookie });
+    during = null;
+    await out;
+    assert.deepEqual([r.status, await added(), had], when === 'after' ? [200, 1, 1] : [401, 0, null], when);
+  }
+});
+
+test('an answer to another sign-in does not end the one under way in this browser', async (t) => {
+  const w = await start(t);
+  const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
+  const mine = await w.begin(await w.link(who));
+  const code = `code.T1.${who.externalUserId}`;
+  for (const state of ['', `slack.${'x'.repeat(43)}`]) {
+    const r = await fetch(`${w.origin}/auth/callback?${new URLSearchParams({ state, code })}`, { redirect: 'manual', headers: { cookie: mine.cookie } });
+    assert.deepEqual([r.headers.get('location'), r.headers.getSetCookie()], ['/?problem=start_again', []]);
+  }
+  assert.equal((await w.back(mine, code)).to, '/');
 });

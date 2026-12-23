@@ -18,6 +18,8 @@ import { quotaReset } from './steps/limits.js';
 
 /** This attempt isn't ours any more: do nothing about it, and tell nobody. */
 class ClaimLost extends Error {}
+/** Whoever it is for was taken off the list meanwhile. Handled like a lost claim: what runs is stopped, and nothing more goes out. */
+class NotInvited extends ClaimLost {}
 /** A step no longer wants this run to start. */
 class NotReady extends Error { constructor(step) { super('not ready'); this.step = step; } }
 const READY_TRIES = 3;
@@ -62,6 +64,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     db, provisioner, vault, discordVault, revokers, log,
     tell: async (target, text) => surfaces[target.surface]?.dm(target, text),
   });
+  /**
+   * May this run's person still use archie, through the chat account it is for? The one that wrote, or the one a background run's answer goes to.
+   * Another account of theirs that may is not enough. A channel, or a run from before the account was kept, has none: then any of theirs.
+   */
+  const hears = async (run) => await isInvited(db, run.user_id, allowed) && (!run.to?.externalUserId || await allowed(run.to));
+  /** Something said when the claim is given back already: only while `may` says yes, asked again before every try. */
+  const sayWhile = async (may, send) => { if (await may()) await send({ check: async () => { if (!await may()) throw new NotInvited(); } }); };
+  const sayTo = (run, send) => sayWhile(() => hears(run), send);
   const botsOn = !!provisioner?.approved && Object.keys(surfaces).length > 0;
   const steps = makers.map((make) => make({ db, surfaces, origin, log, allowed, watchAllowed, provisioner, profileWrites }));
   /** Each step's part, in turn. A hold ends it: the run isn't for the steps after that yet. */
@@ -81,14 +91,17 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   /**
    * Keep a claimed row while fn(claim) works.
    * claim: { id, signal, check() }. check() throws ClaimLost unless it is certainly still ours; signal aborts when it isn't.
+   * wanted: is it still for somebody who may use archie? Asked before every renewal; false ends it as a lost claim does. When that cannot be
+   * read nothing is renewed, so the work ends when the claim does, though the database would still extend it.
    */
-  async function claimed(table, { id, claim_id: claimId, user_id: userId, kind }, from, fn) {
+  async function claimed(table, { id, claim_id: claimId, user_id: userId, kind }, from, fn, wanted = async () => true) {
     const lost = new AbortController();
-    const gone = () => { if (!lost.signal.aborted) lost.abort(new ClaimLost()); return lost.signal.reason; };
+    const gone = (why = new ClaimLost()) => { if (!lost.signal.aborted) lost.abort(why); return lost.signal.reason; };
     // A little before the database does, measured from before the request.
     const late = () => Date.now() > from + leaseMs * 0.8;
     const renew = async () => {
       const asked = Date.now();
+      if (!await wanted()) throw gone(new NotInvited());
       const ok = kind === 'delete_user' // a deletion's claim is the database's to give and to keep (packages/db/src/runtime.js)
         ? (await rows('SELECT account_deletion_renew($1, $2, $3, $4) AS ok', [userId, id, claimId, Math.ceil(leaseMs)]))[0].ok
         : (await rows(`UPDATE ${table} SET lease_until = ${LEASE} WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1`, [id, claimId])).length > 0;
@@ -97,6 +110,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     const check = async () => {
       const verified = !lost.signal.aborted && await renew().catch((err) => {
+        if (err instanceof ClaimLost) return false;
         log('work claim check failed', { id, ...dbError(err) });
         return false;
       });
@@ -108,15 +122,19 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }, leaseMs / 8);
     try { return await fn({ id: claimId, signal: lost.signal, check }); } finally { clearInterval(beat); }
   }
-  const signInLink = async (userId, { surface, workspaceId }) => {
-    const [who] = await rows('SELECT external_user_id AS id FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3 ORDER BY created_at LIMIT 1', [userId, surface, workspaceId]);
+  const signInLink = async (userId, { surface, workspaceId, externalUserId = null }) => {
+    const [who] = await rows(`SELECT external_user_id AS id FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3
+      AND ($4::text IS NULL OR external_user_id = $4) ORDER BY created_at LIMIT 1`, [userId, surface, workspaceId, externalUserId]);
     if (!who) return null;
     const url = await createConnectLink(db, { origin, surface, workspaceId, externalUserId: who.id });
-    return url ? { to: { externalUserId: who.id }, url } : null;
+    return url ? { to: { surface, externalUserId: who.id }, url } : null;
   };
   async function sendLink(run, why, claim) {
     const l = await signInLink(run.user_id, run.to);
-    if (l) await (await surfaceOf(run.to)).dm(l.to, `${why}\n${l.url}\nIt works once, for 15 minutes, and only for you.`, claim);
+    if (!l) return;
+    const check = async () => { await claim.check(); if (!await allowed(l.to)) throw new NotInvited(); };
+    await check();
+    await (await surfaceOf(run.to)).dm(l.to, `${why}\n${l.url}\nIt works once, for 15 minutes, and only for you.`, { check });
   }
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home. */
@@ -173,7 +191,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const to = run.bot ? { ...run.to, as: botIdentity(run.bot, origin) } : run.to;
     const asked = !!run.reply_to;
     const surface = await surfaceOf(to);
-    if (!surface || !await isInvited(db, run.user_id, allowed)) {
+    if (!surface || !await hears(run)) {
       await end(run, claim, { status: 'cancelled', reason: surface ? 'not invited' : 'no such surface' });
       return;
     }
@@ -271,7 +289,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (typeof decision?.reply === 'string') { await onlySay(decision.reply); return; }
     // Where the surface can show it is at work, that and no message; where it can't, or that failed, "On it…".
     // They know already if it had to wait for room.
-    if (asked && surface.working) working.stop = await aside(() => surface.working(to));
+    if (asked && surface.working) working.stop = await aside(() => surface.working(to, claim));
     if (asked && !run.waits && !working.stop) shown = await aside(() => surface.reply(to, WORKING, claim));
     if (run.trigger_id) {
       await claim.check();
@@ -306,10 +324,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         const [{ status }] = await rows('SELECT wait_for_room($1, $2, $3, $4) AS status', [run.id, claim.id, run.trigger_id, roomDelay(err, run.waits)]);
         if (!status) throw new ClaimLost();
         if (status === 'cancelled') await each('afterRun', run, { status, reason: 'wake cancelled' });
-        else if (shown) await surface.edit(shown, SAY.no_room).catch((e) => log('could not tell', { run: run.id, ...dbError(e) }));
+        else if (shown) await sayTo(run, (o) => surface.edit(shown, SAY.no_room, o)).catch((e) => log('could not tell', { run: run.id, ...dbError(e) }));
         else if (working.stop && !run.waits) {
           await stopWorking(); // the run is put back already, so not with the claim: as the edit above
-          await surface.reply(to, SAY.no_room).catch((e) => log('could not tell', { run: run.id, ...dbError(e) }));
+          await sayTo(run, (o) => surface.reply(to, SAY.no_room, o)).catch((e) => log('could not tell', { run: run.id, ...dbError(e) }));
         }
         return;
       }
@@ -391,7 +409,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const closed = await rows("UPDATE runs SET status = 'failed', error = 'interrupted', finished_at = now(), lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' AND lease_until > now() RETURNING 1", [run.id, claim.id]);
     if (!closed.length) return;
-    if (await surfaceOf(run.to ?? {})) await post(run.to, SAY.interrupted).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
+    if (await surfaceOf(run.to ?? {})) await sayTo(run, (o) => post(run.to, SAY.interrupted, o)).catch((err) => log('could not tell', { run: run.id, ...dbError(err) }));
     await each('afterRun', run, { status: 'failed', reason: 'interrupted' });
   }
 
@@ -425,6 +443,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     return taken[0] ?? null;
   }
 
+  const askerInvited = async (c) => await allowed(c.tell) && await isInvited(db, c.user_id, allowed);
+  const tellAsker = (c, text) => sayWhile(() => askerInvited(c), (o) => surfaces[c.tell.surface].dm(c.tell, text, o)).catch((err) => log('could not tell', { chore: c.id, ...dbError(err) }));
   async function doChore(c, claim) {
     // The person confirmed deletion while signed in. Finish that privacy
     // request even if someone takes their invite away in the meantime.
@@ -435,7 +455,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const { name } = c.args;
     // As for runs: whoever asked may have been taken off the list since, or the list may be new.
-    if (!allowed(c.tell) || !await isInvited(db, c.user_id, allowed)) {
+    if (!await askerInvited(c)) {
       log('chore dropped: not invited', { chore: c.id });
       await rows("UPDATE chores SET status = 'failed', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [c.id, claim.id]);
       return;
@@ -466,7 +486,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       if (full) {
         const waits = await rows(`UPDATE chores SET status = 'queued', attempts = attempts - 1, waits = waits + 1, not_before = now() + $3 * interval '1 millisecond', lease_until = NULL
           WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1`, [c.id, claim.id, roomDelay(full, c.waits)]);
-        if (waits.length && !c.waits) await surfaces[c.tell.surface].dm(c.tell, SAY.no_room).catch((e) => log('could not tell', { chore: c.id, ...dbError(e) }));
+        if (waits.length && !c.waits) await tellAsker(c, SAY.no_room);
         return;
       }
       if (code === 'name_taken' && c.attempts > 1) text = `${name} is ready. Write "${name}" and then what you need.`; // made just before a crash
@@ -482,12 +502,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       }
     }
     if (!(await rows("UPDATE chores SET status = $3, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING 1", [c.id, claim.id, status])).length) return;
-    await surfaces[c.tell.surface].dm(c.tell, text).catch((err) => log('could not tell', { chore: c.id, ...dbError(err) }));
+    await tellAsker(c, text);
   }
 
   function start(table, job, from, work) {
-    const p = claimed(table, job, from, (claim) => work(job, claim))
-      .catch((err) => log(err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, ...dbError(err) })) // its claim runs out, and it is dealt with then
+    // Settling what a lost run left behind, and deleting an account, go on for somebody taken off the list too.
+    const wanted = work === doRun ? () => hears(job) : work === doChore && job.kind !== 'delete_user' ? () => askerInvited(job) : undefined;
+    const p = claimed(table, job, from, (claim) => work(job, claim), wanted)
+      .catch((err) => log(err instanceof NotInvited ? `${table} stopped: not invited` : err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, ...dbError(err) })) // its claim runs out, and it is dealt with then
       .finally(() => { busy.delete(p); if (running) wake(0); });
     busy.add(p);
   }

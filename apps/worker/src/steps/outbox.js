@@ -1,4 +1,5 @@
 import { dbError } from '@archie/db';
+import { firstAllowed } from '@archie/core';
 // What bots suggest about their person, and the person's profile disk. A run's suggestions are put on record when it is
 // over; the person is asked privately; and what they saved is written to the disk that all their bots read.
 import { createMemoryStore, suggestionCard, LIMITS } from '@archie/memory';
@@ -20,11 +21,11 @@ export default function createOutboxStep({ db, surfaces, provisioner, log, allow
 
   async function ask() {
     for (let f; (f = await store.takeCard());) {
-      const to = (f.to ?? []).find((who) => surfaces[who.surface] && allowed(who));
+      const to = await firstAllowed(f.to ?? [], (who) => surfaces[who.surface], allowed);
       if (!to) continue;
       const { text, buttons } = suggestionCard(f);
-      // Answered on the web page, too old, sent by a later try, or their account is going, while the chat service made us wait.
-      const check = async () => { if (!await store.stillToSend(f)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
+      // Answered on the web page, too old, sent by a later try, taken off the list, or their account is going, while the chat service made us wait.
+      const check = async () => { if (!await store.stillToSend(f) || !await allowed(to)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
       try {
         // Only the person's own id, never a channel: the card goes to their direct messages.
         await surfaces[to.surface].card({ workspaceId: to.workspaceId, externalUserId: to.externalUserId }, text, buttons, { check });
