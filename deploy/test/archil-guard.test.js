@@ -98,6 +98,7 @@ function fixture(overrides = {}) {
   const diskControl = {
     // Stands in for Archil's own list, read apart from the SDK's.
     async listServices(id) { return read(disks, id).serviceRecords().map((item) => ({ id: item.id, name: item.name })); },
+    async readService(id, service) { return { disk: read(disks, id).id, service, writtenAt: '2026-12-23T06:54:31.061916Z' }; },
     // Files go through the control host, never S3: a read, and one exec per piece of a write (one for these).
     async readFile(id, key) {
       read(disks, id);
@@ -282,6 +283,29 @@ test('the guard starts an app with one attempt id at most, and nothing else afte
   for (const extra of [['A'.repeat(32)], ['a'.repeat(31)], ['--inspect'], ['a'.repeat(32), 'a'.repeat(32)], [undefined]]) {
     await assert.rejects(guard.deployment.updateApp({ command: [...base, ...extra] }), /does not match/, String(extra));
   }
+});
+
+test('the exact time of the last write is read for the recorded service only, as the text that Archil sent', async () => {
+  const f = fixture();
+  await f.create();
+  const { guard } = f.deployment();
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  assert.deepEqual([(await guard.deployment.readServiceWrite('app', app.id)).service, (await guard.deployment.readServiceWrite('app', app.id)).writtenAt], [app.id, '2026-12-23T06:54:31.061916Z']);
+  await assert.rejects(guard.deployment.readServiceWrite('app', 'svc-other'), /does not match/);
+
+  const [disk, service] = ['dsk-0123456789abcdef', 'svc-b3c3-1'];
+  const good = { success: true, data: { service_id: service, image_id: 'i1', command: ['a'], updated_at: '2026-12-23T06:54:31.061916Z' } };
+  const asked = [];
+  const ask = (body, status = 200) => createDiskControl({ apiKey: 'k', region: FIXTURE.region, fetchDisk: async (url, { method }) => { asked.push([method, new URL(url).pathname]); return { status, json: async () => body }; } }).readService(disk, service);
+  assert.deepEqual(await ask(good), { imageId: 'i1', command: ['a'], writtenAt: '2026-12-23T06:54:31.061916Z' });
+  assert.deepEqual(asked, [['GET', `/api/disks/${disk}/services/${service}`]]);
+  for (const other of [{ ...good, success: false }, { success: true }, { ...good, data: { ...good.data, service_id: 'svc-2' } }, { ...good, data: { ...good.data, updated_at: undefined } }]) {
+    await assert.rejects(ask(other), /did not return the service and the time/);
+  }
+  await assert.rejects(ask(good, 404), /did not return the service/);
+  const never = createDiskControl({ apiKey: 'k', region: FIXTURE.region, fetchDisk: assert.fail });
+  await assert.rejects(never.readService('../x', service), /Invalid recorded service/);
+  await assert.rejects(never.readService(disk, 'svc-1/../..'), /Invalid recorded service/);
 });
 
 test('the last look of an update sees the service as it is after everything else was read, and can stop it', async () => {
