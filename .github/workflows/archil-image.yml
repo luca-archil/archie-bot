@@ -466,6 +466,19 @@ jobs:
           [ -z "$(sudo find "$disk" -name 'discord-keys.json*')" ] || fail 'a Discord token file without its key'
           curl -fsS --max-time 5 "http://$address/healthz" >/dev/null || fail 'the service stopped'
           echo 'ok: started on exactly the names live has'
+      - name: The separate-users probe passes in this image, with no name for the Discord file as on live
+        # The probe a rehearsal on Archil runs (deploy/probe-isolation.js), here on a local disk, so that it is not first run there.
+        run: |
+          set -euo pipefail
+          disk=$(mktemp -d)
+          sudo chown 10000:10000 "$disk"
+          out=$(timeout 120 docker run --rm --network none -v "$disk:/mnt/archil" -e ARCHIE_VAULT_FILE=/mnt/archil/vault.json \
+            -e ARCHIE_LOG_DIR=/mnt/archil/logs -e ARCHIE_PROBE=isolation -e ARCHIE_PROBE_EXIT=on archie-host:check 2>/dev/null) \
+            || { echo "$out"; echo 'FAIL: the probe did not pass'; exit 1; }
+          echo "$out"
+          grep -qx 'probe: ALL PASS' <<< "$out"
+          grep -qx 'probe: PASS the Discord vault is found beside the vault when its name is not set' <<< "$out"
+          echo 'ok: the separate-users probe passes in this image'
       - name: The release's first start without the Discord key, with its own settings file, and then with a made-up key
         # The baked release file, own apps and separate users on, the real launcher, a disposable PostgreSQL (Red Team, Dec 23). An app is
         # stored that was never linked here, so that there is something to connect. Discord's names lead to a counter. Then the same with a
