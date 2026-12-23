@@ -1509,10 +1509,12 @@ test('release-1-return is planned only for the live update it was made for, and 
   const [to, from] = [RELEASE_1_RETURN.to, RELEASE_1_RETURN.from].map((digest) => `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${digest}`);
   const cfg = { ...discordLive({ ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' }), source: from, releaseSettings: 'f'.repeat(64) };
   const state = { configured: true, image: 'i1', source: to, programLogins: 'i1', replacementImage: 'i2', replacementSource: from, replacementLaunch: 'e'.repeat(32), keyAbsence: 'unknown' };
-  const plan = (more = {}, on = cfg) => hostingPlan({ action: 'release-1-return', cfg: on, state: { ...state, ...more }, recordFile: '/private/live.json', revision: 'fixture' });
-  assert.match(plan().release1Return, new RegExp(`starts recorded image i1 .*${RELEASE_1_RETURN.to}.*i2; sends the image and the command only, no environment.*WOULD TAKE A DISCORD KEY.*${state.replacementLaunch}.*a minute after Archil's own time of the last write.*migration 26.*NOT PROVEN BY THIS ACTION.*Dec 21 until this action has finished.*BOTH APPROVERS ACCEPT`));
+  const plan = (more = {}, on = cfg, writtenAt = '2026-12-23T06:54:31.061916Z') => hostingPlan({ action: 'release-1-return', cfg: on, state: { ...state, ...more }, recordFile: '/private/live.json', revision: 'fixture', writtenAt });
+  assert.match(plan().release1Return, new RegExp(`starts recorded image i1 .*${RELEASE_1_RETURN.to}.*i2; sends the image and the command only, no environment.*WOULD TAKE A DISCORD KEY.*${state.replacementLaunch}.*06:54:31.061916Z.*a minute after.*migration 26.*NOT PROVEN BY THIS ACTION.*Dec 21 until this action has finished.*BOTH APPROVERS COMPARE THAT TIME WITH THE UPDATE'S WATCHER`));
   assert.equal(plan().secrets, undefined);
   assert.notEqual(plan().fingerprint, plan({ replacementLaunch: 'd'.repeat(32) }).fingerprint, 'signed for this launch only');
+  assert.notEqual(plan().fingerprint, plan({}, cfg, '2026-12-23T06:54:31.062Z').fingerprint, 'and for this write only');
+  for (const none of [null, '', 'now', '2026-12-23', '2026-13-23T06:54:31Z', '2026-12-23T06:54:31Z more']) assert.throws(() => plan({}, cfg, none), /Give the time/);
   for (const more of [{ source: from }, { replacementSource: to }, { keyAbsence: 'absent' }, { keyAbsence: undefined }, { replacementImage: undefined }, { pending: 'app' }, { discordKey: { state: 'started' } }]) {
     assert.throws(() => plan(more), { reason: 'PENDING_OPERATION' }, JSON.stringify(more));
   }

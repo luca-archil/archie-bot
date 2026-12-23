@@ -37,7 +37,7 @@ export async function verifyHostingCheckout(directory = fileURLToPath(new URL('.
   return { root, revision: git(['rev-parse', 'HEAD']) };
 }
 
-export async function runHostingOperation({ action, planOnly, settingsFile, recordFile, backup, confirmed, operate, checkImage = checkImageSettings }) {
+export async function runHostingOperation({ action, planOnly, settingsFile, recordFile, backup, writtenAt, confirmed, operate, checkImage = checkImageSettings }) {
   const { root, revision } = await verifyHostingCheckout();
   const settings = await realpath(settingsFile);
   const journalFolder = await realpath(dirname(recordFile));
@@ -63,7 +63,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       await fence.waitOut();
       if (state.pending || state.replacementImage) throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier operation is not finished');
     } else if (!['status', 'diagnose'].includes(action)) {
-      const plan = hostingPlan({ action, cfg, state, recordFile, revision, backup });
+      const plan = hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt });
       console.log(JSON.stringify(plan, null, 2));
       if (planOnly) return;
       confirmHostingPlan(plan, confirmed);

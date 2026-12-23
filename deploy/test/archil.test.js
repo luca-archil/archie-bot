@@ -1304,7 +1304,7 @@ async function release2Stopped(t, { to = RELEASE_1_RETURN.to, from = RELEASE_1_R
   f.markers.set(day, `2026-12-23T06:50:00.000Z worker: something of release 1\n${stops()}`);
   f.updates.length = 0;
   f.services.get('svc-archie').updatedAt = new Date('2026-12-23T06:54:31.061916Z'); // as Archil gave it
-  const back = (more) => f.make().returnToRelease1({ source: two, releaseSettings: 'a'.repeat(64), ...more });
+  const back = (more) => f.make().returnToRelease1({ source: two, releaseSettings: 'a'.repeat(64), writtenAt: '2026-12-23T06:54:31.061916Z', ...more });
   const refused = async (reason, what) => {
     const kept = await f.record.read();
     await assert.rejects(back(), { reason }, what);
@@ -1339,6 +1339,11 @@ test('release-1-return sends nothing when any of its evidence is missing', async
   await withLog(`${log}2026-12-23T07:12:00.000Z worker: a program runs\n`, 'RETURN_EVIDENCE', 'something came after');
   await withLog(log.replaceAll('T07:08', 'T06:54'), 'RETURN_EVIDENCE', 'stops from before that update');
   await withLog(log.replaceAll('T07:08', 'T06:55'), 'RETURN_EVIDENCE', 'some stops from within a minute of it');
+  await withLog(`${log.split('\n')[0]}\n${`2026-12-23T07:08:00.000Z ${STOP}\n`.repeat(25)}`, 'RETURN_EVIDENCE', 'one line many times');
+  // What release 1 says too, what may pass by itself, and what is not a word of this step.
+  for (const why of ['ERROR', 'DISK_LINK', 'The release settings file is missing', 'Synthetic unrelated stop', ...['ERROR', 'EMLINK', 'ENOTSUP', 'EIO', 'EPERM', 'DISK_LINKS'].map((code) => `preparing the disk or giving up root: ${code}`)]) {
+    await withLog(log.replaceAll(STOP, `start: stopped before serving (${why})`), 'RETURN_EVIDENCE', why);
+  }
   await withLog(log.replaceAll(STOP, 'gateway: stopped before serving (ERROR)'), 'RETURN_EVIDENCE', 'not the start\'s own line');
   await withLog(log.replaceAll(STOP, `start: stopped before serving (DISCORD_KEY_PRESENT ${'f'.repeat(32)})`), 'DISCORD_KEY_PRESENT', 'another launch found the key');
   await withLog(`x start: release ${release.slice(0, 16)} starting\n${log}`, 'RETURN_EVIDENCE', 'it got past the disk step once');
@@ -1363,9 +1368,9 @@ test('release-1-return sends nothing when any of its evidence is missing', async
     await refused('RETURN_EVIDENCE', `migrations ${other.length}`);
   }
   f.pass.applied = applied;
-  // A later write to the service gives it another time, and the stops from before that, or right after it, no longer count.
+  // Any write after the update gives the service another time than the signed one.
   const { updatedAt } = app();
-  for (const other of [new Date('2026-12-23T07:07:06.000Z'), new Date('2026-12-23T07:30:00Z'), new Date(NaN), undefined, '2026-12-23T06:54:31Z']) {
+  for (const other of [new Date(updatedAt.getTime() + 1), new Date(updatedAt.getTime() - 1), new Date(NaN), undefined, '2026-12-23T06:54:31Z']) {
     app().updatedAt = other;
     await refused('RETURN_EVIDENCE', `written at ${other}`);
   }
@@ -1395,14 +1400,18 @@ test('release-1-return sends nothing when any of its evidence is missing', async
   await refused('LOGIN_FLOOR');
 });
 
-test('release-1-return takes each early stop of the image, at whatever time the update was, and keeps that time', async (t) => {
-  for (const why of ['The release settings file is missing', 'ERROR', 'preparing the disk or giving up root: ERROR', 'preparing the disk or giving up root: EMLINK']) {
+test('release-1-return takes the refusals that only the stopped image has, for the write that was signed', async (t) => {
+  // Each is a word of this image's disk step, not of release 1's, whose own word for a second name is EMLINK.
+  const step = await readFile(new URL('../isolate.js', import.meta.url), 'utf8');
+  assert.deepEqual([...new Set([...step.matchAll(/refuse\('([A-Z_]+)'/g)].map(([, word]) => word))].sort(), [...RELEASE_1_RETURN.stops].sort());
+  for (const word of RELEASE_1_RETURN.stops) {
     const { f, one, day, back, app } = await release2Stopped(t);
-    f.markers.set(day, f.markers.get(day).replaceAll(STOP, `start: stopped before serving (${why})`));
+    f.markers.set(day, f.markers.get(day).replaceAll('DISK_LINK', word));
     app().updatedAt = new Date('2026-12-23T07:06:59Z');
-    assert.equal((await back()).restored, one, why);
+    await assert.rejects(back(), { reason: 'RETURN_EVIDENCE' }, 'another write than the signed one');
+    assert.equal((await back({ writtenAt: '2026-12-23T07:06:59Z' })).restored, one, word);
     const kept = (await f.record.read()).release1Return;
-    assert.deepEqual([kept.stops, kept.writtenAt], [25, '2026-12-23T07:06:59.000Z']);
+    assert.deepEqual([kept.stops, kept.writtenAt], [25, '2026-12-23T07:06:59Z']);
   }
 });
 
@@ -1411,6 +1420,7 @@ test('release-1-return is for that one image only', async (t) => {
   const { f, back } = await release2Stopped(t);
   await assert.rejects(back({ source: image('c') }), { reason: 'PENDING_OPERATION' });
   await assert.rejects(back({ releaseSettings: undefined }), { reason: 'RELEASE_SETTINGS' });
+  await assert.rejects(back({ writtenAt: undefined }), /Give the time/);
   assert.deepEqual(f.updates, []);
 });
 
