@@ -52,8 +52,8 @@ const READS = {
 };
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
-  web: [],
-  worker: ['web_sessions', 'oauth_states'],
+  web: ['people', 'people_changes', 'people_policy', 'people_proposals'],
+  worker: ['web_sessions', 'oauth_states', 'people', 'people_changes', 'people_policy', 'people_proposals'],
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
 // account-deletion fence, and PostgreSQL needs UPDATE on one column for either lock; created_at is the one column that means nothing.
@@ -110,6 +110,9 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_synced_name(uuid, integer, text)': ['gateway'],
   'discord_app_sync_note(uuid, integer, text)': ['gateway'],
   'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
+  'people_may(text, boolean)': ['gateway', 'web', 'worker'],
+  'people_propose(text, text, text, text, text, text, boolean)': ['gateway'],
+  'people_confirm(uuid, text, text, text)': [], // nobody yet: whoever gets it must have proof of the owner that is not the gateway's word
 });
 
 /** The one way the gateway reaches an approval: the owner's press on the card that was sent for it. Migration 0028. */
@@ -141,7 +144,7 @@ const lit = (value) => `'${String(value).replaceAll("'", "''")}'`;
 
 /**
  * The SQL that puts the role layout in place in the current schema, safe to run twice: create the roles if missing, take every right
- * from PUBLIC and the roles (also what new tables would be given), then give each role exactly what is above. Run by the admin login, by migrations 0025 to 0028 and again after a
+ * from PUBLIC and the roles (also what new tables would be given), then give each role exactly what is above. Run by the admin login, by migrations 0025 to 0029 and again after a
  * restore (pg_restore --no-owner --no-privileges drops the privileges, not the roles).
  */
 export function runtimeLayoutSql() {

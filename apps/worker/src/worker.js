@@ -435,7 +435,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const { name } = c.args;
     // As for runs: whoever asked may have been taken off the list since, or the list may be new.
-    if (!allowed(c.tell) || !await isInvited(db, c.user_id, allowed)) {
+    if (!await allowed(c.tell) || !await isInvited(db, c.user_id, allowed)) {
       log('chore dropped: not invited', { chore: c.id });
       await rows("UPDATE chores SET status = 'failed', lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [c.id, claim.id]);
       return;

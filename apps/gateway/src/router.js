@@ -18,9 +18,9 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
  * @param {Record<string, import('@archie/core').Surface>} o.surfaces
  * @param {string} o.origin    archie web, for sign-in links
  * @param {boolean} o.botsOn   false: say that archie isn't open yet, and start nothing
- * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.allowed]   allowList() in packages/core; without it, nobody
- * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.toolsAllowed]   who may connect their own tools; without it, nobody
- * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.watchAllowed]
+ * @param {(who: { surface: string, externalUserId: string }) => boolean|Promise<boolean>} [o.allowed]   allowList() in packages/core; without it, nobody
+ * @param {(who: { surface: string, externalUserId: string }) => boolean|Promise<boolean>} [o.toolsAllowed]   who may connect their own tools; without it, nobody
+ * @param {(who: { surface: string, externalUserId: string }) => boolean|Promise<boolean>} [o.watchAllowed]
  * @param {import('@archie/core').Command[]} [o.commands]
  * @param {import('@archie/core').Press[]} [o.presses]
  */
@@ -45,12 +45,12 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   }
 
   /** What somebody who can't use archie now is told, whatever they wrote; null for everyone else. */
-  const refusal = (m) => (!botsOn ? CLOSED : !allowed(m) ? invitedOnly(m) : null);
+  const refusal = async (m) => (!botsOn ? CLOSED : !await allowed(m) ? invitedOnly(m) : null);
 
   async function message(m) {
     if (await seen(m)) return {};
     const surface = surfaces[m.via ?? m.surface]; // via: a bot's own app, which answers
-    const no = refusal(m);
+    const no = await refusal(m);
     if (m.botId && no) return {}; // a bot's own app says nothing to somebody who can't use it, wherever
     const user = no ? null : await userOf(m);
     /** Say it where they wrote, but so that only they see it. */
@@ -146,10 +146,10 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     // Also for one sent again: what it was answered then may not be for them any more.
     const [, verb = '', args = ''] = /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
     const asked = commands.find((c) => c.name === verb || c.aliases?.includes(verb));
-    const no = asked?.availableWhenClosed ? (!allowed(m) ? invitedOnly(m) : null) : refusal(m);
+    const no = asked?.availableWhenClosed ? (!await allowed(m) ? invitedOnly(m) : null) : await refusal(m);
     if (no) { await first(m, no); return { answer: no }; }
-    if (asked?.name === 'watch' && !watchAllowed(m)) return { answer: "Watches aren't open yet." };
-    if (asked?.name === 'connect' && !toolsAllowed(m)) return { answer: "Connecting your own tools isn't open yet." };
+    if (asked?.name === 'watch' && !await watchAllowed(m)) return { answer: "Watches aren't open yet." };
+    if (asked?.name === 'connect' && !await toolsAllowed(m)) return { answer: "Connecting your own tools isn't open yet." };
     const user = await userOf(m);
     if (user?.deleting_at) return { answer: DELETING };
     const { answer, chore, secret } = await seen(m) ? {} : await decide(m, user, asked, args);
@@ -179,7 +179,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
   /** Whoever may not press gets no answer. Done once, even when it fails: the person can press again. */
   async function press(m) {
     const asked = presses.find((p) => p.handles(m.action));
-    const user = asked && !refusal(m) ? await userOf(m) : null;
+    const user = asked && !await refusal(m) ? await userOf(m) : null;
     if (!user) return {};
     if (user.deleting_at) return { later: () => surfaces[m.surface].dm(m, DELETING) };
     if (!await first(m, null, user.id)) return {};

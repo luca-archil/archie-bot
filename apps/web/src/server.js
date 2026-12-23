@@ -127,7 +127,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     }
     // The link is for one account. Anyone else who gets hold of it stops here, and it stays usable for its owner.
     if (who.externalUserId !== link.externalUserId || who.workspaceId !== link.workspaceId) return back('wrong_account');
-    if (!allowed(link)) return back('not_invited');
+    if (!await allowed(link)) return back('not_invited');
     // Signed in here already: an account nobody has yet can join that archie, but only once the person says so.
     const here = link.accountSettings ? null : await sessionOf(req);
     const place = here && await accountPlace(db, link, here.user);
@@ -266,7 +266,7 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       const account = await offeredAccount(db, id, offerIn(req));
       // Another tab may have put another account here since the page asked.
       if (!account || shown !== account.id) throw new Refused('offer_over');
-      if (add && !allowed(account)) throw new Refused('not_invited');
+      if (add && !await allowed(account)) throw new Refused('not_invited');
       if (!await (add ? addAccount(db, id, account.id) : dropOffer(db, account.id))) throw new Refused('offer_over');
       if (add) log('account added', { user });
       return send(res, 200, { ok: true }, { 'set-cookie': cookie(ADDING, '', 0) });
