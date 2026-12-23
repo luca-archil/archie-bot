@@ -17,11 +17,13 @@ CREATE TABLE people (
 CREATE TABLE people_proposals (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   revision bigint NOT NULL,
-  action text NOT NULL CHECK (action IN ('allow', 'remove')),
-  person text NOT NULL,
+  action text NOT NULL CHECK (action IN ('allow', 'remove', 'look')),
+  person text CHECK ((person IS NULL) = (action = 'look')),
   tools boolean NOT NULL,
   expires_at timestamptz NOT NULL,
-  used_at timestamptz
+  used_at timestamptz,
+  state_hash text UNIQUE,
+  proof_hash text
 );
 CREATE TABLE people_changes (
   revision bigint PRIMARY KEY,
@@ -56,13 +58,15 @@ DECLARE
 BEGIN
   PERFORM pg_advisory_xact_lock('people_policy'::regclass::oid::bigint);
   SELECT * INTO policy FROM people_policy;
-  IF NOT FOUND OR (p_surface || ':' || p_actor) IS DISTINCT FROM policy.owner OR p_workspace IS DISTINCT FROM policy.owner_workspace
-    OR NOT EXISTS (SELECT 1 FROM owner_dms d WHERE d.surface = p_surface AND d.workspace_id = p_workspace AND d.external_user_id = p_actor
-      AND d.channel_id = p_channel AND d.app = policy.owner_app) THEN
+  IF NOT FOUND OR (p_surface || ':' || p_actor) IS DISTINCT FROM policy.owner OR p_workspace IS DISTINCT FROM policy.owner_workspace THEN
     RETURN QUERY SELECT 'not_owner', NULL::uuid; RETURN;
   END IF;
-  IF policy.held THEN RETURN QUERY SELECT 'held', NULL::uuid; RETURN; END IF;
-  IF p_action IS NULL OR p_action NOT IN ('allow', 'remove') OR p_tools IS NULL OR p_person IS NULL
+  IF NOT EXISTS (SELECT 1 FROM owner_dms d WHERE d.surface = p_surface AND d.workspace_id = p_workspace AND d.external_user_id = p_actor
+      AND d.channel_id = p_channel AND d.app = policy.owner_app) THEN
+    RETURN QUERY SELECT 'elsewhere', NULL::uuid; RETURN;
+  END IF;
+  IF policy.held AND p_action IS DISTINCT FROM 'look' THEN RETURN QUERY SELECT 'held', NULL::uuid; RETURN; END IF;
+  IF p_action IS NULL OR p_action NOT IN ('allow', 'remove', 'look') OR p_tools IS NULL OR (p_action = 'look') <> (p_person IS NULL)
     OR p_person !~ '^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$' THEN
     RETURN QUERY SELECT 'bad_request', NULL::uuid; RETURN;
   END IF;
@@ -78,27 +82,68 @@ BEGIN
 END
 $f$;
 
--- Makes a proposed change, once, for the owner, while the list is still the one it was proposed on. Whoever may execute this has to have
--- proved who the owner is without the gateway's word. No program may yet.
-CREATE FUNCTION people_confirm(p_proposal uuid, p_surface text, p_workspace text, p_actor text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
+-- A proposal that can still be acted on: not used, not late, and the list is the one it was made on. Only for the routines below.
+CREATE FUNCTION people_open(p_proposal uuid) RETURNS SETOF people_proposals LANGUAGE sql SECURITY DEFINER AS $f$
+  SELECT a.* FROM people_proposals a JOIN people_policy p ON p.revision = a.revision
+  WHERE a.id = p_proposal AND a.used_at IS NULL AND a.expires_at > clock_timestamp() AND a.person IS DISTINCT FROM p.owner
+$f$;
+
+-- Web begins a new sign-in for one proposal: which account has to sign in, and nothing about the proposal. A second one replaces the first.
+CREATE FUNCTION people_start(p_proposal uuid, p_state text) RETURNS TABLE (surface text, workspace text) LANGUAGE plpgsql SECURITY DEFINER AS $f$
+BEGIN
+  PERFORM pg_advisory_xact_lock('people_policy'::regclass::oid::bigint);
+  IF p_state IS NULL OR p_state !~ '^[0-9a-f]{64}$' THEN RETURN; END IF;
+  UPDATE people_proposals SET state_hash = p_state, proof_hash = NULL WHERE id IN (SELECT id FROM people_open(p_proposal));
+  IF FOUND THEN RETURN QUERY SELECT split_part(owner, ':', 1), owner_workspace FROM people_policy; END IF;
+END
+$f$;
+
+-- Who came back from that sign-in, by Slack's or Discord's word to web. It counts once, whoever it was. For the owner, p_proof opens the proposal.
+CREATE FUNCTION people_signed(p_state text, p_surface text, p_workspace text, p_actor text, p_proof text) RETURNS TABLE (status text, proposal uuid)
+LANGUAGE plpgsql SECURITY DEFINER AS $f$
+DECLARE
+  asked uuid;
+BEGIN
+  PERFORM pg_advisory_xact_lock('people_policy'::regclass::oid::bigint);
+  UPDATE people_proposals SET state_hash = NULL WHERE state_hash = p_state RETURNING id INTO asked;
+  IF asked IS NULL OR p_proof IS NULL OR p_proof !~ '^[0-9a-f]{64}$' OR NOT EXISTS (SELECT 1 FROM people_open(asked)) THEN
+    RETURN QUERY SELECT 'over', NULL::uuid; RETURN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM people_policy WHERE owner = p_surface || ':' || p_actor AND owner_workspace = p_workspace) THEN
+    RETURN QUERY SELECT 'not_owner', NULL::uuid; RETURN;
+  END IF;
+  UPDATE people_proposals SET proof_hash = p_proof WHERE id = asked;
+  RETURN QUERY SELECT 'signed', asked;
+END
+$f$;
+
+-- What the owner is shown after it: the change, and the whole list as it is now.
+CREATE FUNCTION people_shown(p_proposal uuid, p_proof text) RETURNS TABLE (action text, person text, tools boolean, held boolean, owner text, list jsonb)
+LANGUAGE sql SECURITY DEFINER AS $f$
+  SELECT a.action, a.person, a.tools, p.held, p.owner,
+    (SELECT coalesce(jsonb_agg(jsonb_build_object('person', l.person, 'tools', l.tools) ORDER BY l.person), '[]') FROM people l)
+  FROM people_open(p_proposal) a CROSS JOIN people_policy p WHERE a.proof_hash = p_proof
+$f$;
+
+-- Makes the change, once, while the list is still the one it was proposed on. After a restore, confirming the list as shown ends the hold.
+CREATE FUNCTION people_confirm(p_proposal uuid, p_proof text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE
   policy people_policy%ROWTYPE;
   asked people_proposals%ROWTYPE;
 BEGIN
   PERFORM pg_advisory_xact_lock('people_policy'::regclass::oid::bigint);
   SELECT * INTO policy FROM people_policy;
-  IF NOT FOUND OR (p_surface || ':' || p_actor) IS DISTINCT FROM policy.owner OR p_workspace IS DISTINCT FROM policy.owner_workspace THEN RETURN 'not_owner'; END IF;
-  IF policy.held THEN RETURN 'held'; END IF;
-  SELECT * INTO asked FROM people_proposals WHERE id = p_proposal;
-  IF NOT FOUND OR asked.used_at IS NOT NULL OR asked.expires_at <= clock_timestamp() OR asked.revision <> policy.revision OR asked.person = policy.owner THEN RETURN 'over'; END IF;
+  SELECT * INTO asked FROM people_open(p_proposal) a WHERE a.proof_hash = p_proof;
+  IF asked.id IS NULL OR policy.held <> (asked.action = 'look') THEN RETURN 'over'; END IF;
   IF asked.action = 'allow' THEN
     INSERT INTO people (person, tools) VALUES (asked.person, asked.tools) ON CONFLICT (person) DO UPDATE SET tools = excluded.tools;
-  ELSE
+  ELSIF asked.action = 'remove' THEN
     DELETE FROM people WHERE person = asked.person;
   END IF;
-  UPDATE people_proposals SET used_at = now() WHERE id = asked.id;
-  UPDATE people_policy SET revision = policy.revision + 1;
-  INSERT INTO people_changes (revision, action, person, tools, by_owner) VALUES (policy.revision + 1, asked.action, asked.person, asked.tools, policy.owner);
+  UPDATE people_proposals SET used_at = now(), proof_hash = NULL WHERE id = asked.id;
+  UPDATE people_policy SET revision = policy.revision + 1, held = false;
+  INSERT INTO people_changes (revision, action, person, tools, by_owner)
+    VALUES (policy.revision + 1, CASE asked.action WHEN 'look' THEN 'keep' ELSE asked.action END, asked.person, asked.tools, policy.owner);
   RETURN 'done';
 END
 $f$;
@@ -499,7 +544,19 @@ BEGIN
   EXECUTE format('ALTER FUNCTION %I.people_propose(text, text, text, text, text, text, boolean) SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.people_propose(text, text, text, text, text, text, boolean) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.people_propose(text, text, text, text, text, text, boolean) TO %I', s, 'archie_gateway');
-  EXECUTE format('ALTER FUNCTION %I.people_confirm(uuid, text, text, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
-  EXECUTE format('REVOKE ALL ON FUNCTION %I.people_confirm(uuid, text, text, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('ALTER FUNCTION %I.people_open(uuid) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.people_open(uuid) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('ALTER FUNCTION %I.people_start(uuid, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.people_start(uuid, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.people_start(uuid, text) TO %I', s, 'archie_web');
+  EXECUTE format('ALTER FUNCTION %I.people_signed(text, text, text, text, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.people_signed(text, text, text, text, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.people_signed(text, text, text, text, text) TO %I', s, 'archie_web');
+  EXECUTE format('ALTER FUNCTION %I.people_shown(uuid, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.people_shown(uuid, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.people_shown(uuid, text) TO %I', s, 'archie_web');
+  EXECUTE format('ALTER FUNCTION %I.people_confirm(uuid, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.people_confirm(uuid, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.people_confirm(uuid, text) TO %I', s, 'archie_web');
 END
 $layout$;

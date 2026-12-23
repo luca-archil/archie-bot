@@ -6,6 +6,7 @@ import { asService, openTestDb } from './helpers.js';
 
 const OWNER = { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1' };
 const who = (person) => { const [surface, externalUserId] = person.split(':'); return { surface, externalUserId }; };
+const [STATE, PROOF] = ['a'.repeat(64), 'b'.repeat(64)];
 const denied = (promise, what) => assert.rejects(promise, { code: '42501' }, what);
 
 async function setup(o = {}) {
@@ -23,9 +24,13 @@ async function setup(o = {}) {
     tools: (person) => people.toolsAllowed(who(person)),
     propose: async (action, person, { tools = false, surface = 'slack', workspace = 'T1', actor = 'UOWNER', channel = 'D1' } = {}) =>
       (await asService(db, 'gateway').query('SELECT * FROM people_propose($1, $2, $3, $4, $5, $6, $7)', [surface, workspace, actor, channel, action, person, tools])).rows[0],
-    // The admin login: no program may.
-    confirm: async (id, { surface = 'slack', workspace = 'T1', actor = 'UOWNER' } = {}) =>
-      (await db.query('SELECT people_confirm($1, $2, $3, $4) AS s', [id, surface, workspace, actor])).rows[0].s,
+    // As web: a sign-in begun for this proposal, by this person, then the yes.
+    confirm: async (id, { surface = 'slack', workspace = 'T1', actor = 'UOWNER' } = {}) => {
+      const web = asService(db, 'web');
+      if (!(await web.query('SELECT * FROM people_start($1, $2)', [id, STATE])).rows.length) return 'over';
+      const { rows: [r] } = await web.query('SELECT * FROM people_signed($1, $2, $3, $4, $5)', [STATE, surface, workspace, actor, PROOF]);
+      return r.status === 'signed' ? (await web.query('SELECT people_confirm($1, $2) AS s', [id, PROOF])).rows[0].s : r.status;
+    },
   };
 }
 
@@ -86,7 +91,7 @@ test('only the owner, in their own direct message with archie\'s app, can propos
   const { db, propose } = await setup();
   try {
     for (const wrong of [{ actor: 'UANN' }, { workspace: 'T2' }, { surface: 'discord' }, { channel: 'C1' }, { channel: null }, { actor: null }, { workspace: null }]) {
-      assert.deepEqual(await propose('allow', 'discord:99999', wrong), { status: 'not_owner', proposal: null }, JSON.stringify(wrong));
+      assert.deepEqual(await propose('allow', 'discord:99999', wrong), { status: 'channel' in wrong ? 'elsewhere' : 'not_owner', proposal: null }, JSON.stringify(wrong));
     }
     assert.equal((await propose('remove', 'slack:UOWNER')).status, 'owner');
     assert.equal((await propose('allow', 'slack:UOWNER')).status, 'owner');
@@ -95,7 +100,7 @@ test('only the owner, in their own direct message with archie\'s app, can propos
     for (const bad of ['slack:uann', 'slack:UANN\n', ' slack:UANN', 'discord:1', 'teams:U1', 'UANN', '', null]) assert.equal((await propose('allow', bad)).status, 'bad_request', String(bad));
     assert.equal((await propose('drop', 'discord:99999')).status, 'bad_request');
     await db.query("UPDATE owner_dms SET app = 'A2'");
-    assert.equal((await propose('allow', 'discord:99999')).status, 'not_owner');
+    assert.equal((await propose('allow', 'discord:99999')).status, 'elsewhere');
     assert.equal((await db.query('SELECT 1 FROM people_proposals')).rows.length, 0);
   } finally { await db.close(); }
 });
@@ -113,7 +118,7 @@ test('a proposal is over when it is late, replaced, or the list, the owner or th
     assert.equal(await confirm(newest.proposal), 'over');
     const before = await propose('allow', 'discord:99999');
     await startPeople(db, { owner: 'discord:12345', app: 'D9', generation: 'g1' });
-    assert.equal(await confirm(before.proposal), 'not_owner');
+    assert.equal(await confirm(before.proposal), 'over');
     assert.equal(await confirm(before.proposal, { surface: 'discord', workspace: '', actor: '12345' }), 'over');
     assert.deepEqual([await may('discord:12345'), await may('slack:UOWNER'), await may('discord:99999')], [true, false, false]);
     await startPeople(db, { ...OWNER, generation: 'g1' });
@@ -128,11 +133,20 @@ test('after a restore only the owner gets in, also when the same programs start 
     for (let i = 0; i < 2; i += 1) assert.deepEqual(await startPeople(db, { ...OWNER, generation: 'g2', first: { people: ['slack:UANN'], tools: [] } }), { held: true });
     assert.deepEqual([await may('slack:UANN'), await tools('slack:UANN'), await may('slack:UOWNER')], [false, false, true]);
     assert.equal((await propose('allow', 'discord:99999')).status, 'held');
-    assert.equal(await confirm(open.proposal), 'held');
+    assert.equal(await confirm(open.proposal), 'over');
+    // The owner looks at the list that came back and says it is right.
+    const { proposal } = await propose('look', null);
+    assert.equal(await confirm(proposal, { actor: 'UANN' }), 'not_owner');
+    assert.equal(await may('slack:UANN'), false);
+    assert.equal(await confirm(proposal), 'done');
+    assert.deepEqual([await may('slack:UANN'), await tools('slack:UANN')], [true, true]);
+    assert.deepEqual(await startPeople(db, { ...OWNER, generation: 'g2' }), { held: false });
+    assert.equal((await db.query('SELECT action FROM people_changes ORDER BY revision DESC LIMIT 1')).rows[0].action, 'keep');
+    assert.equal(await confirm((await propose('look', null)).proposal), 'over', 'with nothing held there is nothing to say yes to');
   } finally { await db.close(); }
 });
 
-test('a program can ask about one person and nothing else; only the gateway proposes; none confirms', async () => {
+test('a program can ask about one person and nothing else; only the gateway proposes, only web confirms', async () => {
   const { db, propose } = await setup();
   try {
     const { proposal } = await propose('allow', 'discord:99999');
@@ -145,7 +159,13 @@ test('a program can ask about one person and nothing else; only the gateway prop
       }
       await denied(own.query("INSERT INTO people (person) VALUES ('slack:UEVE')"), service);
       await denied(own.query('UPDATE people_policy SET held = false'), service);
-      await denied(own.query("SELECT people_confirm($1, 'slack', 'T1', 'UOWNER')", [proposal]), service);
+      await denied(own.query('SELECT * FROM people_open($1)', [proposal]), service);
+      if (service !== 'web') {
+        await denied(own.query('SELECT * FROM people_start($1, $2)', [proposal, STATE]), service);
+        await denied(own.query("SELECT * FROM people_signed($1, 'slack', 'T1', 'UOWNER', $2)", [STATE, PROOF]), service);
+        await denied(own.query('SELECT * FROM people_shown($1, $2)', [proposal, PROOF]), service);
+        await denied(own.query('SELECT people_confirm($1, $2)', [proposal, PROOF]), service);
+      }
       if (service !== 'gateway') await denied(own.query("SELECT people_propose('slack', 'T1', 'UOWNER', 'D1', 'allow', 'slack:UEVE', false)"), service);
     }
   } finally { await db.close(); }
@@ -155,11 +175,12 @@ test('a removal waits for what was let in before it, and the next question is an
   const { db, may, propose, confirm } = await setup();
   try {
     const { proposal } = await propose('remove', 'slack:UANN');
+    await db.query('UPDATE people_proposals SET proof_hash = $1', [PROOF]);
     const order = [];
     let removal;
     await db.transaction(async (tx) => {
       assert.equal((await tx.query("SELECT people_may('slack:UANN', false) AS ok")).rows[0].ok, true);
-      removal = db.transaction(async (other) => (await other.query("SELECT people_confirm($1, 'slack', 'T1', 'UOWNER') AS s", [proposal])).rows[0].s).then((s) => { order.push(s); });
+      removal = db.transaction(async (other) => (await other.query('SELECT people_confirm($1, $2) AS s', [proposal, PROOF])).rows[0].s).then((s) => { order.push(s); });
       await new Promise((r) => { setTimeout(r, 300); });
       order.push('admitted');
     });
@@ -174,4 +195,42 @@ test('a policy that cannot be read lets nobody through', async () => {
   const people = createPeople({ query: async () => { throw new Error('no database'); } });
   await assert.rejects(people.allowed(who('slack:UOWNER')), /no database/);
   assert.equal(await createPeople({ query: async () => ({ rows: [] }) }).allowed(who('slack:UOWNER')), false);
+});
+
+test('a sign-in counts for one proposal, once, and only the newest one; without its proof nothing is shown or changed', async () => {
+  const { db, propose, may } = await setup();
+  const web = asService(db, 'web');
+  const start = async (id, state) => (await web.query('SELECT * FROM people_start($1, $2)', [id, state])).rows[0];
+  const signed = async (state, proof, actor = 'UOWNER') => (await web.query("SELECT * FROM people_signed($1, 'slack', 'T1', $2, $3)", [state, actor, proof])).rows[0].status;
+  const shown = async (id, proof) => (await web.query('SELECT * FROM people_shown($1, $2)', [id, proof])).rows[0];
+  const yes = async (id, proof) => (await web.query('SELECT people_confirm($1, $2) AS s', [id, proof])).rows[0].s;
+  const [one, two, proof] = ['1', '2', '3'].map((c) => c.repeat(64));
+  try {
+    const { proposal } = await propose('allow', 'discord:99999', { tools: true });
+    for (const none of [null, '', proof]) assert.deepEqual([await shown(proposal, none), await yes(proposal, none)], [undefined, 'over'], 'not signed in');
+    assert.equal(await start(proposal, null), undefined);
+    assert.deepEqual(await start(proposal, one), { surface: 'slack', workspace: 'T1' });
+    await start(proposal, two);
+    assert.equal(await signed(one, proof), 'over', 'begun again since');
+    assert.equal(await signed(two, proof, 'UANN'), 'not_owner');
+    assert.equal(await signed(two, proof), 'over', 'used up by whoever came first');
+    await start(proposal, one);
+    assert.equal(await signed(one, null), 'over');
+    await start(proposal, one);
+    assert.equal(await signed(one, proof), 'signed');
+    assert.equal(await signed(one, proof), 'over');
+    assert.deepEqual(await shown(proposal, proof), { action: 'allow', person: 'discord:99999', tools: true, held: false, owner: 'slack:UOWNER',
+      list: [{ person: 'discord:12345', tools: false }, { person: 'slack:UANN', tools: true }] });
+    assert.equal(await yes(proposal, two), 'over');
+    assert.equal(await may('discord:99999'), false);
+    const other = await propose('remove', 'slack:UANN');
+    assert.equal(await yes(other.proposal, proof), 'over', 'the proof is for the one before');
+    assert.equal(await shown(proposal, proof), undefined);
+    await start(other.proposal, one);
+    assert.equal(await signed(one, proof), 'signed');
+    assert.equal(await start(other.proposal, two) && await yes(other.proposal, proof), 'over', 'a new sign-in ends the one before');
+    assert.equal(await signed(two, proof), 'signed');
+    assert.deepEqual([await yes(other.proposal, proof), await yes(other.proposal, proof), await start(other.proposal, one)], ['done', 'over', undefined]);
+    assert.equal(await may('slack:UANN'), false);
+  } finally { await db.close(); }
 });

@@ -112,7 +112,11 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
   'people_may(text, boolean)': ['gateway', 'web', 'worker'],
   'people_propose(text, text, text, text, text, text, boolean)': ['gateway'],
-  'people_confirm(uuid, text, text, text)': [], // nobody yet: whoever gets it must have proof of the owner that is not the gateway's word
+  'people_open(uuid)': [],
+  'people_start(uuid, text)': ['web'],
+  'people_signed(text, text, text, text, text)': ['web'],
+  'people_shown(uuid, text)': ['web'],
+  'people_confirm(uuid, text)': ['web'], // never the gateway: it proposes, and its word is not proof of who the owner is
 });
 
 /** The one way the gateway reaches an approval: the owner's press on the card that was sent for it. Migration 0028. */

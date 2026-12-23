@@ -18,6 +18,7 @@ import { Refused } from './onboarding.js';
 const SESSION = '__Host-archie_session';
 const STATE = '__Host-archie_state';
 const ADDING = '__Host-archie_adding'; // an account that waits for the person's yes: <secret>.<its name>
+const PEOPLE = '__Host-archie_people'; // the owner's sign-in for one change of who may use archie
 const BODY_MAX = 16 * 1024;
 const AVATAR_BODY_MAX = 1536 * 1024; // a 1 MB picture as base64, plus its envelope
 const FRAME_MAX = 16 * 1024;
@@ -59,13 +60,13 @@ function cookies(req) {
 
 /**
  * @param {{ db: object, origin: string, oauth: object, onboarding: object, allowed?: (who: { surface: string, externalUserId: string }) => boolean, api?: Record<string, import('@archie/core').ApiHandler>, log?: (event: string, fields?: Record<string, string>) => void, recheckMs?: number }} o
- *   allowed: allowList() in packages/core; without it, nobody
+ *   allowed: allowList() in packages/core; without it, nobody. people: createPeopleChange(db); without it, the list can't be changed here
  */
 const RELAY_AT_ONCE = 32;
 const RELAY_BODY_MS = 10_000;
 const RELAY_STREAM = { afterMs: 10_000, everyMs: 15_000 };
 
-export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, relay = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
+export function createWeb({ db, origin, oauth, onboarding, connections = null, discordApps = null, relay = null, people = null, allowed = () => false, api = API, log = () => {}, recheckMs = RECHECK_MS, relayStream = RELAY_STREAM }) {
   let relaying = 0; // relay requests being read or answered
   const terminals = new Set(); // every terminal connection, from its upgrade on: { session, end }
   const headers = {
@@ -114,7 +115,8 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     const state = url.searchParams.get('state');
     // The browser that comes back must be the one that started.
     if (!state || !same(cookies(req)[STATE], state)) return back('start_again');
-    const link = await takeState(db, state);
+    const change = people?.surfaceOf(state); // a sign-in for one change of the list: it opens no session
+    const link = change ? { surface: change } : await takeState(db, state);
     if (!link) return back('link_expired');
     const code = url.searchParams.get('code');
     if (!code) return back('cancelled');
@@ -124,6 +126,10 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
     } catch (err) {
       log('identify failed', { surface: link.surface, ...dbError(err) });
       return back('provider_failed');
+    }
+    if (change) {
+      const { proof, problem } = await people.signed(state, change, who);
+      return proof ? back(null, [cookie(PEOPLE, proof, STATE_TTL_MS)], '/#people') : back(problem);
     }
     // The link is for one account. Anyone else who gets hold of it stops here, and it stays usable for its owner.
     if (who.externalUserId !== link.externalUserId || who.workspaceId !== link.workspaceId) return back('wrong_account');
@@ -195,6 +201,10 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       const account = await offeredAccount(db, session.id, offer);
       return account ? send(res, 200, { id: account.id, surface: account.surface, name: offer.name }) : send(res, 409, { error: 'offer_over' });
     }
+    if (people && at === 'GET /api/people') {
+      const asked = await people.shown(cookies(req)[PEOPLE]);
+      return asked ? send(res, 200, asked) : send(res, 409, { error: 'link_expired' });
+    }
     if (req.method !== 'POST') return send(res, 404, { error: 'not_found' });
     // The tool relay: from a bot's sandbox, with a grant and no cookie. Everything else about the request is the relay's to check.
     if (at === 'POST /relay/v1') {
@@ -250,6 +260,17 @@ export function createWeb({ db, origin, oauth, onboarding, connections = null, d
       if (!started) throw new Refused('link_expired');
       if (!oauth.configured(started.surface)) throw new Refused('not_configured');
       return send(res, 200, { url: oauth.authorizeUrl(started.surface, started) }, { 'set-cookie': cookie(STATE, started.state, STATE_TTL_MS) });
+    }
+    if (people && at === 'POST /api/people/start') {
+      const started = await people.start((await json(req)).proposal);
+      if (!started) throw new Refused('link_expired');
+      if (!oauth.configured(started.surface)) throw new Refused('not_configured');
+      return send(res, 200, { url: oauth.authorizeUrl(started.surface, started) }, { 'set-cookie': cookie(STATE, started.state, STATE_TTL_MS) });
+    }
+    if (people && at === 'POST /api/people') {
+      if (!await people.confirm(cookies(req)[PEOPLE], (await json(req)).id)) throw new Refused('link_expired');
+      log('people changed');
+      return send(res, 200, { ok: true }, { 'set-cookie': cookie(PEOPLE, '', 0) });
     }
     const user = await userOf(req);
     if (!user) return send(res, 401, { error: 'signed_out' });

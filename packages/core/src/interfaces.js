@@ -14,8 +14,8 @@
  * @property {string} [action]            presses: the button's id, at most ACTION_MAX characters. Only something to look
  *   up: it says neither what the button does nor who may press it, and a person can send any
  * @property {object} [message]           presses: the card, as card() returned it
- * @property {string} [channelId]         messages only, as are the next two
- * @property {string} [threadId]          the thread it is in, or starts
+ * @property {string} [channelId]         messages, and commands where the service says it: where it was written
+ * @property {string} [threadId]          messages only, as is the next one: the thread it is in, or starts
  * @property {boolean} [private]          nobody else can read that channel
  * @property {boolean} [inReply]          messages only: true when the person wrote it as a reply to some message (a Discord
  *   reply, a Slack thread reply). Leave it out for a fresh message. The router lets a fresh channel message that names no

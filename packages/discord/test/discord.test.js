@@ -47,7 +47,7 @@ test('discord: a signed ping for another application is refused, a malformed sig
 test('discord: commands and presses say who, what and where; other kinds and other apps are ignored', async () => {
   const { fake, discord } = pair();
   const c = await receive(discord, fake.command('1', ' new two "x" '));
-  assert.deepEqual({ ...c, dedupeKey: null }, { kind: 'command', dedupeKey: null, surface: 'discord', workspaceId: '', externalUserId: '1', text: 'new two "x"' });
+  assert.deepEqual({ ...c, dedupeKey: null }, { kind: 'command', dedupeKey: null, surface: 'discord', workspaceId: '', externalUserId: '1', channelId: '300', text: 'new two "x"' });
   assert.match(c.dedupeKey, /^discord:command:\d+$/);
   assert.equal((await receive(discord, fake.command('1', ''))).text, '');
   assert.equal((await receive(discord, fake.command('1', 'x', { member: undefined, user: { id: '5' } }))).externalUserId, '5', 'in a direct message');

@@ -185,7 +185,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
         const f = new URLSearchParams(text);
         if (f.has('payload')) return press(f.get('payload'));
         if (f.get('api_app_id') !== appId || f.get('team_id') !== teamId || f.get('command') !== '/archie' || !f.get('user_id') || !f.get('trigger_id')) return null;
-        return withResponse({ kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) }, f.get('response_url'));
+        return withResponse({ kind: 'command', dedupeKey: `slack:command:${f.get('trigger_id')}`, surface: 'slack', workspaceId: teamId, externalUserId: f.get('user_id'), ...(f.get('channel_id') ? { channelId: f.get('channel_id') } : {}), text: unescape(f.get('text') ?? '').trim().slice(0, TEXT_IN) }, f.get('response_url'));
       }
       let body;
       try { body = JSON.parse(text); } catch { throw new NotFromSlack('not JSON'); }

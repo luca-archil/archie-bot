@@ -3,6 +3,7 @@
 // service gets its answer; posting comes after that, in `later`.
 import { createConnectLink } from '@archie/web/access';
 import { COMMANDS } from './commands/index.js';
+import { peopleAsked, proposePeople } from './commands/people.js';
 import { PRESSES } from './presses/index.js';
 
 const DELETING = 'Your account is being deleted.';
@@ -27,7 +28,7 @@ const invitedOnly = (m) => `archie is only for people who were invited, for now.
 /** The place a conversation is kept under: an own app's is its own, and each generation of it, so none shares a Claude session with the shared app or an older one. */
 const here = (m) => (m.via ? `${m.via}#${m.gen}` : m.workspaceId);
 
-export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, watchAllowed = allowed, toolsAllowed = () => false, commands = COMMANDS, presses = PRESSES }) {
+export function createRouter({ db, surfaces, origin, botsOn, allowed = () => false, watchAllowed = allowed, toolsAllowed = () => false, people = false, commands = COMMANDS, presses = PRESSES }) {
   const help = `You can write:\n${commands.map((c) => c.help).join('\n')}\nThen message me, starting with the bot's name.`;
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   const link = (m, accountSettings = false) => createConnectLink(db, { origin, surface: m.surface, workspaceId: m.workspaceId, externalUserId: m.externalUserId, accountSettings });
@@ -42,6 +43,16 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     await db.query(`DELETE FROM surface_events WHERE user_id IS NOT NULL
       AND created_at < now() - CASE WHEN dedupe_key LIKE 'slack:event:%' THEN interval '3 days' ELSE interval '1 day' END`);
     return (await rows('INSERT INTO surface_events (dedupe_key, answer, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING 1', [m.dedupeKey, answer, userId])).length > 0;
+  }
+
+  /** A one-to-one direct message to archie from the person's own linked identity: where an approval card may be sent later. Never a channel or a group. */
+  async function rememberDm(m, user) {
+    if (m.private !== true || m.via || m.botId) return;
+    await db.query(`INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app)
+      SELECT user_id, surface, workspace_id, external_user_id, $5, $6 FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3 AND external_user_id = $4
+      ON CONFLICT (user_id, surface, workspace_id) DO UPDATE SET external_user_id = excluded.external_user_id, channel_id = excluded.channel_id, app = excluded.app,
+        verif = CASE WHEN (owner_dms.external_user_id, owner_dms.channel_id, owner_dms.app) IS NOT DISTINCT FROM (excluded.external_user_id, excluded.channel_id, excluded.app) THEN owner_dms.verif ELSE gen_random_uuid() END, verified_at = now()`,
+    [user.id, m.surface, m.workspaceId, m.externalUserId, m.channelId, String(surfaces[m.surface]?.appId ?? '')]);
   }
 
   /** What somebody who can't use archie now is told, whatever they wrote; null for everyone else. */
@@ -63,14 +74,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const all = user ? await bots(user.id) : [];
     // A bot's own app answers its owner only: in a server others get nothing, so it can't be used to probe or spam.
     if (m.botId && !all.some((b) => b.id === m.botId)) return {}; // not theirs: no answer, no whisper, no link
-    // A one-to-one direct message to archie from the person's own linked identity: where an approval card may be sent later. Never a channel or a group.
-    if (user && m.private === true && !m.via && !m.botId) {
-      await db.query(`INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app)
-        SELECT user_id, surface, workspace_id, external_user_id, $5, $6 FROM identities WHERE user_id = $1 AND surface = $2 AND workspace_id = $3 AND external_user_id = $4
-        ON CONFLICT (user_id, surface, workspace_id) DO UPDATE SET external_user_id = excluded.external_user_id, channel_id = excluded.channel_id, app = excluded.app,
-          verif = CASE WHEN (owner_dms.external_user_id, owner_dms.channel_id, owner_dms.app) IS NOT DISTINCT FROM (excluded.external_user_id, excluded.channel_id, excluded.app) THEN owner_dms.verif ELSE gen_random_uuid() END, verified_at = now()`,
-      [user.id, m.surface, m.workspaceId, m.externalUserId, m.channelId, String(surface?.appId ?? '')]);
-    }
+    if (user) await rememberDm(m, user);
     const ready = all.filter((b) => b.ready);
     if ((!user?.claude_signed_in && !user?.login_expired_at) || !all.length) {
       const url = await link(m); // before first(): if it fails, the event must still count as new when it is sent again
@@ -201,7 +205,24 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     if (!commands.some((c) => c.name === verb || c.aliases?.includes(verb))) return null;
     return { ...m, kind: 'command', text: `${verb} ${found[2] ?? ''}`.trim() };
   };
+  /** The owner's own commands (commands/people.js), as a command or typed in their direct message. null for anything and anybody else. */
+  async function ownersCommand(m) {
+    const typed = m.kind === 'message';
+    if (!people || (typed ? m.private !== true || m.via || m.botId : m.kind !== 'command')) return null;
+    const asked = peopleAsked(typed ? /^\s*(?:\/?archie\s+\/?|\/)([\s\S]*)$/i.exec(m.text)?.[1] ?? '' : m.text, m.surface);
+    if (!asked || await refusal(m) || (typed && await seen(m))) return null;
+    if (typed) {
+      const user = await userOf(m);
+      if (!user || user.deleting_at) return null;
+      await rememberDm(m, user);
+    }
+    const answer = await proposePeople({ db, origin, m, asked });
+    if (!answer || !typed) return answer && { answer };
+    return await first(m) ? { later: () => surfaces[m.surface].reply(m, answer) } : {};
+  }
   return async (incoming) => {
+    const owners = await ownersCommand(incoming);
+    if (owners) return owners;
     const typed = asCommand(incoming);
     if (!typed) return ({ command, press, message })[incoming.kind](incoming);
     const { answer } = await command(typed);

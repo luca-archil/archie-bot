@@ -10,14 +10,14 @@ import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
-import { connect, migrateUp } from '@archie/db';
+import { connect, migrateUp, startPeople } from '@archie/db';
 import { createPgStore, createProvisioner } from '@archie/provision';
-import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createWeb, openVault, TEMPLATES } from '../src/index.js';
+import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
 import { VaultWriteUncertain } from '../src/vault.js';
 import { accountPlace, addAccount, closeSession, dropOffer, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
-import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 import { createFakeArchil } from '../../../packages/provision/src/fake-archil.js';
 
 const LOGIN_CODE = 'login-code-4f1d9a';
@@ -60,7 +60,7 @@ function fakeProviders(seen) {
 }
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
-async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs, allowed = () => true } = {}) {
+async function start(t, { gatePassed = true, withVault = true, configured = true, recheckMs, allowed = () => true, people = null } = {}) {
   const claude = { signedIn: false, acceptKeys: true, refusal: null };
   const typed = [];
   const archil = createFakeArchil({
@@ -103,7 +103,7 @@ async function start(t, { gatePassed = true, withVault = true, configured = true
   const origin = `http://127.0.0.1:${port}`;
   const oauth = createOAuth({ redirectUri: `${origin}/auth/callback`, fetch: fakeProviders(seen),
     slack: { clientId: 'slack-id', clientSecret: 'slack-client-secret' }, discord: { clientId: 'discord-id', clientSecret: 'discord-client-secret' } });
-  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed });
+  const server = createWeb({ db, origin, oauth, onboarding, log, recheckMs, allowed, people });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
   const terminals = new Set();
@@ -1088,4 +1088,72 @@ test('vault: an entry opens only under its own name and key', async () => {
   await writeFile(file, JSON.stringify(all));
   await assert.rejects(openVault({ file, key: randomBytes(32).toString('base64') }).get('a'));
   assert.throws(() => openVault({ file, key: 'short' }), /32 bytes/);
+});
+
+test('a change of who may use archie counts after the owner signs in for it again and says yes, in that browser', async (t) => {
+  const own = await openTestDb();
+  t.after(() => own.close());
+  await migrateUp(own);
+  const w = await start(t, { people: createPeopleChange(asService(own, 'web')) });
+  const listed = async () => (await own.query('SELECT person FROM people ORDER BY person')).rows.map((r) => r.person);
+  const propose = async (surface, action, person) => {
+    const [workspaceId, id, app] = surface === 'slack' ? ['T1', 'UOWNER', 'A1'] : ['', '12345', 'D9'];
+    await startPeople(own, { owner: `${surface}:${id}`, workspaceId, app, generation: 'g1', first: { people: ['slack:UANN'], tools: [] } });
+    const { rows: [user] } = await own.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+    await own.query('INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [user.id, surface, workspaceId, id]);
+    await own.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) SELECT user_id, surface, workspace_id, external_user_id, 'D1', $2 FROM identities WHERE external_user_id = $1 ON CONFLICT DO NOTHING", [id, app]);
+    return (await own.query("SELECT * FROM people_propose($1, $2, $3, 'D1', $4, $5, false)", [surface, workspaceId, id, action, person])).rows[0].proposal;
+  };
+  const begin = async (proposal) => {
+    const res = await w.post('/api/people/start', { proposal });
+    const { url, error } = await res.json();
+    return { status: res.status, error, url: url && new URL(url), cookie: res.headers.get('set-cookie')?.split(';')[0], state: url && new URL(url).searchParams.get('state') };
+  };
+  const back = async (begun, code, cookie = begun.cookie) => {
+    const res = await fetch(`${w.origin}/auth/callback?${new URLSearchParams({ state: begun.state, ...(code ? { code } : { error: 'access_denied' }) })}`, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+    const set = res.headers.getSetCookie();
+    assert.ok(!set.some((c) => c.startsWith('__Host-archie_session=')), 'it signs nobody in');
+    return { to: res.headers.get('location'), proof: set.find((c) => c.startsWith('__Host-archie_people='))?.split(';')[0], set };
+  };
+  const look = async (cookie) => { const r = await fetch(`${w.origin}/api/people`, { headers: cookie ? { cookie } : {} }); return [r.status, await r.json()]; };
+
+  for (const [surface, owner, person] of [['slack', 'code.T1.UOWNER', 'slack:U0NEW'], ['discord', 'code..12345', 'discord:99999']]) {
+    const proposal = await propose(surface, 'allow', person);
+    const before = await listed();
+    // Everybody and everything that is not the owner's own new sign-in.
+    for (const wrong of ['code.T1.UANN', 'code.T2.UOWNER', 'code..99999']) assert.deepEqual([(await back(await begin(proposal), wrong)).to], ['/?problem=wrong_account'], wrong);
+    assert.equal((await back(await begin(proposal), null)).to, '/?problem=cancelled');
+    const begun = await begin(proposal);
+    assert.equal(begun.url.host, surface === 'slack' ? 'slack.com' : 'discord.com');
+    assert.equal((await back(begun, owner, null)).to, '/?problem=start_again', 'another browser');
+    assert.equal((await back({ ...begun, state: begun.state.replace(/^people\.\w+/, 'people.teams') }, owner)).to, '/?problem=start_again');
+    const session = await w.signIn({ surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` });
+    for (const cookie of [undefined, session.cookie, `__Host-archie_people=${proposal}.${'x'.repeat(43)}`, `__Host-archie_people=${proposal}`]) {
+      assert.deepEqual(await look(cookie), [409, { error: 'link_expired' }]);
+      assert.equal((await w.post('/api/people', { id: proposal }, { cookie })).status, 409);
+    }
+    const r = await back(begun, owner);
+    assert.equal(r.to, '/#people');
+    assert.match(r.set.find((c) => c.startsWith('__Host-archie_people=')), /; Path=\/; Secure; HttpOnly; SameSite=Lax/);
+    assert.equal((await back(begun, owner)).to, '/?problem=link_expired', 'a sign-in counts once');
+    const [status, shown] = await look(r.proof);
+    assert.deepEqual([status, shown.id, shown.action, shown.person, shown.tools, shown.held], [200, proposal, 'allow', person, false, false]);
+    assert.deepEqual(shown.list.map((p) => p.person), before);
+    assert.equal((await w.post('/api/people', { id: proposal }, { cookie: r.proof, from: 'https://evil.example' })).status, 403);
+    assert.equal((await w.post('/api/people', { id: randomUUID() }, { cookie: r.proof })).status, 409, 'the page showed another one');
+    assert.deepEqual(await listed(), before, 'nothing before the yes');
+    const yes = await w.post('/api/people', { id: proposal }, { cookie: r.proof });
+    assert.deepEqual([yes.status, yes.headers.get('set-cookie').split(';')[0]], [200, '__Host-archie_people=']);
+    assert.deepEqual(await listed(), [...before, person].sort());
+    assert.equal((await w.post('/api/people', { id: proposal }, { cookie: r.proof })).status, 409, 'once');
+    assert.deepEqual([(await begin(proposal)).status, (await begin('nonsense')).status, (await begin(undefined)).status], [409, 409, 409]);
+  }
+  assert.ok(!logged.some((l) => /U0NEW|99999/.test(l)), 'nobody is named in the log');
+});
+
+test('without the switch there is no way to change the list on the page', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  assert.deepEqual([(await w.post('/api/people/start', { proposal: randomUUID() }, me)).status, (await w.post('/api/people', { id: randomUUID() }, me)).status], [404, 404]);
+  assert.equal((await fetch(`${w.origin}/api/people`, { headers: me })).status, 404);
 });

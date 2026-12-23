@@ -183,7 +183,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
         const only = options?.[0];
         if (only !== undefined && (!only || typeof only !== 'object' || Array.isArray(only) || only.name !== 'text' || typeof only.value !== 'string')) return null;
         const said = only?.value;
-        return remember({ kind: 'command', dedupeKey: `discord:command:${i.id}`, ...from, text: String(said ?? '').trim().slice(0, TEXT_IN) }, i.token);
+        return remember({ kind: 'command', dedupeKey: `discord:command:${i.id}`, ...from, ...(typeof i.channel_id === 'string' ? { channelId: i.channel_id } : {}), text: String(said ?? '').trim().slice(0, TEXT_IN) }, i.token);
       }
       const action = i.data?.custom_id;
       if (i.type !== 3 || i.data?.component_type !== 2 || typeof action !== 'string' || !action || action.length > ACTION_MAX || !i.message?.id || !i.message.channel_id) return null;
