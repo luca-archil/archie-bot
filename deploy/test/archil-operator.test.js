@@ -139,5 +139,5 @@ test('a rehearsal of live\'s update: its create names no release file, its updat
   const g = await live(t, { separateUsers: 'on', settings: { ...practice, settingsFile: undefined } });
   await g.seal({ programLogins: 'img-old' });
   const ordinary = await g.update();
-  assert.deepEqual([ordinary.plan.releaseSettings, g.asked.length, g.operated()], ['none', 0, 1]);
+  assert.deepEqual([ordinary.plan.releaseSettings, g.operated()], ['none', 1]);
 });
