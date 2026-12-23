@@ -79,6 +79,10 @@ const loginSwitch = { attempt, place: { system: '1', oid: '2', name: 'archie', s
 test('the operator takes an unfinished first switch back while the registry is down', async (t) => {
   const f = await live(t);
   await f.seal({ replacementImage: 'img-new', replacementSource: source('b'), launchAttempt: undefined, loginSwitch });
+  // No word on the Discord key in that record: the old image, which would take one, stays down.
+  assert.equal((await f.update()).error.reason, 'DISCORD_KEY_UNKNOWN');
+  assert.deepEqual([f.app.imageId, f.ended], ['img-new', []]);
+  await f.seal({ replacementImage: 'img-new', replacementSource: source('b'), launchAttempt: undefined, loginSwitch, keyAbsence: 'absent' });
   const { plan, error } = await f.update();
   assert.match(plan.unfinishedSwitch, /TAKEN BACK/);
   assert.equal(error.reason, 'SWITCH_INTERRUPTED', error.stack);

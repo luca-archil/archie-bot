@@ -41,7 +41,7 @@ async function fixture(t) {
   let failSwitch = false;
   const secretsSent = [];
   let loseSecrets = false;
-  let silentLaunch = false; // the new image's launch leaves no line about the key: it crashed first, or its log is lost
+  let silentLaunch = false; // the new image's launch says nothing about the key: it crashed first, or its answer is lost
   let mergesEnv = false; // an environment sent without a name keeps the old value
   let healthyImage;
   let staleRelease;
@@ -169,23 +169,24 @@ async function fixture(t) {
         await record.write(value);
       },
     }, maintenance, region: 'aws-us-west-2',
-    checkHealth: async (origin, expectedRelease, { keyless, stopped } = {}) => {
+    checkHealth: async (origin, expectedRelease, { keyless, stopped, heard } = {}) => {
       const service = [...services.values()].find(({ hostname }) => `https://${hostname}` === origin);
       const serving = staleRelease && origin === 'https://archie.example.com' ? staleRelease : service.command[3];
       checks.push({ expectedRelease, serving });
       // An image step's start that finds the key only leaves its line in the day log (release.js); it migrates and serves nothing.
       const launch = /^no-discord-key:(.+)$/.exec(service.command.at(-1))?.[1];
-      // Without the key it says that too, before anything else, unless the start never got that far or its log is lost (silentLaunch).
       const day = `logs/${new Date().toISOString().slice(0, 10)}.log`;
-      if (launch && !silentLaunch) markers.set(day, `${markers.get(day) ?? ''}x start: (DISCORD_KEY_${discordKey ? 'PRESENT' : 'ABSENT'} ${launch})\n`);
       if (launch && discordKey) {
-        assert.equal(await stopped(), !silentLaunch);
+        if (!silentLaunch) markers.set(day, `${markers.get(day) ?? ''}x start: (DISCORD_KEY_PRESENT ${launch})\n`);
+        await stopped?.();
         return false;
       }
+      // Without the key its launcher says that at /healthz, healthy or not, unless the start never got that far (silentLaunch).
+      const answer = launch && !silentLaunch ? healthSays(launch) : {};
+      if (keyless !== undefined && serving === expectedRelease && answer.launch === keyless && answer.key === 'absent') await heard?.();
       if (await stopped?.()) return false;
-      const said = launch ? healthSays(launch) : {};
       const ok = serving === expectedRelease && (!healthyImage || service.imageId === healthyImage)
-        && (keyless === undefined || (said.launch === keyless && said.key === 'absent'));
+        && (keyless === undefined || (answer.launch === keyless && answer.key === 'absent'));
       // The image's start step (pre-migration-backup.js) leaves its marker on the data disk before it serves.
       if (ok && markerMode !== 'none' && !markers.has(preMigrationMarkerKey(expectedRelease))) {
         const pending = markerMode === 'nothing-pending' ? [] : ['0042'];
@@ -289,10 +290,9 @@ test('the release file revision only goes up, and a failed update never advances
   await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 1 }), { reason: 'RELEASE_SETTINGS_OLD' });
   assert.equal(f.updates.length, before);
   // A failed readiness rolls back to the old image and leaves the recorded revision where it was.
-  f.stale(f.services.get('svc-archie').command.at(-1));
+  f.healthy(image('a'));
   await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 3 }), /old image was restored/);
   assert.equal((await f.record.read()).settingsRevision, 2);
-  f.stale(null);
   f.healthy(image('b'));
   await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 3 });
   assert.equal((await f.record.read()).settingsRevision, 3);
@@ -354,10 +354,9 @@ test('rollback floor: once a loader release is recorded, an update never goes on
   await f.make().create({ source: image('a'), keeper: false });
   const old = `ghcr.io/example/archie@sha256:${PRE_LOADER_HOST_IMAGES[0]}`;
   // No revision recorded yet: the first loader release rolls back to the old image as before (nothing is revoked yet).
-  f.stale(f.services.get('svc-archie').command.at(-1));
+  f.healthy(image('a'));
   await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 1 }), /old image was restored/);
   assert.equal((await f.record.read()).settingsRevision, undefined);
-  f.stale(null);
   // A record with a revision whose current image is from before the loader cannot be rolled back to: refused before any change.
   await f.record.write({ ...(await f.record.read()), source: old, settingsRevision: 1 });
   const before = f.updates.length;
@@ -486,31 +485,74 @@ test('a failed first release starts the old image only when its own launch said 
   assert.deepEqual(said.services.get('svc-archie').command, before, 'with the command it knows');
   const back = await said.record.read();
   assert.deepEqual([back.replacementImage, back.replacementLaunch, back.keyAbsence], [undefined, undefined, undefined]);
-  // It never said: no line, another launch's line, or a request whose answer was lost.
+  // It never said. A line in the day log, where the programs' output goes too, does not count, not even with the right id.
   const silent = await started();
   silent.silentLaunch(true);
   await holds(silent, 'DISCORD_KEY_UNKNOWN');
-  const launch = (await silent.record.read()).replacementLaunch;
-  silent.markers.set(day(), line('ABSENT', 'f'.repeat(32)));
+  const printed = async () => silent.markers.set(day(), line('ABSENT', (await silent.record.read()).replacementLaunch));
+  silent.failWrites((value) => { silent.markers.set(day(), line('ABSENT', value.replacementLaunch)); return false; });
   await holds(silent, 'DISCORD_KEY_UNKNOWN');
-  // Both words, as after a restart that found it: present counts.
-  silent.markers.set(day(), line('ABSENT', launch) + line('PRESENT', launch));
-  await holds(silent, 'DISCORD_KEY_PRESENT');
-  // The line turned up later, in the log of the day before.
-  silent.markers.delete(day());
-  silent.markers.set(day(1), line('ABSENT', launch));
+  silent.failWrites(undefined);
+  await printed();
+  await holds(silent, 'DISCORD_KEY_UNKNOWN');
+  // Without the release file nothing would ask, so that is refused.
+  await assert.rejects(silent.make().update({ ...release, releaseRevision: undefined }), { reason: 'DISCORD_KEY_UNKNOWN' });
+  // An answer that can't be recorded opens nothing.
+  silent.silentLaunch(false);
+  silent.failWrites((value) => value.keyAbsence === 'absent');
+  await assert.rejects(silent.make().update(release));
+  assert.equal((await silent.record.read()).keyAbsence, 'unknown');
+  assert.equal(silent.services.get('svc-archie').imageId, image('b'));
+  silent.failWrites(undefined);
   await assert.rejects(silent.make().update(release), { reason: 'READY_TIMEOUT' });
   assert.equal(silent.services.get('svc-archie').imageId, image('a'));
   const lost = await started();
   lost.failSwitch();
   await assert.rejects(lost.make().update(release), { reason: 'DISCORD_KEY_UNKNOWN' });
   assert.equal((await lost.record.read()).keyAbsence, 'unknown');
+  // Clearing the update that Archil refused does not open the way: the old image is not started again, by secrets either.
+  await lost.make().clearPending();
+  const cleared = await lost.record.read();
+  assert.deepEqual([cleared.image, cleared.replacementImage, cleared.replacementLaunch, cleared.keyAbsence], [image('a'), undefined, undefined, 'unknown']);
+  await assert.rejects(lost.make().setSecrets(VAULT_SECRETS, { releaseSettings: cleared.settingsDigest }), { reason: 'DISCORD_KEY_UNKNOWN' });
+  assert.deepEqual(lost.secretsSent, []);
+  // An accepted update ends that.
+  lost.healthy(image('b'));
+  await lost.make().update(release);
+  assert.equal((await lost.record.read()).keyAbsence, undefined);
   // The block is recorded before the image is sent: when that cannot be written, nothing is.
   const unwritten = await started();
   unwritten.failWrites((value) => value.keyAbsence === 'unknown');
   const sent = unwritten.updates.length;
   await assert.rejects(unwritten.make().update(release));
   assert.equal(unwritten.updates.length, sent);
+});
+
+test('a first switch recorded without any word on the Discord key is held too, and the two are written together', async (t) => {
+  const f = await fixture(t);
+  const release = { source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 };
+  f.markerLogins(undefined);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
+  f.markerLogins('program');
+  // The run ends at the write that opens the switch: neither is there, or both.
+  f.failWrites((value) => value.loginSwitch !== undefined);
+  await assert.rejects(f.make().update(release));
+  assert.deepEqual([(await f.record.read()).loginSwitch, (await f.record.read()).replacementLaunch], [undefined, undefined]);
+  let opened;
+  f.failWrites((value) => { if (value.loginSwitch) opened ??= structuredClone(value); return false; });
+  f.silentLaunch(true);
+  await assert.rejects(f.make().update(release), { reason: 'DISCORD_KEY_UNKNOWN' });
+  assert.equal(opened.keyAbsence, 'unknown');
+  assert.match(opened.replacementLaunch, /^[a-f0-9]{32}$/);
+  // A record from before that, with a switch and no word: also with the new image running, the old one is not started and no login ended.
+  f.failWrites(undefined);
+  const { keyAbsence, replacementLaunch, ...older } = await f.record.read();
+  assert.ok(keyAbsence && replacementLaunch && older.loginSwitch);
+  await f.record.write(older);
+  const [sent, ended] = [f.updates.length, f.loginCalls.length];
+  await assert.rejects(f.make().update(release), { reason: 'DISCORD_KEY_UNKNOWN' });
+  assert.deepEqual([f.updates.length, f.loginCalls.length], [sent, ended]);
+  assert.equal(f.services.get('svc-archie').imageId, image('b'));
 });
 
 test('the removal of a Discord key sends only the stopped update\'s own image, and believes only its new launch', async (t) => {
@@ -555,12 +597,12 @@ test('only the serving launch\'s own answer accepts a release: not another launc
     await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
     f.healthSays((launch) => answers(launch));
     f.markerDiscordKey('absent'); // a file the worker's user can write
-    await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 }), { reason: 'READY_TIMEOUT' }, String(answers));
+    await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 }), { reason: 'DISCORD_KEY_UNKNOWN' }, String(answers));
     assert.equal((await f.record.read()).image, image('a'));
   }
 });
 
-test('an update that was interrupted goes on only with the launch it recorded', async (t) => {
+test('an update that was interrupted goes on as a launch of its own, and records that one', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
   const release = { source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 };
@@ -571,11 +613,11 @@ test('an update that was interrupted goes on only with the launch it recorded', 
   const { replacementLaunch } = await f.record.read();
   const app = f.services.get('svc-archie');
   assert.equal(keylessOf(app), replacementLaunch);
-  // Started another way meanwhile, without the refusal: it is started again as recorded.
-  app.command = app.command.slice(0, 4);
   await f.make().update(release);
-  assert.equal(keylessOf(f.services.get('svc-archie')), replacementLaunch);
-  assert.equal((await f.record.read()).keylessLaunch, replacementLaunch);
+  const launch = keylessOf(f.services.get('svc-archie'));
+  assert.ok(launch);
+  assert.notEqual(launch, replacementLaunch, 'an answer of the earlier run is not this one\'s');
+  assert.equal((await f.record.read()).keylessLaunch, launch);
 });
 
 test('a Discord token file on the disk before the key ever went in stops a release before any write', async (t) => {
@@ -610,10 +652,16 @@ test('the Discord key goes in only after a release is recorded without it, and f
   const accepted = await f.record.read();
   assert.equal(accepted.withoutDiscordKey, accepted.image, 'in the same write as the image');
   assert.equal(accepted.namedReads, accepted.image, 'in that write too');
-  const { namedReads, ...unnamed } = accepted;
-  await f.record.write(unnamed);
+  await assert.rejects(f.make().setSecrets(secrets, step), early, 'no live grants and isolation pass, which no code records yet');
+  // What follows is behind that: a record made by hand here.
+  const passed = { ...accepted, livePass: { image: accepted.image, settingsDigest: settings } };
+  for (const other of [{ image: image('a') }, { settingsDigest: 'b'.repeat(64) }]) {
+    await f.record.write({ ...passed, livePass: { ...passed.livePass, ...other } });
+    await assert.rejects(f.make().setSecrets(secrets, step), early, 'a pass of something else');
+  }
+  await f.record.write({ ...passed, namedReads: undefined });
   await assert.rejects(f.make().setSecrets(secrets, step), early, 'not recorded as reading by name');
-  await f.record.write({ ...accepted, namedReads });
+  await f.record.write(passed);
   await assert.rejects(f.make().setSecrets(secrets, { ...step, releaseSettings: 'b'.repeat(64) }), { reason: 'RELEASE_SETTINGS_CHANGED' });
   f.markers.set('discord-keys.json', '{}');
   await assert.rejects(f.make().setSecrets(secrets, step), { reason: 'DISCORD_KEYS_FILE' });
@@ -628,11 +676,12 @@ test('the Discord key goes in only after a release is recorded without it, and f
   assert.deepEqual(started.discordKey, { state: 'started', image: started.image });
   assert.deepEqual(f.secretsSent, [{ discordKey: true, recorded: 'started' }]);
   assert.equal(f.updates.length, images, 'no older image was started');
-  // The same step again finishes it; with tokens saved, only the key that opens them.
+  // The same step again; with tokens saved, only the key that opens them. The process from before the key could have given the healthy answer,
+  // so it stays started.
   f.markers.set('discord-keys.json', sealedWith(key));
   await assert.rejects(f.make().setSecrets({ ...secrets, ARCHIE_DISCORD_KEY: wrong }, step), { reason: 'SECRETS' });
-  await f.make().setSecrets(secrets, step);
-  assert.equal((await f.record.read()).discordKey.state, 'set');
+  assert.equal((await f.make().setSecrets(secrets, step)).discordKey, 'started');
+  assert.equal((await f.record.read()).discordKey.state, 'started');
   // An ordinary secrets update now carries the key too, and a newer release goes in with it present.
   await f.make().setSecrets(secrets, { releaseSettings: settings });
   assert.equal(f.secretsSent.at(-1).discordKey, true);
@@ -643,7 +692,7 @@ test('the Discord key goes in only after a release is recorded without it, and f
   assert.equal(newer.image, image('c'));
   assert.deepEqual([newer.withoutDiscordKey, newer.keylessLaunch], [undefined, undefined]);
   assert.equal(keylessOf(f.services.get('svc-archie')), undefined, 'the key is expected from its step on');
-  assert.equal(newer.discordKey.state, 'set');
+  assert.equal(newer.discordKey.state, 'started');
 });
 
 test('once an image that reads by name is recorded, no other may start again, whatever the release file says', async (t) => {
@@ -682,9 +731,11 @@ test('a failed write of the start of the key step sends nothing', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
   await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 });
+  const kept = await f.record.read();
+  await f.record.write({ ...kept, livePass: { image: kept.image, settingsDigest: kept.settingsDigest } });
   f.failWrites((next) => next.discordKey !== undefined);
   const [vault, key] = [1, 2].map((n) => Buffer.alloc(32, n).toString('base64'));
-  await assert.rejects(f.make().setSecrets({ ARCHIE_VAULT_KEY: vault, ARCHIE_DISCORD_KEY: key }, { discordKeyStep: true }));
+  await assert.rejects(f.make().setSecrets({ ARCHIE_VAULT_KEY: vault, ARCHIE_DISCORD_KEY: key }, { discordKeyStep: true }), /record write failure/);
   assert.deepEqual(f.secretsSent, []);
 });
 

@@ -65,23 +65,26 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   launch('keeper', { PORT: String(keeperPort), ARCHIE_HEALTH_URL: origin(appPort) });
 
   const readyBy = performance.now() + 25_000;
+  const statuses = new Set();
   for (const port of [appPort, keeperPort]) {
     let healthy = false;
     while (!healthy && performance.now() < readyBy) {
       try {
         const response = await fetch(`${origin(port)}/healthz`, { signal: AbortSignal.timeout(700) });
         const data = await response.json();
-        if (port === appPort && response.ok) assert.deepEqual(['x-archie-launch', 'x-archie-discord-key'].map((name) => response.headers.get(name)), [keyless, 'absent']);
+        if (port === appPort) {
+          // From its first answer on, long before it is healthy: a failed update may start the image before only with that (archil.js fallBack).
+          assert.deepEqual(['x-archie-launch', 'x-archie-discord-key'].map((name) => response.headers.get(name)), [keyless, 'absent']);
+          statuses.add(response.status);
+        }
         healthy = response.ok && response.headers.get('x-archie-release') === revision && data.ok === true;
-      } catch { /* wait for both public entry points to listen */ }
+      } catch (error) { if (error.code === 'ERR_ASSERTION') throw error; /* wait for both public entry points to listen */ }
       if (!healthy) await delay(100);
     }
     const logs = started.map(({ output }) => output()).join('\n');
     assert.ok(healthy, `release was unhealthy on loopback port ${port}\n${logs}`);
   }
-  // It was the first thing in the day log too: that line lets a failed update start the image before (archil.js fallBack).
-  const [day] = (await readdir(join(dataDisk, 'logs'))).sort();
-  assert.match(await readFile(join(dataDisk, 'logs', day), 'utf8'), new RegExp(`^\\S+Z start: no Discord key \\(DISCORD_KEY_ABSENT ${keyless}\\)\\n`));
+  assert.deepEqual([...statuses], [503, 200]);
   // The operator sees the same, over its own connection, once web is made to read the database as the operator does it (archil.js).
   const operator = createSwitchLogins();
   const place = await operator.inspect({ databaseUrl: database.href, attempt });

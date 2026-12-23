@@ -2,7 +2,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, requireDiscordKeyStep, requireKeyRemoval, requireReadsFloor, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, requireReadsFloor, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkImageFloor } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
@@ -111,11 +111,11 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   const getService = (value, key) => resources.getService(key, value[key]);
   const newDisk = async (key) => (await resources.createDisk(key, { ...DISK_OWNER, mode: 0o700 })).id;
   const newDatabase = async (key) => (await resources.createDatabase(key)).id;
-  async function ready(value, key, image, entry, phase, launch = {}, stopped) {
+  async function ready(value, key, image, entry, phase, launch = {}, { stopped, heard, windowMs } = {}) {
     const build = revision(image, phase);
     const service = await getService(value, key);
     if (service.imageId !== image || service.command?.join(' ') !== command(entry, build, launch).join(' ')
-      || !await checkHealth(endpoint(service), build, { keyless: launch.keyless, stopped })) {
+      || !await checkHealth(endpoint(service), build, { keyless: launch.keyless, stopped, heard, ...(windowMs ? { windowMs } : {}) })) {
       throw new Error('Expected revision did not become healthy');
     }
     return endpoint(service);
@@ -213,16 +213,20 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return fallback;
   }
 
-  // What the update's recorded launch wrote to the day log about the Discord key, before it did anything else (release.js): 'present',
-  // 'absent', or undefined. The id is made for that launch, so no other start's line counts. 'present' wins if a restart said otherwise.
-  async function keySaid(value) {
+  // Whether the update's recorded launch wrote to the day log that it found the Discord key and stopped (release.js). For the wait and the
+  // reason only: programs' output goes to that log too, so it never lets anything start.
+  async function foundKey(value) {
     const data = await getDisk(value, 'data');
-    const days = [0, 1, 2].map((ago) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10));
+    const days = [0, 1].map((ago) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10));
     const logs = await Promise.all(days.map((day) => optional(data, `logs/${day}.log`)));
-    const has = (word) => logs.some((log) => log && Buffer.from(log).includes(`(DISCORD_KEY_${word} ${value.replacementLaunch})`));
-    if (has('PRESENT')) return 'present';
-    return has('ABSENT') ? 'absent' : undefined;
+    return logs.some((log) => log && Buffer.from(log).includes(`(DISCORD_KEY_PRESENT ${value.replacementLaunch})`));
   }
+  // The launcher of exactly the recorded launch answered on the service's own address that it has no key. Recorded at once.
+  const heardAbsent = (value) => async () => {
+    if (!keyHeld(value)) return;
+    value.keyAbsence = 'absent';
+    try { await record.write(value); } catch (error) { value.keyAbsence = 'unknown'; throw error; }
+  };
 
   // A failed update: the recorded image starts again. Before a login per program was ever recorded that image does not know the new
   // logins, so the operator ends them first (switch-logins.js). Whatever comes of that, and of recording it, the old image comes back.
@@ -232,14 +236,17 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     let fallback;
     const seal = () => record.write(value).then(() => true, () => false);
     // The image before would take a Discord key that is in the environment (Red Team, Dec 23). It starts only once this update's own launch
-    // has said that there is none. Until then nothing is started or ended: archie may be down, and the way on is a signed step.
-    if (value.keyAbsence === 'unknown') {
-      const said = await keySaid(value).catch(() => undefined);
-      if (said !== 'absent') {
-        throw new HostingRefusal(said === 'present' ? 'DISCORD_KEY_PRESENT' : 'DISCORD_KEY_UNKNOWN', { cause: failure }, 'Update failed; the old image was not started, as the Discord key may be there');
+    // has said that there is none; it is asked once more here. Until then nothing is started or ended: archie may be down, and the way on
+    // is a signed step.
+    if (keyHeld(value)) {
+      if (value.replacementLaunch) {
+        await ready(value, 'app', value.replacementImage, 'start', 'app', { attempt: value.loginSwitch?.attempt, keyless: value.replacementLaunch },
+          { heard: heardAbsent(value), stopped: async () => !keyHeld(value), windowMs: 20_000 }).catch(() => {});
       }
-      value.keyAbsence = 'absent';
-      await seal();
+      if (keyHeld(value)) {
+        const found = value.replacementLaunch !== undefined && await foundKey(value).catch(() => false);
+        throw new HostingRefusal(found ? 'DISCORD_KEY_PRESENT' : 'DISCORD_KEY_UNKNOWN', { cause: failure }, 'Update failed; the old image was not started, as the Discord key may be there');
+      }
     }
     if (value.loginSwitch) {
       value.loginSwitch = { ...value.loginSwitch, state: 'ending', step: failure.reason };
@@ -312,6 +319,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       if (running.imageId !== value.image && running.imageId !== value.replacementImage) throw new Error('Running image does not match deployment record');
       return fallBack(value, endpoint(running), new HostingRefusal(value.loginSwitch.step ?? 'SWITCH_INTERRUPTED', {}, 'Update failed and the old image was restored'));
     }
+    // Without a release file the image would be started and accepted without the word on the key that this record still waits for.
+    if (releaseRevision === undefined && keyHeld(value)) throw new HostingRefusal('DISCORD_KEY_UNKNOWN', {}, 'Finish the update with its release file');
     // No image without a login per program, marked with its attempt, or whose gateway reads more than the named columns may run, not even
     // until its marker is read: asked of the registry before the image is imported, in a rehearsal without a release file too.
     await checkFloor(pinned);
@@ -344,7 +353,6 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     // The attempt is recorded before the image starts, so whatever it makes can be told apart and ended.
     if (first) {
       value.loginSwitch = { attempt: randomBytes(16).toString('hex'), place, state: 'open', ...(rehearseFailure ? { rehearsal: rehearseFailure } : {}) };
-      await record.write(value);
     }
     const attempt = value.loginSwitch?.attempt;
     // Own Discord apps open with ARCHIE_DISCORD_KEY, so it goes in by its own signed step, only after a release is accepted without it.
@@ -352,12 +360,13 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     // shows it healthy, that this very launch has none. Once the key's step was started, it may be there.
     const wantsNoKey = releaseRevision !== undefined && value.discordKey === undefined;
     // An image that was itself accepted this way refuses the key when it starts again. Any other would take it, so from this write, before
-    // the new image is started, a failed update may not go back to it until this launch says that there is no key (fallBack).
-    if (wantsNoKey && value.replacementLaunch === undefined) {
+    // the new image is started, a failed update may not go back to it until this launch says that there is no key (fallBack). One write with
+    // the login attempt, so that no later run finds one without the other. Every run is a launch of its own: an earlier one's answer is not its.
+    if (wantsNoKey) {
       value.replacementLaunch = randomBytes(16).toString('hex');
       if (value.keylessLaunch === undefined) value.keyAbsence = 'unknown';
-      await record.write(value);
     }
+    if (first || wantsNoKey) await record.write(value);
     const launch = { attempt, keyless: wantsNoKey ? value.replacementLaunch : undefined };
     const start = command('start', revision(value.replacementImage, 'app'), launch);
     // The new image backs up and migrates its own database when it starts (pre-migration-backup.js, migrate-on-start.js). Here we
@@ -368,14 +377,13 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     try {
       if (app.imageId !== value.replacementImage || app.command?.join(' ') !== start.join(' ')) await resources.updateApp({ imageId: value.replacementImage, command: start });
       step = 'READY_TIMEOUT';
-      // A start that found the key says so in the day log, with this launch's id. That line can only end the wait, never accept anything.
+      // A start that found the key says so in the day log, with this launch's id. That line can only end the wait, never accept or start anything.
       const stopped = wantsNoKey ? async () => {
-        if (await keySaid(value).catch(() => undefined) !== 'present') return false;
+        if (value.keyAbsence === 'absent' || !await foundKey(value).catch(() => false)) return false;
         step = 'DISCORD_KEY_PRESENT';
         return true;
       } : undefined;
-      const address = await ready(value, 'app', value.replacementImage, 'start', 'app', launch, stopped);
-      if (value.keyAbsence) value.keyAbsence = 'absent'; // the healthy answer named this launch and said so
+      const address = await ready(value, 'app', value.replacementImage, 'start', 'app', launch, { stopped, heard: wantsNoKey ? heardAbsent(value) : undefined });
       step = 'ADDRESS';
       if (address !== origin) throw new Error('Service address changed');
       step = 'MARKER_MISSING';
@@ -441,6 +449,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   async function setSecrets(secrets, { releaseSettings, discordKeyStep = false } = {}) {
     const value = await state();
     if (!value.configured || value.replacementImage) throw new Error('Secrets go only to a configured service with no update in progress');
+    if (keyHeld(value)) throw new HostingRefusal('DISCORD_KEY_UNKNOWN', {}, 'The recorded image may not start again: finish an update first');
     // The prompts were derived from the checkout's release file: it must be the file the running release was recorded with.
     if (releaseSettings !== value.settingsDigest) throw new HostingRefusal('RELEASE_SETTINGS_CHANGED', {}, 'The release settings file is not the running release\'s');
     if (discordKeyStep) requireDiscordKeyStep(value);
@@ -467,15 +476,13 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     }
     await resources.setAppSecrets(secrets, { discordKey });
     if (await ready(value, 'app', value.image, 'start', 'app', recordedLaunch(value)) !== origin) throw new Error('Service address changed');
-    if (discordKeyStep) {
-      value.discordKey = { ...value.discordKey, state: 'set' };
-      await record.write(value);
-    }
-    return { origin, set: Object.keys(secrets).sort() };
+    // The process from before the key has the same image and may be the one that answered, so a healthy answer does not finish the key's step:
+    // it stays 'started' until the start that received the key says so itself (plan/own-app-release.md, not built yet).
+    return { origin, set: Object.keys(secrets).sort(), ...(discordKeyStep ? { discordKey: 'started' } : {}) };
   }
 
   // An update stopped because its image found the Discord key, or never said whether it is there. This sends the environment again without the
-  // key, with the update's own image, which refuses it, as a new launch; the image before is never started here. Only that launch's own word
+  // key, with the update's own image, which refuses it, as a new launch; the image before is never started here. Only that launch's own answer
   // records the key as gone, and then update may be run again. Archil may merge an environment instead of replacing it: then the key is
   // still there, this says so, and nothing else happens.
   async function removeDiscordKey(secrets, { source, releaseSettings }) {
@@ -493,12 +500,12 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     await record.write(value);
     await resources.setAppSecrets(secrets, { keyless: value.replacementLaunch });
     const launch = { attempt: value.loginSwitch?.attempt, keyless: value.replacementLaunch };
-    const said = () => keySaid(value).catch(() => undefined);
-    const healthy = await ready(value, 'app', value.replacementImage, 'start', 'app', launch, async () => await said() !== undefined).then(() => true, () => false);
-    const word = await said() ?? (healthy ? 'absent' : undefined);
-    if (word !== 'absent') throw new HostingRefusal(word === 'present' ? 'DISCORD_KEY_PRESENT' : 'DISCORD_KEY_UNKNOWN', {}, 'The Discord key is not proven gone');
-    value.keyAbsence = 'absent';
-    await record.write(value);
+    let found = false;
+    await ready(value, 'app', value.replacementImage, 'start', 'app', launch, { heard: heardAbsent(value), stopped: async () => {
+      found = keyHeld(value) && await foundKey(value).catch(() => false);
+      return found || !keyHeld(value);
+    } }).catch(() => {});
+    if (keyHeld(value)) throw new HostingRefusal(found ? 'DISCORD_KEY_PRESENT' : 'DISCORD_KEY_UNKNOWN', {}, 'The Discord key is not proven gone');
     return { origin: endpoint(app), discordKey: 'absent', next: 'update' };
   }
 
@@ -566,10 +573,11 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (value.loginSwitch) await settleSwitch(value);
     const evidence = { droppedImage: value.replacementImage, source: value.replacementSource ?? null, appImage: app.imageId };
     resources.finishImage(false);
+    // A switch whose answer was lost may still be there, and the recorded image would take a key: that stays open until an update proves it.
+    if (keyHeld(value)) value.keyAbsence = 'unknown'; else delete value.keyAbsence;
     delete value.replacementImage;
     delete value.replacementSource;
     delete value.replacementLaunch;
-    delete value.keyAbsence;
     value.clearedPending = [...(Array.isArray(value.clearedPending) ? value.clearedPending : []), evidence];
     await record.write(value);
     return { cleared: evidence };

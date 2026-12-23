@@ -1465,7 +1465,7 @@ test('the plan says when a failed update starts nothing again, and plans the rem
 
 test('the Discord key has an action of its own, planned only for a recorded release that may have it', () => {
   const live = (env) => discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on', ...env });
-  const ready = { configured: true, image: 'i2', withoutDiscordKey: 'i2', namedReads: 'i2' };
+  const ready = { configured: true, image: 'i2', withoutDiscordKey: 'i2', namedReads: 'i2', livePass: { image: 'i2' } };
   const plan = (state, env = {}, action = 'discord-key') => hostingPlan({ action, cfg: live(env), state, recordFile: '/private/live.json', revision: 'fixture' });
   assert.match(plan(ready).secrets, /DISCORD_CLIENT_SECRET, ARCHIE_DISCORD_KEY on /);
   assert.match(plan(ready).discordKey, /recorded image i2; refused if .* NO WAY BACK/);
@@ -1474,6 +1474,9 @@ test('the Discord key has an action of its own, planned only for a recorded rele
   assert.throws(() => plan({ ...ready, withoutDiscordKey: 'i1' }), early, 'another image was');
   assert.throws(() => plan(without(ready, 'namedReads')), early);
   assert.throws(() => plan({ ...ready, namedReads: 'i1' }), early);
+  assert.throws(() => plan(without(ready, 'livePass')), early, 'no code records a pass yet, so live the step is closed');
+  assert.throws(() => plan({ ...ready, livePass: { image: 'i1' } }), early);
+  for (const action of ['discord-key', 'secrets']) assert.throws(() => plan({ ...ready, keyAbsence: 'unknown' }, {}, action), { reason: 'DISCORD_KEY_UNKNOWN' });
   assert.throws(() => plan(ready, { ARCHIE_OWN_APPS: 'off' }), early);
   assert.throws(() => plan(ready, { ARCHIE_SEPARATE_USERS: 'off' }), early);
   assert.throws(() => plan({ ...ready, replacementImage: 'i3' }), /no update in progress/);

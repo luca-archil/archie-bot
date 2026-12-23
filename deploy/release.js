@@ -1,6 +1,7 @@
 // Node opens its debugger on SIGUSR1, and through it any program of the same user could read this process's memory, the admin login
 // included. A listener of our own replaces that; it is set before anything else runs.
 process.on('SIGUSR1', () => {});
+import { createServer } from 'node:http';
 // Identifies the running process independently of the provider's service metadata.
 // ARCHIE_RELEASE_PREP is only ever set by this file, for the one step that runs as the worker's user (see below).
 const prep = process.env.ARCHIE_RELEASE_PREP !== undefined;
@@ -15,9 +16,17 @@ if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry
 // Before anything else, the backup and migrations included: the key opens the users' own Discord apps and goes in by a step of its own, so
 // a start of the image step that finds it, even empty, does nothing. The operator waits for this line with its launch id.
 if (keyless && process.env.ARCHIE_DISCORD_KEY !== undefined) throw await stoppedEarly(`DISCORD_KEY_PRESENT ${keyless}`);
-// The same answer when there is none, also before anything that can fail: only with it may a failed update start the image before this one,
-// which would take the key (archil.js fallBack).
-if (keyless) await sayEarly(`start: no Discord key (DISCORD_KEY_ABSENT ${keyless})`);
+// When there is none, this process says so itself on the service's own address, from here until the programs' launcher takes the port over.
+// Only with that answer may a failed update start the image before this one, which would take the key (archil.js fallBack). The day log
+// can't say it: what programs print goes there too. Nothing else is answered: a closed connection, as before anything listened.
+const early = keyless ? createServer((req, res) => {
+  if (req.method !== 'GET' || req.url !== '/healthz') { req.socket.destroy(); return; }
+  res.writeHead(503, { 'content-type': 'application/json', connection: 'close', ...sayings() });
+  res.end('{"ok":false}');
+}).on('error', () => console.error('start: no early answer')).listen(Number(process.env.PORT || 8080), '0.0.0.0').unref() : undefined;
+function sayings() {
+  return { 'x-archie-release': release, ...(keyless ? { 'x-archie-launch': keyless, 'x-archie-discord-key': 'absent' } : {}) };
+}
 // The release's own settings (deploy/live-settings.json, in the image), before anything reads the environment. A start with no file, a
 // file that is not complete and valid, or a probe stops; only a rehearsal that says ARCHIE_SETTINGS=env keeps its own environment.
 if (!prep && entry === 'start') {
@@ -29,13 +38,10 @@ if (!prep && entry === 'start') {
 // Returns the error to stop with. It has no cause on purpose: Node prints one, and it can name a path.
 async function stoppedEarly(why) {
   const line = `start: stopped before serving (${why})`;
-  await sayEarly(line);
-  return new Error(line);
-}
-async function sayEarly(line) {
   console.error(line);
   const { earlyLine } = await import('./disk-log.js');
   if (!await earlyLine(process.env.ARCHIE_LOG_DIR, line)) console.error('start: that line is not in the day log');
+  return new Error(line);
 }
 // The image starts as root. With separate users the disks get their owners and modes now, and the backup and migrations run
 // as the worker's user (they need the data disk and the database, nothing else); the launcher then starts the three
@@ -181,13 +187,13 @@ if (entry === 'start') {
     if (prep) await printed(); // why it stopped is what the day log needs most
     throw error;
   }
+  if (early?.listening) await new Promise((resolve) => { early.close(resolve); early.closeAllConnections(); });
   const service = start({ logins });
   for (const name of Object.keys(logins)) delete logins[name]; // each program has its own now; nothing here needs them
   service.server.prependListener('request', (req, res) => {
     if (req.url !== '/healthz') return;
-    res.setHeader('x-archie-release', release);
-    // This process checked it above, and its answer is its own: no program is asked, and none can write it.
-    if (keyless) { res.setHeader('x-archie-launch', keyless); res.setHeader('x-archie-discord-key', 'absent'); }
+    // This process checked the key above, and its answer is its own: no program is asked, and none can write it.
+    for (const [name, value] of Object.entries(sayings())) res.setHeader(name, value);
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, service.stop);
   process.exitCode = await service.done;

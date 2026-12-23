@@ -93,14 +93,25 @@ export function requireDiscordKeyStep(state) {
   if (!state.image || (state.discordKey === undefined && state.withoutDiscordKey !== state.image)) {
     throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'The running image was not accepted without the Discord key');
   }
+  // The live grants and isolation pass (plan/own-app-release.md): nothing records one yet, so the key can't go in. Its own code comes with
+  // the check that the start which received the key says so; until then this is what keeps the step closed.
+  if (state.discordKey === undefined && !(state.livePass && state.livePass.image === state.image && state.livePass.settingsDigest === state.settingsDigest)) {
+    throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'No live grants and isolation pass is recorded for the running image');
+  }
   if (state.namedReads !== state.image) throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'The running image is not recorded as reading the gateway tables by name');
 }
+/**
+ * Whether the recorded image must not start, because it would take a Discord key that may be there: this update's launch has not said that
+ * there is none, or the record of a live update does not say either way. An image accepted without the key refuses it itself.
+ */
+export const keyHeld = (state) => state.keyAbsence === 'unknown' || (state.keyAbsence === undefined && Boolean(state.replacementImage)
+  && state.rehearsalMarker !== true && state.discordKey === undefined && state.keylessLaunch === undefined);
 /**
  * discord-key-remove works only on an update that stopped with its launch's word on the Discord key missing or bad (archil.js fallBack),
  * and only with that update's own image, which refuses the key.
  */
 export function requireKeyRemoval(state, source) {
-  if (!state.configured || state.pending || !state.replacementImage || state.keyAbsence !== 'unknown' || state.replacementSource !== source) {
+  if (!state.configured || state.pending || !state.replacementImage || !keyHeld(state) || state.replacementSource !== source) {
     throw new HostingRefusal('PENDING_OPERATION', {}, 'No update of this image is stopped over the Discord key');
   }
 }
@@ -359,7 +370,7 @@ export function fallbackLogins(state) {
 }
 
 // Whether a failed update may only go back once the new image's launch has said that it has no Discord key: the image before would take one.
-const keyHoldsFallback = (state, cfg) => state.keyAbsence === 'unknown' || (state.keyAbsence === undefined && state.replacementLaunch === undefined
+const keyHoldsFallback = (state, cfg) => keyHeld(state) || (state.keyAbsence === undefined
   && cfg.releaseRevision !== undefined && state.discordKey === undefined && state.keylessLaunch === undefined);
 const KEY_HOLD = 'ONLY IF THE NEW IMAGE\'S OWN LAUNCH HAS SAID THAT IT HAS NO DISCORD KEY. If it finds the key, or never says, NOTHING STARTS AGAIN AND ARCHIE STAYS DOWN until a signed discord-key-remove, or an update run again, proves that there is none. ';
 
@@ -389,6 +400,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   if (['secrets', 'discord-key'].includes(action) && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
     throw new Error('Secrets go only to a configured live service with no update in progress');
   }
+  if (['secrets', 'discord-key'].includes(action) && keyHeld(state)) throw new HostingRefusal('DISCORD_KEY_UNKNOWN', {}, 'The recorded image may not start again: finish an update first');
   if (action === 'discord-key') {
     if (cfg.env.ARCHIE_OWN_APPS !== 'on' || cfg.env.ARCHIE_SEPARATE_USERS !== 'on') {
       throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'The Discord key needs a release with separate users and own Discord apps on');
