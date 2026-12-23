@@ -185,6 +185,14 @@ test('hosting settings only admit pool limits that the service can start with', 
   }
 });
 
+test("hosting settings take the machine's size in MB only, so a rehearsal can try pictures", () => {
+  const settings = (size) => JSON.stringify({ ...FIXTURE, env: { ...FIXTURE.env, ARCHIE_MACHINE_MB: size } });
+  for (const size of ['1000', '8192', '999999']) assert.equal(serviceEnv(parseHostingSettings(settings(size))).ARCHIE_MACHINE_MB, size);
+  for (const size of ['', '8', '999', '08192', '8192.0', '8192 ', '8GB', '-8192', '8e3', '8589934592', 8192]) {
+    assert.throws(() => parseHostingSettings(settings(size)), /Invalid private hosting settings/, `size ${size}`);
+  }
+});
+
 test('the settings and plan keep operator and runtime credentials separate and redact invalid input', async () => {
   assert.deepEqual(parseHostingSettings(JSON.stringify(FIXTURE)), FIXTURE);
   const prefixed = { ...FIXTURE, apiKey: `key-${FIXTURE.apiKey}`, runtimeApiKey: `key-${FIXTURE.runtimeApiKey}` };
@@ -915,7 +923,7 @@ test('separate users: a record keeps the choice it was made with, so neither set
 test('secrets: the update leaves separate users to the release file: off there sends no name, on there sends on', async () => {
   for (const [value, expected] of [['off', undefined], ['on', 'on']]) {
     const file = JSON.stringify({ version: 1, revision: 1, env: { SLACK_APP_ID: 'A0FIXTURE1', SLACK_TEAM_ID: 'T0FIXTURE1', SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '',
-      ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_DB_POOL_MAX: '5', ARCHIE_SEPARATE_USERS: value, ARCHIE_OWN_APPS: 'off' } });
+      ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_DB_POOL_MAX: '5', ARCHIE_SEPARATE_USERS: value, ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '' } });
     const cfg = withReleaseSettings({ ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'), env: {} }, file);
     const f = fixture(cfg);
     await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });

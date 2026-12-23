@@ -11,13 +11,15 @@ const LIVE_NAMES = Object.freeze({
 // The plain settings a release file carries (deploy/live-settings.js): never secrets, never people lists.
 export const SETTING_NAMES = Object.freeze([
   'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SEPARATE_USERS', 'ARCHIE_OWN_APPS',
+  'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SEPARATE_USERS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB',
 ]);
 const SERVICE_ENV = new Set([
   'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SETTINGS', 'ARCHIE_OWN_APPS',
+  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SETTINGS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB',
 ]);
+/** The size of the machine the service has to itself, in MB (apps/web/src/avatar.js: pictures are taken only when it is named and true). A size in GB or bytes is refused. */
+export const validMachineSize = (value) => /^[1-9]\d{3,5}$/.test(value);
 // Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
 // may already use this archie: the plan shows the list, so approving it is approving who gets tools.
 const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
@@ -232,6 +234,7 @@ export function parseHostingSettings(raw) {
         // The isolation and slack-coloc probes (deploy/probe-*.js) run on a test rehearsal only; live never accepts it.
         || (cfg.env?.ARCHIE_PROBE !== undefined && (cfg.mode !== 'test' || !['isolation', 'slack-coloc'].includes(cfg.env.ARCHIE_PROBE) || cfg.healthOnly))
         || (cfg.env.ARCHIE_DB_POOL_MAX !== undefined && !validPoolSize(cfg.env.ARCHIE_DB_POOL_MAX))
+        || (cfg.env.ARCHIE_MACHINE_MB !== undefined && !validMachineSize(cfg.env.ARCHIE_MACHINE_MB))
         // ARCHIE_SETTINGS=env tells a test rehearsal to take its settings from the environment, not the image's file: never live.
         || (cfg.env?.ARCHIE_SETTINGS !== undefined && (cfg.mode !== 'test' || cfg.env.ARCHIE_SETTINGS !== 'env'))
         || toolsPeopleProblem(cfg.env) || discordSettingsProblem(cfg.env)

@@ -11,6 +11,7 @@
     "ARCHIE_GATE_PASSED_IMAGE_ID": "521871a2339c050c85b6fc95cd1bdc3105fafa11d2a990c8cd485d5ee06c9f3d",
     "ARCHIE_DB_POOL_MAX": "10",
     "ARCHIE_SEPARATE_USERS": "off",
-    "ARCHIE_OWN_APPS": "off"
+    "ARCHIE_OWN_APPS": "off",
+    "ARCHIE_MACHINE_MB": ""
   }
 }
