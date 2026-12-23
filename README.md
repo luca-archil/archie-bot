@@ -46,6 +46,7 @@ separate `archie_test` database, and smoke-tests the migrate CLI on a clean one.
 ## CI
 
 `.github/workflows/ci.yml` runs lint, the tests on a Postgres 16 service, and `scripts/migrate-smoke.sh`.
+The tests are split over several machines that run at once; `TEST_SHARD=1/5 npm test` runs one machine's part.
 
 ## Migrations
 
