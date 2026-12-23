@@ -228,10 +228,11 @@ jobs:
           release=$(printf 'c%.0s' {1..64}); earlier=none
           sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
           # The last start has no Discord key: the operator can't read the environment, so the marker of the same release must say so anew.
-          for run in off:present on:present off:absent; do
-            users=${run%:*}; said=${run#*:}; key=(); [ $said = absent ] || key=(-e ARCHIE_DISCORD_KEY)
-            echo "separate users $users, Discord key $said"
-            docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY "${key[@]}" -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users \
+          # The one before it is how a release with own Discord apps first starts: apps on, separate users, and no key yet.
+          for run in off:present:off on:present:off on:absent:on off:absent:off; do
+            IFS=: read -r users said apps <<<"$run"; key=(); [ $said = absent ] || key=(-e ARCHIE_DISCORD_KEY)
+            echo "separate users $users, Discord key $said, own apps $apps"
+            docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY "${key[@]}" -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users -e ARCHIE_OWN_APPS=$apps \
               -e SLACK_APP_ID=A0TEST -e SLACK_TEAM_ID=T0TEST -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up \
               -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
               -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" >/dev/null
@@ -258,6 +259,8 @@ jobs:
               ! grep -q admin-fixture <<<"$given" || fail 'the admin login reached a program'
               own=$(sed -n 's/^ARCHIE_RUNTIME_LOGIN=//p' <<<"$given"); grep -qx "$own" <<<"$logins" || fail 'a program without a login of this launch'
               [ "$(grep -oE 'archie_(gateway|web|worker)_[0-9a-f]{16}' <<<"$given" | sort -u)" = "$own" ] || fail "a program was given another's login"
+              grep -qx "ARCHIE_OWN_APPS=$apps" <<<"$given" || fail "a program was not told that own apps are $apps"
+              [ $said = present ] || ! grep -q '^ARCHIE_DISCORD_KEY=' <<<"$given" || fail 'a program has a Discord key that nobody set'
               passwords+=$(sed -nE 's#^DATABASE_URL=[a-z]+://[^:]+:([^@]+)@.*#\1#p' <<<"$given")$'\n'
             done
             [ $programs = 3 ] || fail "$programs programs, not 3"
@@ -310,9 +313,11 @@ jobs:
             [ $looked = 1 ] || fail "a password was printed, or the logs could not be read ($looked)"
             grep -q 'statement: ' "$logs/db" || fail 'control: the server logs no statements'
             absent 'SCRAM-SHA-256' "$logs/db" || fail "a verifier is in the server's log"
+            # Without the key no Discord token file is made, own apps on or not.
+            [ $said = present ] || [ -z "$(sudo find "$disk" -name 'discord-keys.json*')" ] || fail 'a Discord token file without its key'
             docker stop -t 20 app >/dev/null; docker rm app >/dev/null
           done
-          echo 'ok: three programs on their own logins, separate users off, on and off again'
+          echo 'ok: three programs on their own logins, separate users off, on, on with own apps and no Discord key, and off again'
       - name: Save the tested image for the publishing job
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/')))
         run: docker save archie-host:check -o archie-host.tar
