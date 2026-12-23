@@ -1442,7 +1442,7 @@ test('the start command keeps the refusal of the Discord key through a secrets u
 });
 
 test('the plan says when a failed update starts nothing again, and plans the removal only for the update that stopped so', () => {
-  const settings = { releaseSettings: 'a'.repeat(64), releaseRevision: 2 };
+  const settings = { releaseSettings: 'a'.repeat(64), releaseRevision: 2, backupKey: randomBytes(32).toString('base64') };
   const live = (more) => ({ ...discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' }), ...settings, migrationPolicy: 'backward-compatible', ...more });
   const plan = (action, state, cfg = live()) => hostingPlan({ action, cfg, state, recordFile: '/private/live.json', revision: 'fixture' });
   const first = { configured: true, image: 'i1', source: 's1', programLogins: 'i1' };
