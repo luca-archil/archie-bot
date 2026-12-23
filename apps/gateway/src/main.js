@@ -1,5 +1,5 @@
-import { loadConfig, allowList, ownAppsOn, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
-import { connectRuntime, dbError, requireRuntimeLogin } from '@archie/db';
+import { loadConfig, accessChecks, ownAppsOn, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
+import { connectRuntime, createPeople, dbError, requireRuntimeLogin } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { openVault } from '@archie/web';
@@ -20,8 +20,9 @@ const { appId, teamId } = config.slack;
 // be the real value: a placeholder that is swapped on the way out can't work.
 // Each chat service that is set up. A new one is one line here.
 const surfaces = {};
+let may; // who may use archie: known once the database is, before anything is received
 if (appId && teamId && env.SLACK_SIGNING_SECRET && env.SLACK_BOT_TOKEN) {
-  surfaces.slack = createSlack({ appId, teamId, allowed: config.allowed, signingSecret: env.SLACK_SIGNING_SECRET, botToken: env.SLACK_BOT_TOKEN, log });
+  surfaces.slack = createSlack({ appId, teamId, allowed: (who) => may.allowed(who), signingSecret: env.SLACK_SIGNING_SECRET, botToken: env.SLACK_BOT_TOKEN, log });
 }
 if (config.discord.appId && config.discord.publicKey && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ ...config.discord, botToken: env.DISCORD_BOT_TOKEN, log });
 const any = Object.keys(surfaces).length > 0;
@@ -45,7 +46,8 @@ if (db && scopedLogins) await requireRuntimeLogin(db, 'gateway', runtimeLogin).c
   log('database login refused', dbError(err));
   process.exit(1);
 });
-const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), toolsAllowed: allowList(config.toolsPeople), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
+may = accessChecks(config, config.peopleInDatabase ? createPeople(db) : null);
+const route = any ? createRouter({ db, surfaces, ...may, people: config.peopleInDatabase, origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
 const server = createGateway(config, { surfaces, route, log });
 // Bots with their own Discord app: the gateway reads their tokens from the Discord vault (its own key), read only, and nowhere else.
 // Only when the release turns own apps on and drop.js has proved this program runs as its own user: otherwise no own app connects.
@@ -54,7 +56,7 @@ const ownApps = any && ownAppsOn(env);
 const copy = ownApps && env.ARCHIE_GATEWAY_DIR && env.ARCHIE_GATEWAY_KEY ? openProjection({ dir: `${env.ARCHIE_GATEWAY_DIR}/gateway-pub`, key: env.ARCHIE_GATEWAY_KEY }) : null;
 const discordVault = copy ? null : ownApps && env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY }) : null;
 const vault = copy ?? (discordVault && { get: (name) => discordVault.get(name) }); // read only: it can't write or delete
-const own = vault ? manageOwnApps({ db, vault, surfaces, route, log, allowed: allowList(config.allowed) }) : null;
+const own = vault ? manageOwnApps({ db, vault, surfaces, route, log, allowed: may.allowed }) : null;
 own?.tick();
 const stops = await Promise.all(Object.entries(surfaces).filter(([, s]) => s.listen)
   .map(([name, s]) => s.listen(listener(route, log), liveSession(db, `${name}:${config[name].appId}`))));
@@ -65,7 +67,7 @@ server.listen(config.gateway.port, config.host, () => {
   if (!surfaces.slack) console.log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID, SLACK_SIGNING_SECRET and SLACK_BOT_TOKEN');
   if (!surfaces.discord) console.log('Discord is off: set DISCORD_APP_ID, DISCORD_PUBLIC_KEY and DISCORD_BOT_TOKEN');
   if (any && !config.archil.ready) console.log(`archie isn't open yet: ${closedBecause(config.archil)}`);
-  if (any && !config.allowed.length) console.log('nobody can use archie: list people in ARCHIE_ALLOWED_PEOPLE, like slack:U0123ABC');
+  if (any && !config.peopleInDatabase && !config.allowed.length) console.log('nobody can use archie: list people in ARCHIE_ALLOWED_PEOPLE, like slack:U0123ABC');
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
   // Each stop also keeps where its connection was, for the process that comes next.

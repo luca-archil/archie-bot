@@ -27,6 +27,8 @@ ENV NODE_ENV=production
 LABEL org.archie.database-logins=program-attempt
 # The gateway's login reads only named tables and columns once this image has migrated (0028), and this image's gateway works with no more.
 LABEL org.archie.gateway-reads=named-columns
+# With the list of people in its start command this image goes by the one in the database (deploy/people-start.js).
+LABEL org.archie.people-list=database
 # Starts as root only so that, with ARCHIE_SEPARATE_USERS=on, the launcher can run the three programs as separate users and then give root up
 # (deploy/isolate.js). Without that setting it drops to the node user itself.
 USER root

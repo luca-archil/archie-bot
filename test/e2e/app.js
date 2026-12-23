@@ -35,8 +35,11 @@ const freePort = () => new Promise((resolve) => {
   const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
 });
 
-/** @param {{ people: string[] }} o  who may use archie, as slack:<id> or discord:<id> */
-export async function startWorld({ people, machines, env: more = {} }) {
+/**
+ * @param {{ people: string[], prepare?: (db: object, slack: object) => Promise<any> }} o
+ *   people: who may use archie, as slack:<id> or discord:<id>; prepare: what a release does in the database before the programs start
+ */
+export async function startWorld({ people, machines, env: more = {}, prepare }) {
   requireSealed();
   let watching = null; // see crashWhen
   const happened = () => watching?.();
@@ -52,6 +55,7 @@ export async function startWorld({ people, machines, env: more = {} }) {
   const archil = await startArchil({ base, happened });
   const providers = await startProviders(happened);
   const { slack, discord } = providers;
+  await prepare?.(db, slack);
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const secrets = { // none of these may show up in a log, an answer or a bot's disk

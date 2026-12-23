@@ -3,6 +3,7 @@
 // migration to its worst case, so the window covers that worst case plus a margin for the migration steps and boot.
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { peopleDigest } from './people-start.js';
 import { MIGRATION_WORST_CASE_MS } from './migrate-on-start.js';
 import { PRE_MIGRATION_WORST_CASE_MS } from './pre-migration-backup.js';
 import { LOGIN_WORST_CASE_MS } from './runtime-logins.js';
@@ -12,18 +13,20 @@ export const HEALTH_MARGIN_MS = 90_000;
 export const HEALTH_WINDOW_MS = PRE_MIGRATION_WORST_CASE_MS + MIGRATION_WORST_CASE_MS + LOGIN_WORST_CASE_MS + HEALTH_MARGIN_MS;
 
 // keyless: the launch id of an image step that must have no Discord key (archil.js update). The launcher that serves says both, in this answer.
+// people: the people part of the start command (people-start.js), once it has one: only a start with that very part counts.
 // heard: called when that launch says so in any answer, also one that is not healthy (yet).
 // stopped: asked now and then while there is no such answer; true ends the wait, because that start will never serve.
-export async function checkHealth(origin, build, { keyless, heard, stopped, fetchHealth = fetch, sleep = delay, now = Date.now, windowMs = HEALTH_WINDOW_MS } = {}) {
+export async function checkHealth(origin, build, { keyless, people, heard, stopped, fetchHealth = fetch, sleep = delay, now = Date.now, windowMs = HEALTH_WINDOW_MS } = {}) {
   const deadline = now() + windowMs;
   const absent = (headers) => headers.get('x-archie-launch') === keyless && headers.get('x-archie-discord-key') === 'absent';
   const says = (headers) => headers.get('x-archie-release') === build && (keyless === undefined || absent(headers));
+  const listed = (headers) => people === undefined || headers.get('x-archie-people') === peopleDigest(people);
   let tries = 0;
   do {
     try {
       const response = await fetchHealth(`${origin}/healthz`, { redirect: 'error', signal: AbortSignal.timeout(4000) });
       if (keyless !== undefined && says(response.headers)) await heard?.();
-      if (response.ok && says(response.headers) && (await response.json()).ok === true) return true;
+      if (response.ok && says(response.headers) && listed(response.headers) && (await response.json()).ok === true) return true;
     } catch { /* give the new service time to wake and migrate */ }
     if (stopped && ++tries % 5 === 0 && await stopped()) return false;
     await sleep(2000);

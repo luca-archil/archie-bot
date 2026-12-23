@@ -220,7 +220,9 @@ async function fixture(t) {
         await record.write(value);
       },
     }, maintenance, region: 'aws-us-west-2',
-    checkHealth: async (origin, expectedRelease, { keyless, stopped, heard } = {}) => {
+    checkHealth: async (origin, expectedRelease, { keyless, people, stopped, heard } = {}) => {
+      // The operator must wait for the very list in the start command (people-start.js), which only that start says it goes by.
+      assert.equal(people, services.get('svc-archie')?.command.find((part) => part.startsWith('people:')));
       const service = [...services.values()].find(({ hostname }) => `https://${hostname}` === origin);
       const serving = staleRelease && origin === 'https://archie.example.com' ? staleRelease : service.command[3];
       checks.push({ expectedRelease, serving });
@@ -994,7 +996,7 @@ test('the people action writes the floor before it sends the start, and never ta
   // Before the launch id of the image step, which stays last.
   assert.deepEqual(f.app().command, [...command.slice(0, -1), said, command.at(-1)]);
   f.healthy(undefined);
-  assert.deepEqual(await run(), { origin: 'https://archie.example.com', peopleList: 'started', owner: 'slack:UOWNER' });
+  assert.deepEqual(await run(), { origin: 'https://archie.example.com', peopleList: 'on', owner: 'slack:UOWNER' });
   // Run again it gives the list another owner.
   await run({ peopleOwner: 'discord:12345' });
   assert.deepEqual(await f.list(), { owner: 'discord:12345', workspace: '', app: '1'.repeat(18), image: image('b') });

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { CONSOLE_SECRETS, consoleHeld, hostingNames, isPeopleLaunch, keyless, liveSecretProblem, separateUsersEnv, serviceEnv } from './archil-plan.js';
+import { parsePeople } from './people-start.js';
+import { CONSOLE_SECRETS, consoleHeld, hostingNames, keyless, liveSecretProblem, separateUsersEnv, serviceEnv } from './archil-plan.js';
 import { HostingRefusal, refusal } from './hosting-reason.js';
 import { DISK_OWNER, writeDiskFile } from './disk-files.js';
 
@@ -17,7 +18,7 @@ const isAttempt = (value) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(
 const isKeyless = (value) => typeof value === 'string' && /^no-discord-key:[a-f0-9]{32}$/.test(value);
 const launchParts = (parts) => {
   const rest = parts.slice(isAttempt(parts[0]) ? 1 : 0);
-  return rest.slice(isPeopleLaunch(rest[0]) ? 1 : 0);
+  return rest.slice(parsePeople(rest[0]) ? 1 : 0);
 };
 const launchCommand = (command, entry) => Array.isArray(command)
   && (command.length === 4 || (entry === 'start' && launchParts(command.slice(4)).every((part, at) => at === 0 && isKeyless(part))))

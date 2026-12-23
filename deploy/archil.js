@@ -119,7 +119,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const build = revision(image, phase);
     const service = await getService(value, key);
     if (service.imageId !== image || service.command?.join(' ') !== command(entry, build, launch).join(' ')
-      || !await checkHealth(endpoint(service), build, { keyless: launch.keyless, stopped, heard, ...(windowMs ? { windowMs } : {}) })) {
+      || !await checkHealth(endpoint(service), build, { keyless: launch.keyless, people: launch.people, stopped, heard, ...(windowMs ? { windowMs } : {}) })) {
       throw new Error('Expected revision did not become healthy');
     }
     return endpoint(service);
@@ -468,8 +468,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       throw new HostingRefusal('READY_TIMEOUT', { cause: error }, 'The start that goes by the list did not become healthy');
     }
     if (address !== origin) throw new HostingRefusal('ADDRESS', {}, 'Service address changed');
-    // Not yet "on": the start before this one has the same release and may be the one that answered. The programs will say it themselves.
-    return { origin, peopleList: 'started', owner: target.owner };
+    return { origin, peopleList: 'on', owner: target.owner };
   }
 
   /** A file of the data disk, or null when there is none. */

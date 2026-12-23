@@ -13,7 +13,7 @@ const strict = process.argv.includes('--strict');
 const shard = process.env.E2E_SHARD ? /^([1-9]\d*)\/([1-9]\d*)$/.exec(process.env.E2E_SHARD)?.slice(1).map(Number) : [1, 1];
 if (!shard || shard[0] > shard[1]) { console.error('e2e: E2E_SHARD must look like 1/3'); process.exit(1); }
 // The longest file is first, with short ones where its machine's turn comes round.
-const files = ['story.test.js', 'delete-account.test.js', 'reactions.test.js', 'guards.test.js', 'sign-in-link.test.js']
+const files = ['story.test.js', 'delete-account.test.js', 'reactions.test.js', 'guards.test.js', 'people.test.js', 'sign-in-link.test.js']
   // Personas are played once the persona code is here: until then, with --strict, their WAITING would fail every run on main.
   .concat(missing(['P']).length ? [] : ['persona.test.js'])
   .concat(missing(['DA']).length ? [] : ['discord-app.test.js', 'own-apps-off.test.js'])

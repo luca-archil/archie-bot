@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { parsePeople } from './people-start.js';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { validPoolSize } from '@archie/db';
@@ -204,8 +205,6 @@ export const separateUsersEnv = ({ mode, separateUsers }) => (mode === 'test' &&
 export const REHEARSED_FAILURES = Object.freeze(['after-ready', 'cleanup-unreachable']);
 // The same accounts as people_propose in the database takes.
 const OWNER = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
-// owner:workspace:app, as a start's command has them.
-const PEOPLE_TARGET = /^(slack:[UW][A-Z0-9]{1,30}:T[A-Z0-9]{7,14}:A[A-Z0-9]{7,14}|discord:[0-9]{5,20}::[0-9]{17,20})$/;
 const FIELDS = new Set(['rehearseFailure', 'separateUsers', 'apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy', 'peopleOwner']);
 const text = (v) => typeof v === 'string' && v.length > 0 && v === v.trim() && !/[\r\n\0]/.test(v);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -419,7 +418,7 @@ function peopleTarget(cfg) {
   const { SLACK_TEAM_ID, SLACK_APP_ID, DISCORD_APP_ID } = cfg.env ?? {};
   const target = !cfg.peopleOwner ? {} : cfg.peopleOwner.startsWith('slack:')
     ? { owner: cfg.peopleOwner, workspace: SLACK_TEAM_ID, app: SLACK_APP_ID } : { owner: cfg.peopleOwner, workspace: '', app: DISCORD_APP_ID };
-  if (!PEOPLE_TARGET.test([target.owner, target.workspace, target.app].join(':'))) {
+  if (!parsePeople(['people', '0'.repeat(64), target.owner, target.workspace, target.app].join(':'))) {
     throw new HostingRefusal('PEOPLE_OWNER', {}, 'The settings must name the owner of the list of people, and the release their workspace and app');
   }
   return target;
@@ -459,10 +458,9 @@ export function peopleLaunch(state) {
   if (state.peopleList === undefined) return undefined;
   const { owner, workspace, app } = state.peopleList;
   const part = ['people', peopleGeneration(state, state), owner, workspace, app].join(':');
-  if (!isPeopleLaunch(part)) throw new HostingRefusal('RECORD_MISMATCH', {}, 'The recorded list of people is not whole');
+  if (!parsePeople(part)) throw new HostingRefusal('RECORD_MISMATCH', {}, 'The recorded list of people is not whole');
   return part;
 }
-export const isPeopleLaunch = (part) => typeof part === 'string' && /^people:[a-f0-9]{64}:/.test(part) && PEOPLE_TARGET.test(part.slice(72));
 
 /**
  * Which restore the list of people belongs to. The database keeps the one its owner confirmed the list under, and holds the list when a
