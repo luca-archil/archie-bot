@@ -12,7 +12,7 @@ const doc = (env, revision = 1) => ({ version: 1, revision, env });
 const file = (env) => JSON.stringify(doc(env));
 const read = (env) => () => file(env);
 const good = { SLACK_APP_ID: 'A01ABCDEFGH', SLACK_TEAM_ID: 'T01ABCDEFGH',
-  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off' };
+  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off' };
 
 test('the example release settings file is complete and valid; main ships no live file of its own', () => {
   const settings = JSON.parse(readFileSync(new URL('../live-settings.example.json', import.meta.url), 'utf8'));
@@ -176,4 +176,18 @@ test('the start records the hash of the file it read, and nothing from the envir
   const out = withLiveSettings({ ARCHIE_RELEASE_SETTINGS: 'f'.repeat(64) }, { read: () => text });
   assert.equal(out.ARCHIE_RELEASE_SETTINGS, createHash('sha256').update(text).digest('hex'));
   assert.equal(withLiveSettings({ ARCHIE_SETTINGS: 'env' }, { read: () => text }).ARCHIE_RELEASE_SETTINGS, undefined, 'a rehearsal records env');
+});
+
+test('release settings: own Discord apps are named in every file, on or off, and on only with separate users', () => {
+  const without = { ...good };
+  delete without.ARCHIE_OWN_APPS;
+  assert.equal(liveSettingsProblem(doc(without)), 'ARCHIE_OWN_APPS', 'a file must say');
+  for (const value of ['', 'yes', 'ON']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: value })), 'ARCHIE_OWN_APPS');
+  assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_OWN_APPS: 'on' })), 'ARCHIE_OWN_APPS', 'not without separate users');
+  const both = { ...good, DISCORD_APP_ID: '1'.repeat(18), DISCORD_PUBLIC_KEY: 'a'.repeat(64), ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' };
+  assert.equal(liveSettingsProblem(doc({ ...both, DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '' })), 'ARCHIE_OWN_APPS', 'not without Discord: its key would never be asked for');
+  assert.equal(withLiveSettings({}, { read: read(both) }).ARCHIE_OWN_APPS, 'on');
+  // The way back: separate users stay on, own apps go off, whatever the service's environment says.
+  const back = withLiveSettings({ ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' }, { read: read({ ...both, ARCHIE_OWN_APPS: 'off' }) });
+  assert.deepEqual([back.ARCHIE_SEPARATE_USERS, back.ARCHIE_OWN_APPS], ['on', 'off']);
 });

@@ -69,6 +69,7 @@ export async function startWorld({ people, machines, env: more = {} }) {
     ARCHIE_WATCH_PEOPLE: 'all', // stand-in page requests run under the normal invite list
     ARCHIE_VAULT_KEY: secrets.vault, ARCHIE_VAULT_FILE: path.join(base, 'vault.json'),
     ARCHIE_E2E_FAKE_ISOLATION: 'yes', // stands in for the proof that separate system users are in place; the launcher accepts it only outside production
+    ARCHIE_OWN_APPS: 'on',
     ARCHIE_DISCORD_KEY: secrets.discordVault, ARCHIE_DISCORD_FILE: path.join(base, 'discord-vault.json'), // the vault of the bots' own Discord apps
     NODE_OPTIONS: `--import=${PRELOAD}?${new URLSearchParams({ providers: providers.url, archil: archil.url })}`,
     ...more, // what one file switches on that the others don't (ARCHIE_RELAY, for the tool relay)
@@ -84,8 +85,12 @@ export async function startWorld({ people, machines, env: more = {} }) {
   const world = {
     base, db, archil, slack, discord, providers, origin, secrets,
     get log() { return log; },
-    /** @param {string[]} [invited]  who may use archie from now on, if not the same people */
-    async start(invited = people) {
+    /**
+     * @param {string[]} [invited]  who may use archie from now on, if not the same people
+     * @param {Record<string, string>} [settings]  what this release sets differently, from now on
+     */
+    async start(invited = people, settings = {}) {
+      Object.assign(env, settings);
       env.ARCHIE_ALLOWED_PEOPLE = env.ARCHIE_TOOLS_PEOPLE = invited.join(',');
       child = spawn(process.execPath, [path.join(REPO, 'deploy/start.js')], { cwd: REPO, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
       for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { log += d; });
