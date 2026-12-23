@@ -170,10 +170,16 @@ async function fixture(t) {
   logins.holdMigrations = async () => {
     if (loginFail.hold) throw Object.assign(new Error('stand-in'), { code: loginFail.hold });
     lock.held = true;
+    const from = pass.waits;
     let looks = 0; // the first is the one right before sending
     lock.events.push('held');
     return {
-      held: async () => { if (loginFail.lost || (looks++ && loginFail.looks && (loginFail.looks === true || loginFail.looks-- > 0))) throw new Error('stand-in'); },
+      held: async () => {
+        const asked = pass.waits - from;
+        if (looks && loginFail.lostAt) pass.waits += 1800; // the answer is for when it was asked
+        if (asked >= loginFail.lostAt) throw new Error('stand-in');
+        if (loginFail.lost || (looks++ && loginFail.looks && (loginFail.looks === true || loginFail.looks-- > 0))) throw new Error('stand-in');
+      },
       release: async () => { lock.held = false; lock.events.push(`released after ${pass.waits / 1000} s, ${updates.length} sent`); },
     };
   };
@@ -1467,6 +1473,14 @@ test('release-1-return keeps every start from migrating until the stopped one is
   once.f.loginFail.looks = 1;
   assert.equal((await once.back()).restored, once.one);
   assert.equal((await once.f.record.read()).release1Return.fenced, true);
+
+  // Lost right before the deadline, while the look before it is still being answered (Red Team, Dec 23).
+  for (const [at, reason] of [[94_000, 'RETURN_UNFENCED'], [90_000, 'RETURN_UNFENCED'], [200_000, undefined]]) {
+    const edge = await release2Stopped(t);
+    edge.f.loginFail.lostAt = at;
+    if (reason) await assert.rejects(edge.back(), { reason }, String(at)); else await edge.back();
+    assert.equal((await edge.f.record.read()).release1Return.fenced, reason ? undefined : true);
+  }
 
   // Migrated all the same, after the lock was lost: release 1 runs and is recorded, and the action says so.
   const late = await release2Stopped(t);

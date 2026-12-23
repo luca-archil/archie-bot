@@ -80,7 +80,7 @@ const imageRef = (source) => {
 const readsDatabase = (origin) => fetch(`${origin}/avatar/${randomBytes(16).toString('hex')}.png`, { redirect: 'error', signal: AbortSignal.timeout(10_000) }).then((res) => res.body?.cancel(), () => {});
 
 export function createArchilDeployment({ resources, record, maintenance, checkHealth, region, checkFloor = checkImageFloor, logins = createSwitchLogins(), wakeWeb = readsDatabase, hold = async () => {},
-  readPass = readIsolation, keyWait = { windowMs: HEALTH_WINDOW_MS, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), now: Date.now } }) {
+  readPass = readIsolation, keyWait = { windowMs: HEALTH_WINDOW_MS, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), now: () => performance.now() } }) {
   async function state() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
@@ -709,10 +709,11 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
         }
       } finally {
         // Held for the whole time, whatever Archil answered. A look that fails says nothing sure: the server may still hold the lock for this
-        // session, so only the deadline ends it. A lock can't be lost and come back in one session, so the last look speaks for all the time before it.
+        // session, so only the deadline ends it. A lock can't be lost and come back in one session, so one look that starts after the deadline speaks for all of it.
         const until = keyWait.now() + RELEASE_1_RETURN.holdMs;
-        let fenced = false;
-        while (sent && keyWait.now() < until) { await keyWait.sleep(5000); fenced = await lock.held().then(() => true, () => false); }
+        const look = () => lock.held().then(() => true, () => false);
+        while (sent && keyWait.now() < until) { await keyWait.sleep(5000); if (keyWait.now() < until) await look(); } // keeps the connection in use
+        const fenced = sent && await look();
         await lock.release().catch(() => {});
         // Not recorded counts as not known, also for a later run that only waits for release 1's health.
         if (fenced) { value.release1Return.fenced = true; await record.write(value).catch(() => { delete value.release1Return.fenced; }); }
