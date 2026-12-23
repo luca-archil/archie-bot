@@ -158,13 +158,14 @@ async function fixture(t) {
   }]));
   // What only an own Discord app's step asks: the stored rows, the logins' rights, and what the running start says (isolation-pass.js).
   logins.ownApps = async () => { loginCalls.push({ name: 'ownApps', builds: calls.filter((c) => c === 'build').length }); if (loginFail.ownApps) throw new Error('stand-in'); return pass.stored; };
+  logins.applied = async () => { if (loginFail.applied) throw new Error('stand-in'); return pass.applied; };
   logins.rights = async (given) => {
     loginCalls.push({ name: 'rights', ...given });
     pass.duringRights?.();
     if (loginFail.rights) throw Object.assign(new Error('stand-in'), { code: loginFail.rights, service: 'gateway', part: 'column' });
     return pass.place ?? place;
   };
-  const pass = { starts: 1, key: 'absent', stored: false, reads: 0, slow: 0, waits: 0 };
+  const pass = { applied: Array.from({ length: 26 }, (_, i) => String(i + 1).padStart(4, '0')), starts: 1, key: 'absent', stored: false, reads: 0, slow: 0, waits: 0 };
   const startupOf = (n) => String(n % 10).repeat(32);
   const holds = [];
   let refuseWrite;
@@ -1300,6 +1301,7 @@ async function release2Stopped(t, { to = RELEASE_1_RETURN.to, from = RELEASE_1_R
   const stops = (n = 25) => Array.from({ length: n }, (_, i) => `2026-12-23T07:08:${String(i).padStart(2, '0')}.000Z ${STOP}\n`).join('');
   f.markers.set(day, `2026-12-23T06:50:00.000Z worker: something of release 1\n${stops()}`);
   f.updates.length = 0;
+  f.services.get('svc-archie').updatedAt = new Date('2026-12-23T06:54:31.061916Z'); // as Archil gave it
   const back = (more) => f.make().returnToRelease1({ source: two, releaseSettings: 'a'.repeat(64), ...more });
   const refused = async (reason, what) => {
     const kept = await f.record.read();
@@ -1333,6 +1335,7 @@ test('release-1-return sends nothing when any of its evidence is missing', async
   await withLog(undefined, 'RETURN_EVIDENCE', 'no day log');
   await withLog(stops(19), 'RETURN_EVIDENCE', 'too few stops');
   await withLog(`${log}2026-12-23T07:12:00.000Z worker: a program runs\n`, 'RETURN_EVIDENCE', 'something came after');
+  await withLog(log.replaceAll('T07:08', 'T06:54'), 'RETURN_EVIDENCE', 'stops from before that update');
   await withLog(log.replaceAll('root: ERROR', 'root: EPERM'), 'RETURN_EVIDENCE', 'another stop');
   await withLog(`x start: release ${release.slice(0, 16)} starting\n${log}`, 'RETURN_EVIDENCE', 'it got past the disk step once');
   await withLog(`x start: stopped before serving (DISCORD_KEY_PRESENT ${replacementLaunch})\n${log}`, 'DISCORD_KEY_PRESENT', 'the key was found');
@@ -1347,9 +1350,25 @@ test('release-1-return sends nothing when any of its evidence is missing', async
   f.loginFail.ownApps = true;
   await refused('DB_CONNECT');
   delete f.loginFail.ownApps;
+  f.loginFail.applied = true;
+  await refused('DB_CONNECT', 'no ledger');
+  delete f.loginFail.applied;
+  const { applied } = f.pass;
+  for (const other of [[], applied.slice(0, 25), applied.filter((v) => v !== '0014'), [...applied, '0027'], [...applied.slice(0, 25), '0027']]) {
+    f.pass.applied = other;
+    await refused('RETURN_EVIDENCE', `migrations ${other.length}`);
+  }
+  f.pass.applied = applied;
+  // Any later write to the service, an environment too, gives it another time.
+  const { updatedAt } = app();
+  for (const other of [new Date(updatedAt.getTime() + 1), new Date(updatedAt.getTime() - 1), new Date(NaN), undefined]) {
+    app().updatedAt = other;
+    await refused('RETURN_EVIDENCE', `written at ${other}`);
+  }
+  app().updatedAt = updatedAt;
   // The service must have exactly the recorded launch's command: only that one looks for the key first.
   const command = app().command;
-  for (const other of [command.slice(0, -1), [...command.slice(0, -1), `no-discord-key:${'f'.repeat(32)}`]]) {
+  for (const other of [command.slice(0, -1), [...command.slice(0, -1), `no-discord-key:${'f'.repeat(32)}`], [command.join(' ')]]) {
     app().command = other;
     await refused('PENDING_OPERATION', 'another launch');
   }
@@ -1386,11 +1405,14 @@ test('release-1-return can be run again after a refused switch, an unhealthy sta
   await held();
   assert.equal(app().imageId, one);
   f.markers.set(day, `${f.markers.get(day)}2026-12-23T08:00:00.000Z start: release 1 lines\n`);
+  app().updatedAt = new Date();
+  f.updates.length = 0;
   f.healthy(one);
   f.failWrites((value) => !value.replacementImage);
   await assert.rejects(back(), /record write/);
   await held();
   f.failWrites(undefined);
   assert.equal((await back()).restored, one);
+  assert.deepEqual(f.updates, [], 'release 1 was there already: nothing is sent again');
   assert.equal((await f.record.read()).keyAbsence, undefined);
 });

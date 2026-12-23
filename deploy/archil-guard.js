@@ -336,8 +336,8 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     async getService(slot, id) {
       const item = await service(slot);
       required(item.id === id);
-      const { name, hostname, status, imageId, command } = item;
-      return { id, name, hostname, status, imageId, command };
+      const { name, hostname, status, imageId, command, updatedAt } = item;
+      return { id, name, hostname, status, imageId, command, updatedAt };
     },
   });
 
