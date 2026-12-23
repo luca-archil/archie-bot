@@ -26,7 +26,7 @@ export async function runProbe({ env, log }) {
   const results = [];
   const check = (name, ok) => { results.push(!!ok); log(`probe: ${ok ? 'PASS' : 'FAIL'} ${name}`); return !!ok; };
   if (process.getuid?.() !== 0) { check('started as root', false); return false; }
-  if (!env.ARCHIE_VAULT_FILE || !env.ARCHIE_DISCORD_FILE) { check('the data disk paths are set', false); return false; }
+  if (!env.ARCHIE_VAULT_FILE) { check('the data disk paths are set', false); return false; }
   const dir = join(dirname(env.ARCHIE_VAULT_FILE), `archie-probe-${randomBytes(4).toString('hex')}`);
   const vault = join(dir, 'vault.json');
   const discord = join(dir, 'discord-keys.json');

@@ -38,6 +38,8 @@ const step = async (reason, run) => {
 export function createHostingGuard({ archil, postgres, diskControl, imageControl, record, cfg, fence }) {
   const names = hostingNames(cfg);
   const separate = separateUsersEnv(cfg);
+  // What create sends (archil.js): a practice run has no ARCHIE_DISCORD_FILE, as live has none.
+  const files = Object.entries(HEALTH_FILES).filter(([name]) => cfg.mode !== 'test' || name !== 'ARCHIE_DISCORD_FILE');
   // The app's environment has separate users exactly as these settings say: on, or no such name at all.
   const asChosen = (env) => env?.ARCHIE_SEPARATE_USERS === separate.ARCHIE_SEPARATE_USERS && ('ARCHIE_SEPARATE_USERS' in (env ?? {})) === ('ARCHIE_SEPARATE_USERS' in separate);
   const expected = (slot, kind) => {
@@ -195,10 +197,10 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   async function healthEnv(env, extra) {
     const names = Object.keys(env ?? {});
     if (!keyless(env, cfg)) return 'HEALTH_ENV_KEY';
-    if (!names.every((name) => ['DATABASE_URL', 'ARCHIE_SETTINGS', ...Object.keys(HEALTH_FILES), 'ARCHIE_SEPARATE_USERS', ...extra].includes(name))) return 'HEALTH_ENV_NAMES';
+    if (!names.every((name) => ['DATABASE_URL', 'ARCHIE_SETTINGS', ...files.map(([name]) => name), 'ARCHIE_SEPARATE_USERS', ...extra].includes(name))) return 'HEALTH_ENV_NAMES';
     // The marker is exactly the mode's: a rehearsal has it, a live service never does.
     if ((env.ARCHIE_SETTINGS === 'env') !== (cfg.mode === 'test') || (env.ARCHIE_SETTINGS !== undefined && env.ARCHIE_SETTINGS !== 'env')) return 'HEALTH_ENV_SETTINGS';
-    if (!Object.entries(HEALTH_FILES).every(([name, value]) => env[name] === value) || !asChosen(env)) return 'HEALTH_ENV_FILES';
+    if (!files.every(([name, value]) => env[name] === value) || !asChosen(env)) return 'HEALTH_ENV_FILES';
     const current = await step('DATABASE_CHECK', async () => (await database('database')).connectionString);
     return env.DATABASE_URL === current ? null : 'HEALTH_ENV_DATABASE_URL';
   }
