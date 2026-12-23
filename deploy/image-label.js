@@ -14,6 +14,10 @@ export const LOGINS_VALUE = 'program-attempt';
 // gateway asks for no more. Own Discord apps' tokens are only ever there with such an image running (archil-plan.js requireDiscordKeyStep).
 export const READS_LABEL = 'org.archie.gateway-reads';
 export const READS_VALUE = 'named-columns';
+// Will be set in the Dockerfile once the programs do it: this image goes by the list of people in the database. One without it goes by the
+// lists in the environment, where somebody the owner has removed since may still be (archil-plan.js requirePeopleFloor).
+export const PEOPLE_LABEL = 'org.archie.people-list';
+export const PEOPLE_VALUE = 'database';
 const MANIFESTS = [
   'application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
   'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json',
@@ -61,12 +65,16 @@ export async function checkImageSettings(cfg, options) {
       ? 'The selected image carries no release settings label (an image from before the release settings file)'
       : 'The selected image carries another release settings file than the plan\'s');
   }
-  requireFloor(labels);
+  requireFloor(labels, { people: cfg.peopleOwner !== undefined });
 }
 
-/** Refuse unless the image says that it gives each program its own database login, and that its gateway reads by name only. */
-export async function checkImageFloor(source, options) { requireFloor(await readImageLabels(source, options)); }
-function requireFloor(labels) {
+/**
+ * Refuse unless the image says that it gives each program its own database login, and that its gateway reads by name only.
+ * people: and that it goes by the list of people in the database.
+ */
+export async function checkImageFloor(source, { people = false, ...options } = {}) { requireFloor(await readImageLabels(source, options), { people }); }
+function requireFloor(labels, { people }) {
   if (labels[LOGINS_LABEL] !== LOGINS_VALUE) throw new HostingRefusal('LOGINS_MISSING', {}, 'The selected image would run its programs on the admin database login');
   if (labels[READS_LABEL] !== READS_VALUE) throw new HostingRefusal('READS_MISSING', {}, 'The selected image does not say that its gateway reads only named tables and columns');
+  if (people && labels[PEOPLE_LABEL] !== PEOPLE_VALUE) throw new HostingRefusal('PEOPLE_MISSING', {}, 'The selected image does not say that it goes by the list of people in the database');
 }

@@ -154,6 +154,7 @@ async function fixture(t) {
   // Test-mode services carry the rehearsal marker, as the operator's create gives them (unless a test says it has none).
   let legacy = false;
   const unlabelled = new Map(); // image source -> the reason it is refused
+  const byEnvironment = new Set(); // image sources without the people-list label
   // The database side of a first switch (switch-logins.js); its own tests are in switch-logins.test.js.
   const place = { system: '1', oid: '5', name: 'archie', schema: 'public' };
   const loginCalls = [];
@@ -204,7 +205,10 @@ async function fixture(t) {
     },
     keyWait: { windowMs: 60_000, sleep: async (ms) => { pass.waits += ms; }, now: () => pass.waits },
     logins, wakeWeb: async () => {}, hold: async (given) => { holds.push({ ...given, image: services.get('svc-archie').imageId }); },
-    checkFloor: async (source) => { if (unlabelled.has(source)) throw new HostingRefusal(unlabelled.get(source)); },
+    checkFloor: async (source, { people } = {}) => {
+      if (unlabelled.has(source)) throw new HostingRefusal(unlabelled.get(source));
+      if (people && byEnvironment.has(source)) throw new HostingRefusal('PEOPLE_MISSING');
+    },
     resources, record: {
       read: record.read,
       async write(value) {
@@ -256,7 +260,7 @@ async function fixture(t) {
     return { ...deployment, create: (options) => deployment.create(options.releaseRevision === undefined && !legacy ? { ...options, env: { ...options.env, ARCHIE_SETTINGS: 'env' } } : options) };
   };
   return { pass, lock, silentLaunch: (value) => { silentLaunch = value; }, mergesEnv: (value) => { mergesEnv = value; }, secretsSent, loseSecrets: () => { loseSecrets = true; }, failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
-    unlabelled, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, markerDiscordKey: (value) => { markerDiscordKey = value; }, discordKey: (value) => { discordKey = value; }, healthSays: (value) => { healthSays = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
+    unlabelled, byEnvironment, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, markerDiscordKey: (value) => { markerDiscordKey = value; }, discordKey: (value) => { discordKey = value; }, healthSays: (value) => { healthSays = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
 test('creation resumes from recorded IDs and keeps keeper settings and the record free of secrets', async (t) => {
@@ -934,6 +938,51 @@ test('once an image that reads by name is recorded, no other may start again, wh
   const before = [f.updates.length, f.calls.length];
   for (const revision of [2, 3, 99]) await assert.rejects(f.make().update(release('d', revision)), { reason: 'READS_FLOOR' });
   assert.deepEqual([f.updates.length, f.calls.length], before);
+});
+
+test('once an image that goes by the list in the database is accepted, none that goes by the environment may start again', async (t) => {
+  const f = await fixture(t);
+  const release = (letter, peopleOwner) => ({ source: image(letter), migrationPolicy: 'backward-compatible', releaseRevision: 2, releaseSettings: 'a'.repeat(64), ...(peopleOwner ? { peopleOwner } : {}) });
+  const now = async () => { const r = await f.record.read(); return [f.services.get('svc-archie').imageId, r.image, r.peopleList]; };
+  const sent = () => [f.updates.length, f.calls.length];
+  f.markerSettings('a'.repeat(64));
+  f.byEnvironment.add(image('b')).add(image('e'));
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1, releaseSettings: 'a'.repeat(64) });
+  await f.make().update(release('b'));
+  assert.deepEqual(await now(), [image('b'), image('b'), undefined], 'without an owner nothing is switched on');
+  // The first one that fails, or whose acceptance is not written, records nothing.
+  f.healthy(image('b'));
+  await assert.rejects(f.make().update(release('c', 'slack:UOWNER')));
+  assert.deepEqual(await now(), [image('b'), image('b'), undefined]);
+  f.healthy(undefined);
+  f.failWrites((next) => next.peopleList !== undefined);
+  await assert.rejects(f.make().update(release('c', 'slack:UOWNER')), /record write failure/);
+  assert.equal((await now())[2], undefined);
+  f.failWrites(undefined);
+  await f.make().update(release('c', 'slack:UOWNER'));
+  assert.deepEqual(await now(), [image('c'), image('c'), { image: image('c'), owner: 'slack:UOWNER' }]);
+  // From here a failed update goes back to that image, and one that goes by the environment is refused, with an owner or without.
+  f.healthy(image('c'));
+  await assert.rejects(f.make().update(release('d', 'slack:UOWNER')));
+  assert.deepEqual(await now(), [image('c'), image('c'), { image: image('c'), owner: 'slack:UOWNER' }]);
+  f.healthy(undefined);
+  const before = sent();
+  await assert.rejects(f.make().update(release('e', 'slack:UOWNER')), { reason: 'PEOPLE_MISSING' });
+  for (const letter of ['d', 'e']) await assert.rejects(f.make().update(release(letter)), { reason: 'PEOPLE_OWNER' });
+  assert.deepEqual(sent(), before);
+  // The next one takes the floor with it, and its owner.
+  await f.make().update(release('d', 'slack:UOTHER'));
+  assert.deepEqual((await now())[2], { image: image('d'), owner: 'slack:UOTHER' });
+  // The image that runs already is not sent again, so it can't bring another owner. With the same one there is nothing to do.
+  const same = sent();
+  await assert.rejects(f.make().update(release('d', 'slack:UOWNER')), { reason: 'PEOPLE_OWNER' });
+  await f.make().update(release('d', 'slack:UOTHER'));
+  assert.deepEqual([sent()[0], (await now())[2].owner], [same[0], 'slack:UOTHER']);
+  // A record that names another image to go back to: refused before anything is sent.
+  await f.record.write({ ...await f.record.read(), image: image('b'), programLogins: image('b'), namedReads: image('b') });
+  const last = sent();
+  await assert.rejects(f.make().update(release('f', 'slack:UOWNER')), { reason: 'PEOPLE_FLOOR' });
+  assert.deepEqual(sent(), last);
 });
 
 test('a failed write of the start of the key step sends nothing', async (t) => {

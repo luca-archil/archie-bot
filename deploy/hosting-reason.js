@@ -12,6 +12,9 @@ export const REASONS = Object.freeze([
   'IMAGE_LABEL', // the registry could not give the image's release settings label
   'LOGIN_FLOOR', // the image to go back to is not the one recorded with a database login per program, or a first switch asks for more than that
   'READS_FLOOR', // the image to go back to is not the one recorded as reading the gateway's tables by name
+  'PEOPLE_FLOOR', // the image to go back to is not the one recorded as going by the list of people in the database
+  'PEOPLE_MISSING', // the selected image does not say that it goes by the list of people in the database
+  'PEOPLE_OWNER', // the list of people is recorded as on, but the settings name no owner; or another one without another image
   'READS_MISSING', // the selected image does not say that its gateway reads only named tables and columns
   'LOGINS_MISSING', // the selected or started image does not give each program its own database login
   'DISCORD_KEY_PRESENT', // the new image found ARCHIE_DISCORD_KEY in its environment and stopped before it did anything. An older image that would take the key is not started: discord-key-remove comes next

@@ -148,6 +148,8 @@ export function requireRelease1Return(state, source) {
     throw new HostingRefusal('PENDING_OPERATION', {}, 'The record does not hold the one stopped update that this action takes back');
   }
   requireReadsFloor(state);
+  // Release 1 goes by the lists in the environment, so a list recorded for whatever image rules it out.
+  if (state.peopleList !== undefined) throw new HostingRefusal('PEOPLE_FLOOR', {}, 'Release 1 does not go by the list of people in the database');
   if (fallbackLogins(state) !== 'program') throw new HostingRefusal('LOGIN_FLOOR', {}, 'Release 1 is not recorded with a database login per program');
 }
 // Shapes from Discord's developer portal: the application id is a snowflake, the public key 32 bytes in hex, the bot token
@@ -200,7 +202,9 @@ export const consoleHeld = (cfg) => cfg.mode === 'live' && !cfg.healthOnly;
 export const separateUsersEnv = ({ mode, separateUsers }) => (mode === 'test' && separateUsers === 'off' ? {} : { ARCHIE_SEPARATE_USERS: 'on' });
 /** A test's first switch that is always rejected, to rehearse the way back (archil.js update). Never live. */
 export const REHEARSED_FAILURES = Object.freeze(['after-ready', 'cleanup-unreachable']);
-const FIELDS = new Set(['rehearseFailure', 'separateUsers', 'apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
+// The same accounts as people_propose in the database takes.
+const OWNER = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
+const FIELDS = new Set(['rehearseFailure', 'separateUsers', 'apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy', 'peopleOwner']);
 const text = (v) => typeof v === 'string' && v.length > 0 && v === v.trim() && !/[\r\n\0]/.test(v);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (entry, fields) => object(entry) && Object.keys(entry).every((field) => fields.has(field));
@@ -241,6 +245,8 @@ export function parseHostingSettings(raw) {
         || (cfg.separateUsers !== undefined && (cfg.mode !== 'test' || cfg.separateUsers !== 'off'))
         || (cfg.rehearseFailure !== undefined && (cfg.mode !== 'test' || !REHEARSED_FAILURES.includes(cfg.rehearseFailure)))
         || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
+        // Who may change the list of people (requirePeopleFloor): one Slack or Discord account. Setting it switches the list on.
+        || (cfg.peopleOwner !== undefined && (cfg.healthOnly || typeof cfg.peopleOwner !== 'string' || !OWNER.test(cfg.peopleOwner)))
         || (cfg.migrationPolicy !== undefined && cfg.migrationPolicy !== 'backward-compatible')
         // The record's seal: 32 random bytes, kept only in these private settings. Live needs one; a test rehearsal
         // without one is sealed with the operator key, which may be a placeholder (pre-live 5).
@@ -394,6 +400,39 @@ export function requireReadsFloor(state) {
 }
 
 /**
+ * The same for the list of people: once an image that goes by the list in the database was accepted, none that goes by the lists in the
+ * environment may start again, or somebody the owner has removed since would be let in. (state.peopleList.image is the image it was
+ * recorded for, so another image never inherits it.)
+ */
+export function requirePeopleFloor(state) {
+  if (state.peopleList !== undefined && state.peopleList.image !== state.image) {
+    throw new HostingRefusal('PEOPLE_FLOOR', {}, 'The recorded image is not the one recorded as going by the list of people in the database');
+  }
+}
+
+/**
+ * The list can't be switched off again by leaving the owner out of the settings. And an update to the image that already runs sends and
+ * records nothing, so it can't bring an owner either: refused, or its plan would say what does not happen.
+ */
+export function requirePeopleOwner(state, owner, source) {
+  if (source === state.source && !state.replacementImage && owner !== state.peopleList?.owner) {
+    throw new HostingRefusal('PEOPLE_OWNER', {}, 'Another owner of the list of people takes a release with another image');
+  }
+  if (state.peopleList !== undefined && owner === undefined) throw new HostingRefusal('PEOPLE_OWNER', {}, 'The list of people is on, and the settings name no owner');
+}
+
+/**
+ * Which restore the list of people belongs to. The database keeps the one its owner confirmed the list under, and holds the list when a
+ * start brings another. Made from the ids in the signed record: a backup is only ever restored into a new disk and database, so what it
+ * brings back is always held, with nothing to count and nothing to forget. A database that Archil itself turned back in place keeps its
+ * id: that can't be seen here.
+ */
+export function peopleGeneration({ data, database }, { mode, deployment, region }) {
+  if (![data, database].every((id) => typeof id === 'string' && id)) throw new HostingRefusal('RECORD_MISMATCH', {}, 'The record names no disk and database');
+  return createHash('sha256').update(JSON.stringify(['people', region, mode, deployment, data, database])).digest('hex');
+}
+
+/**
  * Which database login the programs of the recorded image use, the one a failed update goes back to. 'program': it was recorded with a
  * login for each. 'admin': no release with those was ever recorded, so it is from before them. Anything else refuses: once there was
  * one, no image without them may start again. (state.programLogins is the image it was recorded for, so another image never inherits it.)
@@ -414,6 +453,7 @@ function fallbackOf(state, cfg) {
 }
 function imageBefore(state, cfg) {
   requireReadsFloor(state);
+  requirePeopleFloor(state);
   const logins = fallbackLogins(state);
   const image = `${state.image} (source ${state.source})`;
   if (logins === 'program') return `if the new image is not ready, image ${image} starts again; each of its programs has its own database login`;
@@ -451,6 +491,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
     requireRelease1Return(state, cfg.source);
     returnWrittenAt(writtenAt);
   }
+  if (action === 'update') requirePeopleOwner(state, cfg.peopleOwner, cfg.source);
   if (action === 'adopt' && (!['app', 'keeper'].includes(state.pending) || 'install' in state || 'installSent' in state)) {
     throw new Error('Adopt only takes a pending service marker from a record that predates the install mark');
   }
@@ -514,6 +555,11 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
       isolationPass: { review: 'BOTH APPROVERS REVIEW THIS PASS. The running start\'s launcher found its three programs apart and without the key, and the database showed their logins with exactly their rights. Any restart makes it worthless: run isolation-check and plan again. A restart in the moment between the last look and Archil\'s handling of the update cannot be seen: the new start then checks its own programs before it uses the key', ...state.livePass },
     } : {}),
     ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
+    ...(action === 'update' && cfg.peopleOwner !== undefined && !takenBack ? {
+      peopleList: `who may use archie is the list in the database, and only ${cfg.peopleOwner} can change it${state.peopleList && state.peopleList.owner !== cfg.peopleOwner ? ` (IT WAS ${state.peopleList.owner})` : ''}. ${state.peopleList ? 'It is on already'
+        : 'THIS SWITCHES IT ON: once this image is accepted, no image that goes by the lists in the environment starts again. If this update fails, the recorded image does start again, BY THE LISTS IN THE ENVIRONMENT, whatever was changed meanwhile'}`,
+      peopleGeneration: peopleGeneration(state, cfg),
+    } : {}),
     ...(action === 'update' && cfg.rehearseFailure !== undefined && !takenBack ? {
       rehearseFailure: `${cfg.rehearseFailure} (test only): the new image is ALWAYS REJECTED once it is healthy and captured, and the recorded image starts again${cfg.rehearseFailure === 'cleanup-unreachable' ? '; ending its logins is made to fail' : ''}`,
     } : {}),

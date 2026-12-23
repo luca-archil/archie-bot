@@ -13,7 +13,7 @@ import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
 import { withLiveSettings, withReleaseSettings } from '../live-settings.js';
 import { HostingRefusal, REASONS, describeFailure } from '../hosting-reason.js';
-import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, RELEASE_1_RETURN, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
+import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, RELEASE_1_RETURN, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, peopleGeneration, serviceEnv } from '../archil-plan.js';
 
 const FIXTURE = {
   mode: 'test', deployment: 'rehearsal24', region: 'aws-us-west-2', keeper: true,
@@ -241,6 +241,36 @@ test('an update plan names the image a failed update goes back to and which data
   plan({ programLogins: 'img-recorded', namedReads: 'img-recorded' }, separate);
   assert.throws(() => plan({ programLogins: 'img-recorded', namedReads: 'img-other' }), { reason: 'READS_FLOOR' });
   assert.equal(hostingPlan({ action: 'create', cfg, state: {}, recordFile: '/private/live.json', revision: 'fixture' }).fallback, undefined);
+});
+
+test('the list of people: the owner, the floor and the restore it belongs to are shown and bound', () => {
+  const settings = (peopleOwner) => parseHostingSettings(JSON.stringify({ ...FIXTURE, peopleOwner }));
+  for (const wrong of ['', 'UOWNER', 'slack:', 'slack:uowner', 'slack:UOWNER slack:UANN', 'discord:12', 7, null, ['slack:UOWNER']]) assert.throws(() => settings(wrong), /Invalid/, String(wrong));
+  assert.equal(settings('discord:12345').peopleOwner, 'discord:12345');
+  const base = { image: 'img-recorded', source: `ghcr.io/example/archie@sha256:${'9'.repeat(64)}`, programLogins: 'img-recorded', namedReads: 'img-recorded', data: 'dsk-1', database: 'db-1' };
+  const backupKey = randomBytes(32).toString('base64');
+  const plan = (peopleOwner, more = {}, action = 'update') => hostingPlan({ action, cfg: { ...settings(peopleOwner), backupKey }, state: { ...base, ...more }, recordFile: '/private/test.json', revision: 'fixture' });
+  for (const field of ['peopleList', 'peopleGeneration']) assert.equal(field in plan(undefined), false);
+  const first = plan('slack:UOWNER');
+  assert.match(first.peopleList, /only slack:UOWNER can change it\. THIS SWITCHES IT ON.*BY THE LISTS IN THE ENVIRONMENT/);
+  assert.notEqual(first.fingerprint, plan('slack:UOTHER').fingerprint);
+  const on = { peopleList: { image: 'img-recorded', owner: 'slack:UOWNER' } };
+  assert.match(plan('slack:UOWNER', on).peopleList, /It is on already$/);
+  assert.match(plan('slack:UOTHER', on).peopleList, /only slack:UOTHER can change it \(IT WAS slack:UOWNER\)/);
+  assert.throws(() => plan(undefined, on), { reason: 'PEOPLE_OWNER' });
+  assert.throws(() => plan('slack:UOWNER', { peopleList: { image: 'img-other', owner: 'slack:UOWNER' } }), { reason: 'PEOPLE_FLOOR' });
+  const running = { source: FIXTURE.source };
+  assert.throws(() => plan('slack:UOWNER', running), { reason: 'PEOPLE_OWNER' }, 'the image that runs already brings no owner');
+  assert.throws(() => plan('slack:UOTHER', { ...on, ...running }), { reason: 'PEOPLE_OWNER' });
+  plan('slack:UOWNER', { ...on, ...running });
+  // The same disk and database are the same restore, whatever image runs; a backup brought back into others is another one.
+  assert.match(first.peopleGeneration, /^[a-f0-9]{64}$/);
+  assert.equal(plan('slack:UOTHER', { ...on }).peopleGeneration, first.peopleGeneration);
+  const cfg = settings('slack:UOWNER');
+  const all = [base, { ...base, data: 'dsk-2' }, { ...base, database: 'db-2' }].map((state) => peopleGeneration(state, cfg));
+  all.push(peopleGeneration(base, { ...cfg, deployment: 'another1' }));
+  assert.equal(new Set(all).size, 4);
+  for (const slot of ['data', 'database']) assert.throws(() => peopleGeneration({ ...base, [slot]: undefined }, cfg), { reason: 'RECORD_MISMATCH' });
 });
 
 test('a first switch\'s plan: the way back, a rehearsed failure and an unfinished attempt are all shown and bound', () => {
@@ -1542,6 +1572,7 @@ test('release-1-return is planned only for the live update it was made for, and 
   for (const more of [{ source: from }, { replacementSource: to }, { keyAbsence: 'absent' }, { keyAbsence: undefined }, { replacementImage: undefined }, { pending: 'app' }, { discordKey: { state: 'started' } }]) {
     assert.throws(() => plan(more), { reason: 'PENDING_OPERATION' }, JSON.stringify(more));
   }
+  for (const image of ['i1', 'i2']) assert.throws(() => plan({ peopleList: { image, owner: 'slack:UOWNER' } }), { reason: 'PEOPLE_FLOOR' }, 'release 1 goes by the environment');
   assert.throws(() => plan({}, { ...cfg, releaseSettings: undefined }), /Only the live service/);
   assert.throws(() => plan({}, { ...cfg, mode: 'test' }), /Only the live service/);
 });

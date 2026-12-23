@@ -3,7 +3,7 @@ import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, requirePeopleFloor, requirePeopleOwner, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkImageFloor } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
@@ -293,7 +293,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     throw failure;
   }
 
-  async function update({ mode, source, registryAuth, migrationPolicy, releaseRevision, releaseSettings, rehearseFailure }) {
+  async function update({ mode, source, registryAuth, migrationPolicy, releaseRevision, releaseSettings, rehearseFailure, peopleOwner }) {
     const pinned = imageRef(source);
     const value = await state();
     if (!value.configured) throw new Error('Finish creating the service before updating');
@@ -309,6 +309,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     }
     fallbackLogins(value); // refuses when the image a failed update would restore is below the floor
     requireReadsFloor(value); // the same
+    requirePeopleFloor(value); // the same
+    requirePeopleOwner(value, peopleOwner, pinned);
     const first = value.programLogins === undefined;
     if (rehearseFailure !== undefined && !(first && mode === 'test' && REHEARSED_FAILURES.includes(rehearseFailure))) throw new HostingRefusal('REHEARSAL');
     await resources.preflight({ checkNames: false });
@@ -327,7 +329,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (releaseRevision === undefined && keyHeld(value)) throw new HostingRefusal('DISCORD_KEY_UNKNOWN', {}, 'Finish the update with its release file');
     // No image without a login per program, marked with its attempt, or whose gateway reads more than the named columns may run, not even
     // until its marker is read: asked of the registry before the image is imported, in a rehearsal without a release file too.
-    await checkFloor(pinned);
+    await checkFloor(pinned, { people: peopleOwner !== undefined });
     const data = await getDisk(value, 'data');
     // Own apps' tokens on the disk mean that the key was there before its own step ever ran: nobody accounted for them. Before any write.
     if (releaseRevision !== undefined && value.discordKey === undefined && await optional(data, 'discord-keys.json')) throw new HostingRefusal('DISCORD_KEYS_FILE');
@@ -425,6 +427,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     value.source = pinned;
     value.image = value.replacementImage;
     value.programLogins = value.image;
+    if (peopleOwner !== undefined) value.peopleList = { image: value.image, owner: peopleOwner }; // the same, by its own label
     value.namedReads = value.image; // by its label, read above: from this write on no image before the named reads starts again
     // Recorded in the same write as the image: from here on a failed update goes back to this one, and the key's step may follow.
     if (wantsNoKey) value.withoutDiscordKey = value.image; else delete value.withoutDiscordKey;
