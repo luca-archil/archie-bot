@@ -1430,7 +1430,37 @@ test('the start command keeps the refusal of the Discord key through a secrets u
     assert.deepEqual(app.command, [...plain, ...more]);
     await deployment.setAppSecrets({ ...secrets, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') }, { discordKey: true });
     assert.deepEqual(app.command, [...plain, ...more.filter((part) => part !== keyless)]);
+    // The key's removal: the same start with a new launch id, and an environment that does not name the key.
+    await start(...more);
+    await deployment.setAppSecrets(secrets, { keyless: 'c'.repeat(32) });
+    assert.deepEqual(app.command, [...plain, ...more.filter((part) => part !== keyless), `no-discord-key:${'c'.repeat(32)}`]);
+    assert.ok(!Object.hasOwn(app.env, 'ARCHIE_DISCORD_KEY') && Object.hasOwn(app.env, 'ARCHIE_VAULT_KEY'));
+    for (const wrong of ['', 'C'.repeat(32), 'c'.repeat(31), null]) await assert.rejects(deployment.setAppSecrets(secrets, { keyless: wrong }), String(wrong));
+    await assert.rejects(deployment.setAppSecrets({ ...secrets, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') }, { keyless: 'c'.repeat(32) }));
+    await assert.rejects(deployment.setAppSecrets(secrets, { discordKey: true, keyless: 'c'.repeat(32) }));
   }
+});
+
+test('the plan says when a failed update starts nothing again, and plans the removal only for the update that stopped so', () => {
+  const settings = { releaseSettings: 'a'.repeat(64), releaseRevision: 2 };
+  const live = (more) => ({ ...discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' }), ...settings, migrationPolicy: 'backward-compatible', ...more });
+  const plan = (action, state, cfg = live()) => hostingPlan({ action, cfg, state, recordFile: '/private/live.json', revision: 'fixture' });
+  const first = { configured: true, image: 'i1', source: 's1', programLogins: 'i1' };
+  const down = /NOTHING STARTS AGAIN AND ARCHIE STAYS DOWN/;
+  assert.match(plan('update', first).fallback, down);
+  assert.match(plan('update', { ...first, replacementImage: 'i2', replacementLaunch: 'x', keyAbsence: 'unknown' }).fallback, down);
+  assert.doesNotMatch(plan('update', { ...first, replacementImage: 'i2', replacementLaunch: 'x', keyAbsence: 'absent' }).fallback, down);
+  assert.doesNotMatch(plan('update', { ...first, keylessLaunch: 'x' }).fallback, down, 'that image refuses the key itself');
+  const cfg = live();
+  const stopped = { ...first, replacementImage: 'i2', replacementSource: cfg.source, replacementLaunch: 'x', keyAbsence: 'unknown' };
+  const removal = plan('discord-key-remove', stopped, cfg);
+  assert.match(removal.discordKeyRemoval, /image i2 once more.*i1 is NOT started.*ARCHIE STAYS DOWN/);
+  assert.match(removal.secrets, /ARCHIE_VAULT_KEY/);
+  assert.doesNotMatch(removal.secrets, /ARCHIE_DISCORD_KEY/);
+  for (const state of [first, { ...stopped, keyAbsence: 'absent' }, { ...stopped, replacementSource: 'other' }, { ...stopped, pending: 'app' }]) {
+    assert.throws(() => plan('discord-key-remove', state, cfg), { reason: 'PENDING_OPERATION' });
+  }
+  assert.throws(() => plan('discord-key-remove', stopped, { ...cfg, releaseSettings: undefined }), /Only a live service/);
 });
 
 test('the Discord key has an action of its own, planned only for a recorded release that may have it', () => {

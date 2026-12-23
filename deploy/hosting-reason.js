@@ -14,7 +14,8 @@ export const REASONS = Object.freeze([
   'READS_FLOOR', // the image to go back to is not the one recorded as reading the gateway's tables by name
   'READS_MISSING', // the selected image does not say that its gateway reads only named tables and columns
   'LOGINS_MISSING', // the selected or started image does not give each program its own database login
-  'DISCORD_KEY_PRESENT', // the new image found ARCHIE_DISCORD_KEY in its environment and stopped before it did anything: that key has a step of its own
+  'DISCORD_KEY_PRESENT', // the new image found ARCHIE_DISCORD_KEY in its environment and stopped before it did anything. An older image that would take the key is not started: discord-key-remove comes next
+  'DISCORD_KEY_UNKNOWN', // the update failed and the new image never said whether it has that key, so an older image that would take it is not started either
   'DISCORD_KEY_EARLY', // the Discord key's step on a release that was not accepted without it, has own apps off, or has no named-read record
   'DISCORD_KEYS_FILE', // the data disk already has a Discord token file, though the record never had the key put in
   'LOGINS_UNUSED', // the started image's web or worker is not seen using its own database login

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fork, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -57,7 +57,8 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   }
   // A chat service that is set up, with made-up values, so that the gateway uses the database as well.
   const slack = { SLACK_APP_ID: 'A0TEST', SLACK_TEAM_ID: 'T0TEST', SLACK_SIGNING_SECRET: 'made-up', SLACK_BOT_TOKEN: 'made-up' };
-  const appEnv = { ...slack, SOME_COPY: `x${decodeURIComponent(database.password)}x`, PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort), ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json') };
+  const appEnv = { ...slack, SOME_COPY: `x${decodeURIComponent(database.password)}x`, PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort), ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json'), ARCHIE_LOG_DIR: join(dataDisk, 'logs') };
+  await mkdir(join(dataDisk, 'logs'));
   const attempt = randomBytes(16).toString('hex'); // as the operator starts it for a first switch (archil.js)
   const keyless = randomBytes(16).toString('hex'); // and for an image step that must have no Discord key
   launch('start', appEnv, attempt, `no-discord-key:${keyless}`);
@@ -78,6 +79,9 @@ test('the integrated release boot command serves Archie and its keeper on loopba
     const logs = started.map(({ output }) => output()).join('\n');
     assert.ok(healthy, `release was unhealthy on loopback port ${port}\n${logs}`);
   }
+  // It was the first thing in the day log too: that line lets a failed update start the image before (archil.js fallBack).
+  const [day] = (await readdir(join(dataDisk, 'logs'))).sort();
+  assert.match(await readFile(join(dataDisk, 'logs', day), 'utf8'), new RegExp(`^\\S+Z start: no Discord key \\(DISCORD_KEY_ABSENT ${keyless}\\)\\n`));
   // The operator sees the same, over its own connection, once web is made to read the database as the operator does it (archil.js).
   const operator = createSwitchLogins();
   const place = await operator.inspect({ databaseUrl: database.href, attempt });
@@ -92,7 +96,6 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   assert.deepEqual(rows.map((r) => r.usename.replace(/_[0-9a-f]{16}$/, '')), ['archie_gateway', 'archie_web', 'archie_worker']);
   if (process.platform === 'linux') {
     // What each program was started with: its own login and not the admin's address.
-    const { readFile } = await import('node:fs/promises');
     const launcher = started[0].child.pid;
     const children = (await readFile(`/proc/${launcher}/task/${launcher}/children`, 'utf8')).trim().split(' ');
     assert.equal(children.length, 3);
@@ -142,7 +145,6 @@ test('the step that runs for the launcher hands the logins over its channel and 
   assert.equal(code, 0, output.replaceAll(database.href, '[test database]'));
   assert.equal(messages.length, 1);
   const logins = checkLogins(messages[0].logins, database.href);
-  const { readdir, readFile } = await import('node:fs/promises');
   for (const entry of await readdir(dataDisk, { recursive: true, withFileTypes: true })) if (entry.isFile()) output += await readFile(join(entry.parentPath, entry.name), 'utf8');
   assert.match(output, /start: each program has its own database login/);
   assert.equal((await db.query("SELECT 1 FROM pg_roles WHERE shobj_description(oid, 'pg_authid') LIKE $1", [`% ${db.schema} % serving ${'c'.repeat(32)}`])).rows.length, 3);
@@ -183,7 +185,6 @@ test('in production, a start whose admin login the programs could read stops bef
 });
 
 test('an image step that finds a Discord key, even an empty one, stops before the database, the data disk or any program', { skip: !testDb, timeout: 45_000 }, async (t) => {
-  const { readdir, readFile } = await import('node:fs/promises');
   const db = await openTestDb();
   t.after(() => db.close());
   const database = new URL(testDb);
@@ -194,7 +195,6 @@ test('an image step that finds a Discord key, even an empty one, stops before th
     const dataDisk = await mkdtemp(join(tmpdir(), 'archie-data-'));
     t.after(() => rm(dataDisk, { recursive: true, force: true }));
     const port = await localPort();
-    const { mkdir } = await import('node:fs/promises');
     await mkdir(join(dataDisk, 'logs'));
     const child = spawn(process.execPath, ['deploy/release.js', 'start', revision, `no-discord-key:${launch}`], {
       cwd: new URL('../..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],

@@ -11,14 +11,14 @@ async function main([command, settingsFile, recordFile, ...rest]) {
   const planOnly = command === 'plan';
   const action = planOnly ? rest.shift() : command;
   const readOnly = ['status', 'diagnose'].includes(action);
-  if (!['create', 'update', 'status', 'diagnose', 'restore', 'clear-pending', 'adopt', 'secrets', 'discord-key'].includes(action) || !settingsFile
+  if (!['create', 'update', 'status', 'diagnose', 'restore', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove'].includes(action) || !settingsFile
       || !recordFile || (planOnly && readOnly)) throw new Error('Invalid deployment command');
   const backup = action === 'restore' ? rest.shift() : undefined;
   // diagnose <image ID>: read-only, like status, so no plan or confirmation (archil.js diagnose).
   const imageId = action === 'diagnose' ? rest.shift() : undefined;
   if (action === 'diagnose' && !/^[a-f0-9]{64}$/.test(imageId ?? '')) throw new Error('Use diagnose <recorded image ID>');
   // Secrets: hidden terminal prompts, or with --form <port> a one-time form (a Spindle ! command has no terminal).
-  const typed = ['secrets', 'discord-key'].includes(action);
+  const typed = ['secrets', 'discord-key', 'discord-key-remove'].includes(action);
   const formPort = typed && rest[0] === '--form' ? Number(rest.splice(0, 2)[1]) : undefined;
   if (formPort !== undefined && !(Number.isInteger(formPort) && formPort >= 1024 && formPort <= 65535)) throw new Error('Use --form <port 1024-65535>');
   if (typed && !planOnly && formPort === undefined && !process.stdin.isTTY) {
@@ -41,6 +41,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
         });
         const secrets = formPort === undefined ? await secretsFromTerminal(liveSecretNames(cfg, asked), check)
           : await secretsFromForm(liveSecretNames(cfg, asked), check, { ...form, port: formPort });
+        if (action === 'discord-key-remove') return deployment.removeDiscordKey(secrets, { source: cfg.source, releaseSettings: cfg.releaseSettings });
         return deployment.setSecrets(secrets, { releaseSettings: cfg.releaseSettings, discordKeyStep: action === 'discord-key' });
       }
       if (action === 'diagnose') return deployment.diagnose(imageId);

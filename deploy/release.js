@@ -15,6 +15,9 @@ if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry
 // Before anything else, the backup and migrations included: the key opens the users' own Discord apps and goes in by a step of its own, so
 // a start of the image step that finds it, even empty, does nothing. The operator waits for this line with its launch id.
 if (keyless && process.env.ARCHIE_DISCORD_KEY !== undefined) throw await stoppedEarly(`DISCORD_KEY_PRESENT ${keyless}`);
+// The same answer when there is none, also before anything that can fail: only with it may a failed update start the image before this one,
+// which would take the key (archil.js fallBack).
+if (keyless) await sayEarly(`start: no Discord key (DISCORD_KEY_ABSENT ${keyless})`);
 // The release's own settings (deploy/live-settings.json, in the image), before anything reads the environment. A start with no file, a
 // file that is not complete and valid, or a probe stops; only a rehearsal that says ARCHIE_SETTINGS=env keeps its own environment.
 if (!prep && entry === 'start') {
@@ -26,10 +29,13 @@ if (!prep && entry === 'start') {
 // Returns the error to stop with. It has no cause on purpose: Node prints one, and it can name a path.
 async function stoppedEarly(why) {
   const line = `start: stopped before serving (${why})`;
+  await sayEarly(line);
+  return new Error(line);
+}
+async function sayEarly(line) {
   console.error(line);
   const { earlyLine } = await import('./disk-log.js');
   if (!await earlyLine(process.env.ARCHIE_LOG_DIR, line)) console.error('start: that line is not in the day log');
-  return new Error(line);
 }
 // The image starts as root. With separate users the disks get their owners and modes now, and the backup and migrations run
 // as the worker's user (they need the data disk and the database, nothing else); the launcher then starts the three

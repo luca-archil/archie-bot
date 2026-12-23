@@ -95,6 +95,15 @@ export function requireDiscordKeyStep(state) {
   }
   if (state.namedReads !== state.image) throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'The running image is not recorded as reading the gateway tables by name');
 }
+/**
+ * discord-key-remove works only on an update that stopped with its launch's word on the Discord key missing or bad (archil.js fallBack),
+ * and only with that update's own image, which refuses the key.
+ */
+export function requireKeyRemoval(state, source) {
+  if (!state.configured || state.pending || !state.replacementImage || state.keyAbsence !== 'unknown' || state.replacementSource !== source) {
+    throw new HostingRefusal('PENDING_OPERATION', {}, 'No update of this image is stopped over the Discord key');
+  }
+}
 // Shapes from Discord's developer portal: the application id is a snowflake, the public key 32 bytes in hex, the bot token
 // three dot-separated base64url parts, the client secret a 32-character string. Loose enough to take a longer one.
 const DISCORD_SETTINGS = {
@@ -349,7 +358,15 @@ export function fallbackLogins(state) {
   return 'program';
 }
 
+// Whether a failed update may only go back once the new image's launch has said that it has no Discord key: the image before would take one.
+const keyHoldsFallback = (state, cfg) => state.keyAbsence === 'unknown' || (state.keyAbsence === undefined && state.replacementLaunch === undefined
+  && cfg.releaseRevision !== undefined && state.discordKey === undefined && state.keylessLaunch === undefined);
+const KEY_HOLD = 'ONLY IF THE NEW IMAGE\'S OWN LAUNCH HAS SAID THAT IT HAS NO DISCORD KEY. If it finds the key, or never says, NOTHING STARTS AGAIN AND ARCHIE STAYS DOWN until a signed discord-key-remove, or an update run again, proves that there is none. ';
+
 function fallbackOf(state, cfg) {
+  return `${keyHoldsFallback(state, cfg) ? KEY_HOLD : ''}${imageBefore(state, cfg)}`;
+}
+function imageBefore(state, cfg) {
   requireReadsFloor(state);
   const logins = fallbackLogins(state);
   const image = `${state.image} (source ${state.source})`;
@@ -368,7 +385,7 @@ function fallbackOf(state, cfg) {
 export const takesSwitchBack = (state) => state.loginSwitch !== undefined && Boolean(state.replacementImage);
 
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
-  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key'].includes(action)) throw new Error('Unknown hosting action');
+  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove'].includes(action)) throw new Error('Unknown hosting action');
   if (['secrets', 'discord-key'].includes(action) && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
     throw new Error('Secrets go only to a configured live service with no update in progress');
   }
@@ -377,6 +394,10 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
       throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'The Discord key needs a release with separate users and own Discord apps on');
     }
     requireDiscordKeyStep(state);
+  }
+  if (action === 'discord-key-remove') {
+    if (!consoleHeld(cfg) || cfg.releaseSettings === undefined) throw new Error('Only a live service has a Discord key to remove');
+    requireKeyRemoval(state, cfg.source);
   }
   if (action === 'adopt' && (!['app', 'keeper'].includes(state.pending) || 'install' in state || 'installSent' in state)) {
     throw new Error('Adopt only takes a pending service marker from a record that predates the install mark');
@@ -424,7 +445,10 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
     ...(['update', 'restore'].includes(action) ? { backupSeal: cfg.backupKey !== undefined ? 'its own backup key' : 'ARCHIE_VAULT_KEY (test only)' } : {}),
-    ...(['secrets', 'discord-key'].includes(action) ? {
+    ...(action === 'discord-key-remove' ? {
+      discordKeyRemoval: `starts the stopped update's image ${state.replacementImage} once more, as a new launch that refuses the key, with ARCHIE_DISCORD_KEY left out; recorded image ${state.image} is NOT started. If that launch says there is no key, the image goes on and may back up, migrate and serve, still not accepted; then run update again. If the key is still there, or it says nothing, ARCHIE STAYS DOWN and only this step or an update of the same image may follow`,
+    } : {}),
+    ...(['secrets', 'discord-key', 'discord-key-remove'].includes(action) ? {
       secrets: `set ${liveSecretNames(cfg, { discordKey: asksDiscordKey(action, state) }).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
     } : {}),
     ...(action === 'discord-key' ? {
@@ -436,7 +460,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     } : {}),
     ...(action === 'update' && state.loginSwitch ? {
       unfinishedSwitch: takenBack
-        ? `attempt ${state.loginSwitch.attempt} is TAKEN BACK, never carried on: ${ending}; then recorded image ${state.entries?.image?.id ?? state.image} starts again on the app service, ALSO WHEN ENDING THE LOGINS IS NOT CONFIRMED. The new image is not accepted; another switch needs a new plan`
+        ? `attempt ${state.loginSwitch.attempt} is TAKEN BACK, never carried on: ${ending}; then recorded image ${state.entries?.image?.id ?? state.image} starts again on the app service${keyHoldsFallback(state, cfg) ? ', but only on the condition in fallback; without it nothing is ended or started' : ''}, ALSO WHEN ENDING THE LOGINS IS NOT CONFIRMED. The new image is not accepted; another switch needs a new plan`
         : `attempt ${state.loginSwitch.attempt}: first, ${ending}; the update goes on only when that is confirmed`,
     } : {}),
     ...(backup ? { backup } : {}), ...(state.pending ? { pending: state.pending } : {}),

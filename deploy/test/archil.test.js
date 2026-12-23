@@ -41,6 +41,8 @@ async function fixture(t) {
   let failSwitch = false;
   const secretsSent = [];
   let loseSecrets = false;
+  let silentLaunch = false; // the new image's launch leaves no line about the key: it crashed first, or its log is lost
+  let mergesEnv = false; // an environment sent without a name keeps the old value
   let healthyImage;
   let staleRelease;
   let failRestoreRecord = false;
@@ -110,11 +112,20 @@ async function fixture(t) {
       if (failSwitch) { failSwitch = false; return Promise.reject(Object.assign(new Error('stand-in refusal'), { status: 409, code: 'conflict' })); }
       return disks.get('disk-archie-data').services.update('svc-archie', options);
     },
-    async setAppSecrets(_, { discordKey }) {
-      secretsSent.push({ discordKey, recorded: (await record.read()).discordKey?.state });
+    async setAppSecrets(_, { discordKey: withKey, keyless }) {
+      if (keyless) {
+        const kept = await record.read();
+        secretsSent.push({ keyless, recorded: [kept.replacementLaunch, kept.keyAbsence] });
+        if (loseSecrets) { loseSecrets = false; throw new Error('lost answer'); }
+        const service = services.get('svc-archie');
+        service.command = [...service.command.filter((part) => !part.startsWith('no-discord-key:')), `no-discord-key:${keyless}`];
+        if (!mergesEnv) discordKey = false;
+        return;
+      }
+      secretsSent.push({ discordKey: withKey, recorded: (await record.read()).discordKey?.state });
       if (loseSecrets) { loseSecrets = false; throw new Error('lost answer'); }
       const app = services.get('svc-archie'); // as archil-guard.js: with the key, not as an image step that refuses it
-      if (discordKey) app.command = app.command.filter((part) => !part.startsWith('no-discord-key:'));
+      if (withKey) app.command = app.command.filter((part) => !part.startsWith('no-discord-key:'));
     },
     async getDisk(slot, id) {
       const disk = verified(await archil.disks.get(id), slot, id);
@@ -164,12 +175,14 @@ async function fixture(t) {
       checks.push({ expectedRelease, serving });
       // An image step's start that finds the key only leaves its line in the day log (release.js); it migrates and serves nothing.
       const launch = /^no-discord-key:(.+)$/.exec(service.command.at(-1))?.[1];
+      // Without the key it says that too, before anything else, unless the start never got that far or its log is lost (silentLaunch).
+      const day = `logs/${new Date().toISOString().slice(0, 10)}.log`;
+      if (launch && !silentLaunch) markers.set(day, `${markers.get(day) ?? ''}x start: (DISCORD_KEY_${discordKey ? 'PRESENT' : 'ABSENT'} ${launch})\n`);
       if (launch && discordKey) {
-        markers.set(`logs/${new Date().toISOString().slice(0, 10)}.log`, `x start: stopped before serving (DISCORD_KEY_PRESENT ${launch})\n`);
-        assert.equal(await stopped(), true);
+        assert.equal(await stopped(), !silentLaunch);
         return false;
       }
-      assert.ok(!await stopped?.());
+      if (await stopped?.()) return false;
       const said = launch ? healthSays(launch) : {};
       const ok = serving === expectedRelease && (!healthyImage || service.imageId === healthyImage)
         && (keyless === undefined || (said.launch === keyless && said.key === 'absent'));
@@ -194,7 +207,7 @@ async function fixture(t) {
     const deployment = makeBare();
     return { ...deployment, create: (options) => deployment.create(options.releaseRevision === undefined && !legacy ? { ...options, env: { ...options.env, ARCHIE_SETTINGS: 'env' } } : options) };
   };
-  return { secretsSent, loseSecrets: () => { loseSecrets = true; }, failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
+  return { silentLaunch: (value) => { silentLaunch = value; }, mergesEnv: (value) => { mergesEnv = value; }, secretsSent, loseSecrets: () => { loseSecrets = true; }, failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
     unlabelled, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, markerDiscordKey: (value) => { markerDiscordKey = value; }, discordKey: (value) => { discordKey = value; }, healthSays: (value) => { healthSays = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
@@ -411,27 +424,32 @@ test('update reads only the new release\'s marker and rolls back when migrations
   }
 });
 
+const VAULT_SECRETS = { ARCHIE_VAULT_KEY: Buffer.alloc(32, 1).toString('base64') };
 const keylessOf = (service) => /^no-discord-key:([a-f0-9]{32})$/.exec(service.command.at(-1))?.[1];
 
-test('an update with a release file starts its image so that it refuses the Discord key, and goes back at once when it does', async (t) => {
+test('an update with a release file starts its image so that it refuses the Discord key, and starts no older image when it does', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
   const release = (letter, releaseRevision) => ({ source: image(letter), migrationPolicy: 'backward-compatible', releaseRevision });
   const app = () => f.services.get('svc-archie');
-  const before = app().command;
   f.discordKey(true);
   const error = await f.make().update(release('b', 2)).catch((e) => e);
   assert.equal(error.reason, 'DISCORD_KEY_PRESENT');
   assert.equal(describeFailure(error), 'Reason: DISCORD_KEY_PRESENT');
-  const refused = keylessOf(f.updates.at(-2));
+  const refused = keylessOf(app());
   assert.ok(refused);
-  assert.deepEqual([...f.markers.keys()].filter((key) => key.startsWith('backups/')).length, 1, 'only the first image backed up and migrated');
+  assert.equal([...f.markers.keys()].filter((key) => key.startsWith('backups/')).length, 1, 'only the first image backed up and migrated');
+  const stopped = await f.record.read();
+  assert.deepEqual([stopped.image, stopped.settingsRevision, stopped.replacementImage, stopped.replacementLaunch, stopped.keyAbsence],
+    [image('a'), 1, image('b'), refused, 'unknown']);
+  assert.equal(app().imageId, image('b'), 'the first image would take the key');
+  // Run again, it stops again. Nothing but the removal leads on.
+  await assert.rejects(f.make().update(release('b', 2)), { reason: 'DISCORD_KEY_PRESENT' });
+  assert.ok(f.updates.slice(1).every(({ imageId }) => imageId !== image('a')));
+  await f.make().removeDiscordKey(VAULT_SECRETS, { source: image('b'), releaseSettings: 'a'.repeat(64) });
   let kept = await f.record.read();
-  assert.deepEqual([kept.image, kept.settingsRevision, kept.replacementLaunch, kept.withoutDiscordKey], [image('a'), 1, undefined, undefined]);
-  assert.equal(app().imageId, image('a'));
-  assert.deepEqual(app().command, before, 'the image from before this starts with the command it knows');
-  // With the key gone the same release goes in, as another launch. A restart keeps its command, and so does a failed later update.
-  f.discordKey(false);
+  assert.deepEqual([kept.image, kept.replacementImage, kept.keyAbsence], [image('a'), image('b'), 'absent']);
+  // With the key gone the same release goes in, as another launch; the removal accepted nothing. A restart keeps its command, and so does a failed later update.
   await f.make().update(release('b', 2));
   kept = await f.record.read();
   assert.deepEqual([kept.image, kept.withoutDiscordKey, kept.keylessLaunch, kept.replacementLaunch], [image('b'), image('b'), keylessOf(app()), undefined]);
@@ -441,6 +459,94 @@ test('an update with a release file starts its image so that it refuses the Disc
   await assert.rejects(f.make().update(release('c', 3)), { reason: 'READY_TIMEOUT' });
   assert.deepEqual(app().command, accepted);
   assert.equal((await f.record.read()).keylessLaunch, kept.keylessLaunch);
+});
+
+test('a failed first release starts the old image only when its own launch said that there is no Discord key', async (t) => {
+  const release = { source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 };
+  const line = (word, launch) => `x start: (DISCORD_KEY_${word} ${launch})\n`;
+  const started = async () => {
+    const f = await fixture(t);
+    await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
+    f.healthy(image('a'));
+    return f;
+  };
+  const day = (ago = 0) => `logs/${new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10)}.log`;
+  const holds = async (f, reason) => {
+    const sent = f.updates.length;
+    await assert.rejects(f.make().update(release), { reason });
+    assert.ok(f.updates.slice(sent).every(({ imageId }) => imageId === image('b')));
+    const kept = await f.record.read();
+    assert.deepEqual([kept.image, kept.replacementImage, kept.keyAbsence], [image('a'), image('b'), 'unknown']);
+  };
+  // It said so: the old image is back.
+  const said = await started();
+  const before = said.services.get('svc-archie').command;
+  await assert.rejects(said.make().update(release), { reason: 'READY_TIMEOUT' });
+  assert.equal(said.services.get('svc-archie').imageId, image('a'));
+  assert.deepEqual(said.services.get('svc-archie').command, before, 'with the command it knows');
+  const back = await said.record.read();
+  assert.deepEqual([back.replacementImage, back.replacementLaunch, back.keyAbsence], [undefined, undefined, undefined]);
+  // It never said: no line, another launch's line, or a request whose answer was lost.
+  const silent = await started();
+  silent.silentLaunch(true);
+  await holds(silent, 'DISCORD_KEY_UNKNOWN');
+  const launch = (await silent.record.read()).replacementLaunch;
+  silent.markers.set(day(), line('ABSENT', 'f'.repeat(32)));
+  await holds(silent, 'DISCORD_KEY_UNKNOWN');
+  // Both words, as after a restart that found it: present counts.
+  silent.markers.set(day(), line('ABSENT', launch) + line('PRESENT', launch));
+  await holds(silent, 'DISCORD_KEY_PRESENT');
+  // The line turned up later, in the log of the day before.
+  silent.markers.delete(day());
+  silent.markers.set(day(1), line('ABSENT', launch));
+  await assert.rejects(silent.make().update(release), { reason: 'READY_TIMEOUT' });
+  assert.equal(silent.services.get('svc-archie').imageId, image('a'));
+  const lost = await started();
+  lost.failSwitch();
+  await assert.rejects(lost.make().update(release), { reason: 'DISCORD_KEY_UNKNOWN' });
+  assert.equal((await lost.record.read()).keyAbsence, 'unknown');
+  // The block is recorded before the image is sent: when that cannot be written, nothing is.
+  const unwritten = await started();
+  unwritten.failWrites((value) => value.keyAbsence === 'unknown');
+  const sent = unwritten.updates.length;
+  await assert.rejects(unwritten.make().update(release));
+  assert.equal(unwritten.updates.length, sent);
+});
+
+test('the removal of a Discord key sends only the stopped update\'s own image, and believes only its new launch', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
+  const release = { source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 };
+  const step = { source: image('b'), releaseSettings: 'a'.repeat(64) };
+  const remove = (more) => f.make().removeDiscordKey(VAULT_SECRETS, { ...step, ...more });
+  await assert.rejects(remove(), { reason: 'PENDING_OPERATION' });
+  f.discordKey(true);
+  await assert.rejects(f.make().update(release), { reason: 'DISCORD_KEY_PRESENT' });
+  const first = (await f.record.read()).replacementLaunch;
+  await assert.rejects(remove({ source: image('c') }), { reason: 'PENDING_OPERATION' });
+  assert.deepEqual(f.secretsSent, []);
+  const stays = async (reason) => {
+    await assert.rejects(remove(), reason);
+    const kept = await f.record.read();
+    assert.deepEqual([kept.image, kept.replacementImage, kept.keyAbsence], [image('a'), image('b'), 'unknown']);
+    assert.notEqual(kept.replacementLaunch, first);
+    assert.deepEqual(f.secretsSent.at(-1), { keyless: kept.replacementLaunch, recorded: [kept.replacementLaunch, 'unknown'] }, 'recorded before it is sent');
+    assert.equal(f.services.get('svc-archie').imageId, image('b'));
+  };
+  f.loseSecrets();
+  await stays(/lost answer/);
+  f.mergesEnv(true);
+  await stays({ reason: 'DISCORD_KEY_PRESENT' });
+  f.mergesEnv(false);
+  f.silentLaunch(true);
+  f.healthy(image('a'));
+  await stays({ reason: 'DISCORD_KEY_UNKNOWN' });
+  f.silentLaunch(false);
+  assert.equal((await remove()).discordKey, 'absent');
+  // Still not accepted, and now the way back is open.
+  assert.equal((await f.record.read()).image, image('a'));
+  await assert.rejects(f.make().update(release), { reason: 'READY_TIMEOUT' });
+  assert.equal(f.services.get('svc-archie').imageId, image('a'));
 });
 
 test('only the serving launch\'s own answer accepts a release: not another launch\'s, and not a file on the disk', async (t) => {
@@ -497,7 +603,9 @@ test('the Discord key goes in only after a release is recorded without it, and f
   f.discordKey(true);
   await assert.rejects(f.make().update(release('b', 2)), { reason: 'DISCORD_KEY_PRESENT' });
   assert.equal((await f.record.read()).withoutDiscordKey, undefined);
-  f.discordKey(false);
+  await assert.rejects(f.make().setSecrets(secrets, step), early, 'nor does the stopped update');
+  await f.make().removeDiscordKey(secrets, { source: image('b'), releaseSettings: settings });
+  f.secretsSent.length = 0;
   await f.make().update(release('b', 2));
   const accepted = await f.record.read();
   assert.equal(accepted.withoutDiscordKey, accepted.image, 'in the same write as the image');
