@@ -708,10 +708,14 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
           throw new HostingRefusal('UPDATE_APP', { cause: error });
         }
       } finally {
-        // Held on whatever Archil answered. Lost now, there is nothing to take back: the database is looked at once release 1 is healthy.
-        try {
-          for (let ms = 0; sent && ms < RELEASE_1_RETURN.holdMs; ms += 5000) { await keyWait.sleep(5000); await lock.held(); }
-        } catch { /* as above */ } finally { await lock.release().catch(() => {}); }
+        // Held for the whole time, whatever Archil answered. A look that fails says nothing sure: the server may still hold the lock for this
+        // session, so only the deadline ends it. A lock can't be lost and come back in one session, so the last look speaks for all the time before it.
+        const until = keyWait.now() + RELEASE_1_RETURN.holdMs;
+        let fenced = false;
+        while (sent && keyWait.now() < until) { await keyWait.sleep(5000); fenced = await lock.held().then(() => true, () => false); }
+        await lock.release().catch(() => {});
+        // Not recorded counts as not known, also for a later run that only waits for release 1's health.
+        if (fenced) { value.release1Return.fenced = true; await record.write(value).catch(() => { delete value.release1Return.fenced; }); }
       }
     }
     let address;
@@ -728,6 +732,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     await record.write(value);
     // Release 1 runs and the record says so, but this must not look like a full way back.
     if (!isDeepStrictEqual(after, release1Versions)) throw new HostingRefusal('RETURN_MIGRATED', {}, 'Release 1 is healthy, but the stopped image had migrated the database');
+    if (value.release1Return.fenced !== true) throw new HostingRefusal('RETURN_UNFENCED', {}, 'Release 1 is healthy and the database is as it was, but the migration lock is not known to have held');
     return { origin, restored: value.image, retained: stopped };
   }
 

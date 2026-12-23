@@ -170,9 +170,10 @@ async function fixture(t) {
   logins.holdMigrations = async () => {
     if (loginFail.hold) throw Object.assign(new Error('stand-in'), { code: loginFail.hold });
     lock.held = true;
+    let looks = 0; // the first is the one right before sending
     lock.events.push('held');
     return {
-      held: async () => { if (loginFail.lost) throw new Error('stand-in'); },
+      held: async () => { if (loginFail.lost || (looks++ && loginFail.looks && (loginFail.looks === true || loginFail.looks-- > 0))) throw new Error('stand-in'); },
       release: async () => { lock.held = false; lock.events.push(`released after ${pass.waits / 1000} s, ${updates.length} sent`); },
     };
   };
@@ -1447,6 +1448,25 @@ test('release-1-return keeps every start from migrating until the stopped one is
   assert.equal((await back()).restored, one);
   assert.deepEqual(f.lock.events, ['held', 'migrations read under the lock', 'released after 95 s, 1 sent', 'migrations read without it']);
   assert.ok(RELEASE_1_RETURN.holdMs > 60_000 + 30_000, 'longer than Archil lets a replaced instance run, and than one wait for the lock');
+
+  // A look that fails after sending may be a slow answer only: the session, and the lock with it, is kept to the end. So is it after an unclear answer.
+  for (const unclear of [false, true]) {
+    const slow = await release2Stopped(t);
+    slow.f.loginFail.looks = true;
+    slow.f.lock.events.length = 0;
+    slow.f.pass.waits = 0;
+    if (unclear) slow.f.failSwitch();
+    await assert.rejects(slow.back(), { reason: unclear ? 'UPDATE_APP' : 'RETURN_UNFENCED' });
+    const after = await slow.f.record.read();
+    assert.deepEqual([after.release1Return.fenced, after.replacementImage], [undefined, unclear ? slow.two : undefined]);
+    assert.match(slow.f.lock.events[2], /^released after 95 s/, String(unclear));
+  }
+
+  // One failed look with a good one after it: the same session had the lock all the time.
+  const once = await release2Stopped(t);
+  once.f.loginFail.looks = 1;
+  assert.equal((await once.back()).restored, once.one);
+  assert.equal((await once.f.record.read()).release1Return.fenced, true);
 
   // Migrated all the same, after the lock was lost: release 1 runs and is recorded, and the action says so.
   const late = await release2Stopped(t);
