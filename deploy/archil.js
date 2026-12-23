@@ -145,7 +145,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const baseEnv = {
       DATABASE_URL: database.connectionString,
       ARCHIE_VAULT_FILE: `${dataPath}/keys.json`,
-      ARCHIE_DISCORD_FILE: `${dataPath}/discord-keys.json`,
+      // Not in a practice run: live's environment does not have the name, and one that had it hid that (isolate.js discordFile).
+      ...(mode === 'test' ? {} : { ARCHIE_DISCORD_FILE: `${dataPath}/discord-keys.json` }),
       ...separateUsersEnv({ mode, separateUsers }), // each program as its own user; own Discord apps stay off without it
       ARCHIE_LOG_DIR: `${dataPath}/logs`,
       // The mode's marker from the first start, before the final environment arrives (a rehearsal's image may have a release file).

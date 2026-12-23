@@ -26,7 +26,7 @@ export async function runProbe({ env, log }) {
   const results = [];
   const check = (name, ok) => { results.push(!!ok); log(`probe: ${ok ? 'PASS' : 'FAIL'} ${name}`); return !!ok; };
   if (process.getuid?.() !== 0) { check('started as root', false); return false; }
-  if (!env.ARCHIE_VAULT_FILE || !env.ARCHIE_DISCORD_FILE) { check('the data disk paths are set', false); return false; }
+  if (!env.ARCHIE_VAULT_FILE) { check('the data disk paths are set', false); return false; }
   const dir = join(dirname(env.ARCHIE_VAULT_FILE), `archie-probe-${randomBytes(4).toString('hex')}`);
   const vault = join(dir, 'vault.json');
   const discord = join(dir, 'discord-keys.json');
@@ -40,12 +40,13 @@ export async function runProbe({ env, log }) {
     writeFileSync(join(backups, 'old.sql'), 'dummy');
     writeFileSync(join(backups, 'old.log'), 'dummy');
     chmodSync(dir, 0o755);
-    const prepared = { ARCHIE_VAULT_FILE: vault, ARCHIE_DISCORD_FILE: discord };
+    const prepared = { ARCHIE_VAULT_FILE: vault }; // as live: no ARCHIE_DISCORD_FILE
     await prepare({ env: prepared, getuid: () => 0 });
     pubParent = prepared.ARCHIE_GATEWAY_DIR;
     pub = join(pubParent, GATEWAY_PUB);
     check('prepare made the gateway folder and a key of its own', !!pubParent && pubParent.startsWith(tmpdir()) && Buffer.from(prepared.ARCHIE_GATEWAY_KEY ?? '', 'base64').length === 32);
     const st = (p) => { const s = statSync(p); return { uid: s.uid, gid: s.gid, mode: s.mode & 0o7777 }; };
+    check('the Discord vault is found beside the vault when its name is not set', prepared.ARCHIE_DISCORD_FILE === discord);
     check('the data disk keeps owners', st(vault).uid === USERS.web.uid && st(discord).gid === GROUPS.app && st(vault).gid === GROUPS.app);
     check('the data disk keeps modes', st(vault).mode === 0o640 && st(dir).mode === 0o771);
     check('earlier backups and logs belong to the worker after the hand-over', st(join(backups, 'old.sql')).uid === USERS.worker.uid && st(join(backups, 'old.log')).uid === USERS.worker.uid);

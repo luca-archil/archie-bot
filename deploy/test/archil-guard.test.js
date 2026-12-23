@@ -726,6 +726,21 @@ test('a setup that stopped before the service resumes on the recorded disks and 
   assert.equal(made('image'), 2);
 });
 
+test('a practice run starts without ARCHIE_DISCORD_FILE, as live does, and with separate users on', async () => {
+  for (const about of [HEALTH_ONLY, {}]) {
+    const f = fixture(about);
+    await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+    const { env } = [...f.services.values()].find(({ name }) => name === f.names.app);
+    assert.equal(env.ARCHIE_VAULT_FILE, '/mnt/archil/keys.json');
+    assert.equal(env.ARCHIE_SEPARATE_USERS, 'on');
+    assert.ok(!('ARCHIE_DISCORD_FILE' in env));
+  }
+  // A live service made from nothing still gets it: only the one that exists is from before the name.
+  const f = fixture({ ...HEALTH_ONLY, mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64') });
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+  assert.equal([...f.services.values()].find(({ name }) => name === f.names.app).env.ARCHIE_DISCORD_FILE, '/mnt/archil/discord-keys.json');
+});
+
 // A controller whose install step can be changed just before the guard checks it, as one rehearsal run would see it.
 function installingWith(f, before, cfg = f.cfg, journal = f.record) {
   const { guard } = f.deployment(cfg, journal);
@@ -747,6 +762,8 @@ test('each refused app install names its step with a code from the fixed list', 
     ['HEALTH_ENV_KEY', () => (options) => ({ ...options, env: { ...options.env, ARCHIL_REGION: 'aws-us-west-2' } })],
     ['HEALTH_ENV_NAMES', () => (options) => ({ ...options, env: { ...options.env, NODE_OPTIONS: '--inspect' } })],
     ['HEALTH_ENV_FILES', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_LOG_DIR: '/tmp' } })],
+    // Live has no such name, so a practice run may not have it either: it would hide what an image does without it.
+    ['HEALTH_ENV_NAMES', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_DISCORD_FILE: '/mnt/archil/discord-keys.json' } })],
     // A rehearsal's marker is exactly 'env' and always present; a missing or other marker is refused.
     ['HEALTH_ENV_SETTINGS', () => (options) => ({ ...options, env: { ...options.env, ARCHIE_SETTINGS: 'file' } })],
     ['HEALTH_ENV_SETTINGS', () => (options) => ({ ...options, env: Object.fromEntries(Object.entries(options.env).filter(([name]) => name !== 'ARCHIE_SETTINGS')) })],

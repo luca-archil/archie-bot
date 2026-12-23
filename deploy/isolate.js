@@ -28,11 +28,18 @@ export const GATEWAY_PUB = 'gateway-pub';
 export const isolated = (env) => env.ARCHIE_SEPARATE_USERS === 'on';
 
 const missing = (error) => error?.code === 'ENOENT';
+/** A refusal with a fixed word: the day log says the word and nothing else of an error (release.js), and it is all the operator can read. */
+const refuse = (code, message, cause) => Object.assign(new Error(message, cause ? { cause } : undefined), { code });
+/**
+ * Where the bots' own Discord app tokens are: the place the environment names, or beside the vault. Live's environment is from before that
+ * name (Dec 21) and an update sends none, so release 2 refused to start there on Dec 23.
+ */
+export const discordFile = (env) => env.ARCHIE_DISCORD_FILE || (env.ARCHIE_VAULT_FILE ? join(dirname(env.ARCHIE_VAULT_FILE), 'discord-keys.json') : undefined);
 /** Opens without following a link at the last step: a link where a file or folder should be is an error, never followed. */
 async function openHere(path) {
   try { return await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
     if (missing(error)) return null;
-    if (error?.code === 'ELOOP') throw new Error(`refusing to prepare ${path}: it is a link`, { cause: error });
+    if (error?.code === 'ELOOP') throw refuse('DISK_LINK', `refusing to prepare ${path}: it is a link`, error);
     throw error;
   }
 }
@@ -105,13 +112,15 @@ export async function openOnDataDisk(path, { root = DATA_ROOT } = {}) {
  * As root, before anything starts. The data directory is searchable by everyone but changeable only by web and worker (their shared
  * group); the vaults are theirs alone, and the gateway can read neither. The vault code (vault.js) keeps these owners and modes
  * when it writes a new file. The gateway gets only what web publishes for it in ARCHIE_GATEWAY_DIR (root's, never on the data disk).
+ * Sets ARCHIE_DISCORD_FILE in `env` when it is missing (discordFile), so web and worker use the file prepared here.
  */
 export async function prepare({ env, getuid = () => process.getuid(), runtime = tmpdir() }) {
-  if (getuid() !== 0) throw new Error('ARCHIE_SEPARATE_USERS is on and the launcher did not start as root: refusing to start');
+  if (getuid() !== 0) throw refuse('NOT_ROOT', 'ARCHIE_SEPARATE_USERS is on and the launcher did not start as root: refusing to start');
   const connector = env.ARCHIE_VAULT_FILE;
-  const discord = env.ARCHIE_DISCORD_FILE;
-  if (!connector || !discord || dirname(connector) !== dirname(discord)) throw new Error('separate users need ARCHIE_VAULT_FILE and ARCHIE_DISCORD_FILE in one directory');
-  if (env.ARCHIE_BACKUP_DIR) throw new Error('separate users do not support ARCHIE_BACKUP_DIR yet');
+  const discord = discordFile(env);
+  if (!connector) throw refuse('NO_VAULT_FILE', 'separate users need ARCHIE_VAULT_FILE');
+  if (dirname(connector) !== dirname(discord)) throw refuse('DISCORD_FILE_ELSEWHERE', 'separate users need ARCHIE_VAULT_FILE and ARCHIE_DISCORD_FILE in one directory');
+  if (env.ARCHIE_BACKUP_DIR) throw refuse('BACKUP_DIR', 'separate users do not support ARCHIE_BACKUP_DIR yet');
   const data = dirname(connector);
   // What the image's user left on the disk (backups, failed.json, logs) goes to the worker, who runs the backup and migrations.
   await ownTree(data, USERS.worker.uid, GROUPS.app);
@@ -120,6 +129,7 @@ export async function prepare({ env, getuid = () => process.getuid(), runtime = 
   await own(`${connector}.lock`, USERS.web.uid, GROUPS.app, 0o660);
   await own(discord, USERS.web.uid, GROUPS.app, 0o640);
   await own(`${discord}.lock`, USERS.web.uid, GROUPS.app, 0o660);
+  env.ARCHIE_DISCORD_FILE = discord;
   await preparePublication(env, runtime);
   if (env.ARCHIE_LOG_DIR) { await ownTree(env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid); await own(env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid, 0o700); }
 }
@@ -146,15 +156,15 @@ export async function dropToImageUser({ env, to = USERS.node, giveUp = drop, ope
  * A path that fails this is refused, never repaired.
  */
 export async function requireTrusted(path) {
-  if (!isAbsolute(path)) throw new Error('the runtime folder must be an absolute path');
+  if (!isAbsolute(path)) throw refuse('RUNTIME_FOLDER', 'the runtime folder must be an absolute path');
   const parts = resolve(path).split(sep).filter(Boolean);
   let at = sep;
   for (const part of ['', ...parts]) {
     at = part === '' ? sep : join(at, part);
     const st = await lstat(at);
-    if (!st.isDirectory()) throw new Error('the runtime folder has a link or file on its way');
-    if (st.uid !== 0) throw new Error('the runtime folder has a folder on its way that is not root\'s');
-    if ((st.mode & 0o022) && !(st.mode & 0o1000)) throw new Error('the runtime folder has a folder on its way that others can change');
+    if (!st.isDirectory()) throw refuse('RUNTIME_FOLDER_LINK', 'the runtime folder has a link or file on its way');
+    if (st.uid !== 0) throw refuse('RUNTIME_FOLDER_OWNER', 'the runtime folder has a folder on its way that is not root\'s');
+    if ((st.mode & 0o022) && !(st.mode & 0o1000)) throw refuse('RUNTIME_FOLDER_OPEN', 'the runtime folder has a folder on its way that others can change');
   }
 }
 
@@ -182,12 +192,12 @@ export async function drop(to, proc = process) {
   proc.setuid(to.uid);
   let back = true;
   try { proc.setuid(0); } catch { back = false; }
-  if (back) throw new Error('could not give up root');
+  if (back) throw refuse('ROOT_KEPT', 'could not give up root');
   const status = await readFile('/proc/self/status', 'utf8').catch(() => '');
   const caps = (name) => status.match(new RegExp(`^${name}:\\s*([0-9a-f]+)$`, 'm'))?.[1];
   for (const name of ['CapEff', 'CapPrm', 'CapInh']) {
     const v = caps(name);
-    if (v === undefined || /[1-9a-f]/.test(v)) throw new Error(`capabilities remain after giving up root (${name})`);
+    if (v === undefined || /[1-9a-f]/.test(v)) throw refuse('CAPABILITIES_KEPT', `capabilities remain after giving up root (${name})`);
   }
-  if (proc.getuid() !== to.uid || proc.geteuid() !== to.uid || proc.getgid() !== to.gid || proc.getegid() !== to.gid) throw new Error('user did not change');
+  if (proc.getuid() !== to.uid || proc.geteuid() !== to.uid || proc.getgid() !== to.gid || proc.getegid() !== to.gid) throw refuse('USER_NOT_CHANGED', 'user did not change');
 }
