@@ -57,7 +57,12 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
     await flock(lock.fd);
     const fence = createExecFence(`${recordFile}.fence`);
     const state = await record.read();
-    if (!['status', 'diagnose'].includes(action)) {
+    // It sends nothing to Archil and changes nothing in the database, so there is no plan to confirm; but it writes the record, so it
+    // waits for what an earlier operator left running, and keeps out of an operation that is not finished.
+    if (action === 'isolation-check') {
+      await fence.waitOut();
+      if (state.pending || state.replacementImage) throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier operation is not finished');
+    } else if (!['status', 'diagnose'].includes(action)) {
       const plan = hostingPlan({ action, cfg, state, recordFile, revision, backup });
       console.log(JSON.stringify(plan, null, 2));
       if (planOnly) return;

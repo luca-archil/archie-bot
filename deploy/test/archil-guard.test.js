@@ -1465,24 +1465,26 @@ test('the plan says when a failed update starts nothing again, and plans the rem
 
 test('the Discord key has an action of its own, planned only for a recorded release that may have it', () => {
   const live = (env) => discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on', ...env });
-  const ready = { configured: true, image: 'i2', withoutDiscordKey: 'i2', namedReads: 'i2', livePass: { image: 'i2' } };
+  const ready = { configured: true, image: 'i2', withoutDiscordKey: 'i2', namedReads: 'i2', livePass: { image: 'i2', startup: 's2' } };
   const plan = (state, env = {}, action = 'discord-key') => hostingPlan({ action, cfg: live(env), state, recordFile: '/private/live.json', revision: 'fixture' });
   assert.match(plan(ready).secrets, /DISCORD_CLIENT_SECRET, ARCHIE_DISCORD_KEY on /);
   assert.match(plan(ready).discordKey, /recorded image i2; refused if .* NO WAY BACK/);
+  assert.deepEqual([plan(ready).isolationPass.startup, /BOTH APPROVERS REVIEW/.test(plan(ready).isolationPass.review)], ['s2', true]);
+  assert.notEqual(plan(ready).fingerprint, plan({ ...ready, livePass: { image: 'i2', startup: 's3' } }).fingerprint, 'signed for this pass only');
   const early = { reason: 'DISCORD_KEY_EARLY' };
   assert.throws(() => plan(without(ready, 'withoutDiscordKey')), early, 'accepted before images said so');
   assert.throws(() => plan({ ...ready, withoutDiscordKey: 'i1' }), early, 'another image was');
   assert.throws(() => plan(without(ready, 'namedReads')), early);
   assert.throws(() => plan({ ...ready, namedReads: 'i1' }), early);
-  assert.throws(() => plan(without(ready, 'livePass')), early, 'no code records a pass yet, so live the step is closed');
-  assert.throws(() => plan({ ...ready, livePass: { image: 'i1' } }), early);
+  assert.throws(() => plan(without(ready, 'livePass')), early, 'no pass');
+  for (const other of [{ image: 'i1' }, { settingsDigest: 'x' }, { service: 'other' }, { startup: undefined }]) assert.throws(() => plan({ ...ready, livePass: { ...ready.livePass, ...other } }), early);
   for (const action of ['discord-key', 'secrets']) assert.throws(() => plan({ ...ready, keyAbsence: 'unknown' }, {}, action), { reason: 'DISCORD_KEY_UNKNOWN' });
   assert.throws(() => plan(ready, { ARCHIE_OWN_APPS: 'off' }), early);
   assert.throws(() => plan(ready, { ARCHIE_SEPARATE_USERS: 'off' }), early);
   assert.throws(() => plan({ ...ready, replacementImage: 'i3' }), /no update in progress/);
   // Started: the same step again, and every secrets update, asks for the key.
   const started = { ...without(ready, 'withoutDiscordKey'), discordKey: { state: 'started', image: 'i2' } };
-  assert.match(plan(started).discordKey, /stays recorded as started/);
+  assert.match(plan(started).discordKey, /started before and is sent again.*only when a new start proves/);
   assert.match(plan(started, {}, 'secrets').secrets, /ARCHIE_DISCORD_KEY on /);
   assert.throws(() => plan({ ...started, image: 'i3' }), early, 'a newer image without the named-read record');
 });

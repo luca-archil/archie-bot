@@ -1,6 +1,7 @@
 // Setup's wait for a new service to answer /healthz with the expected release.
 // The service migrates its database before it listens (deploy/migrate-on-start.js), and a paused database can take that
 // migration to its worst case, so the window covers that worst case plus a margin for the migration steps and boot.
+import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MIGRATION_WORST_CASE_MS } from './migrate-on-start.js';
 import { PRE_MIGRATION_WORST_CASE_MS } from './pre-migration-backup.js';
@@ -28,4 +29,20 @@ export async function checkHealth(origin, build, { keyless, heard, stopped, fetc
     await sleep(2000);
   } while (now() < deadline);
   return false;
+}
+
+/**
+ * What the launcher that serves now says of its own programs (isolation-pass.js): { startup, logins, discordKey }, or undefined unless it is a
+ * healthy answer of this release, with these settings, that found them apart. It repeats the number made up here, so it is not a stored one.
+ */
+export async function readIsolation(origin, build, { settings, fetchHealth = fetch, nonce = randomBytes(16).toString('hex') } = {}) {
+  try {
+    const response = await fetchHealth(`${origin}/healthz`, { redirect: 'error', cache: 'no-store', headers: { 'cache-control': 'no-cache', 'x-archie-nonce': nonce }, signal: AbortSignal.timeout(10_000) });
+    const said = (name) => response.headers.get(`x-archie-${name}`);
+    const [startup, logins, discordKey] = [said('startup'), said('logins'), said('discord-key')];
+    if (!response.ok || (await response.json()).ok !== true || said('nonce') !== nonce || said('release') !== build || said('isolation') !== 'proven'
+      || typeof settings !== 'string' || said('settings') !== settings
+      || !/^[a-f0-9]{32}$/.test(startup ?? '') || !/^[a-f0-9]{64}$/.test(logins ?? '') || !['absent', 'web-worker'].includes(discordKey)) return undefined;
+    return { startup, logins, discordKey };
+  } catch { return undefined; }
 }

@@ -9,6 +9,7 @@ import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
 import { preMigrationFailedKey, preMigrationMarkerKey } from './pre-migration-backup.js';
+import { HEALTH_WINDOW_MS, readIsolation } from './health-check.js';
 import { FACTS_PATTERN } from './pg-tls-facts.js';
 import { createSwitchLogins } from './switch-logins.js';
 
@@ -77,7 +78,8 @@ const imageRef = (source) => {
 // does not matter here: the session it opens does (switch-logins.js confirm).
 const readsDatabase = (origin) => fetch(`${origin}/avatar/${randomBytes(16).toString('hex')}.png`, { redirect: 'error', signal: AbortSignal.timeout(10_000) }).then((res) => res.body?.cancel(), () => {});
 
-export function createArchilDeployment({ resources, record, maintenance, checkHealth, region, checkFloor = checkImageFloor, logins = createSwitchLogins(), wakeWeb = readsDatabase, hold = async () => {} }) {
+export function createArchilDeployment({ resources, record, maintenance, checkHealth, region, checkFloor = checkImageFloor, logins = createSwitchLogins(), wakeWeb = readsDatabase, hold = async () => {},
+  readPass = readIsolation, keyWait = { windowMs: HEALTH_WINDOW_MS, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), now: Date.now } }) {
   async function state() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
@@ -327,6 +329,14 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const data = await getDisk(value, 'data');
     // Own apps' tokens on the disk mean that the key was there before its own step ever ran: nobody accounted for them. Before any write.
     if (releaseRevision !== undefined && value.discordKey === undefined && await optional(data, 'discord-keys.json')) throw new HostingRefusal('DISCORD_KEYS_FILE');
+    // The same of the database: rows of an own app would be opened, sent for or cleaned up by a release that is accepted as having none.
+    if (releaseRevision !== undefined && value.discordKey === undefined) {
+      let stored;
+      try { stored = await logins.ownApps({ databaseUrl: (await getDatabase(value)).connectionString }); } catch (error) {
+        throw new HostingRefusal('DB_CONNECT', { cause: error }, 'The database must show that it holds no own Discord app');
+      }
+      if (stored) throw new HostingRefusal('OWN_APP_ROWS');
+    }
     const app = await getService(value, 'app');
     const origin = endpoint(app);
     if (app.imageId !== value.image && app.imageId !== value.replacementImage) {
@@ -441,6 +451,67 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   /** The bots' own Discord app tokens, sealed the same way with ARCHIE_DISCORD_KEY, or null when there are none yet. */
   const readDiscordVault = async () => optional(await getDisk(await state(), 'data'), 'discord-keys.json');
 
+  /**
+   * One look at the running start from both sides: its launcher's own word on its programs, read twice, and between those the database's on
+   * what their logins can do. Whatever is not exactly right throws. The answer is what the record keeps as the pass (livePass).
+   */
+  async function lookAtStart(value, discordKey, place) {
+    const app = await getService(value, 'app');
+    if (app.imageId !== value.image || app.command?.join(' ') !== command('start', revision(value.image, 'app'), recordedLaunch(value)).join(' ')) {
+      throw new HostingRefusal('ISOLATION_PASS', {}, 'The app does not run the recorded release');
+    }
+    const read = () => readPass(endpoint(app), revision(value.image, 'app'), { settings: value.settingsDigest });
+    const said = await read();
+    if (!said || said.discordKey !== discordKey) throw new HostingRefusal('ISOLATION_PASS', {}, 'The running start does not say that its programs are apart');
+    const database = await getDatabase(value);
+    let here;
+    try {
+      here = await logins.rights({ databaseUrl: database.connectionString, place, startup: said.startup, digest: said.logins, noOwnApps: discordKey === 'absent' });
+    } catch (error) {
+      throw new HostingRefusal(error?.code === 'OWN_APP_ROWS' ? 'OWN_APP_ROWS' : 'ISOLATION_PASS', { cause: error }, 'The database does not show the running start\'s logins with exactly their rights');
+    }
+    const again = await read();
+    if (!again || ['startup', 'logins', 'discordKey'].some((key) => again[key] !== said[key])) throw new HostingRefusal('ISOLATION_PASS', {}, 'The service started again meanwhile');
+    return { service: value.app, image: value.image, settingsDigest: value.settingsDigest, startup: said.startup, logins: said.logins, database: { id: value.database, ...here } };
+  }
+  const samePass = (a, b) => JSON.stringify([a.service, a.image, a.settingsDigest, a.startup, a.logins, ...['id', 'system', 'oid', 'name', 'schema'].map((key) => a.database?.[key])])
+    === JSON.stringify([b.service, b.image, b.settingsDigest, b.startup, b.logins, ...['id', 'system', 'oid', 'name', 'schema'].map((key) => b.database?.[key])]);
+
+  /**
+   * isolation-check: the pass that the Discord key's plan shows and its step then compares with (requireDiscordKeyStep). It changes nothing on
+   * Archil or in the database, only the record. It belongs to one start: after any restart it has to be taken, and the plan signed, again.
+   */
+  async function checkIsolation({ releaseSettings } = {}) {
+    const value = await state();
+    if (!value.configured || value.replacementImage || keyHeld(value)) throw new HostingRefusal('PENDING_OPERATION', {}, 'Finish the update first');
+    if (value.discordKey !== undefined || value.withoutDiscordKey !== value.image || value.namedReads !== value.image) {
+      throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'The pass is for a release that was accepted without the Discord key, before the key goes in');
+    }
+    if (releaseSettings === undefined || releaseSettings !== value.settingsDigest) throw new HostingRefusal('RELEASE_SETTINGS_CHANGED', {}, 'The release settings file is not the running release\'s');
+    delete value.livePass; // an earlier one does not outlive a look that finds something wrong
+    await record.write(value);
+    value.livePass = { ...await lookAtStart(value, 'absent'), at: new Date().toISOString() };
+    await record.write(value);
+    return { livePass: value.livePass };
+  }
+
+  /** Waits for a start that is none of these and proves, from both sides, that it has the Discord key and its programs are apart. */
+  async function confirmKey(value, earlier) {
+    const deadline = keyWait.now() + keyWait.windowMs;
+    let failure;
+    do {
+      try {
+        const seen = await lookAtStart(value, 'web-worker', value.livePass?.database);
+        if (!earlier.includes(seen.startup)) return seen;
+      } catch (error) {
+        failure = error;
+        if (error?.cause?.code === 'RIGHTS_DIFFER') break; // the start is there, and it is wrong
+      }
+      await keyWait.sleep(5000);
+    } while (keyWait.now() < deadline);
+    throw new HostingRefusal('DISCORD_KEY_UNCONFIRMED', { cause: failure?.cause }, 'No new start has proven that it received the Discord key');
+  }
+
   // Luca's typed secrets (archil-cli.js secrets): one guarded update of the running revision, then its health check.
   // A vault key that doesn't open every entry of the live vault file is refused before anything changes: sending it
   // would lock away every saved tool key and sign-in.
@@ -468,6 +539,15 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const app = await getService(value, 'app');
     if (app.imageId !== value.image) throw new Error('Running image does not match deployment record');
     const origin = endpoint(app);
+    let earlier;
+    if (discordKeyStep && value.discordKey === undefined) {
+      // The form is filled by now, which can take a while. The last look before the write: the very start that the signed plan's pass names.
+      if (!samePass(await lookAtStart(value, 'absent', value.livePass.database), value.livePass)) throw new HostingRefusal('ISOLATION_PASS', {}, 'The running start is not the one the pass was given to');
+      earlier = [value.livePass.startup];
+    } else if (discordKeyStep) {
+      // Sent again: the start that answers now may have the key of the time before, which need not be this one.
+      earlier = [value.livePass?.startup, (await readPass(origin, revision(value.image, 'app'), { settings: value.settingsDigest }))?.startup];
+    }
     if (discordKeyStep) {
       value.discordKey = { state: 'started', image: value.image };
       delete value.withoutDiscordKey;
@@ -477,8 +557,13 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     await resources.setAppSecrets(secrets, { discordKey });
     if (await ready(value, 'app', value.image, 'start', 'app', recordedLaunch(value)) !== origin) throw new Error('Service address changed');
     // The process from before the key has the same image and may be the one that answered, so a healthy answer does not finish the key's step:
-    // it stays 'started' until the start that received the key says so itself (plan/own-app-release.md, not built yet).
-    return { origin, set: Object.keys(secrets).sort(), ...(discordKeyStep ? { discordKey: 'started' } : {}) };
+    // it stays 'started' until a new start says itself that it has the key, and the database shows its logins with exactly their rights.
+    if (discordKeyStep) {
+      const { startup, logins: digest } = await confirmKey(value, earlier);
+      value.discordKey = { state: 'set', image: value.image, startup, logins: digest, at: new Date().toISOString() };
+      await record.write(value);
+    }
+    return { origin, set: Object.keys(secrets).sort(), ...(discordKeyStep ? { discordKey: value.discordKey.state } : {}) };
   }
 
   // An update stopped because its image found the Discord key, or never said whether it is there. This sends the environment again without the
@@ -655,5 +740,5 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { image: image.id, release, marker, failed, logs };
   }
 
-  return { create, update, status, restore, clearPending, adoptPending, setSecrets, removeDiscordKey, readVault, readDiscordVault, diagnose };
+  return { create, update, status, restore, clearPending, adoptPending, setSecrets, checkIsolation, removeDiscordKey, readVault, readDiscordVault, diagnose };
 }
