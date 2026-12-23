@@ -473,7 +473,8 @@ jobs:
           disk=$(mktemp -d)
           sudo chown 10000:10000 "$disk"
           out=$(timeout 120 docker run --rm --network none -v "$disk:/mnt/archil" -e ARCHIE_VAULT_FILE=/mnt/archil/vault.json \
-            -e ARCHIE_LOG_DIR=/mnt/archil/logs -e ARCHIE_PROBE=isolation -e ARCHIE_PROBE_EXIT=on archie-host:check 2>/dev/null) \
+            -e ARCHIE_LOG_DIR=/mnt/archil/logs -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=on -e ARCHIE_PROBE=isolation -e ARCHIE_PROBE_EXIT=on \
+            archie-host:check node deploy/release.js start "$(printf 'c%.0s' {1..64})" 2>&1) \
             || { echo "$out"; echo 'FAIL: the probe did not pass'; exit 1; }
           echo "$out"
           grep -qx 'probe: ALL PASS' <<< "$out"
