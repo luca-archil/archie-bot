@@ -464,7 +464,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
       secrets: `set ${liveSecretNames(cfg, { discordKey: asksDiscordKey(action, state) }).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
     } : {}),
     ...(action === 'discord-key' ? {
-      discordKey: `opens own Discord apps on recorded image ${state.image}; ${state.discordKey ? 'this step was started before and is finished now' : 'refused if the data disk already has a Discord token file'}; once it starts there is NO WAY BACK: a failure or a lost answer is fixed by running it again or by a newer release, never by an older image`,
+      discordKey: `opens own Discord apps on recorded image ${state.image}; ${state.discordKey ? 'this step was started before, is sent again, and stays recorded as started: nothing confirms yet that a start received the key' : 'refused if the data disk already has a Discord token file'}; once it starts there is NO WAY BACK: a failure or a lost answer is fixed by running it again or by a newer release, never by an older image`,
     } : {}),
     ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
     ...(action === 'update' && cfg.rehearseFailure !== undefined && !takenBack ? {

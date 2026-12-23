@@ -1482,7 +1482,7 @@ test('the Discord key has an action of its own, planned only for a recorded rele
   assert.throws(() => plan({ ...ready, replacementImage: 'i3' }), /no update in progress/);
   // Started: the same step again, and every secrets update, asks for the key.
   const started = { ...without(ready, 'withoutDiscordKey'), discordKey: { state: 'started', image: 'i2' } };
-  assert.match(plan(started).discordKey, /finished now/);
+  assert.match(plan(started).discordKey, /stays recorded as started/);
   assert.match(plan(started, {}, 'secrets').secrets, /ARCHIE_DISCORD_KEY on /);
   assert.throws(() => plan({ ...started, image: 'i3' }), early, 'a newer image without the named-read record');
 });
