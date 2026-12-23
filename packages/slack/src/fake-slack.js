@@ -6,7 +6,7 @@ import { createHmac, randomBytes } from 'node:crypto';
  * allowed: who archie may hear and answer, for createSlack({ ...fake }). Unless `strangers`, whoever the fake makes
  * something for is added to it, as if they were on the list; admit() adds others.
  */
-export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize', 'im:history', 'im:write', 'reactions:write'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
+export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'chat:write.customize', 'groups:history', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
   const messages = []; // { channel, ts, thread, text, only?, blocks?, edits }
   const calls = [];
   let n = 0;
@@ -34,6 +34,8 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
     reactions: [], // { channel, ts, name }
     /** What people said in channels, for conversations.history and .replies: { channel, ts, thread_ts?, user?, bot_id?, username?, subtype?, text }. */
     said: [],
+    /** People's display names, for users.info: { U7: 'Dana' }; anyone else has none. */
+    names: {},
     event(event, more) {
       return sign(JSON.stringify({ type: 'event_callback', api_app_id: appId, team_id: teamId, event_id: `Ev${randomBytes(6).toString('hex')}`,
         authorizations: [{ team_id: teamId, user_id: botUserId, is_bot: true }], event: { ts: ts(), team: teamId, ...event }, ...more }), 'application/json');
@@ -48,7 +50,9 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
       actions: [{ type: 'button', action_id: action }], ...more }) }).toString(), 'application/x-www-form-urlencoded')),
     async fetch(url, init) {
       const method = url.replace('https://slack.com/api/', '');
-      const body = String(init.headers['content-type']).startsWith('application/x-www-form-urlencoded') ? Object.fromEntries(new URLSearchParams(init.body)) : JSON.parse(init.body);
+      // JSON, or a form for the methods Slack takes only that way (whatever headers a stand-in passes on).
+      const raw = String(init.body ?? '');
+      const body = raw.trimStart().startsWith('{') ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw));
       calls.push([method, body]);
       const answer = (x, status = 200, headers = {}) => new Response(JSON.stringify(x), { status, headers: { 'x-oauth-scopes': slack.scopes.join(','), ...headers } });
       if (init.headers.authorization !== `Bearer ${botToken}`) return answer({ ok: false, error: 'invalid_auth' });
@@ -73,6 +77,11 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
         const thread = slack.said.filter((m) => m.channel === body.channel && (m.ts === body.ts || m.thread_ts === body.ts) && before(m)).sort((a, b) => (a.ts < b.ts ? -1 : 1));
         if (!thread.length) return answer({ ok: false, error: 'thread_not_found' });
         return answer({ ok: true, messages: thread.slice(0, limit) });
+      }
+      if (method === 'users.info') {
+        if (!slack.scopes.includes('users:read')) return answer({ ok: false, error: 'missing_scope', needed: 'users:read', provided: slack.scopes.join(',') });
+        const name = slack.names[body.user];
+        return answer({ ok: true, user: { id: body.user, name: name?.toLowerCase() ?? '', profile: name ? { display_name: name, real_name: name } : {} } });
       }
       if (method === 'conversations.open') return answer({ ok: true, channel: { id: `D${body.users}` } });
       if (method === 'chat.postMessage' || method === 'chat.postEphemeral') {
