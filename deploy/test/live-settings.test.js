@@ -193,7 +193,7 @@ test('release settings: own Discord apps are named in every file, on or off, and
   assert.deepEqual([back.ARCHIE_SEPARATE_USERS, back.ARCHIE_OWN_APPS], ['on', 'off']);
 });
 
-test("release settings: the machine's size is named in every file, empty (no pictures) or in MB, and only the file can say it", () => {
+test("release settings: the machine's size is named in every file, empty (not counted on) or in MiB, and only the file can say it", () => {
   const without = { ...good };
   delete without.ARCHIE_MACHINE_MB;
   assert.equal(liveSettingsProblem(doc(without)), 'ARCHIE_MACHINE_MB', 'a file must say');

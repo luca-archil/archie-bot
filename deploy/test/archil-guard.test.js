@@ -185,7 +185,7 @@ test('hosting settings only admit pool limits that the service can start with', 
   }
 });
 
-test("hosting settings take the machine's size in MB only, so a rehearsal can try pictures", () => {
+test("hosting settings take the machine's size in MiB only, so a rehearsal can try pictures", () => {
   const settings = (size) => JSON.stringify({ ...FIXTURE, env: { ...FIXTURE.env, ARCHIE_MACHINE_MB: size } });
   for (const size of ['1000', '8192', '999999']) assert.equal(serviceEnv(parseHostingSettings(settings(size))).ARCHIE_MACHINE_MB, size);
   for (const size of ['', '8', '999', '08192', '8192.0', '8192 ', '8GB', '-8192', '8e3', '8589934592', 8192]) {

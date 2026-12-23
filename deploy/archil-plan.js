@@ -18,7 +18,7 @@ const SERVICE_ENV = new Set([
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
   'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SETTINGS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB',
 ]);
-/** The size of the machine the service has to itself, in MB (apps/web/src/avatar.js: pictures are taken only when it is named and true). A size in GB or bytes is refused. */
+/** The size of the machine the service has to itself, in MiB (apps/web/src/avatar.js: without a cgroup limit to read, pictures are taken only when it is named and true). A size in GB or bytes is refused. */
 export const validMachineSize = (value) => /^[1-9]\d{3,5}$/.test(value);
 // Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
 // may already use this archie: the plan shows the list, so approving it is approving who gets tools.
