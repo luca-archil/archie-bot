@@ -27,9 +27,9 @@ async function open(answers, browser = new Set()) {
   let n = 0;
   let giveUp = () => {};
   const AbortSignal = { timeout: () => ({ ended: new Promise((_, no) => { giveUp = () => no(new Error('timed out')); }) }) };
-  const fetch = async (path, { signal } = {}) => {
+  const fetch = async (path, { signal, body: sent } = {}) => {
     signal?.ended.catch(() => {}); // only the wait that is raced below may fail
-    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await answers.other?.(path) ?? {};
+    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await answers.other?.(path, sent && JSON.parse(sent)) ?? {};
     return { ok: status === 200, status, json: async () => body };
   };
   const on = {};
@@ -685,4 +685,22 @@ test('the owner sees the change and the list after signing in for it, and it cou
   await link.$('connect').onclick();
   assert.deepEqual(asked, ['/api/people/start']);
   assert.match(link.$('welcome-text').textContent, /expired or was already used/);
+});
+
+test('others may talk to a bot only after the owner presses for it, and the card says what they get and can find out', async () => {
+  const app = { name: 'Owl app', status: 'ok' };
+  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, discordApp: { ...app } }] }); return s; };
+  const asked = [];
+  const page = await open({ state, other: (path, body) => { if (path === '/api/bots/discord-app/guests') { asked.push([path, body]); app.guests = body.on; } return {}; } });
+  await settle();
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (text) => all(page.$('bots')).find((el) => el.textContent === text);
+  assert.match(textOf(page.$('bots')), /It answers only you/);
+  assert.match(textOf(page.$('bots')), /They could find out what its personality, greeting and instructions say/);
+  await button('Let others talk to it').onclick();
+  await settle();
+  assert.deepEqual(asked, [['/api/bots/discord-app/guests', { bot: 'owl', on: true }]]);
+  assert.match(textOf(page.$('bots')), /They only get a reply/);
+  await button('Stop letting others talk to it').onclick();
+  assert.deepEqual(asked[1], ['/api/bots/discord-app/guests', { bot: 'owl', on: false }]);
 });
