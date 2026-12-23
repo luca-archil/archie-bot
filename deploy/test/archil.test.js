@@ -603,7 +603,7 @@ test('the Discord key goes in only after a release is recorded without it, and f
   f.discordKey(true);
   await assert.rejects(f.make().update(release('b', 2)), { reason: 'DISCORD_KEY_PRESENT' });
   assert.equal((await f.record.read()).withoutDiscordKey, undefined);
-  await assert.rejects(f.make().setSecrets(secrets, step), early, 'nor does the stopped update');
+  await assert.rejects(f.make().setSecrets(secrets, step), /no update in progress/);
   await f.make().removeDiscordKey(secrets, { source: image('b'), releaseSettings: settings });
   f.secretsSent.length = 0;
   await f.make().update(release('b', 2));
