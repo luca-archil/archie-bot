@@ -47,7 +47,7 @@ export async function startProviders(happened = () => {}) {
   };
 
   async function answer(req, body) {
-    const { pathname } = new URL(req.url, 'http://x');
+    const { pathname, searchParams } = new URL(req.url, 'http://x');
     const [, host, ...rest] = pathname.split('/');
     const path = rest.join('/');
     if (host === 'slack.com') {
@@ -68,7 +68,7 @@ export async function startProviders(happened = () => {}) {
         const me = signIn('me', req);
         return me ? { id: me.user, username: `person${me.user}` } : { status: 401, json: {} };
       }
-      const r = discord.rest(req, path.replace(/^api\/(v\d+\/)?/, ''), body);
+      const r = discord.rest(req, path.replace(/^api\/(v\d+\/)?/, ''), body, searchParams);
       if (r) return r;
     }
     if (host === 'tools.example.com' && path === 'mcp' && req.method === 'POST') return tool.answer(req, body);
@@ -125,12 +125,14 @@ function createFakeDiscord() {
       const sent = [];
       const calls = [];
       const profiles = [];
+      const spoken = []; // what people said in channels
       const reacted = []; // { channel, message, emoji }
       const hidden = new Set(); // channels the bot cannot see
       const gone = new Set(); // messages that were deleted in the channel
       const heard = new Set(); // ids of messages in channels: Discord has no channel by such an id, until a thread is made on it
       const threads = new Map(); // a thread's id (the message it grew from) -> its channel
       const app = {
+        readsText: false, // its Message Content intent
         token, appId, botUserId, name, messages: sent, reactions: reacted, calls, profiles, rejectToken: false, rejected: 0,
         threads,
         /** The person deletes a message (the one the bot was about to answer). */
@@ -155,16 +157,18 @@ function createFakeDiscord() {
         /** A message in a server channel; mention: whether it names the bot (Discord only sends the words of those that do). */
         inChannel(channel, user, content, { mention = true, guild = '400', answering = null } = {}) { // answering: what the app said, that this is a reply to
           heard.add(String(n + 1));
-          return app.send({ id: String(++n), channel_id: channel, guild_id: guild, author: { id: user, username: `person${user}`, bot: false },
+          const m = { id: String(++n), channel_id: channel, guild_id: guild, author: { id: user, username: `person${user}`, bot: false },
             content: mention ? `<@${botUserId}> ${content}` : content, mentions: mention ? [{ id: botUserId }] : [], type: answering ? 19 : 0,
-            ...(answering ? { message_reference: { message_id: answering.id }, referenced_message: { id: answering.id, author: { id: botUserId, bot: true }, message_reference: { message_id: answering.reference } } } : {}), timestamp: new Date().toISOString() });
+            ...(answering ? { message_reference: { message_id: answering.id }, referenced_message: { id: answering.id, author: { id: botUserId, bot: true }, message_reference: { message_id: answering.reference } } } : {}), timestamp: new Date().toISOString() };
+          spoken.push(m);
+          return app.send(m);
         },
         attach(ws) { live2.add(ws); ws.on('close', () => live2.delete(ws)); },
-        rest(req, path2, body2) {
+        rest(req, path2, body2, query) {
           if (app.rejectToken) { app.rejected += 1; return { status: 401, json: { message: '401: Unauthorized', code: 0 } }; }
           calls.push([req.method, path2]);
           if (path2 === 'users/@me' && req.method === 'GET') return { id: botUserId, username: name, bot: true };
-          if (path2 === 'applications/@me') return { id: appId, name, bot_public: false };
+          if (path2 === 'applications/@me') return { id: appId, name, bot_public: false, flags: app.readsText ? 1 << 19 : 0 };
           if (path2 === 'users/@me' && req.method === 'PATCH') { const b = JSON.parse(body2); profiles.push({ username: b.username, avatar: Boolean(b.avatar) }); return { id: botUserId }; }
           if (path2 === 'gateway/bot' || path2 === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
           if (path2 === 'users/@me/channels') return { id: `9${JSON.parse(body2).recipient_id}`, type: 1 };
@@ -180,6 +184,12 @@ function createFakeDiscord() {
           if (react && req.method === 'PUT') { reacted.push({ channel: react[1], message: react[2], emoji: decodeURIComponent(react[3]) }); return { status: 204, raw: '' }; }
           const m = /^channels\/(\d+)\/messages(?:\/(\d+))?$/.exec(path2);
           if (!m) return null;
+          if (req.method === 'GET') {
+            const mine = sent.map((x) => ({ id: x.id, channel_id: x.channel, type: 0, author: { id: botUserId, username: name, bot: true }, content: x.text, mentions: [] }));
+            return [...spoken, ...mine].filter((x) => x.channel_id === m[1] && BigInt(x.id) < BigInt(query.get('before')))
+              .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? 1 : -1)).slice(0, Number(query.get('limit')))
+              .map((x) => (app.readsText || x.author.bot || x.mentions.length ? x : { ...x, content: '' }));
+          }
           const { content, message_reference: ref } = JSON.parse(body2);
           // A reply to a message that was deleted: Discord refuses it, unless the sender said it doesn't mind (then it is an ordinary post).
           if (req.method === 'POST' && ref && gone.has(String(ref.message_id)) && ref.fail_if_not_exists !== false) return { status: 400, json: { message: 'Unknown message', code: 10008 } };
@@ -214,7 +224,7 @@ function createFakeDiscord() {
     },
     /** What the person sees after a command: `request` as command() made it. */
     answerTo: (request) => answers.get(JSON.parse(request.body).token),
-    rest(req, path, body) {
+    rest(req, path, body, query) {
       // The answer to a command: no bot token, as the command's own token is in the address.
       const hook = /^webhooks\/(\d+)\/(\w+)\/messages\/@original$/.exec(path);
       if (hook && req.method === 'PATCH' && hook[1] === discord.appId && asked.has(hook[2])) { answers.set(hook[2], JSON.parse(body).content); return { id: String(++n) }; }
@@ -223,7 +233,7 @@ function createFakeDiscord() {
         if (path === 'applications/@me') return { id: discord.appId, name: 'archie', bot_public: true };
       }
       const own = discord.apps.get(String(req.headers.authorization ?? '').replace(/^Bot /, ''));
-      if (own) return own.rest(req, path, body);
+      if (own) return own.rest(req, path, body, query);
       // A token Discord does not know: refused, as it does (a person pasting a wrong token is a case, not a stand-in gap).
       if (/^Bot /.test(req.headers.authorization ?? '') && req.headers.authorization !== `Bot ${discord.botToken}`) return { status: 401, json: { message: '401: Unauthorized', code: 0 } };
       if (req.headers.authorization !== `Bot ${discord.botToken}`) return null;

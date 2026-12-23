@@ -107,6 +107,7 @@ async function answer() {
   let m;
   if (prompt.startsWith('Reply with the single word: ok')) return 'ok';
   if (prompt.includes('\nWoken by a ')) return `${me} woke up: ${prompt.slice(prompt.indexOf('Woken by a '))}`;
+  if (said === 'what was said here') return `Here: ${(/^<<<\n([\s\S]*?)\n>>>$/m.exec(prompt)?.[1] ?? 'nothing').replace(/\n/g, ' | ')}`;
   if ((m = /^remember that (.+)$/is.exec(said))) {
     const known = file('memory/index\\.md').replace(/^\(empty.*$/m, '').trim();
     return tool('Write', { file_path: 'memory/index.md', content: `${known}\n- ${m[1]}\n`.trimStart() }) ? 'I will remember that.' : 'I could not save that.';
