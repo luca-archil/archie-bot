@@ -5,7 +5,7 @@
 // a thread on that message, and Discord gives the thread the message's id. A person is the same on every server, so
 // workspaceId is always ''.
 import { createPublicKey, verify as verifySignature } from 'node:crypto';
-import { ACTION_MAX, NotFromSurface, REACTIONS, split } from '@archie/core';
+import { ACTION_MAX, NotFromSurface, REACTIONS, repeating, split } from '@archie/core';
 import { openLive } from './live.js';
 
 const API = 'https://discord.com/api/v10';
@@ -192,7 +192,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     /** Only for what we ignore. The rest has three seconds to be answered, so that is done first. */
     answer: (text) => ({ type: 4, data: body(fit(text || FAILED), { flags: NO_EMBEDS | ONLY_THEM }) }),
     defer: (incoming) => (incoming.kind === 'press' ? { type: 6 } : { type: 5, data: { flags: ONLY_THEM } }),
-    async finish(incoming, text, failed = false) {
+    async finish(incoming, text, failed = false, o) {
       const pressed = incoming.kind === 'press';
       if (pressed && !failed) return; // the card itself shows what came of it
       const token = tokens.get(incoming);
@@ -200,8 +200,9 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       const hook = `/webhooks/${id(appId)}/${token}`;
       // Discord may not know of our first answer yet, so it is tried again. Editing twice is the same as once; a new message isn't.
       for (let tries = 0; ; tries++) {
+        await o?.check?.();
         try {
-          return void await (pressed ? call('POST', hook, body(FAILED, { flags: NO_EMBEDS | ONLY_THEM })) : call('PATCH', `${hook}/messages/@original`, body(fit(text || FAILED))));
+          return void await (pressed ? call('POST', hook, body(FAILED, { flags: NO_EMBEDS | ONLY_THEM }), o) : call('PATCH', `${hook}/messages/@original`, body(fit(text || FAILED)), o));
         } catch (err) {
           if (tries >= 3 || err.slow || (pressed && !err.refused)) throw err;
           await new Promise((r) => { setTimeout(r, 250 * 4 ** tries); });
@@ -233,18 +234,16 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
 
     parts,
     /** "archie is typing…" where the answer will be, which Discord shows for 10 s, so it is sent again every 8 s until stop(). */
-    async working({ channelId, threadId }) {
+    async working({ channelId, threadId }, o) {
       let where = threadId;
-      const type = () => call('POST', `/channels/${id(where)}/typing`);
+      const type = repeating((how) => call('POST', `/channels/${id(where)}/typing`, undefined, how), o);
       // Inline, threadId is a message, which has no typing: it is shown in the channel.
-      try { await type(); } catch (err) {
+      try { await type.start(typingMs); } catch (err) {
         if (!err.refused || err.code !== 10003 || !channelId || channelId === threadId) throw err;
         where = channelId;
-        await type();
+        await type.start(typingMs);
       }
-      const timer = setInterval(() => { type().catch(() => {}); }, typingMs);
-      timer.unref?.();
-      return async () => { clearInterval(timer); };
+      return async () => { type.stop(); };
     },
     reply: (to, text, o) => sendInThread(to, body(plain(own ? text : named(to, text))), o),
     post: (to, text, o) => send(to.channelId, body(plain(own ? text : named(to, text))), o),
@@ -270,7 +269,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     },
     /** Discord shows something to one person only as the answer to a command. Anything else goes to their own messages. */
     whispersByDm: true,
-    whisper: async (to, text) => { await dm(to, text); },
+    whisper: async (to, text, o) => { await dm(to, text, o); },
     dm,
   };
 }

@@ -120,10 +120,11 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     },
 
     /**
-     * Connect a tool. With a key it's done at once; without one the tool is asked what it wants.
+     * Connect a tool. With a key it's done at once; without one the tool is asked what it wants. claim: throws once they may not any more;
+     * asked again after each wait for the tool.
      * @returns {Promise<{ name: string, auth: string } | { signIn: string, state: string }>}  signIn: where to send the person
      */
-    async add(userId, { name: n, url: u, key }, { redirectUri }) {
+    async add(userId, { name: n, url: u, key }, { redirectUri, claim }) {
       await onlyIfOpen(userId);
       needVault();
       const name = toolName(n);
@@ -135,22 +136,25 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         return save(userId, { name, url, auth: 'key', secret: { access } });
       }
       const seen = await signIn.look(url.href);
+      await claim?.();
       if (seen.open) return save(userId, { name, url, auth: 'none' });
       if (!seen.signIn) throw new ToolError('needs_key', 'That tool needs a key or token. Make one in its settings and connect it with that.');
       const s = await signIn.start(seen.signIn, { redirectUri });
+      await claim?.();
       for (const [k, p] of pending) if (p.until < now() || p.userId === userId) pending.delete(k);
       pending.set(s.state, { userId, name, url, until: now() + PENDING_MS, ...s.pending });
       return { signIn: s.url, state: s.state };
     },
 
     /** They're back from the tool's sign-in. Only the person who started it, once, within 10 minutes. */
-    async finish(userId, { state, code, iss, redirectUri }) {
+    async finish(userId, { state, code, iss, redirectUri }, { claim } = {}) {
       await onlyIfOpen(userId);
       const p = pending.get(state);
       if (!p || p.userId !== userId || p.until < now() || !code) throw new ToolError('sign_in_expired', 'That sign-in has expired. Start it again.');
       pending.delete(state);
       if (!signIn.from(p, { redirectUri, iss })) throw new ToolError('sign_in_expired', 'That sign-in came back from somewhere else. Start it again.');
       const { secret, expiresAt } = await signIn.finish(p, code);
+      await claim?.();
       return save(userId, { name: p.name, url: p.url, auth: 'sign_in', secret, expiresAt });
     },
 

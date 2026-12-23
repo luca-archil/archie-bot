@@ -541,6 +541,16 @@ export function contract(label, make) {
         assert.equal(await h.stoppedWorking(), true, 'and taken away again');
         await stop();
       });
+
+      test('working() asks check() before it shows anything', async (t) => {
+        if (needs(t, s.working && h.can?.working, 'no working indicator')) return;
+        h.showStatus();
+        const at = await conversation();
+        const seen = h.statusTrace().length;
+        const stop = new Error('the claim has gone');
+        await assert.rejects(s.working(at, { check: async () => { throw stop; } }), (e) => e === stop);
+        assert.equal(h.statusTrace().length, seen);
+      });
     });
 
     describe('beyond the written contract: what any chat surface should hold', () => {

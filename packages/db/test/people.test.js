@@ -22,8 +22,8 @@ async function setup(o = {}) {
     db,
     may: (person) => people.allowed(who(person)),
     tools: (person) => people.toolsAllowed(who(person)),
-    propose: async (action, person, { tools = false, surface = 'slack', workspace = 'T1', actor = 'UOWNER', channel = 'D1' } = {}) =>
-      (await asService(db, 'gateway').query('SELECT * FROM people_propose($1, $2, $3, $4, $5, $6, $7)', [surface, workspace, actor, channel, action, person, tools])).rows[0],
+    propose: async (action, person, { tools = false, surface = 'slack', workspace = 'T1', actor = 'UOWNER', channel = 'D1', delivery = crypto.randomUUID() } = {}) =>
+      (await asService(db, 'gateway').query('SELECT * FROM people_propose($1, $2, $3, $4, $5, $6, $7, $8)', [surface, workspace, actor, channel, action, person, tools, delivery])).rows[0],
     // As web: a sign-in begun for this proposal, by this person, then the yes.
     confirm: async (id, { surface = 'slack', workspace = 'T1', actor = 'UOWNER' } = {}) => {
       const web = asService(db, 'web');
@@ -132,7 +132,6 @@ test('after a restore only the owner gets in, also when the same programs start 
     const open = await propose('allow', 'discord:99999');
     for (let i = 0; i < 2; i += 1) assert.deepEqual(await startPeople(db, { ...OWNER, generation: 'g2', first: { people: ['slack:UANN'], tools: [] } }), { held: true });
     assert.deepEqual([await may('slack:UANN'), await tools('slack:UANN'), await may('slack:UOWNER')], [false, false, true]);
-    assert.equal((await propose('allow', 'discord:99999')).status, 'held');
     assert.equal(await confirm(open.proposal), 'over');
     // The owner looks at the list that came back and says it is right.
     const { proposal } = await propose('look', null);
@@ -143,6 +142,62 @@ test('after a restore only the owner gets in, also when the same programs start 
     assert.deepEqual(await startPeople(db, { ...OWNER, generation: 'g2' }), { held: false });
     assert.equal((await db.query('SELECT action FROM people_changes ORDER BY revision DESC LIMIT 1')).rows[0].action, 'keep');
     assert.equal(await confirm((await propose('look', null)).proposal), 'over', 'with nothing held there is nothing to say yes to');
+  } finally { await db.close(); }
+});
+
+test('a list that came back can be corrected first: it stays held through that, and only the corrected list, confirmed whole, counts', async () => {
+  const { db, may, tools, propose, confirm } = await setup();
+  try {
+    // discord:12345 was taken off before; the restored list has them again, and slack:UANN has tools they should not have.
+    await startPeople(db, { ...OWNER, generation: 'g2' });
+    const held = async () => (await db.query('SELECT held FROM people_policy')).rows[0].held;
+    const out = async (when) => assert.deepEqual([await held(), await may('discord:12345'), await may('slack:UANN'), await tools('slack:UANN'), await may('slack:UOWNER')], [true, false, false, false, true], when);
+    await out('restored');
+    const early = await propose('look', null);
+    const remove = await propose('remove', 'discord:12345');
+    assert.equal(await confirm(early.proposal), 'over', 'replaced');
+    assert.equal(await confirm(remove.proposal), 'done');
+    await out('one person taken off');
+    const seen = await propose('look', null);
+    await db.query('UPDATE people_proposals SET proof_hash = $1', [PROOF]);
+    const { rows: [shown] } = await asService(db, 'web').query('SELECT * FROM people_shown($1, $2)', [seen.proposal, PROOF]);
+    assert.deepEqual([shown.held, shown.list], [true, [{ person: 'slack:UANN', tools: true }]]);
+    assert.equal(await confirm((await propose('allow', 'slack:UANN')).proposal), 'done');
+    await out('tools taken away');
+    assert.equal(await confirm((await propose('allow', 'discord:99999')).proposal), 'done');
+    await out('somebody added');
+    assert.equal(await may('discord:99999'), false);
+    // A confirmation of the list as it was before those changes ends nothing.
+    await db.query("INSERT INTO people_proposals (revision, action, tools, expires_at, delivery, proof_hash) SELECT revision - 1, 'look', false, now() + interval '1 hour', 'old', $1 FROM people_policy", [PROOF]);
+    const { rows: [old] } = await db.query("SELECT id FROM people_proposals WHERE delivery = 'old'");
+    assert.equal((await asService(db, 'web').query('SELECT people_confirm($1, $2) AS s', [old.id, PROOF])).rows[0].s, 'over');
+    await out('an older list confirmed');
+    assert.equal(await confirm((await propose('look', null)).proposal), 'done');
+    assert.deepEqual([await held(), await may('slack:UANN'), await tools('slack:UANN'), await may('discord:99999'), await may('discord:12345')], [false, true, false, true, false]);
+  } finally { await db.close(); }
+});
+
+test('one message makes one proposal: delivered again it gets the same one, and never takes the place of a newer one', async () => {
+  const { db, propose, confirm } = await setup();
+  try {
+    const rows = async () => (await db.query('SELECT id FROM people_proposals')).rows.map((r) => r.id);
+    const first = await propose('allow', 'discord:99999', { delivery: 'm1' });
+    assert.deepEqual(await Promise.all([1, 2].map(() => propose('allow', 'discord:99999', { delivery: 'm1' }))), [first, first]);
+    assert.deepEqual(await rows(), [first.proposal]);
+    const newer = await propose('remove', 'slack:UANN', { delivery: 'm2' });
+    assert.deepEqual(await propose('allow', 'discord:99999', { delivery: 'm1' }), { status: 'repeat', proposal: null });
+    assert.deepEqual(await rows(), [newer.proposal]);
+    assert.equal(await confirm(newer.proposal), 'done');
+    assert.equal((await propose('remove', 'slack:UANN', { delivery: 'm2' })).status, 'no_change', 'done, and said so');
+    assert.equal((await propose('allow', 'discord:99999', { delivery: 'm1' })).status, 'repeat');
+    // What came to nothing the first time comes to nothing later too.
+    assert.equal((await propose('remove', 'discord:99999', { delivery: 'm3' })).status, 'no_change');
+    assert.equal(await confirm((await propose('allow', 'discord:99999')).proposal), 'done');
+    assert.equal((await propose('remove', 'discord:99999', { delivery: 'm3' })).status, 'repeat');
+    // Somebody else's message uses up nothing of the owner's.
+    assert.equal((await propose('remove', 'discord:99999', { delivery: 'm4', actor: 'UANN' })).status, 'not_owner');
+    assert.equal((await propose('remove', 'discord:99999', { delivery: 'm4' })).status, 'proposed');
+    for (const none of [null, '']) assert.equal((await propose('allow', 'discord:88888', { delivery: none })).status, 'bad_request');
   } finally { await db.close(); }
 });
 
@@ -166,7 +221,7 @@ test('a program can ask about one person and nothing else; only the gateway prop
         await denied(own.query('SELECT * FROM people_shown($1, $2)', [proposal, PROOF]), service);
         await denied(own.query('SELECT people_confirm($1, $2)', [proposal, PROOF]), service);
       }
-      if (service !== 'gateway') await denied(own.query("SELECT people_propose('slack', 'T1', 'UOWNER', 'D1', 'allow', 'slack:UEVE', false)"), service);
+      if (service !== 'gateway') await denied(own.query("SELECT people_propose('slack', 'T1', 'UOWNER', 'D1', 'allow', 'slack:UEVE', false, 'k')"), service);
     }
   } finally { await db.close(); }
 });

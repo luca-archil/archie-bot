@@ -93,7 +93,7 @@ test('a second chat service works with no change to the gateway or the router', 
   const m = { kind: 'message', dedupeKey: `d:${who}:1`, externalUserId: who, channelId: 'c', threadId: 't', private: true, text: 'hello' };
   await Promise.all([w.toDiscord(m), w.toDiscord(m)]);
   const { rows } = await db.query('SELECT event, reply_to FROM runs WHERE user_id = $1', [user]);
-  assert.deepEqual(rows, [{ event: { kind: 'message', text: 'hello' }, reply_to: { surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't' } }]);
+  assert.deepEqual(rows, [{ event: { kind: 'message', text: 'hello' }, reply_to: { surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't', externalUserId: who } }]);
   assert.deepEqual(await w.toDiscord({ kind: 'command', dedupeKey: `d:${who}:2`, externalUserId: who, text: 'list' }), [200, { type: 4, data: 'notes: be notes' }]);
 });
 
@@ -275,9 +275,9 @@ test('watch commands respect the separate rollout allowlist before contacting th
     allowed: allowList(config.allowed),
     watchAllowed: allowList(config.watchPeople ?? config.allowed),
   });
-  assert.deepEqual(await route({
+  assert.equal((await route({
     kind: 'command', surface: 'slack', externalUserId: 'U123', text: 'watch list',
-  }), { answer: "Watches aren't open yet." });
+  })).answer, "Watches aren't open yet.");
   assert.deepEqual(loadConfig({ ARCHIE_WATCH_PEOPLE: 'slack:U123' }).watchPeople, ['slack:U123']);
   assert.equal(loadConfig({ ARCHIE_WATCH_PEOPLE: 'all' }).watchPeople, null);
 });
@@ -287,8 +287,8 @@ test('connecting tools is open only to those listed for it, and cannot be opened
   const ask = (toolsAllowed) => createRouter({
     db: { query() { assert.fail('refused before any lookup'); } }, botsOn: true, allowed: allowList(config.allowed), toolsAllowed,
   })({ kind: 'command', surface: 'slack', externalUserId: 'U123', text: 'connect' });
-  const no = { answer: "Connecting your own tools isn't open yet." };
-  assert.deepEqual([await ask(allowList(config.toolsPeople)), await ask(undefined)], [no, no]);
+  const no = "Connecting your own tools isn't open yet.";
+  assert.deepEqual([(await ask(allowList(config.toolsPeople))).answer, (await ask(undefined)).answer], [no, no]);
   assert.deepEqual(loadConfig({ ARCHIE_TOOLS_PEOPLE: 'slack:U123' }).toolsPeople, ['slack:U123']);
   assert.throws(() => loadConfig({ ARCHIE_TOOLS_PEOPLE: 'all' }), /ARCHIE_TOOLS_PEOPLE/);
 });

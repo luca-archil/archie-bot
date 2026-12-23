@@ -26,7 +26,7 @@ const BROKEN_TEXT = (name) => `The Discord app of your bot ${name} stopped worki
  * @param {() => number} [o.now]
  * @returns {{ tick: () => Promise<void>, stop: () => Promise<void> }}   tick: look now; stop: close everything and stop looking
  */
-export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000, make = createDiscord, now = Date.now, fetch }) {
+export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () => false, pollMs = 15_000, make = createDiscord, now = Date.now, fetch }) {
   const running = new Map(); // bot id -> { version, appId, stop }
   const waiting = new Map(); // bot id -> when the profile may be tried again
   const tried = new Map(); // bot id -> the last name and picture asked for: not asked again until they change
@@ -39,7 +39,10 @@ export function manageOwnApps({ db, vault, surfaces, route, log, pollMs = 15_000
   async function tellOwner(userId, name) {
     const [who] = (await db.query("SELECT external_user_id FROM identities WHERE user_id = $1 AND surface = 'discord' ORDER BY created_at LIMIT 1", [userId])).rows;
     if (!who || !surfaces.discord) return;
-    await surfaces.discord.dm({ externalUserId: who.external_user_id }, BROKEN_TEXT(name));
+    const to = { surface: 'discord', externalUserId: who.external_user_id };
+    const check = async () => { if (!await allowed(to)) throw new Error('not invited'); };
+    await check();
+    await surfaces.discord.dm(to, BROKEN_TEXT(name), { check });
   }
   /** The token stopped working. Said on the page, and once by direct message from the shared archie. */
   async function broken(row) {

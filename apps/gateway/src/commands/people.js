@@ -12,10 +12,10 @@ function personOf(text, surface) {
 const HOW = 'Write /archie people to see the list, /archie allow slack:U0123ABC (with "tools" at the end if they may connect their own), or /archie remove slack:U0123ABC. On Discord it is discord: and the number.';
 const ANSWERS = {
   elsewhere: 'I only take that in our direct message. Write me anything there first, then ask again.',
-  held: 'archie was restored from a backup. First confirm who may use it: write /archie people.',
   bad_request: HOW,
   owner: 'You always have access, so there is nothing to change.',
   no_change: 'That is already so.',
+  repeat: "I've already handled this message. Send it again if you need a new link.",
 };
 
 /** @returns {{ action: string, person: string|null, tools: boolean, clear: boolean } | null}  null: something else was said */
@@ -32,8 +32,8 @@ export function peopleAsked(text, surface) {
 
 /** @returns {Promise<string|null>}  what to answer, for the owner only; null: this is not the owner */
 export async function proposePeople({ db, origin, m, asked }) {
-  const { rows: [r] } = await db.query('SELECT * FROM people_propose($1, $2, $3, $4, $5, $6, $7)',
-    [m.surface, m.workspaceId, m.externalUserId, m.channelId ?? '', ...(asked.clear ? [asked.action, asked.person, asked.tools] : [null, null, false])]);
+  const { rows: [r] } = await db.query('SELECT * FROM people_propose($1, $2, $3, $4, $5, $6, $7, $8)',
+    [m.surface, m.workspaceId, m.externalUserId, m.channelId ?? '', ...(asked.clear ? [asked.action, asked.person, asked.tools] : [null, null, false]), m.dedupeKey]);
   if (!r || r.status === 'not_owner') return null;
   if (r.status !== 'proposed') return ANSWERS[r.status] ?? HOW;
   const what = { look: 'See who may use archie', allow: `Let ${asked.person} use archie${asked.tools ? ' and connect their own tools' : ''}`, remove: `Take ${asked.person} off archie` }[asked.action];

@@ -372,7 +372,8 @@ async function changePeople() {
     : action === 'remove' ? ['Take them off?', `${person} may no longer use archie. Their bots stop, and nothing more is sent to them.`, 'Remove']
       : held ? ['Is this list right?', 'archie was restored from a backup, so only you get in until you confirm who else may. Somebody you took off since that backup can be on it again.', 'Yes, let them in']
         : ['Who may use archie', '', null];
-  greet(text, title);
+  const waits = held && action !== 'look'; // saved, but the restored list is still to be confirmed as a whole
+  greet(waits ? `${text} archie was restored from a backup, so still only you get in until you confirm the whole list.` : text, title);
   draw('crew', figures.bots[0].figure);
   $('welcome-more').textContent = `${action === 'look' ? 'The list' : 'The list now'}: ${[`${owner} (you)`, ...list.map(named)].join(', ')}.`;
   show('welcome-more', true);
@@ -382,7 +383,7 @@ async function changePeople() {
   $('connect').disabled = false;
   $('connect').onclick = async () => {
     $('connect').disabled = true;
-    try { await call('/api/people', { id }); greet('It counts from now on. You can close this page.', 'Done'); draw('crew', figures.bots[0].figure); } catch (err) { stopped(err.code); }
+    try { await call('/api/people', { id }); greet(waits ? 'It is saved. Only you get in until you confirm the list: write /archie people in the chat.' : 'It counts from now on. You can close this page.', 'Done'); draw('crew', figures.bots[0].figure); } catch (err) { stopped(err.code); }
   };
 }
 

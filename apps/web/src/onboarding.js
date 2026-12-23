@@ -169,13 +169,14 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
     },
 
     /** Start making the user's disks and sandbox (about a minute); state() says how it goes. Safe to call again. */
-    startMachine(userId) {
+    startMachine(userId, { claim } = {}) {
       if (!provisioner) throw new Refused('not_configured');
       if (busy.has(userId)) throw new Refused('busy');
       return only(userId, 'machine', async () => {
         machineFailed.delete(userId);
         try {
           for (let pause = roomMs; ;) {
+            await claim?.(); // it can wait here for hours
             try { await provisioner.provisionUser(userId); break; } catch (err) {
               if (!(err instanceof MachineLimitError)) throw err;
               machineWaits.add(userId);
@@ -184,7 +185,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
             }
           }
         } catch (err) {
-          machineFailed.add(userId);
+          if (err.code !== 'signed_out') machineFailed.add(userId);
           throw err;
         } finally {
           machineWaits.delete(userId);
@@ -196,9 +197,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
      * Put the person in front of Claude Code's own sign-in. `attach(open)` gets a function that opens it and resolves
      * when its part is over. What passes through is not looked at here.
      */
-    signIn: (userId, options, attach) => only(userId, 'sign-in', async () => {
+    signIn: (userId, { claim, ...options }, attach) => only(userId, 'sign-in', async () => {
       await needGate(userId);
       if (await keyRow(userId)) throw new Refused('key_in_use');
+      await claim?.();
       const term = await provisioner.openLogin(userId, options);
       attach(term);
       const { exitCode, unresolved } = await term.done;
@@ -211,8 +213,9 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       return { exitCode };
     }),
 
-    check: (userId) => only(userId, 'check', async () => {
+    check: (userId, { claim } = {}) => only(userId, 'check', async () => {
       await needGate(userId);
+      await claim?.();
       if (Date.now() - (checkedAt.get(userId) ?? 0) < CHECK_EVERY_MS) throw new Refused('too_soon');
       return look(userId);
     }),
@@ -222,7 +225,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
      * It stays in memory and in the machine's egress policy until Claude has answered with it. Only then does it go into
      * the vault, in place of the old one, which otherwise stays in use.
      */
-    setKey: (userId, key) => only(userId, 'key', async () => {
+    setKey: (userId, key, { claim } = {}) => only(userId, 'key', async () => {
       await needGate(userId);
       if (!vault) throw new Refused('not_configured');
       // A plan's login token is not ours to hold: plans sign in through Claude Code only.
@@ -230,6 +233,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       if (!API_KEY_RE.test(key.trim())) throw new Refused('bad_key');
       const ref = keyRef(userId);
       const old = await keyRow(userId) ? await vault.get(ref) : null;
+      await claim?.();
       // On record first: until this is settled, Claude isn't used on that machine.
       await db.query(`INSERT INTO connections (user_id, provider, status) VALUES ($1, 'anthropic', 'revoked')
         ON CONFLICT (user_id, provider) DO UPDATE SET status = 'error'`, [userId]);
@@ -238,6 +242,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
         checkedAt.set(userId, Date.now());
         const r = await provisioner.tryClaudeKey(userId, key.trim(), async (check) => {
           if (!works(check)) return false;
+          await claim?.();
           await saveKey(userId, key.trim());
           return true;
         });
@@ -318,6 +323,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
         if (error instanceof ImageRefused) throw new Refused(error.code);
         throw error;
       }
+      await claim?.();
       await db.query('UPDATE bots SET avatar_png = $3, avatar_id = $4 WHERE id = $1 AND user_id = $2', [bot.id, userId, png, randomBytes(16).toString('hex')]);
     }),
 

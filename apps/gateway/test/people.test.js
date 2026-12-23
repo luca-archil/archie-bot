@@ -26,6 +26,7 @@ async function start(t, surface, { people = true, ready = true } = {}) {
   const incoming = (kind, text, o) => ({ kind, dedupeKey: `k${n += 1}`, surface, workspaceId, externalUserId: id, channelId: 'D1', text, ...(kind === 'message' ? { threadId: 't', private: true } : {}), ...o });
   return {
     db, said,
+    route: (kind, text, o) => route(incoming(kind, text, o)),
     slash: async (text, o) => (await route(incoming('command', text, o))).answer,
     typed: async (text, o) => { said.length = 0; await (await route(incoming('message', text, o))).later?.(); return said.at(-1)?.[1]; },
     proposals: async () => (await db.query('SELECT action, person, tools FROM people_proposals')).rows,
@@ -59,7 +60,7 @@ for (const surface of ['slack', 'discord']) {
     assert.match(await w.slash('remove slack:U0NEW'), /already so/);
     assert.deepEqual(await w.proposals(), []);
     await w.db.query('UPDATE people_policy SET held = true');
-    assert.match(await w.slash('allow slack:U0NEW'), /restored from a backup/);
+    assert.match(await w.slash('remove slack:UANN'), /#people=/, 'while a restored list waits, the owner can still correct it');
     assert.match(await w.slash('people'), /#people=/);
   });
 
@@ -91,4 +92,43 @@ test('a message delivered again proposes nothing more', async (t) => {
   const { rows: [first] } = await w.db.query('SELECT id FROM people_proposals');
   assert.equal(await w.typed('archie people', again), undefined);
   assert.deepEqual((await w.db.query('SELECT id FROM people_proposals')).rows, [first]);
+});
+
+test('one request makes one proposal, a slash command or typed, together or late; an old one never replaces a newer one', async (t) => {
+  const w = await start(t, 'discord');
+  await w.typed('archie people');
+  const ids = async () => (await w.db.query('SELECT id FROM people_proposals')).rows.map((r) => r.id);
+  const linkOf = (answer) => /#people=([\da-f-]{36})/.exec(answer ?? '')?.[1];
+  const once = { dedupeKey: 'slash-1' };
+  const first = linkOf(await w.slash('allow discord:99999', once));
+  assert.deepEqual([first], await ids());
+  assert.equal(linkOf(await w.slash('allow discord:99999', once)), first, 'the same link while it is open');
+  const newer = linkOf(await w.slash('remove discord:77777'));
+  assert.match(await w.slash('allow discord:99999', once), /already handled/);
+  assert.deepEqual(await ids(), [newer]);
+  const both = await Promise.all(Array.from({ length: 4 }, () => w.slash('allow discord:88888', { dedupeKey: 'slash-2' })));
+  assert.deepEqual([...new Set(both.map(linkOf))], await ids());
+  w.said.length = 0;
+  const event = { dedupeKey: 'event-1' };
+  const typed = await Promise.all(Array.from({ length: 4 }, () => w.route('message', 'archie allow discord:66666', event)));
+  for (const r of typed) await r.later?.();
+  assert.equal(w.said.length, 1);
+  assert.deepEqual([linkOf(w.said[0][1])], await ids());
+});
+
+test('taken off between the request and the answer: no answer, and no new try at one', async (t) => {
+  const w = await start(t, 'slack');
+  const ann = { externalUserId: 'UANN' };
+  const off = () => w.db.query("DELETE FROM people WHERE person = 'slack:UANN'");
+  const command = await w.route('command', 'list', ann);
+  await command.check();
+  const { later } = await w.route('message', 'archie list', ann);
+  assert.ok(later);
+  await off();
+  await assert.rejects(command.check());
+  await assert.rejects(later());
+  assert.deepEqual(w.said, []);
+  const refused = await w.route('message', 'archie list', ann);
+  await refused.later();
+  assert.match(w.said[0][1], /only for people who were invited/, 'being told no is not held back');
 });

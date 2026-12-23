@@ -111,7 +111,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_sync_note(uuid, integer, text)': ['gateway'],
   'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
   'people_may(text, boolean)': ['gateway', 'web', 'worker'],
-  'people_propose(text, text, text, text, text, text, boolean)': ['gateway'],
+  'people_propose(text, text, text, text, text, text, boolean, text)': ['gateway'],
   'people_open(uuid)': [],
   'people_start(uuid, text)': ['web'],
   'people_signed(text, text, text, text, text)': ['web'],

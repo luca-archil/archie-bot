@@ -74,6 +74,9 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
     return (await eligibleIdentities('SELECT 1 FROM users u WHERE u.id = $1 AND i.user_id = u.id AND u.deleting_at IS NULL', [userId])).length > 0;
   }
 
+  /** The daily limit notice: for its owner, and if it goes to one chat account, for that one. */
+  const mayTell = async ({ user_id: userId, home_channel: to }) => await invited(userId) && (!to?.externalUserId || await allowed(to));
+
   async function releaseWatch(trigger, claim, next = trigger.due_token) {
     await db.query('UPDATE triggers SET watch_claim = NULL, next_run_at = $3 WHERE id = $1 AND watch_claim = $2',
       [trigger.id, claim, next]);
@@ -121,7 +124,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
   }
 
   return {
-    invited,
+    mayTell,
     async tick() {
       const now = new Date(clock());
       const identities = await eligibleIdentities(

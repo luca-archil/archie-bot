@@ -25,6 +25,7 @@ CREATE TABLE people_proposals (
   tools boolean NOT NULL,
   expires_at timestamptz NOT NULL,
   used_at timestamptz,
+  delivery text NOT NULL,
   state_hash text UNIQUE,
   proof_hash text
 );
@@ -36,6 +37,8 @@ CREATE TABLE people_changes (
   by_owner text NOT NULL,
   at timestamptz NOT NULL DEFAULT now()
 );
+-- Which chat account signed in for a web session, as service:id. Taken off the list, that account's sessions end, whatever else is linked.
+ALTER TABLE web_sessions ADD COLUMN opened_by text;
 
 -- May this person use archie (or, with p_tools, connect their own tools) now? No policy: nobody. Held after a restore: only the owner.
 -- The shared lock lasts as long as the caller's transaction, so what that transaction admits comes before a removal or not at all.
@@ -52,12 +55,14 @@ END
 $f$;
 
 -- The owner asks for a change, in their recorded one-to-one direct message with archie's own app. Nothing changes yet. The newest one counts.
-CREATE FUNCTION people_propose(p_surface text, p_workspace text, p_actor text, p_channel text, p_action text, p_person text, p_tools boolean)
+-- p_delivery: the service's id for this message. Delivered again it gets the same proposal, or 'repeat' once that is over: it never replaces one.
+CREATE FUNCTION people_propose(p_surface text, p_workspace text, p_actor text, p_channel text, p_action text, p_person text, p_tools boolean, p_delivery text)
 RETURNS TABLE (status text, proposal uuid) LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE
   policy people_policy%ROWTYPE;
   had people%ROWTYPE;
   made uuid;
+  fresh boolean;
 BEGIN
   PERFORM pg_advisory_xact_lock('people_policy'::regclass::oid::bigint);
   SELECT * INTO policy FROM people_policy;
@@ -68,7 +73,13 @@ BEGIN
       AND d.channel_id = p_channel AND d.app = policy.owner_app) THEN
     RETURN QUERY SELECT 'elsewhere', NULL::uuid; RETURN;
   END IF;
-  IF policy.held AND p_action IS DISTINCT FROM 'look' THEN RETURN QUERY SELECT 'held', NULL::uuid; RETURN; END IF;
+  IF p_delivery IS NULL OR p_delivery = '' THEN RETURN QUERY SELECT 'bad_request', NULL::uuid; RETURN; END IF;
+  INSERT INTO surface_events (dedupe_key) VALUES ('people:' || p_delivery) ON CONFLICT DO NOTHING;
+  fresh := FOUND;
+  IF NOT fresh THEN
+    SELECT o.id INTO made FROM people_proposals a CROSS JOIN LATERAL people_open(a.id) o WHERE a.delivery = p_delivery;
+    IF made IS NOT NULL THEN RETURN QUERY SELECT 'proposed', made; RETURN; END IF;
+  END IF;
   IF p_action IS NULL OR p_action NOT IN ('allow', 'remove', 'look') OR p_tools IS NULL OR (p_action = 'look') <> (p_person IS NULL)
     OR p_person !~ '^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$' THEN
     RETURN QUERY SELECT 'bad_request', NULL::uuid; RETURN;
@@ -78,9 +89,10 @@ BEGIN
   IF (p_action = 'remove' AND had.person IS NULL) OR (p_action = 'allow' AND had.person IS NOT NULL AND had.tools = p_tools) THEN
     RETURN QUERY SELECT 'no_change', NULL::uuid; RETURN;
   END IF;
+  IF NOT fresh THEN RETURN QUERY SELECT 'repeat', NULL::uuid; RETURN; END IF;
   DELETE FROM people_proposals;
-  INSERT INTO people_proposals (revision, action, person, tools, expires_at)
-    VALUES (policy.revision, p_action, p_person, p_action = 'allow' AND p_tools, now() + interval '10 minutes') RETURNING id INTO made;
+  INSERT INTO people_proposals (revision, action, person, tools, expires_at, delivery)
+    VALUES (policy.revision, p_action, p_person, p_action = 'allow' AND p_tools, now() + interval '10 minutes', p_delivery) RETURNING id INTO made;
   RETURN QUERY SELECT 'proposed', made;
 END
 $f$;
@@ -128,7 +140,8 @@ LANGUAGE sql SECURITY DEFINER AS $f$
   FROM people_open(p_proposal) a CROSS JOIN people_policy p WHERE a.proof_hash = p_proof
 $f$;
 
--- Makes the change, once, while the list is still the one it was proposed on. After a restore, confirming the list as shown ends the hold.
+-- Makes the change, once, while the list is still the one it was proposed on. After a restore the owner can change the list too, and it stays held:
+-- only confirming the whole list, exactly as shown, ends the hold, in the same transaction.
 CREATE FUNCTION people_confirm(p_proposal uuid, p_proof text) RETURNS text LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE
   policy people_policy%ROWTYPE;
@@ -137,14 +150,14 @@ BEGIN
   PERFORM pg_advisory_xact_lock('people_policy'::regclass::oid::bigint);
   SELECT * INTO policy FROM people_policy;
   SELECT * INTO asked FROM people_open(p_proposal) a WHERE a.proof_hash = p_proof;
-  IF asked.id IS NULL OR policy.held <> (asked.action = 'look') THEN RETURN 'over'; END IF;
+  IF asked.id IS NULL OR (asked.action = 'look' AND NOT policy.held) THEN RETURN 'over'; END IF;
   IF asked.action = 'allow' THEN
     INSERT INTO people (person, tools) VALUES (asked.person, asked.tools) ON CONFLICT (person) DO UPDATE SET tools = excluded.tools;
   ELSIF asked.action = 'remove' THEN
     DELETE FROM people WHERE person = asked.person;
   END IF;
   UPDATE people_proposals SET used_at = now(), proof_hash = NULL WHERE id = asked.id;
-  UPDATE people_policy SET revision = policy.revision + 1, held = false;
+  UPDATE people_policy SET revision = policy.revision + 1, held = policy.held AND asked.action <> 'look';
   INSERT INTO people_changes (revision, action, person, tools, by_owner)
     VALUES (policy.revision + 1, CASE asked.action WHEN 'look' THEN 'keep' ELSE asked.action END, asked.person, asked.tools, policy.owner);
   RETURN 'done';

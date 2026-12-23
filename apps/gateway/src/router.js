@@ -67,9 +67,9 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     /** Say it where they wrote, but so that only they see it. */
     const say = async (text) => {
       if (!await first(m, null, user?.id)) return {};
-      return { later: () => (m.private ? surface.reply(m, text) : surface.whisper(m, text)) };
+      return { later: (o) => (m.private ? surface.reply(m, text, o) : surface.whisper(m, text, o)) };
     };
-    if (no) return say(no);
+    if (no) return { ...await say(no), refused: true };
     if (user?.deleting_at) return say(DELETING);
     const all = user ? await bots(user.id) : [];
     // A bot's own app answers its owner only: in a server others get nothing, so it can't be used to probe or spam.
@@ -82,10 +82,13 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
       if (!await first(m, null, user?.id)) return {};
       const why = !user ? 'Hi, I\'m archie. To get started, connect your account and sign in to Claude here:'
         : !user.claude_signed_in ? 'You need to sign in to Claude (again) before your bots can work:' : 'You have no bots yet. Make your first one here:';
-      return { later: async () => {
+      return { later: async (o) => {
         // The link signs in whoever is logged in to Slack as this person, so it only ever goes to their own messages.
-        await surface.dm(m, `${why}\n${url}\nIt works once, for 15 minutes, and only for you.`);
-        if (!m.private && !surface.whispersByDm) await surface.whisper(m, 'I sent you a direct message.');
+        await surface.dm(m, `${why}\n${url}\nIt works once, for 15 minutes, and only for you.`, o);
+        if (!m.private && !surface.whispersByDm) {
+          await o?.check?.();
+          await surface.whisper(m, 'I sent you a direct message.', o);
+        }
       } };
     }
     if (!ready.length || (m.botId && !ready.some((b) => b.id === m.botId))) return say('Your bot isn\'t ready yet. Give it a minute, or finish making it with /archie new.');
@@ -134,12 +137,12 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
              session_id = CASE WHEN threads.bot_id = excluded.bot_id THEN threads.session_id END)
          SELECT (SELECT count(*)::int FROM run) AS runs FROM event`,
         [user.id, bot.id, JSON.stringify({ kind: 'message', text }),
-          JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId } : {}) }), m.dedupeKey, MAX_QUEUED,
+          JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, externalUserId: m.externalUserId, ...(m.react ? { react: m.react } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId } : {}) }), m.dedupeKey, MAX_QUEUED,
           m.surface, here(m), m.channelId, m.threadId])).rows;
     });
     if (!made.length || made[0].runs) return {}; // another delivery decided, or it is queued
     const full = 'Your bots have a lot waiting already. Try again when they have caught up.';
-    return { later: () => (m.private ? surface.reply(m, full) : surface.whisper(m, full)) };
+    return { later: (o) => (m.private ? surface.reply(m, full, o) : surface.whisper(m, full, o)) };
   }
 
   const linkAnswer = async (m) => {
@@ -151,7 +154,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const [, verb = '', args = ''] = /^(\S+)\s*([\s\S]*)$/.exec(m.text) ?? [];
     const asked = commands.find((c) => c.name === verb || c.aliases?.includes(verb));
     const no = asked?.availableWhenClosed ? (!await allowed(m) ? invitedOnly(m) : null) : await refusal(m);
-    if (no) { await first(m, no); return { answer: no }; }
+    if (no) { await first(m, no); return { answer: no, refused: true }; }
     if (asked?.name === 'watch' && !await watchAllowed(m)) return { answer: "Watches aren't open yet." };
     if (asked?.name === 'connect' && !await toolsAllowed(m)) return { answer: "Connecting your own tools isn't open yet." };
     const user = await userOf(m);
@@ -185,13 +188,12 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     const asked = presses.find((p) => p.handles(m.action));
     const user = asked && !await refusal(m) ? await userOf(m) : null;
     if (!user) return {};
-    if (user.deleting_at) return { later: () => surfaces[m.surface].dm(m, DELETING) };
+    if (user.deleting_at) return { later: (o) => surfaces[m.surface].dm(m, DELETING, o) };
     if (!await first(m, null, user.id)) return {};
     const text = await asked.run({ user, action: m.action, message: m.message, surface: m.surface, workspaceId: m.workspaceId, actor: m.externalUserId, db });
-    return text ? { later: () => surfaces[m.surface].edit(m.message, text) } : {};
+    return text ? { later: (o) => surfaces[m.surface].edit(m.message, text, o) } : {};
   }
 
-  /** @returns {Promise<{ answer?: string, later?: () => Promise<unknown> }>}  answer: for a command, shown to that person only */
   /**
    * Where there are no slash commands to type, a one-to-one direct message can still ask for one: "/archie sign-in",
    * "archie sign-in" or "/sign-in", and the bare words connect and sign-in. It is answered like the command, and only
@@ -218,14 +220,27 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     }
     const answer = await proposePeople({ db, origin, m, asked });
     if (!answer || !typed) return answer && { answer };
-    return await first(m) ? { later: () => surfaces[m.surface].reply(m, answer) } : {};
+    return await first(m) ? { later: (o) => surfaces[m.surface].reply(m, answer, o) } : {};
   }
-  return async (incoming) => {
+  async function decided(incoming) {
     const owners = await ownersCommand(incoming);
     if (owners) return owners;
     const typed = asCommand(incoming);
     if (!typed) return ({ command, press, message })[incoming.kind](incoming);
-    const { answer } = await command(typed);
-    return answer ? { later: () => surfaces[incoming.surface].reply(incoming, answer) } : {};
+    const { answer, refused } = await command(typed);
+    return answer ? { later: (o) => surfaces[incoming.surface].reply(incoming, answer, o), refused } : {};
+  }
+  /**
+   * answer: for a command, shown to that person only. later: something to send after the request is answered. check: throws once they may not
+   * use archie any more; asked before anything is sent and before each new try. What somebody is refused with goes out without it.
+   * @returns {Promise<{ answer?: string, later?: () => Promise<unknown>, check?: () => Promise<void> }>}
+   */
+  return async (incoming) => {
+    const { answer, later, refused } = await decided(incoming);
+    if (refused) return { ...(answer ? { answer } : {}), ...(later ? { later } : {}) };
+    if (!answer && !later) return {};
+    const check = async () => { if (!await allowed(incoming)) throw new Error('not invited'); };
+    if (answer) return await allowed(incoming) ? { answer, check } : { answer: invitedOnly(incoming) };
+    return { check, later: async () => { await check(); return later({ check }); } };
   };
 }

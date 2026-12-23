@@ -346,3 +346,18 @@ test('checks that answer later, as the list in the database does, count as their
   await f.picker({ allowed: async () => true, fetchPage }).tick();
   assert.equal(fetched, 1);
 });
+
+test('the cap notice goes with the chat account it is for, asked again before each try', async (t) => {
+  const f = await fixture(t);
+  await f.db.query(`UPDATE bots SET home_channel = '{"surface":"slack","workspaceId":"T1","externalUserId":"U1"}' WHERE id = $1`, [f.bot]);
+  const cap = (day) => f.db.query("INSERT INTO background_run_days (bot_id, day, started) VALUES ($1, $2, 20)", [f.bot, day]);
+  await cap('2027-03-12');
+  let on = true;
+  const tried = Promise.withResolvers();
+  const failed = Promise.withResolvers();
+  const step = createWakeStep({ db: f.db, clock: f.clock, allowed: async (who) => on && f.allowed(who), log: (event) => { if (/notice/.test(event)) failed.resolve(); },
+    surfaces: { slack: { async dm(target, text, o) { on = false; tried.resolve(); await o.check(); assert.fail('sent'); } } } });
+  await step.tick();
+  await tried.promise;
+  await failed.promise;
+});

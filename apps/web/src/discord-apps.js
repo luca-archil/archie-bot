@@ -61,7 +61,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
   return {
     sweep,
     /** Give a bot its own app, or a new token for it. @returns {Promise<{ appName: string, isPublic: boolean }>} */
-    async set(userId, botName, token) {
+    async set(userId, botName, token, { claim } = {}) {
       // Only where the programs are proven to run as separate users (see deploy/isolate.js); removing is always allowed.
       if (!vault || !attach) throw new Refused('discord_off');
       // Read before anything else: an unlink from here on ends this save, however far it has got.
@@ -73,6 +73,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
         throw new Refused(err.refused ? 'bad_token' : 'discord_unreachable');
       }
       if (reserved.appIds?.includes(app.appId) || reserved.botUserIds?.includes(app.botUserId)) throw new Refused('reserved_app');
+      await claim?.(); // Discord was waited for
       // The database takes a generation of its own for this attempt (never used before, never again), builds the vault name from the owner,
       // bot, app and that generation, and puts it on record as pending before it is in the vault, so an account deletion or a crash finds
       // it. No row points at it yet. Nothing comes back when the owner is going, the bot is not theirs, or it was unlinked meanwhile.

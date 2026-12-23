@@ -670,6 +670,12 @@ test('the owner sees the change and the list after signing in for it, and it cou
     assert.match(page.$('welcome-title').textContent, /Done/);
     assert.equal(page.$('connect').hidden, true);
   }
+  for (const action of ['allow', 'remove']) {
+    const page = await open({ hash: '#people', people: async () => ({ body: { id: 'p1', action, person: 'slack:U0NEW', tools: false, held: true, owner: 'slack:UOWNER', list: LIST } }) });
+    assert.match(page.$('welcome-text').textContent, /slack:U0NEW may[^]*still only you get in until you confirm the whole list/);
+    await page.$('connect').onclick();
+    assert.match(page.$('welcome-text').textContent, /saved. Only you get in until you confirm the list/);
+  }
   const over = await open({ hash: '#people', people: async () => ({ status: 409, body: { error: 'link_expired' } }) });
   assert.match(over.$('welcome-text').textContent, /expired or was already used/);
   const id = '0b7c2f7e-1111-4222-8333-444455556666';

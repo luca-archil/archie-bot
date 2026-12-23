@@ -13,8 +13,9 @@ import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { connect, migrateUp, startPeople } from '@archie/db';
-import { createPgStore, createProvisioner } from '@archie/provision';
+import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
+import { Refused } from '../src/onboarding.js';
 import { VaultWriteUncertain } from '../src/vault.js';
 import { accountPlace, addAccount, closeSession, dropOffer, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
@@ -1102,7 +1103,7 @@ test('a change of who may use archie counts after the owner signs in for it agai
     const { rows: [user] } = await own.query('INSERT INTO users DEFAULT VALUES RETURNING id');
     await own.query('INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [user.id, surface, workspaceId, id]);
     await own.query("INSERT INTO owner_dms (user_id, surface, workspace_id, external_user_id, channel_id, app) SELECT user_id, surface, workspace_id, external_user_id, 'D1', $2 FROM identities WHERE external_user_id = $1 ON CONFLICT DO NOTHING", [id, app]);
-    return (await own.query("SELECT * FROM people_propose($1, $2, $3, 'D1', $4, $5, false)", [surface, workspaceId, id, action, person])).rows[0].proposal;
+    return (await own.query("SELECT * FROM people_propose($1, $2, $3, 'D1', $4, $5, false, $6)", [surface, workspaceId, id, action, person, randomUUID()])).rows[0].proposal;
   };
   const begin = async (proposal) => {
     const res = await w.post('/api/people/start', { proposal });
@@ -1134,6 +1135,7 @@ test('a change of who may use archie counts after the owner signs in for it agai
     }
     const r = await back(begun, owner);
     assert.equal(r.to, '/#people');
+    assert.ok(!r.set.some((c) => c.startsWith('__Host-archie_state=')), 'an ordinary sign-in begun in the same browser goes on');
     assert.match(r.set.find((c) => c.startsWith('__Host-archie_people=')), /; Path=\/; Secure; HttpOnly; SameSite=Lax/);
     assert.equal((await back(begun, owner)).to, '/?problem=link_expired', 'a sign-in counts once');
     const [status, shown] = await look(r.proof);
@@ -1156,4 +1158,77 @@ test('without the switch there is no way to change the list on the page', async 
   const me = await w.signIn();
   assert.deepEqual([(await w.post('/api/people/start', { proposal: randomUUID() }, me)).status, (await w.post('/api/people', { id: randomUUID() }, me)).status], [404, 404]);
   assert.equal((await fetch(`${w.origin}/api/people`, { headers: me })).status, 404);
+});
+
+test('an ordinary sign-in and the owner\'s for a change can be under way in one browser: each ends only itself', async (t) => {
+  const people = { surfaceOf: (s) => (s?.startsWith('people.') ? 'slack' : null), start: async () => ({ state: 'people.slack.x', surface: 'slack', workspaceId: 'T1' }), signed: async () => ({ proof: 'p' }) };
+  const w = await start(t, { people });
+  const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
+  const mine = await w.begin(await w.link(who));
+  const change = await w.post('/api/people/start', { proposal: randomUUID() });
+  const both = `${mine.cookie}; ${change.headers.get('set-cookie').split(';')[0]}`;
+  assert.notEqual(mine.cookie.split('=')[0], both.split('; ')[1].split('=')[0]);
+  const code = `code.T1.${who.externalUserId}`;
+  const r = await fetch(`${w.origin}/auth/callback?${new URLSearchParams({ state: 'people.slack.x', code })}`, { redirect: 'manual', headers: { cookie: both } });
+  assert.equal(r.headers.get('location'), '/#people');
+  assert.deepEqual(r.headers.getSetCookie().map((c) => c.split('=')[0]).sort(), ['__Host-archie_people', '__Host-archie_people_state']);
+  assert.equal((await w.back({ state: mine.state, cookie: both }, code)).to, '/');
+});
+
+test('a session goes with the chat account it was opened with, though another of theirs may stay', async (t) => {
+  const gone = new Set();
+  const w = await start(t, { allowed: async (who) => !gone.has(who.externalUserId) });
+  const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
+  const me = await w.signIn(who);
+  const other = `${Math.floor(Math.random() * 1e15)}`;
+  await db.query("INSERT INTO identities (user_id, surface, external_user_id) SELECT user_id, 'discord', $2 FROM identities WHERE external_user_id = $1", [who.externalUserId, other]);
+  const there = await w.signIn({ surface: 'discord', workspaceId: '', externalUserId: other });
+  gone.add(who.externalUserId);
+  assert.equal((await fetch(`${w.origin}/api/state`, { headers: me })).status, 401);
+  assert.equal((await fetch(`${w.origin}/api/state`, { headers: there })).status, 200);
+  await db.query('UPDATE web_sessions SET opened_by = NULL WHERE opened_by = $1', [`slack:${who.externalUserId}`]);
+  assert.equal((await fetch(`${w.origin}/api/state`, { headers: me })).status, 200, 'one from before that was kept: any account of theirs');
+});
+
+test('taken off while the request is still being sent: what it asked for never begins', async (t) => {
+  let on = true;
+  const w = await start(t, { allowed: async () => on });
+  const me = await w.signIn();
+  await w.machine(me);
+  const http = await import('node:http');
+  const slow = async (p, body) => {
+    on = true;
+    const req = http.request(w.origin + p, { method: 'POST', headers: { ...me, origin: w.origin, 'content-type': 'application/json' } });
+    const answer = new Promise((yes, no) => { req.on('response', yes).on('error', no); });
+    const text = JSON.stringify(body);
+    req.write(text.slice(0, 3));
+    await sleep(60); // the server let it in and is reading
+    on = false;
+    req.end(text.slice(3));
+    const res = await answer;
+    res.resume();
+    return res.statusCode;
+  };
+  const bots = async () => (await db.query("SELECT 1 FROM bots WHERE name = 'heldback'")).rows.length;
+  for (const [p, body] of [['/api/bots', { name: 'heldback', job: 'x' }], ['/api/provision', {}], ['/api/claude/key', { key: API_KEY }], ['/api/adding', { add: true, id: 'x' }]]) assert.equal(await slow(p, body), 401, p);
+  assert.equal(await bots(), 0);
+  on = true;
+  assert.equal((await w.state(me)).machine, 'ready');
+});
+
+test('work that waits is asked again before the part that counts: room for a machine, and a key that was being tried', async () => {
+  const { rows: [{ id: user }] } = await db.query("INSERT INTO users (sandbox_id, sandbox_image_id) VALUES ('s-wait', 'i') RETURNING id");
+  let on = true;
+  const claim = async () => { if (!on) throw new Refused('signed_out'); };
+  let asked = 0;
+  const saved = [];
+  const provisioner = { approved: true, imageId: 'i', provisionUser: async () => { asked += 1; on = false; throw new MachineLimitError('full'); },
+    tryClaudeKey: async (_, key, keep) => { on = false; await keep({ ok: true }); }, applyClaudeKey: async () => {} };
+  const o = createOnboarding({ db, provisioner, vault: { set: async (ref) => { saved.push(ref); return true; }, get: async () => null, delete: async () => {} }, roomMs: 5 });
+  await assert.rejects(o.startMachine(user, { claim }), (e) => e.code === 'signed_out');
+  assert.equal(asked, 1);
+  assert.equal((await o.state(user)).machine, 'ready', 'not a machine that failed');
+  on = true;
+  await assert.rejects(o.setKey(user, API_KEY, { claim }), (e) => e.code === 'signed_out');
+  assert.deepEqual(saved, []);
 });

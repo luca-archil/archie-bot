@@ -1,5 +1,6 @@
-DROP FUNCTION people_confirm(uuid, text), people_shown(uuid, text), people_signed(text, text, text, text, text), people_start(uuid, text), people_open(uuid), people_propose(text, text, text, text, text, text, boolean), people_may(text, boolean);
+DROP FUNCTION people_confirm(uuid, text), people_shown(uuid, text), people_signed(text, text, text, text, text), people_start(uuid, text), people_open(uuid), people_propose(text, text, text, text, text, text, boolean, text), people_may(text, boolean);
 DROP TABLE people_changes, people_proposals, people, people_policy;
+ALTER TABLE web_sessions DROP COLUMN opened_by;
 
 -- Back to the layout of the migration before, word for word.
 DO $layout$

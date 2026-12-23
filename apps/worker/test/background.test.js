@@ -55,12 +55,12 @@ async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, resu
   t.after(async () => { await worker.stop({ graceMs: 500 }); noFetch.check(); });
   // These tests assert queue order. Distinct timestamps keep it independent of UUID tie-breaking.
   let queuedAt = Date.now();
-  const queue = async (text, { asked = false, notBefore = null } = {}) => (await one(
+  const queue = async (text, { asked = false, notBefore = null, by } = {}) => (await one(
     'INSERT INTO runs (user_id, bot_id, trigger_kind, event, reply_to, not_before, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id',
-    [user, bot, asked ? 'message' : 'schedule', JSON.stringify({ kind: 'message', text }), asked ? JSON.stringify({ surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't' }) : null, notBefore, new Date(queuedAt++)])).id;
+    [user, bot, asked ? 'message' : 'schedule', JSON.stringify({ kind: 'message', text }), asked ? JSON.stringify({ surface: 'discord', workspaceId: '', channelId: 'c', threadId: 't', externalUserId: by }) : null, notBefore, new Date(queuedAt++)])).id;
   const status = async (id) => one('SELECT status, error, attempts, not_before FROM runs WHERE id = $1', [id]);
   const over = (id) => until(async () => !['queued', 'running'].includes((await status(id)).status), 'the run is over');
-  return { posted, ran, did, who, user, bot, worker, queue, status, over, logged };
+  return { surface: discord, posted, ran, did, who, user, bot, worker, queue, status, over, logged };
 }
 
 test('a run with no message to reply to posts its answer to the bot\'s home: its owner by default', async (t) => {
@@ -502,4 +502,66 @@ test('making a bot goes on being checked, and whoever was taken off meanwhile is
   await until(async () => (await one('SELECT status FROM chores WHERE id = $1', [id])).status === 'done', 'the chore is over');
   await pause(50);
   assert.deepEqual(w.posted, []);
+});
+
+test('a run goes with the chat account it is for: another account of theirs that may stay does not keep it going', async (t) => {
+  for (const asked of [true, false]) {
+    const other = String(Math.floor(Math.random() * 1e15));
+    const gone = new Set();
+    let began;
+    let aborted = false;
+    const working = new Promise((r) => { began = r; });
+    const w = await start(t, { allowed: async (who) => !gone.has(who.externalUserId), leaseMs: 400,
+      run: (o) => new Promise((_, no) => { o.signal.addEventListener('abort', () => { aborted = true; no(o.signal.reason); }); began(); }) });
+    await db.query("INSERT INTO identities (user_id, surface, external_user_id) VALUES ($1, 'slack', $2)", [w.user, other]);
+    const id = await w.queue('tea', { asked, by: w.who });
+    await w.worker.start();
+    await working;
+    if (asked) await until(() => w.posted.length, 'it says it is on it');
+    const said = w.posted.length;
+    gone.add(w.who);
+    await until(() => aborted, 'the bot is stopped');
+    await w.over(id);
+    await pause(50);
+    assert.equal(w.posted.length, said);
+    const next = await w.queue('more', { asked, by: w.who });
+    await w.over(next);
+    assert.deepEqual([w.ran, w.posted.length], [['tea'], said], 'one that was still waiting never starts');
+    await w.worker.stop();
+  }
+});
+
+test('the list cannot be read while a guest works, though the claim could still be renewed: it is stopped within the claim', async (t) => {
+  let away = false;
+  let began;
+  let abortedAt = 0;
+  const working = new Promise((r) => { began = r; });
+  const w = await start(t, { allowed: async () => { if (away) throw new Error('database away'); return true; }, leaseMs: 600,
+    run: (o) => new Promise((_, no) => { o.signal.addEventListener('abort', () => { abortedAt = Date.now(); no(o.signal.reason); }); began(); }) });
+  const id = await w.queue('tea', { asked: true });
+  await w.worker.start();
+  await working;
+  away = true;
+  const since = Date.now();
+  await until(() => abortedAt, 'the bot is stopped');
+  assert.ok(abortedAt - since < 600, `${abortedAt - since} ms`);
+  const lease = async () => +(await one('SELECT lease_until FROM runs WHERE id = $1', [id])).lease_until;
+  assert.ok(await lease() < since + 750, 'nothing was renewed after the list could not be read');
+  away = false;
+  await w.over(id);
+});
+
+test('a notice held up by the service is not sent once they are off the list', async (t) => {
+  let on = true;
+  let tries = 0;
+  const w = await start(t, { allowed: async () => on });
+  // The service says "too many requests" first; before the next try the adapter asks.
+  w.surface.dm = async (to, text, o) => { tries += 1; on = false; await o.check(); w.posted.push({ how: 'dm', text }); };
+  const id = await inserted("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'new_bot', $2, $3) RETURNING id",
+    [w.user, JSON.stringify({ name: 'extra', job: 'x' }), JSON.stringify({ surface: 'discord', workspaceId: '', externalUserId: w.who })]);
+  await w.worker.start();
+  await until(async () => (await one('SELECT status FROM chores WHERE id = $1', [id])).status === 'done', 'the chore is over');
+  await until(() => tries, 'it tried to tell');
+  await pause(50);
+  assert.deepEqual([tries, w.posted], [1, []]);
 });

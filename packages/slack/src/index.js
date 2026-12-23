@@ -1,6 +1,6 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { NotFromSurface, ACTION_MAX, ICON, REACTIONS, senderName, split as cut } from '@archie/core';
+import { NotFromSurface, ACTION_MAX, ICON, REACTIONS, repeating, senderName, split as cut } from '@archie/core';
 
 const SKEW_S = 5 * 60;
 const TEXT_IN = 20_000;
@@ -208,11 +208,11 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
 
     answer,
     defer: (incoming) => incoming.kind === 'press' || responseUrls.has(incoming) ? {} : null,
-    async finish(incoming, text, failed) {
+    async finish(incoming, text, failed, o) {
       const message = failed ? FAILED : text;
       if (!message) return;
       const url = responseUrls.get(incoming);
-      if (!url) return send(await open(incoming.externalUserId), null, message);
+      if (!url) return send(await open(incoming.externalUserId, o), null, message, o);
       // The callback URL is its own credential. Keep it out of routing state
       // and logs, and send it neither the bot token nor a redirect.
       const body = answer(message);
@@ -236,12 +236,11 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
      * minutes without a message ("A two minute timeout applies"), so it is set again every 90 s until stop().
      * If the worker dies mid-run the status stays up until Slack's own timeout clears it.
      */
-    async working({ channelId, threadId }) {
-      const set = (status) => call('assistant.threads.setStatus', { channel_id: channelId, thread_ts: threadId, status });
-      await set('is thinking…');
-      const timer = setInterval(() => { set('is thinking…').catch(() => {}); }, statusMs);
-      timer.unref?.();
-      return () => { clearInterval(timer); return set('').then(() => {}, () => {}); };
+    async working({ channelId, threadId }, o) {
+      const set = (status, how) => call('assistant.threads.setStatus', { channel_id: channelId, thread_ts: threadId, status }, how);
+      const again = repeating((how) => set('is thinking…', how), o);
+      await again.start(statusMs);
+      return () => { again.stop(); return set('').then(() => {}, () => {}); };
     },
 
     /** Post in a thread. Returns what edit() needs. */
@@ -273,8 +272,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       await call('chat.update', { channel: channelId, ts: messageId, text: escape(text), ...(card ? { blocks: [] } : {}) }, o);
     },
     /** Only this person sees it, in the thread they wrote in. */
-    async whisper({ channelId, threadId, externalUserId }, text) {
-      await call('chat.postEphemeral', { channel: channelId, user: externalUserId, text: escape(text), thread_ts: threadId });
+    async whisper({ channelId, threadId, externalUserId }, text, o) {
+      await call('chat.postEphemeral', { channel: channelId, user: externalUserId, text: escape(text), thread_ts: threadId }, o);
     },
     async dm({ externalUserId, as }, text, o) {
       const channelId = await open(externalUserId, o);

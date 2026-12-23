@@ -5,6 +5,7 @@ export { ownAppsOn } from './own-apps.js';
 export { stopWithLauncher } from './launched.js';
 export { cgroupFields, memoryView } from './cgroup.js';
 export { split } from './text.js';
+export { repeating } from './repeating.js';
 export { botIdentity, defaultIcon, ICON, senderName, SENDER_PREFIX } from './identity.js';
 
 export { JOB_MAX, PERSONA_LIMITS, PERSONA_FIELDS, CHAT_FIELDS, personaProblem, personaValue, nameProblem, nameSkeleton, renderAgents } from './persona.js';
