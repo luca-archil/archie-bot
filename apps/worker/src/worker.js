@@ -303,7 +303,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
-    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event: reactable ? { ...run.event, text: `${run.event.text}${reactionNote()}` } : run.event, runId: run.id, approvedOnly: true, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+    // Where the bot was mentioned in a channel or thread, what was said there before (surfaces with recent(): Slack). Read
+    // now, for this run only, and never stored; if it can't be read (no scope yet), the bot answers without it.
+    const context = asked && surface.recent && run.event?.kind === 'message' && typeof run.event.text === 'string' ? await aside(() => surface.recent(to, claim)) : null;
+    const said = reactable ? { ...run.event, text: `${run.event.text}${reactionNote()}` } : run.event;
+    const event = typeof context === 'string' && context ? { ...said, context } : said;
+    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, runId: run.id, approvedOnly: true, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
     let out;
     try {
       for (let i = 1; !out; i++) {

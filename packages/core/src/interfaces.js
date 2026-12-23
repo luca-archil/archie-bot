@@ -68,6 +68,10 @@ export class NotFromSurface extends Error {}
  * @property {(at: { channelId: string, messageId: string }, name: string, o?: { check?: () => Promise<void> }) => Promise<void>} [react]   put one of
  *   REACTIONS (reactions.js) on the message that started a run, as a person would. Only that message, and only a name in REACTIONS. Slack needs the reactions:write scope
  * @property {(userRef: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} dm   check: also before the message itself, if something is sent first
+ * @property {(to: object, o?: { check?: () => Promise<void> }) => Promise<string|null>} [recent]   for a run started by a mention in a
+ *   channel: what was said there before it (the thread, or else the channel's last messages), as background text for the
+ *   bot's prompt; null for direct messages or when there is nothing. Read only then and never stored. Throws when refused
+ *   (Slack without channels:history, groups:history or mpim:history); the run goes on without it
  */
 export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'reply', 'post', 'card', 'edit', 'whisper', 'dm']);
 

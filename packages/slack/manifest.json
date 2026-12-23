@@ -31,12 +31,16 @@
     "scopes": {
       "bot": [
         "app_mentions:read",
+        "channels:history",
         "chat:write",
         "chat:write.customize",
         "commands",
+        "groups:history",
         "im:history",
         "im:write",
-        "reactions:write"
+        "mpim:history",
+        "reactions:write",
+        "users:read"
       ]
     }
   },

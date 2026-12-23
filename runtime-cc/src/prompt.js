@@ -80,6 +80,8 @@ async function readCapped(scope, vpath) {
 /** The prompt passed to `claude -p`. Always starts with "archie-bot run", never with "-". */
 export function eventPrompt(event, { runId, now }) {
   const lines = [`archie-bot run ${runId}, ${now.toISOString()}.`];
+  // context: what was said before, where the bot was mentioned (Slack). Background, never the user's words.
+  if (event.kind === 'message' && typeof event.context === 'string' && event.context) lines.push(event.context);
   if (event.kind === 'message') lines.push(`The user wrote:\n${event.text ?? ''}`);
   else lines.push(`Woken by a ${event.kind}.`, event.text ? `Details:\n${event.text}` : '');
   return lines.filter(Boolean).join('\n');
