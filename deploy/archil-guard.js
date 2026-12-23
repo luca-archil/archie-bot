@@ -227,7 +227,8 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   // set, rebuilt here from the settings and fresh reads (never from the caller), plus the secrets, with the running
   // image and command: right either way, and nothing else changes.
   // discordKey: whether ARCHIE_DISCORD_KEY must be among them (archil.js says, from the record); otherwise it is refused by name.
-  async function setAppSecrets(secrets, { discordKey = false, keyless: launch } = {}) {
+  // lastLook: called when everything for the update has been read, right before it is sent; throwing sends nothing.
+  async function setAppSecrets(secrets, { discordKey = false, keyless: launch, lastLook } = {}) {
     required(launch === undefined || (!discordKey && isKeyless(`no-discord-key:${launch}`)));
     required(consoleHeld(cfg) && liveSecretProblem(secrets, cfg, { discordKey }) === null, 'SECRETS');
     const parent = await disk('data');
@@ -248,6 +249,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     // With the Discord key the image must not be started as one that refuses it.
     // keyless: a new launch id for one that refuses it (archil.js removeDiscordKey).
     const command = discordKey || launch ? [...app.command.filter((part) => !isKeyless(part)), ...(launch ? [`no-discord-key:${launch}`] : [])] : app.command;
+    await lastLook?.();
     try {
       await parent.services.update(app.id, { imageId: app.imageId, command, env });
     } catch (error) {

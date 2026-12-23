@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { createServer } from 'node:tls';
 import { connectRuntime, migrateUp, pgConnectionString } from '@archie/db';
 import { openTestDb } from '../../packages/db/test/helpers.js';
+import { loginsDigest } from '../isolation-pass.js';
 import { asAdmin, loginsOnStart, retireLaunchLogins } from '../runtime-logins.js';
 import { createSwitchLogins, operatorUrl } from '../switch-logins.js';
 
@@ -275,4 +276,22 @@ test('over a real socket: TLS from the first byte, and a certificate that is not
   for (const [host, trusted, code] of [['127.0.0.2', false, 'DEPTH_ZERO_SELF_SIGNED_CERT'], ['127.0.0.3', true, 'ERR_TLS_CERT_ALTNAME_INVALID']]) {
     assert.deepEqual(await against(host, trusted), { said: code, seen: [] });
   }
+});
+
+test('the rights look takes only the running start\'s three logins in the recorded database', real, async (t) => {
+  const { db, databaseUrl, launch, operator, here } = await place(t);
+  const urls = await launch();
+  const startup = 'a'.repeat(32);
+  const names = Object.fromEntries(Object.entries(urls).map(([service, url]) => [service, nameIn(url)]));
+  const ask = (more = {}) => operator.rights({ databaseUrl, place: here, startup, digest: loginsDigest(startup, names), ...more });
+  // Other tests' schemas share the group roles, so on this server the rights themselves may differ (their own test has a database to itself).
+  const past = async (given) => { try { assert.deepEqual(await given, here); } catch (error) { assert.equal(error.code, 'RIGHTS_DIFFER'); } };
+  await past(ask());
+  await assert.rejects(ask({ startup: 'b'.repeat(32) }), { code: 'LOGINS_MISSING' }, 'another start');
+  await assert.rejects(ask({ place: { ...here, system: '1' } }), { code: 'DATABASE_CHANGED' });
+  await db.query(`ALTER ROLE "${names.web}" NOLOGIN`);
+  await assert.rejects(ask(), { code: 'LOGINS_MISSING' });
+  await launch(); // a restart: other logins
+  await assert.rejects(ask(), { code: 'LOGINS_MISSING' });
+  assert.equal(await operator.ownApps({ databaseUrl, place: here }), false);
 });

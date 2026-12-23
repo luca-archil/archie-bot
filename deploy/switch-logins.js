@@ -3,6 +3,8 @@
 // Only logins that carry the attempt's id, for exactly the recorded database and schema, are touched. Anything else that looks like a
 // launch login makes the outcome unclear, and then nothing is changed. Agreed with Red Team, Dec 22 (notes/feat/failed-switch-logins).
 import { isLocalDatabase } from '@archie/db';
+import { loginsDigest } from './isolation-pass.js';
+import { checkRights, ownAppRows } from './live-rights.js';
 import { asAdmin, fence, loginsOnStart, placeOf, recorded, refuse, retire } from './runtime-logins.js';
 
 // Two tries, each bounded. The work limit is above a start's own, which may hold the lock when the operator asks for it.
@@ -58,7 +60,7 @@ async function ours(db, attempt, settled = []) {
 
 export function createSwitchLogins({ limits = SWITCH_LIMITS, sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }) } = {}) {
   // What the server answered about the logins is final; only a connection or a session that would not end is worth a second try.
-  const FINAL = ['LOGINS_UNCLEAR', 'DATABASE_CHANGED', 'LOGINS_MISSING'];
+  const FINAL = ['LOGINS_UNCLEAR', 'DATABASE_CHANGED', 'LOGINS_MISSING', 'RIGHTS_DIFFER', 'OWN_APP_ROWS'];
   const checked = async (db, place) => {
     const here = await identity(db);
     if (place !== undefined && !same(place, here)) throw refuse('DATABASE_CHANGED', 'not the recorded database');
@@ -103,6 +105,27 @@ export function createSwitchLogins({ limits = SWITCH_LIMITS, sleep = (ms) => new
       }
       throw refuse('LOGINS_UNUSED', 'web or worker has no session with its own login');
     }),
+
+    /**
+     * The logins that can sign in now are the three the running start was given (it says so by a digest, isolation-pass.js), and each can do
+     * exactly what its program's layout says (live-rights.js). noOwnApps: and nothing of an own Discord app is stored. Changes nothing.
+     */
+    rights: ({ databaseUrl, place, startup, digest, noOwnApps = false }) => on(databaseUrl, place, async (db, here) => {
+      const known = await recorded(db);
+      const { rows } = await db.query('SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname = ANY ($1::text[])', [known.map((l) => l.login)]);
+      const enabled = known.filter((l) => rows.some((r) => r.rolname === l.login));
+      const { generation } = enabled[0] ?? {};
+      const names = Object.fromEntries(['gateway', 'web', 'worker'].map((service) => [service, `archie_${service}_${generation}`]));
+      if (enabled.length !== 3 || enabled.some((l) => l.state !== 'serving' || l.generation !== generation) || loginsDigest(startup, names) !== digest) {
+        throw refuse('LOGINS_MISSING', 'the logins that can sign in are not the running start\'s three');
+      }
+      await checkRights(db, names);
+      if (noOwnApps && await ownAppRows(db)) throw refuse('OWN_APP_ROWS', 'an own Discord app is stored already');
+      return here;
+    }),
+
+    /** Whether anything of an own Discord app is stored. Before an update changes anything. */
+    ownApps: ({ databaseUrl, place }) => on(databaseUrl, place, ownAppRows),
 
     /** Ends the attempt: fenced first, then no sign-in, no session, no role. Returns only when the server has shown there are none. */
     end: ({ databaseUrl, place, attempt, settled }) => on(databaseUrl, place, async (db) => {

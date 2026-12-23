@@ -10,8 +10,9 @@ import { secretsFromForm, secretsFromTerminal } from './secret-input.js';
 async function main([command, settingsFile, recordFile, ...rest]) {
   const planOnly = command === 'plan';
   const action = planOnly ? rest.shift() : command;
-  const readOnly = ['status', 'diagnose'].includes(action);
-  if (!['create', 'update', 'status', 'diagnose', 'restore', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove'].includes(action) || !settingsFile
+  // isolation-check changes nothing but the record (archil.js checkIsolation).
+  const readOnly = ['status', 'diagnose', 'isolation-check'].includes(action);
+  if (!['create', 'update', 'status', 'diagnose', 'isolation-check', 'restore', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove'].includes(action) || !settingsFile
       || !recordFile || (planOnly && readOnly)) throw new Error('Invalid deployment command');
   const backup = action === 'restore' ? rest.shift() : undefined;
   // diagnose <image ID>: read-only, like status, so no plan or confirmation (archil.js diagnose).
@@ -45,6 +46,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
         return deployment.setSecrets(secrets, { releaseSettings: cfg.releaseSettings, discordKeyStep: action === 'discord-key' });
       }
       if (action === 'diagnose') return deployment.diagnose(imageId);
+      if (action === 'isolation-check') return deployment.checkIsolation({ releaseSettings: cfg.releaseSettings });
       if (action === 'clear-pending') return deployment.clearPending();
       if (action === 'adopt') return deployment.adoptPending();
       return deployment[action](action === 'restore' ? backup : {

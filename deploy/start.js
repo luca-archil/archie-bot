@@ -9,12 +9,14 @@
 //   If this itself dies, the three notice and stop.
 import { adminNames } from './admin-login.js';
 import { fork } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 import { diskLogs } from './disk-log.js';
 import { fileURLToPath } from 'node:url';
 import { startBackups } from './backup.js';
 import { GROUPS, USERS, drop, dropToImageUser, isolated, prepare } from './isolate.js';
+import { loginsDigest, notApart, vaultNames } from './isolation-pass.js';
 import { startPeerChecks } from './keeper.js';
 
 const app = (name) => fileURLToPath(new URL(`../apps/${name}/src/main.js`, import.meta.url));
@@ -53,11 +55,13 @@ const COPY = ['ARCHIE_GATEWAY_DIR', 'ARCHIE_GATEWAY_KEY'];
 const FAMILY = /^(ARCHIE_|ARCHIL_|SLACK_|DISCORD_|ANTHROPIC_|CLAUDE_)/;
 // The Slack per-bot programs' own file paths and database logins (deploy/slack-coloc.js): never for gateway, web or worker.
 const SLACK_PROGRAM = /^ARCHIE_SLACK_(RECEIVER|SENDER|MANAGER)_/;
+// Said by the launcher or drop.js only: never taken from outside.
+const PROOF = ['ARCHIE_ISOLATED', 'ARCHIE_STARTUP_ID'];
 export const forApp = (name, all, more = [], separate = false) => {
   const env = !separate || all.ARCHIE_OWN_APPS === 'on' ? all : Object.fromEntries(Object.entries(all).filter(([k]) => !COPY.includes(k)));
   if (name !== 'gateway') {
-    if (!separate) return Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'ARCHIE_ISOLATED' && !SLACK_PROGRAM.test(k)));
-    return Object.fromEntries(Object.entries(env).filter(([k, v]) => (k !== 'ARCHIE_GATEWAY_KEY' || name === 'web') && !SLACK_PROGRAM.test(k) && (GATEWAY_ENV.includes(k) || FAMILY.test(k) || more.includes(k)) && !k.startsWith('ARCHIE_SEPARATE') && k !== 'ARCHIE_ISOLATED' && v !== undefined));
+    if (!separate) return Object.fromEntries(Object.entries(env).filter(([k]) => !PROOF.includes(k) && !SLACK_PROGRAM.test(k)));
+    return Object.fromEntries(Object.entries(env).filter(([k, v]) => (k !== 'ARCHIE_GATEWAY_KEY' || name === 'web') && !SLACK_PROGRAM.test(k) && (GATEWAY_ENV.includes(k) || FAMILY.test(k) || more.includes(k)) && !k.startsWith('ARCHIE_SEPARATE') && !PROOF.includes(k) && v !== undefined));
   }
   // With separate users the gateway does not get the Discord vault's key or place: it reads web's copy.
   const own = Object.fromEntries(Object.entries(env).filter(([k, v]) => (GATEWAY_ENV.includes(k) || more.includes(k)) && !SLACK_PROGRAM.test(k) && v !== undefined && !(separate && (k === 'ARCHIE_DISCORD_KEY' || k === 'ARCHIE_DISCORD_FILE'))));
@@ -80,9 +84,9 @@ export function childEnv(service, env, urls) {
 /**
  * logins: each program's own database address, from the release step; without it all use env.DATABASE_URL (a start without a release).
  * @param {{ env?: Record<string, string|undefined>, logins?: Record<'gateway'|'worker'|'web', string>, gatewayEnv?: string[],  apps?: Record<'gateway'|'worker'|'web', string>, stopMs?: number, answerMs?: number, beatMs?: number, startupMs?: number, unhealthyMs?: number, firstHealthMs?: number, watchdogMs?: number, log?: (line: string) => void }} [o]
- * @returns {{ server: http.Server, stop(): void, done: Promise<number> }}   done: the exit code
+ * @returns {{ server: http.Server, stop(): void, done: Promise<number>, isolation(): { startup: string, logins: string, discordKey: boolean }|undefined }}   done: the exit code; isolation: looked at anew each time (isolation-pass.js)
  */
-export function start({ env = process.env, logins, gatewayEnv = [], apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, getuid = () => process.getuid?.(), launch = fork, dropTo = drop, unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
+export function start({ env = process.env, logins, gatewayEnv = [], apps = APPS, stopMs = STOP_MS, answerMs = ANSWER_MS, beatMs = BEAT_MS, startupMs = STARTUP_MS, getuid = () => process.getuid?.(), launch = fork, dropTo = drop, apart = notApart, unhealthyMs = UNHEALTHY_MS, firstHealthMs = FIRST_HEALTH_MS, watchdogMs = 5000, log = console.log } = {}) {
   // Users kept apart: only from root, and root is given up once the programs are started (below). Otherwise it does not start.
   const separate = isolated(env);
   if (separate && getuid() !== 0) throw new Error('ARCHIE_SEPARATE_USERS is on and the launcher did not start as root: refusing to start');
@@ -105,6 +109,15 @@ export function start({ env = process.env, logins, gatewayEnv = [], apps = APPS,
   let beatAt = -Infinity; // when the worker last spoke up
   const sockets = new Set(); // browsers' websockets, which the server no longer counts as its own
   const running = new Map();
+  // With separate users: a name for this one start of the three programs, new every time (a restart by the hosting too). Each program gives
+  // up root, says so with this name, and loads its code only after this process has looked at all three (drop.js): before that nothing of
+  // archie's runs, so no own app can be attached, published, connected or written through by a start that was not looked at.
+  const startup = separate ? randomBytes(16).toString('hex') : undefined;
+  const given = {}; // the names of vault keys and places each program was started with
+  const names = {}; // each program's database login
+  const dropped = new Set();
+  let proven = false;
+  const look = () => apart({ pids: Object.fromEntries([...running].map(([name, child]) => [name, child.pid])), given });
   const waiting = new Set();
   let stopping = false;
   let code = 0;
@@ -273,12 +286,25 @@ export function start({ env = process.env, logins, gatewayEnv = [], apps = APPS,
   }, watchdogMs);
   watchdog.unref();
 
+  const prove = () => {
+    if (proven || stopping || !separate || !rootless || !Object.keys(apps).every((name) => dropped.has(name))) return;
+    const wrong = look();
+    if (wrong) { failed(`the programs are not kept apart (${wrong})`); return; }
+    proven = true;
+    report('start: the programs are kept apart');
+    for (const child of running.values()) if (child.connected) child.send({ isolated: startup });
+  };
+  const isolation = () => (proven && !stopping && !look() ? { startup, logins: loginsDigest(startup, names), discordKey: given.web.includes('ARCHIE_DISCORD_KEY') } : undefined);
+
   for (const [name, file] of Object.entries(apps)) {
     // Each takes a free port, on this machine only, and says which one when it is up.
     const base = forApp(name, env, gatewayEnv, separate);
+    const own = logins ? childEnv(name, base, logins) : base;
+    given[name] = vaultNames(own);
+    names[name] = own.ARCHIE_RUNTIME_LOGIN;
     const child = launch(separate ? DROP : file, separate ? [name, file] : [], {
-      env: { ...(logins ? childEnv(name, base, logins) : base), ...(!separate && env.ARCHIE_E2E_FAKE_ISOLATION === 'yes' && env.NODE_ENV !== 'production' ? { ARCHIE_ISOLATED: 'proven' } : {}), // the end-to-end run only, never hosted (the image sets NODE_ENV=production)
-      ...(separate ? { ARCHIE_VAULT_GROUP: String(GROUPS.app), ARCHIE_DISCORD_GROUP: String(GROUPS.app) } : {}), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
+      env: { ...own, ...(!separate && env.ARCHIE_E2E_FAKE_ISOLATION === 'yes' && env.NODE_ENV !== 'production' ? { ARCHIE_ISOLATED: 'proven' } : {}), // the end-to-end run only, never hosted (the image sets NODE_ENV=production)
+      ...(separate ? { ARCHIE_STARTUP_ID: startup, ARCHIE_VAULT_GROUP: String(GROUPS.app), ARCHIE_DISCORD_GROUP: String(GROUPS.app) } : {}), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
       ...(saveLog ? { stdio: ['inherit', 'pipe', 'pipe', 'ipc'] } : {}),
     });
     if (saveLog) {
@@ -287,6 +313,7 @@ export function start({ env = process.env, logins, gatewayEnv = [], apps = APPS,
     }
     running.set(name, child);
     child.on('message', (m) => {
+      if (separate && m?.dropped === startup) { dropped.add(name); prove(); return; }
       if (!m?.up) return;
       if (name === 'worker') { beatAt = performance.now(); return; }
       ports[name] = m.port;
@@ -312,9 +339,10 @@ export function start({ env = process.env, logins, gatewayEnv = [], apps = APPS,
   unprivileged.then(() => {
     rootless = true;
     for (const a of held.splice(0)) writeLog?.(...a);
+    prove();
     server.listen(port, '0.0.0.0', () => report(`start: listening on :${server.address().port} for ${origin}`));
   }, (error) => failed(`could not give up root (${error.message})`));
-  return { server, stop, done };
+  return { server, stop, done, isolation };
 }
 
 function unavailable(res, status = 503) {

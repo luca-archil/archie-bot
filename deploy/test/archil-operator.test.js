@@ -71,7 +71,8 @@ async function live(t) {
       } });
     return { plan, error: await run.then(() => null, (error) => error) };
   };
-  return { seal, update, app, asked, ended, operated: () => operated, read: () => record().read() };
+  const check = (operate) => runHostingOperation({ action: 'isolation-check', settingsFile, recordFile, operate }).then((result) => ({ result }), (error) => ({ error }));
+  return { check, seal, update, app, asked, ended, operated: () => operated, read: () => record().read() };
 }
 const attempt = 'c'.repeat(32);
 const loginSwitch = { attempt, place: { system: '1', oid: '2', name: 'archie', schema: 'public' }, state: 'open' };
@@ -103,4 +104,17 @@ test('every update that starts the selected image still needs the registry\'s wo
     assert.equal(f.asked.length, 1);
   }
   assert.deepEqual([f.operated(), f.app.imageId, f.ended], [0, 'img-new', []], 'nothing was started or changed');
+});
+
+test('isolation-check needs no confirmed plan, and does not start over an operation that is not finished', async (t) => {
+  const f = await live(t);
+  let ran = 0;
+  const look = async () => { ran += 1; return { looked: true }; };
+  await f.seal({});
+  assert.deepEqual([(await f.check(look)).error, ran], [undefined, 1]);
+  await f.seal({ pending: 'app' });
+  assert.equal((await f.check(look)).error.reason, 'PENDING_OPERATION');
+  await f.seal({ replacementImage: 'img-new', replacementSource: source('b') });
+  assert.equal((await f.check(look)).error.reason, 'PENDING_OPERATION');
+  assert.equal(ran, 1);
 });

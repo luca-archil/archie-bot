@@ -73,6 +73,13 @@ const COLUMN_UPDATES = {
 // Sequences a trigger on a table the program writes takes a value from. Never discord_app_generation: only the routines below take one.
 const SEQUENCE_USAGE = { web: ['connections_gen_seq', 'bot_connections_gen_seq'], worker: ['connections_gen_seq', 'bot_connections_gen_seq'], gateway: [] };
 
+const frozen = (value) => { if (value && typeof value === 'object') { Object.values(value).forEach(frozen); Object.freeze(value); } return value; };
+/**
+ * The tables above, read-only, for whoever compares what a login can do with what the layout gives it (deploy/live-rights.js). reads: a
+ * program that is not named there reads every table but noRead's and the managed Slack ones. Routines are in RUNTIME_ROUTINES.
+ */
+export const RUNTIME_RIGHTS = frozen({ writes: GRANTS, reads: READS, noRead: NO_READ, columnUpdates: COLUMN_UPDATES, sequences: SEQUENCE_USAGE });
+
 /** What the gateway may read: table -> its columns, always by name. Nothing else. */
 export const GATEWAY_READS = Object.freeze(READS.gateway);
 
