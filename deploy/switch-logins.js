@@ -2,7 +2,7 @@
 // back does not know these logins, so nothing on the service would ever end them: the operator does, over its own admin connection.
 // Only logins that carry the attempt's id, for exactly the recorded database and schema, are touched. Anything else that looks like a
 // launch login makes the outcome unclear, and then nothing is changed. Agreed with Red Team, Dec 22 (notes/feat/failed-switch-logins).
-import { appliedVersions, isLocalDatabase } from '@archie/db';
+import { MIGRATION_LOCK, appliedVersions, connect, isLocalDatabase } from '@archie/db';
 import { loginsDigest } from './isolation-pass.js';
 import { checkRights, ownAppRows } from './live-rights.js';
 import { asAdmin, fence, loginsOnStart, placeOf, recorded, refuse, retire } from './runtime-logins.js';
@@ -23,6 +23,30 @@ export function operatorUrl(databaseUrl) {
   url.searchParams.set('sslmode', 'verify-full'); // packages/db reads it as libpq does
   url.searchParams.set('sslnegotiation', 'direct'); // Archil's Postgres answers nothing else (pg-tools.js)
   return url.toString();
+}
+
+/**
+ * Holds the lock that every start takes to migrate, so no start of any image can while this lasts; one that wants to waits, and gives up
+ * after its own limit (migrate-on-start.js). It never waits for the lock itself: when a start has it, that start is migrating now.
+ * held() throws unless the server shows this session with the lock. The lock goes with the session, so a lost connection ends it too.
+ */
+export async function holdMigrations({ databaseUrl, timeoutMs = 10_000 }) {
+  const db = await connect(operatorUrl(databaseUrl), { connectTimeoutMs: SWITCH_LIMITS.connectTimeoutMs, statementTimeoutMs: timeoutMs });
+  const ask = async (sql) => {
+    let timer;
+    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(refuse('TIMEOUT', 'the migration lock\'s connection did not answer')), timeoutMs + 5000); });
+    try { return (await Promise.race([db.query(sql, [MIGRATION_LOCK]), db.lost, late])).rows[0].ok; } finally { clearTimeout(timer); }
+  };
+  try {
+    if (!await ask('SELECT pg_try_advisory_lock($1::bigint) AS ok')) throw refuse('MIGRATING', 'a start holds the migration lock');
+  } catch (error) { await db.close(); throw error; }
+  return {
+    async held() {
+      if (!await ask(`SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = $1 AND objsubid = 1
+        AND pid = pg_backend_pid() AND granted) AS ok`)) throw refuse('LOCK_LOST', 'the migration lock is not held');
+    },
+    release: () => db.close(),
+  };
 }
 
 /** Which database this is, by the server's own word: another server, database or schema at the same address differs in one of them. */
@@ -129,6 +153,8 @@ export function createSwitchLogins({ limits = SWITCH_LIMITS, sleep = (ms) => new
 
     /** The versions in the database's own migration ledger. Changes nothing. */
     applied: ({ databaseUrl, place }) => on(databaseUrl, place, appliedVersions),
+
+    holdMigrations,
 
     /** Ends the attempt: fenced first, then no sign-in, no session, no role. Returns only when the server has shown there are none. */
     end: ({ databaseUrl, place, attempt, settled }) => on(databaseUrl, place, async (db) => {

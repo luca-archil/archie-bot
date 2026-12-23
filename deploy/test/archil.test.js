@@ -60,7 +60,7 @@ async function fixture(t) {
             return service;
           },
           async get(id) { return services.get(id); },
-          async update(id, options) { updates.push(options); Object.assign(services.get(id), options); },
+          async update(id, options) { updates.push(options); if (pass.migrateOnUpdate) pass.applied = [...pass.applied, '0027', '0028']; Object.assign(services.get(id), options); },
         } };
         disks.set(id, disk);
         calls.push(`disk:${name}`);
@@ -143,6 +143,11 @@ async function fixture(t) {
     },
     async getDatabase(slot, id) { return verified(await postgres.get(id), slot, id); },
     async getService(slot, id) { return verified(services.get(id), slot, id); },
+    async readServiceWrite(slot, id) {
+      const { imageId, command, writtenAt } = verified(services.get(id), slot, id);
+      if (writtenAt === undefined) throw new Error('no time');
+      return { imageId, command, writtenAt };
+    },
     finishImage() {},
     retireUnusedImage() { calls.push('retire-image'); },
   };
@@ -160,7 +165,25 @@ async function fixture(t) {
   }]));
   // What only an own Discord app's step asks: the stored rows, the logins' rights, and what the running start says (isolation-pass.js).
   logins.ownApps = async () => { loginCalls.push({ name: 'ownApps', builds: calls.filter((c) => c === 'build').length }); if (loginFail.ownApps) throw new Error('stand-in'); return pass.stored; };
-  logins.applied = async () => { if (loginFail.applied) throw new Error('stand-in'); return pass.applied; };
+  // The migration lock (switch-logins.js holdMigrations): what happened while it was held, in order.
+  const lock = { events: [], held: false };
+  logins.holdMigrations = async () => {
+    if (loginFail.hold) throw Object.assign(new Error('stand-in'), { code: loginFail.hold });
+    lock.held = true;
+    const from = pass.waits;
+    let looks = 0; // the first is the one right before sending
+    lock.events.push('held');
+    return {
+      held: async () => {
+        const asked = pass.waits - from;
+        if (looks && loginFail.lostAt) pass.waits += 1800; // the answer is for when it was asked
+        if (asked >= loginFail.lostAt) throw new Error('stand-in');
+        if (loginFail.lost || (looks++ && loginFail.looks && (loginFail.looks === true || loginFail.looks-- > 0))) throw new Error('stand-in');
+      },
+      release: async () => { lock.held = false; lock.events.push(`released after ${pass.waits / 1000} s, ${updates.length} sent`); },
+    };
+  };
+  logins.applied = async () => { lock.events.push(`migrations read ${lock.held ? 'under the lock' : 'without it'}`); if (loginFail.applied) throw new Error('stand-in'); return pass.applied; };
   logins.rights = async (given) => {
     loginCalls.push({ name: 'rights', ...given });
     pass.duringRights?.();
@@ -232,7 +255,7 @@ async function fixture(t) {
     const deployment = makeBare();
     return { ...deployment, create: (options) => deployment.create(options.releaseRevision === undefined && !legacy ? { ...options, env: { ...options.env, ARCHIE_SETTINGS: 'env' } } : options) };
   };
-  return { pass, silentLaunch: (value) => { silentLaunch = value; }, mergesEnv: (value) => { mergesEnv = value; }, secretsSent, loseSecrets: () => { loseSecrets = true; }, failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
+  return { pass, lock, silentLaunch: (value) => { silentLaunch = value; }, mergesEnv: (value) => { mergesEnv = value; }, secretsSent, loseSecrets: () => { loseSecrets = true; }, failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
     unlabelled, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, markerDiscordKey: (value) => { markerDiscordKey = value; }, discordKey: (value) => { discordKey = value; }, healthSays: (value) => { healthSays = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
@@ -1289,8 +1312,8 @@ test('the hold ends on this attempt\'s id only, or at its limit', async (t) => {
   assert.equal(await go(), true);
 });
 
-const STOP = 'start: stopped before serving (preparing the disk or giving up root: ERROR)';
-/** Live as it was on Dec 23: release 2 stops at its disk step about once a second, and says nothing at /healthz. */
+const STOP = 'start: stopped before serving (preparing the disk or giving up root: DISK_LINK)';
+/** As on live on Dec 23: release 2 stops at its disk step about once a second, and says nothing at /healthz. */
 async function release2Stopped(t, { to = RELEASE_1_RETURN.to, from = RELEASE_1_RETURN.from } = {}) {
   const f = await fixture(t);
   const [one, two] = [to, from].map((digest) => `ghcr.io/example/archie@sha256:${digest}`);
@@ -1303,8 +1326,8 @@ async function release2Stopped(t, { to = RELEASE_1_RETURN.to, from = RELEASE_1_R
   const stops = (n = 25) => Array.from({ length: n }, (_, i) => `2026-12-23T07:08:${String(i).padStart(2, '0')}.000Z ${STOP}\n`).join('');
   f.markers.set(day, `2026-12-23T06:50:00.000Z worker: something of release 1\n${stops()}`);
   f.updates.length = 0;
-  f.services.get('svc-archie').updatedAt = new Date('2026-12-23T06:54:31.061916Z'); // as Archil gave it
-  const back = (more) => f.make().returnToRelease1({ source: two, releaseSettings: 'a'.repeat(64), ...more });
+  f.services.get('svc-archie').writtenAt = '2026-12-23T06:54:31.061916Z'; // as Archil gave it
+  const back = (more) => f.make().returnToRelease1({ source: two, releaseSettings: 'a'.repeat(64), writtenAt: '2026-12-23T06:54:31.061916Z', ...more });
   const refused = async (reason, what) => {
     const kept = await f.record.read();
     await assert.rejects(back(), { reason }, what);
@@ -1338,7 +1361,14 @@ test('release-1-return sends nothing when any of its evidence is missing', async
   await withLog(stops(19), 'RETURN_EVIDENCE', 'too few stops');
   await withLog(`${log}2026-12-23T07:12:00.000Z worker: a program runs\n`, 'RETURN_EVIDENCE', 'something came after');
   await withLog(log.replaceAll('T07:08', 'T06:54'), 'RETURN_EVIDENCE', 'stops from before that update');
-  await withLog(log.replaceAll('root: ERROR', 'root: EPERM'), 'RETURN_EVIDENCE', 'another stop');
+  await withLog(log.replaceAll('T07:08', 'T06:55'), 'RETURN_EVIDENCE', 'some stops from within a minute of it');
+  await withLog(`${log.split('\n')[0]}\n${`2026-12-23T07:08:00.000Z ${STOP}\n`.repeat(25)}`, 'RETURN_EVIDENCE', 'one line many times');
+  // What release 1 says too, what may pass by itself, and what is not a word of this step.
+  for (const why of ['ERROR', 'DISK_LINK', 'The release settings file is missing', 'Synthetic unrelated stop', ...['ERROR', 'EMLINK', 'ENOTSUP', 'EIO', 'EPERM', 'DISK_LINKS'].map((code) => `preparing the disk or giving up root: ${code}`)]) {
+    await withLog(log.replaceAll(STOP, `start: stopped before serving (${why})`), 'RETURN_EVIDENCE', why);
+  }
+  await withLog(log.replaceAll(STOP, 'gateway: stopped before serving (ERROR)'), 'RETURN_EVIDENCE', 'not the start\'s own line');
+  await withLog(log.replaceAll(STOP, `start: stopped before serving (DISCORD_KEY_PRESENT ${'f'.repeat(32)})`), 'DISCORD_KEY_PRESENT', 'another launch found the key');
   await withLog(`x start: release ${release.slice(0, 16)} starting\n${log}`, 'RETURN_EVIDENCE', 'it got past the disk step once');
   await withLog(`x start: stopped before serving (DISCORD_KEY_PRESENT ${replacementLaunch})\n${log}`, 'DISCORD_KEY_PRESENT', 'the key was found');
   for (const [key, reason] of [['discord-keys.json', 'DISCORD_KEYS_FILE'], [preMigrationMarkerKey(release), 'RETURN_EVIDENCE'], [preMigrationFailedKey(release), 'RETURN_EVIDENCE']]) {
@@ -1361,16 +1391,16 @@ test('release-1-return sends nothing when any of its evidence is missing', async
     await refused('RETURN_EVIDENCE', `migrations ${other.length}`);
   }
   f.pass.applied = applied;
-  // Any later write to the service, an environment too, gives it another time.
-  const { updatedAt } = app();
-  for (const other of [new Date(updatedAt.getTime() + 1), new Date(updatedAt.getTime() - 1), new Date(NaN), undefined]) {
-    app().updatedAt = other;
+  // Any write after the update gives the service another time than the signed one.
+  const { writtenAt } = app();
+  for (const other of ['2026-12-23T06:54:31.061917Z', '2026-12-23T06:54:31.061Z', '2026-12-23T06:54:31.0619160Z', '', undefined, new Date(writtenAt)]) {
+    app().writtenAt = other;
     await refused('RETURN_EVIDENCE', `written at ${other}`);
   }
-  app().updatedAt = updatedAt;
+  app().writtenAt = writtenAt;
   // Or it is written while the evidence is read: the last look sees it, and nothing is sent.
-  const now = { imageId: app().imageId, command: app().command, updatedAt };
-  for (const [change, reason] of [[{ updatedAt: new Date() }, 'RETURN_EVIDENCE'], [{ imageId: 'other' }, 'PENDING_OPERATION'], [{ command: now.command.slice(0, -1) }, 'PENDING_OPERATION']]) {
+  const now = { imageId: app().imageId, command: app().command, writtenAt };
+  for (const [change, reason] of [[{ writtenAt: '2026-12-23T06:54:31.061917Z' }, 'RETURN_EVIDENCE'], [{ writtenAt: undefined }, 'RETURN_EVIDENCE'], [{ imageId: 'other' }, 'PENDING_OPERATION'], [{ command: now.command.slice(0, -1) }, 'PENDING_OPERATION']]) {
     f.pass.duringUpdate = () => Object.assign(app(), change);
     await assert.rejects(back(), { reason }, `changed meanwhile: ${Object.keys(change)}`);
     assert.equal(f.updates.length, 0);
@@ -1393,11 +1423,79 @@ test('release-1-return sends nothing when any of its evidence is missing', async
   await refused('LOGIN_FLOOR');
 });
 
-test('release-1-return is for that one update only', async (t) => {
-  for (const other of [{ to: 'a'.repeat(64) }, { from: 'b'.repeat(64) }]) await (await release2Stopped(t, other)).refused('PENDING_OPERATION');
+test('release-1-return takes the refusals that only the stopped image has, for the write that was signed', async (t) => {
+  // Each is a word of this image's disk step, not of release 1's, whose own word for a second name is EMLINK.
+  const step = await readFile(new URL('../isolate.js', import.meta.url), 'utf8');
+  assert.deepEqual([...new Set([...step.matchAll(/refuse\('([A-Z_]+)'/g)].map(([, word]) => word))].sort(), [...RELEASE_1_RETURN.stops].sort());
+  for (const word of RELEASE_1_RETURN.stops) {
+    const { f, one, day, back, app } = await release2Stopped(t);
+    f.markers.set(day, f.markers.get(day).replaceAll('DISK_LINK', word));
+    app().writtenAt = '2026-12-23T07:06:59Z';
+    await assert.rejects(back(), { reason: 'RETURN_EVIDENCE' }, 'another write than the signed one');
+    assert.equal((await back({ writtenAt: '2026-12-23T07:06:59Z' })).restored, one, word);
+    const kept = (await f.record.read()).release1Return;
+    assert.deepEqual([kept.stops, kept.writtenAt], [25, '2026-12-23T07:06:59Z']);
+  }
+});
+
+test('release-1-return keeps every start from migrating until the stopped one is gone', async (t) => {
+  const { f, one, two, back, refused, app } = await release2Stopped(t);
+  f.loginFail.hold = 'MIGRATING';
+  await refused('RETURN_EVIDENCE', 'a start is migrating now');
+  f.loginFail.hold = 'TIMEOUT';
+  await refused('DB_CONNECT', 'no lock');
+  delete f.loginFail.hold;
+  f.loginFail.lost = true;
+  await assert.rejects(back(), { reason: 'DB_CONNECT' }, 'lost before it is sent');
+  delete f.loginFail.lost;
+  assert.deepEqual([f.updates.length, f.lock.held, app().imageId], [0, false, two]);
+  f.lock.events.length = 0;
+  f.pass.waits = 0;
+  assert.equal((await back()).restored, one);
+  assert.deepEqual(f.lock.events, ['held', 'migrations read under the lock', 'released after 95 s, 1 sent', 'migrations read without it']);
+  assert.ok(RELEASE_1_RETURN.holdMs > 60_000 + 30_000, 'longer than Archil lets a replaced instance run, and than one wait for the lock');
+
+  // A look that fails after sending may be a slow answer only: the session, and the lock with it, is kept to the end. So is it after an unclear answer.
+  for (const unclear of [false, true]) {
+    const slow = await release2Stopped(t);
+    slow.f.loginFail.looks = true;
+    slow.f.lock.events.length = 0;
+    slow.f.pass.waits = 0;
+    if (unclear) slow.f.failSwitch();
+    await assert.rejects(slow.back(), { reason: unclear ? 'UPDATE_APP' : 'RETURN_UNFENCED' });
+    const after = await slow.f.record.read();
+    assert.deepEqual([after.release1Return.fenced, after.replacementImage], [undefined, unclear ? slow.two : undefined]);
+    assert.match(slow.f.lock.events[2], /^released after 95 s/, String(unclear));
+  }
+
+  // One failed look with a good one after it: the same session had the lock all the time.
+  const once = await release2Stopped(t);
+  once.f.loginFail.looks = 1;
+  assert.equal((await once.back()).restored, once.one);
+  assert.equal((await once.f.record.read()).release1Return.fenced, true);
+
+  // Lost right before the deadline, while the look before it is still being answered (Red Team, Dec 23).
+  for (const [at, reason] of [[94_000, 'RETURN_UNFENCED'], [90_000, 'RETURN_UNFENCED'], [200_000, undefined]]) {
+    const edge = await release2Stopped(t);
+    edge.f.loginFail.lostAt = at;
+    if (reason) await assert.rejects(edge.back(), { reason }, String(at)); else await edge.back();
+    assert.equal((await edge.f.record.read()).release1Return.fenced, reason ? undefined : true);
+  }
+
+  // Migrated all the same, after the lock was lost: release 1 runs and is recorded, and the action says so.
+  const late = await release2Stopped(t);
+  late.f.pass.migrateOnUpdate = true;
+  await assert.rejects(late.back(), { reason: 'RETURN_MIGRATED' });
+  const kept = await late.f.record.read();
+  assert.deepEqual([late.app().imageId, kept.image, kept.replacementImage, late.f.lock.held], [late.one, late.one, undefined, false]);
+});
+
+test('release-1-return is for that one image only', async (t) => {
+  for (const other of [{ to: 'a'.repeat(64) }, { from: 'b'.repeat(64) }, { from: '074c0f430dffaf74c61644827a4f95817258ec3bad1ef61302f58e9f5b9ceddf' }]) await (await release2Stopped(t, other)).refused('PENDING_OPERATION');
   const { f, back } = await release2Stopped(t);
   await assert.rejects(back({ source: image('c') }), { reason: 'PENDING_OPERATION' });
   await assert.rejects(back({ releaseSettings: undefined }), { reason: 'RELEASE_SETTINGS' });
+  await assert.rejects(back({ writtenAt: undefined }), /Give the time/);
   assert.deepEqual(f.updates, []);
 });
 
@@ -1416,7 +1514,7 @@ test('release-1-return can be run again after a refused switch, an unhealthy sta
   await held();
   assert.equal(app().imageId, one);
   f.markers.set(day, `${f.markers.get(day)}2026-12-23T08:00:00.000Z start: release 1 lines\n`);
-  app().updatedAt = new Date();
+  app().writtenAt = new Date().toISOString();
   f.updates.length = 0;
   f.healthy(one);
   f.failWrites((value) => !value.replacementImage);

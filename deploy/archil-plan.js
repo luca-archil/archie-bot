@@ -116,15 +116,30 @@ export function requireKeyRemoval(state, source) {
   }
 }
 /**
- * release-1-return: one way back, for one stopped update only (Dec 23): release 2 stopped before it served and could not say at /healthz
- * that it has no Discord key, so nothing may start release 1 again by itself. Both images are fixed here; no other update can use it.
- * writtenAt is Archil's own time of that update; a later update of the image or the command gives it another, and whether one of the environment
- * alone does has not been seen, so the approvers confirm that there was none. applied is the last migration release 1 knows.
+ * release-1-return: one way back, from one image only: release 2 stopped before it served and could not say at /healthz that it has no
+ * Discord key, so nothing may start release 1 again by itself. Both images are fixed here; no other update can use it. (On Dec 23 it took
+ * back release 2's first image, at a time written here.) The update's time can't be known before it runs, so whoever plans
+ * the step gives the time that the update's own watcher saw (writtenAt). It is signed with the plan, and the service must still have it.
+ * Only stops from settleMs after it count. Whether a write of the environment alone changes that time has not been seen, so the approvers
+ * confirm that there was none. applied is the last migration release 1 knows.
+ * stops: the only words that count. Release 1 has none of them, so a line with one is a start of this image, which looked for the key first.
+ * A stop that release 1 has too (ERROR, EMLINK, ENOTSUP, its settings) says nothing about the image, so it is not taken back.
+ * A start may still get past its refusal at any moment, and release 1 can't end accounts on a database at 0027. So the operator holds the
+ * migration lock from before it reads the evidence until holdMs after the update is sent: Archil ends the replaced instance after 30 s,
+ * and a start waits for that lock for 60 s at a time. Release 1's own start waits for it too, up to three times.
  */
 export const RELEASE_1_RETURN = Object.freeze({
-  to: '9b8fc739bc209af22f1a1e0498982ea126bd3123785a7217e31f4b89c3f20044', from: '074c0f430dffaf74c61644827a4f95817258ec3bad1ef61302f58e9f5b9ceddf',
-  writtenAt: '2026-12-23T06:54:31.061Z', applied: 26,
+  to: '9b8fc739bc209af22f1a1e0498982ea126bd3123785a7217e31f4b89c3f20044', from: 'ec8ab9474904950a4d3299a92ba054affbab85eb58ab6e4c1bac210ba3f2ce6a',
+  settleMs: 60_000, holdMs: 95_000, applied: 26,
+  stops: Object.freeze(['DISK_LINK', 'NOT_ROOT', 'NO_VAULT_FILE', 'DISCORD_FILE_ELSEWHERE', 'BACKUP_DIR', 'RUNTIME_FOLDER', 'RUNTIME_FOLDER_LINK',
+    'RUNTIME_FOLDER_OWNER', 'RUNTIME_FOLDER_OPEN', 'ROOT_KEPT', 'CAPABILITIES_KEPT', 'USER_NOT_CHANGED']),
 });
+/** The time of the stopped update as Archil writes it (it has more digits than a Date). */
+export function returnWrittenAt(text) {
+  const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/.test(text ?? '') ? Date.parse(text) : NaN;
+  if (Number.isNaN(at)) throw new Error('Give the time of the stopped update\'s write, as its watcher saw it');
+  return at;
+}
 export function requireRelease1Return(state, source) {
   const has = (from, digest) => typeof from === 'string' && from.endsWith(`@sha256:${digest}`);
   if (!state.configured || state.pending || !state.replacementImage || state.replacementSource !== source || state.keyAbsence !== 'unknown'
@@ -415,7 +430,7 @@ function imageBefore(state, cfg) {
  */
 export const takesSwitchBack = (state) => state.loginSwitch !== undefined && Boolean(state.replacementImage);
 
-export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
+export function hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt }) {
   if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return'].includes(action)) throw new Error('Unknown hosting action');
   if (['secrets', 'discord-key'].includes(action) && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
     throw new Error('Secrets go only to a configured live service with no update in progress');
@@ -434,6 +449,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   if (action === 'release-1-return') {
     if (!consoleHeld(cfg) || cfg.releaseSettings === undefined) throw new Error('Only the live service has this update to take back');
     requireRelease1Return(state, cfg.source);
+    returnWrittenAt(writtenAt);
   }
   if (action === 'adopt' && (!['app', 'keeper'].includes(state.pending) || 'install' in state || 'installSent' in state)) {
     throw new Error('Adopt only takes a pending service marker from a record that predates the install mark');
@@ -485,7 +501,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
       discordKeyRemoval: `starts the stopped update's image ${state.replacementImage} once more, as a new launch that refuses the key, with ARCHIE_DISCORD_KEY left out; recorded image ${state.image} is NOT started. If that launch says there is no key, the image goes on and may back up, migrate and serve, still not accepted; then run update again. If the key is still there, or it says nothing, ARCHIE STAYS DOWN and only this step or an update of the same image may follow`,
     } : {}),
     ...(action === 'release-1-return' ? {
-      release1Return: `starts recorded image ${state.image} (source ${state.source}) again with its recorded command, in place of the stopped update's image ${state.replacementImage}; sends the image and the command only, no environment and no secret. THAT IMAGE WOULD TAKE A DISCORD KEY IF ONE WERE THERE, and launch ${state.replacementLaunch} never said at /healthz that there is none. Accepted instead, and checked again before anything is sent: the service has exactly that launch's command, which refuses the key first; Archil's time of the last update of the service is still that update's (${RELEASE_1_RETURN.writtenAt}), read again right before sending; since then the day log ends with that image stopping AFTER that check, and it never names the key; it left no backup marker; the database is at migration ${RELEASE_1_RETURN.applied}; and there is no Discord token file and no own app in the database. NOT PROVEN BY THIS ACTION, because Archil returns no environment and that time only supports it: that from the secrets form of Dec 21 until this action has finished nobody else writes the service or its environment, here, in Archil's console or by another operator, and that no key step ran. The day log is a file that release 1's programs could write to. BOTH APPROVERS ACCEPT THAT EVIDENCE AND CONFIRM THAT STATEMENT. When the image is healthy the stopped update leaves the record and its image stays retained`,
+      release1Return: `starts recorded image ${state.image} (source ${state.source}) again with its recorded command, in place of the stopped update's image ${state.replacementImage}; sends the image and the command only, no environment and no secret. THAT IMAGE WOULD TAKE A DISCORD KEY IF ONE WERE THERE, and launch ${state.replacementLaunch} never said at /healthz that there is none. Accepted instead, and checked again before anything is sent: the service has exactly that launch's command, which refuses the key first; Archil's time of the last write of the service is ${writtenAt}, the one that the stopped update's own watcher saw, read again right before sending; from a minute after it the day log ends with at least 20 stops, each at its own time and with a word that only that image has, for a refusal AFTER that check; the log never names the key; it left no backup marker; the database is at migration ${RELEASE_1_RETURN.applied}; and there is no Discord token file and no own app in the database. NOT PROVEN BY THIS ACTION, because Archil returns no environment and that time only supports it: that from the secrets form of Dec 21 until this action has finished nobody else writes the service or its environment, here, in Archil's console or by another operator, and that no key step ran. The day log is a file that release 1's programs could write to. No start can migrate meanwhile: this action holds the database's migration lock from before it reads that evidence until ${RELEASE_1_RETURN.holdMs / 1000} seconds after it is sent, and sends nothing without it. If that connection is lost AFTER sending, or Archil keeps the replaced instance longer, that image could still migrate. A lost connection ends the action with RETURN_UNFENCED, and the migrations must be read again. If they were applied, it ends with RETURN_MIGRATED: release 1 runs, but can't end accounts until a newer release is live. BOTH APPROVERS COMPARE THAT TIME WITH THE UPDATE'S WATCHER, ACCEPT THAT EVIDENCE AND CONFIRM THAT STATEMENT. When the image is healthy the stopped update leaves the record and its image stays retained`,
     } : {}),
     ...(['secrets', 'discord-key', 'discord-key-remove'].includes(action) ? {
       secrets: `set ${liveSecretNames(cfg, { discordKey: asksDiscordKey(action, state) }).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,

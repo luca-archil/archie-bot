@@ -340,8 +340,15 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     async getService(slot, id) {
       const item = await service(slot);
       required(item.id === id);
-      const { name, hostname, status, imageId, command, updatedAt } = item;
-      return { id, name, hostname, status, imageId, command, updatedAt };
+      const { name, hostname, status, imageId, command } = item;
+      return { id, name, hostname, status, imageId, command };
+    },
+    // Its image, command and the exact time of its last write, from one answer (archil-disk-control.js readService).
+    async readServiceWrite(slot, id) {
+      const parent = await disk(SERVICES[slot]);
+      const item = expected(slot, 'service');
+      required(item.id === id && item.diskId === parent.id);
+      return diskControl.readService(parent.id, id);
     },
   });
 
