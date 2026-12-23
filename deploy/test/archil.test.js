@@ -1233,6 +1233,26 @@ test('the rehearsal of live\'s update may go back on purpose after the first swi
   assert.deepEqual([app().imageId, done.image, done.withoutDiscordKey, done.settingsRevision], [image('b'), image('b'), image('b'), 3]);
 });
 
+test('the same rehearsal stopped during its hold: the next run is an ordinary update, unless it asks to go back again', async (t) => {
+  for (const again of [undefined, 'after-ready']) {
+    const f = await fixture(t);
+    await f.make().create({ mode: 'test', separateUsers: 'off', source: image('a'), keeper: false });
+    const next = { mode: 'test', settingsFile: 'image', source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 3 };
+    // The operator dies while the healthy new image is held: the record is the last one written before that.
+    let atHold;
+    f.failWrites((value) => { if (!f.holds.length) atHold = structuredClone(value); return false; });
+    await assert.rejects(f.make().update({ ...next, rehearseFailure: 'after-ready' }), { reason: 'REHEARSED_FAILURE' });
+    f.failWrites(undefined);
+    assert.equal(atHold.replacementSource, image('b'));
+    await f.record.write(atHold);
+    const app = f.services.get('svc-archie');
+    Object.assign(app, { imageId: image('b') });
+    if (again) await assert.rejects(f.make().update({ ...next, rehearseFailure: again }), { reason: 'REHEARSED_FAILURE' });
+    else await f.make().update(next);
+    assert.deepEqual([app.imageId, (await f.record.read()).image, f.holds.length], again ? [image('a'), image('a'), 2] : [image('b'), image('b'), 1]);
+  }
+});
+
 test('a rehearsal stopped during its hold is rejected by the next run, also when that one asks for no rehearsal', async (t) => {
   const f = await firstSwitch(t);
   // The operator dies while the healthy new image is held: nothing after the record of the attempt was written.

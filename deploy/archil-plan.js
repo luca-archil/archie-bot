@@ -190,6 +190,9 @@ export const separateUsersEnv = ({ mode, separateUsers }) => (mode === 'test' &&
  */
 export const readsImageFile = (cfg) => cfg.mode === 'test' && cfg.settingsFile === 'image';
 const PRACTICE_ENV = new Set(['ARCHIE_VAULT_KEY']);
+/** What its plan says of separate users: the service names nothing, so the file decides; its value once this checkout's file is bound. */
+const imageFileUsers = (cfg) => `not set in the service: the release file inside the image decides, as on live (test only); ${cfg.releaseSettings === undefined
+  ? 'this plan does not read that file' : `this release's file says ${cfg.env.ARCHIE_SEPARATE_USERS ?? 'nothing'}`}`;
 /** A test's first switch that is always rejected, to rehearse the way back (archil.js update). Never live. */
 export const REHEARSED_FAILURES = Object.freeze(['after-ready', 'cleanup-unreachable']);
 const FIELDS = new Set(['settingsFile', 'rehearseFailure', 'separateUsers', 'apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
@@ -483,12 +486,12 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     pull: cfg.registryAuth ? 'registry credentials' : 'anonymous: public image, no registry credentials',
     runtime: cfg.healthOnly ? 'health-only: no Archil key in the service'
       : consoleHeld(cfg) ? 'none sent: Luca types the runtime key and secrets in the Archil console' : 'runtime Archil key in the service',
-    sandboxImage: cfg.env.ARCHIE_SANDBOX_IMAGE_ID ?? 'none: bots stay off',
+    sandboxImage: cfg.env.ARCHIE_SANDBOX_IMAGE_ID ?? (readsImageFile(cfg) ? 'not set in the service: the release file inside the image decides' : 'none: bots stay off'),
     // The release file the prompts and this preview were read from (its hash), or none for a rehearsal.
     releaseSettings: cfg.releaseSettings ?? 'none',
     ...(cfg.releaseRevision !== undefined ? { releaseRevision: cfg.releaseRevision } : {}),
     // Only when set, so plans without it keep their output.
-    ...(cfg.separateUsers !== undefined ? { separateUsers: 'off: the image runs without separate users, as live does (test only)' } : {}),
+    ...(cfg.separateUsers !== undefined ? { separateUsers: readsImageFile(cfg) ? imageFileUsers(cfg) : 'off: the image runs without separate users, as live does (test only)' } : {}),
     ...(cfg.settingsFile !== undefined ? { settingsFile: 'image: the service runs with the release file inside its image, as live does, and gets no chat secret (test only)' } : {}),
     ...(cfg.env.ARCHIE_TOOLS_PEOPLE !== undefined ? { toolsPeople: peopleOf(cfg.env.ARCHIE_TOOLS_PEOPLE) } : {}),
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',

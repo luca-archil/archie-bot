@@ -132,6 +132,7 @@ test('a rehearsal of live\'s update: its create names no release file, its updat
   await f.seal({ programLogins: 'img-old' });
   const { plan, error } = await f.update();
   assert.match(plan.releaseSettings, /^[a-f0-9]{64}$/);
+  assert.match(plan.separateUsers, /^not set in the service: .*this release's file says on$/, 'what the signers read is what the update does');
   assert.match(plan.fallback, /^ONLY IF THE NEW IMAGE'S OWN LAUNCH/, 'the Discord key rule is live\'s');
   assert.match(error.message, /registry down/);
   assert.deepEqual([f.asked.length > 0, f.operated()], [true, 0], 'the registry is asked first, as for live');

@@ -906,6 +906,9 @@ test('a rehearsal of live\'s update takes a vault key and nothing else, only wit
   const plan = (cfg) => hostingPlan({ action: 'create', cfg, state: {}, recordFile: '/private/test.json', revision: 'fixture' });
   const ordinary = { ...FIXTURE, ...PRACTICE, settingsFile: undefined };
   assert.match(plan({ ...FIXTURE, ...PRACTICE }).settingsFile, /^image: .*no chat secret/);
+  assert.match(plan({ ...FIXTURE, ...PRACTICE }).separateUsers, /^not set in the service: .*does not read that file$/);
+  assert.match(plan({ ...FIXTURE, ...PRACTICE }).sandboxImage, /^not set in the service/);
+  assert.deepEqual([plan(ordinary).separateUsers, plan(ordinary).sandboxImage], ['off: the image runs without separate users, as live does (test only)', 'none: bots stay off']);
   assert.equal('settingsFile' in plan(ordinary), false);
   assert.notEqual(plan({ ...FIXTURE, ...PRACTICE }).fingerprint, plan(ordinary).fingerprint);
 });
