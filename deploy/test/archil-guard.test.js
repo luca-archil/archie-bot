@@ -154,7 +154,7 @@ function fixture(overrides = {}) {
 }
 
 // The registry and the database side of a first switch, which have their own tests (image-label.test.js, switch-logins.test.js).
-const noDatabase = { wakeWeb: async () => {}, checkLogins: async () => {}, logins: { inspect: async () => ({}), confirm: async () => {}, end: async () => ({ ended: 0 }) } };
+const noDatabase = { wakeWeb: async () => {}, checkFloor: async () => {}, logins: { inspect: async () => ({}), confirm: async () => {}, end: async () => ({ ended: 0 }) } };
 
 test('the isolation probe switch is accepted on a test rehearsal only, with its one value', () => {
   const ok = { ...FIXTURE, env: { ARCHIE_PROBE: 'isolation' } };
@@ -236,6 +236,9 @@ test('an update plan names the image a failed update goes back to and which data
   assert.throws(() => plan({}, separate), { reason: 'LOGIN_FLOOR' });
   plan({ programLogins: 'img-recorded' }, separate);
   assert.throws(() => plan({ programLogins: 'img-other' }), { reason: 'LOGIN_FLOOR' });
+  // Nor does an update plan once another image was recorded as reading by name.
+  plan({ programLogins: 'img-recorded', namedReads: 'img-recorded' }, separate);
+  assert.throws(() => plan({ programLogins: 'img-recorded', namedReads: 'img-other' }), { reason: 'READS_FLOOR' });
   assert.equal(hostingPlan({ action: 'create', cfg, state: {}, recordFile: '/private/live.json', revision: 'fixture' }).fallback, undefined);
 });
 

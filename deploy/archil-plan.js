@@ -328,6 +328,17 @@ export function backupKeyOf(cfg) {
 }
 
 /**
+ * Refuses when the recorded image, the one a failed update goes back to, is below the floor of an earlier release: once an image whose
+ * gateway reads by name was recorded, none other may start again. (state.namedReads is the image it was recorded for, so another image
+ * never inherits it, and no settings revision has a say in it.)
+ */
+export function requireReadsFloor(state) {
+  if (state.namedReads !== undefined && state.namedReads !== state.image) {
+    throw new HostingRefusal('READS_FLOOR', {}, 'The recorded image is not the one recorded as reading the gateway tables by name');
+  }
+}
+
+/**
  * Which database login the programs of the recorded image use, the one a failed update goes back to. 'program': it was recorded with a
  * login for each. 'admin': no release with those was ever recorded, so it is from before them. Anything else refuses: once there was
  * one, no image without them may start again. (state.programLogins is the image it was recorded for, so another image never inherits it.)
@@ -339,6 +350,7 @@ export function fallbackLogins(state) {
 }
 
 function fallbackOf(state, cfg) {
+  requireReadsFloor(state);
   const logins = fallbackLogins(state);
   const image = `${state.image} (source ${state.source})`;
   if (logins === 'program') return `if the new image is not ready, image ${image} starts again; each of its programs has its own database login`;

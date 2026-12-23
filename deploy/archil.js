@@ -2,9 +2,9 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, requireDiscordKeyStep, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, requireDiscordKeyStep, requireReadsFloor, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
-import { checkImageLogins } from './image-label.js';
+import { checkImageFloor } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
@@ -77,7 +77,7 @@ const imageRef = (source) => {
 // does not matter here: the session it opens does (switch-logins.js confirm).
 const readsDatabase = (origin) => fetch(`${origin}/avatar/${randomBytes(16).toString('hex')}.png`, { redirect: 'error', signal: AbortSignal.timeout(10_000) }).then((res) => res.body?.cancel(), () => {});
 
-export function createArchilDeployment({ resources, record, maintenance, checkHealth, region, checkLogins = checkImageLogins, logins = createSwitchLogins(), wakeWeb = readsDatabase, hold = async () => {} }) {
+export function createArchilDeployment({ resources, record, maintenance, checkHealth, region, checkFloor = checkImageFloor, logins = createSwitchLogins(), wakeWeb = readsDatabase, hold = async () => {} }) {
   async function state() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
@@ -275,6 +275,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       if (PRE_LOADER_HOST_IMAGES.includes(String(value.source).slice(-64))) throw new HostingRefusal('ROLLBACK_FLOOR');
     }
     fallbackLogins(value); // refuses when the image a failed update would restore is below the floor
+    requireReadsFloor(value); // the same
     const first = value.programLogins === undefined;
     if (rehearseFailure !== undefined && !(first && mode === 'test' && REHEARSED_FAILURES.includes(rehearseFailure))) throw new HostingRefusal('REHEARSAL');
     await resources.preflight({ checkNames: false });
@@ -289,9 +290,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       if (running.imageId !== value.image && running.imageId !== value.replacementImage) throw new Error('Running image does not match deployment record');
       return fallBack(value, endpoint(running), new HostingRefusal(value.loginSwitch.step ?? 'SWITCH_INTERRUPTED', {}, 'Update failed and the old image was restored'));
     }
-    // No image without a login per program, marked with its attempt, may run, not even until its marker is read: asked of the registry
-    // before the image is imported, in a rehearsal without a release file too.
-    await checkLogins(pinned);
+    // No image without a login per program, marked with its attempt, or whose gateway reads more than the named columns may run, not even
+    // until its marker is read: asked of the registry before the image is imported, in a rehearsal without a release file too.
+    await checkFloor(pinned);
     const data = await getDisk(value, 'data');
     // Own apps' tokens on the disk mean that the key was there before its own step ever ran: nobody accounted for them. Before any write.
     if (releaseRevision !== undefined && value.discordKey === undefined && await optional(data, 'discord-keys.json')) throw new HostingRefusal('DISCORD_KEYS_FILE');
@@ -379,6 +380,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     value.source = pinned;
     value.image = value.replacementImage;
     value.programLogins = value.image;
+    value.namedReads = value.image; // by its label, read above: from this write on no image before the named reads starts again
     // Recorded in the same write as the image: from here on a failed update goes back to this one, and the key's step may follow.
     if (wantsNoKey) value.withoutDiscordKey = value.image; else delete value.withoutDiscordKey;
     if (wantsNoKey) value.keylessLaunch = launch.keyless; else delete value.keylessLaunch;

@@ -11,6 +11,8 @@ export const REASONS = Object.freeze([
   'SETTINGS_MISMATCH', // the selected or started image carries or read a different release file than the plan's
   'IMAGE_LABEL', // the registry could not give the image's release settings label
   'LOGIN_FLOOR', // the image to go back to is not the one recorded with a database login per program, or a first switch asks for more than that
+  'READS_FLOOR', // the image to go back to is not the one recorded as reading the gateway's tables by name
+  'READS_MISSING', // the selected image does not say that its gateway reads only named tables and columns
   'LOGINS_MISSING', // the selected or started image does not give each program its own database login
   'DISCORD_KEY_PRESENT', // the new image found ARCHIE_DISCORD_KEY in its environment and stopped before it did anything: that key has a step of its own
   'DISCORD_KEY_EARLY', // the Discord key's step on a release that was not accepted without it, has own apps off, or has no named-read record

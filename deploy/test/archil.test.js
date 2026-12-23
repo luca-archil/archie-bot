@@ -132,7 +132,7 @@ async function fixture(t) {
   };
   // Test-mode services carry the rehearsal marker, as the operator's create gives them (unless a test says it has none).
   let legacy = false;
-  const unlabelled = new Set();
+  const unlabelled = new Map(); // image source -> the reason it is refused
   // The database side of a first switch (switch-logins.js); its own tests are in switch-logins.test.js.
   const place = { system: '1', oid: '5', name: 'archie', schema: 'public' };
   const loginCalls = [];
@@ -146,7 +146,7 @@ async function fixture(t) {
   let refuseWrite;
   const makeBare = () => createArchilDeployment({
     logins, wakeWeb: async () => {}, hold: async (given) => { holds.push({ ...given, image: services.get('svc-archie').imageId }); },
-    checkLogins: async (source) => { if (unlabelled.has(source)) throw new HostingRefusal('LOGINS_MISSING'); },
+    checkFloor: async (source) => { if (unlabelled.has(source)) throw new HostingRefusal(unlabelled.get(source)); },
     resources, record: {
       read: record.read,
       async write(value) {
@@ -369,9 +369,11 @@ test('login floor: a failed first switch goes back to the recorded image from be
   await update('c');
   assert.equal((await f.record.read()).programLogins, image('c'));
   // An image without the label is neither imported nor started.
-  f.unlabelled.add(image('d'));
   const before = [f.updates.length, f.calls.length];
-  await assert.rejects(update('d'), { reason: 'LOGINS_MISSING' });
+  for (const reason of ['LOGINS_MISSING', 'READS_MISSING']) {
+    f.unlabelled.set(image('d'), reason);
+    await assert.rejects(update('d'), { reason });
+  }
   assert.deepEqual([f.updates.length, f.calls.length], before);
   assert.equal((await f.record.read()).replacementImage, undefined);
   f.unlabelled.clear();
@@ -499,8 +501,11 @@ test('the Discord key goes in only after a release is recorded without it, and f
   await f.make().update(release('b', 2));
   const accepted = await f.record.read();
   assert.equal(accepted.withoutDiscordKey, accepted.image, 'in the same write as the image');
+  assert.equal(accepted.namedReads, accepted.image, 'in that write too');
+  const { namedReads, ...unnamed } = accepted;
+  await f.record.write(unnamed);
   await assert.rejects(f.make().setSecrets(secrets, step), early, 'not recorded as reading by name');
-  await f.record.write({ ...accepted, namedReads: accepted.image });
+  await f.record.write({ ...accepted, namedReads });
   await assert.rejects(f.make().setSecrets(secrets, { ...step, releaseSettings: 'b'.repeat(64) }), { reason: 'RELEASE_SETTINGS_CHANGED' });
   f.markers.set('discord-keys.json', '{}');
   await assert.rejects(f.make().setSecrets(secrets, step), { reason: 'DISCORD_KEYS_FILE' });
@@ -533,12 +538,42 @@ test('the Discord key goes in only after a release is recorded without it, and f
   assert.equal(newer.discordKey.state, 'set');
 });
 
+test('once an image that reads by name is recorded, no other may start again, whatever the release file says', async (t) => {
+  const f = await fixture(t);
+  const release = (letter, releaseRevision) => ({ source: image(letter), migrationPolicy: 'backward-compatible', releaseRevision, releaseSettings: 'a'.repeat(64) });
+  f.markerSettings('a'.repeat(64));
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1, releaseSettings: 'a'.repeat(64) });
+  const app = () => f.services.get('svc-archie').imageId;
+  // A release that is not accepted records no floor, so the way back to the first image stays open.
+  f.healthy(image('a'));
+  await assert.rejects(f.make().update(release('b', 2)));
+  assert.deepEqual([app(), (await f.record.read()).namedReads], [image('a'), undefined]);
+  // Neither does one whose acceptance could not be written: nothing says that it was accepted.
+  f.healthy(undefined);
+  f.failWrites((next) => next.namedReads !== undefined);
+  await assert.rejects(f.make().update(release('b', 2)), /record write failure/);
+  assert.deepEqual([(await f.record.read()).image, (await f.record.read()).namedReads], [image('a'), undefined]);
+  f.failWrites(undefined);
+  await f.make().update(release('b', 2)).catch(() => f.make().update(release('b', 2)));
+  assert.deepEqual([app(), (await f.record.read()).namedReads], [image('b'), image('b')]);
+  // From here a failed update goes back to that image, and the first one is refused as a new one too.
+  f.healthy(image('b'));
+  await assert.rejects(f.make().update(release('c', 3)));
+  assert.deepEqual([app(), (await f.record.read()).namedReads], [image('b'), image('b')]);
+  f.healthy(undefined);
+  f.unlabelled.set(image('a'), 'READS_MISSING');
+  await assert.rejects(f.make().update(release('a', 9)), { reason: 'READS_MISSING' });
+  // A record that names another image to go back to: refused before any write, at any revision.
+  await f.record.write({ ...await f.record.read(), image: image('a'), programLogins: image('a') });
+  const before = [f.updates.length, f.calls.length];
+  for (const revision of [2, 3, 99]) await assert.rejects(f.make().update(release('d', revision)), { reason: 'READS_FLOOR' });
+  assert.deepEqual([f.updates.length, f.calls.length], before);
+});
+
 test('a failed write of the start of the key step sends nothing', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
   await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 });
-  const value = await f.record.read();
-  await f.record.write({ ...value, namedReads: value.image });
   f.failWrites((next) => next.discordKey !== undefined);
   const [vault, key] = [1, 2].map((n) => Buffer.alloc(32, n).toString('base64'));
   await assert.rejects(f.make().setSecrets({ ARCHIE_VAULT_KEY: vault, ARCHIE_DISCORD_KEY: key }, { discordKeyStep: true }));
@@ -871,7 +906,7 @@ test('a switch interrupted while the new image runs is taken back even without t
     Object.assign(f.app(), { imageId: image('b') });
     f.healthy(null);
     f.loginFail.inspect = code;
-    f.unlabelled.add(image('b'));
+    f.unlabelled.set(image('b'), 'LOGINS_MISSING');
     let fallback;
     await assert.rejects(f.update(), (error) => { fallback = error.fallback; return error.reason === 'SWITCH_INTERRUPTED'; });
     assert.match(describeFallback({ fallback }), new RegExp(`^FALLBACK INCOMPLETE: logins not confirmed ended \\(${code}\\); old image healthy`));
