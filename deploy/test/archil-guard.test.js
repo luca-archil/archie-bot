@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { vaultKeyRules } from '../archil-maintenance.js';
 import { createArchilDeployment } from '../archil.js';
 import { createDiskControl } from '../archil-disk-control.js';
 import { createHostingGuard } from '../archil-guard.js';
@@ -153,7 +154,7 @@ function fixture(overrides = {}) {
 }
 
 // The registry and the database side of a first switch, which have their own tests (image-label.test.js, switch-logins.test.js).
-const noDatabase = { wakeWeb: async () => {}, checkLogins: async () => {}, logins: { inspect: async () => ({}), confirm: async () => {}, end: async () => ({ ended: 0 }) } };
+const noDatabase = { wakeWeb: async () => {}, checkFloor: async () => {}, logins: { inspect: async () => ({}), confirm: async () => {}, end: async () => ({ ended: 0 }) } };
 
 test('the isolation probe switch is accepted on a test rehearsal only, with its one value', () => {
   const ok = { ...FIXTURE, env: { ARCHIE_PROBE: 'isolation' } };
@@ -235,6 +236,9 @@ test('an update plan names the image a failed update goes back to and which data
   assert.throws(() => plan({}, separate), { reason: 'LOGIN_FLOOR' });
   plan({ programLogins: 'img-recorded' }, separate);
   assert.throws(() => plan({ programLogins: 'img-other' }), { reason: 'LOGIN_FLOOR' });
+  // Nor does an update plan once another image was recorded as reading by name.
+  plan({ programLogins: 'img-recorded', namedReads: 'img-recorded' }, separate);
+  assert.throws(() => plan({ programLogins: 'img-recorded', namedReads: 'img-other' }), { reason: 'READS_FLOOR' });
   assert.equal(hostingPlan({ action: 'create', cfg, state: {}, recordFile: '/private/live.json', revision: 'fixture' }).fallback, undefined);
 });
 
@@ -1380,7 +1384,12 @@ test('discord secrets: typed with the Slack set only when Discord is on, each ch
     SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16), SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture',
   };
   const typed = { ...slack, DISCORD_BOT_TOKEN: DISCORD.botToken, DISCORD_CLIENT_SECRET: DISCORD.clientSecret, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') };
-  assert.equal(liveSecretProblem(typed, both), null);
+  const withKey = { discordKey: true };
+  assert.deepEqual(liveSecretNames(both, withKey), [...LIVE_SECRETS, ...DISCORD_SECRETS, 'ARCHIE_DISCORD_KEY']);
+  assert.equal(liveSecretProblem(typed, both, withKey), null);
+  assert.equal(liveSecretProblem(typed, both), 'SECRET_NAMES', 'the Discord key is not taken with the rest');
+  assert.equal(liveSecretProblem(without(typed, 'ARCHIE_DISCORD_KEY'), both), null);
+  assert.equal(liveSecretProblem(without(typed, 'ARCHIE_DISCORD_KEY'), both, withKey), 'SECRET_NAMES', 'nor left out once it is in');
   assert.equal(liveSecretProblem(slack, slackOnly), null, 'Slack only still needs the five');
   assert.equal(liveSecretProblem(typed, slackOnly), 'SECRET_NAMES', 'Discord secrets without Discord settings are refused');
   assert.equal(liveSecretProblem(slack, both), 'SECRET_NAMES', 'Discord settings without its secrets are refused');
@@ -1391,11 +1400,106 @@ test('discord secrets: typed with the Slack set only when Discord is on, each ch
     [{ DISCORD_CLIENT_SECRET: DISCORD.botToken }, 'DISCORD_CLIENT_SECRET'],
     [{ ARCHIE_DISCORD_KEY: 'not a key' }, 'ARCHIE_DISCORD_KEY'], [{ ARCHIE_DISCORD_KEY: slack.ARCHIE_VAULT_KEY }, 'SECRET_REUSED'],
   ]) {
-    assert.equal(liveSecretProblem({ ...typed, ...change }, both), name, JSON.stringify(Object.keys(change)));
+    assert.equal(liveSecretProblem({ ...typed, ...change }, both, withKey), name, JSON.stringify(Object.keys(change)));
   }
-  // The plan lists all eight names and no value.
+  // The plan lists the names and no value.
   const plan = hostingPlan({ action: 'secrets', cfg: both, state: { configured: true }, recordFile: '/private/live.json', revision: 'fixture' });
-  assert.ok(Object.values(plan).join(' ').includes('DISCORD_BOT_TOKEN, DISCORD_CLIENT_SECRET, ARCHIE_DISCORD_KEY'));
+  assert.ok(Object.values(plan).join(' ').includes('DISCORD_BOT_TOKEN, DISCORD_CLIENT_SECRET on '));
+  assert.ok(!JSON.stringify(plan).includes('ARCHIE_DISCORD_KEY'));
+});
+
+test('the start command keeps the refusal of the Discord key through a secrets update, and loses it only with the key', async () => {
+  const live = discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' });
+  const f = fixture(live);
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  const { deployment } = f.deployment().guard;
+  const [attempt, keyless] = ['a'.repeat(32), `no-discord-key:${'b'.repeat(32)}`];
+  const plain = app.command;
+  const start = (...more) => deployment.updateApp({ imageId: app.imageId, command: [...plain, ...more] });
+  for (const more of [[keyless, attempt], [keyless, keyless], [attempt, attempt], [`${attempt} ${keyless}`], ['no-discord-key:'], [`${keyless}0`], [attempt, keyless, 'x'], [[keyless]], [undefined]]) {
+    await assert.rejects(start(...more), { reason: 'RECORD_MISMATCH' }, JSON.stringify(more));
+  }
+  const secrets = {
+    ARCHIL_API_KEY: `key-${'r'.repeat(40)}`, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64'), SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16),
+    SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture', DISCORD_BOT_TOKEN: DISCORD.botToken, DISCORD_CLIENT_SECRET: DISCORD.clientSecret,
+  };
+  for (const more of [[keyless], [attempt, keyless]]) {
+    await start(...more);
+    await deployment.setAppSecrets(secrets);
+    assert.deepEqual(app.command, [...plain, ...more]);
+    await deployment.setAppSecrets({ ...secrets, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') }, { discordKey: true });
+    assert.deepEqual(app.command, [...plain, ...more.filter((part) => part !== keyless)]);
+    // The key's removal: the same start with a new launch id, and an environment that does not name the key.
+    await start(...more);
+    await deployment.setAppSecrets(secrets, { keyless: 'c'.repeat(32) });
+    assert.deepEqual(app.command, [...plain, ...more.filter((part) => part !== keyless), `no-discord-key:${'c'.repeat(32)}`]);
+    assert.ok(!Object.hasOwn(app.env, 'ARCHIE_DISCORD_KEY') && Object.hasOwn(app.env, 'ARCHIE_VAULT_KEY'));
+    for (const wrong of ['', 'C'.repeat(32), 'c'.repeat(31), null]) await assert.rejects(deployment.setAppSecrets(secrets, { keyless: wrong }), String(wrong));
+    await assert.rejects(deployment.setAppSecrets({ ...secrets, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') }, { keyless: 'c'.repeat(32) }));
+    await assert.rejects(deployment.setAppSecrets(secrets, { discordKey: true, keyless: 'c'.repeat(32) }));
+  }
+});
+
+test('the plan says when a failed update starts nothing again, and plans the removal only for the update that stopped so', () => {
+  const settings = { releaseSettings: 'a'.repeat(64), releaseRevision: 2, backupKey: randomBytes(32).toString('base64') };
+  const live = (more) => ({ ...discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' }), ...settings, migrationPolicy: 'backward-compatible', ...more });
+  const plan = (action, state, cfg = live()) => hostingPlan({ action, cfg, state, recordFile: '/private/live.json', revision: 'fixture' });
+  const first = { configured: true, image: 'i1', source: 's1', programLogins: 'i1' };
+  const down = /NOTHING STARTS AGAIN AND ARCHIE STAYS DOWN/;
+  assert.match(plan('update', first).fallback, down);
+  assert.match(plan('update', { ...first, replacementImage: 'i2', replacementLaunch: 'x', keyAbsence: 'unknown' }).fallback, down);
+  assert.doesNotMatch(plan('update', { ...first, replacementImage: 'i2', replacementLaunch: 'x', keyAbsence: 'absent' }).fallback, down);
+  assert.doesNotMatch(plan('update', { ...first, keylessLaunch: 'x' }).fallback, down, 'that image refuses the key itself');
+  const cfg = live();
+  const stopped = { ...first, replacementImage: 'i2', replacementSource: cfg.source, replacementLaunch: 'x', keyAbsence: 'unknown' };
+  const removal = plan('discord-key-remove', stopped, cfg);
+  assert.match(removal.discordKeyRemoval, /image i2 once more.*i1 is NOT started.*ARCHIE STAYS DOWN/);
+  assert.match(removal.secrets, /ARCHIE_VAULT_KEY/);
+  assert.doesNotMatch(removal.secrets, /ARCHIE_DISCORD_KEY/);
+  for (const state of [first, { ...stopped, keyAbsence: 'absent' }, { ...stopped, replacementSource: 'other' }, { ...stopped, pending: 'app' }]) {
+    assert.throws(() => plan('discord-key-remove', state, cfg), { reason: 'PENDING_OPERATION' });
+  }
+  assert.throws(() => plan('discord-key-remove', stopped, { ...cfg, releaseSettings: undefined }), /Only a live service/);
+});
+
+test('the Discord key has an action of its own, planned only for a recorded release that may have it', () => {
+  const live = (env) => discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on', ...env });
+  const ready = { configured: true, image: 'i2', withoutDiscordKey: 'i2', namedReads: 'i2', livePass: { image: 'i2' } };
+  const plan = (state, env = {}, action = 'discord-key') => hostingPlan({ action, cfg: live(env), state, recordFile: '/private/live.json', revision: 'fixture' });
+  assert.match(plan(ready).secrets, /DISCORD_CLIENT_SECRET, ARCHIE_DISCORD_KEY on /);
+  assert.match(plan(ready).discordKey, /recorded image i2; refused if .* NO WAY BACK/);
+  const early = { reason: 'DISCORD_KEY_EARLY' };
+  assert.throws(() => plan(without(ready, 'withoutDiscordKey')), early, 'accepted before images said so');
+  assert.throws(() => plan({ ...ready, withoutDiscordKey: 'i1' }), early, 'another image was');
+  assert.throws(() => plan(without(ready, 'namedReads')), early);
+  assert.throws(() => plan({ ...ready, namedReads: 'i1' }), early);
+  assert.throws(() => plan(without(ready, 'livePass')), early, 'no code records a pass yet, so live the step is closed');
+  assert.throws(() => plan({ ...ready, livePass: { image: 'i1' } }), early);
+  for (const action of ['discord-key', 'secrets']) assert.throws(() => plan({ ...ready, keyAbsence: 'unknown' }, {}, action), { reason: 'DISCORD_KEY_UNKNOWN' });
+  assert.throws(() => plan(ready, { ARCHIE_OWN_APPS: 'off' }), early);
+  assert.throws(() => plan(ready, { ARCHIE_SEPARATE_USERS: 'off' }), early);
+  assert.throws(() => plan({ ...ready, replacementImage: 'i3' }), /no update in progress/);
+  // Started: the same step again, and every secrets update, asks for the key.
+  const started = { ...without(ready, 'withoutDiscordKey'), discordKey: { state: 'started', image: 'i2' } };
+  assert.match(plan(started).discordKey, /stays recorded as started/);
+  assert.match(plan(started, {}, 'secrets').secrets, /ARCHIE_DISCORD_KEY on /);
+  assert.throws(() => plan({ ...started, image: 'i3' }), early, 'a newer image without the named-read record');
+});
+
+test('the form makes a new Discord key only the first time, and a wrong one is refused by name', () => {
+  const [vault, right, wrong] = [1, 2, 3].map(() => randomBytes(32).toString('base64'));
+  const typed = { ARCHIE_VAULT_KEY: vault, ARCHIE_DISCORD_KEY: right };
+  const connector = vaultWith(vault, { 'tool:1:linear': 'token' });
+  const tokens = vaultWith(right, { 'discord/1/2/3/1': 'token' });
+  const first = vaultKeyRules(connector, () => null, { discordKey: true });
+  assert.equal(first.check(typed), null);
+  assert.deepEqual(first.form.makeable, ['ARCHIE_DISCORD_KEY']);
+  const later = vaultKeyRules(connector, () => null, { discordKey: true, discordStarted: true, discordVault: tokens });
+  assert.equal(later.check(typed), null);
+  assert.equal(later.check({ ...typed, ARCHIE_DISCORD_KEY: wrong }), 'ARCHIE_DISCORD_KEY');
+  assert.equal(later.form.makeable, undefined);
+  assert.match(later.form.hints.ARCHIE_DISCORD_KEY, /same Discord key/);
 });
 
 test('secrets input: hidden prompts re-ask a malformed value, and the one-time form needs the plan code and closes after use', async () => {
@@ -1498,7 +1602,6 @@ test('secrets input: hidden prompts re-ask a malformed value, and the one-time f
 });
 
 test('secrets: the vault key rules follow the live vault file: no file offers a new key, a file needs the key that opens it', async () => {
-  const { vaultKeyRules } = await import('../archil-maintenance.js');
   const { secretsFromForm } = await import('../secret-input.js');
   const key = randomBytes(32).toString('base64');
   const wrong = randomBytes(32).toString('base64');

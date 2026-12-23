@@ -52,3 +52,36 @@ test('an answer from another release is not healthy', async () => {
   const s = service({ healthyAfterMs: 0 });
   assert.equal(await checkHealth('https://app.example', 'build-2', { ...s.options, windowMs: 20_000 }), false);
 });
+
+test('an image step without the Discord key is healthy only when the answer itself names its launch and the key as absent', async () => {
+  const keyless = 'a'.repeat(32);
+  const ask = (headers, more = {}) => {
+    const s = service({ healthyAfterMs: 0 });
+    const fetchHealth = async () => new Response(JSON.stringify({ ok: true }), { headers: { 'x-archie-release': 'build-1', ...headers } });
+    return checkHealth('https://app.example', 'build-1', { ...s.options, fetchHealth, windowMs: 20_000, keyless, ...more });
+  };
+  assert.equal(await ask({ 'x-archie-launch': keyless, 'x-archie-discord-key': 'absent' }), true);
+  for (const headers of [{}, { 'x-archie-launch': keyless }, { 'x-archie-discord-key': 'absent' }, { 'x-archie-launch': 'b'.repeat(32), 'x-archie-discord-key': 'absent' },
+    { 'x-archie-launch': keyless, 'x-archie-discord-key': 'present' }]) assert.equal(await ask(headers), false, JSON.stringify(headers));
+});
+
+test('that launch is heard in an answer that is not healthy yet too, and no other is', async () => {
+  const keyless = 'a'.repeat(32);
+  const right = { 'x-archie-release': 'build-1', 'x-archie-launch': keyless, 'x-archie-discord-key': 'absent' };
+  const heard = async (headers) => {
+    let times = 0;
+    const fetchHealth = async () => new Response('{"ok":false}', { status: 503, headers });
+    assert.equal(await checkHealth('https://app.example', 'build-1', { ...service().options, fetchHealth, windowMs: 3000, keyless, heard: async () => { times += 1; } }), false);
+    return times > 0;
+  };
+  assert.equal(await heard(right), true);
+  for (const wrong of [{ 'x-archie-release': 'build-2' }, { 'x-archie-launch': 'b'.repeat(32) }, { 'x-archie-discord-key': 'present' }]) assert.equal(await heard({ ...right, ...wrong }), false);
+});
+
+test('the wait ends early when the start is known to have stopped for good, and never because of that counts as healthy', async () => {
+  const s = service();
+  let asked = 0;
+  assert.equal(await checkHealth('https://app.example', 'build-1', { ...s.options, stopped: async () => { asked += 1; return asked === 3; } }), false);
+  assert.equal(asked, 3);
+  assert.ok(s.elapsed() < 120_000);
+});

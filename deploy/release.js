@@ -1,13 +1,32 @@
 // Node opens its debugger on SIGUSR1, and through it any program of the same user could read this process's memory, the admin login
 // included. A listener of our own replaces that; it is set before anything else runs.
 process.on('SIGUSR1', () => {});
+import { createServer } from 'node:http';
 // Identifies the running process independently of the provider's service metadata.
 // ARCHIE_RELEASE_PREP is only ever set by this file, for the one step that runs as the worker's user (see below).
 const prep = process.env.ARCHIE_RELEASE_PREP !== undefined;
-const [entry, release, attempt, ...others] = prep ? process.env.ARCHIE_RELEASE_PREP.split(' ') : process.argv.slice(2);
+const args = prep ? process.env.ARCHIE_RELEASE_PREP.split(' ') : process.argv.slice(2);
+// no-discord-key:<launch id>, last, on an app: the operator's image step (archil.js update). This process must have no ARCHIE_DISCORD_KEY.
+const keyless = !prep && args[0] === 'start' ? /^no-discord-key:([a-f0-9]{32})$/.exec(args.at(-1))?.[1] : undefined;
+if (keyless) args.pop();
+const [entry, release, attempt, ...others] = args;
 // attempt: the operator's id of a first switch to a login per program (switch-logins.js); a start outside one has none.
 if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry) || others.length
   || (attempt !== undefined && (entry !== 'start' || !/^[a-f0-9]{32}$/.test(attempt)))) throw new Error('Invalid release command');
+// Before anything else, the backup and migrations included: the key opens the users' own Discord apps and goes in by a step of its own, so
+// a start of the image step that finds it, even empty, does nothing. The operator waits for this line with its launch id.
+if (keyless && process.env.ARCHIE_DISCORD_KEY !== undefined) throw await stoppedEarly(`DISCORD_KEY_PRESENT ${keyless}`);
+// When there is none, this process says so itself on the service's own address, from here until the programs' launcher takes the port over.
+// Only with that answer may a failed update start the image before this one, which would take the key (archil.js fallBack). The day log
+// can't say it: what programs print goes there too. Nothing else is answered: a closed connection, as before anything listened.
+const early = keyless ? createServer((req, res) => {
+  if (req.method !== 'GET' || req.url !== '/healthz') { req.socket.destroy(); return; }
+  res.writeHead(503, { 'content-type': 'application/json', connection: 'close', ...sayings() });
+  res.end('{"ok":false}');
+}).on('error', () => console.error('start: no early answer')).listen(Number(process.env.PORT || 8080), '0.0.0.0').unref() : undefined;
+function sayings() {
+  return { 'x-archie-release': release, ...(keyless ? { 'x-archie-launch': keyless, 'x-archie-discord-key': 'absent' } : {}) };
+}
 // The release's own settings (deploy/live-settings.json, in the image), before anything reads the environment. A start with no file, a
 // file that is not complete and valid, or a probe stops; only a rehearsal that says ARCHIE_SETTINGS=env keeps its own environment.
 if (!prep && entry === 'start') {
@@ -168,10 +187,13 @@ if (entry === 'start') {
     if (prep) await printed(); // why it stopped is what the day log needs most
     throw error;
   }
+  if (early?.listening) await new Promise((resolve) => { early.close(resolve); early.closeAllConnections(); });
   const service = start({ logins });
   for (const name of Object.keys(logins)) delete logins[name]; // each program has its own now; nothing here needs them
   service.server.prependListener('request', (req, res) => {
-    if (req.url === '/healthz') res.setHeader('x-archie-release', release);
+    if (req.url !== '/healthz') return;
+    // This process checked the key above, and its answer is its own: no program is asked, and none can write it.
+    for (const [name, value] of Object.entries(sayings())) res.setHeader(name, value);
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, service.stop);
   process.exitCode = await service.done;

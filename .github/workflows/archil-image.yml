@@ -207,10 +207,13 @@ jobs:
           for line in 'start: pre-migration backup taken \([1-9][0-9]* pending, [1-9][0-9]* bytes\)$' 'start: database schema up to date, applied 0016'; do
             grep -qE "$line" <<<"$lines" || fail "separate users: the day log is missing: $line" app
           done
-          sudo jq -e '.dump == true and .dumpBytes > 0' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail 'separate users: no backup' app
+          sudo jq -e '.dump == true and .dumpBytes > 0' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail 'separate users: no whole backup' app
           echo 'ok: separate users, backup and migration lines in the day log'
       - name: Each program on its own database login, with and without separate users
         # On one disk and database: separate users off, on, off again. The server asks for passwords (SCRAM) and logs every statement.
+        # Last, what a failed first release goes back to: the image of release 1 (f7470b7), by digest, on the database this image migrated.
+        env:
+          RELEASE_1: ghcr.io/luca-archil/archie-bot/archie-host@sha256:9b8fc739bc209af22f1a1e0498982ea126bd3123785a7217e31f4b89c3f20044
         run: |
           set -euo pipefail
           network=archie-login-check; db=archie-login-db; disk=$(mktemp -d); logs=$(mktemp -d)
@@ -227,15 +230,43 @@ jobs:
           export DATABASE_URL ARCHIE_VAULT_KEY ARCHIE_DISCORD_KEY
           release=$(printf 'c%.0s' {1..64}); earlier=none
           sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
-          for users in off on off; do
-            echo "separate users $users"
-            docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY -e ARCHIE_DISCORD_KEY -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users \
+          # Of the gateway's login: how many tables it may read as a whole, whether it may read a column on its list, and one that is on nobody's.
+          gateway_reads() {
+            sql "SELECT concat_ws(' ', (SELECT count(*) FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm') AND has_table_privilege(r.oid, c.oid, 'SELECT')),
+              has_column_privilege(r.oid, 'threads', 'bot_id', 'SELECT'), has_any_column_privilege(r.oid, 'tool_approvals', 'SELECT')) FROM pg_roles r WHERE r.rolcanlogin AND r.rolname LIKE 'archie_gateway_%'"
+          }
+          [ "$(docker image inspect -f '{{index .Config.Labels "org.archie.gateway-reads"}}' archie-host:check)" = named-columns ] || fail 'the image has no label for its gateway reads'
+          # An image step's start says no-discord-key and a launch id. With the key in its environment, even empty, it must stop before it writes
+          # to the database or the disk (but for its line in the day log) and never answer.
+          launch=$(openssl rand -hex 16)
+          for key in ARCHIE_DISCORD_KEY ARCHIE_DISCORD_KEY=; do
+            sudo mkdir -p "$disk/logs"; sudo chown 1000:1000 "$disk/logs"
+            docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY -e "$key" -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=on -e ARCHIE_OWN_APPS=on \
+              -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
+              -v "$disk:/mnt/archil" archie-host:check node deploy/release.js start "$release" "no-discord-key:$launch" >/dev/null
+            code=$(timeout 60 docker wait app) || fail 'an image step with a Discord key kept running'
+            [ "$code" != 0 ] || fail 'an image step with a Discord key ended well'
+            sudo sh -c "cat '$disk'/logs/*.log" | grep -qF "start: stopped before serving (DISCORD_KEY_PRESENT $launch)" || fail 'no line in the day log'
+            [ "$(sudo ls -A "$disk")" = logs ] || fail 'an image step with a Discord key wrote to the disk'
+            [ "$(sql "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" = 0 ] || fail 'an image step with a Discord key migrated'
+            [ "$(sql "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'archie%'")" = 0 ] || fail 'an image step with a Discord key made logins'
+            docker rm -f app >/dev/null; sudo rm -rf "$disk/logs"
+          done
+          # The third start is how a release with own Discord apps first starts: apps on, separate users, and no key yet.
+          for run in off:present:off on:present:off on:absent:on off:absent:off; do
+            IFS=: read -r users discord apps <<<"$run"; key=(-e ARCHIE_DISCORD_KEY); keyless=()
+            [ $discord = present ] || { key=(); launch=$(openssl rand -hex 16); keyless=("no-discord-key:$launch"); }
+            echo "separate users $users, Discord key $discord, own apps $apps"
+            docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY "${key[@]}" -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users -e ARCHIE_OWN_APPS=$apps \
               -e SLACK_APP_ID=A0TEST -e SLACK_TEAM_ID=T0TEST -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up \
               -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
-              -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" >/dev/null
+              -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" "${keyless[@]}" >/dev/null
             address=$(docker port app 8080/tcp); healthy=no
             for attempt in {1..45}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && { healthy=yes; break; }; sleep 1; done
             [ $healthy = yes ] || fail "did not start with separate users $users"
+            # The operator can't read the environment: the answer that shows an image step healthy must name its launch and say there is no key.
+            says=$(curl -fsS --max-time 5 -D - -o /dev/null "http://$address/healthz" | tr -d '\r' | { grep -iE '^x-archie-(launch|discord-key):' || true; } | tr 'A-Z' 'a-z' | sort | xargs)
+            [ "$says" = "$([ $discord = present ] || echo "x-archie-discord-key: absent x-archie-launch: $launch")" ] || fail "the health answer says: $says"
             # The server's side: three logins, all in use, no session of the admin's, and none left of the launch before.
             logins=$(sql "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'archie%' ORDER BY 1")
             [ "$(sed -E 's/_[0-9a-f]{16}$//' <<<"$logins" | xargs)" = 'archie_gateway archie_web archie_worker' ] || fail "not one login each: $logins"
@@ -247,6 +278,8 @@ jobs:
             done
             [ "$in_use" = "$logins" ] || fail "the sessions are not exactly the three logins': $in_use"
             [ "$logins" != "$earlier" ] || fail 'a new start kept the logins of the one before'
+            # What the image's label says of the gateway's reads (deploy/image-label.js) is so on the database it migrated.
+            [ "$(gateway_reads)" = '0 t f' ] || fail "the gateway does not read by name only: $(gateway_reads)"
             earlier=$logins
             # The programs' side: what each was started with, read from outside the container.
             launcher=$(docker inspect -f '{{.State.Pid}}' app); programs=0; passwords=
@@ -255,6 +288,8 @@ jobs:
               ! grep -q admin-fixture <<<"$given" || fail 'the admin login reached a program'
               own=$(sed -n 's/^ARCHIE_RUNTIME_LOGIN=//p' <<<"$given"); grep -qx "$own" <<<"$logins" || fail 'a program without a login of this launch'
               [ "$(grep -oE 'archie_(gateway|web|worker)_[0-9a-f]{16}' <<<"$given" | sort -u)" = "$own" ] || fail "a program was given another's login"
+              grep -qx "ARCHIE_OWN_APPS=$apps" <<<"$given" || fail "a program was not told that own apps are $apps"
+              [ $discord = present ] || ! grep -q '^ARCHIE_DISCORD_KEY=' <<<"$given" || fail 'a program has a Discord key that nobody set'
               passwords+=$(sed -nE 's#^DATABASE_URL=[a-z]+://[^:]+:([^@]+)@.*#\1#p' <<<"$given")$'\n'
             done
             [ $programs = 3 ] || fail "$programs programs, not 3"
@@ -307,9 +342,34 @@ jobs:
             [ $looked = 1 ] || fail "a password was printed, or the logs could not be read ($looked)"
             grep -q 'statement: ' "$logs/db" || fail 'control: the server logs no statements'
             absent 'SCRAM-SHA-256' "$logs/db" || fail "a verifier is in the server's log"
+            # Without the key no Discord token file is made, own apps on or not.
+            [ $discord = present ] || [ -z "$(sudo find "$disk" -name 'discord-keys.json*')" ] || fail 'a Discord token file without its key'
             docker stop -t 20 app >/dev/null; docker rm app >/dev/null
           done
-          echo 'ok: three programs on their own logins, separate users off, on and off again'
+          echo 'ok: three programs on their own logins, separate users off, on, on with own apps and no Discord key, and off again'
+          # A first release that is not accepted goes back to release 1, on the database with 0027 and 0028. Then this image again.
+          docker pull -q "$RELEASE_1"
+          for image in "$RELEASE_1" archie-host:check; do
+            docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=off \
+              -e SLACK_APP_ID=A0TEST -e SLACK_TEAM_ID=T0TEST -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up \
+              -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
+              -v "$disk:/mnt/archil" -p 127.0.0.1::8080 "$image" node deploy/release.js start "$release" >/dev/null
+            address=$(docker port app 8080/tcp); healthy=no
+            for attempt in {1..45}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && { healthy=yes; break; }; sleep 1; done
+            [ $healthy = yes ] || fail "$image did not start on the database this image migrated"
+            for attempt in {1..15}; do
+              in_use=$(sql "SELECT count(DISTINCT usename) FROM pg_stat_activity WHERE backend_type = 'client backend' AND usename LIKE 'archie%'")
+              [ "$in_use" != 3 ] || break
+              sleep 1
+            done
+            [ "$in_use" = 3 ] || fail "$image: $in_use of its programs are on the database, not 3"
+            reads=$(gateway_reads)
+            if [ "$image" = "$RELEASE_1" ]; then [[ "$reads" != 0\ * ]] || fail 'control: release 1 reads by name too, so the check above proves nothing'
+            else [ "$reads" = '0 t f' ] || fail "after going back and forward the gateway does not read by name only: $reads"; fi
+            [ "$(sql 'SELECT max(version) FROM schema_migrations')" = "$(ls packages/db/migrations | sed -n 's/_.*up\.sql$//p' | tail -1)" ] || fail "$image changed the migrations"
+            docker stop -t 20 app >/dev/null; docker rm app >/dev/null
+          done
+          echo 'ok: release 1 starts on this database, and this image after it'
       - name: Save the tested image for the publishing job
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/')))
         run: docker save archie-host:check -o archie-host.tar

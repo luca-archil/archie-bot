@@ -74,7 +74,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
     }
     // The selected image must carry exactly the release file the plan shows, read from the registry by digest, before any write.
     // Only an update that takes an unfinished first switch back starts no selected image, and must work without the registry.
-    if (action === 'create' || (action === 'update' && !takesSwitchBack(state))) await checkImage(cfg);
+    if (['create', 'discord-key-remove'].includes(action) || (action === 'update' && !takesSwitchBack(state))) await checkImage(cfg);
     const archil = new Archil({
       region: cfg.region, apiKey: cfg.apiKey, timeout: 30,
       baseUrl: 'https://control.green.us-west-2.aws.prod.archil.com',

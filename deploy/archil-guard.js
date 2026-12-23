@@ -10,9 +10,13 @@ const SERVICES = { app: 'data', keeper: 'keeperDisk' };
 const BACKUP_MEMBER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\/(database\.dump|vault\.json|complete\.json)$/;
 // Reads only, on the data disk: a release's pre-migration marker or start failure, and a day's service log (diagnose).
 const DATA_READS = [/^backups\/pre-[a-f0-9]{16}\/(complete|failed)\.json$/, /^logs\/\d{4}-\d{2}-\d{2}\.log$/];
-// The fifth part, on an app only: the attempt of a first switch to a database login per program (switch-logins.js).
+// After the release, on an app only: the attempt of a first switch to a database login per program (switch-logins.js), then the launch id
+// of an image step that must have no Discord key (archil.js update). Either can be there without the other.
 const isAttempt = (value) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
-const launchCommand = (command, entry) => Array.isArray(command) && (command.length === 4 || (command.length === 5 && entry === 'start' && isAttempt(command[4])))
+const isKeyless = (value) => typeof value === 'string' && /^no-discord-key:[a-f0-9]{32}$/.test(value);
+const launchParts = (parts) => parts.slice(isAttempt(parts[0]) ? 1 : 0);
+const launchCommand = (command, entry) => Array.isArray(command)
+  && (command.length === 4 || (entry === 'start' && launchParts(command.slice(4)).every((part, at) => at === 0 && isKeyless(part))))
   && command[0] === 'node' && command[1] === 'deploy/release.js' && command[2] === entry
   && typeof command[3] === 'string' && /^[a-f0-9]{64}$/.test(command[3]);
 const identifier = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
@@ -222,8 +226,10 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   // service's environment or merges into it, and reads never return env, so this one update resends everything create
   // set, rebuilt here from the settings and fresh reads (never from the caller), plus the secrets, with the running
   // image and command: right either way, and nothing else changes.
-  async function setAppSecrets(secrets) {
-    required(consoleHeld(cfg) && liveSecretProblem(secrets, cfg) === null, 'SECRETS');
+  // discordKey: whether ARCHIE_DISCORD_KEY must be among them (archil.js says, from the record); otherwise it is refused by name.
+  async function setAppSecrets(secrets, { discordKey = false, keyless: launch } = {}) {
+    required(launch === undefined || (!discordKey && isKeyless(`no-discord-key:${launch}`)));
+    required(consoleHeld(cfg) && liveSecretProblem(secrets, cfg, { discordKey }) === null, 'SECRETS');
     const parent = await disk('data');
     const app = await service('app');
     await verifyImage(app.imageId);
@@ -239,8 +245,11 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       ...secrets,
     };
     // Archil's answer to a refused update may echo the request, secrets included: only its status and code go on.
+    // With the Discord key the image must not be started as one that refuses it.
+    // keyless: a new launch id for one that refuses it (archil.js removeDiscordKey).
+    const command = discordKey || launch ? [...app.command.filter((part) => !isKeyless(part)), ...(launch ? [`no-discord-key:${launch}`] : [])] : app.command;
     try {
-      await parent.services.update(app.id, { imageId: app.imageId, command: app.command, env });
+      await parent.services.update(app.id, { imageId: app.imageId, command, env });
     } catch (error) {
       const cause = { status: Number.isInteger(error?.status) ? error.status : undefined, code: typeof error?.code === 'string' ? error.code : undefined };
       throw new HostingRefusal('SECRETS_UPDATE', { cause }, 'Archil did not accept the secrets update');

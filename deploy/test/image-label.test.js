@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { checkImageLogins, checkImageSettings, LOGINS_LABEL, LOGINS_VALUE, readImageSettingsHash, SETTINGS_LABEL } from '../image-label.js';
+import { checkImageFloor, checkImageSettings, LOGINS_LABEL, LOGINS_VALUE, READS_LABEL, READS_VALUE, readImageSettingsHash, SETTINGS_LABEL } from '../image-label.js';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const hash = 'a'.repeat(64);
 
 // A stand-in registry: serves the token, the manifests and the config blob, by digest, from local bytes.
-function registry({ label = hash, logins = LOGINS_VALUE, index = true, tamper = false, status = 200 } = {}) {
-  const config = Buffer.from(JSON.stringify({ config: { Labels: { ...(label === null ? {} : { [SETTINGS_LABEL]: label }), ...(logins === null ? {} : { [LOGINS_LABEL]: logins }) } } }));
+function registry({ label = hash, logins = LOGINS_VALUE, reads = READS_VALUE, index = true, tamper = false, status = 200 } = {}) {
+  const config = Buffer.from(JSON.stringify({ config: { Labels: { ...(label === null ? {} : { [SETTINGS_LABEL]: label }), ...(logins === null ? {} : { [LOGINS_LABEL]: logins }), ...(reads === null ? {} : { [READS_LABEL]: reads }) } } }));
   const child = Buffer.from(JSON.stringify({ config: { digest: `sha256:${sha(config)}` } }));
   const top = index
     ? Buffer.from(JSON.stringify({ manifests: [{ platform: { os: 'linux', architecture: 'arm64' }, digest: `sha256:${'1'.repeat(64)}` }, { platform: { os: 'linux', architecture: 'amd64' }, digest: `sha256:${sha(child)}` }] }))
@@ -54,16 +54,23 @@ test('the plan\'s file hash must equal the image\'s label; no label (an older im
     const old = registry({ logins });
     await assert.rejects(checkImageSettings({ releaseSettings: hash, source: old.source }, { fetchImpl: old.fetchImpl }), { reason: 'LOGINS_MISSING' });
   }
+  // Or one from before the gateway read by name.
+  for (const reads of [null, 'all']) {
+    const old = registry({ reads });
+    await assert.rejects(checkImageSettings({ releaseSettings: hash, source: old.source }, { fetchImpl: old.fetchImpl }), { reason: 'READS_MISSING' });
+  }
   // Test mode and health-only plans carry no release file: nothing to compare, no network.
   await checkImageSettings({ source: r.source }, { fetchImpl: async () => assert.fail('no call') });
   await checkImageSettings({ releaseSettings: hash, healthOnly: true, source: r.source }, { fetchImpl: async () => assert.fail('no call') });
 });
 
-test('the login label alone is read the same way, with no release file', async () => {
+test('the login and read labels alone are read the same way, with no release file', async () => {
   const good = registry({ label: null });
-  await checkImageLogins(good.source, { fetchImpl: good.fetchImpl });
+  await checkImageFloor(good.source, { fetchImpl: good.fetchImpl });
   const old = registry({ label: null, logins: null });
-  await assert.rejects(checkImageLogins(old.source, { fetchImpl: old.fetchImpl }), { reason: 'LOGINS_MISSING' });
+  await assert.rejects(checkImageFloor(old.source, { fetchImpl: old.fetchImpl }), { reason: 'LOGINS_MISSING' });
+  const wide = registry({ label: null, reads: null });
+  await assert.rejects(checkImageFloor(wide.source, { fetchImpl: wide.fetchImpl }), { reason: 'READS_MISSING' });
   const down = registry({ status: 500 });
-  await assert.rejects(checkImageLogins(down.source, { fetchImpl: down.fetchImpl }), { reason: 'IMAGE_LABEL' });
+  await assert.rejects(checkImageFloor(down.source, { fetchImpl: down.fetchImpl }), { reason: 'IMAGE_LABEL' });
 });

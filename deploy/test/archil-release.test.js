@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fork, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -57,25 +57,34 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   }
   // A chat service that is set up, with made-up values, so that the gateway uses the database as well.
   const slack = { SLACK_APP_ID: 'A0TEST', SLACK_TEAM_ID: 'T0TEST', SLACK_SIGNING_SECRET: 'made-up', SLACK_BOT_TOKEN: 'made-up' };
-  const appEnv = { ...slack, SOME_COPY: `x${decodeURIComponent(database.password)}x`, PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort), ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json') };
+  const appEnv = { ...slack, SOME_COPY: `x${decodeURIComponent(database.password)}x`, PORT: String(appPort), DATABASE_URL: database.href, ARCHIE_KEEPER_URL: origin(keeperPort), ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json'), ARCHIE_LOG_DIR: join(dataDisk, 'logs') };
+  await mkdir(join(dataDisk, 'logs'));
   const attempt = randomBytes(16).toString('hex'); // as the operator starts it for a first switch (archil.js)
-  launch('start', appEnv, attempt);
+  const keyless = randomBytes(16).toString('hex'); // and for an image step that must have no Discord key
+  launch('start', appEnv, attempt, `no-discord-key:${keyless}`);
   launch('keeper', { PORT: String(keeperPort), ARCHIE_HEALTH_URL: origin(appPort) });
 
   const readyBy = performance.now() + 25_000;
+  const statuses = new Set();
   for (const port of [appPort, keeperPort]) {
     let healthy = false;
     while (!healthy && performance.now() < readyBy) {
       try {
         const response = await fetch(`${origin(port)}/healthz`, { signal: AbortSignal.timeout(700) });
         const data = await response.json();
+        if (port === appPort) {
+          // From its first answer on, long before it is healthy: a failed update may start the image before only with that (archil.js fallBack).
+          assert.deepEqual(['x-archie-launch', 'x-archie-discord-key'].map((name) => response.headers.get(name)), [keyless, 'absent']);
+          statuses.add(response.status);
+        }
         healthy = response.ok && response.headers.get('x-archie-release') === revision && data.ok === true;
-      } catch { /* wait for both public entry points to listen */ }
+      } catch (error) { if (error.code === 'ERR_ASSERTION') throw error; /* wait for both public entry points to listen */ }
       if (!healthy) await delay(100);
     }
     const logs = started.map(({ output }) => output()).join('\n');
     assert.ok(healthy, `release was unhealthy on loopback port ${port}\n${logs}`);
   }
+  assert.deepEqual([...statuses], [503, 200]);
   // The operator sees the same, over its own connection, once web is made to read the database as the operator does it (archil.js).
   const operator = createSwitchLogins();
   const place = await operator.inspect({ databaseUrl: database.href, attempt });
@@ -90,7 +99,6 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   assert.deepEqual(rows.map((r) => r.usename.replace(/_[0-9a-f]{16}$/, '')), ['archie_gateway', 'archie_web', 'archie_worker']);
   if (process.platform === 'linux') {
     // What each program was started with: its own login and not the admin's address.
-    const { readFile } = await import('node:fs/promises');
     const launcher = started[0].child.pid;
     const children = (await readFile(`/proc/${launcher}/task/${launcher}/children`, 'utf8')).trim().split(' ');
     assert.equal(children.length, 3);
@@ -113,7 +121,8 @@ test('the integrated release boot command serves Archie and its keeper on loopba
 });
 
 test('the start command takes one attempt id for an app, and nothing else after the release', async () => {
-  for (const args of [['start', revision, 'x'], ['start', revision, 'A'.repeat(32)], ['start', revision, 'a'.repeat(32), 'b'], ['keeper', revision, 'a'.repeat(32)]]) {
+  for (const args of [['start', revision, 'x'], ['start', revision, 'A'.repeat(32)], ['start', revision, 'a'.repeat(32), 'b'], ['start', revision, `no-discord-key:${'a'.repeat(32)}`, 'a'.repeat(32)], ['start', revision, 'no-discord-key:'],
+    ['keeper', revision, `no-discord-key:${'a'.repeat(32)}`], ['keeper', revision, 'a'.repeat(32)]]) {
     const child = spawn(process.execPath, ['deploy/release.js', ...args], { cwd: new URL('../..', import.meta.url), env: { PATH: process.env.PATH, ARCHIE_SETTINGS: 'env' }, stdio: 'ignore' });
     assert.notEqual((await once(child, 'exit'))[0], 0, args.join(' '));
   }
@@ -139,7 +148,6 @@ test('the step that runs for the launcher hands the logins over its channel and 
   assert.equal(code, 0, output.replaceAll(database.href, '[test database]'));
   assert.equal(messages.length, 1);
   const logins = checkLogins(messages[0].logins, database.href);
-  const { readdir, readFile } = await import('node:fs/promises');
   for (const entry of await readdir(dataDisk, { recursive: true, withFileTypes: true })) if (entry.isFile()) output += await readFile(join(entry.parentPath, entry.name), 'utf8');
   assert.match(output, /start: each program has its own database login/);
   assert.equal((await db.query("SELECT 1 FROM pg_roles WHERE shobj_description(oid, 'pg_authid') LIKE $1", [`% ${db.schema} % serving ${'c'.repeat(32)}`])).rows.length, 3);
@@ -177,4 +185,39 @@ test('in production, a start whose admin login the programs could read stops bef
   assert.ok(!output.includes(password), 'the password was printed');
   const { rows } = await db.query('SELECT rolname FROM pg_roles WHERE rolcanlogin AND strpos(shobj_description(oid, \'pg_authid\'), $1) > 0 ORDER BY 1', [` ${db.schema} `]);
   assert.deepEqual(rows.map((r) => r.rolname), names, 'the logins of the launch before were touched');
+});
+
+test('an image step that finds a Discord key, even an empty one, stops before the database, the data disk or any program', { skip: !testDb, timeout: 45_000 }, async (t) => {
+  const db = await openTestDb();
+  t.after(() => db.close());
+  const database = new URL(testDb);
+  database.searchParams.set('options', `-c search_path=${db.schema}`);
+  const launch = 'd'.repeat(32);
+  const secret = randomBytes(32).toString('base64');
+  for (const key of [secret, '']) {
+    const dataDisk = await mkdtemp(join(tmpdir(), 'archie-data-'));
+    t.after(() => rm(dataDisk, { recursive: true, force: true }));
+    const port = await localPort();
+    await mkdir(join(dataDisk, 'logs'));
+    const child = spawn(process.execPath, ['deploy/release.js', 'start', revision, `no-discord-key:${launch}`], {
+      cwd: new URL('../..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, ARCHIE_SETTINGS: 'env', PORT: String(port), DATABASE_URL: database.href, ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json'), ARCHIE_LOG_DIR: join(dataDisk, 'logs'), ARCHIE_DISCORD_KEY: key },
+    });
+    t.after(() => child.kill('SIGKILL'));
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
+    let answered = false;
+    const ask = setInterval(() => fetch(origin(port), { signal: AbortSignal.timeout(500) }).then(() => { answered = true; }, () => {}), 50);
+    const [code] = await once(child, 'close');
+    clearInterval(ask);
+    assert.notEqual(code, 0);
+    assert.equal(answered, false, 'it served');
+    assert.ok(!output.includes(secret), 'the key was printed');
+    assert.doesNotMatch(output, /starting|backup|migrat|login/);
+    assert.deepEqual(await readdir(dataDisk), ['logs']);
+    const [day, ...more] = await readdir(join(dataDisk, 'logs'));
+    assert.deepEqual(more, []);
+    assert.match(await readFile(join(dataDisk, 'logs', day), 'utf8'), new RegExp(`^\\S+Z start: stopped before serving \\(DISCORD_KEY_PRESENT ${launch}\\)\\n$`));
+    assert.equal((await db.query('SELECT 1 FROM information_schema.tables WHERE table_schema = $1', [db.schema])).rows.length, 0, 'it migrated');
+  }
 });

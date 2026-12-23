@@ -61,14 +61,20 @@ export function checkVaultSealedWith(vaultKey, vault) {
 /**
  * How the secrets command treats ARCHIE_VAULT_KEY, given the live vault file (or null when there is none yet). With a
  * vault file the typed key must open every entry, and the form offers no new key; without one, any well-formed key
- * passes and the form may make one. check wraps the shape check (liveSecretProblem) and returns a name, never a value.
+ * passes and the form may make one. ARCHIE_DISCORD_KEY goes the same way with its own file, when it is asked for. check wraps the shape check (liveSecretProblem) and returns a name, never a value.
  */
-export function vaultKeyRules(vault, shapeProblem) {
-  const opens = (key) => { try { checkVaultSealedWith(key, vault); return true; } catch { return false; } };
+export function vaultKeyRules(vault, shapeProblem, { discordKey = false, discordStarted = false, discordVault = null } = {}) {
+  const opens = (key, file) => { try { checkVaultSealedWith(key, file); return true; } catch { return false; } };
+  // The Discord key may be made here only the first time. Later the same one is wanted, even with no token file to check it against.
+  const makeable = [...(vault ? [] : ['ARCHIE_VAULT_KEY']), ...(discordKey && !discordStarted ? ['ARCHIE_DISCORD_KEY'] : [])];
+  const hints = {
+    ...(vault ? { ARCHIE_VAULT_KEY: 'archie already has a vault key: paste that same one. A different key is refused.' } : {}),
+    ...(discordKey && discordStarted ? { ARCHIE_DISCORD_KEY: 'Paste the same Discord key as before.' } : {}),
+  };
   return {
-    check: (secrets) => shapeProblem(secrets) ?? (opens(secrets.ARCHIE_VAULT_KEY) ? null : 'ARCHIE_VAULT_KEY'),
-    form: vault ? { hints: { ARCHIE_VAULT_KEY: 'archie already has a vault key: paste that same one. A different key is refused.' } }
-      : { makeable: ['ARCHIE_VAULT_KEY'] },
+    check: (secrets) => shapeProblem(secrets) ?? (!opens(secrets.ARCHIE_VAULT_KEY, vault) ? 'ARCHIE_VAULT_KEY'
+      : discordKey && !opens(secrets.ARCHIE_DISCORD_KEY, discordVault) ? 'ARCHIE_DISCORD_KEY' : null),
+    form: { ...(makeable.length ? { makeable } : {}), ...(Object.keys(hints).length ? { hints } : {}) },
   };
 }
 

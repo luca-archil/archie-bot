@@ -10,6 +10,10 @@ export const SETTINGS_LABEL = 'org.archie.release-settings';
 // attempt the operator starts it for, so that a failed first switch can be cleaned up (switch-logins.js).
 export const LOGINS_LABEL = 'org.archie.database-logins';
 export const LOGINS_VALUE = 'program-attempt';
+// Set in the Dockerfile too: this image migrates the database to where the gateway reads only named tables and columns (0028), and its
+// gateway asks for no more. Own Discord apps' tokens are only ever there with such an image running (archil-plan.js requireDiscordKeyStep).
+export const READS_LABEL = 'org.archie.gateway-reads';
+export const READS_VALUE = 'named-columns';
 const MANIFESTS = [
   'application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
   'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json',
@@ -57,11 +61,12 @@ export async function checkImageSettings(cfg, options) {
       ? 'The selected image carries no release settings label (an image from before the release settings file)'
       : 'The selected image carries another release settings file than the plan\'s');
   }
-  requireLogins(labels);
+  requireFloor(labels);
 }
 
-/** Refuse unless the image says that it gives each program its own database login. */
-export async function checkImageLogins(source, options) { requireLogins(await readImageLabels(source, options)); }
-function requireLogins(labels) {
+/** Refuse unless the image says that it gives each program its own database login, and that its gateway reads by name only. */
+export async function checkImageFloor(source, options) { requireFloor(await readImageLabels(source, options)); }
+function requireFloor(labels) {
   if (labels[LOGINS_LABEL] !== LOGINS_VALUE) throw new HostingRefusal('LOGINS_MISSING', {}, 'The selected image would run its programs on the admin database login');
+  if (labels[READS_LABEL] !== READS_VALUE) throw new HostingRefusal('READS_MISSING', {}, 'The selected image does not say that its gateway reads only named tables and columns');
 }

@@ -25,6 +25,8 @@ RUN npm ci --omit=dev
 ENV NODE_ENV=production
 # Each program gets its own database login (deploy/runtime-logins.js). The operator installs no image without this (deploy/image-label.js).
 LABEL org.archie.database-logins=program-attempt
+# The gateway's login reads only named tables and columns once this image has migrated (0028), and this image's gateway works with no more.
+LABEL org.archie.gateway-reads=named-columns
 # Starts as root only so that, with ARCHIE_SEPARATE_USERS=on, the launcher can run the three programs as separate users and then give root up
 # (deploy/isolate.js). Without that setting it drops to the node user itself.
 USER root
