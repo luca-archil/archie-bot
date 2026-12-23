@@ -663,19 +663,26 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     await resources.preflight({ checkNames: false });
     const app = await getService(value, 'app');
     const origin = endpoint(app);
-    const runs = (imageId, launch) => app.imageId === imageId && isDeepStrictEqual(app.command, command('start', revision(imageId, 'app'), launch));
+    const runs = (service, imageId, launch) => service.imageId === imageId && isDeepStrictEqual(service.command, command('start', revision(imageId, 'app'), launch));
     const { replacementLaunch: launch, replacementImage: stopped } = value;
     // An earlier run of this step may have sent it already. Then nothing is sent again: only its health is asked, and the record finished.
-    if (!(value.release1Return?.launch === launch && runs(value.image, recordedLaunch(value)))) {
-      if (!runs(stopped, { keyless: launch })) throw new HostingRefusal('PENDING_OPERATION', {}, 'The app does not run the stopped launch');
-      if (!(app.updatedAt instanceof Date) || app.updatedAt.getTime() !== Date.parse(RELEASE_1_RETURN.writtenAt)) {
-        throw new HostingRefusal('RETURN_EVIDENCE', {}, 'The service was written after the stopped update');
-      }
+    if (!(value.release1Return?.launch === launch && runs(app, value.image, recordedLaunch(value)))) {
+      const untouched = (service) => {
+        if (!runs(service, stopped, { keyless: launch })) throw new HostingRefusal('PENDING_OPERATION', {}, 'The app does not run the stopped launch');
+        if (!(service.updatedAt instanceof Date) || service.updatedAt.getTime() !== Date.parse(RELEASE_1_RETURN.writtenAt)) {
+          throw new HostingRefusal('RETURN_EVIDENCE', {}, 'The service was written after the stopped update');
+        }
+      };
+      untouched(app);
       value.release1Return = { launch, image: stopped, stops: await release1Evidence(value), at: new Date().toISOString() };
       await record.write(value);
       try {
-        await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app'), recordedLaunch(value)) });
-      } catch (error) { throw new HostingRefusal('UPDATE_APP', { cause: error }); }
+        // Looked at again right before it is sent. Archil's update takes no condition, so the approvers also keep everyone else off the service.
+        await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app'), recordedLaunch(value)) }, { lastLook: untouched });
+      } catch (error) {
+        if (['PENDING_OPERATION', 'RETURN_EVIDENCE'].includes(error?.reason)) throw error;
+        throw new HostingRefusal('UPDATE_APP', { cause: error });
+      }
     }
     let address;
     try { address = await ready(value, 'app', value.image, 'start', 'app', recordedLaunch(value)); } catch (error) {

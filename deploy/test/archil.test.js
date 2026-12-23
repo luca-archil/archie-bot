@@ -108,7 +108,9 @@ async function fixture(t) {
     installService(slot, options) {
       return disks.get(slot === 'app' ? 'disk-archie-data' : 'disk-archie-keeper').services.install({ ...options, name: names[slot] });
     },
-    updateApp: (options) => {
+    updateApp: async (options, { lastLook } = {}) => {
+      pass.duringUpdate?.(); // the disk, service and image are read again here
+      await lastLook?.(verified(services.get('svc-archie'), 'app', 'svc-archie'));
       if (failSwitch) { failSwitch = false; return Promise.reject(Object.assign(new Error('stand-in refusal'), { status: 409, code: 'conflict' })); }
       return disks.get('disk-archie-data').services.update('svc-archie', options);
     },
@@ -1328,7 +1330,7 @@ test('release-1-return starts release 1 again with its image and command only, a
 });
 
 test('release-1-return sends nothing when any of its evidence is missing', async (t) => {
-  const { f, day, stops, refused, app, release } = await release2Stopped(t);
+  const { f, day, stops, back, refused, app, release } = await release2Stopped(t);
   const log = f.markers.get(day);
   const { replacementLaunch } = await f.record.read();
   const withLog = async (text, reason, what) => { if (text === undefined) f.markers.delete(day); else f.markers.set(day, text); await refused(reason, what); f.markers.set(day, log); };
@@ -1366,6 +1368,15 @@ test('release-1-return sends nothing when any of its evidence is missing', async
     await refused('RETURN_EVIDENCE', `written at ${other}`);
   }
   app().updatedAt = updatedAt;
+  // Or it is written while the evidence is read: the last look sees it, and nothing is sent.
+  const now = { imageId: app().imageId, command: app().command, updatedAt };
+  for (const [change, reason] of [[{ updatedAt: new Date() }, 'RETURN_EVIDENCE'], [{ imageId: 'other' }, 'PENDING_OPERATION'], [{ command: now.command.slice(0, -1) }, 'PENDING_OPERATION']]) {
+    f.pass.duringUpdate = () => Object.assign(app(), change);
+    await assert.rejects(back(), { reason }, `changed meanwhile: ${Object.keys(change)}`);
+    assert.equal(f.updates.length, 0);
+    delete f.pass.duringUpdate;
+    Object.assign(app(), now);
+  }
   // The service must have exactly the recorded launch's command: only that one looks for the key first.
   const command = app().command;
   for (const other of [command.slice(0, -1), [...command.slice(0, -1), `no-discord-key:${'f'.repeat(32)}`], [command.join(' ')]]) {

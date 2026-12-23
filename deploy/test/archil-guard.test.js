@@ -284,6 +284,19 @@ test('the guard starts an app with one attempt id at most, and nothing else afte
   }
 });
 
+test('the last look of an update sees the service as it is after everything else was read, and can stop it', async () => {
+  const f = fixture();
+  await f.create();
+  const { guard } = f.deployment();
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  const [before, next] = [app.command, [...app.command.slice(0, 4), 'a'.repeat(32)]];
+  const looks = [];
+  await assert.rejects(guard.deployment.updateApp({ command: next }, { lastLook: async (service) => { looks.push(service.command); throw new Error('changed'); } }), /changed/);
+  assert.deepEqual([looks, app.command], [[before], before], 'nothing sent');
+  await guard.deployment.updateApp({ command: next }, { lastLook: async (service) => { looks.push(service.command); } });
+  assert.deepEqual([looks.length, [...f.services.values()].find(({ name }) => name === f.names.app).command], [2, next]);
+});
+
 test('plan floor: a live plan refuses an image from before the settings loader, a rehearsal may use it', () => {
   const images = { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID };
   const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'), env: images };
@@ -1480,7 +1493,7 @@ test('release-1-return is planned only for the live update it was made for, and 
   const cfg = { ...discordLive({ ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' }), source: from, releaseSettings: 'f'.repeat(64) };
   const state = { configured: true, image: 'i1', source: to, programLogins: 'i1', replacementImage: 'i2', replacementSource: from, replacementLaunch: 'e'.repeat(32), keyAbsence: 'unknown' };
   const plan = (more = {}, on = cfg) => hostingPlan({ action: 'release-1-return', cfg: on, state: { ...state, ...more }, recordFile: '/private/live.json', revision: 'fixture' });
-  assert.match(plan().release1Return, new RegExp(`starts recorded image i1 .*${RELEASE_1_RETURN.to}.*i2; sends the image and the command only, no environment.*WOULD TAKE A DISCORD KEY.*${state.replacementLaunch}.*06:54:31.*migration 26.*NOT CHECKED BY THIS ACTION.*BOTH APPROVERS ACCEPT`));
+  assert.match(plan().release1Return, new RegExp(`starts recorded image i1 .*${RELEASE_1_RETURN.to}.*i2; sends the image and the command only, no environment.*WOULD TAKE A DISCORD KEY.*${state.replacementLaunch}.*06:54:31.*migration 26.*NOT PROVEN BY THIS ACTION.*Dec 21 until this action has finished.*BOTH APPROVERS ACCEPT`));
   assert.equal(plan().secrets, undefined);
   assert.notEqual(plan().fingerprint, plan({ replacementLaunch: 'd'.repeat(32) }).fingerprint, 'signed for this launch only');
   for (const more of [{ source: from }, { replacementSource: to }, { keyAbsence: 'absent' }, { keyAbsence: undefined }, { replacementImage: undefined }, { pending: 'app' }, { discordKey: { state: 'started' } }]) {
