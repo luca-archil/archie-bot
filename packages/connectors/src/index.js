@@ -3,6 +3,6 @@ export { createConnections, MAX_TOOLS } from './connections.js';
 export { ToolError, toolUrl } from './address.js';
 export { PRESETS } from './presets.js';
 export { safeFetch } from './safe-fetch.js';
-export { createGrants } from './relay/grants.js';
+export { createGrants, IN_DATABASE } from './relay/grants.js';
 export { createRelay } from './relay/relay.js';
 export { createApprovals, approveHook, cardText, cardButtons, closedText, ENDED } from './relay/approvals.js';

@@ -1,6 +1,6 @@
 export * from './types.js';
 export * from './interfaces.js';
-export { loadConfig, allowList, firstAllowed } from './config.js';
+export { loadConfig, allowList, allAllowed, firstAllowed } from './config.js';
 export { ownAppsOn } from './own-apps.js';
 export { stopWithLauncher } from './launched.js';
 export { cgroupFields, memoryView } from './cgroup.js';

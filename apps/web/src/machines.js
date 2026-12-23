@@ -1,6 +1,6 @@
 // The parts that work on people's machines, put together from the settings. archie web and the worker share them.
 import { allowList, ownAppsOn } from '@archie/core';
-import { approveHook, createApprovals, createConnections, createGrants, createRelay } from '@archie/connectors';
+import { approveHook, createApprovals, createConnections, createGrants, createRelay, IN_DATABASE } from '@archie/connectors';
 import { inspectToken } from '@archie/discord';
 import { createArchilApi, createPgLocks, createPgRoom, createPgStore, createProvisioner } from '@archie/provision';
 import { isInvited } from './access.js';
@@ -11,11 +11,14 @@ import { openVault } from './vault.js';
 // Set by the launcher when the programs run as separate users: the group that may read each vault file.
 const groupOf = (v) => (/^\d+$/.test(v ?? '') ? Number(v) : undefined);
 
-/** Secrets come from env here and nowhere else. Each one that is unset turns off only what needs it. */
-export async function createMachines({ config, env, db, log, serves = false }) {
+/**
+ * Secrets come from env here and nowhere else. Each one that is unset turns off only what needs it.
+ * people: createPeople(db) (@archie/db), to go by the list in the database. Without it, by the lists of the settings.
+ */
+export async function createMachines({ config, env, db, log, serves = false, people = null }) {
   const vault = env.ARCHIE_VAULT_KEY && env.ARCHIE_VAULT_FILE ? openVault({ file: env.ARCHIE_VAULT_FILE, key: env.ARCHIE_VAULT_KEY, group: groupOf(env.ARCHIE_VAULT_GROUP) }) : null;
   const { region, imageId, gatePassedImageId, maxMachines } = config.archil;
-  const toolsAllowed = allowList(config.toolsPeople);
+  const toolsAllowed = people?.toolsAllowed ?? allowList(config.toolsPeople);
   const connections = createConnections({ db, vault, open: (user) => isInvited(db, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
     if (!provisioner) throw new Error('machines are off');
     return provisioner.applyTools(user);
@@ -27,9 +30,9 @@ export async function createMachines({ config, env, db, log, serves = false }) {
   const discordApps = createDiscordApps({ db, vault: discordVault, attach: ownAppsOn(env), inspect: inspectToken, reserved: { appIds: config.discord.appId ? [String(config.discord.appId)] : [] }, log });
   // The tool relay: a run reaches a tool only through it. Grants are made by the provisioner (a later step); until then nothing passes and the route is off (ARCHIE_RELAY=on, set at the cut-over).
   // A grant is only good for someone still on both lists: the people archie serves, and the people who may connect tools.
-  const generalAllowed = allowList(config.allowed);
+  const generalAllowed = people?.allowed ?? allowList(config.allowed);
   const eligible = async (user) => await isInvited(db, user, generalAllowed) && await isInvited(db, user, toolsAllowed);
-  const lists = [config.allowed ?? [], config.toolsPeople ?? []]; // the same two lists, for the checks that are made inside one SQL statement
+  const lists = people ? IN_DATABASE : [config.allowed ?? [], config.toolsPeople ?? []]; // the same two lists, for the checks that are made inside one SQL statement
   const grants = createGrants({ db, eligible, lists });
   // Nothing is waiting after a restart: what was pending or approved but unused ends, and presses on those cards fail closed.
   const approvals = createApprovals({ db, eligible, lists }); // the last gate before a call is sent asks again

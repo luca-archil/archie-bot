@@ -24,8 +24,8 @@ export default function createOutboxStep({ db, surfaces, provisioner, log, allow
       const to = await firstAllowed(f.to ?? [], (who) => surfaces[who.surface], allowed);
       if (!to) continue;
       const { text, buttons } = suggestionCard(f);
-      // Answered on the web page, too old, sent by a later try, or their account is going, while the chat service made us wait.
-      const check = async () => { if (!await store.stillToSend(f)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
+      // Answered on the web page, too old, sent by a later try, taken off the list, or their account is going, while the chat service made us wait.
+      const check = async () => { if (!await store.stillToSend(f) || !await allowed(to)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
       try {
         // Only the person's own id, never a channel: the card goes to their direct messages.
         await surfaces[to.surface].card({ workspaceId: to.workspaceId, externalUserId: to.externalUserId }, text, buttons, { check });

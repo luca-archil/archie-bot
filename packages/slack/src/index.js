@@ -28,12 +28,13 @@ const CONVERSATION = /^[CDG][A-Z0-9]+$/;
  * One app in one workspace. It answers in direct messages, and in channels where it was mentioned or posts for a trigger.
  * It writes only in channels it is already in: it never joins or lists channels. The only people it may start a direct
  * message with are those on ARCHIE_ALLOWED_PEOPLE.
- * @param {{ appId: string, teamId: string, allowed: readonly string[], signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
- *   allowed: config.allowed, like ['slack:U0123ABC']; the gateway needs both secrets, the worker only the token
+ * @param {{ appId: string, teamId: string, allowed: readonly string[]|((who: { surface: string, externalUserId: string }) => boolean|Promise<boolean>), signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
+ *   allowed: config.allowed, like ['slack:U0123ABC'], or a function like allowList() gives, asked each time; the gateway needs both secrets, the worker only the token
  */
 export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = null }) {
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
-  if (!Array.isArray(allowed)) throw new TypeError('Slack needs the list of allowed people');
+  if (!Array.isArray(allowed) && typeof allowed !== 'function') throw new TypeError('Slack needs the list of allowed people');
+  const mayOpen = async (externalUserId) => (typeof allowed === 'function' ? await allowed({ surface: 'slack', externalUserId }) === true : allowed.includes(`slack:${externalUserId}`));
 
   const responseUrls = new WeakMap();
   const answer = (text) => (text ? { response_type: 'ephemeral', text: escape(text) } : {});
@@ -159,7 +160,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
 
   /** archie's direct message with someone on the list. Anyone else is never written to first. */
   async function open(externalUserId, o) {
-    if (typeof externalUserId !== 'string' || !/^[A-Z0-9]+$/.test(externalUserId) || !allowed.includes(`slack:${externalUserId}`)) {
+    if (typeof externalUserId !== 'string' || !/^[A-Z0-9]+$/.test(externalUserId) || !await mayOpen(externalUserId)) {
       throw Object.assign(new Error('Slack: archie only starts direct messages with allowed people'), { refused: true });
     }
     const { channel } = await call('conversations.open', { users: externalUserId }, o);

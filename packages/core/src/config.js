@@ -104,6 +104,13 @@ export async function firstAllowed(people, at, allowed) {
   return undefined;
 }
 
+/** All of these people who pass the check. Not list.filter(allowed): an answer still on its way counts as yes there. */
+export async function allAllowed(people, allowed) {
+  const out = [];
+  for (const who of people) if (await allowed(who)) out.push(who);
+  return out;
+}
+
 function missingInputs(config) {
   const out = [];
   if (!config.archil.hasKey) out.push('ARCHIL_API_KEY');

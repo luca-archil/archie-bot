@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { migrateUp } from '@archie/db';
+import { createPeople, migrateUp, startPeople } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
-import { approveHook, createApprovals, createConnections, createGrants, createRelay, cardText, closedText } from '../src/index.js';
+import { approveHook, createApprovals, createConnections, createGrants, createRelay, IN_DATABASE, cardText, closedText } from '../src/index.js';
 import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
 import { fakeTool } from './fake-tool.js';
@@ -777,4 +777,46 @@ test('the identity that qualified the owner is looked at in the same statement a
   await new Promise((x) => setTimeout(x, 80));
   assert.equal(w.server.deletes.length, 0, 'nothing sent once the identity is gone');
   closing.stop();
+});
+
+test('with the list in the database, the last gate and the close look at it in their own statement', async (t) => {
+  const listed = async (w, tools) => {
+    await startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g1', first: { people: ['slack:USAM'], tools: tools ? ['slack:USAM'] : [] } });
+    const people = createPeople(w.db);
+    // Says yes to everything asked beforehand, so that only the statement itself can refuse.
+    return { people, options: { db: w.db, eligible: async () => true, lists: IN_DATABASE } };
+  };
+  for (const [why, tools, change, goes] of [
+    ['on both lists', true, async () => {}, 1],
+    ['taken off since the answer', true, (w) => w.db.query("DELETE FROM people WHERE person = 'slack:USAM'"), 0],
+    ['held after a restore', true, (w) => startPeople(w.db, { owner: 'slack:UOWNER', workspaceId: 'T1', app: 'A1', generation: 'g2' }), 0],
+    ['may not connect tools', false, async () => {}, 0],
+  ]) {
+    const w = await asked(t);
+    const { options } = await listed(w, tools);
+    w.approvals = createApprovals({ ...options, pollMs: 5 });
+    w.relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), post: (u, o) => w.server.post(u, o), approve: approveHook({ approvals: w.approvals }) });
+    const done = callOf(w);
+    const row = await w.waitFor();
+    await w.deliver();
+    await w.approvals.decide({ userId: w.sam.id, id: row.id, yes: true, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
+    const real = w.approvals.consume;
+    w.approvals.consume = async (id) => { const used = await real(id); await change(w); return used; }; // between the use and the send
+    const r = await done;
+    assert.equal(sent(w).length, goes, why);
+    assert.equal(!!(r.json.error || r.json.result?.isError), !goes, why);
+  }
+  for (const [off, closes] of [[false, 1], [true, 0]]) {
+    const w = await asked(t);
+    const { options } = await listed(w, true);
+    const grants = createGrants(options);
+    const closing = createRelay({ grants, key: (row) => w.c.key(row), post: (u, o) => w.server.post(u, o) });
+    await closing.handle({ token: w.token, body: JSON.stringify(rpc('initialize', {}, 1)) });
+    if (off) await w.db.query("DELETE FROM people WHERE person = 'slack:USAM'");
+    await w.grants.revokeRun(w.runId);
+    await closing.sweep();
+    await new Promise((x) => setTimeout(x, 80));
+    assert.equal(w.server.deletes.length, closes, off ? 'off the list' : 'control: on it');
+    closing.stop();
+  }
 });

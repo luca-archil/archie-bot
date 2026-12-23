@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { allAllowed } from '@archie/core';
 import { createPageFetcher } from './page.js';
 import { localDay, nextRun, parseWhen } from './time.js';
 
@@ -64,7 +65,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
     const { rows } = await db.query(
       `SELECT DISTINCT i.user_id, i.surface, i.external_user_id AS "externalUserId"
        FROM identities i WHERE EXISTS (${scope})`, params);
-    return rows.filter(allowed);
+    return allAllowed(rows, allowed);
   }
 
   const ownersOf = (identities) => [...new Set(identities.map(({ user_id }) => user_id))];
@@ -89,10 +90,10 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
          AND b.id = t.bot_id AND ${READY} RETURNING t.last_hash`,
         [trigger.id, trigger.due_token, new Date(next), claim]);
       if (!taken) return;
-      const admitted = async () => (await eligibleIdentities(
+      const admitted = async () => (await allAllowed(await eligibleIdentities(
         `SELECT 1 FROM triggers t JOIN bots b ON b.id = t.bot_id
          WHERE t.id = $1 AND t.enabled AND t.watch_claim = $2 AND b.user_id = i.user_id AND ${READY}`,
-        [trigger.id, claim])).some(watchAllowed);
+        [trigger.id, claim]), watchAllowed)).length > 0;
       if (!await admitted()) return releaseWatch(trigger, claim);
       let page = null;
       try { page = await fetchPage(trigger.spec.url, { admitted }); } catch (err) {
@@ -128,7 +129,7 @@ export function createDuePicker({ db, allowed = () => false, watchAllowed = allo
          WHERE b.user_id = i.user_id AND t.enabled AND t.next_run_at <= $1 AND ${READY}`, [now]);
       if (!identities.length) return;
       const owners = ownersOf(identities);
-      const watchOwners = ownersOf(identities.filter(watchAllowed));
+      const watchOwners = ownersOf(await allAllowed(identities, watchAllowed));
       const { rows } = await db.query(
         `WITH due AS NOT MATERIALIZED (
            SELECT t.id, t.kind, t.spec, t.created_at, t.next_run_at, t.next_run_at::text AS due_token, u.time_zone AS timezone, b.user_id

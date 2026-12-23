@@ -24,7 +24,7 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** For rows whose order matters: PGlite's clock only counts milliseconds, and the queue goes by it. Postgres has microseconds. */
 const inserted = async (sql, params) => { await pause(2); return (await one(sql, params)).id; };
 
-async function start(t, { steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10 } = {}) {
+async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10 } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')");
   await db.query("UPDATE chores SET status = 'failed' WHERE status IN ('queued', 'running')");
   // An earlier test's wakes stay due. A watch left behind would make this worker's due picker fetch a real page,
@@ -51,7 +51,7 @@ async function start(t, { steps = [], allowed = () => true, result = {}, run, ho
     [user, JSON.stringify(home === undefined ? { surface: 'discord', workspaceId: '', externalUserId: who } : home)])).id;
   const logged = [];
   const noFetch = withoutRealFetch(steps);
-  const worker = createWorker({ roomMs, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps: noFetch.makers, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs: 2000, editMs: 1, retryMs: 20 });
+  const worker = createWorker({ roomMs, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps: noFetch.makers, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs, editMs: 1, retryMs: 20 });
   t.after(async () => { await worker.stop({ graceMs: 500 }); noFetch.check(); });
   // These tests assert queue order. Distinct timestamps keep it independent of UUID tie-breaking.
   let queuedAt = Date.now();
@@ -454,4 +454,52 @@ test('when Archil itself has no room it is asked less and less often', async (t)
   await w.worker.start();
   await w.over(id);
   assert.ok(at[4] - at[3] >= 300, `${at.map((x) => x - at[0])}`); // 40, 80, 160, 320
+});
+
+test('somebody taken off the list while their bot works: it is stopped, nothing more goes out, and the run is closed', async (t) => {
+  for (const later of [(v) => v, async (v) => v]) {
+    let on = true;
+    let aborted = false;
+    let began;
+    const working = new Promise((r) => { began = r; });
+    const w = await start(t, { allowed: () => later(on), leaseMs: 400,
+      run: (o) => new Promise((_, no) => { o.signal.addEventListener('abort', () => { aborted = true; no(o.signal.reason); }); began(); }) });
+    const id = await w.queue('tea', { asked: true });
+    await w.worker.start();
+    await working;
+    await until(() => w.posted.length, 'it says it is on it');
+    on = false;
+    await until(() => aborted, 'the bot is stopped');
+    const said = w.posted.length;
+    await w.over(id);
+    await pause(50);
+    assert.equal((await w.status(id)).error, 'interrupted');
+    assert.equal(w.posted.length, said, 'not told either');
+    assert.ok(w.logged.some((l) => l.startsWith('runs stopped: not invited')), w.logged.join());
+    await w.worker.stop();
+  }
+});
+
+test('somebody taken off just before the answer gets none, nor when the list cannot be read', async (t) => {
+  for (const gone of [() => false, async () => { throw new Error('database away'); }]) {
+    let ask = () => true;
+    const w = await start(t, { allowed: () => ask(), leaseMs: 60_000, run: async () => { await pause(30); ask = gone; } });
+    await w.queue('tea', { asked: true });
+    await w.worker.start();
+    await until(() => w.logged.some((l) => l.startsWith('runs ') || l.startsWith('work claim')), 'it ends');
+    await pause(50);
+    assert.ok(!w.posted.some((p) => p.text.includes('did tea')), JSON.stringify(w.posted));
+    await w.worker.stop();
+  }
+});
+
+test('making a bot goes on being checked, and whoever was taken off meanwhile is not told', async (t) => {
+  let on = true;
+  const w = await start(t, { allowed: async () => on, create: async () => { on = false; } });
+  const id = await inserted("INSERT INTO chores (user_id, kind, args, tell) VALUES ($1, 'new_bot', $2, $3) RETURNING id",
+    [w.user, JSON.stringify({ name: 'extra', job: 'x' }), JSON.stringify({ surface: 'discord', workspaceId: '', externalUserId: w.who })]);
+  await w.worker.start();
+  await until(async () => (await one('SELECT status FROM chores WHERE id = $1', [id])).status === 'done', 'the chore is over');
+  await pause(50);
+  assert.deepEqual(w.posted, []);
 });

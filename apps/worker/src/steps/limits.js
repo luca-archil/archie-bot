@@ -45,7 +45,9 @@ It works once, for 15 minutes, and only for you.`;
       // No message was attempted. It is safe to retry.
       throw Object.assign(new Error('Could not prepare the owner notice', { cause: err }), { refused: true });
     }
-    await surfaces[target.surface].dm(target, text);
+    const check = async () => { if (!await allowed(target)) throw Object.assign(new Error('not invited any more'), { refused: true }); };
+    await check(); // making the link took a moment
+    await surfaces[target.surface].dm(target, text, { check });
     return true;
   };
 }

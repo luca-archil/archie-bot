@@ -328,3 +328,21 @@ test('a pause waiting behind an enqueue lock cancels the run that commits first'
   }
   assert.deepEqual((await f.db.query('SELECT status FROM runs WHERE trigger_id = $1', [trigger.id])).rows, [{ status: 'cancelled' }]);
 });
+
+test('checks that answer later, as the list in the database does, count as their answer and not as yes', async (t) => {
+  const f = await fixture(t);
+  await f.store.create(f.user, f.bot, 'watch', { url: 'https://pages.foo.com/' });
+  const task = await f.store.create(f.user, f.bot, 'task', { due: '2027-03-12T18:00:00Z', prompt: 'do this' });
+  f.move('2027-03-12T18:00:00Z');
+  let fetched = 0;
+  const fetchPage = async () => { fetched++; return { hash: 'a', text: 'page' }; };
+  await f.picker({ allowed: async () => false, fetchPage }).tick();
+  assert.deepEqual([fetched, (await f.runs()).length], [0, 0], 'not on the list');
+  // Off the general list, however they are on the one for watches.
+  await f.picker({ allowed: async () => false, watchAllowed: async () => true, fetchPage }).tick();
+  assert.deepEqual([fetched, (await f.runs()).length], [0, 0], 'only on the list for watches');
+  await f.picker({ allowed: async () => true, watchAllowed: async () => false, fetchPage }).tick();
+  assert.deepEqual([fetched, (await f.runs()).map((r) => r.trigger_id)], [0, [task.id]], 'no watches');
+  await f.picker({ allowed: async () => true, fetchPage }).tick();
+  assert.equal(fetched, 1);
+});

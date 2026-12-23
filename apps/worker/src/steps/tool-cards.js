@@ -18,7 +18,7 @@ export default function createToolCardsStep({ db, surfaces, log, allowed }) {
     for (let f; (f = await approvals.takeCard());) {
       const to = await firstAllowed(f.to, (who) => surfaces[who.surface] && who.app === String(surfaces[who.surface].appId ?? ''), allowed);
       if (!to || !f.text) continue;
-      const check = async () => { if (!await approvals.stillToSend(f, to)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
+      const check = async () => { if (!await approvals.stillToSend(f, to) || !await allowed(to)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };
       try {
         // Only into the direct message the person started (owner_dms), never one we open and never a channel of the run.
         const ref = await surfaces[to.surface].card({ workspaceId: to.workspaceId, channelId: to.channelId, externalUserId: to.externalUserId }, f.text, f.buttons, { check, single: true });
