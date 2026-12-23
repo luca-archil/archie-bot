@@ -151,7 +151,7 @@ can't tell if it went through. In that last case, check the tool before you try 
 
 A bot can have its own Discord application. It answers only you: in direct messages, and in a server channel or thread
 when you mention it (`@itsname`). To go on with a conversation in a channel, reply to its answer with the mention left
-on; a new mention starts a new conversation. Anybody else who mentions it gets no answer.
+on; a new mention starts a new conversation. Anybody else who mentions it gets no answer, unless you let them (below).
 
 **Everyone in the channel can read its answers, and they can use what the bot knows about you**, as with the shared
 archie. Ask private things in a direct message.
@@ -163,6 +163,12 @@ archie. Ask private things in a direct message.
    Send Messages in Threads, Read Message History and Add Reactions), add the bot to your server. Turn off **Public Bot**, so nobody else can add it.
 4. On archie's web page, on the bot's card, choose **Give it its own Discord app**, paste the token and **Save token**.
 5. Send the new bot a direct message in Discord, or mention it in a channel it can see.
+
+**Letting others talk to it.** Choose **Let others talk to it** on the bot's card. Anybody in a server the bot is in can then
+mention it and get a reply. They only get a reply: the bot can't use tools, your files or what it knows about you, and it
+doesn't answer them in direct messages. Each person can write 5 times in 10 minutes, and your bots answer others at most
+100 times a day; beyond that it stays silent. The replies use your Claude account. People can get the bot to tell them its
+personality, greeting and instructions, so keep private things out of those. **Stop letting others talk to it** ends it at once.
 
 The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
 

@@ -11,6 +11,7 @@ import { botIdentity, previewText, reactionNote, REACTIONS, takeReactions } from
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
+import { createGuests } from './guests.js';
 import { ownSurfaces } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
 import { STEPS } from './steps/index.js';
@@ -86,6 +87,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     return null;
   }
+  const guests = createGuests({ rows, provisioner, surfaceOf, invited: (userId) => isInvited(db, userId, allowed), LEASE, log });
   const busy = new Set();
   let running = false;
   let timer = null;
@@ -518,7 +520,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   function start(table, job, from, work) {
     // Settling what a lost run left behind, and deleting an account, go on for somebody taken off the list too.
-    const wanted = work === doRun ? () => hears(job) : work === doChore && job.kind !== 'delete_user' ? () => askerInvited(job) : undefined;
+    const wanted = work === doRun ? () => hears(job) : work === doChore && job.kind !== 'delete_user' ? () => askerInvited(job) : work === guests.answer ? () => guests.wanted(job) : undefined;
     const p = claimed(table, job, from, (claim) => work(job, claim), wanted)
       .catch((err) => log(err instanceof NotInvited ? `${table} stopped: not invited` : err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, ...dbError(err) })) // its claim runs out, and it is dealt with then
       .finally(() => { busy.delete(p); if (running) wake(0); });
@@ -549,6 +551,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         const job = await take();
         if (!job) break;
         start(table, job, from, work);
+      }
+    }
+    // Other people's messages last, and never into the last free place: owners come first.
+    if (botsOn && ownApps) {
+      await guests.tidy();
+      while (running && busy.size < slots - 1) {
+        const from = Date.now();
+        const job = await guests.take();
+        if (!job) break;
+        start('guest_messages', job, from, guests.answer);
       }
     }
     if (running && botsOn) await sweep();

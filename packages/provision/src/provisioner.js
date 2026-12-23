@@ -18,6 +18,7 @@ import { runClock, CAP_MS } from './clock.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, networkWithTools, readMounts, toolsPath } from './connections.js';
 import { IMAGES_WITHOUT_CONTEXT } from './image.js';
+import { GUEST_MAX_MS, guestArgv, readGuest } from './guest.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
 export class OwnershipError extends Error {}
@@ -741,6 +742,51 @@ export function createProvisioner({
         if (clock?.why && !result) throw clock.signal.reason; // its time (or the longest time) was up: ended by us, the same for the worker as any run that failed
         return { result, exitCode, runnerError: result ? null : (withoutKeys(userId, stderr.trim()) || 'archie-cc-run gave no result'), textError, unresolved: !over, wakeMs };
       }),
+
+    /**
+     * One answer to somebody who isn't the owner (guest.js), next to the owner's runs and never instead of them: the bot's disk, session and
+     * tools play no part. On record as a launch of that bot, and confirmed over like a run. claim, signal: as for runBot.
+     * With a Claude sign-in it is refused for now: Claude Code tells the model the account's email address, which somebody else could ask for.
+     * @returns {Promise<{ ok: true, reply: string } | { ok: false, reason: string }>}
+     */
+    guestReply: (userId, botId, { id, bot, earlier, message, claim, signal, maxMs = GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
+      if ((await loadBot(userId, botId)).deleted) throw new Error(`bot ${botId} is gone`);
+      const user = await loadUser(userId);
+      refuseDeletion(user);
+      needApproved(user.sandboxImageId);
+      if (!await claudeKey(userId)) return { ok: false, reason: 'needs_own_key' };
+      await claim?.();
+      await settleEarlier(user, lease, { botId, claim });
+      const s = await wakeOnce(user, lease, claim);
+      const handle = randomUUID();
+      const argv = [groupBin, 'start', handle, RUN_USER.name, ...guestArgv({ bot, earlier, message, env: [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] })];
+      await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: id, leaseId: lease.id });
+      let stdout = '';
+      let exitCode = null;
+      let failure = null;
+      const stopped = AbortSignal.any([lease.signal, AbortSignal.timeout(maxMs), ...(signal ? [signal] : [])]);
+      try {
+        await whileHeld(lease, async () => {
+          const proc = await api.run(s.id, argv, { user: 'root', cwd: '/', timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S });
+          const dec = new TextDecoder();
+          for await (const { stream, data } of proc.output) {
+            if (stopped.aborted) return;
+            if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
+          }
+          ({ exitCode } = await proc.wait());
+        }, { claim, signal: stopped });
+      } catch (err) {
+        if (err instanceof NotStarted) {
+          await store.removeLaunch(handle);
+          throw err.cause;
+        }
+        failure = err;
+      }
+      // Not confirmed over: it stays on record, and is ended before anything else of this bot starts.
+      if (await confirmEnded(s.id, handle)) await store.removeLaunch(handle).catch(() => {});
+      if (failure) throw failure;
+      return readGuest({ stdout, exitCode });
+    }),
 
     /**
      * Open Anthropic's own sign-in (`claude auth login`, nothing else) on a terminal in the user's sandbox. It holds

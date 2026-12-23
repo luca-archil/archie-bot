@@ -1,0 +1,82 @@
+// Other people talking to a bot in a server, when its owner lets them (packages/db/src/guests.js takes their messages in). A lane of its own:
+// no run, no thread, no session, no steps and none of the owner's notices. Each message gets one answer made without tools
+// (provisioner.guestReply), or nothing: whatever goes wrong, nobody else is told about the owner's sign-in, plan or machine.
+import { randomUUID } from 'node:crypto';
+import { dbError } from '@archie/db';
+
+const MAX_ANSWER = 1800; // one message
+const EARLIER = 4; // earlier messages of the same conversation that go with a new one, with their answers
+const STALE = "interval '5 minutes'"; // nobody waits for longer in a channel
+
+/**
+ * @param {object} o
+ * @param {(sql: string, params?: unknown[]) => Promise<object[]>} o.rows
+ * @param {object} o.provisioner
+ * @param {(to: object) => Promise<object|undefined>} o.surfaceOf   own-surfaces.js
+ * @param {(userId: string) => Promise<boolean>} o.invited   may the owner still use archie?
+ * @param {string} o.LEASE   until when a claim taken now holds, in SQL
+ */
+export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log }) {
+  /** The bot, only while its owner lets others talk to it, through the installation the message came in by. */
+  const botOf = async (g) => (await rows(
+    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job FROM bot_discord_apps a
+       JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
+     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND a.guests`, [g.bot_id, g.user_id, g.gen]))[0] ?? null;
+
+  async function answer(g, claim) {
+    let status = 'failed';
+    let said = null;
+    let stop = null;
+    try {
+      const bot = await botOf(g);
+      const surface = bot && await surfaceOf(g.reply_to);
+      if (!surface) { status = 'dropped'; return; }
+      stop = await surface.working?.(g.reply_to, claim).catch(() => null);
+      // Only what others wrote to this bot in this same conversation, and what it answered them there.
+      const earlier = (await rows(
+        `SELECT guest, text, answer FROM guest_messages WHERE bot_id = $1 AND gen = $2 AND status = 'done' AND id <> $3 AND created_at > now() - interval '1 hour'
+           AND reply_to->>'channelId' = $4 AND reply_to->>'threadId' = $5 ORDER BY created_at DESC LIMIT ${EARLIER}`,
+        [g.bot_id, g.gen, g.id, g.reply_to.channelId, g.reply_to.threadId])).reverse();
+      const people = [...new Set([...earlier.map((e) => e.guest), g.guest])];
+      const who = (id) => `person ${people.indexOf(id) + 1}`;
+      const out = await provisioner.guestReply(g.user_id, g.bot_id, {
+        id: g.id, bot, earlier: earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer })), message: { from: who(g.guest), text: g.text }, claim: claim.check, signal: claim.signal,
+      });
+      await stop?.();
+      stop = null;
+      if (!out.ok) { log('no answer for somebody else', { id: g.id, reason: out.reason }); return; }
+      const text = out.reply.length > MAX_ANSWER ? `${out.reply.slice(0, MAX_ANSWER - 1).trimEnd()}…` : out.reply;
+      const check = async () => { await claim.check(); if (!await botOf(g)) throw Object.assign(new Error('switched off'), { refused: true }); };
+      await check();
+      await surface.reply(g.reply_to, text, { check });
+      said = text;
+      status = 'done';
+    } catch (err) {
+      log('message from somebody else not answered', { id: g.id, ...dbError(err) });
+    } finally {
+      await stop?.().catch(() => {});
+      await rows("UPDATE guest_messages SET status = $3, answer = $4, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [g.id, claim.id, status, said]);
+    }
+  }
+
+  let sweptAt = 0;
+  return {
+    answer,
+    wanted: async (g) => await invited(g.user_id) && !!await botOf(g),
+    /** One at a time for each owner (a unique index sees to it across workers). */
+    async take() {
+      return (await rows(
+        `UPDATE guest_messages SET status = 'running', claim_id = $1, lease_until = ${LEASE} WHERE id = (
+           SELECT g.id FROM guest_messages g WHERE g.status = 'queued' AND NOT EXISTS (SELECT 1 FROM guest_messages o WHERE o.user_id = g.user_id AND o.status = 'running')
+           ORDER BY g.created_at, g.id LIMIT 1 FOR UPDATE SKIP LOCKED)
+         RETURNING id, user_id, bot_id, gen, guest, reply_to, text, claim_id`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; }))[0] ?? null;
+    },
+    /** What waited too long or lost its worker gets no answer. What the sandbox may still run is on record there, and is ended before anything else of that bot. */
+    async tidy() {
+      await rows(`UPDATE guest_messages SET status = 'dropped', claim_id = NULL, lease_until = NULL WHERE (status = 'queued' AND created_at < now() - ${STALE}) OR (status = 'running' AND lease_until < now())`);
+      if (Date.now() < sweptAt) return;
+      sweptAt = Date.now() + 10 * 60_000;
+      await rows("DELETE FROM guest_messages WHERE status <> 'running' AND created_at < now() - interval '1 day'"); // the limits count one day back
+    },
+  };
+}

@@ -2,7 +2,7 @@
 // It signs in, keeps conversations in HOME and runs the guard hook before each tool, like Claude Code. Its answers
 // follow the few requests in `answer` below, and come only from what the app gave it: the system prompt, the stored
 // conversation, the disks. Control folder: limit.json { resetsAt } = the plan's limit is reached.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -105,6 +105,8 @@ const said = /The user wrote:\n([\s\S]*)$/.exec(prompt)?.[1].split('\n\n(archie:
 
 async function answer() {
   let m;
+  // Somebody who isn't the bot's owner: no tools or folders to use, so it says what it was given.
+  if (flag('--system-prompt')) return `${/# You are (.*)/.exec(flag('--system-prompt'))?.[1]} here, tools "${flag('--tools')}", home ${readdirSync(HOME).length}, before ${JSON.parse(prompt).earlier.length}. They said: ${JSON.parse(prompt).message.text}`;
   if (prompt.startsWith('Reply with the single word: ok')) return 'ok';
   if (prompt.includes('\nWoken by a ')) return `${me} woke up: ${prompt.slice(prompt.indexOf('Woken by a '))}`;
   if (said === 'what was said here') return `Here: ${(/^<<<\n([\s\S]*?)\n>>>$/m.exec(prompt)?.[1] ?? 'nothing').replace(/\n/g, ' | ')}`;

@@ -1,0 +1,100 @@
+// The worker's lane for other people's messages: one answer without tools, in the same conversation, or silence.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { migrateUp } from '@archie/db';
+import { createGuests } from '../src/guests.js';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
+
+let db;
+before(async () => { db = await openTestDb(); await migrateUp(db); });
+after(() => db.close());
+let n = 0;
+async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), invited = async () => true } = {}) {
+  n += 1;
+  await db.query('DELETE FROM guest_messages');
+  const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id');
+  const { rows: [{ id: botId }] } = await db.query("INSERT INTO bots (user_id, name, display_name, personality, job, ready_at) VALUES ($1, 'scout', 'Scout', 'dry', 'x', now()) RETURNING id", [userId]);
+  await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests) VALUES ($1, $2, $3, $3, 'App', 1, true)", [botId, userId, String(111111111111111111n + BigInt(n))]);
+  const [asked, said, logged] = [[], [], []];
+  const surface = { working: async () => async () => {}, reply: async (to, text, { check }) => { await check(); said.push([to.threadId, text]); } };
+  const worker = asService(db, 'worker');
+  const guests = createGuests({ rows: async (sql, params) => (await worker.query(sql, params)).rows, surfaceOf: async () => surface, invited, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
+    provisioner: { guestReply: async (...a) => { asked.push(a); return reply(...a); } } });
+  const say = async (text, { guest = 'g1', threadId = 't1', channelId = 'c1', age = '0 seconds' } = {}) => (await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, dedupe_key, guest, reply_to, text, created_at)
+    VALUES ($1, $2, 1, $3, $4, $5, $6, clock_timestamp() - $7::interval) RETURNING id`, [userId, botId, randomUUID(), guest, JSON.stringify({ channelId, threadId }), text, age])).rows[0].id;
+  const go = async () => { const g = await guests.take(); if (g) await guests.answer(g, { id: g.claim_id, signal: new AbortController().signal, check: async () => {} }); return g; };
+  const status = async (id) => (await db.query('SELECT status FROM guest_messages WHERE id = $1', [id])).rows[0]?.status;
+  return { userId, botId, guests, asked, said, logged, say, go, status };
+}
+
+test('one answer, from the bot\'s own texts and what was said in that conversation only', async () => {
+  const w = await world();
+  await w.say('elsewhere', { threadId: 't2' });
+  await w.go();
+  await w.say('first');
+  await w.go();
+  const id = await w.say('second', { guest: 'g2' });
+  await w.go();
+  assert.deepEqual(w.said, [['t2', 'hello you'], ['t1', 'hello you'], ['t1', 'hello you']]);
+  const [userId, botId, given] = w.asked.at(-1);
+  assert.deepEqual([userId, botId], [w.userId, w.botId]);
+  assert.deepEqual(given.bot, { name: 'scout', displayName: 'Scout', personality: 'dry', greeting: null, job: 'x' });
+  assert.deepEqual([given.earlier, given.message], [[{ from: 'person 1', text: 'first', answer: 'hello you' }], { from: 'person 2', text: 'second' }]);
+  assert.equal(await w.status(id), 'done');
+});
+
+test('a long answer is one message', async () => {
+  const w = await world({ reply: async () => ({ ok: true, reply: 'x'.repeat(5000) }) });
+  await w.say('hi');
+  await w.go();
+  assert.equal(w.said.length, 1);
+  assert.equal(w.said[0][1].length, 1800);
+});
+
+test('whatever goes wrong, nothing is said there', async () => {
+  for (const reply of [async () => ({ ok: false, reason: 'login_expired' }), async () => { throw new Error('no room'); }]) {
+    const w = await world({ reply });
+    const id = await w.say('hi');
+    await w.go();
+    assert.deepEqual([w.said, await w.status(id)], [[], 'failed']);
+    assert.ok(!JSON.stringify(w.logged).includes('hi"'));
+  }
+});
+
+test('switched off before it starts: Claude isn\'t asked. Switched off while it thinks: the answer isn\'t sent', async () => {
+  const off = () => db.query('UPDATE bot_discord_apps SET guests = false');
+  const w = await world();
+  const id = await w.say('hi');
+  await off();
+  await w.go();
+  assert.deepEqual([w.asked.length, w.said.length, await w.status(id)], [0, 0, 'dropped']);
+  const late = await world({ reply: async () => { await off(); return { ok: true, reply: 'too late' }; } });
+  await late.say('hi');
+  await late.go();
+  assert.deepEqual([late.asked.length, late.said.length], [1, 0]);
+});
+
+test('the owner must still be on the list, with the switch on', async () => {
+  const w = await world();
+  await w.say('hi');
+  const g = await w.guests.take();
+  assert.equal(await w.guests.wanted(g), true);
+  await db.query('UPDATE bot_discord_apps SET guests = false');
+  assert.equal(await w.guests.wanted(g), false);
+  const gone = await world({ invited: async () => false });
+  await gone.say('hi');
+  assert.equal(await gone.guests.wanted(await gone.guests.take()), false);
+});
+
+test('one at a time for each owner; what waited too long or lost its worker gets no answer, and a day later it is gone', async () => {
+  const w = await world();
+  const [a, b] = [await w.say('one'), await w.say('two')];
+  assert.equal((await w.guests.take()).id, a);
+  assert.equal(await w.guests.take(), null);
+  await db.query("UPDATE guest_messages SET lease_until = now() - interval '1 second' WHERE id = $1", [a]);
+  const [stale, old] = [await w.say('late', { age: '6 minutes' }), await w.say('old', { age: '25 hours' })];
+  await w.guests.tidy();
+  assert.deepEqual([await w.status(a), await w.status(b), await w.status(stale), await w.status(old)], ['dropped', 'queued', 'dropped', undefined]);
+  assert.equal((await w.guests.take()).id, b);
+});

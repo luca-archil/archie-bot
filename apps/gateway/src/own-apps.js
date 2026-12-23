@@ -1,4 +1,4 @@
-import { dbError } from '@archie/db';
+import { dbError, GUEST_LIMITS } from '@archie/db';
 // Bots with their own Discord app: one live connection each, started and stopped as tokens are added, changed or removed,
 // without restarting the gateway. Each app's surface is put in `surfaces` under discord:<app id>, which is where the router
 // and a message's `via` look for it. The tokens are read here from the vault, read only, and go nowhere else.
@@ -66,12 +66,27 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     if (forget) await db.query('DELETE FROM live_sessions WHERE id = $1', [sessionId(one.appId, one.version)]).catch(() => {});
   }
   const isOwner = async (row, externalUserId) => (await db.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'discord' AND workspace_id = '' AND external_user_id = $2", [row.user_id, externalUserId])).rows.length > 0;
-  /** Only the owner is heard: in a direct message, or in a server where they mention the bot. Anybody else is dropped with no answer at all, and so is anything for an installation that is over. */
+  /** Read each time: switched off means from the next message on. */
+  const guestsOn = async (row) => (await db.query("SELECT 1 FROM bot_discord_apps WHERE bot_id = $1 AND version = $2 AND status = 'ok' AND guests", [row.bot_id, row.version])).rows.length > 0;
+  /**
+   * Somebody else, in a server, where the owner lets others talk to this bot. Never reaches the router, so never a command, a run or anything
+   * else of the owner's: the database takes the message in (packages/db/src/guests.js) or doesn't, and nobody is told which.
+   */
+  async function hearGuest(row, m) {
+    if (m.guest !== true || m.private || !m.text || !await guestsOn(row)) return;
+    const to = { surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, via: m.via };
+    await db.query('SELECT discord_guest_admit($1, $2, $3, $4, $5, $6)', [row.bot_id, row.version, m.dedupeKey, m.externalUserId, JSON.stringify(to), m.text.slice(0, GUEST_LIMITS.text)]);
+  }
+  /**
+   * The owner is heard: in a direct message, or in a server where they mention the bot. Others only in a server, and only when the owner switched
+   * that on. Anybody else is dropped with no answer at all, and so is anything for an installation that is over.
+   */
   const gate = (row, entry) => async (m) => {
     if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
     try { await entry.fence(); } catch { return null; }
-    if (!await isOwner(row, m.externalUserId)) return null;
-    return hear(m);
+    if (await isOwner(row, m.externalUserId)) return hear(m);
+    await hearGuest(row, m).catch((err) => log('could not take in a message from somebody else', { bot: row.bot_id, ...dbError(err) }));
+    return null;
   };
   async function open(row) {
     if (running.size >= MAX_APPS) { log('too many discord apps', {}); return; }
@@ -84,7 +99,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     const mine = () => running.get(row.bot_id) === entry; // a close handler of an older connection must not touch the new one
     const surface = make({
       appId: row.app_id, botToken: token, log, fetch,
-      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: (externalUserId) => isOwner(row, externalUserId) },
+      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: async (externalUserId) => (await isOwner(row, externalUserId) ? 'owner' : await guestsOn(row) && 'guest') },
       live: { onHopeless: () => { if (mine()) broken(row).catch((err) => log('could not mark it broken', dbError(err))); } },
     });
     surfaces[`discord:${row.app_id}`] = surface;

@@ -237,3 +237,22 @@ test('a token whose write was never answered stays on record, so that a later sw
   await assert.rejects(apps.set(userId, 'scout', TOKEN), /no answer/);
   assert.deepEqual((await db.query('SELECT state, closed FROM discord_secrets')).rows, [{ state: 'pending', closed: false }]);
 });
+
+test('letting others talk to a bot: off at first, switched by its owner only, and off again after an unlink', async (t) => {
+  const { db, userId, apps } = await start(t);
+  const on = async () => (await db.query("SELECT guests FROM bot_discord_apps WHERE status <> 'disabled'")).rows[0]?.guests;
+  await assert.rejects(apps.guests(userId, 'scout', true), { code: 'no_such_bot' }, 'no app of its own yet');
+  await apps.set(userId, 'scout', TOKEN);
+  assert.equal(await on(), false);
+  await apps.guests(userId, 'scout', true);
+  assert.equal(await on(), true);
+  const { rows: [{ id: other }] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+  await assert.rejects(apps.guests(other, 'scout', false), { code: 'no_such_bot' });
+  assert.equal(await on(), true);
+  await apps.guests(userId, 'scout', 'yes');
+  assert.equal(await on(), false, 'only true is on');
+  await apps.guests(userId, 'scout', true);
+  await apps.remove(userId, 'scout');
+  await apps.set(userId, 'scout', TOKEN);
+  assert.equal(await on(), false);
+});

@@ -21,7 +21,7 @@ export function startMockApi(script) {
         return;
       }
       const r = JSON.parse(body || '{}');
-      requests.push({ url, tools: (r.tools ?? []).length, messages: (r.messages ?? []).length });
+      requests.push({ url, tools: (r.tools ?? []).length, messages: (r.messages ?? []).length, body: r });
       for (const m of r.messages ?? []) {
         if (!Array.isArray(m.content)) continue;
         for (const b of m.content) {

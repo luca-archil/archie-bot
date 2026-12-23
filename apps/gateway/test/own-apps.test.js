@@ -153,7 +153,7 @@ test('only the owner is heard, in a direct message or a server, and nothing once
   await hear({ ...base, externalUserId: mine, private: false, gen: 0 });
   assert.deepEqual(heardBy.map((x) => [x.externalUserId, x.private]), [[mine, true], [mine, false]]);
   const { hears } = w.made[0].own; // what the app asks before it looks anything up in a server
-  assert.deepEqual([await hears(mine), await hears('x1')], [true, false]);
+  assert.deepEqual([await hears(mine), await hears('x1')], ['owner', false]);
   // Unlinked in the database: the very next message is dropped, with no waiting for a cache to run out.
   await db.query("UPDATE bot_discord_apps SET status = 'disabled' WHERE bot_id = $1", [w.bot.id]);
   await hear({ ...base, externalUserId: mine, private: true });
@@ -205,4 +205,32 @@ test('an owner who may not use archie any more is not told that the app broke', 
     await new Promise((r) => { setTimeout(r, 30); });
     assert.equal(w.dms.length, told ? 1 : 0);
   }
+});
+
+test('others in a server: only with the switch on, never through the router, and never in a direct message', async (t) => {
+  const w = await world();
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]);
+  const routed = [];
+  const m = manageOwnApps({ db: w.db, vault: w.vault, surfaces: w.surfaces, route: async (x) => { routed.push(x); return {}; }, log: (...a) => w.logged.push(a), make: w.make, pollMs: 3_600_000 });
+  t.after(() => m.stop());
+  await m.tick();
+  const [{ hear, own: { hears } }] = w.made;
+  let k = 0;
+  const say = (more) => hear({ botId: w.bot.id, gen: 1, via: `discord:${w.appId}`, surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', kind: 'message', text: '/archie delete', externalUserId: 'x1', guest: true, private: false, dedupeKey: `${w.appId}:${k += 1}`, ...more });
+  const kept = async () => (await db.query('SELECT guest, text, reply_to FROM guest_messages WHERE bot_id = $1 ORDER BY created_at', [w.bot.id])).rows;
+  const flip = (on) => db.query('UPDATE bot_discord_apps SET guests = $2 WHERE bot_id = $1', [w.bot.id, on]);
+  await say();
+  assert.deepEqual([await hears('x1'), (await kept()).length], [false, 0], 'off by default');
+  await flip(true);
+  assert.deepEqual([await hears('x1'), await hears(`9${n}`)], ['guest', 'owner']);
+  assert.equal(await say(), null);
+  await say({ private: true });
+  await say({ guest: undefined });
+  await say({ gen: 0 });
+  await say({ text: '' });
+  assert.deepEqual(await kept(), [{ guest: 'x1', text: '/archie delete', reply_to: { surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', via: `discord:${w.appId}`, botId: w.bot.id, userId: w.user.id, gen: 1 } }]);
+  await flip(false);
+  await say();
+  assert.equal((await kept()).length, 1, 'off from the next message on');
+  assert.deepEqual([routed, w.logged.map(([what]) => what)], [[], ['discord app connected']]);
 });

@@ -122,5 +122,11 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       const { rows: [{ n }] } = await db.query('SELECT discord_app_sync_profile($1, $2, $3) AS n', [userId, botId, !!on]);
       if (!n) throw new Refused('no_such_bot');
     },
+    /** The owner lets, or no longer lets, other people talk to this bot in servers: replies only (packages/provision/src/guest.js). */
+    async guests(userId, botName, on) {
+      const botId = await botOf(userId, botName);
+      const { rows: [{ n }] } = await db.query('SELECT discord_app_guests($1, $2, $3) AS n', [userId, botId, on === true]);
+      if (!n) throw new Refused('no_such_bot');
+    },
   };
 }

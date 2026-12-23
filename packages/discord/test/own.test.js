@@ -289,3 +289,22 @@ test('own app: nothing is read for a direct message or a place that doesn\'t add
   await assert.rejects(late.d.recent(late.at('50')), /fenced/, 'unlinked while Discord answered');
   await assert.rejects(late.d.current(), /fenced/, 'and asked again before Claude is given it');
 });
+
+test('own app in a server: others are heard only as guests, when they mention it; bots, webhooks and people it does not hear are not', async (t) => {
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  const heard = [];
+  const hears = async (id) => ({ 1: 'owner', 2: 'guest' })[id] ?? false;
+  const d = createDiscord({ ...fake, publicKey: undefined, own: own({ hears }), live: { waitMs: 5, tickMs: 20 } });
+  const stop = d.listen(async (m) => { heard.push(m); });
+  t.after(() => stop());
+  await until(fake.connected, 'connected');
+  fake.mention('3', 'nobody');
+  fake.chat('2', 'no mention');
+  fake.mention('2', 'a bot', { author: { id: '2', bot: true } });
+  fake.mention('2', 'a webhook', { webhook_id: '9' });
+  fake.mention('2', 'from a guest');
+  fake.mention('1', 'from the owner');
+  await until(() => heard.length === 2, 'both');
+  assert.deepEqual(heard.map((m) => [m.externalUserId, m.guest, m.private]), [['2', true, false], ['1', undefined, false]]);
+});

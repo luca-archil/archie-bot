@@ -149,10 +149,13 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     if (![0, 19].includes(m.type) || !m.author?.id || m.author.bot || m.webhook_id) return null;
     const dmed = !m.guild_id;
     if (!dmed && !m.mentions?.some((u) => u.id === self)) return null;
-    // An own app in a server hears its owner only. Asked first, so that nobody else there can make it call Discord.
+    // An own app in a server hears its owner, and others only when the owner switched that on ('guest'). Asked first, so that nobody it doesn't hear can make it call Discord.
+    let guest = false;
     if (own && !dmed) {
       try { await own.fence(); } catch { return null; }
-      if (!await own.hears?.(m.author.id)) return null;
+      const who = await own.hears?.(m.author.id);
+      if (!who) return null;
+      guest = who === 'guest';
     }
     const alone = dmed && await oneToOne(m.channel_id);
     if (own && dmed && !alone) return null; // a group of people is neither a server nor a direct message
@@ -163,7 +166,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     const root = !dmed && !parent && answered?.author?.id === self && typeof answered.message_reference?.message_id === 'string' ? answered.message_reference.message_id : null;
     return {
       kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: alone,
-      ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}),
+      ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}),
       react: { channelId: m.channel_id, messageId: m.id },
       ...(m.message_reference ? { inReply: true } : {}),
       ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: root ?? m.id }),
