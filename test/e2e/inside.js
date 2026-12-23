@@ -3,23 +3,25 @@
 import { run } from 'node:test';
 import { spec } from 'node:test/reporters';
 import { fileURLToPath } from 'node:url';
+import { filesFor, parseShard } from '../shards.js';
 import { missing, WAITING } from './pieces.js';
 import { requireSealed } from './sealed.js';
 
 requireSealed();
 const strict = process.argv.includes('--strict');
 // E2E_ONLY=<file name>: play only that file, as while writing it.
-// E2E_SHARD=<i>/<n>: play every n-th file, starting at the i-th. CI plays all n at once, on n machines; a new file joins one by itself.
-const shard = process.env.E2E_SHARD ? /^([1-9]\d*)\/([1-9]\d*)$/.exec(process.env.E2E_SHARD)?.slice(1).map(Number) : [1, 1];
-if (!shard || shard[0] > shard[1]) { console.error('e2e: E2E_SHARD must look like 1/3'); process.exit(1); }
-// The longest file is first, with short ones where its machine's turn comes round.
-const files = ['story.test.js', 'delete-account.test.js', 'reactions.test.js', 'guards.test.js', 'sign-in-link.test.js']
+// E2E_SHARD=<i>/<n>: play one machine's part (see ../shards.js). CI plays all n at once, on n machines.
+// A new file has to be listed below to be played; which machine gets it then follows by itself.
+let shard;
+try { shard = parseShard(process.env.E2E_SHARD, 'E2E_SHARD'); } catch (err) { console.error(`e2e: ${err.message}`); process.exit(1); }
+const all = ['story.test.js', 'delete-account.test.js', 'reactions.test.js', 'guards.test.js', 'sign-in-link.test.js']
   // Personas are played once the persona code is here: until then, with --strict, their WAITING would fail every run on main.
   .concat(missing(['P']).length ? [] : ['persona.test.js'])
   .concat(missing(['DA']).length ? [] : ['discord-app.test.js', 'own-apps-off.test.js'])
   .concat(missing(['R2']).length ? [] : ['relay.test.js'])
-  .filter((f, i) => i % shard[1] === shard[0] - 1)
-  .filter((f) => !process.env.E2E_ONLY || f === process.env.E2E_ONLY).map((f) => fileURLToPath(new URL(f, import.meta.url)));
+  .map((f) => `test/e2e/${f}`);
+const files = filesFor(all, shard)
+  .filter((f) => !process.env.E2E_ONLY || f === `test/e2e/${process.env.E2E_ONLY}`).map((f) => fileURLToPath(new URL(`../../${f}`, import.meta.url)));
 const count = { passed: 0, failed: 0 };
 const waiting = [];
 // forceExit: what a scenario that ran out of time left going must not keep its file, and so the whole run, from ending.
