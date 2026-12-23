@@ -10,7 +10,8 @@ import { requireSealed } from './sealed.js';
 requireSealed();
 const strict = process.argv.includes('--strict');
 // E2E_ONLY=<file name>: play only that file, as while writing it.
-// E2E_SHARD=<i>/<n>: play one machine's part (see ../shards.js). CI plays all n at once, on n machines; a new file joins one by itself.
+// E2E_SHARD=<i>/<n>: play one machine's part (see ../shards.js). CI plays all n at once, on n machines.
+// A new file has to be listed below to be played; which machine gets it then follows by itself.
 let shard;
 try { shard = parseShard(process.env.E2E_SHARD, 'E2E_SHARD'); } catch (err) { console.error(`e2e: ${err.message}`); process.exit(1); }
 const all = ['story.test.js', 'delete-account.test.js', 'reactions.test.js', 'guards.test.js', 'sign-in-link.test.js']
