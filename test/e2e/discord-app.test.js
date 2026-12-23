@@ -149,6 +149,23 @@ scenario('DA11 the owner mentions the bot in a server: it answers there, reacts,
   await ask(thread, 'hello thread');
   assert.match((await ask(thread, 'what did I say before')).said.text, /hello thread/, 'a thread is one conversation');
   assert.equal(w.discord.messages.length, shared, 'nothing went through the shared archie');
+
+  const elsewhere = await ask('5000000000000002', 'what is your job', { guild: '401' });
+  assert.match(elsewhere.said.text, /owls/, 'in another server too');
+});
+
+scenario('DA12 a thread that is deleted while the bot works: its answer is not said in the channel, or anywhere', { needs }, async () => {
+  const thread = '5000000000000088';
+  owl.threads.set(thread, SERVER_CHANNEL);
+  const had = everything();
+  const before2 = await runs();
+  owl.inChannel(thread, OWNER, 'take 4 seconds and tell me a secret');
+  await until(async () => await runs() > before2, 'the bot to start');
+  owl.deleteThread(thread);
+  const ended = await until(async () => (await w.db.query("SELECT error FROM runs WHERE reply_to->>'threadId' = $1 AND finished_at IS NOT NULL", [thread])).rows[0], 'the run to end');
+  assert.equal(ended.error, 'reply not delivered');
+  await settle();
+  assert.equal(everything(), had, 'nothing was said');
 });
 
 scenario('DA4 the channel routes and tables are gone', { needs }, async () => {

@@ -137,6 +137,28 @@ test('own app in a server: the answer is a reply in the channel, a reply to it g
   assert.equal(fake.messages.at(-1).channel, '301');
 });
 
+for (const kind of ['own app', 'shared app']) {
+  test(`${kind}: when the thread it was asked in is deleted, nothing is said in the channel around it`, async (t) => {
+    const fake = await createFakeDiscord({ appId: '321' }).start();
+    t.after(() => fake.stop());
+    const heard = [];
+    const d = createDiscord({ ...fake, ...(kind === 'own app' ? { publicKey: undefined, own: own({ hears: async () => true }) } : {}), live: { waitMs: 5, tickMs: 20 } });
+    const stop = d.listen(async (m) => { heard.push(m); });
+    t.after(() => stop());
+    await until(fake.connected, 'connected');
+    fake.channels.set('301', { id: '301', type: 12, parent_id: '300' }); // a private thread
+    fake.mention('1', 'between us', { channel_id: '301' });
+    await until(() => heard.length, 'the message');
+    const to = JSON.parse(JSON.stringify(heard[0])); // as a run keeps it
+    fake.channels.delete('301');
+    const gone = (err) => err.code === 10003 && err.refused;
+    await assert.rejects(d.reply(to, 'a secret'), gone);
+    await assert.rejects(d.working(to), gone);
+    await assert.rejects(d.card(to, 'a secret', [{ action: 'a', label: 'A' }]), gone);
+    assert.deepEqual([fake.messages.length, fake.typing.length], [0, 0]);
+  });
+}
+
 test('own app: without a way to tell who its owner is nobody in a server is heard, and a group of people never is', async (t) => {
   const fake = await createFakeDiscord({ appId: '321' }).start();
   t.after(() => fake.stop());

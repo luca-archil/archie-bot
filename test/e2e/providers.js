@@ -136,6 +136,8 @@ function createFakeDiscord() {
         /** The person deletes a message (the one the bot was about to answer). */
         /** The bot cannot see this channel (no access). */
         hide: (channel) => { hidden.add(String(channel)); },
+        /** Somebody deletes a thread: Discord then knows no channel by its id. */
+        deleteThread: (id) => { threads.delete(String(id)); heard.add(String(id)); },
         deleteMessage: (id) => { gone.add(String(id)); },
         /** The id of the last message put in a channel by inChannel. */
         get lastId() { return String(n); },

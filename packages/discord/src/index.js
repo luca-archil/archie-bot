@@ -99,12 +99,18 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     return { channelId, messageId: m.id };
   }
   /**
+   * May threadId be a message in the channel? Not when a person's message was heard there (react says where): then it is a
+   * thread, and 10003 means it was deleted. Nothing is sent then, because more people can read the channel than a private thread.
+   */
+  const inline = ({ channelId, threadId, react }) => !!channelId && threadId !== channelId && react?.channelId !== threadId;
+  /**
    * Into the thread when threadId is one; otherwise threadId is the message being answered, and the answer is posted in the
    * channel itself as a reply to it, so a conversation stays inline. 10003 (no such channel) is how Discord says
    * threadId is a message; any other error, or an answer that may have been posted, is left to the caller.
    */
-  async function sendInThread({ channelId, threadId }, message, o) {
-    try { return await send(threadId, message, o); } catch (err) { if (!err.refused || err.code !== 10003 || threadId === channelId) throw err; }
+  async function sendInThread(to, message, o) {
+    const { channelId, threadId } = to;
+    try { return await send(threadId, message, o); } catch (err) { if (!err.refused || err.code !== 10003 || !inline(to)) throw err; }
     await o?.check?.();
     return send(channelId, { ...message, message_reference: { message_id: threadId, fail_if_not_exists: false } }, o);
   }
@@ -241,12 +247,13 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
 
     parts,
     /** "archie is typing…" where the answer will be, which Discord shows for 10 s, so it is sent again every 8 s until stop(). */
-    async working({ channelId, threadId }, o) {
+    async working(to, o) {
+      const { channelId, threadId } = to;
       let where = threadId;
       const type = repeating((how) => call('POST', `/channels/${id(where)}/typing`, undefined, how), o);
       // Inline, threadId is a message, which has no typing: it is shown in the channel.
       try { await type.start(typingMs); } catch (err) {
-        if (!err.refused || err.code !== 10003 || !channelId || channelId === threadId) throw err;
+        if (!err.refused || err.code !== 10003 || !inline(to)) throw err;
         where = channelId;
         await type.start(typingMs);
       }
@@ -260,10 +267,10 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       await call('PUT', `/channels/${id(channelId)}/messages/${id(messageId)}/reactions/${encodeURIComponent(REACTIONS[name])}/@me`, null, o);
     },
 
-    async card({ channelId, threadId, externalUserId }, text, buttons, o) {
+    async card({ channelId, threadId, externalUserId, react }, text, buttons, o) {
       if (!buttons.length || buttons.length > 5 || buttons.some((b) => !b.action || b.action.length > ACTION_MAX)) throw new TypeError(`a card needs 1 to 5 buttons, with ids of at most ${ACTION_MAX} characters`);
       const to = channelId ?? await open(externalUserId, o);
-      const put = (message) => (channelId && threadId ? sendInThread({ channelId, threadId }, message, o) : send(to, message, o));
+      const put = (message) => (channelId && threadId ? sendInThread({ channelId, threadId, react }, message, o) : send(to, message, o));
       const all = parts(text);
       if (o?.single && all.length !== 1) throw Object.assign(new TypeError('a card is one message'), { refused: true }); // before anything is sent: the buttons must be on all of it
       for (const part of all.slice(0, -1)) { await o?.check?.(); await put(body(plain(part))); }
