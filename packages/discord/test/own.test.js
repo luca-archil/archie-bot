@@ -275,4 +275,5 @@ test('own app: nothing is read for a direct message or a place that doesn\'t add
   let asked = 0;
   const late = reader({ fence: async () => { asked += 1; if (asked > 2) throw Object.assign(new Error('fenced'), { refused: true }); } });
   await assert.rejects(late.d.recent(late.at('50')), /fenced/, 'unlinked while Discord answered');
+  await assert.rejects(late.d.current(), /fenced/, 'and asked again before Claude is given it');
 });

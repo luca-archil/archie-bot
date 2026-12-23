@@ -21,6 +21,8 @@ class ClaimLost extends Error {}
 /** Whoever it is for was taken off the list meanwhile. Handled like a lost claim: what runs is stopped, and nothing more goes out. */
 class NotInvited extends ClaimLost {}
 /** A step no longer wants this run to start. */
+/** Where the earlier messages came from is not the bot's any more, so the run starts again without them. */
+class ContextOver extends Error {}
 class NotReady extends Error { constructor(step) { super('not ready'); this.step = step; } }
 const READY_TRIES = 3;
 
@@ -300,19 +302,23 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const ready = async () => {
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
+      // Waking the machine takes a while: an app unlinked meanwhile gives Claude nothing of what it read.
+      if (event.context && surface.current) await surface.current().catch(() => { throw new ContextOver(); });
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
     // Where the bot was mentioned in a channel or thread, what was said there before (surfaces with recent(): Slack). Read
     // now, for this run only, and never stored; if it can't be read (no scope yet), the bot answers without it.
-    const context = asked && surface.recent && run.event?.kind === 'message' && typeof run.event.text === 'string' ? await aside(() => surface.recent(to, claim)) : null;
+    // Not even read for a sandbox image that can't take it.
+    const context = asked && surface.recent && provisioner.takesContext && run.event?.kind === 'message' && typeof run.event.text === 'string' ? await aside(() => surface.recent(to, claim)) : null;
     const said = reactable ? { ...run.event, text: `${run.event.text}${reactionNote()}` } : run.event;
-    const event = typeof context === 'string' && context ? { ...said, context } : said;
+    let event = typeof context === 'string' && context ? { ...said, context } : said;
     const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, runId: run.id, approvedOnly: true, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
     let out;
     try {
       for (let i = 1; !out; i++) {
         try { out = await launch(); } catch (err) {
+          if (err instanceof ContextOver) { event = said; i -= 1; continue; } // once: there is no context after this
           if (!(err instanceof NotReady)) throw err;
           await claim.check();
           const held = await err.step.beforeRun?.(run);

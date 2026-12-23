@@ -4,7 +4,7 @@ export { createLocalLocks, createPgLocks } from './locks.js';
 export { createProvisioner, MachineLimitError, OwnershipError, UnresolvedRunError, ImageNotApprovedError, DEFAULT_NETWORK, DEFAULT_SANDBOX } from './provisioner.js';
 export { createPgRoom } from './room.js';
 export { createPgStore, createMemoryStore } from './store.js';
-export { buildSandboxImage, writeBuildContext, RUNNER_WORKSPACES } from './image.js';
+export { buildSandboxImage, writeBuildContext, RUNNER_WORKSPACES, IMAGES_WITHOUT_CONTEXT } from './image.js';
 export { gateVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES } from './gate.js';
 export { CONTROL_HOSTS, bashAllowedHosts, egressTargets, privateTargets, PRIVATE_NAMES, ARCHIL_ISOLATION, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome } from './probes.js';
 export { KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';

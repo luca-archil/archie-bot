@@ -13,6 +13,16 @@ export const SANDBOX_DIR = path.join(REPO_ROOT, SANDBOX);
 export const RUNNER_WORKSPACES = Object.freeze(['packages/core', 'runtime', 'runtime-cc']);
 
 /**
+ * The approved images from before a run could be given what was said earlier (`event.context`). Their runner writes the
+ * whole event to a log on the bot's disk and never shows Claude the context, so they are given none. The list is
+ * complete: every image built since can take it.
+ */
+export const IMAGES_WITHOUT_CONTEXT = Object.freeze([
+  '521871a2339c050c85b6fc95cd1bdc3105fafa11d2a990c8cd485d5ee06c9f3d',
+  '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109',
+]);
+
+/**
  * Write the build context into a new temp folder: the runner workspaces (with runtime-cc's tests, which the
  * gate runs and the repro's fake claude uses), a package.json naming them, and bin/ (fake-claude, run-group, mount-tools, archie).
  * @returns {Promise<string>} the folder; the caller removes it

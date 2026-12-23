@@ -72,6 +72,8 @@ export class NotFromSurface extends Error {}
  *   channel: what was said there before it (the thread, or else the channel's last messages), as background text for the
  *   bot's prompt; null for direct messages or when there is nothing. Read only then and never stored. Throws when refused
  *   (Slack without channels:history, groups:history or mpim:history); the run goes on without it
+ * @property {() => Promise<void>} [current]   next to recent, where the bot's place there can be taken away: throws if it has been. Asked
+ *   right before Claude is given what recent() read; if it throws, Claude is given none of it
  */
 export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'reply', 'post', 'card', 'edit', 'whisper', 'dm']);
 
