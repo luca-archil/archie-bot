@@ -267,6 +267,8 @@ jobs:
             # The operator can't read the environment: the answer that shows an image step healthy must name its launch and say there is no key.
             says=$(curl -fsS --max-time 5 -D - -o /dev/null "http://$address/healthz" | tr -d '\r' | { grep -iE '^x-archie-(launch|discord-key):' || true; } | tr 'A-Z' 'a-z' | sort | xargs)
             [ "$says" = "$([ $discord = present ] || echo "x-archie-discord-key: absent x-archie-launch: $launch")" ] || fail "the health answer says: $says"
+            # The same in the day log: only that line lets a failed first release start the image before this one (deploy/archil.js fallBack).
+            [ $discord = present ] || sudo sh -c "cat '$disk'/logs/*.log" | grep -qF "(DISCORD_KEY_ABSENT $launch)" || fail 'the day log does not say that there is no Discord key'
             # The server's side: three logins, all in use, no session of the admin's, and none left of the launch before.
             logins=$(sql "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'archie%' ORDER BY 1")
             [ "$(sed -E 's/_[0-9a-f]{16}$//' <<<"$logins" | xargs)" = 'archie_gateway archie_web archie_worker' ] || fail "not one login each: $logins"
