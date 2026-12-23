@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PRE_MIGRATION_LIMITS, PRE_MIGRATION_WORST_CASE_MS } from '../pre-migration-backup.js';
-import { checkHealth, HEALTH_MARGIN_MS, HEALTH_WINDOW_MS } from '../health-check.js';
+import { checkHealth, HEALTH_MARGIN_MS, HEALTH_WINDOW_MS, readIsolation } from '../health-check.js';
 import { MIGRATION_LIMITS, MIGRATION_WORST_CASE_MS } from '../migrate-on-start.js';
 import { LOGIN_LIMITS, LOGIN_WORST_CASE_MS } from '../runtime-logins.js';
 
@@ -84,4 +84,17 @@ test('the wait ends early when the start is known to have stopped for good, and 
   assert.equal(await checkHealth('https://app.example', 'build-1', { ...s.options, stopped: async () => { asked += 1; return asked === 3; } }), false);
   assert.equal(asked, 3);
   assert.ok(s.elapsed() < 120_000);
+});
+
+test('a start\'s own word on its programs counts only in a fresh, healthy answer of this release with these settings', async () => {
+  const nonce = 'd'.repeat(32);
+  const good = { 'x-archie-release': 'r', 'x-archie-isolation': 'proven', 'x-archie-startup': 'a'.repeat(32), 'x-archie-logins': 'b'.repeat(64), 'x-archie-discord-key': 'absent', 'x-archie-settings': 'c'.repeat(64), 'x-archie-nonce': nonce };
+  const read = (headers = {}, { status = 200, body = { ok: true }, settings = 'c'.repeat(64) } = {}) => readIsolation('https://a.example', 'r', { settings, nonce,
+    fetchHealth: async (url, options) => { assert.deepEqual([url, options.cache, options.headers['x-archie-nonce']], ['https://a.example/healthz', 'no-store', nonce]); return Response.json(body, { status, headers: Object.fromEntries(Object.entries({ ...good, ...headers }).filter(([, v]) => v !== undefined)) }); } });
+  assert.deepEqual(await read(), { startup: 'a'.repeat(32), logins: 'b'.repeat(64), discordKey: 'absent' });
+  for (const name of Object.keys(good)) for (const value of [undefined, 'other']) assert.equal(await read({ [name]: value }), undefined, `${name} ${value}`);
+  assert.equal(await read({}, { status: 503 }), undefined);
+  assert.equal(await read({}, { body: { ok: false } }), undefined);
+  assert.equal(await read({}, { settings: null }), undefined);
+  assert.equal(await readIsolation('https://a.example', 'r', { settings: 'c'.repeat(64), fetchHealth: async () => { throw new Error('down'); } }), undefined);
 });

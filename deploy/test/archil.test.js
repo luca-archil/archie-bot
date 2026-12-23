@@ -112,7 +112,7 @@ async function fixture(t) {
       if (failSwitch) { failSwitch = false; return Promise.reject(Object.assign(new Error('stand-in refusal'), { status: 409, code: 'conflict' })); }
       return disks.get('disk-archie-data').services.update('svc-archie', options);
     },
-    async setAppSecrets(_, { discordKey: withKey, keyless }) {
+    async setAppSecrets(_, { discordKey: withKey, keyless, lastLook }) {
       if (keyless) {
         const kept = await record.read();
         secretsSent.push({ keyless, recorded: [kept.replacementLaunch, kept.keyAbsence] });
@@ -122,10 +122,13 @@ async function fixture(t) {
         if (!mergesEnv) discordKey = false;
         return;
       }
+      pass.duringPreparation?.(); // the disk, service, image and database are read again here
+      await lastLook?.();
       secretsSent.push({ discordKey: withKey, recorded: (await record.read()).discordKey?.state });
       if (loseSecrets) { loseSecrets = false; throw new Error('lost answer'); }
       const app = services.get('svc-archie'); // as archil-guard.js: with the key, not as an image step that refuses it
       if (withKey) app.command = app.command.filter((part) => !part.startsWith('no-discord-key:'));
+      if (withKey && !pass.noRestart) { pass.next = { starts: pass.starts + 1, key: 'web-worker' }; pass.slow ||= 1; }
     },
     async getDisk(slot, id) {
       const disk = verified(await archil.disks.get(id), slot, id);
@@ -153,9 +156,27 @@ async function fixture(t) {
     if (loginFail[name]) throw Object.assign(new Error('stand-in'), { code: loginFail[name] });
     return { inspect: place, confirm: { sessions: { gateway: 0, web: 1, worker: 2 } } }[name] ?? { ended: 3 };
   }]));
+  // What only an own Discord app's step asks: the stored rows, the logins' rights, and what the running start says (isolation-pass.js).
+  logins.ownApps = async () => { loginCalls.push({ name: 'ownApps', builds: calls.filter((c) => c === 'build').length }); if (loginFail.ownApps) throw new Error('stand-in'); return pass.stored; };
+  logins.rights = async (given) => {
+    loginCalls.push({ name: 'rights', ...given });
+    pass.duringRights?.();
+    if (loginFail.rights) throw Object.assign(new Error('stand-in'), { code: loginFail.rights, service: 'gateway', part: 'column' });
+    return pass.place ?? place;
+  };
+  const pass = { starts: 1, key: 'absent', stored: false, reads: 0, slow: 0, waits: 0 };
+  const startupOf = (n) => String(n % 10).repeat(32);
   const holds = [];
   let refuseWrite;
   const makeBare = () => createArchilDeployment({
+    readPass: async (origin, build, { settings }) => {
+      pass.reads++;
+      if (pass.slow > 0 && pass.next && --pass.slow === 0) { Object.assign(pass, pass.next); delete pass.next; } // the new start takes over
+      const service = services.get('svc-archie');
+      if (pass.silent || origin !== 'https://archie.example.com' || service.command[3] !== build || settings === undefined) return undefined;
+      return { startup: startupOf(pass.starts), logins: String(pass.starts % 10).repeat(64), discordKey: pass.key };
+    },
+    keyWait: { windowMs: 60_000, sleep: async (ms) => { pass.waits += ms; }, now: () => pass.waits },
     logins, wakeWeb: async () => {}, hold: async (given) => { holds.push({ ...given, image: services.get('svc-archie').imageId }); },
     checkFloor: async (source) => { if (unlabelled.has(source)) throw new HostingRefusal(unlabelled.get(source)); },
     resources, record: {
@@ -208,7 +229,7 @@ async function fixture(t) {
     const deployment = makeBare();
     return { ...deployment, create: (options) => deployment.create(options.releaseRevision === undefined && !legacy ? { ...options, env: { ...options.env, ARCHIE_SETTINGS: 'env' } } : options) };
   };
-  return { silentLaunch: (value) => { silentLaunch = value; }, mergesEnv: (value) => { mergesEnv = value; }, secretsSent, loseSecrets: () => { loseSecrets = true; }, failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
+  return { pass, silentLaunch: (value) => { silentLaunch = value; }, mergesEnv: (value) => { mergesEnv = value; }, secretsSent, loseSecrets: () => { loseSecrets = true; }, failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
     unlabelled, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, markerDiscordKey: (value) => { markerDiscordKey = value; }, discordKey: (value) => { discordKey = value; }, healthSays: (value) => { healthSays = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
@@ -652,10 +673,10 @@ test('the Discord key goes in only after a release is recorded without it, and f
   const accepted = await f.record.read();
   assert.equal(accepted.withoutDiscordKey, accepted.image, 'in the same write as the image');
   assert.equal(accepted.namedReads, accepted.image, 'in that write too');
-  await assert.rejects(f.make().setSecrets(secrets, step), early, 'no live grants and isolation pass, which no code records yet');
-  // What follows is behind that: a record made by hand here.
-  const passed = { ...accepted, livePass: { image: accepted.image, settingsDigest: settings } };
-  for (const other of [{ image: image('a') }, { settingsDigest: 'b'.repeat(64) }]) {
+  await assert.rejects(f.make().setSecrets(secrets, step), early, 'no live grants and isolation pass');
+  await f.make().checkIsolation({ releaseSettings: settings });
+  const passed = await f.record.read();
+  for (const other of [{ image: image('a') }, { settingsDigest: 'b'.repeat(64) }, { service: 'svc-other' }, { startup: undefined }]) {
     await f.record.write({ ...passed, livePass: { ...passed.livePass, ...other } });
     await assert.rejects(f.make().setSecrets(secrets, step), early, 'a pass of something else');
   }
@@ -673,15 +694,18 @@ test('the Discord key goes in only after a release is recorded without it, and f
   f.loseSecrets();
   await assert.rejects(f.make().setSecrets(secrets, step), /lost answer/);
   const started = await f.record.read();
-  assert.deepEqual(started.discordKey, { state: 'started', image: started.image });
+  assert.deepEqual(started.discordKey, { state: 'started', image: started.image, startups: ['1'.repeat(32)], keylessLaunch: accepted.keylessLaunch });
   assert.deepEqual(f.secretsSent, [{ discordKey: true, recorded: 'started' }]);
   assert.equal(f.updates.length, images, 'no older image was started');
-  // The same step again; with tokens saved, only the key that opens them. The process from before the key could have given the healthy answer,
-  // so it stays started.
+  // The same step again; with tokens saved, only the key that opens them.
   f.markers.set('discord-keys.json', sealedWith(key));
   await assert.rejects(f.make().setSecrets({ ...secrets, ARCHIE_DISCORD_KEY: wrong }, step), { reason: 'SECRETS' });
-  assert.equal((await f.make().setSecrets(secrets, step)).discordKey, 'started');
+  // The process from before the key may give the healthy answer, so without a new start that says it has the key, it stays started.
+  f.pass.noRestart = true;
+  await assert.rejects(f.make().setSecrets(secrets, step), { reason: 'DISCORD_KEY_UNCONFIRMED' });
   assert.equal((await f.record.read()).discordKey.state, 'started');
+  f.pass.noRestart = false;
+  assert.equal((await f.make().setSecrets(secrets, step)).discordKey, 'set');
   // An ordinary secrets update now carries the key too, and a newer release goes in with it present.
   await f.make().setSecrets(secrets, { releaseSettings: settings });
   assert.equal(f.secretsSent.at(-1).discordKey, true);
@@ -692,7 +716,166 @@ test('the Discord key goes in only after a release is recorded without it, and f
   assert.equal(newer.image, image('c'));
   assert.deepEqual([newer.withoutDiscordKey, newer.keylessLaunch], [undefined, undefined]);
   assert.equal(keylessOf(f.services.get('svc-archie')), undefined, 'the key is expected from its step on');
-  assert.equal(newer.discordKey.state, 'started');
+  assert.equal(newer.discordKey.state, 'set');
+});
+
+/** A release that is accepted without the key, and what its key step is given. */
+async function keyless(t) {
+  const settings = 'a'.repeat(64);
+  const [vault, key] = [1, 2].map((n) => Buffer.alloc(32, n).toString('base64'));
+  const f = await fixture(t);
+  f.markerSettings(settings);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1, releaseSettings: settings });
+  await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2, releaseSettings: settings });
+  f.loginCalls.length = 0;
+  return { f, check: () => f.make().checkIsolation({ releaseSettings: settings }), enter: () => f.make().setSecrets({ ARCHIE_VAULT_KEY: vault, ARCHIE_DISCORD_KEY: key }, { releaseSettings: settings, discordKeyStep: true }) };
+}
+
+test('the isolation pass is recorded for one start of one service, image, settings file and database, and changes nothing else', async (t) => {
+  const { f, check } = await keyless(t);
+  const [before, updates] = [await f.record.read(), f.updates.length];
+  await check();
+  const { livePass, ...rest } = await f.record.read();
+  assert.deepEqual(rest, before);
+  assert.deepEqual([f.updates.length, f.secretsSent.length], [updates, 0]);
+  assert.match(livePass.at, /^\d{4}-/);
+  assert.deepEqual({ ...livePass, at: undefined }, { service: before.app, image: image('b'), settingsDigest: 'a'.repeat(64), startup: '1'.repeat(32), logins: '1'.repeat(64),
+    database: { id: before.database, system: '1', oid: '5', name: 'archie', schema: 'public' }, at: undefined });
+  const [asked] = f.loginCalls;
+  assert.deepEqual([asked.name, asked.startup, asked.digest, asked.noOwnApps], ['rights', livePass.startup, livePass.logins, true]);
+  assert.equal(f.pass.reads, 2, 'before and after the database');
+  // Anything not proven: refused, and the earlier pass is gone too.
+  const wrongs = [
+    [() => { f.pass.silent = true; }, 'ISOLATION_PASS'],
+    [() => { f.pass.key = 'web-worker'; }, 'ISOLATION_PASS'],
+    [() => { f.pass.duringRights = () => { f.pass.starts++; }; }, 'ISOLATION_PASS'],
+    [() => { f.loginFail.rights = 'RIGHTS_DIFFER'; }, 'ISOLATION_PASS'],
+    [() => { f.loginFail.rights = 'LOGINS_MISSING'; }, 'ISOLATION_PASS'],
+    [() => { f.loginFail.rights = 'OWN_APP_ROWS'; }, 'OWN_APP_ROWS'],
+    [() => { f.services.get('svc-archie').command.push('x'); }, 'ISOLATION_PASS'],
+  ];
+  for (const [wrong, reason] of wrongs) {
+    Object.assign(f.pass, { silent: false, key: 'absent', duringRights: undefined });
+    f.loginFail.rights = undefined;
+    await check();
+    wrong();
+    const error = await check().catch((e) => e);
+    assert.equal(error.reason, reason, String(wrong));
+    if (f.loginFail.rights === 'RIGHTS_DIFFER') assert.equal(describeFailure(error), 'Reason: ISOLATION_PASS (gateway column)');
+    assert.equal((await f.record.read()).livePass, undefined);
+  }
+  await assert.rejects(f.make().checkIsolation({ releaseSettings: 'b'.repeat(64) }), { reason: 'RELEASE_SETTINGS_CHANGED' });
+  await f.record.write({ ...before, discordKey: { state: 'started', image: before.image } });
+  await assert.rejects(check(), { reason: 'ISOLATION_PASS' }, 'the running start still has the key of a wrong above');
+  await f.record.write({ ...before, discordKey: { state: 'set', image: before.image } });
+  await assert.rejects(check(), { reason: 'DISCORD_KEY_EARLY' });
+});
+
+test('at key entry the start is looked at again: any restart, change or missing word sends nothing and records nothing', async (t) => {
+  const { f, check, enter } = await keyless(t);
+  const wrongs = [
+    [() => { f.pass.starts++; }, 'ISOLATION_PASS'],
+    [() => { f.pass.silent = true; }, 'ISOLATION_PASS'],
+    [() => { f.pass.place = { system: '2', oid: '5', name: 'archie', schema: 'public' }; }, 'ISOLATION_PASS'],
+    [() => { f.loginFail.rights = 'RIGHTS_DIFFER'; }, 'ISOLATION_PASS'],
+    [() => { f.loginFail.rights = 'OWN_APP_ROWS'; }, 'OWN_APP_ROWS'],
+  ];
+  for (const [wrong, reason] of wrongs) {
+    Object.assign(f.pass, { silent: false, place: undefined });
+    f.loginFail.rights = undefined;
+    await check();
+    const passed = await f.record.read();
+    wrong();
+    await assert.rejects(enter(), { reason }, String(wrong));
+    assert.deepEqual([f.secretsSent, await f.record.read()], [[], passed], String(wrong));
+  }
+});
+
+test('a restart while the write is prepared sends nothing, and until a key has arrived every way to send one needs a pass for the running start', async (t) => {
+  const { f, check, enter } = await keyless(t);
+  const ordinary = () => f.make().setSecrets({ ARCHIE_VAULT_KEY: Buffer.alloc(32, 1).toString('base64'), ARCHIE_DISCORD_KEY: Buffer.alloc(32, 2).toString('base64') }, { releaseSettings: 'a'.repeat(64) });
+  const refused = { reason: 'ISOLATION_PASS' };
+  await check();
+  f.pass.duringPreparation = () => { f.pass.starts++; };
+  await assert.rejects(enter(), refused);
+  assert.deepEqual([f.secretsSent, (await f.record.read()).discordKey.state], [[], 'started'], 'recorded, and nothing sent');
+  // As after a crash between the record and the write: the running start has no key, and nobody signed for it.
+  f.pass.duringPreparation = undefined;
+  await assert.rejects(enter(), refused);
+  await assert.rejects(ordinary(), refused);
+  // A new pass for this start opens the key's step, never the ordinary update.
+  await check();
+  await assert.rejects(ordinary(), refused);
+  f.pass.silent = true;
+  await assert.rejects(enter(), refused);
+  f.pass.silent = false;
+  assert.deepEqual(f.secretsSent, []);
+  assert.equal((await enter()).discordKey, 'set');
+});
+
+test('sent again, the key is not confirmed by a start that was there before, also when that start did not answer at first', async (t) => {
+  const { f, check, enter } = await keyless(t);
+  await check();
+  f.loginFail.rights = undefined;
+  f.failWrites((next) => next.discordKey?.state === 'set');
+  await assert.rejects(enter(), /record write failure/); // start 2 has the key; the record does not say so
+  f.failWrites(undefined);
+  f.pass.noRestart = true;
+  const sent = f.secretsSent.length;
+  f.pass.silent = true;
+  await assert.rejects(enter(), { reason: 'ISOLATION_PASS' });
+  assert.equal(f.secretsSent.length, sent, 'no start to compare with: nothing sent');
+  f.pass.silent = false;
+  await assert.rejects(enter(), { reason: 'DISCORD_KEY_UNCONFIRMED' });
+  assert.deepEqual((await f.record.read()).discordKey.startups, ['1'.repeat(32), '2'.repeat(32)]);
+  // That start has a key, so an ordinary update may carry it; it finishes nothing.
+  await f.make().setSecrets({ ARCHIE_VAULT_KEY: Buffer.alloc(32, 1).toString('base64'), ARCHIE_DISCORD_KEY: Buffer.alloc(32, 2).toString('base64') }, { releaseSettings: 'a'.repeat(64) });
+  assert.equal((await f.record.read()).discordKey.state, 'started');
+  f.pass.noRestart = false;
+  assert.equal((await enter()).discordKey, 'set');
+  await enter(); // from 'set' too, the confirmed start stays one of those before
+  assert.deepEqual((await f.record.read()).discordKey.startups, ['1', '2', '3'].map((n) => n.repeat(32)));
+});
+
+test('the key counts as set only by a new start that has it and is proven from both sides; until then only forward', async (t) => {
+  const { f, check, enter } = await keyless(t);
+  await check();
+  f.pass.slow = 6; // the start from before the key still answers for a while
+  const { discordKey } = await enter();
+  assert.equal(discordKey, 'set');
+  const done = await f.record.read();
+  assert.deepEqual([done.discordKey.state, done.discordKey.startup, done.discordKey.logins], ['set', '2'.repeat(32), '2'.repeat(64)]);
+  assert.notEqual(done.discordKey.startup, done.livePass.startup);
+  assert.ok(f.pass.waits > 0);
+  const last = f.loginCalls.at(-1);
+  assert.deepEqual([last.startup, last.noOwnApps, last.place.id], ['2'.repeat(32), false, done.database], 'its own logins, in the database of the pass');
+
+  for (const wrong of [(g) => { g.pass.noRestart = true; }, (g) => { g.pass.duringRights = () => { if (g.pass.key === 'web-worker') g.loginFail.rights = 'RIGHTS_DIFFER'; }; },
+    (g) => { g.failWrites((next) => next.discordKey?.state === 'set'); }]) {
+    const k = await keyless(t);
+    await k.check();
+    const images = k.f.updates.length;
+    wrong(k.f);
+    await assert.rejects(k.enter(), (error) => error.reason === 'DISCORD_KEY_UNCONFIRMED' || /record write failure/.test(error.message));
+    const kept = await k.f.record.read();
+    assert.deepEqual([kept.discordKey, kept.withoutDiscordKey, k.f.updates.length], [{ state: 'started', image: image('b'), startups: ['1'.repeat(32)], keylessLaunch: kept.discordKey.keylessLaunch }, undefined, images], 'no way back, and none was taken');
+  }
+});
+
+test('rows of an own Discord app in the database stop a release without the key before any write, and so does a database that does not answer', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
+  const release = { source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 };
+  const before = [await f.record.read(), f.updates.length, f.calls.filter((c) => c === 'build').length];
+  const now = async () => [await f.record.read(), f.updates.length, f.calls.filter((c) => c === 'build').length];
+  f.pass.stored = true;
+  await assert.rejects(f.make().update(release), { reason: 'OWN_APP_ROWS' });
+  f.loginFail.ownApps = true;
+  await assert.rejects(f.make().update(release), { reason: 'DB_CONNECT' });
+  assert.deepEqual(await now(), before);
+  delete f.loginFail.ownApps;
+  f.pass.stored = false;
+  await f.make().update(release);
 });
 
 test('once an image that reads by name is recorded, no other may start again, whatever the release file says', async (t) => {
@@ -729,13 +912,14 @@ test('once an image that reads by name is recorded, no other may start again, wh
 
 test('a failed write of the start of the key step sends nothing', async (t) => {
   const f = await fixture(t);
-  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1 });
-  await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2 });
-  const kept = await f.record.read();
-  await f.record.write({ ...kept, livePass: { image: kept.image, settingsDigest: kept.settingsDigest } });
+  const settings = 'a'.repeat(64);
+  f.markerSettings(settings);
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1, releaseSettings: settings });
+  await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible', releaseRevision: 2, releaseSettings: settings });
+  await f.make().checkIsolation({ releaseSettings: settings });
   f.failWrites((next) => next.discordKey !== undefined);
   const [vault, key] = [1, 2].map((n) => Buffer.alloc(32, n).toString('base64'));
-  await assert.rejects(f.make().setSecrets({ ARCHIE_VAULT_KEY: vault, ARCHIE_DISCORD_KEY: key }, { discordKeyStep: true }), /record write failure/);
+  await assert.rejects(f.make().setSecrets({ ARCHIE_VAULT_KEY: vault, ARCHIE_DISCORD_KEY: key }, { releaseSettings: settings, discordKeyStep: true }), /record write failure/);
   assert.deepEqual(f.secretsSent, []);
 });
 

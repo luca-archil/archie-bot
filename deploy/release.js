@@ -87,6 +87,7 @@ if (entry === 'start') {
   const log = (line) => { console.log(line); save?.(`${new Date().toISOString()} ${line}\n`); };
   const said = new WeakSet();
   let start;
+  let passHeaders;
   let logins;
   log(`start: release ${release.slice(0, 16)} starting`);
   try {
@@ -181,6 +182,7 @@ if (entry === 'start') {
     // This process wrote today's log as root: what it created goes to the supervisor, who writes it from here on.
     if (separate) await ownTree(process.env.ARCHIE_LOG_DIR, USERS.supervisor.uid, USERS.supervisor.gid).catch(() => {});
     ({ start } = await import('./start.js'));
+    ({ passHeaders } = await import('./isolation-pass.js'));
   } catch (error) {
     // Anything else that stops a start before the service runs: a module that will not load, a missing setting.
     if (!said.has(error)) log(`start: stopped before serving (${/^[A-Z][A-Z0-9_]{1,40}$/.test(String(error?.code)) ? error.code : 'ERROR'})`);
@@ -193,7 +195,8 @@ if (entry === 'start') {
   service.server.prependListener('request', (req, res) => {
     if (req.url !== '/healthz') return;
     // This process checked the key above, and its answer is its own: no program is asked, and none can write it.
-    for (const [name, value] of Object.entries(sayings())) res.setHeader(name, value);
+    const pass = passHeaders(service.isolation(), { settings: process.env.ARCHIE_RELEASE_SETTINGS, nonce: req.headers['x-archie-nonce'] });
+    for (const [name, value] of Object.entries({ ...pass, ...sayings() })) res.setHeader(name, value);
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, service.stop);
   process.exitCode = await service.done;

@@ -583,7 +583,8 @@ test('terminal: one at a time, ended when the page goes away or signs out, with 
 });
 
 test('terminal: it ends with its web session, whether it is idle, starting or open, and only with its own', async (t) => {
-  const w = await start(t, { recheckMs: 20 });
+  // Not shorter: a page that hasn't answered the last ping by the next look is cut off without a word.
+  const w = await start(t, { recheckMs: 300 });
   const who = { surface: 'slack', workspaceId: 'T1', externalUserId: `U${randomBytes(4).toString('hex')}` };
   const me = await w.signIn(who);
   await w.machine(me);
@@ -615,7 +616,7 @@ test('terminal: it ends with its web session, whether it is idle, starting or op
   const open = await w.terminal(again, { type: null });
   await opened(open);
   await w.post('/api/logout', {}, other);
-  await sleep(60);
+  await sleep(700); // looked at twice
   assert.deepEqual(open.messages, [{ opened: true }]);
   await db.query("UPDATE web_sessions SET expires_at = now() - interval '1 second'");
   await open.closed;

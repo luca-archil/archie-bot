@@ -17,6 +17,9 @@ export const REASONS = Object.freeze([
   'DISCORD_KEY_PRESENT', // the new image found ARCHIE_DISCORD_KEY in its environment and stopped before it did anything. An older image that would take the key is not started: discord-key-remove comes next
   'DISCORD_KEY_UNKNOWN', // the update failed and the new image never said whether it has that key, so an older image that would take it is not started either
   'DISCORD_KEY_EARLY', // the Discord key's step on a release that was not accepted without it, has own apps off, or has no named-read record
+  'ISOLATION_PASS', // the running start, or what its database logins can do, is not proven (or is not the one the record's pass was given to). Nothing was sent
+  'DISCORD_KEY_UNCONFIRMED', // the Discord key was sent, and no new start has proven that it has it and is still apart: only forward from here
+  'OWN_APP_ROWS', // the database already has rows of an own Discord app, though the record never had the key put in
   'DISCORD_KEYS_FILE', // the data disk already has a Discord token file, though the record never had the key put in
   'LOGINS_UNUSED', // the started image's web or worker is not seen using its own database login
   'SWITCH_INTERRUPTED', // an earlier run stopped in the middle of a first switch, so it was taken back
@@ -96,6 +99,8 @@ const NODE_CODES = new Set([
 export const TOOL_NAMES = Object.freeze(['pg_dump', 'pg_restore', 'psql']);
 export const TOOL_CLASSES = Object.freeze(['missing', 'library', 'version-mismatch', 'root-certificate', 'client-cert', 'hostname', 'cert-verify', 'alpn', 'protocol', 'handshake', 'tls', 'auth', 'connect',
   'snapshot', 'permission', 'other']);
+/** In what a program's login can differ from its layout (live-rights.js). */
+export const RIGHTS_PARTS = Object.freeze(['login', 'member', 'owner', 'table', 'column', 'sequence', 'schema', 'database', 'routine', 'system', 'parameter']);
 const CLIENT_MESSAGES = [
   ['connect-timeout', /connection timeout/i],
   ['no-tls', /does not support SSL/i],
@@ -111,6 +116,8 @@ export function failureDetail(error) {
       const majors = major(e.clientMajor) && major(e.serverMajor) ? ` ${e.clientMajor}, server ${e.serverMajor}` : '';
       return `${e.toolName}${majors}${Number.isInteger(e.toolExit) ? ` exit ${e.toolExit}` : ''}, ${e.toolClass}`;
     }
+    // Which program's login can do something else than its layout says, and in what part (live-rights.js).
+    if (e.code === 'RIGHTS_DIFFER' && ['gateway', 'web', 'worker'].includes(e.service) && RIGHTS_PARTS.includes(e.part)) return `${e.service} ${e.part}`;
     if (typeof e.code === 'string' && NODE_CODES.has(e.code)) return e.code;
     if (typeof e.code === 'string' && /^[0-9A-Z]{5}$/.test(e.code) && typeof e.severity === 'string') return `SQLSTATE ${e.code}`;
     if (!(e instanceof HostingRefusal) && typeof e.message === 'string') {

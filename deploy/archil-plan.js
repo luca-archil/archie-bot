@@ -93,9 +93,9 @@ export function requireDiscordKeyStep(state) {
   if (!state.image || (state.discordKey === undefined && state.withoutDiscordKey !== state.image)) {
     throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'The running image was not accepted without the Discord key');
   }
-  // The live grants and isolation pass (plan/own-app-release.md): nothing records one yet, so the key can't go in. Its own code comes with
-  // the check that the start which received the key says so; until then this is what keeps the step closed.
-  if (state.discordKey === undefined && !(state.livePass && state.livePass.image === state.image && state.livePass.settingsDigest === state.settingsDigest)) {
+  // The live grants and isolation pass that isolation-check recorded, for this release. The step itself looks again, right before it sends
+  // anything, and refuses unless it is still the same start (archil.js setSecrets).
+  if (state.discordKey === undefined && !(state.livePass && state.livePass.image === state.image && state.livePass.settingsDigest === state.settingsDigest && state.livePass.service === state.app && state.livePass.startup)) {
     throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'No live grants and isolation pass is recorded for the running image');
   }
   if (state.namedReads !== state.image) throw new HostingRefusal('DISCORD_KEY_EARLY', {}, 'The running image is not recorded as reading the gateway tables by name');
@@ -464,7 +464,11 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
       secrets: `set ${liveSecretNames(cfg, { discordKey: asksDiscordKey(action, state) }).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,
     } : {}),
     ...(action === 'discord-key' ? {
-      discordKey: `opens own Discord apps on recorded image ${state.image}; ${state.discordKey ? 'this step was started before, is sent again, and stays recorded as started: nothing confirms yet that a start received the key' : 'refused if the data disk already has a Discord token file'}; once it starts there is NO WAY BACK: a failure or a lost answer is fixed by running it again or by a newer release, never by an older image`,
+      discordKey: `opens own Discord apps on recorded image ${state.image}; ${state.discordKey ? 'this step was started before and is sent again; refused unless the running start proves that it already has a key, or, without one, is the one in isolationPass' : 'refused if the data disk already has a Discord token file, and unless the running start is still the one in isolationPass'}; it is recorded as set only when a new start proves that web and worker have the key, the gateway does not, and its database logins have exactly their rights; once it starts there is NO WAY BACK: a failure or a lost answer is fixed by running it again or by a newer release, never by an older image`,
+    } : {}),
+    // What the two who approve this plan are asked to look at (Red Team, Dec 22): it is part of the fingerprint they confirm.
+    ...(action === 'discord-key' && state.discordKey?.state !== 'set' && state.livePass ? {
+      isolationPass: { review: 'BOTH APPROVERS REVIEW THIS PASS. The running start\'s launcher found its three programs apart and without the key, and the database showed their logins with exactly their rights. Any restart makes it worthless: run isolation-check and plan again. A restart in the moment between the last look and Archil\'s handling of the update cannot be seen: the new start then checks its own programs before it uses the key', ...state.livePass },
     } : {}),
     ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
     ...(action === 'update' && cfg.rehearseFailure !== undefined && !takenBack ? {
