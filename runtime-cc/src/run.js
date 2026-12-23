@@ -166,7 +166,8 @@ export async function runClaudeCode({
   };
 
   try {
-    await writeLog('event.json', { runId, event, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
+    // Without the channel's earlier messages: they were read for this run only, and are not kept.
+    await writeLog('event.json', { runId, event: { ...event, context: undefined }, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
 
     // The hook fences off the folder that holds the bot disks, except this bot's disk and the profile.
     const hookArgs = ['--home', home, '--fence', path.dirname(real.botDir), '--allow', real.botDir, ...(real.userDir ? ['--allow', real.userDir] : []), '--fence', tools ? path.dirname(tools) : TOOLS_ROOT, ...(tools ? ['--allow', tools] : [])];

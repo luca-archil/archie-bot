@@ -6,7 +6,7 @@ import { createHmac, randomBytes } from 'node:crypto';
  * allowed: who archie may hear and answer, for createSlack({ ...fake }). Unless `strangers`, whoever the fake makes
  * something for is added to it, as if they were on the list; admit() adds others.
  */
-export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize', 'im:history', 'im:write', 'reactions:write'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
+export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'chat:write.customize', 'groups:history', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
   const messages = []; // { channel, ts, thread, text, only?, blocks?, edits }
   const calls = [];
   let n = 0;
@@ -32,9 +32,16 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
     statusError: 'not_allowed_token_type',
     statuses: [],
     reactions: [], // { channel, ts, name }
+    /** What people said in channels, for conversations.history and .replies: { channel, ts, thread_ts?, user?, bot_id?, username?, subtype?, text }. */
+    said: [],
+    /** People's display names, for users.info: { U7: 'Dana' }; anyone else has none. */
+    names: {},
     event(event, more) {
+      const e = { ts: ts(), team: teamId, ...event };
+      // A person's message in a channel is there to be read back, as in Slack.
+      if (typeof e.channel === 'string' && !e.channel.startsWith('D') && e.user && typeof e.text === 'string') slack.said.push({ channel: e.channel, ts: e.ts, ...(e.thread_ts ? { thread_ts: e.thread_ts } : {}), user: e.user, text: e.text });
       return sign(JSON.stringify({ type: 'event_callback', api_app_id: appId, team_id: teamId, event_id: `Ev${randomBytes(6).toString('hex')}`,
-        authorizations: [{ team_id: teamId, user_id: botUserId, is_bot: true }], event: { ts: ts(), team: teamId, ...event }, ...more }), 'application/json');
+        authorizations: [{ team_id: teamId, user_id: botUserId, is_bot: true }], event: e, ...more }), 'application/json');
     },
     dmFrom: (user, text, more) => (known(user), slack.event({ type: 'message', channel_type: 'im', channel: `D${user}`, user, text, ...more })),
     mention: (user, text, more) => (known(user), slack.event({ type: 'app_mention', channel: 'C1', user, text: `<@${botUserId}> ${text}`, ...more })),
@@ -46,7 +53,9 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
       actions: [{ type: 'button', action_id: action }], ...more }) }).toString(), 'application/x-www-form-urlencoded')),
     async fetch(url, init) {
       const method = url.replace('https://slack.com/api/', '');
-      const body = JSON.parse(init.body);
+      // JSON, or a form for the methods Slack takes only that way (whatever headers a stand-in passes on).
+      const raw = String(init.body ?? '');
+      const body = raw.trimStart().startsWith('{') ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw));
       calls.push([method, body]);
       const answer = (x, status = 200, headers = {}) => new Response(JSON.stringify(x), { status, headers: { 'x-oauth-scopes': slack.scopes.join(','), ...headers } });
       if (init.headers.authorization !== `Bearer ${botToken}`) return answer({ ok: false, error: 'invalid_auth' });
@@ -58,6 +67,25 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
         slack.statuses.push({ channel: body.channel_id, thread: body.thread_ts, status: body.status });
         return answer({ ok: true });
       }
+      if (method === 'conversations.history' || method === 'conversations.replies') {
+        // Like Slack: public channels need channels:history, private ones groups:history; newest first for history.
+        const needed = body.channel?.startsWith('G') ? 'groups:history' : 'channels:history';
+        if (!slack.scopes.includes(needed)) return answer({ ok: false, error: 'missing_scope', needed, provided: slack.scopes.join(',') });
+        const before = (m) => !body.latest || (body.inclusive === 'true' ? m.ts <= body.latest : m.ts < body.latest);
+        const limit = Number(body.limit) || 100;
+        if (method === 'conversations.history') {
+          const top = slack.said.filter((m) => m.channel === body.channel && (!m.thread_ts || m.thread_ts === m.ts) && before(m)).sort((a, b) => (a.ts < b.ts ? 1 : -1));
+          return answer({ ok: true, messages: top.slice(0, limit) });
+        }
+        const thread = slack.said.filter((m) => m.channel === body.channel && (m.ts === body.ts || m.thread_ts === body.ts) && before(m)).sort((a, b) => (a.ts < b.ts ? -1 : 1));
+        if (!thread.length) return answer({ ok: false, error: 'thread_not_found' });
+        return answer({ ok: true, messages: thread.slice(0, limit) });
+      }
+      if (method === 'users.info') {
+        if (!slack.scopes.includes('users:read')) return answer({ ok: false, error: 'missing_scope', needed: 'users:read', provided: slack.scopes.join(',') });
+        const name = slack.names[body.user];
+        return answer({ ok: true, user: { id: body.user, name: name?.toLowerCase() ?? '', profile: name ? { display_name: name, real_name: name } : {} } });
+      }
       if (method === 'conversations.open') return answer({ ok: true, channel: { id: `D${body.users}` } });
       if (method === 'chat.postMessage' || method === 'chat.postEphemeral') {
         if ((body.username || body.icon_emoji || body.icon_url) && !slack.scopes.includes('chat:write.customize')) {
@@ -65,6 +93,7 @@ export function createFakeSlack({ scopes = ['chat:write', 'chat:write.customize'
         }
         const m = { channel: body.channel, ts: ts(), thread: body.thread_ts ?? null, text: body.text, edits: [], ...(body.user ? { only: body.user } : {}), ...(body.blocks ? { blocks: body.blocks } : {}), ...(body.username ? { from: body.username, icon: body.icon_emoji, iconUrl: body.icon_url, icon_url: body.icon_url } : {}) };
         messages.push(m);
+        if (method === 'chat.postMessage' && !m.channel.startsWith('D')) slack.said.push({ channel: m.channel, ts: m.ts, ...(m.thread ? { thread_ts: m.thread } : {}), bot_id: 'BARCHIE', username: m.from ?? 'archie', text: m.text });
         return answer({ ok: true, ts: m.ts });
       }
       if (method === 'reactions.add') {
