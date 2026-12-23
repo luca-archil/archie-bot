@@ -620,10 +620,11 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { origin: endpoint(app), discordKey: 'absent', next: 'update' };
   }
 
-  // What the stopped image of release-1-return leaves in the day log when it stops at the disk step (release.js). A start with
-  // no-discord-key looks for the key before that step, and stops there with another line if it is present.
-  const PAST_KEY_CHECK = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) start: stopped before serving \(preparing the disk or giving up root: ERROR\)$/;
-  async function release1Evidence(value) {
+  // What the stopped image of release-1-return leaves in the day log when it stops at its settings or its disk step (release.js). A start with
+  // no-discord-key looks for the key before those, and stops there with another line if it is present. A later stop has the line
+  // "release … starting" before it, which is refused below.
+  const PAST_KEY_CHECK = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z) start: stopped before serving \((?!DISCORD_KEY_PRESENT)[^()]+\)$/;
+  async function release1Evidence(value, writtenAt) {
     const refuse = (what) => new HostingRefusal('RETURN_EVIDENCE', {}, what);
     const data = await getDisk(value, 'data');
     const release = revision(value.replacementImage, 'app');
@@ -637,8 +638,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (lines.some((line) => line.includes('DISCORD_KEY_PRESENT'))) throw new HostingRefusal('DISCORD_KEY_PRESENT');
     if (lines.some((line) => line.includes(`start: release ${release.slice(0, 16)} starting`))) throw refuse('The stopped image got further than its disk step');
     let stops = 0;
-    // Only lines from after Archil's own time of that update: the service has run nothing but this launch since.
-    while (stops < lines.length && PAST_KEY_CHECK.exec(lines[lines.length - 1 - stops])?.[1] > RELEASE_1_RETURN.writtenAt) stops += 1;
+    // Only lines from well after Archil's own time of the last write: what the service has now, its environment too, is what these starts had.
+    const from = new Date(writtenAt.getTime() + RELEASE_1_RETURN.settleMs).toISOString();
+    while (stops < lines.length && PAST_KEY_CHECK.exec(lines[lines.length - 1 - stops])?.[1] > from) stops += 1;
     if (stops < 20) throw refuse('The day log does not end with the stopped image at its disk step');
     let stored;
     let applied;
@@ -655,7 +657,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return stops;
   }
 
-  // The one stopped update of RELEASE_1_RETURN is taken back by a signed step: what fallBack does once the launch has said that there is no
+  // A stopped update to the image of RELEASE_1_RETURN is taken back by a signed step: what fallBack does once the launch has said that there is no
   // key, on other evidence that the approvers accepted. The image and the command are sent, never an environment.
   async function returnToRelease1({ source, releaseSettings }) {
     const value = await state();
@@ -668,14 +670,16 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const { replacementLaunch: launch, replacementImage: stopped } = value;
     // An earlier run of this step may have sent it already. Then nothing is sent again: only its health is asked, and the record finished.
     if (!(value.release1Return?.launch === launch && runs(app, value.image, recordedLaunch(value)))) {
+      const writtenAt = app.updatedAt;
       const untouched = (service) => {
         if (!runs(service, stopped, { keyless: launch })) throw new HostingRefusal('PENDING_OPERATION', {}, 'The app does not run the stopped launch');
-        if (!(service.updatedAt instanceof Date) || service.updatedAt.getTime() !== Date.parse(RELEASE_1_RETURN.writtenAt)) {
-          throw new HostingRefusal('RETURN_EVIDENCE', {}, 'The service was written after the stopped update');
+        // An invalid time equals nothing, itself included.
+        if (!(service.updatedAt instanceof Date) || service.updatedAt.getTime() !== writtenAt.getTime()) {
+          throw new HostingRefusal('RETURN_EVIDENCE', {}, 'The service was written while the evidence was read, or Archil gives no time for it');
         }
       };
       untouched(app);
-      value.release1Return = { launch, image: stopped, stops: await release1Evidence(value), at: new Date().toISOString() };
+      value.release1Return = { launch, image: stopped, stops: await release1Evidence(value, writtenAt), writtenAt: writtenAt.toISOString(), at: new Date().toISOString() };
       await record.write(value);
       try {
         // Looked at again right before it is sent. Archil's update takes no condition, so the approvers also keep everyone else off the service.

@@ -16,7 +16,7 @@ export const REASONS = Object.freeze([
   'LOGINS_MISSING', // the selected or started image does not give each program its own database login
   'DISCORD_KEY_PRESENT', // the new image found ARCHIE_DISCORD_KEY in its environment and stopped before it did anything. An older image that would take the key is not started: discord-key-remove comes next
   'DISCORD_KEY_UNKNOWN', // the update failed and the new image never said whether it has that key, so an older image that would take it is not started either
-  'RETURN_EVIDENCE', // release-1-return: the day log or the backup marker does not show that the stopped image never got past its disk step. Nothing was sent
+  'RETURN_EVIDENCE', // release-1-return: the day log or the backup marker does not show that the stopped image never got past its disk step, or the service was written meanwhile. Nothing was sent
   'DISCORD_KEY_EARLY', // the Discord key's step on a release that was not accepted without it, has own apps off, or has no named-read record
   'ISOLATION_PASS', // the running start, or what its database logins can do, is not proven (or is not the one the record's pass was given to). Nothing was sent
   'DISCORD_KEY_UNCONFIRMED', // the Discord key was sent, and no new start has proven that it has it and is still apart: only forward from here

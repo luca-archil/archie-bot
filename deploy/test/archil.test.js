@@ -1289,8 +1289,8 @@ test('the hold ends on this attempt\'s id only, or at its limit', async (t) => {
   assert.equal(await go(), true);
 });
 
-const STOP = 'start: stopped before serving (preparing the disk or giving up root: ERROR)';
-/** Live as it was on Dec 23: release 2 stops at its disk step about once a second, and says nothing at /healthz. */
+const STOP = 'start: stopped before serving (preparing the disk or giving up root: DISK_LINK)';
+/** As on live on Dec 23: release 2 stops at its disk step about once a second, and says nothing at /healthz. */
 async function release2Stopped(t, { to = RELEASE_1_RETURN.to, from = RELEASE_1_RETURN.from } = {}) {
   const f = await fixture(t);
   const [one, two] = [to, from].map((digest) => `ghcr.io/example/archie@sha256:${digest}`);
@@ -1338,7 +1338,9 @@ test('release-1-return sends nothing when any of its evidence is missing', async
   await withLog(stops(19), 'RETURN_EVIDENCE', 'too few stops');
   await withLog(`${log}2026-12-23T07:12:00.000Z worker: a program runs\n`, 'RETURN_EVIDENCE', 'something came after');
   await withLog(log.replaceAll('T07:08', 'T06:54'), 'RETURN_EVIDENCE', 'stops from before that update');
-  await withLog(log.replaceAll('root: ERROR', 'root: EPERM'), 'RETURN_EVIDENCE', 'another stop');
+  await withLog(log.replaceAll('T07:08', 'T06:55'), 'RETURN_EVIDENCE', 'some stops from within a minute of it');
+  await withLog(log.replaceAll(STOP, 'gateway: stopped before serving (ERROR)'), 'RETURN_EVIDENCE', 'not the start\'s own line');
+  await withLog(log.replaceAll(STOP, `start: stopped before serving (DISCORD_KEY_PRESENT ${'f'.repeat(32)})`), 'DISCORD_KEY_PRESENT', 'another launch found the key');
   await withLog(`x start: release ${release.slice(0, 16)} starting\n${log}`, 'RETURN_EVIDENCE', 'it got past the disk step once');
   await withLog(`x start: stopped before serving (DISCORD_KEY_PRESENT ${replacementLaunch})\n${log}`, 'DISCORD_KEY_PRESENT', 'the key was found');
   for (const [key, reason] of [['discord-keys.json', 'DISCORD_KEYS_FILE'], [preMigrationMarkerKey(release), 'RETURN_EVIDENCE'], [preMigrationFailedKey(release), 'RETURN_EVIDENCE']]) {
@@ -1361,16 +1363,16 @@ test('release-1-return sends nothing when any of its evidence is missing', async
     await refused('RETURN_EVIDENCE', `migrations ${other.length}`);
   }
   f.pass.applied = applied;
-  // Any later write to the service, an environment too, gives it another time.
+  // A later write to the service gives it another time, and the stops from before that, or right after it, no longer count.
   const { updatedAt } = app();
-  for (const other of [new Date(updatedAt.getTime() + 1), new Date(updatedAt.getTime() - 1), new Date(NaN), undefined]) {
+  for (const other of [new Date('2026-12-23T07:07:06.000Z'), new Date('2026-12-23T07:30:00Z'), new Date(NaN), undefined, '2026-12-23T06:54:31Z']) {
     app().updatedAt = other;
     await refused('RETURN_EVIDENCE', `written at ${other}`);
   }
   app().updatedAt = updatedAt;
   // Or it is written while the evidence is read: the last look sees it, and nothing is sent.
   const now = { imageId: app().imageId, command: app().command, updatedAt };
-  for (const [change, reason] of [[{ updatedAt: new Date() }, 'RETURN_EVIDENCE'], [{ imageId: 'other' }, 'PENDING_OPERATION'], [{ command: now.command.slice(0, -1) }, 'PENDING_OPERATION']]) {
+  for (const [change, reason] of [[{ updatedAt: new Date() }, 'RETURN_EVIDENCE'], [{ updatedAt: new Date(NaN) }, 'RETURN_EVIDENCE'], [{ imageId: 'other' }, 'PENDING_OPERATION'], [{ command: now.command.slice(0, -1) }, 'PENDING_OPERATION']]) {
     f.pass.duringUpdate = () => Object.assign(app(), change);
     await assert.rejects(back(), { reason }, `changed meanwhile: ${Object.keys(change)}`);
     assert.equal(f.updates.length, 0);
@@ -1393,8 +1395,19 @@ test('release-1-return sends nothing when any of its evidence is missing', async
   await refused('LOGIN_FLOOR');
 });
 
-test('release-1-return is for that one update only', async (t) => {
-  for (const other of [{ to: 'a'.repeat(64) }, { from: 'b'.repeat(64) }]) await (await release2Stopped(t, other)).refused('PENDING_OPERATION');
+test('release-1-return takes each early stop of the image, at whatever time the update was, and keeps that time', async (t) => {
+  for (const why of ['The release settings file is missing', 'ERROR', 'preparing the disk or giving up root: ERROR', 'preparing the disk or giving up root: EMLINK']) {
+    const { f, one, day, back, app } = await release2Stopped(t);
+    f.markers.set(day, f.markers.get(day).replaceAll(STOP, `start: stopped before serving (${why})`));
+    app().updatedAt = new Date('2026-12-23T07:06:59Z');
+    assert.equal((await back()).restored, one, why);
+    const kept = (await f.record.read()).release1Return;
+    assert.deepEqual([kept.stops, kept.writtenAt], [25, '2026-12-23T07:06:59.000Z']);
+  }
+});
+
+test('release-1-return is for that one image only', async (t) => {
+  for (const other of [{ to: 'a'.repeat(64) }, { from: 'b'.repeat(64) }, { from: '074c0f430dffaf74c61644827a4f95817258ec3bad1ef61302f58e9f5b9ceddf' }]) await (await release2Stopped(t, other)).refused('PENDING_OPERATION');
   const { f, back } = await release2Stopped(t);
   await assert.rejects(back({ source: image('c') }), { reason: 'PENDING_OPERATION' });
   await assert.rejects(back({ releaseSettings: undefined }), { reason: 'RELEASE_SETTINGS' });
