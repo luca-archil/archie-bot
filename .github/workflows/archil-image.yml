@@ -228,7 +228,7 @@ jobs:
           sql() { docker exec "$db" psql -U postgres -Atc "$1"; }
           DATABASE_URL="postgresql://postgres:admin-fixture@$db:5432/postgres"; ARCHIE_VAULT_KEY=$(openssl rand -base64 32); ARCHIE_DISCORD_KEY=$(openssl rand -base64 32)
           export DATABASE_URL ARCHIE_VAULT_KEY ARCHIE_DISCORD_KEY
-          release=$(printf 'c%.0s' {1..64}); earlier=none
+          release=$(printf 'c%.0s' {1..64}); earlier=none; startups=; settings=$(printf 'e%.0s' {1..64})
           sudo chown 1000:1000 "$disk"; sudo chmod 0700 "$disk"
           # Of the gateway's login: how many tables it may read as a whole, whether it may read a column on its list, and one that is on nobody's.
           gateway_reads() {
@@ -252,21 +252,41 @@ jobs:
             [ "$(sql "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'archie%'")" = 0 ] || fail 'an image step with a Discord key made logins'
             docker rm -f app >/dev/null; sudo rm -rf "$disk/logs"
           done
-          # The third start is how a release with own Discord apps first starts: apps on, separate users, and no key yet.
-          for run in off:present:off on:present:off on:absent:on off:absent:off; do
+          # In a container of its own: the operator's comparison of what each login can do with its layout (deploy/live-rights.js), and whether
+          # anything of an own Discord app is stored.
+          live_rights() { # the three logins, in order; true when nothing of an own app may be stored
+            docker run --rm --network "$network" -e DATABASE_URL archie-host:check node --input-type=module -e "
+              import { connect } from '@archie/db';
+              import { checkRights, ownAppRows } from '/app/deploy/live-rights.js';
+              const [gateway, web, worker, none] = process.argv.slice(1);
+              const db = await connect(process.env.DATABASE_URL);
+              try { await checkRights(db, { gateway, web, worker }); if (none === 'true' && await ownAppRows(db)) throw Object.assign(new Error('stored'), { code: 'OWN_APP_ROWS' }); }
+              catch (error) { console.log([error.code, error.service, error.part].join(' ')); process.exitCode = 1; }
+              finally { await db.close(); }" "$@"
+          }
+          # The third start is how a release with own Discord apps first starts: apps on, separate users, and no key yet. The fourth is the
+          # start that receives the key, on the same database and disk: a made-up key and app, and Discord's names lead nowhere.
+          for run in off:present:off on:present:off on:absent:on on:present:on off:absent:off; do
             IFS=: read -r users discord apps <<<"$run"; key=(-e ARCHIE_DISCORD_KEY); keyless=()
             [ $discord = present ] || { key=(); launch=$(openssl rand -hex 16); keyless=("no-discord-key:$launch"); }
             echo "separate users $users, Discord key $discord, own apps $apps"
             docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY "${key[@]}" -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users -e ARCHIE_OWN_APPS=$apps \
-              -e SLACK_APP_ID=A0TEST -e SLACK_TEAM_ID=T0TEST -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up \
+              -e SLACK_APP_ID=A0TEST -e SLACK_TEAM_ID=T0TEST -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up -e ARCHIE_RELEASE_SETTINGS=$settings \
+              --add-host discord.com:127.0.0.1 --add-host gateway.discord.gg:127.0.0.1 \
               -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
               -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" "${keyless[@]}" >/dev/null
             address=$(docker port app 8080/tcp); healthy=no
             for attempt in {1..45}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && { healthy=yes; break; }; sleep 1; done
             [ $healthy = yes ] || fail "did not start with separate users $users"
             # The operator can't read the environment: the answer that shows an image step healthy must name its launch and say there is no key.
-            says=$(curl -fsS --max-time 5 -D - -o /dev/null "http://$address/healthz" | tr -d '\r' | { grep -iE '^x-archie-(launch|discord-key):' || true; } | tr 'A-Z' 'a-z' | sort | xargs)
-            [ "$says" = "$([ $discord = present ] || echo "x-archie-discord-key: absent x-archie-launch: $launch")" ] || fail "the health answer says: $says"
+            # With separate users it also says that this start's programs are apart (deploy/isolation-pass.js), and repeats the asker's number.
+            nonce=$(openssl rand -hex 16)
+            heard=$(curl -fsS --max-time 5 -H "x-archie-nonce: $nonce" -D - -o /dev/null "http://$address/healthz" | tr -d '\r' | tr 'A-Z' 'a-z')
+            header() { sed -n "s/^x-archie-$1: //p" <<<"$heard"; }
+            says="$(header launch)/$(header discord-key)/$(header isolation)/$(header nonce)/$(header settings)"
+            if [ $users = on ]; then want="$([ $discord = present ] && echo /web-worker || echo "$launch/absent")/proven/$nonce/$settings"
+            else want="$([ $discord = present ] && echo / || echo "$launch/absent")///"; fi
+            [ "$says" = "$want" ] || fail "the health answer says $says, not $want"
             # The server's side: three logins, all in use, no session of the admin's, and none left of the launch before.
             logins=$(sql "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'archie%' ORDER BY 1")
             [ "$(sed -E 's/_[0-9a-f]{16}$//' <<<"$logins" | xargs)" = 'archie_gateway archie_web archie_worker' ] || fail "not one login each: $logins"
@@ -281,6 +301,15 @@ jobs:
             # What the image's label says of the gateway's reads (deploy/image-label.js) is so on the database it migrated.
             [ "$(gateway_reads)" = '0 t f' ] || fail "the gateway does not read by name only: $(gateway_reads)"
             earlier=$logins
+            if [ $users = on ]; then
+              startup=$(header startup)
+              [[ "$startup" =~ ^[0-9a-f]{32}$ ]] && ! grep -qx "$startup" <<<"$startups" || fail "not a startup id of its own: $startup"
+              startups+=$startup$'\n'
+              names=$(sed 's/.*/"&"/' <<<"$logins" | paste -sd,)
+              [ "$(header logins)" = "$(printf '["%s",[%s]]' "$startup" "$names" | sha256sum | cut -d' ' -f1)" ] || fail 'the pass is not for the logins in the database'
+            else [ -z "$(header startup)$(header logins)" ] || fail 'a start without separate users has a pass'; fi
+            # shellcheck disable=SC2086
+            differs=$(live_rights $logins true 2>&1) || fail "the logins' rights on the database: $differs"
             # The programs' side: what each was started with, read from outside the container.
             launcher=$(docker inspect -f '{{.State.Pid}}' app); programs=0; passwords=
             for pid in $(pgrep -P "$launcher"); do
@@ -290,6 +319,13 @@ jobs:
               [ "$(grep -oE 'archie_(gateway|web|worker)_[0-9a-f]{16}' <<<"$given" | sort -u)" = "$own" ] || fail "a program was given another's login"
               grep -qx "ARCHIE_OWN_APPS=$apps" <<<"$given" || fail "a program was not told that own apps are $apps"
               [ $discord = present ] || ! grep -q '^ARCHIE_DISCORD_KEY=' <<<"$given" || fail 'a program has a Discord key that nobody set'
+              if [ $users = on ]; then
+                vaults=$(grep -cE '^ARCHIE_(DISCORD|VAULT)_(KEY|FILE)=' <<<"$given" || true)
+                case "$own" in
+                  archie_gateway_*) [ "$vaults" = 0 ] || fail 'the gateway was given a vault'; gateway_pid=$pid ;;
+                  *) [ "$vaults" = "$([ $discord = present ] && echo 4 || echo 3)" ] || fail "$own was given $vaults of the vaults' names" ;;
+                esac
+              fi
               passwords+=$(sed -nE 's#^DATABASE_URL=[a-z]+://[^:]+:([^@]+)@.*#\1#p' <<<"$given")$'\n'
             done
             [ $programs = 3 ] || fail "$programs programs, not 3"
@@ -342,11 +378,50 @@ jobs:
             [ $looked = 1 ] || fail "a password was printed, or the logs could not be read ($looked)"
             grep -q 'statement: ' "$logs/db" || fail 'control: the server logs no statements'
             absent 'SCRAM-SHA-256' "$logs/db" || fail "a verifier is in the server's log"
+            # Web writes its record of the gateway's copy only when own apps are on and the key is there.
+            [ $run = on:present:on ] || [ "$(sql 'SELECT count(*) FROM gateway_copy_ack')" = 0 ] || fail 'web published a copy without own apps or without their key'
+            if [ $run = on:present:on ]; then
+              # A made-up app: its token goes into the vault as web puts it there, its rows into the database.
+              ids=$(sql "WITH u AS (INSERT INTO users DEFAULT VALUES RETURNING id), b AS (INSERT INTO bots (user_id, name, job, display_name, ready_at) SELECT id, 'fixture', 'x', 'Fixture', now() FROM u RETURNING id, user_id),
+                a AS (INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version) SELECT id, user_id, '555000000000000001', '555000000000000002', 'App', 1 FROM b) SELECT user_id || '/' || id FROM b" | head -1)
+              name="discord/$ids/555000000000000001/1"
+              web() { docker exec --user 10002:10020 app node --input-type=module -e "
+                import { openVault } from '/app/apps/web/src/vault.js';
+                const vault = openVault({ file: process.env.ARCHIE_$1_FILE, key: process.env.ARCHIE_$1_KEY, group: 10020 });
+                await vault.set('$2', 'made-up-token');"; }
+              web DISCORD "$name" || fail 'web cannot write the Discord vault'
+              web VAULT fixture || fail 'web cannot write the connector vault'
+              # The gateway gets that one token from web's copy, with what it was itself given, and can open neither vault. The worker opens
+              # both (control: they are there and can be read by who may), and not the copy.
+              copy=$(sudo cat "/proc/$gateway_pid/environ" | tr '\0' '\n' | grep -E '^ARCHIE_GATEWAY_(DIR|KEY)=')
+              dir=$(sed -n 's/^ARCHIE_GATEWAY_DIR=//p' <<<"$copy")
+              published() { docker exec --user 10001:10001 --env-file <(echo "$copy") app node --input-type=module -e "
+                import { openProjection } from '/app/apps/web/src/projection.js';
+                const copy = openProjection({ dir: process.env.ARCHIE_GATEWAY_DIR + '/gateway-pub', key: process.env.ARCHIE_GATEWAY_KEY });
+                process.exit(await copy.get('$name').catch(() => null) === 'made-up-token' ? 0 : 1);"; }
+              got=no; for attempt in {1..15}; do published && { got=yes; break; }; sleep 2; done
+              [ $got = yes ] || fail "the gateway does not get the app's token from web's copy"
+              [ "$(sql 'SELECT count(*) FROM gateway_copy_ack')" = 1 ] || fail "not one record of web's copy"
+              for file in keys.json discord-keys.json; do
+                user=10001; refused "cat /mnt/archil/$file" 'Permission denied'
+                docker exec --user 10003:10020 app cat "/mnt/archil/$file" >/dev/null || fail "control: the worker cannot read $file"
+              done
+              docker exec --user 10001:10001 app cat "$dir/gateway-pub/current" >/dev/null || fail 'control: the copy is not where the gateway is told'
+              ! docker exec --user 10003:10020 app cat "$dir/gateway-pub/current" >/dev/null 2>&1 || fail "the worker can read the gateway's copy"
+              # The same rights with an app stored, and the check that a release without the key makes finds it.
+              # shellcheck disable=SC2086
+              differs=$(live_rights $logins false 2>&1) || fail "with an app the logins' rights differ: $differs"
+              # shellcheck disable=SC2086
+              ! differs=$(live_rights $logins true 2>&1) && [[ "$differs" == OWN_APP_ROWS* ]] || fail "control: the stored app was not found: $differs"
+              curl -fsS --max-time 5 "http://$address/healthz" >/dev/null || fail 'the service stopped over an app that Discord does not know'
+              sql "DELETE FROM users WHERE id = '${ids%%/*}'" >/dev/null
+              sudo find "$disk" -name 'discord-keys.json*' -delete
+            fi
             # Without the key no Discord token file is made, own apps on or not.
             [ $discord = present ] || [ -z "$(sudo find "$disk" -name 'discord-keys.json*')" ] || fail 'a Discord token file without its key'
             docker stop -t 20 app >/dev/null; docker rm app >/dev/null
           done
-          echo 'ok: three programs on their own logins, separate users off, on, on with own apps and no Discord key, and off again'
+          echo 'ok: three programs on their own logins, separate users off, on, on with own apps and no Discord key, on with a made-up key and app, and off again'
           # A first release that is not accepted goes back to release 1, on the database with 0027 and 0028. Then this image again.
           docker pull -q "$RELEASE_1"
           for image in "$RELEASE_1" archie-host:check; do
