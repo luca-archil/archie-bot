@@ -13,7 +13,7 @@ import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
 import { withLiveSettings, withReleaseSettings } from '../live-settings.js';
 import { HostingRefusal, REASONS, describeFailure } from '../hosting-reason.js';
-import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
+import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, RELEASE_1_RETURN, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
 
 const FIXTURE = {
   mode: 'test', deployment: 'rehearsal24', region: 'aws-us-west-2', keeper: true,
@@ -1473,6 +1473,21 @@ test('the plan says when a failed update starts nothing again, and plans the rem
     assert.throws(() => plan('discord-key-remove', state, cfg), { reason: 'PENDING_OPERATION' });
   }
   assert.throws(() => plan('discord-key-remove', stopped, { ...cfg, releaseSettings: undefined }), /Only a live service/);
+});
+
+test('release-1-return is planned only for the live update it was made for, and its plan says what the approvers accept', () => {
+  const [to, from] = [RELEASE_1_RETURN.to, RELEASE_1_RETURN.from].map((digest) => `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${digest}`);
+  const cfg = { ...discordLive({ ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' }), source: from, releaseSettings: 'f'.repeat(64) };
+  const state = { configured: true, image: 'i1', source: to, programLogins: 'i1', replacementImage: 'i2', replacementSource: from, replacementLaunch: 'e'.repeat(32), keyAbsence: 'unknown' };
+  const plan = (more = {}, on = cfg) => hostingPlan({ action: 'release-1-return', cfg: on, state: { ...state, ...more }, recordFile: '/private/live.json', revision: 'fixture' });
+  assert.match(plan().release1Return, new RegExp(`starts recorded image i1 .*${RELEASE_1_RETURN.to}.*i2; sends the image and the command only, no environment.*WOULD TAKE A DISCORD KEY.*${state.replacementLaunch}.*BOTH APPROVERS ACCEPT`));
+  assert.equal(plan().secrets, undefined);
+  assert.notEqual(plan().fingerprint, plan({ replacementLaunch: 'd'.repeat(32) }).fingerprint, 'signed for this launch only');
+  for (const more of [{ source: from }, { replacementSource: to }, { keyAbsence: 'absent' }, { keyAbsence: undefined }, { replacementImage: undefined }, { pending: 'app' }, { discordKey: { state: 'started' } }]) {
+    assert.throws(() => plan(more), { reason: 'PENDING_OPERATION' }, JSON.stringify(more));
+  }
+  assert.throws(() => plan({}, { ...cfg, releaseSettings: undefined }), /Only the live service/);
+  assert.throws(() => plan({}, { ...cfg, mode: 'test' }), /Only the live service/);
 });
 
 test('the Discord key has an action of its own, planned only for a recorded release that may have it', () => {

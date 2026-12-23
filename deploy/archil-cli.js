@@ -12,7 +12,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
   const action = planOnly ? rest.shift() : command;
   // isolation-check changes nothing but the record (archil.js checkIsolation).
   const readOnly = ['status', 'diagnose', 'isolation-check'].includes(action);
-  if (!['create', 'update', 'status', 'diagnose', 'isolation-check', 'restore', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove'].includes(action) || !settingsFile
+  if (!['create', 'update', 'status', 'diagnose', 'isolation-check', 'restore', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return'].includes(action) || !settingsFile
       || !recordFile || (planOnly && readOnly)) throw new Error('Invalid deployment command');
   const backup = action === 'restore' ? rest.shift() : undefined;
   // diagnose <image ID>: read-only, like status, so no plan or confirmation (archil.js diagnose).
@@ -47,6 +47,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
       }
       if (action === 'diagnose') return deployment.diagnose(imageId);
       if (action === 'isolation-check') return deployment.checkIsolation({ releaseSettings: cfg.releaseSettings });
+      if (action === 'release-1-return') return deployment.returnToRelease1({ source: cfg.source, releaseSettings: cfg.releaseSettings });
       if (action === 'clear-pending') return deployment.clearPending();
       if (action === 'adopt') return deployment.adoptPending();
       return deployment[action](action === 'restore' ? backup : {

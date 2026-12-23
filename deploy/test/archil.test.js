@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
-import { createCipheriv } from 'node:crypto';
+import { createCipheriv, createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { checkPreMigrationMarker, createArchilDeployment, deploymentRecord } from '../archil.js';
-import { preMigrationMarkerKey } from '../pre-migration-backup.js';
+import { preMigrationFailedKey, preMigrationMarkerKey } from '../pre-migration-backup.js';
 import { psqlEnv } from '../pg-tools.js';
 import { HostingRefusal, describeFailure, describeFallback } from '../hosting-reason.js';
 import { holdForCapture } from '../rehearsal-hold.js';
-import { PRE_LOADER_HOST_IMAGES } from '../archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, RELEASE_1_RETURN } from '../archil-plan.js';
 
 const image = (digit) => `ghcr.io/example/archie@sha256:${digit.repeat(64)}`;
 
@@ -1284,4 +1284,113 @@ test('the hold ends on this attempt\'s id only, or at its limit', async (t) => {
   await writeFile(file, `${'a'.repeat(32)}\n`);
   clock = 0;
   assert.equal(await go(), true);
+});
+
+const STOP = 'start: stopped before serving (preparing the disk or giving up root: ERROR)';
+/** Live as it was on Dec 23: release 2 stops at its disk step about once a second, and says nothing at /healthz. */
+async function release2Stopped(t, { to = RELEASE_1_RETURN.to, from = RELEASE_1_RETURN.from } = {}) {
+  const f = await fixture(t);
+  const [one, two] = [to, from].map((digest) => `ghcr.io/example/archie@sha256:${digest}`);
+  await f.make().create({ source: one, keeper: false, releaseRevision: 1 });
+  const before = [...f.services.get('svc-archie').command];
+  f.healthy(one);
+  f.silentLaunch(true);
+  await assert.rejects(f.make().update({ source: two, migrationPolicy: 'backward-compatible', releaseRevision: 2 }), { reason: 'DISCORD_KEY_UNKNOWN' });
+  const day = `logs/${new Date().toISOString().slice(0, 10)}.log`;
+  const stops = (n = 25) => Array.from({ length: n }, (_, i) => `2026-12-23T07:08:${String(i).padStart(2, '0')}.000Z ${STOP}\n`).join('');
+  f.markers.set(day, `2026-12-23T06:50:00.000Z worker: something of release 1\n${stops()}`);
+  f.updates.length = 0;
+  const back = (more) => f.make().returnToRelease1({ source: two, releaseSettings: 'a'.repeat(64), ...more });
+  const refused = async (reason, what) => {
+    const kept = await f.record.read();
+    await assert.rejects(back(), { reason }, what);
+    assert.deepEqual([f.updates.length, await f.record.read()], [0, kept], `nothing sent, nothing recorded: ${what ?? reason}`);
+  };
+  return { f, one, two, day, stops, back, refused, before, app: () => f.services.get('svc-archie'), release: createHash('sha256').update(`${two}:app`).digest('hex') };
+}
+
+test('release-1-return starts release 1 again with its image and command only, and takes the stopped update out of the record', async (t) => {
+  const { f, one, two, back, before, app } = await release2Stopped(t);
+  const { replacementLaunch } = await f.record.read();
+  assert.deepEqual(await back(), { origin: 'https://archie.example.com', restored: one, retained: two });
+  assert.deepEqual(f.updates, [{ imageId: one, command: before }], 'no environment');
+  assert.deepEqual([app().imageId, app().command], [one, before]);
+  const kept = await f.record.read();
+  assert.deepEqual([kept.image, kept.source, kept.replacementImage, kept.replacementSource, kept.replacementLaunch, kept.keyAbsence], [one, one, undefined, undefined, undefined, undefined]);
+  assert.deepEqual([kept.release1Return.launch, kept.release1Return.stops, kept.settingsRevision], [replacementLaunch, 25, 1]);
+  assert.deepEqual(f.secretsSent, []);
+  // Once only, and the next release waits for its own launch's word again.
+  await assert.rejects(back(), { reason: 'PENDING_OPERATION' });
+  await assert.rejects(f.make().update({ source: image('c'), migrationPolicy: 'backward-compatible', releaseRevision: 3 }), { reason: 'DISCORD_KEY_UNKNOWN' });
+  assert.equal(app().imageId, image('c'));
+});
+
+test('release-1-return sends nothing when any of its evidence is missing', async (t) => {
+  const { f, day, stops, refused, app, release } = await release2Stopped(t);
+  const log = f.markers.get(day);
+  const { replacementLaunch } = await f.record.read();
+  const withLog = async (text, reason, what) => { if (text === undefined) f.markers.delete(day); else f.markers.set(day, text); await refused(reason, what); f.markers.set(day, log); };
+  await withLog(undefined, 'RETURN_EVIDENCE', 'no day log');
+  await withLog(stops(19), 'RETURN_EVIDENCE', 'too few stops');
+  await withLog(`${log}2026-12-23T07:12:00.000Z worker: a program runs\n`, 'RETURN_EVIDENCE', 'something came after');
+  await withLog(log.replaceAll('root: ERROR', 'root: EPERM'), 'RETURN_EVIDENCE', 'another stop');
+  await withLog(`x start: release ${release.slice(0, 16)} starting\n${log}`, 'RETURN_EVIDENCE', 'it got past the disk step once');
+  await withLog(`x start: stopped before serving (DISCORD_KEY_PRESENT ${replacementLaunch})\n${log}`, 'DISCORD_KEY_PRESENT', 'the key was found');
+  for (const [key, reason] of [['discord-keys.json', 'DISCORD_KEYS_FILE'], [preMigrationMarkerKey(release), 'RETURN_EVIDENCE'], [preMigrationFailedKey(release), 'RETURN_EVIDENCE']]) {
+    f.markers.set(key, '{}');
+    await refused(reason, key);
+    f.markers.delete(key);
+  }
+  f.pass.stored = true;
+  await refused('OWN_APP_ROWS');
+  f.pass.stored = false;
+  f.loginFail.ownApps = true;
+  await refused('DB_CONNECT');
+  delete f.loginFail.ownApps;
+  // The service must have exactly the recorded launch's command: only that one looks for the key first.
+  const command = app().command;
+  for (const other of [command.slice(0, -1), [...command.slice(0, -1), `no-discord-key:${'f'.repeat(32)}`]]) {
+    app().command = other;
+    await refused('PENDING_OPERATION', 'another launch');
+  }
+  app().command = command;
+  const kept = await f.record.read();
+  for (const change of [{ keyAbsence: 'absent' }, { discordKey: { state: 'started' } }, { loginSwitch: { attempt: 'c'.repeat(32) } }, { keylessLaunch: 'd'.repeat(32) }, { replacementLaunch: undefined }]) {
+    await f.record.write({ ...kept, ...change });
+    await refused('PENDING_OPERATION', Object.keys(change)[0]);
+  }
+  await f.record.write({ ...kept, programLogins: undefined });
+  await refused('LOGIN_FLOOR');
+});
+
+test('release-1-return is for that one update only', async (t) => {
+  for (const other of [{ to: 'a'.repeat(64) }, { from: 'b'.repeat(64) }]) await (await release2Stopped(t, other)).refused('PENDING_OPERATION');
+  const { f, back } = await release2Stopped(t);
+  await assert.rejects(back({ source: image('c') }), { reason: 'PENDING_OPERATION' });
+  await assert.rejects(back({ releaseSettings: undefined }), { reason: 'RELEASE_SETTINGS' });
+  assert.deepEqual(f.updates, []);
+});
+
+test('release-1-return can be run again after a refused switch, an unhealthy start or a lost record write, and keeps the hold until then', async (t) => {
+  const { f, one, two, day, back, app } = await release2Stopped(t);
+  const held = async () => { const kept = await f.record.read(); assert.deepEqual([kept.image, kept.replacementImage, kept.keyAbsence], [one, two, 'unknown']); };
+  f.failWrites((value) => value.release1Return);
+  await assert.rejects(back(), /record write/);
+  assert.deepEqual(f.updates, [], 'recorded before it is sent');
+  f.failWrites(undefined);
+  f.failSwitch();
+  await assert.rejects(back(), { reason: 'UPDATE_APP' });
+  await held();
+  f.healthy('nothing');
+  await assert.rejects(back(), { reason: 'READY_TIMEOUT' });
+  await held();
+  assert.equal(app().imageId, one);
+  f.markers.set(day, `${f.markers.get(day)}2026-12-23T08:00:00.000Z start: release 1 lines\n`);
+  f.healthy(one);
+  f.failWrites((value) => !value.replacementImage);
+  await assert.rejects(back(), /record write/);
+  await held();
+  f.failWrites(undefined);
+  assert.equal((await back()).restored, one);
+  assert.equal((await f.record.read()).keyAbsence, undefined);
 });

@@ -115,6 +115,23 @@ export function requireKeyRemoval(state, source) {
     throw new HostingRefusal('PENDING_OPERATION', {}, 'No update of this image is stopped over the Discord key');
   }
 }
+/**
+ * release-1-return: one way back, for one stopped update only (Dec 23): release 2 stopped before it served and could not say at /healthz
+ * that it has no Discord key, so nothing may start release 1 again by itself. Both images are fixed here; no other update can use it.
+ */
+export const RELEASE_1_RETURN = Object.freeze({
+  to: '9b8fc739bc209af22f1a1e0498982ea126bd3123785a7217e31f4b89c3f20044', from: '074c0f430dffaf74c61644827a4f95817258ec3bad1ef61302f58e9f5b9ceddf',
+});
+export function requireRelease1Return(state, source) {
+  const has = (from, digest) => typeof from === 'string' && from.endsWith(`@sha256:${digest}`);
+  if (!state.configured || state.pending || !state.replacementImage || state.replacementSource !== source || state.keyAbsence !== 'unknown'
+    || !has(state.source, RELEASE_1_RETURN.to) || !has(state.replacementSource, RELEASE_1_RETURN.from) || !/^[a-f0-9]{32}$/.test(state.replacementLaunch ?? '')
+    || state.discordKey !== undefined || state.keylessLaunch !== undefined || state.loginSwitch !== undefined) {
+    throw new HostingRefusal('PENDING_OPERATION', {}, 'The record does not hold the one stopped update that this action takes back');
+  }
+  requireReadsFloor(state);
+  if (fallbackLogins(state) !== 'program') throw new HostingRefusal('LOGIN_FLOOR', {}, 'Release 1 is not recorded with a database login per program');
+}
 // Shapes from Discord's developer portal: the application id is a snowflake, the public key 32 bytes in hex, the bot token
 // three dot-separated base64url parts, the client secret a 32-character string. Loose enough to take a longer one.
 const DISCORD_SETTINGS = {
@@ -396,7 +413,7 @@ function imageBefore(state, cfg) {
 export const takesSwitchBack = (state) => state.loginSwitch !== undefined && Boolean(state.replacementImage);
 
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup }) {
-  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove'].includes(action)) throw new Error('Unknown hosting action');
+  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return'].includes(action)) throw new Error('Unknown hosting action');
   if (['secrets', 'discord-key'].includes(action) && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
     throw new Error('Secrets go only to a configured live service with no update in progress');
   }
@@ -410,6 +427,10 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
   if (action === 'discord-key-remove') {
     if (!consoleHeld(cfg) || cfg.releaseSettings === undefined) throw new Error('Only a live service has a Discord key to remove');
     requireKeyRemoval(state, cfg.source);
+  }
+  if (action === 'release-1-return') {
+    if (!consoleHeld(cfg) || cfg.releaseSettings === undefined) throw new Error('Only the live service has this update to take back');
+    requireRelease1Return(state, cfg.source);
   }
   if (action === 'adopt' && (!['app', 'keeper'].includes(state.pending) || 'install' in state || 'installSent' in state)) {
     throw new Error('Adopt only takes a pending service marker from a record that predates the install mark');
@@ -459,6 +480,9 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup }
     ...(['update', 'restore'].includes(action) ? { backupSeal: cfg.backupKey !== undefined ? 'its own backup key' : 'ARCHIE_VAULT_KEY (test only)' } : {}),
     ...(action === 'discord-key-remove' ? {
       discordKeyRemoval: `starts the stopped update's image ${state.replacementImage} once more, as a new launch that refuses the key, with ARCHIE_DISCORD_KEY left out; recorded image ${state.image} is NOT started. If that launch says there is no key, the image goes on and may back up, migrate and serve, still not accepted; then run update again. If the key is still there, or it says nothing, ARCHIE STAYS DOWN and only this step or an update of the same image may follow`,
+    } : {}),
+    ...(action === 'release-1-return' ? {
+      release1Return: `starts recorded image ${state.image} (source ${state.source}) again with its recorded command, in place of the stopped update's image ${state.replacementImage}; sends the image and the command only, no environment and no secret. THAT IMAGE WOULD TAKE A DISCORD KEY IF ONE WERE THERE, and launch ${state.replacementLaunch} never said at /healthz that there is none. Accepted instead, and checked again before anything is sent: the service has exactly that launch's command, which refuses the key first; the day log ends with that image stopping AFTER that check and never names the key; it left no backup marker; and there is no Discord token file and no own app in the database. BOTH APPROVERS ACCEPT THAT EVIDENCE. When the image is healthy the stopped update leaves the record and its image stays retained`,
     } : {}),
     ...(['secrets', 'discord-key', 'discord-key-remove'].includes(action) ? {
       secrets: `set ${liveSecretNames(cfg, { discordKey: asksDiscordKey(action, state) }).join(', ')} on the recorded app service, in one update that resends its full environment, image and command; typed at hidden prompts after this plan, never shown, stored or recorded`,

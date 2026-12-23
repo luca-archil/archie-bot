@@ -2,7 +2,7 @@
 import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, requireReadsFloor, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, requireReadsFloor, requireRelease1Return, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkImageFloor } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
@@ -618,6 +618,64 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { origin: endpoint(app), discordKey: 'absent', next: 'update' };
   }
 
+  // What the stopped image of release-1-return leaves in the day log when it stops at the disk step (release.js). A start with
+  // no-discord-key looks for the key before that step, and stops there with another line if it is present.
+  const PAST_KEY_CHECK = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z start: stopped before serving \(preparing the disk or giving up root: ERROR\)$/;
+  async function release1Evidence(value) {
+    const refuse = (what) => new HostingRefusal('RETURN_EVIDENCE', {}, what);
+    const data = await getDisk(value, 'data');
+    const release = revision(value.replacementImage, 'app');
+    if (await optional(data, 'discord-keys.json')) throw new HostingRefusal('DISCORD_KEYS_FILE');
+    for (const key of [preMigrationMarkerKey(release), preMigrationFailedKey(release)]) {
+      if (await optional(data, key)) throw refuse('The stopped image got further than its disk step');
+    }
+    const days = [1, 0].map((ago) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10));
+    const logs = await Promise.all(days.map((day) => optional(data, `logs/${day}.log`)));
+    const lines = logs.filter(Boolean).flatMap((log) => Buffer.from(log).toString('utf8').split('\n')).filter(Boolean);
+    if (lines.some((line) => line.includes('DISCORD_KEY_PRESENT'))) throw new HostingRefusal('DISCORD_KEY_PRESENT');
+    if (lines.some((line) => line.includes(`start: release ${release.slice(0, 16)} starting`))) throw refuse('The stopped image got further than its disk step');
+    let stops = 0;
+    while (stops < lines.length && PAST_KEY_CHECK.test(lines[lines.length - 1 - stops])) stops += 1;
+    if (stops < 20) throw refuse('The day log does not end with the stopped image at its disk step');
+    let stored;
+    try { stored = await logins.ownApps({ databaseUrl: (await getDatabase(value)).connectionString }); } catch (error) {
+      throw new HostingRefusal('DB_CONNECT', { cause: error }, 'The database must show that it holds no own Discord app');
+    }
+    if (stored) throw new HostingRefusal('OWN_APP_ROWS');
+    return stops;
+  }
+
+  // The one stopped update of RELEASE_1_RETURN is taken back by a signed step: what fallBack does once the launch has said that there is no
+  // key, on other evidence that the approvers accepted. The image and the command are sent, never an environment.
+  async function returnToRelease1({ source, releaseSettings }) {
+    const value = await state();
+    requireRelease1Return(value, imageRef(source));
+    if (releaseSettings === undefined) throw new HostingRefusal('RELEASE_SETTINGS');
+    await resources.preflight({ checkNames: false });
+    const app = await getService(value, 'app');
+    const origin = endpoint(app);
+    const runs = (imageId, launch) => app.imageId === imageId && app.command?.join(' ') === command('start', revision(imageId, 'app'), launch).join(' ');
+    const { replacementLaunch: launch, replacementImage: stopped } = value;
+    // An earlier run of this step may have sent it already: its evidence is in the record, and the log goes on with release 1's lines.
+    if (!(value.release1Return?.launch === launch && runs(value.image, recordedLaunch(value)))) {
+      if (!runs(stopped, { keyless: launch })) throw new HostingRefusal('PENDING_OPERATION', {}, 'The app does not run the stopped launch');
+      value.release1Return = { launch, image: stopped, stops: await release1Evidence(value), at: new Date().toISOString() };
+      await record.write(value);
+    }
+    try {
+      await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app'), recordedLaunch(value)) });
+    } catch (error) { throw new HostingRefusal('UPDATE_APP', { cause: error }); }
+    let address;
+    try { address = await ready(value, 'app', value.image, 'start', 'app', recordedLaunch(value)); } catch (error) {
+      throw new HostingRefusal('READY_TIMEOUT', { cause: error }, 'Release 1 did not become healthy; the update is still recorded as stopped');
+    }
+    if (address !== origin) throw new HostingRefusal('ADDRESS');
+    resources.finishImage(false);
+    for (const field of ['replacementImage', 'replacementSource', 'replacementLaunch', 'keyAbsence']) delete value[field];
+    await record.write(value);
+    return { origin, restored: value.image, retained: stopped };
+  }
+
   async function status() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
@@ -764,5 +822,5 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { image: image.id, release, marker, failed, logs };
   }
 
-  return { create, update, status, restore, clearPending, adoptPending, setSecrets, checkIsolation, removeDiscordKey, readVault, readDiscordVault, diagnose };
+  return { create, update, status, restore, clearPending, adoptPending, setSecrets, checkIsolation, removeDiscordKey, returnToRelease1, readVault, readDiscordVault, diagnose };
 }
