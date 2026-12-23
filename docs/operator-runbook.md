@@ -246,7 +246,7 @@ Once an image was accepted this way it refuses the key itself, so a later failed
 3. `discord-key`, with the fingerprint. After the form is filled and right before anything is sent it looks again, and refuses (ISOLATION_PASS) if anything differs, the start included. Then the step is recorded as started and the secrets are sent.
 4. It is recorded as set only when a new start says that web and worker have the key and the gateway does not, and the database shows that start's own logins with exactly their rights. Otherwise it ends with DISCORD_KEY_UNCONFIRMED and stays started.
 
-From the moment it is recorded as started there is no way back: after a failure, a restart or a lost answer, run it again with the same key, or go forward with a newer release.
+From the moment it is recorded as started there is no way back: after a failure, a restart or a lost answer, run it again with the same key, or go forward with a newer release. We do not know whether Archil starts the service again for an update that changes nothing; if it does not, sending the same secrets again also ends with DISCORD_KEY_UNCONFIRMED, and the way on is a newer release and then this step on it.
 
 - ISOLATION_PASS: nothing was sent. With a program and a word after it (`gateway column`), that program's login can do something in the database that its layout does not give it, or not all that it does. Find out who changed it; do not go on.
 - OWN_APP_ROWS (from `update` too, before it changes anything): the database already holds an own Discord app, a token's name or a copy's record, though no key was ever put in by its step. Nothing is deleted by itself. Find out where the rows came from.
