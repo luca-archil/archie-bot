@@ -44,6 +44,7 @@ Talk to a bot:
 
 - **Direct message archie** and start with the bot's name: `shopper add milk`.
 - If you have only one bot, you can leave the name off. If you have several and don't say which, archie asks.
+  In a channel, a new message without a name goes to the bot you used there in the last ten minutes.
 - In a channel, mention archie in every message. Channel mentions work only if archie's Slack install subscribes to them;
   a direct-message-only install does not. A thread that already has a bot keeps it, even if you have several.
 - archie usually posts one message that it edits while the bot works, then holds the reply. A long reply can be split into
@@ -118,7 +119,7 @@ contain it.
 ```
 
 archie sends a private link as a reply only you can see (a private reply to the command, with a direct message as fallback). It works once, for 15 minutes. On that page you pick a tool
-(a preset such as Linear, Notion or GitHub, or your own MCP server address) and choose which of your bots may use it.
+(a preset such as Linear, Notion, GitHub, Honeycomb or Exa, or your own MCP server address) and choose which of your bots may use it.
 **Keys are never typed in chat.** They go on that page and are stored sealed.
 
 A tool whose key can't be read back fails only that tool: your other tools and
@@ -149,7 +150,18 @@ can't tell if it went through. In that last case, check the tool before you try 
 ## 8. Own Discord app for a bot (when your operator has turned it on)
 
 A bot can have its own Discord application, for direct messages from you only. Servers and channels stay with the
-shared archie bot. If an app is unlinked and attached again, its token is pasted again.
+shared archie bot.
+
+1. In Discord's developer portal (discord.com/developers/applications), make a **New Application**, one per bot.
+   archie's own application is refused, and so is one that another bot uses.
+2. On the **Bot** tab, choose **Reset Token** and copy it. Paste it only into archie's web page, never into a chat.
+3. From the **OAuth2** URL Generator (scope `bot`; permissions View Channels, Send Messages, Read Message History and
+   Add Reactions), add the bot to your server. Turn off **Public Bot**, so nobody else can add it.
+4. On archie's web page, on the bot's card, choose **Give it its own Discord app**, paste the token and **Save token**.
+5. Send the new bot a direct message in Discord.
+
+**Back to the shared archie** on the card undoes it and deletes the stored token. To attach the app again, paste a
+token again.
 
 ## Staying safe
 

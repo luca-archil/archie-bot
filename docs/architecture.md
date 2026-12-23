@@ -232,7 +232,7 @@ interval (e.g. 15 min free, 1 min paid).
   `ARCHIE_GATE_PASSED_IMAGE_ID`. We record each sandbox's image when we create it. An unset value or a new image closes
   them, and a sandbox from an older image has to be replaced first (its disks stay). The release settings accept the
   ids in `GATE_PASSED_IMAGE_IDS` (deploy/archil-plan.js): newest first, the older one kept for rollback, both variables
-  the same one. The live service's environment changes only through the `secrets` action (it resends the full
+  the same one. The live service's environment changes only through the signed `secrets` actions (each resends the full
   environment, and Archil reads never return env, so nothing narrower is safe); `update` sends image and command only.
 
 ### Slack (`apps/gateway`, `apps/worker`, `packages/slack`, step 6)
@@ -240,8 +240,8 @@ interval (e.g. 15 min free, 1 min paid).
 - **In:** Slack sends mentions, direct messages and `/archie` over https. Each request's signature and time are checked.
   Bots' messages, edits and people from other workspaces are ignored. The run is in Postgres before Slack gets its
   answer, in one statement with the event's id, so an event sent again starts nothing and gets the same answer.
-- **Which bot:** the name at the start of the message, else the bot already in that thread, else the person's only bot,
-  else archie asks. People only ever reach their own bots, also in someone else's thread. In a channel, each message needs a mention.
+- **Which bot:** the name at the start of the message, else the bot already in that thread, else (for a new channel
+  message that isn't a reply) the bot they used in that channel in the last ten minutes, else their only bot, else archie asks. People only ever reach their own bots, also in someone else's thread. In a channel, each message needs a mention.
 - **Queue:** the `runs` table. One run at a time per bot, oldest message first, one message per run (they aren't folded
   together yet). At most 20 waiting per person. Workers claim each attempt. If a claim runs out, the bot is
   first confirmed stopped, its next message waiting until then; then the run is closed and the person is told. It may have
