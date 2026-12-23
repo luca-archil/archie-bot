@@ -28,9 +28,9 @@ export const setup = {
     await discordApps.syncProfile(user.id, bot, on === true);
     return { ok: true };
   },
-  'POST /api/bots/discord-app/guests': async (user, { bot, on }, { discordApps }) => {
+  'POST /api/bots/discord-app/permission': async (user, { bot, permission, on }, { discordApps }) => {
     if (!discordApps) throw new Refused('discord_off');
-    await discordApps.guests(user.id, bot, on === true);
+    await discordApps.permit(user.id, bot, permission, on === true);
     return { ok: true };
   },
   // The picture comes as base64 of the file; what is kept is a 512x512 PNG made from it.

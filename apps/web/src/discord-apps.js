@@ -24,6 +24,11 @@ export function appFence(db, { botId, gen }) {
   };
 }
 
+/** What the owner can let a bot do with other people. Each is off until switched on, and has its own routine that checks whose bot it is. */
+const PERMISSIONS = {
+  guests: 'SELECT discord_app_guests($1, $2, $3) AS n', // others in a server may talk to it: replies only (packages/provision/src/guest.js)
+};
+
 /**
  * @param {object} o
  * @param {object} o.db
@@ -122,10 +127,11 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       const { rows: [{ n }] } = await db.query('SELECT discord_app_sync_profile($1, $2, $3) AS n', [userId, botId, !!on]);
       if (!n) throw new Refused('no_such_bot');
     },
-    /** The owner lets, or no longer lets, other people talk to this bot in servers: replies only (packages/provision/src/guest.js). */
-    async guests(userId, botName, on) {
+    /** The owner switches one of the bot's permissions on or off. */
+    async permit(userId, botName, permission, on) {
+      if (!Object.hasOwn(PERMISSIONS, permission)) throw new Refused('no_such_permission');
       const botId = await botOf(userId, botName);
-      const { rows: [{ n }] } = await db.query('SELECT discord_app_guests($1, $2, $3) AS n', [userId, botId, on === true]);
+      const { rows: [{ n }] } = await db.query(PERMISSIONS[permission], [userId, botId, on === true]);
       if (!n) throw new Refused('no_such_bot');
     },
   };

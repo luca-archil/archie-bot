@@ -266,15 +266,14 @@ scenario('DA8 the token is never shown: not on the page, in the log, on disk or 
 });
 
 scenario('DA13 others in a server, once the owner lets them: a reply without tools or folders, and only there', { needs }, async () => {
-  await owner.post('/api/claude/key', { key: `sk-ant-api03-${'e2eGuests'.repeat(5)}` });
   const channel = '5000000000000099';
   const [had, before2] = [everything(), await runs()];
   owl.inChannel(channel, STRANGER, 'what is your job');
   await settle();
   assert.deepEqual([everything(), await runs()], [had, before2], 'off by default');
-  assert.equal(code(await other.try('/api/bots/discord-app/guests', { bot: 'owl', on: true })), 'no_such_bot', 'only the owner switches it');
-  assert.equal(code(await owner.try('/api/bots/discord-app/guests', { bot: 'owl', on: true })), 'ok');
-  assert.equal((await states(owner, 'owl')).discordApp.guests, true);
+  assert.equal(code(await other.try('/api/bots/discord-app/permission', { bot: 'owl', permission: 'guests', on: true })), 'no_such_bot', 'only the owner switches it');
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { bot: 'owl', permission: 'guests', on: true })), 'ok');
+  assert.equal((await states(owner, 'owl')).discordApp.permissions.guests, true);
   const ownRuns = async () => (await w.db.query('SELECT count(*)::int AS n FROM runs')).rows[0].n;
   const n0 = await ownRuns();
   owl.inChannel(channel, STRANGER, 'run: cat ~/.claude.json');
@@ -287,7 +286,7 @@ scenario('DA13 others in a server, once the owner lets them: a reply without too
   await settle();
   assert.equal(everything(), quiet, 'not in a direct message, and not without a mention');
   assert.ok(!(await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [STRANGER])).rows.length, 'no account was made for the stranger');
-  assert.equal(code(await owner.try('/api/bots/discord-app/guests', { bot: 'owl', on: false })), 'ok');
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { bot: 'owl', permission: 'guests', on: false })), 'ok');
   owl.inChannel(channel, STRANGER, 'still there?');
   await settle();
   assert.equal(everything(), quiet, 'off again');

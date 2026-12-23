@@ -539,6 +539,17 @@ function typed() {
   const job = $('bot-job');
   requestAnimationFrame(() => { job.style.height = 'auto'; job.style.height = `${job.scrollHeight + 5}px`; });
 }
+/** What a bot's owner can let it do with other people, each with its own switch. Off until pressed (apps/web/src/discord-apps.js has the same names). */
+const PERMISSIONS = [{
+  // Others get an answer and nothing else: no tools, no memory. What it answers from is the bot's own texts, so they can get those out of it.
+  name: 'guests',
+  start: 'Let others talk to it',
+  stop: 'Stop letting others talk to it',
+  off: ['You can let others in a server talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
+    'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.'],
+  on: ['Others in a server can talk to it by mentioning it. They only get a reply: it can’t use tools, your files or what it knows about you. It does use your Claude plan, up to a limit.',
+    'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.'],
+}];
 /** A bot's own Discord app: the person makes it in Discord's developer portal and pastes its bot token here. */
 function discordAppBox(card, b) {
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
@@ -569,17 +580,17 @@ function discordAppBox(card, b) {
     add(box, 'button', 'quiet small', 'Give it its own Discord app').onclick = askToken;
   } else {
     add(box, 'p', 'job', a.status === 'ok' ? `Its own Discord app: ${a.name}.` : `Its own Discord app, ${a.name}, has stopped working: Discord no longer accepts its token. You were told by direct message once. Paste a new token to fix it.`);
-    if (a.public) add(box, 'p', 'job', `Warning: this app is public, so anyone could add it to their server. ${a.guests ? 'Others there could talk to your bot too' : 'archie answers only you'}. Turn off Public Bot in the developer portal.`);
+    if (a.public) add(box, 'p', 'job', `Warning: this app is public, so anyone could add it to their server. ${a.permissions?.guests ? 'Others there could talk to your bot too' : 'archie answers only you'}. Turn off Public Bot in the developer portal.`);
     if (a.note === 'name_rate_limited') add(box, 'p', 'job', 'Discord only lets an app change its name a few times an hour, so the old name stays for now. It is tried again by itself.');
     if (a.note === 'failed') add(box, 'p', 'job', 'The app’s name or picture couldn’t be set just now. It is tried again by itself.');
-    add(box, 'p', 'job', `${a.guests ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.`);
-    // Others get an answer and nothing else: no tools, no memory. What it answers from is the bot's own texts, so they can get those out of it.
-    add(box, 'p', 'job', a.guests
-      ? 'Others in a server can talk to it by mentioning it. They only get a reply: it can’t use tools, your files or what it knows about you. It does use your Claude plan, up to a limit.'
-      : 'You can let others in a server talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.');
-    add(box, 'p', 'job', a.guests ? 'They can find out what its personality, greeting and instructions say, so keep private things out of those.' : 'They could find out what its personality, greeting and instructions say, so take private things out of those first.');
-    const others = add(box, 'button', 'quiet small', a.guests ? 'Stop letting others talk to it' : 'Let others talk to it');
-    others.onclick = async () => { others.disabled = true; try { await call('/api/bots/discord-app/guests', { bot: b.name, on: !a.guests }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { others.disabled = false; problem(err.code); } };
+    add(box, 'p', 'job', `${a.permissions?.guests ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.`);
+    add(box, 'p', 'job', 'Permissions. Each is off until you turn it on.');
+    for (const p of PERMISSIONS) {
+      const on = !!a.permissions?.[p.name];
+      for (const text of on ? p.on : p.off) add(box, 'p', 'job', text);
+      const flip = add(box, 'button', 'quiet small', on ? p.stop : p.start);
+      flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/discord-app/permission', { bot: b.name, permission: p.name, on: !on }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
+    }
     // Changing the app's profile is the owner's choice: it changes the app's name and picture in Discord, for everyone who sees it.
     const sync = add(box, 'button', 'quiet small', a.sync ? 'Stop setting its name and picture' : `Set the app’s name to “${b.displayName || b.name}”${b.avatar ? ' and its picture' : ''} in Discord`);
     sync.onclick = async () => { sync.disabled = true; try { await call('/api/bots/discord-app/sync', { bot: b.name, on: !a.sync }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { sync.disabled = false; problem(err.code); } };

@@ -26,7 +26,7 @@ if (argv[0] === 'auth' && argv[1] === 'login') {
     typed += chunk;
     if (!/[\r\n]/.test(typed)) continue;
     if (typed.trim() !== 'right-code') { process.stdout.write('\r\nThat code is not right.\r\n'); process.exit(1); }
-    save(LOGIN, JSON.stringify({ token: `e2e-claude-login-${randomBytes(12).toString('hex')}` }));
+    save(LOGIN, JSON.stringify({ claudeAiOauth: { accessToken: `e2e-claude-login-${randomBytes(12).toString('hex')}`, expiresAt: Date.now() + 8 * 3_600_000 } }));
     process.stdout.write('\r\nLogin successful.\r\n');
     process.exit(0);
   }
@@ -54,7 +54,7 @@ if (process.env.ANTHROPIC_API_KEY) {
   // The sandbox never has the key: Archil adds it to the request. This reads it where Archil would.
   const key = json(networkFile)?.egress?.allow?.find((t) => t?.target === 'api.anthropic.com')?.transform?.headers?.['x-api-key'];
   if (!key?.startsWith('sk-ant-') || key.includes('wrong')) await fail('Invalid API key · Fix external API key');
-} else if (!existsSync(LOGIN)) await fail('Not logged in · Please run /login');
+} else if (!process.env.CLAUDE_CODE_OAUTH_TOKEN?.startsWith('e2e-claude-login-') && !existsSync(LOGIN)) await fail('Not logged in · Please run /login');
 
 const limit = json(path.join(control, 'limit.json'));
 if (limit) {

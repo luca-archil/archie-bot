@@ -1,6 +1,6 @@
 // A local stand-in for the Messages API, for driving the real Claude Code binary in tests without a login
 // or a real model: point it here with ANTHROPIC_BASE_URL and a dummy ANTHROPIC_API_KEY.
-//   startMockApi(script) -> { url, requests, toolResults, close }
+//   startMockApi(script) -> { url, requests, auth, toolResults, close }
 // `script` is a list of turns; each is either { tool: name, input } (a tool call) or { text } (the end).
 // The turn played is the number of assistant messages already in the request. Requests without tools
 // (side requests such as titles) get a short text reply. Every tool_result the binary sends back is
@@ -9,6 +9,7 @@ import http from 'node:http';
 
 export function startMockApi(script) {
   const requests = [];
+  const auth = []; // the authorization header of each request
   const toolResults = [];
   const server = http.createServer((req, res) => {
     let body = '';
@@ -21,6 +22,7 @@ export function startMockApi(script) {
         return;
       }
       const r = JSON.parse(body || '{}');
+      auth.push(req.headers.authorization);
       requests.push({ url, tools: (r.tools ?? []).length, messages: (r.messages ?? []).length, body: r });
       for (const m of r.messages ?? []) {
         if (!Array.isArray(m.content)) continue;
@@ -61,7 +63,7 @@ export function startMockApi(script) {
   });
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
-      resolve({ url: `http://127.0.0.1:${server.address().port}`, requests, toolResults, close: () => new Promise((r) => server.close(r)) });
+      resolve({ url: `http://127.0.0.1:${server.address().port}`, requests, auth, toolResults, close: () => new Promise((r) => server.close(r)) });
     });
   });
 }

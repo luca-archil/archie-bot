@@ -167,8 +167,8 @@ archie. Ask private things in a direct message.
 **Letting others talk to it.** Choose **Let others talk to it** on the bot's card. Anybody in a server the bot is in can then
 mention it and get a reply. They only get a reply: the bot can't use tools, your files or what it knows about you, and it
 doesn't answer them in direct messages. Each person can write 5 times in 10 minutes, and your bots answer others at most
-100 times a day; beyond that it stays silent. The replies use your Claude account. People can get the bot to tell them its
-personality, greeting and instructions, so keep private things out of those. **Stop letting others talk to it** ends it at once.
+100 times a day; beyond that it stays silent. The replies use your Claude account. The bot is told to keep its
+personality and instructions to itself, but people may still get them out of it, so keep private things out of those. **Stop letting others talk to it** ends it at once.
 
 The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
 
