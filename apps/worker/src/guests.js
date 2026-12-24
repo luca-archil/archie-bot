@@ -45,8 +45,12 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
         [g.bot_id, g.gen, g.id, g.reply_to.channelId, g.reply_to.threadId, g.guests_rev, g.reply_to.via ?? null])).reverse();
       const people = [...new Set([...earlier.map((e) => e.guest), g.guest])];
       const who = (id) => `person ${people.indexOf(id) + 1}`;
+      const before = earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer }));
+      // They reply to something the bot said when it joined in, or to its owner: that isn't in this table, and everybody there can read it.
+      const { answered } = g.reply_to;
+      if (answered && !earlier.some((e) => e.answer?.trim() === answered)) before.push({ answer: answered });
       const out = await provisioner.guestReply(g.user_id, g.bot_id, {
-        id: g.id, bot, earlier: earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer })), message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
+        id: g.id, bot, earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
       });
       await stop?.();
       stop = null;

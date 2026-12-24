@@ -3,13 +3,14 @@
 // read once, right before Claude is asked. Nothing of it is kept or logged, and neither is what the bot said.
 import { randomUUID } from 'node:crypto';
 import { dbError } from '@archie/db';
+import { UNASKED } from '@archie/discord';
 
 const MAX_WORDS = 1800; // one message
 /** Where the owner's switch is, by the service the people were heard in. */
 const SWITCH = { discord: ['bot_discord_apps', 'a.joins'], slack: ['bot_slack_apps', 'a.channels AND a.joins'] };
 const STALE = "interval '5 minutes'"; // the conversation has moved on
 /** Under everything it says unasked, so that people know it reads along and whose doing it is. */
-export const UNASKED = 'Nobody asked me: my owner lets me read along here and join in. They can turn that off.';
+export { UNASKED };
 
 /** @param {object} o   as for createGuests */
 export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log }) {
