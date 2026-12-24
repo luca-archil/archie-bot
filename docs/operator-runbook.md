@@ -118,7 +118,8 @@ SETTINGS are the private settings of the last release, RECORD the live record, a
 release, both outside any checkout. Run it from a checkout of main with its packages installed. It takes as long as CI
 does; if it stops, run the same command again and it goes on with the same release. `--set` changes a release setting and
 raises the file's revision. If SETTINGS repeat that setting with the live value (the sandbox image ids, for instance), the
-new `settings.json` gets the new value too; your own file is not changed.
+new `settings.json` gets the new value too; your own file is not changed. Any other difference, also
+for a setting that live does not have yet, still stops with `RELEASE_SETTINGS_MISMATCH`: change SETTINGS yourself.
 
 It makes the release branch from main with the live release settings, waits until `test`, `e2e`, `image` and `publish`
 have passed on that commit, takes the image's digest from the registry, and writes `settings.json` with only the image
