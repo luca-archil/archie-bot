@@ -1,7 +1,7 @@
 // A bot's own Slack app: its table and the routines that write it. The two tokens are one entry in the vault that also has the Discord ones,
 // on record in the same list (discord_secrets) under slack/<owner>/<bot>/<app>/<generation>, so an account's deletion closes, deletes
 // and waits for them like the others. Generations come from the same sequence, which never gives a number twice.
-// No program writes the table itself. Migration 0032 is built from this text, and a test keeps them equal.
+// No program writes the table itself. Migrations 0032 and 0033 are built from this text, and a test keeps them equal.
 
 const REF = (t) => `'slack/' || ${t}.user_id || '/' || ${t}.bot_id || '/' || ${t}.app_id || '/' || ${t}.version`;
 
@@ -12,10 +12,11 @@ export const SLACK_APP_ROUTINES = Object.freeze({
   'slack_secret_reserve(uuid, uuid, text, integer)': ['web'],
   'slack_app_attach(uuid, uuid, text, text, text, text, integer)': ['web'],
   'slack_app_mark_broken(uuid, integer)': ['gateway'],
+  'slack_app_channels(uuid, uuid, integer, boolean)': ['web'], // migration 0033
 });
 
 /** What the gateway reads of it, by name. */
-export const SLACK_APP_READS = Object.freeze(['bot_id', 'user_id', 'app_id', 'team_id', 'bot_user_id', 'version', 'status']);
+export const SLACK_APP_READS = Object.freeze(['bot_id', 'user_id', 'app_id', 'team_id', 'bot_user_id', 'version', 'status', 'channels']);
 
 export function slackAppTablesSql() {
   return `-- status: ok; broken: Slack no longer takes a token; disabled: unlinked, its tokens are deleted next and then the row.
@@ -141,6 +142,30 @@ BEGIN
   PERFORM slack_apps_drop(p_user, NULL);
   RETURN true;
 END
+$f$;
+`;
+}
+
+/** Migration 0033. */
+export function slackChannelsSql() {
+  return `-- The owner's switch: whether the bot answers them where they mention it in a channel. Off unless they turn it on, whatever the app was given in Slack,
+-- and off again with another app, another workspace or an unlink.
+ALTER TABLE bot_slack_apps ADD COLUMN channels boolean NOT NULL DEFAULT false;
+CREATE FUNCTION channels_reset() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
+BEGIN
+  IF NEW.app_id <> OLD.app_id OR NEW.team_id <> OLD.team_id OR NEW.status = 'disabled' OR OLD.status = 'disabled' THEN NEW.channels := false; END IF;
+  RETURN NEW;
+END
+$f$;
+REVOKE ALL ON FUNCTION channels_reset() FROM PUBLIC;
+CREATE TRIGGER channels_reset BEFORE UPDATE ON bot_slack_apps FOR EACH ROW EXECUTE FUNCTION channels_reset();
+
+-- p_on: answering mentions in channels. p_gen: the installation the owner was looking at.
+CREATE FUNCTION slack_app_channels(p_user uuid, p_bot uuid, p_gen integer, p_on boolean) RETURNS integer LANGUAGE sql SECURITY DEFINER AS $f$
+  WITH changed AS (
+    UPDATE bot_slack_apps SET channels = p_on, updated_at = now()
+     WHERE bot_id = p_bot AND user_id = p_user AND version = p_gen AND status <> 'disabled' RETURNING 1)
+  SELECT count(*)::int FROM changed;
 $f$;
 `;
 }

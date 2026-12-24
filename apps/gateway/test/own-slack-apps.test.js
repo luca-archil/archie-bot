@@ -41,6 +41,8 @@ async function world(t, { routed = false } = {}) {
   return w;
 }
 
+const switchOn = async (w, on) => assert.equal((await asService(db, 'web').query('SELECT slack_app_channels($1, $2, 1, $3) AS n', [w.user.id, w.bot.id, on])).rows[0].n, 1);
+
 test('own Slack app: connected once, hears only its owner, and closes when it is unlinked', async (t) => {
   const w = await world(t);
   await w.m.tick();
@@ -61,17 +63,34 @@ test('own Slack app: connected once, hears only its owner, and closes when it is
   assert.equal(w.dms.length, 0);
 });
 
-test('own Slack app: an owner who has to sign in gets the link in their own messages with that bot, and a mention in a channel gets nothing', async (t) => {
+test('own Slack app: an owner who has to sign in gets the link in their own messages with that bot, never in the channel they mentioned it in', async (t) => {
   const w = await world(t, { routed: true });
   await w.m.tick();
   await until(() => w.socket.connections() === 1, 'connected');
   const links = () => w.slack.messages.filter((m) => /https:\/\/archie\.example\//.test(m.text));
   w.socket.deliver(w.slack.dmFrom(w.me, 'hello'));
   await until(() => links().length === 1, 'the first link');
+  await switchOn(w, true);
   w.socket.deliver(w.slack.mention(w.me, 'hello'));
-  await until(() => !w.socket.pending.size, 'given back');
-  assert.deepEqual([links().length, links()[0].channel.startsWith('D'), w.slack.messages.length], [1, true, 1]);
+  await until(() => links().length === 2, 'the second link');
+  assert.ok(links().every((m) => m.channel.startsWith('D')));
   assert.equal(w.dms.length, 0, 'not through the shared archie');
+});
+
+test('own Slack app: a mention in a channel counts only while its owner has channels switched on, for that installation, and only from them', async (t) => {
+  const w = await world(t);
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  const mention = async (who, text) => { w.socket.deliver(w.slack.mention(who, text)); await until(() => !w.socket.pending.size, `given back: ${text}`); };
+  await mention(w.me, 'off');
+  assert.equal(w.heard.length, 0, 'off at first');
+  await switchOn(w, true);
+  await mention('USTRANGER', 'let me in');
+  await mention(w.me, 'on');
+  assert.deepEqual(w.heard.map((m) => [m.text, m.private]), [['on', false]], 'at once, on the connection there is');
+  await switchOn(w, false);
+  await mention(w.me, 'off again');
+  assert.equal(w.heard.length, 1);
 });
 
 test('own Slack app: new tokens replace the connection', async (t) => {

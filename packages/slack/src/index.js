@@ -208,6 +208,9 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   }
 
   let toldRead = false;
+  /** An own app reads a channel only while its owner has channels switched on. Asked before every request for one, retries too, and when it has answered. */
+  const mayRead = async () => { if (own && await own.channels?.() !== true) throw new Error('channels are switched off'); };
+  const reading = (o) => ({ ...o, check: async () => { await o?.check?.(); await mayRead(); } });
   /** A name as people chose it, without what could make it look like another label. */
   const nameOf = (s) => (typeof s === 'string' ? s.replace(/[[\]<>,:\s]+/g, ' ').trim().slice(0, 60) : '');
   /**
@@ -220,16 +223,18 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const at = react?.messageId;
     if (!at || react.channelId !== channelId || !/^[CG][A-Z0-9]+$/.test(channelId ?? '')) return null;
     const inThread = !!threadId && threadId !== at;
+    const r = reading(o);
     let got;
     try {
       got = inThread
-        ? (await call('conversations.replies', { channel: channelId, ts: threadId, latest: at, inclusive: false, limit: 1000 }, o)).messages ?? []
-        : ((await call('conversations.history', { channel: channelId, latest: at, inclusive: false, limit: RECENT }, o)).messages ?? []).reverse();
+        ? (await call('conversations.replies', { channel: channelId, ts: threadId, latest: at, inclusive: false, limit: 1000 }, r)).messages ?? []
+        : ((await call('conversations.history', { channel: channelId, latest: at, inclusive: false, limit: RECENT }, r)).messages ?? []).reverse();
     } catch (err) {
       if (err.needed && !toldRead) { toldRead = true; log?.('slack install', { reads: 'no', needed: err.needed }); } // the scope's name, nothing else
       throw err;
     }
-    await own?.fence(); // unlinked while Slack answered: nothing of it is used
+    await own?.fence(); // unlinked, or channels switched off, while Slack answered: nothing of it is used
+    await mayRead();
     // Slack's ts is always seconds.micros with ten digits before the dot, so strings sort like times.
     const mine = (m) => !!own && (m.user === own.botUserId || m.app_id === appId);
     const said = got.filter((m) => typeof m?.ts === 'string' && m.ts < at && (!m.subtype || ['bot_message', 'file_share', 'thread_broadcast'].includes(m.subtype)));
@@ -237,7 +242,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     // People's names, with users:read; without it, or if Slack won't say, only their id. Asked for this read only, not kept.
     const ids = [...new Set(kept.filter((m) => m.user && !m.bot_id && !mine(m) && /^[UW][A-Z0-9]+$/.test(m.user)).map((m) => m.user))];
     const names = new Map(await Promise.all(ids.map(async (id) => {
-      const u = await call('users.info', { user: id }, o).then((a) => a.user, () => null);
+      const u = await call('users.info', { user: id }, r).then((a) => a.user, () => null);
       return [id, nameOf(u?.profile?.display_name || u?.profile?.real_name || u?.real_name || u?.name)];
     })));
     const lines = [];
@@ -259,10 +264,11 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     ].join('\n');
   }
 
-  /** Right before Claude is given what recent() read: throws if the app was unlinked, or may not read that channel any more. */
+  /** Right before Claude is given what recent() read: throws if the app was unlinked, channels were switched off, or it may not read that channel any more. */
   async function current({ channelId }, o) {
-    await call('conversations.history', { channel: channelId, limit: 1 }, o);
+    await call('conversations.history', { channel: channelId, limit: 1 }, reading(o));
     await own.fence();
+    await mayRead();
   }
 
   /** What a person said, as archie knows it; null: nothing to do. */
@@ -271,7 +277,6 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (body?.type !== 'event_callback' || body.api_app_id !== appId || body.team_id !== teamId || !e || !body.event_id) return null;
     // People's own new messages only: no bots (us included), edits, joins or other changes.
     const dm = e.type === 'message' && e.channel_type === 'im';
-    if (own && !dm) return null; // direct messages only, whatever the app was given in Slack; channels are not switched on
     if ((!dm && e.type !== 'app_mention') || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
     // Someone from another company in a shared channel isn't a member of this workspace.
     if ([e.user_team, e.source_team, e.team].some((t) => t && t !== teamId)) return null;
@@ -279,6 +284,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       // Its owner only. Asked first, so that nobody else can make it call Slack.
       try { await own.fence(); } catch (err) { if (err.fenced) return null; throw err; } // not knowing isn't over: it is tried again
       if (![true, 'owner'].includes(await own.hears?.(e.user))) return null;
+      // In a channel only once its owner switched that on in archie: what the app was given in Slack decides nothing.
+      if (!dm && await own.channels?.() !== true) return null;
     }
     const self = own?.botUserId ?? (body.authorizations ?? []).find((a) => a?.is_bot)?.user_id;
     const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');

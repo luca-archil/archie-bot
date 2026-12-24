@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { migrateUp } from '@archie/db';
-import { openTestDb } from './helpers.js';
+import { asService, openTestDb } from './helpers.js';
 
 async function start(t) {
   const db = await openTestDb();
@@ -82,4 +82,28 @@ test('own Slack app: broken counts once, and only for the installation that is t
   await attach(me, gen);
   const call = async (name, g) => (await db.query(`SELECT * FROM ${name}($1, $2)`, [me.bot, g])).rows.length;
   assert.deepEqual([await call('slack_app_mark_broken', gen - 1), await call('slack_app_mark_broken', gen), await call('slack_app_mark_broken', gen)], [0, 1, 0]);
+});
+
+test('own Slack app: only its owner switches channels on, for the installation they saw; it stays for new tokens and is off after another app, workspace or unlink', async (t) => {
+  const { db, me, person, reserve, attach, app } = await start(t);
+  const other = await person('T1', 'U8');
+  const flip = async (on, { user = me.user, gen, as = 'web' } = {}) => (await asService(db, as).query('SELECT slack_app_channels($1, $2, $3, $4) AS n', [user, me.bot, gen, on])).rows[0].n;
+  const save = async (name, unlinks) => { const { gen } = await reserve(me, name, unlinks); assert.equal(await attach(me, gen, name), 1); return gen; };
+  const one = await save('A1');
+  assert.equal((await app(me)).channels, false, 'off at first');
+  assert.deepEqual([await flip(true, { user: other.user, gen: one }), await flip(true, { gen: one - 1 }), (await app(me)).channels], [0, 0, false]);
+  for (const as of ['gateway', 'worker']) await assert.rejects(flip(true, { gen: one, as }), { code: '42501' });
+  assert.equal(await flip(true, { gen: one }), 1);
+  const two = await save('A1');
+  assert.equal((await app(me)).channels, true, 'new tokens for the same app');
+  const three = await save('A2');
+  assert.equal((await app(me)).channels, false, 'another app');
+  assert.equal(await flip(true, { gen: two }), 0);
+  assert.equal(await flip(true, { gen: three }), 1);
+  await db.query("UPDATE bot_slack_apps SET team_id = 'T9' WHERE bot_id = $1", [me.bot]);
+  assert.equal((await app(me)).channels, false, 'another workspace');
+  assert.equal(await flip(true, { gen: three }), 1);
+  await db.query('SELECT slack_bot_unlink($1, $2)', [me.user, me.bot]);
+  assert.equal((await app(me)).channels, false, 'unlinked');
+  assert.equal(await flip(true, { gen: (await app(me)).version }), 0);
 });

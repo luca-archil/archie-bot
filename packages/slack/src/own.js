@@ -2,7 +2,8 @@
 // in Slack; archie never holds anything that could make or change one.
 import { greeting, hopeless } from './live.js';
 
-/** All an own app needs. It is for direct messages only, so it asks for nothing in channels. */
+/** All an own app needs. The app the link makes is for direct messages only and asks for nothing in channels: an owner who wants it
+ * to answer there adds app_mentions:read and the event app_mention in Slack themselves, and switches channels on in archie. */
 export const OWN_SCOPES = Object.freeze(['chat:write', 'chat:write.customize', 'im:history', 'im:write', 'reactions:write', 'users:read']);
 export const OWN_EVENTS = Object.freeze(['app_uninstalled', 'message.im', 'tokens_revoked']);
 

@@ -10,6 +10,11 @@ import { Refused } from './onboarding.js';
 /** Which table holds the own apps of a chat service. */
 const TABLES = { discord: 'bot_discord_apps', slack: 'bot_slack_apps' };
 
+/** Whether the owner of a bot with its own Slack app has channels switched on, for this installation. Asked each time, so off is off at once. */
+export function appChannels(db, { botId, gen }) {
+  return async () => (await db.query("SELECT 1 FROM bot_slack_apps WHERE bot_id = $1 AND version = $2 AND status = 'ok' AND channels", [botId, gen])).rows.length === 1;
+}
+
 /**
  * Asks, at the moment something is sent for an app (every request and retry, the live connection, every message
  * taken in), whether its generation is still the current one. Nothing is remembered but a "no": that is for good.
@@ -76,6 +81,9 @@ export function createAppSaver({ db, vault, sweep, log }) {
     await sweep(userId).catch((err) => log('own app token sweep failed', dbError(err))); // the one this replaced
   };
 }
+
+/** Could this name an installation: a bot's id and a generation? */
+export const isInstallation = (id, version) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) && Number.isInteger(version) && version >= 0 && version <= 2 ** 31 - 1;
 
 /** What the owner can let a bot do with other people. Each is off until switched on, and has its own routine that checks whose bot it is. */
 const PERMISSIONS = {
@@ -158,7 +166,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
      */
     async permit(userId, { id, version }, permission, on) {
       if (!Object.hasOwn(PERMISSIONS, permission)) throw new Refused('no_such_permission');
-      if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || !Number.isInteger(version) || version < 0 || version > 2 ** 31 - 1) throw new Refused('changed');
+      if (!isInstallation(id, version)) throw new Refused('changed');
       const { rows: [{ n }] } = await db.query(PERMISSIONS[permission], [userId, id, version, on === true]);
       if (!n) throw new Refused('changed');
     },
