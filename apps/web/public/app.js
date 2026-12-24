@@ -34,6 +34,7 @@ const PROBLEMS = {
   image_too_big: 'That picture is too big: at most 1 MB, and not larger than about 4000 by 4000 pixels.',
   bad_field: 'That can’t be changed.',
   no_such_bot: 'You don’t have that bot any more.',
+  tool_not_connected: 'That tool isn’t connected to this bot any more. Connect it first.',
   bad_token: 'Discord doesn’t accept that token. Copy the bot token again (Bot tab, Reset Token) and paste it whole.',
   discord_unreachable: 'Couldn’t reach Discord just now. Try again in a minute.',
   discord_off: 'Own Discord apps aren’t switched on here yet.',
@@ -754,6 +755,15 @@ const GUEST_TOOLS = [{
   stop: 'Stop searching the web for others',
   off: 'It can’t look anything up for others. You can let it search the web when their question needs it. That would use more of your Claude plan for each answer, and with an API key Anthropic also charges for each search.',
   on: 'It can search the web when others ask it something. That uses more of your Claude plan for each answer, and with an API key Anthropic also charges for each search.',
+  note: 'It is told to keep its instructions out of its searches, but people may still talk it into it, so keep private things out of those.',
+}, {
+  name: 'linear',
+  connected: true, // a tool of the owner's own: only offered while it is connected to this bot
+  start: 'Let it use Linear for others',
+  stop: 'Stop using Linear for others',
+  off: 'It can’t use your Linear for others. You can let it ask you: when somebody’s question needs Linear, archie sends you the exact request, and nothing happens unless you press Allow.',
+  on: 'When somebody’s question needs Linear, archie sends you the exact request with Allow and Decline buttons. You have 4 minutes to answer. Without a yes, it answers without Linear.',
+  note: 'What Linear sends back can end up in its answer, where everybody in that channel can read it. Allow only what they may see. With this on, it doesn’t search the web for others, so nothing from Linear ends up in a search. While it waits for you, your bots don’t answer anybody else’s messages.',
 }];
 function guestToolsBox(card, b) {
   if (!b.discordApp?.permissions?.guests && !(b.slackApp?.permissions?.channels && b.slackApp.permissions.guests)) return;
@@ -762,8 +772,9 @@ function guestToolsBox(card, b) {
   add(box, 'p', 'job', 'What others can use through it, on Discord and Slack. Each is off until you turn it on.');
   for (const t of GUEST_TOOLS) {
     const on = !!b.guestTools?.includes(t.name);
+    if (t.connected && !on && !b.guestToolsConnected?.includes(t.name)) continue;
     add(box, 'p', 'job', on ? t.on : t.off);
-    add(box, 'p', 'job', 'It is told to keep its instructions out of its searches, but people may still talk it into it, so keep private things out of those.');
+    add(box, 'p', 'job', t.note);
     const flip = add(box, 'button', 'quiet small', on ? t.stop : t.start);
     flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/guest-tool', { id: b.id, tool: t.name, on: !on }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
   }

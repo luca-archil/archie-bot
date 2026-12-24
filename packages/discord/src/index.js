@@ -151,6 +151,10 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     }
     return channels.get(channelId);
   }
+  const linkTo = async ({ react }) => {
+    const { guild_id: server } = react ? await call('GET', `/channels/${id(react.channelId)}`) : {};
+    return server ? `https://discord.com/channels/${id(server)}/${id(react.channelId)}/${id(react.messageId)}` : null;
+  };
   const place = (m, parent) => (parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: m.id });
   /** People are talking where the bot is, and not to a bot. Only where: Discord leaves the words out, and nothing here looks for them. */
   async function overheard(m) {
@@ -296,7 +300,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     appId,
     paths: own ? [] : ['/discord/interactions'],
     via,
-    ...(own ? { recent, current, listenIn, fence: own.fence } : {}), // the shared archie reads no channel: it has no switch for each bot
+    ...(own ? { recent, current, listenIn, linkTo, fence: own.fence } : {}), // the shared archie reads no channel: it has no switch for each bot
 
     /** Commands and presses. Throws NotFromDiscord unless Discord signed it for our app, recently. */
     async receive({ headers, raw }) {

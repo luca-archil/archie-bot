@@ -1202,6 +1202,7 @@ test('with the relay on, a run can be given grants only for itself, under the cl
   const grants = {
     mint: async (o) => { asked.push(o); return asked.length === 1 ? { token: 'one', grantId: 'g' } : undefined; },
     revokeRun: async (...a) => { asked.push(a); },
+    endDead: async () => {},
   };
   const provisioner = Object.assign(Object.create(w.provisioner), { runBot: async (user, bot, { grants: own, ...o }) => {
     given = [await own.mint('conn-1'), await own.mint('conn-2')];

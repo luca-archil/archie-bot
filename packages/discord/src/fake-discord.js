@@ -12,7 +12,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const messages = []; // { channel, id, text, flags, pings, buttons, edits, answers? }
   const calls = [];
-  const channels = new Map([['300', { id: '300', type: 0 }]]);
+  const channels = new Map([['300', { id: '300', type: 0, guild_id: '400' }]]);
   const commands = new Map();
   const sessions = new Map(); // id -> { seq, sent: [event], ws }
   const seen = []; // what was said on the live connection: [op, d]

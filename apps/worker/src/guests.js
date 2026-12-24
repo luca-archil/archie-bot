@@ -2,7 +2,7 @@
 // no run, no thread, no session, no steps and none of the owner's notices. Each message gets one answer made without tools, but those the owner lets others use (bots.guest_tools)
 // (provisioner.guestReply), or nothing: whatever goes wrong, nobody else is told about the owner's sign-in, plan or machine.
 import { randomUUID } from 'node:crypto';
-import { dbError, whyOf } from '@archie/db';
+import { dbError, GUEST_TOOL_HOSTS, whyOf } from '@archie/db';
 
 const MAX_ANSWER = 1800; // one message
 const EARLIER = 4; // earlier messages of the same conversation that go with a new one, with their answers
@@ -10,15 +10,19 @@ const EARLIER = 4; // earlier messages of the same conversation that go with a n
 const SWITCH = { discord: ['bot_discord_apps', 'a.guests'], slack: ['bot_slack_apps', 'a.channels AND a.guests'] };
 const STALE = "interval '5 minutes'"; // nobody waits for longer in a channel
 
+/** Was the owner asked about a tool of their own for this answer? Then what it says may come from there. */
+const ASKED = 'EXISTS (SELECT 1 FROM tool_approvals t WHERE t.guest_id = guest_messages.id)';
+
 /**
  * @param {object} o
  * @param {(sql: string, params?: unknown[]) => Promise<object[]>} o.rows
  * @param {object} o.provisioner
  * @param {(to: object) => Promise<object|undefined>} o.surfaceOf   own-surfaces.js
  * @param {(userId: string) => Promise<boolean>} o.invited   may the owner still use archie?
+ * @param {ReturnType<typeof import('@archie/connectors').createGrants>|null} [o.grants]   for a tool of the owner's own (linear), which others only reach through the relay. null: it is off, and so are those
  * @param {string} o.LEASE   until when a claim taken now holds, in SQL
  */
-export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log }) {
+export function createGuests({ rows, provisioner, surfaceOf, invited, grants = null, LEASE, log }) {
   /** The bot, only while its owner lets others talk to it, through the installation the message came in by, and since then without a break. */
   const botOf = async (g) => {
     const [table, on] = SWITCH[g.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
@@ -41,11 +45,12 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
       const { toolsRev, ...bot } = await botOf(g) ?? {};
       const surface = bot.name && await surfaceOf(g.reply_to);
       if (!surface) { status = 'dropped'; return; }
+      if (!grants) bot.tools = bot.tools.filter((t) => !Object.hasOwn(GUEST_TOOL_HOSTS, t));
       if (bot.tools.length) g.toolsRev = toolsRev;
       stop = await surface.working?.(g.reply_to, { check, last: check }).catch(() => null);
       // Only what others wrote to this bot in this same conversation, and what it answered them there.
       const earlier = (await rows(
-        `SELECT guest, text, answer FROM guest_messages WHERE bot_id = $1 AND gen = $2 AND guests_rev = $6 AND status = 'done' AND id <> $3 AND created_at > now() - interval '1 hour'
+        `SELECT guest, text, answer, ${ASKED} AS private FROM guest_messages WHERE bot_id = $1 AND gen = $2 AND guests_rev = $6 AND status = 'done' AND id <> $3 AND created_at > now() - interval '1 hour'
            AND reply_to->>'channelId' = $4 AND reply_to->>'threadId' = $5 AND reply_to->>'via' IS NOT DISTINCT FROM $7 ORDER BY created_at DESC LIMIT ${EARLIER}`,
         [g.bot_id, g.gen, g.id, g.reply_to.channelId, g.reply_to.threadId, g.guests_rev, g.reply_to.via ?? null])).reverse();
       // Slack sends nothing of the thread with a message, so what the bot said there is looked up. Without it they still get an answer.
@@ -54,12 +59,20 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
       if (words) g.reply_to.answered = words;
       const people = [...new Set([...earlier.map((e) => e.guest), g.guest])];
       const who = (id) => `person ${people.indexOf(id) + 1}`;
-      const before = earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer }));
+      const before = earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer, ...(e.private && { private: true }) }));
       // They reply to something the bot said when it joined in, or to its owner: that isn't in this table, and everybody there can read it.
       const { answered } = g.reply_to;
-      if (answered && !earlier.some((e) => e.answer?.trim() === answered)) before.push({ answer: answered });
+      if (answered && !earlier.some((e) => e.answer?.trim() === answered)) {
+        const [linear] = bot.tools.includes('web_search') ? await rows(`SELECT 1 FROM guest_messages WHERE bot_id = $1 AND btrim(answer) = $2 AND ${ASKED}`, [g.bot_id, answered.trim()]) : [];
+        before.push({ answer: answered, ...(linear && { private: true }) });
+      }
       const out = await provisioner.guestReply(g.user_id, g.bot_id, {
         id: g.id, bot, earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
+        ...(grants && { grants: {
+          mint: async (connectionId) => (await grants.mintForGuest({ userId: g.user_id, botId: g.bot_id, guestId: g.id, connectionId, claimId: claim.id, rev: toolsRev }))?.token ?? null,
+          revoke: () => grants.revokeGuest(g.id, claim.id),
+          waited: () => grants.guestWaitedMs(g.id, claim.id),
+        } }),
       });
       await stop?.();
       stop = null;

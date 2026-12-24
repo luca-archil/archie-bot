@@ -51,5 +51,5 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   const relay = vault && relayOn ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), log }) : null;
   // Only the process that serves the relay ends what was waiting on it: the worker starting again must not end approvals the web process is still holding.
   if (relay && serves) await approvals.endAll();
-  return { vault, discordVault, provisioner, connections, discordApps, slackApps, grants, relay, onboarding: createOnboarding({ db, provisioner, vault, log }) };
+  return { vault, discordVault, provisioner, connections, discordApps, slackApps, grants, relay, onboarding: createOnboarding({ db, provisioner, vault, log, relay: !!relay && !!relayUrl }) };
 }

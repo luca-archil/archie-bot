@@ -90,7 +90,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const sayWhile = async (may, send) => { if (await may()) await send({ check: async () => { if (!await may()) throw new NotInvited(); } }); };
   const sayTo = (run, send) => sayWhile(() => hears(run), send);
   const botsOn = !!provisioner?.approved && Object.keys(surfaces).length > 0;
-  const steps = makers.map((make) => make({ db, surfaces, origin, log, allowed, watchAllowed, provisioner, profileWrites }));
+  const steps = makers.map((make) => make({ db, surfaces, surfaceOf, origin, log, allowed, watchAllowed, provisioner, profileWrites }));
   /** Each step's part, in turn. A hold ends it: the run isn't for the steps after that yet. */
   async function each(part, ...args) {
     for (const step of steps) {
@@ -102,7 +102,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     return null;
   }
   const others = { rows, provisioner, surfaceOf, invited: (userId) => isInvited(db, userId, allowed), LEASE, log };
-  const [guests, joins] = [createGuests(others), createJoins(others)];
+  const [guests, joins] = [createGuests({ ...others, grants }), createJoins(others)];
   const busy = new Set();
   let running = false;
   let timer = null;
@@ -457,8 +457,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   async function sweep() {
     if (Date.now() < sweepAt) return;
     sweepAt = Date.now() + retryMs;
-    // Grants of runs that are over, were put back or lost their claim already fail every check; this only marks them.
-    if (grants) await rows("UPDATE relay_grants g SET revoked_at = now() WHERE g.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now())").catch(() => {});
+    // Grants of what is over already fail every check; this only marks them.
+    if (grants) await grants.endDead().catch(() => {});
     if (grants) await rows("DELETE FROM relay_grants WHERE (expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day')").catch(() => {}); // history goes after a day (grants.sweep does the same)
     if (cleaning?.due() && !pass && busy.size < slots) {
       const p = cleaning.pass().catch((err) => log('old tool access: not finished yet', dbError(err))).finally(() => { pass = null; busy.delete(p); });

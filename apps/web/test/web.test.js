@@ -1135,6 +1135,30 @@ test('bots: what others may use through one is off until its owner turns it on, 
   assert.deepEqual((await db.query('SELECT guest_tools FROM bots WHERE id = $1', [id])).rows, [{ guest_tools: [] }]);
 });
 
+test('bots: Linear can be turned on for others only while the relay is on and Linear is connected to that bot; off always works', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  for (const name of ['a', 'b']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, me)).status, 200);
+  const [{ id }, { id: other }] = (await w.state(me)).bots;
+  const { rows: [{ user_id: userId }] } = await db.query('SELECT user_id FROM bots WHERE id = $1', [id]);
+  const { rows: [{ id: linear }] } = await db.query("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'linear', 'mcp:linear', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'none', 'active') RETURNING id", [userId]);
+  await db.query('INSERT INTO bot_connections (bot_id, connection_id, user_id) VALUES ($1, $2, $3)', [id, linear, userId]);
+  const [off, on] = [false, true].map((relay) => createOnboarding({ db, provisioner: w.provisioner, vault: null, relay }));
+  const can = async (o) => (await o.state(userId)).bots.map((b) => b.guestToolsConnected);
+  assert.deepEqual([await can(off), await can(on)], [[undefined, undefined], [['linear'], undefined]]);
+  await assert.rejects(off.guestTool(userId, id, 'linear', true), { code: 'tool_not_connected' });
+  await assert.rejects(on.guestTool(userId, other, 'linear', true), { code: 'tool_not_connected' });
+  await assert.rejects(on.guestTool(crypto.randomUUID(), id, 'linear', true), { code: 'no_such_bot' });
+  await on.guestTool(userId, id, 'linear', true);
+  await on.guestTool(userId, id, 'web_search', true);
+  assert.deepEqual((await w.state(me)).bots.map((b) => b.guestTools), [['linear', 'web_search'], []]);
+  await db.query("UPDATE connections SET status = 'error' WHERE id = $1", [linear]);
+  assert.deepEqual(await can(on), [undefined, undefined], 'a tool that has stopped working is not offered');
+  await off.guestTool(userId, id, 'linear', false);
+  assert.deepEqual((await w.state(me)).bots.map((b) => b.guestTools), [['web_search'], []]);
+});
+
 test('bots: a card from before a bot was replaced lets nobody use anything through the new one of that name', async (t) => {
   const w = await start(t);
   const me = await w.signIn();

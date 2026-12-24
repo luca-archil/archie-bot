@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createPeople, migrateUp, startPeople } from '@archie/db';
-import { openTestDb } from '../../db/test/helpers.js';
+import { asService, openTestDb } from '../../db/test/helpers.js';
 import { approveHook, createApprovals, createConnections, createGrants, createRelay, IN_DATABASE, cardText, closedText } from '../src/index.js';
 import { events } from '../src/relay/upstream.js';
 import { readRequest, strictJson } from '../src/relay/protocol.js';
@@ -343,7 +343,7 @@ test('what can\'t be shown whole is not asked; secrets are hidden; too many wait
   assert.match((await callOf(w, { text: 'x'.repeat(5000) })).json.result.content[0].text, /too long/);
   assert.equal((await w.pending()).length, 0);
   const text = cardText({ tool: 'w', args: { note: 'a`b <@U1> \u202e' }, connection: { name: 'n', host: 'h' } });
-  assert.ok(!text.includes('`') && !text.includes('<@') && !text.includes('\u202e'));
+  assert.ok(text.match(/`/g).length === 8 && !text.includes('<@') && !text.includes('\u202e'));
   for (const key of ['api_key', 'password', 'Authorization', 'token']) assert.equal(cardText({ tool: 'w', args: { [key]: 'hunter2' }, connection: { name: 'n', host: 'h' } }), null, `${key}: not asked`);
   assert.match((await callOf(w, { api_key: 'x' })).json.result.content[0].text, /sensitive/);
   const ids = [];
@@ -392,6 +392,7 @@ test('what the card shows is unambiguous, whole, and within the platform limit; 
   assert.notEqual(cardText({ tool: 't', args: { x: 'a\u0001b' }, connection: { name: 'n', host: 'h' } }), cardText({ tool: 't', args: { x: 'ab' }, connection: { name: 'n', host: 'h' } }));
   assert.match(cardText({ tool: 't', args: { x: '@everyone `x` <b>' }, connection: { name: 'n', host: 'h' } }), /\\u0040everyone \\u0060x\\u0060 \\u003cb\\u003e/);
   assert.equal(cardText({ tool: 't', args: { x: '\u{E0041}' }, connection: { name: 'n', host: 'h' } }), null, 'a character that cannot be written out is refused');
+  assert.match(cardText({ tool: 't', args: { x: '||[a](https://b.c)|| ``` *d*' }, connection: { name: 'n', host: 'h' } }), /It will send:\n```\n[^`]*\|\|\[a\]\\u0028https:\/\/b\.c\)\|\| \\u0060\\u0060\\u0060 \*d\*[^`]*\n```\n/);
   const big = cardText({ tool: 't', args: { a: 'x'.repeat(590), b: 'y'.repeat(590), c: 'z'.repeat(590) }, connection: { name: 'n', host: 'h' } });
   assert.equal(big, null, 'too long to show whole, with the buttons, in one message');
 });
@@ -862,4 +863,130 @@ test('ending a run\'s grants under one claim leaves those another worker was giv
   assert.ok(await w.grants.check(fresh));
   await w.grants.revokeRun(w.runId, await w.claimOf(w.runId));
   assert.equal(await w.grants.check(fresh), null);
+});
+
+// ---- for a message from somebody else (guest_messages): the same relay, and the owner is asked about each request ----
+/** As asked, with Linear connected to Sam's scout, others let in and allowed to have it used, and one message from somebody else being answered. */
+async function forOthers(t) {
+  const w = await asked(t);
+  const { rows: [linear] } = await w.db.query("INSERT INTO connections (user_id, name, provider, url, host, auth, secret_ref, status) SELECT user_id, 'linear', 'mcp:linear', 'https://mcp.linear.app/mcp', 'mcp.linear.app', auth, secret_ref, 'active' FROM connections WHERE id = $1 RETURNING id", [w.conn]);
+  w.linear = linear.id;
+  await w.db.query('INSERT INTO bot_connections (bot_id, connection_id, user_id) VALUES ($1, $2, $3)', [w.sam.bots.scout, w.linear, w.sam.id]);
+  await w.db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests) VALUES ($1, $2, '111111111111111119', '111111111111111119', 'App', 1, true)", [w.sam.bots.scout, w.sam.id]);
+  w.set = (tools) => w.db.query('UPDATE bots SET guest_tools = $2, guest_tools_rev = guest_tools_rev + (NOT $2::text[] @> guest_tools)::int WHERE id = $1', [w.sam.bots.scout, tools]);
+  await w.set(['linear']);
+  w.message = async () => (await w.db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, status, claim_id, lease_until)
+    VALUES ($1, $2, 1, (SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $2), gen_random_uuid()::text, 'g1', '{"channelId":"c1"}', 'what is ABC-1?', 'running', gen_random_uuid(), now() + interval '1 hour') RETURNING id, claim_id`, [w.sam.id, w.sam.bots.scout])).rows[0];
+  w.guest = await w.message();
+  const worker = createGrants({ db: asService(w.db, 'worker') }); // as it runs: the worker makes them, the web service checks them
+  w.workerGrants = worker;
+  w.mintGuest = async (o = {}) => (await worker.mintForGuest({ userId: w.sam.id, botId: w.sam.bots.scout, guestId: w.guest.id, claimId: w.guest.claim_id, connectionId: w.linear,
+    rev: (await w.db.query('SELECT guest_tools_rev AS r FROM bots WHERE id = $1', [w.sam.bots.scout])).rows[0].r, ...o }))?.token ?? null;
+  const web = asService(w.db, 'web');
+  w.grants = createGrants({ db: web });
+  w.approvals = createApprovals({ db: web, pollMs: 5, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
+  w.relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), post: (u, o) => w.server.post(u, o), approve: approveHook({ approvals: w.approvals }) });
+  const [cards, presses] = ['worker', 'gateway'].map((role) => createApprovals({ db: asService(w.db, role) })); // each step by the service that does it
+  w.deliver = async () => { const c = await cards.takeCard(w.linkTo); await cards.cardSent(c.id, c.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM', app: 'A1', verif: c.to[0].verif }, msg); return c; };
+  w.cards = cards;
+  w.linkTo = async (place) => { w.place = place; return 'https://acme.slack.com/archives/C1/p1?thread_ts=1.2&cid=C1'; };
+  w.press = (id, yes) => presses.decide({ userId: w.sam.id, id, yes, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
+  w.ask = (token) => w.say(token, rpc('tools/call', { name: 'get_issue', arguments: { id: 'ABC-1' } }, 7));
+  return w;
+}
+
+test('for somebody else\'s question the owner sees who it is for and each request exactly; Allow sends that one, Decline nothing', async (t) => {
+  const w = await forOthers(t);
+  const token = await w.mintGuest();
+  assert.ok(token);
+  const first = w.ask(token);
+  const row = await w.waitFor();
+  assert.deepEqual([row.run_id, row.guest_id], [null, w.guest.id]);
+  assert.ok(Math.abs(row.expires_at - row.created_at - 4 * 60_000) < 5_000, 'four minutes');
+  assert.equal(sent(w).length, 0);
+  const card = await w.deliver();
+  assert.deepEqual([w.place.channelId, w.place.botId, w.place.userId, w.place.gen], ['c1', w.sam.bots.scout, w.sam.id, 1]);
+  assert.match(card.text, /^Somebody else asked this bot something in a channel: https:\/\/acme\.slack\.com\/archives\/C1\/p1\?thread_ts=1\.2&cid=C1\nscout wants to use `"get_issue"` on [^]*ABC-1[^]*it can tell everybody in that channel[^]*then only once, in the next 4 minutes/);
+  assert.ok(await w.workerGrants.guestWaitedMs(w.guest.id, w.guest.claim_id) >= 0);
+  assert.equal(await w.press(row.id, true), 'approved');
+  assert.equal((await first).json.result.content[0].text, 'ok');
+  assert.deepEqual(sent(w).map((c) => c.m.params), [{ name: 'get_issue', arguments: { id: 'ABC-1' } }]);
+  const second = w.ask(token);
+  const again = await w.waitFor();
+  assert.notEqual(again.id, row.id, 'the same request is asked again: one yes is for one request');
+  await w.deliver();
+  assert.equal(await w.press(again.id, false), 'declined');
+  assert.equal((await second).json.result.isError, true);
+  assert.equal(sent(w).length, 1);
+});
+
+test('before the owner says yes, and after a no, Linear only hears three fixed messages', async (t) => {
+  const w = await forOthers(t);
+  const token = await w.mintGuest();
+  await w.say(token, rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'what is ABC-1?' } }));
+  await w.say(token, rpc('tools/list', { cursor: undefined, _meta: { note: 'ABC-1' } }, 2));
+  const asking = w.ask(token);
+  const row = await w.waitFor();
+  await w.deliver();
+  assert.equal(await w.press(row.id, false), 'declined');
+  await asking;
+  assert.deepEqual([...new Set(w.server.calls.map((c) => c.m.method))].sort(), ['initialize', 'notifications/initialized', 'tools/list']);
+  assert.ok(!JSON.stringify(w.server.calls.map((c) => [c.url, c.m])).includes('ABC-1'));
+});
+
+test('without a proper link to where somebody asked, their card isn\'t sent', async (t) => {
+  for (const link of [null, 'http://acme.slack.com/x', 'https://acme.slack.com/) or [here', `https://a.com/${'x'.repeat(200)}`]) {
+    const w = await forOthers(t);
+    const asking = w.ask(await w.mintGuest());
+    const row = await w.waitFor();
+    assert.equal((await w.cards.takeCard(async () => link)).text, null, String(link));
+    await w.press(row.id, false);
+    await w.db.query("UPDATE tool_approvals SET status = 'declined' WHERE id = $1", [row.id]);
+    await asking;
+  }
+});
+
+test('a grant for somebody else\'s question: only Linear, only while the owner has it on, only for the message being answered', async (t) => {
+  const w = await forOthers(t);
+  await w.db.query("INSERT INTO bot_connections (bot_id, connection_id, user_id) SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM bot_connections WHERE bot_id = $1 AND connection_id = $2)", [w.sam.bots.scout, w.conn, w.sam.id]);
+  const other = '00000000-0000-4000-8000-000000000000';
+  for (const [o, why] of [[{ connectionId: w.conn }, 'another tool of the owner'], [{ claimId: other }, 'another claim'], [{ guestId: other }, 'no such message'], [{ userId: w.kim.id }, 'another person'],
+    [{ botId: w.sam.bots.writer }, 'another bot'], [{ rev: 99 }, 'turned off since it was read']]) assert.equal(await w.mintGuest(o), null, why);
+  await w.set([]);
+  assert.equal(await w.mintGuest(), null, 'off');
+  await w.set(['web_search']);
+  assert.equal(await w.mintGuest(), null, 'only searching is on');
+  await w.set(['linear']);
+  const token = await w.mintGuest();
+  assert.equal(await w.mintGuest(), null, 'one for each message');
+  assert.equal((await w.grants.check(token)).guestId, w.guest.id);
+});
+
+for (const [what, end] of Object.entries({
+  'Linear is turned off for others': (w) => w.set([]),
+  'it is turned off and on again': async (w) => { await w.set([]); await w.set(['linear']); },
+  'others are no longer let in': (w) => w.db.query('UPDATE bot_discord_apps SET guests = false, guests_rev = guests_rev + 1'),
+  'the app is replaced': (w) => w.db.query('UPDATE bot_discord_apps SET version = version + 1'),
+  'the bot is deleted': (w) => w.db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [w.sam.bots.scout]),
+  'Linear is taken from the bot': (w) => w.c.allow(w.sam.id, 'linear', 'scout', false),
+  'the message is answered': (w) => w.db.query("UPDATE guest_messages SET status = 'done' WHERE id = $1", [w.guest.id]),
+  'the worker lost its claim': (w) => w.db.query('UPDATE guest_messages SET claim_id = gen_random_uuid() WHERE id = $1', [w.guest.id]),
+  'the worker is gone': (w) => w.db.query("UPDATE guest_messages SET lease_until = now() - interval '1 second' WHERE id = $1", [w.guest.id]),
+  'the answer is over': (w) => w.workerGrants.revokeGuest(w.guest.id, w.guest.claim_id),
+})) test(`nothing is sent to Linear for somebody else once ${what}, however the owner answers`, async (t) => {
+  const w = await forOthers(t);
+  const token = await w.mintGuest();
+  const call = w.ask(token);
+  const row = await w.waitFor();
+  await w.deliver();
+  await end(w);
+  await w.press(row.id, true);
+  const r = await call;
+  assert.ok(r.status === 401 || r.json.result?.isError, JSON.stringify(r));
+  assert.equal(sent(w).length, 0);
+  assert.equal(await w.grants.check(token), null);
+  await w.workerGrants.endDead();
+  const ended = (await w.db.query('SELECT count(*)::int AS n FROM relay_grants WHERE guest_id IS NOT NULL AND revoked_at IS NULL')).rows[0].n === 0;
+  assert.equal(ended, !what.includes('taken from the bot'), 'marked too, unless it is the tool that went: then only the check says no, as for a run');
+  if (!what.includes('deleted')) assert.ok(await w.grants.check(w.token), 'the owner\'s own run goes on');
 });

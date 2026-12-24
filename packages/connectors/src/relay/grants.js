@@ -3,10 +3,14 @@
 // looks at the live rows every time, so ending the run, taking the tool away from the bot, disconnecting it, signing in again
 // or deleting the bot or the account ends it at once.
 import { createHash, randomBytes } from 'node:crypto';
+import { GUEST_TOOL_HOSTS } from '@archie/db';
 
 export const GRANT_MS = 45 * 60_000; // a run ends at 40 minutes at the latest (provision/clock.js), waits for cards included; the grant dies with its run, claim and lease long before that in practice
 const hash = (token) => createHash('sha256').update(token).digest('hex');
 export const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+/** Is what this grant (g) was made for still going on, under the claim it was made with: the run, or the message from somebody else (guest_grant_live, migration 0039)? */
+export const GOING = `(CASE WHEN g.run_id IS NULL THEN guest_grant_live(g.id) ELSE EXISTS (SELECT 1 FROM runs r
+            WHERE r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now()) END)`;
 
 /** @param {{ db: { query: Function } }} o */
 /**
@@ -57,20 +61,40 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
       return rows[0]?.id ? { token, id: rows[0].id } : null;
     },
 
-    /** @returns {Promise<{ grantId: string, userId: string, botId: string, runId: string, connection: object }|null>} null for every reason alike */
+    /**
+     * The same for one message from somebody else (guest_messages) that the worker holds the claim of, and only for a tool the owner lets others use
+     * through this bot (GUEST_TOOL_HOSTS). rev: bots.guest_tools_rev as the worker read it. Once for each message: it is never tried again.
+     */
+    async mintForGuest({ userId, botId, guestId, connectionId, claimId, rev }) {
+      if (!await eligible(userId)) return null;
+      const token = randomBytes(32).toString('base64url');
+      const { rows } = await db.query(`INSERT INTO relay_grants (token_hash, user_id, bot_id, guest_id, guest_tools_rev, connection_id, secret_ref, url, expires_at, claim_id, access_gen, conn_gen)
+        SELECT $1, m.user_id, m.bot_id, m.id, b.guest_tools_rev, c.id, c.secret_ref, c.url, now() + $8 * interval '1 millisecond', m.claim_id, bc.access_gen, c.conn_gen
+          FROM guest_messages m
+            JOIN bots b ON b.id = m.bot_id AND b.user_id = m.user_id AND b.deleted_at IS NULL AND b.guest_tools_rev = $7
+            JOIN users u ON u.id = m.user_id AND u.deleting_at IS NULL
+            JOIN bot_connections bc ON bc.bot_id = m.bot_id AND bc.user_id = m.user_id AND bc.connection_id = $5
+            JOIN connections c ON c.id = bc.connection_id AND c.user_id = m.user_id AND c.provider LIKE 'mcp:%' AND c.status = 'active' AND c.taken_off_at IS NULL
+          WHERE m.id = $4 AND m.user_id = $2 AND m.bot_id = $3 AND m.status = 'running' AND m.claim_id = $6 AND m.lease_until > now()
+            AND EXISTS (SELECT 1 FROM jsonb_each_text($9) t WHERE t.key = ANY (b.guest_tools) AND t.value = c.host)
+          FOR SHARE OF m, c
+        ON CONFLICT DO NOTHING RETURNING id`, [hash(token), userId, botId, guestId, connectionId, claimId, rev, ttlMs, JSON.stringify(GUEST_TOOL_HOSTS)]);
+      return rows[0] ? { token, id: rows[0].id } : null;
+    },
+
+    /** @returns {Promise<{ grantId: string, userId: string, botId: string, runId: string|null, guestId: string|null, connection: object }|null>} for a run or for a message from somebody else, never both; null for every reason alike */
     async check(token) {
       if (typeof token !== 'string' || !TOKEN.test(token)) return null;
-      const { rows: [r] } = await db.query(`SELECT g.id AS grant_id, g.user_id, g.bot_id, g.run_id, g.access_gen, c.conn_gen, c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.expires_at
+      const { rows: [r] } = await db.query(`SELECT g.id AS grant_id, g.user_id, g.bot_id, g.run_id, g.guest_id, g.access_gen, c.conn_gen, c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.expires_at
         FROM relay_grants g
-          JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now()
           JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
           JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
           JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
           JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL
             AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
-        WHERE g.token_hash = $1 AND g.revoked_at IS NULL AND g.expires_at > now()`, [hash(token)]);
+        WHERE g.token_hash = $1 AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING}`, [hash(token)]);
       if (!r || !await eligible(r.user_id)) return null;
-      return { grantId: r.grant_id, userId: r.user_id, botId: r.bot_id, runId: r.run_id, accessGen: r.access_gen,
+      return { grantId: r.grant_id, userId: r.user_id, botId: r.bot_id, runId: r.run_id, guestId: r.guest_id, accessGen: r.access_gen,
         connection: { id: r.id, conn_gen: r.conn_gen, name: r.name, url: r.url, host: r.host, auth: r.auth, secret_ref: r.secret_ref, expires_at: r.expires_at } };
     },
 
@@ -78,13 +102,12 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
     async liveIds(ids) {
       if (!ids.length) return [];
       const { rows } = await db.query(`SELECT g.id, g.user_id FROM relay_grants g
-          JOIN runs r ON r.id = g.run_id AND r.user_id = g.user_id AND r.bot_id = g.bot_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now()
           JOIN bots b ON b.id = g.bot_id AND b.user_id = g.user_id AND b.deleted_at IS NULL
           JOIN users u ON u.id = g.user_id AND u.deleting_at IS NULL
           JOIN bot_connections bc ON bc.bot_id = g.bot_id AND bc.connection_id = g.connection_id AND bc.user_id = g.user_id AND bc.access_gen = g.access_gen
           JOIN connections c ON c.id = g.connection_id AND c.user_id = g.user_id AND c.status = 'active' AND c.taken_off_at IS NULL
             AND c.secret_ref IS NOT DISTINCT FROM g.secret_ref AND c.url = g.url AND c.conn_gen = g.conn_gen
-        WHERE g.id = ANY($1::uuid[]) AND g.revoked_at IS NULL AND g.expires_at > now()`, [ids]);
+        WHERE g.id = ANY($1::uuid[]) AND g.revoked_at IS NULL AND g.expires_at > now() AND ${GOING}`, [ids]);
       const who = new Map();
       const out = [];
       for (const r of rows) {
@@ -111,6 +134,15 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
     },
     /** claimId: only those made under that claim. A worker that lost the run must not end what the next one was given. */
     async revokeRun(runId, claimId = null) { await db.query('UPDATE relay_grants SET revoked_at = now() WHERE run_id = $1 AND ($2::uuid IS NULL OR claim_id = $2) AND revoked_at IS NULL', [runId, claimId]); },
+    async revokeGuest(guestId, claimId) { await db.query('UPDATE relay_grants SET revoked_at = now() WHERE guest_id = $1 AND claim_id = $2 AND revoked_at IS NULL', [guestId, claimId]); },
+    /** What run_waited_ms counts for a run, for one message from somebody else: how long it has waited for its owner's answers, ms. */
+    async guestWaitedMs(guestId, claimId) {
+      const { rows: [r] } = await db.query(`SELECT COALESCE(SUM(GREATEST(0, EXTRACT(EPOCH FROM (LEAST(COALESCE(a.wait_ended_at, now()), a.expires_at) - a.card_sent_at)) * 1000)), 0)::float8 AS ms
+        FROM tool_approvals a JOIN relay_grants g ON g.id = a.grant_id AND g.claim_id = $2 WHERE a.guest_id = $1 AND a.card_sent_at IS NOT NULL`, [guestId, claimId]);
+      return r.ms;
+    },
+    /** Grants of what is over, was put back or lost its claim already fail every check; this only marks them. */
+    async endDead() { await db.query(`UPDATE relay_grants g SET revoked_at = now() WHERE g.revoked_at IS NULL AND NOT ${GOING}`); },
     /** Old rows go. */
     async sweep() { await db.query("DELETE FROM relay_grants WHERE expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day'"); },
   };

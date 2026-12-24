@@ -10,7 +10,7 @@ let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 let n = 0;
-async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), invited = async () => true, beforeSend = async () => {}, beforeTyping = async () => {}, saidThere } = {}) {
+async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), invited = async () => true, beforeSend = async () => {}, beforeTyping = async () => {}, saidThere, grants } = {}) {
   n += 1;
   await db.query('DELETE FROM guest_messages');
   const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id');
@@ -19,7 +19,7 @@ async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), i
   const [asked, said, logged, typed] = [[], [], [], []];
   const surface = { ...(saidThere && { saidThere }), working: async (to, { check, last }) => { await check(); await beforeTyping(); await last(); typed.push(to.threadId); return async () => {}; }, reply: async (to, text, { last, single }) => { assert.ok(single); await beforeSend(); await last(); said.push([to.threadId, text]); } };
   const worker = asService(db, 'worker');
-  const guests = createGuests({ rows: async (sql, params) => (await worker.query(sql, params)).rows, surfaceOf: async () => surface, invited, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
+  const guests = createGuests({ rows: async (sql, params) => (await worker.query(sql, params)).rows, surfaceOf: async () => surface, invited, grants, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { asked.push(a); return reply(...a); } } });
   const say = async (text, { guest = 'g1', threadId = 't1', channelId = 'c1', age = '0 seconds', answered } = {}) => (await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, created_at)
     VALUES ($1, $2, 1, (SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $2), $3, $4, $5, $6, clock_timestamp() - $7::interval) RETURNING id`, [userId, botId, randomUUID(), guest, JSON.stringify({ channelId, threadId, answered }), text, age])).rows[0].id;
@@ -69,6 +69,44 @@ test('what the owner lets others use goes with the question; switched off meanwh
   await added.go();
   assert.equal(added.said.length, 1, 'switched on meanwhile changes nothing for this one');
   await assert.rejects(set(['Bash']), /check/);
+});
+
+test('Linear for others: only with the relay on, and what is handed over is bound to that one message', async () => {
+  const set = (w, tools) => db.query('UPDATE bots SET guest_tools = $1 WHERE id = $2', [tools, w.botId]);
+  const off = await world();
+  await set(off, ['web_search', 'linear']);
+  await off.say('ABC-1?');
+  await off.go();
+  assert.deepEqual([off.asked[0][2].bot.tools, 'grants' in off.asked[0][2], off.said.length], [['web_search'], false, 1], 'the relay is off: as if it had never been turned on');
+  const calls = [];
+  const grants = { mintForGuest: async (o) => { calls.push(o); return calls.length === 1 ? { token: 'tok', id: 'x' } : null; }, revokeGuest: async (...a) => { calls.push(a); }, guestWaitedMs: async (...a) => { calls.push(a); return 7; } };
+  const on = await world({ grants, reply: async (u, b, o) => { on.got = [await o.grants.mint('c1'), await o.grants.mint('c2'), await o.grants.waited()]; await o.grants.revoke(); return { ok: true, reply: 'done' }; } });
+  await set(on, ['linear']);
+  const id = await on.say('ABC-1?');
+  await on.go();
+  assert.deepEqual([on.asked[0][2].bot.tools, on.got, on.said.length], [['linear'], ['tok', null, 7], 1]);
+  const claimId = on.now.claim_id;
+  assert.deepEqual(calls, [...['c1', 'c2'].map((connectionId) => ({ userId: on.userId, botId: on.botId, guestId: id, connectionId, claimId, rev: 0 })), [id, claimId], [id, claimId]]);
+});
+
+test('an earlier answer for which the owner was asked about Linear is marked, also when it is the one replied to', async () => {
+  const w = await world();
+  await db.query("UPDATE bots SET guest_tools = '{web_search}' WHERE id = $1", [w.botId]);
+  const { rows: [c] } = await db.query("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'linear', 'mcp:linear', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'sign_in', 'active') RETURNING id", [w.userId]);
+  const first = await w.say('ABC-1?');
+  await w.go();
+  await w.say('and now?');
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'ABC-1?', answer: 'hello you' }], 'nothing was asked for it');
+  await db.query("DELETE FROM guest_messages WHERE bot_id = $1 AND id <> $2", [w.botId, first]);
+  await db.query("INSERT INTO tool_approvals (user_id, bot_id, guest_id, connection_id, tool, args_json, digest, expires_at) VALUES ($1, $2, $3, $4, 'get_issue', '{}', 'd', now())", [w.userId, w.botId, first, c.id]);
+  await w.say('and now?');
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'ABC-1?', answer: 'hello you', private: true }]);
+  await db.query("DELETE FROM guest_messages WHERE bot_id = $1 AND id <> $2", [w.botId, first]);
+  await w.say('why?', { threadId: 't9', answered: 'hello you' });
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ answer: 'hello you', private: true }]);
 });
 
 test('a reply to what the bot said on its own, or to its owner, comes with that, and never twice', async () => {

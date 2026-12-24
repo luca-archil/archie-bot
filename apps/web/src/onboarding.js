@@ -1,4 +1,4 @@
-import { dbError, GUEST_TOOLS } from '@archie/db';
+import { dbError, GUEST_TOOL_HOSTS, GUEST_TOOLS } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -28,6 +28,10 @@ export const TEMPLATES = Object.freeze({
   writing: { title: 'Writing partner', job: 'Help me write and edit messages, posts and documents. Learn how I like to write from my corrections and keep to it. Suggest the shorter version when there is one.' },
 });
 
+/** Which tools of the owner's own (hosts: GUEST_TOOL_HOSTS as JSON) are connected to a row of bots and working. */
+const CONNECTED = (hosts) => `ARRAY(SELECT DISTINCT t.key FROM bot_connections bc JOIN connections c ON c.id = bc.connection_id AND c.user_id = bc.user_id AND c.status = 'active' AND c.taken_off_at IS NULL AND c.provider LIKE 'mcp:%'
+  JOIN jsonb_each_text(${hosts}::jsonb) t ON t.value = c.host WHERE bc.bot_id = bots.id AND bc.user_id = bots.user_id)`;
+
 /** A refusal the page explains. Only its fixed code leaves the server. */
 export class Refused extends Error {
   constructor(code) { super(code); this.code = code; }
@@ -39,9 +43,10 @@ export class Refused extends Error {
  * @param {ReturnType<import('@archie/provision').createProvisioner>|null} o.provisioner  null: not configured yet
  * @param {ReturnType<import('./vault.js').openVault>|null} o.vault                        null: own API keys are off
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
+ * @param {boolean} [o.relay]  connected tools go through the relay, which asks the owner about each request. Without it none can be used for others
  * @param {number} [o.roomMs]  how long to wait before asking again for room for a new machine; longer each time if Archil said no
  */
-export function createOnboarding({ db, provisioner, vault, log = () => {}, roomMs = 15_000 }) {
+export function createOnboarding({ db, provisioner, vault, log = () => {}, relay = false, roomMs = 15_000 }) {
   const gatePassed = !!provisioner?.approved;
   const busy = new Map(); // user id → what is going on
   const machineFailed = new Set();
@@ -152,8 +157,8 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
-      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId]);
-      const rows = botRows.map(({ discordApp, slackApp, ...b }) => ({ ...b, ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
+      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
+      const rows = botRows.map(({ discordApp, slackApp, guestTools_can: can, ...b }) => ({ ...b, ...(can.length && { guestToolsConnected: can }), ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
       const { rows: chats } = await db.query('SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id" FROM identities WHERE user_id = $1 ORDER BY created_at, identities.id', [userId]);
       return {
         name: u.display_name,
@@ -329,11 +334,17 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
     }),
 
     /** What others may use through a bot, while they may talk to it: one of GUEST_TOOLS, on or off. By the bot's id, not its name: a page from before a bot was replaced
-     * says nothing about the new one. claim: asked in the same transaction, so nothing is switched for somebody who has just signed out. Throws Refused: no_such_bot, no_such_permission. */
+     * says nothing about the new one. claim: asked in the same transaction, so nothing is switched for somebody who has just signed out. Throws Refused: no_such_bot, no_such_permission,
+     * tool_not_connected (a tool of the owner's own, which has to be connected to this bot, with the relay on; turning it off always works). */
     async guestTool(userId, botId, tool, on, { claim } = {}) {
       if (!GUEST_TOOLS.includes(tool)) throw new Refused('no_such_permission');
       if (typeof botId !== 'string') throw new Refused('no_such_bot');
       await db.transaction(async (tx) => {
+        if (on && Object.hasOwn(GUEST_TOOL_HOSTS, tool)) {
+          const { rows: [b] } = await tx.query(`SELECT ${CONNECTED('$3')} AS can FROM bots WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL`, [botId, userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
+          if (!b) throw new Refused('no_such_bot');
+          if (!b.can.includes(tool)) throw new Refused('tool_not_connected');
+        }
         const { rowCount } = await tx.query("UPDATE bots SET guest_tools_rev = guest_tools_rev + ($3 = ANY (guest_tools) AND NOT $4)::int, guest_tools = array_remove(guest_tools, $3::text) || CASE WHEN $4 THEN ARRAY[$3::text] ELSE '{}' END WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL", [botId, userId, tool, on]);
         if (!rowCount) throw new Refused('no_such_bot');
         await claim?.(tx);
