@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import { migrateUp } from '@archie/db';
+import { defaultPictureId, migrateUp } from '@archie/db';
 import { createDiscord, tokenName } from '@archie/discord';
 import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
 import { manageOwnApps } from '../src/own-apps.js';
@@ -24,7 +24,7 @@ async function world({ withApp = true } = {}) {
   const w = { user, bot, appId, ref, made: [], stopped: [], profiles: [], dms: [], surfaces: {}, logged: [], token: 'sekret-value-1', nameError: null };
   w.vault = { get: async (k) => (k === tokenName({ userId: user.id, botId: bot.id, appId, gen: w.gen ?? 1 }) ? w.token : null) };
   w.make = (o) => {
-    const surface = { opts: o, listen: async (hear) => { w.made.push({ ...o, hear }); return async () => { w.stopped.push(o.appId); }; }, profile: async (p) => { if (w.nameError && p.name) throw w.nameError; w.profiles.push(p); } };
+    const surface = { opts: o, listen: async (hear) => { w.made.push({ ...o, hear }); return async () => { w.stopped.push(o.appId); }; }, profile: async (p) => { if (w.nameError && p.name) throw w.nameError; w.profiles.push(p); }, hasPicture: async () => w.hasPicture };
     return surface;
   };
   w.surfaces.discord = { dm: async (to, text) => { w.dms.push([to.externalUserId, text]); } };
@@ -65,6 +65,28 @@ test('the bot\'s name is set on the app once, and again only when it changes', a
   await m.tick();
   assert.deepEqual(w.profiles.at(-1), { name: 'Scout Two' });
   assert.equal(w.profiles.length, 2);
+});
+
+test('a drawing archie gave a bot goes only to an app without a picture; one somebody chose always does', async (t) => {
+  const w = await world();
+  const png = (name) => Buffer.from(name);
+  const give = (id, name) => db.query('UPDATE bots SET avatar_id = $2, avatar_png = $3 WHERE id = $1', [w.bot.id, id, png(name)]);
+  await give(defaultPictureId(), 'given');
+  const m = w.manager();
+  t.after(() => m.stop());
+  const pictures = () => w.profiles.filter((p) => p.png).map((p) => Buffer.from(p.png).toString());
+  w.hasPicture = true;
+  await m.tick();
+  await m.tick();
+  assert.deepEqual(pictures(), [], 'the owner set one in Discord');
+  await give('a'.repeat(32), 'chosen');
+  await m.tick();
+  assert.deepEqual(pictures(), ['chosen']);
+  w.hasPicture = false;
+  await give(defaultPictureId(), 'given');
+  await m.tick();
+  await m.tick();
+  assert.deepEqual(pictures(), ['chosen', 'given']);
 });
 
 test('when Discord limits name changes, the old name stays, the page is told, and it is not asked again at once', async (t) => {

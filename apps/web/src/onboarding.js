@@ -1,4 +1,4 @@
-import { dbError, GUEST_TOOL_HOSTS, GUEST_TOOLS } from '@archie/db';
+import { dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -10,7 +10,7 @@ import { VaultWriteUncertain } from './vault.js';
 import { randomBytes } from 'node:crypto';
 import { personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
 import { processAvatar, ImageRefused } from './avatar.js';
-import { drawnAvatar } from './drawn.js';
+import { defaultAvatar, drawnAvatar } from './drawn.js';
 
 // Pictures a person may send: a handful in ten minutes, so one person can't keep the picture workers busy.
 const UPLOAD_WINDOW_MS = 10 * 60_000;
@@ -383,6 +383,15 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       return now;
     }),
 
+    /** Bots from before they came with a drawing get one. Only where there is no picture: one that somebody chose stays. */
+    async drawMissing() {
+      const { rows } = await db.query(`SELECT id, place FROM (SELECT b.id, b.avatar_id, (row_number() OVER (PARTITION BY b.user_id ORDER BY b.created_at, b.id) - 1)::int AS place
+        FROM bots b JOIN users u ON u.id = b.user_id WHERE b.deleted_at IS NULL AND u.deleting_at IS NULL) AS live WHERE avatar_id IS NULL`);
+      for (const { id, place } of rows) {
+        await db.query('UPDATE bots SET avatar_png = $2, avatar_id = $3 WHERE id = $1 AND avatar_id IS NULL AND deleted_at IS NULL', [id, defaultAvatar(place), defaultPictureId()]);
+      }
+    },
+
     /**
      * Give a bot a picture: one of archie's own drawings, by the names of the drawing and its background ({ figure, background }), or
      * uploaded bytes (a PNG or JPEG), which are checked and re-made as a 512x512 PNG. It is kept under a new
@@ -419,10 +428,11 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (bot?.ready_at) throw new Refused('name_taken');
       if (bot) await db.query('UPDATE bots SET job = $2 WHERE id = $1', [bot.id, text]);
       else {
-        bot = await one(`INSERT INTO bots (user_id, name, job, home_channel) SELECT $1, $2, $3, coalesce($5::jsonb, (
+        const { n: place } = await one('SELECT count(*)::int AS n FROM bots WHERE user_id = $1 AND deleted_at IS NULL', [userId]);
+        bot = await one(`INSERT INTO bots (user_id, name, job, avatar_png, avatar_id, home_channel) SELECT $1, $2, $3, $6, $7, coalesce($5::jsonb, (
             SELECT jsonb_build_object('surface', surface, 'workspaceId', workspace_id, 'externalUserId', external_user_id)
             FROM identities WHERE user_id = $1 ORDER BY created_at, id LIMIT 1))
-          WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home)]);
+          WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), defaultAvatar(place), defaultPictureId()]);
         if (!bot) throw new Refused('too_many_bots');
       }
       await provisioner.addBot(userId, bot.id, { agents: renderAgents({ name, job: text }), claim });

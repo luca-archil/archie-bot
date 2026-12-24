@@ -76,8 +76,11 @@ archie tells you it may have done only part of the work and does not repeat it. 
 
 archie says it is changing the bot and messages you when it is done. The bot reads the change from its next run. You can
 also change these on the web page: press **Settings** on the bot's card. **Look and personality** has ready-made personalities,
-greetings and jobs to pick from, or you write your own. There you also give the bot a picture: one of archie's own drawings, on a
-background you choose, or a file of yours.
+greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
+drawings as its picture. There you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
+
+On Slack the picture is next to what the bot says, once archie may set it there. A bot's own Discord app gets it when you press **Set the
+app's name** under **Discord** in its settings; if that app already has a picture, only one you choose here replaces it.
 
 ## 4. Reactions
 

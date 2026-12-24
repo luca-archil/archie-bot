@@ -72,7 +72,7 @@ const grants = (run) => ({ cwd: run.cwd, settings: run.settings, flags: run.flag
 scenario('E1 every persona field saves from the page, shows, and is checked', { needs }, async () => {
   const fields = { displayName: 'Owly', personality: 'Dry and kind.\nShort sentences.', instructions: 'Answer about owls', greeting: 'Hoo goes there?' };
   assert.equal(code(await edit(sam, 'owl', fields)), 'ok');
-  same(await persona(sam, 'owl'), { ...fields, avatar: false });
+  same(await persona(sam, 'owl'), { ...fields, avatar: true });
   const agents = await agentsOf(SAM, 'owl');
   for (const text of ['Owly', 'Dry and kind.', 'Hoo goes there?', 'Answer about owls']) assert.ok(agents.includes(text), `AGENTS.md has ${text}`);
   const before = JSON.stringify(await persona(sam, 'owl'));
@@ -117,10 +117,10 @@ scenario('E3 the name shows on Slack with the archie prefix, once', { needs }, a
   assert.equal(reply.from.split('archie').length, 2, 'the prefix is there once');
   });
 
-scenario('E4 a bot without a picture keeps its emoji on Slack', { needs }, async () => {
+scenario('E4 a bot nobody gave a picture has one of archie\'s drawings on Slack', { needs }, async () => {
   const plain = await ask(SAM, 'fox', 'hello');
-  assert.ok(plain.icon);
-  assert.equal(plain.iconUrl, undefined);
+  assert.match(plain.iconUrl ?? '', P.avatarPath);
+  assert.equal(plain.icon, undefined);
 });
 
 scenario('E4p a picture avatar shows on Slack through archie\'s own address', { needs: [...needs, 'PI'] }, async () => {
@@ -130,9 +130,8 @@ scenario('E4p a picture avatar shows on Slack through archie\'s own address', { 
   assert.match(reply.iconUrl ?? '', P.avatarPath);
   assert.ok(reply.iconUrl.startsWith(w.origin), 'the address is archie\'s own');
   assert.equal(reply.icon, undefined, 'no emoji when a picture is set');
-  const plain = await ask(SAM, 'fox', 'hello');
-  assert.equal(plain.iconUrl, undefined);
-  assert.ok(plain.icon);
+  const other = await ask(SAM, 'fox', 'hello');
+  assert.notEqual(other.iconUrl, reply.iconUrl, 'another bot keeps its own');
 });
 
 scenario('E4b Discord shows the persona name in the message text, and no picture', { needs: [...needs, 'D'] }, async () => {
@@ -208,14 +207,11 @@ scenario('E7 a bad picture is refused and nothing changes', { needs: [...needs, 
     'jpeg header 65535 x 65535': pic.jpegClaiming(65_535, 65_535), 'png with a script after its end': pic.png({ trailing: Buffer.from('<script>x</script>') }), 'not base64': '@@@@ not base64 @@@@',
   };
   const all = Object.entries(bad);
-  // Sam: a good picture first, then five bad ones, to see the old picture stay. Kim: the rest (a refused one counts as an upload too).
+  // Sam: a good picture first, then five bad ones, to see it stay. Kim: the rest, on the drawing the bot came with (a refused one counts as an upload too).
   for (const [user, browser, bot2, group] of [[SAM, sam, 'fox', all.slice(0, 5)], [KIM, kim, 'notes', all.slice(5)]]) {
-    let was = null;
-    if (user === SAM) {
-      assert.equal((await upload(browser, bot2, pic.png())).status, 200);
-      was = (await ask(user, bot2, 'before the bad ones')).iconUrl;
-      assert.ok(was);
-    }
+    if (user === SAM) assert.equal((await upload(browser, bot2, pic.png())).status, 200);
+    const was = (await ask(user, bot2, 'before the bad ones')).iconUrl;
+    assert.match(was ?? '', P.avatarPath);
     for (const [what, bytes] of group) {
       const t = Date.now();
       const r = await upload(browser, bot2, bytes);
@@ -224,7 +220,7 @@ scenario('E7 a bad picture is refused and nothing changes', { needs: [...needs, 
       assert.ok(Date.now() - t < 5000, `${what}: refused quickly`);
     }
     const after = (await ask(user, bot2, 'after the bad ones')).iconUrl;
-    assert.equal(after, was ?? undefined, 'the old picture stays (and none appears where there was none)');
+    assert.equal(after, was, 'the old picture stays, a chosen one and one archie gave');
   }
 });
 

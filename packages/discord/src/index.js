@@ -366,6 +366,9 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       });
     },
 
+    /** Does the app have a picture already? */
+    hasPicture: async (o) => !!(await call('GET', '/users/@me', undefined, o)).avatar,
+
     /**
      * Sets the app's own name and picture (what people see as the bot). Only what is given changes. A name can be changed
      * only a few times an hour: then it throws with slow: true, and nothing was changed.

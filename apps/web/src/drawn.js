@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs';
 import { PNG } from 'pngjs';
 import { avatars, backgrounds } from '../public/figures.js';
 
+/** The one a bot gets by itself: by its place among its owner's bots, so that they differ. */
+export const defaultAvatar = (place) => {
+  const [figures, colours] = [Object.keys(avatars), Object.keys(backgrounds)];
+  return drawnAvatar(figures[place % figures.length], colours[place % colours.length]);
+};
+
 /** @returns {Buffer|null}  a 512x512 PNG, or null if there is no such drawing or colour */
 export function drawnAvatar(figure, background) {
   if (!Object.hasOwn(avatars, String(figure)) || !Object.hasOwn(backgrounds, String(background))) return null;
