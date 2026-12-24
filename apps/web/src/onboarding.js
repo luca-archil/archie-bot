@@ -328,12 +328,16 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       await writeAgents(userId, bot.id, claim);
     }),
 
-    /** What others may use through a bot, while they may talk to it: one of GUEST_TOOLS, on or off. Throws Refused: no_such_bot, no_such_permission. */
-    async guestTool(userId, botName, tool, on) {
+    /** What others may use through a bot, while they may talk to it: one of GUEST_TOOLS, on or off. By the bot's id, not its name: a page from before a bot was replaced
+     * says nothing about the new one. claim: asked in the same transaction, so nothing is switched for somebody who has just signed out. Throws Refused: no_such_bot, no_such_permission. */
+    async guestTool(userId, botId, tool, on, { claim } = {}) {
       if (!GUEST_TOOLS.includes(tool)) throw new Refused('no_such_permission');
-      const bot = await ownBot(userId, botName);
-      const { rowCount } = await db.query("UPDATE bots SET guest_tools = array_remove(guest_tools, $3::text) || CASE WHEN $4 THEN ARRAY[$3::text] ELSE '{}' END WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [bot.id, userId, tool, on]);
-      if (!rowCount) throw new Refused('no_such_bot'); // deleted just now
+      if (typeof botId !== 'string') throw new Refused('no_such_bot');
+      await db.transaction(async (tx) => {
+        const { rowCount } = await tx.query("UPDATE bots SET guest_tools_rev = guest_tools_rev + ($3 = ANY (guest_tools) AND NOT $4)::int, guest_tools = array_remove(guest_tools, $3::text) || CASE WHEN $4 THEN ARRAY[$3::text] ELSE '{}' END WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL", [botId, userId, tool, on]);
+        if (!rowCount) throw new Refused('no_such_bot');
+        await claim?.(tx);
+      });
     },
 
     /** Why a bot has been quiet: times and fixed words (packages/db/src/quiet.js), never what anybody wrote. Throws Refused: no_such_bot. */

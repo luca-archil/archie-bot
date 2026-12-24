@@ -23,9 +23,10 @@ async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), i
     provisioner: { guestReply: async (...a) => { asked.push(a); return reply(...a); } } });
   const say = async (text, { guest = 'g1', threadId = 't1', channelId = 'c1', age = '0 seconds', answered } = {}) => (await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, created_at)
     VALUES ($1, $2, 1, (SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $2), $3, $4, $5, $6, clock_timestamp() - $7::interval) RETURNING id`, [userId, botId, randomUUID(), guest, JSON.stringify({ channelId, threadId, answered }), text, age])).rows[0].id;
-  const go = async () => { const g = await guests.take(); if (g) await guests.answer(g, { id: g.claim_id, signal: new AbortController().signal, check: async () => {} }); return g; };
+  const made = {};
+  const go = async () => { const g = await guests.take(); made.now = g; if (g) await guests.answer(g, { id: g.claim_id, signal: new AbortController().signal, check: async () => {} }); return g; };
   const status = async (id) => (await db.query('SELECT status FROM guest_messages WHERE id = $1', [id])).rows[0]?.status;
-  return { userId, botId, guests, asked, said, logged, typed, say, go, status };
+  return Object.assign(made, { userId, botId, guests, asked, said, logged, typed, say, go, status });
 }
 
 test('one answer, from the bot\'s own texts and what was said in that conversation only', async () => {
@@ -45,17 +46,24 @@ test('one answer, from the bot\'s own texts and what was said in that conversati
 });
 
 test('what the owner lets others use goes with the question; switched off meanwhile, the answer isn\'t sent', async () => {
-  const set = (tools) => db.query('UPDATE bots SET guest_tools = $1', [tools]);
+  const set = (tools) => db.query('UPDATE bots SET guest_tools = $1, guest_tools_rev = guest_tools_rev + ($1::text[] = $2)::int', [tools, []]); // as the web service does
   const w = await world();
   await set(['web_search']);
   await w.say('weather?');
   await w.go();
   assert.deepEqual([w.asked.at(-1)[2].bot.tools, w.said.length], [['web_search'], 1]);
-  const stopped = await world({ reply: async (u, b, { claim }) => { await claim(); await set([]); await assert.rejects(claim(), /switched off/); return { ok: true, reply: 'sunny' }; }, beforeSend: async () => {} });
+  const stopped = await world({ reply: async (u, b, { claim }) => { await claim(); await set([]); await assert.rejects(claim(), /switched off/); return { ok: true, reply: 'sunny' }; } });
   await set(['web_search']);
   const id = await stopped.say('weather?');
   await stopped.go();
   assert.deepEqual([stopped.said, await stopped.status(id)], [[], 'failed']);
+  let wanted;
+  const again = await world({ reply: async () => { wanted = [await again.guests.wanted(again.now)]; await set([]); wanted.push(await again.guests.wanted(again.now)); await set(['web_search']); wanted.push(await again.guests.wanted(again.now)); return { ok: true, reply: 'sunny' }; } });
+  await set(['web_search']);
+  await again.say('weather?');
+  await again.go();
+  assert.deepEqual([wanted, again.said], [[true, false, false], []], 'on again: the old answer still ends and isn\'t sent');
+  await set([]);
   const added = await world({ reply: async () => { await set(['web_search']); return { ok: true, reply: 'no idea' }; } });
   await added.say('weather?');
   await added.go();

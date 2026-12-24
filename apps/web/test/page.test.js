@@ -710,7 +710,7 @@ test('others may talk to a bot only after the owner presses for it, and the card
 });
 
 test('what others can use through a bot has its own switch, shown once they can talk to it', async () => {
-  const bot = { name: 'owl', job: 'x', ready: true, guestTools: [], discordApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { guests: false } } };
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], discordApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { guests: false } } };
   const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [structuredClone(bot)] }); return s; };
   const asked = [];
   const open1 = async () => {
@@ -730,7 +730,7 @@ test('what others can use through a bot has its own switch, shown once they can 
   await settle();
   assert.match(textOf(page.$('bots')), /It can search the web when others ask/);
   await button(page, 'Stop searching the web for others').onclick();
-  assert.deepEqual(asked, [true, false].map((on) => ({ bot: 'owl', tool: 'web_search', on })));
+  assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', tool: 'web_search', on })));
 });
 
 test('a bot joins in on its own only after the owner presses for it, and the card says what it reads and costs', async () => {

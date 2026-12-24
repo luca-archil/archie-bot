@@ -27,7 +27,7 @@ async function setup({ claudeKey = async () => 'their-key', onRun = async () => 
   const prov = createProvisioner({ api, store, imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 }, claudeKey });
   await prov.provisionUser(userId);
   const ask = (more) => prov.guestReply(userId, botId, { id: randomUUID(), bot: BOT, message: { from: 'person 1', text: 'hello' }, ...more });
-  return { prov, store, seen, given, renewed, ask, userId, botId };
+  return { api, prov, store, seen, given, renewed, ask, userId, botId };
 }
 
 test('the prompt: fixed rules first, then only what the owner wrote about the bot', () => {
@@ -243,6 +243,20 @@ test('one that takes too long is ended', async () => {
   const w = await setup({ onRun: () => new Promise((r) => { setTimeout(() => r({ stdout: ANSWER }), 300); }) });
   const r = await w.ask({ maxMs: 30 }).catch((err) => ({ ok: false, err }));
   assert.equal(r.ok, false);
+});
+
+test('one that is no longer wanted is ended while Claude still works, and confirmed over before the call returns', async () => {
+  const stop = new AbortController();
+  let command;
+  const w = await setup({ onRun: ({ argv }) => new Promise((r) => { command = argv; setTimeout(() => stop.abort(new Error('switched off')), 20); setTimeout(() => r({ stdout: ANSWER }), 5_000).unref(); }) });
+  const ran = [];
+  const { run } = w.api;
+  w.api.run = (id, argv, ...rest) => { ran.push(argv); return run(id, argv, ...rest); };
+  const t0 = Date.now();
+  await assert.rejects(w.ask({ bot: { ...BOT, tools: ['web_search'] }, signal: stop.signal }));
+  assert.ok(Date.now() - t0 < 4_000, 'not only when it was done');
+  const handle = command[command.indexOf('start') + 1];
+  assert.ok(ran.some((argv) => argv.includes('end') && argv.includes(handle)), 'that process was ended');
 });
 
 /** Not spawnSync: the stand-in for Anthropic answers from this process. */

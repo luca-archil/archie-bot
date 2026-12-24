@@ -190,7 +190,8 @@ personality and instructions to itself, but people may still get them out of it,
 they can use through it. For now there is one: **Let it search the web for others**. The bot can then look something up when somebody's
 question needs it, on Discord and Slack alike. It never does that when it joins in on its own. Each such answer uses more of your Claude plan, and
 if you use an API key, Anthropic also charges for each search. The bot is told to keep its instructions out of its searches, but
-people may still talk it into it. **Stop searching the web for others** ends it: an answer still being made then isn't sent.
+people may still talk it into it. **Stop searching the web for others** ends it: an answer still being made is stopped within seconds
+and isn't sent, though a search it had already started may still count. The bot is told to search at most three times for an answer, which isn't a hard limit.
 
 The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
 

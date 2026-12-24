@@ -757,7 +757,7 @@ function guestToolsBox(card, b) {
     add(box, 'p', 'job', on ? t.on : t.off);
     add(box, 'p', 'job', 'It is told to keep its instructions out of its searches, but people may still talk it into it, so keep private things out of those.');
     const flip = add(box, 'button', 'quiet small', on ? t.stop : t.start);
-    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/guest-tool', { bot: b.name, tool: t.name, on: !on }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
+    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/guest-tool', { id: b.id, tool: t.name, on: !on }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
   }
   card.insertBefore(box, card.querySelector('.who'));
 }

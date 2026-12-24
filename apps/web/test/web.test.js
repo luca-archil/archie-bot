@@ -1114,16 +1114,37 @@ test('bots: what others may use through one is off until its owner turns it on, 
   const now = async () => (await w.state(me)).bots.map((b) => b.guestTools);
   const set = async (body, who = me) => (await w.post('/api/bots/guest-tool', body, who)).status;
   assert.deepEqual(await now(), [[], []]);
-  for (let i = 0; i < 2; i += 1) assert.equal(await set({ bot: 'a', tool: 'web_search', on: true }), 200);
+  const [{ id }] = (await w.state(me)).bots;
+  for (let i = 0; i < 2; i += 1) assert.equal(await set({ id, tool: 'web_search', on: true }), 200);
   assert.deepEqual(await now(), [['web_search'], []]);
   const other = await w.signIn();
-  for (const [body, who] of [[{ bot: 'a', tool: 'web_search', on: false }, other], [{ bot: 'a', tool: 'Bash', on: true }], [{ bot: 'a', tool: ['web_search'], on: true }], [{ bot: 'a', on: true }], [{ bot: 'nobody', tool: 'web_search', on: true }]]) {
+  for (const [body, who] of [[{ id, tool: 'web_search', on: false }, other], [{ id, tool: 'Bash', on: true }], [{ id, tool: ['web_search'], on: true }], [{ id, on: true }], [{ id: 'a', tool: 'web_search', on: true }], [{ id: [id], tool: 'web_search', on: true }], [{ tool: 'web_search', on: true }]]) {
     const status = await set(body, who);
     assert.ok(status >= 400 && status < 500, `${JSON.stringify(body)}: ${status}`);
   }
   assert.deepEqual(await now(), [['web_search'], []]);
-  assert.equal(await set({ bot: 'a', tool: 'web_search', on: 'yes' }), 200);
+  assert.equal(await set({ id, tool: 'web_search', on: 'yes' }), 200);
   assert.deepEqual(await now(), [[], []], 'only a true turns it on');
+  assert.equal(await set({ id, tool: 'web_search', on: false }), 200);
+  const revs = async () => (await db.query('SELECT guest_tools_rev AS rev FROM bots WHERE user_id = (SELECT user_id FROM bots WHERE id = $1) AND deleted_at IS NULL ORDER BY name', [id])).rows.map((r) => r.rev);
+  assert.deepEqual(await revs(), [1, 0], 'each time it is turned off counts, once');
+  // Signed out in another tab after the request was let in, before the switch is written.
+  const { transaction } = db;
+  db.transaction = async (...a) => { db.transaction = transaction; await w.post('/api/logout', {}, me); return transaction.apply(db, a); };
+  try { assert.equal(await set({ id, tool: 'web_search', on: true }), 401); } finally { db.transaction = transaction; }
+  assert.deepEqual((await db.query('SELECT guest_tools FROM bots WHERE id = $1', [id])).rows, [{ guest_tools: [] }]);
+});
+
+test('bots: a card from before a bot was replaced lets nobody use anything through the new one of that name', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  const make = async () => { assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200); return (await w.state(me)).bots[0].id; };
+  const old = await make();
+  await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [old]);
+  assert.notEqual(await make(), old);
+  assert.ok((await w.post('/api/bots/guest-tool', { id: old, tool: 'web_search', on: true }, me)).status >= 400);
+  assert.deepEqual((await w.state(me)).bots.map((b) => b.guestTools), [[]]);
 });
 
 test('bots: why one has been quiet is for its owner only, and says nothing of what was written', async (t) => {
