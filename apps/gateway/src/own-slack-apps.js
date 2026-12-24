@@ -8,6 +8,7 @@ import { listener } from './server.js';
 
 const WAIT_MS = 5_000; // before an app whose token copy is not there yet is tried again
 const BACKOFF_MS = [5_000, 30_000, 120_000, 600_000]; // before an app that would not start is tried again
+const REST_MS = 10_000; // after asking for a look at a conversation, more messages there don't ask again
 const MAX_APPS = 200; // at most this many connections from one gateway
 
 /**
@@ -44,6 +45,12 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
     await db.query('SELECT slack_guest_admit($1, $2, $3, $4, $5, $6, $7)', [row.bot_id, row.version, m.guest.rev, m.dedupeKey, m.externalUserId, JSON.stringify(to), m.text.slice(0, GUEST_LIMITS.text)]);
   }
 
+  /** People are talking, and the owner lets this bot join in. As in own-apps.js: the database says whether it may take a look there, and the worker does. */
+  async function overhear(row, m) {
+    const to = { surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, via: m.via, react: m.react };
+    await db.query('SELECT slack_join_look($1, $2, $3, $4, $5)', [row.bot_id, row.version, m.joins.rev, m.place, JSON.stringify(to)]);
+  }
+
   /** A token stopped working. The bot's card on the page says so; nobody is written to. */
   async function broken(row) {
     await db.query('SELECT slack_app_mark_broken($1, $2) AS user_id', [row.bot_id, row.version]);
@@ -60,6 +67,10 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
   /** The owner is heard, and others where the owner allows it. Anybody else is dropped with no answer at all, and so is anything for an installation that is over. */
   const gate = (row, entry) => async (m) => {
     if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
+    if (m.kind === 'overheard') { // not worth hearing from Slack again
+      await entry.fence().then(() => overhear(row, m)).catch((err) => { if (!err.fenced) log('could not ask for a look at a conversation', { bot: row.bot_id, ...dbError(err) }); });
+      return null;
+    }
     try { await entry.fence(); } catch (err) { if (err.fenced) return null; throw err; } // not known: Slack sends it again
     // Let in as somebody else, it is never heard as the owner, and the other way round: who they are may have changed in between.
     const owner = await isOwner(row, m.externalUserId);
@@ -68,6 +79,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
     await hearGuest(row, m); // not taken in because the database is away: Slack sends it again
     return null;
   };
+  const joinsOf = (row) => (row.joins ? { rev: row.joins_rev } : null);
   async function open(row) {
     if (running.size >= MAX_APPS) { log('too many slack apps', {}); return; }
     // A copy that is not there, too old or without this app yet is not "no token": the app is tried again later, never marked broken.
@@ -75,7 +87,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
     const tokens = secret && unpackTokens(secret);
     if (!tokens) return broken(row);
     const fence = appFence(db, { surface: 'slack', botId: row.bot_id, gen: row.version });
-    const entry = { version: row.version, appId: row.app_id, fence, stop: async () => {} };
+    const entry = { version: row.version, appId: row.app_id, fence, joins: joinsOf(row), asked: new Map(), stop: async () => {} };
     running.set(row.bot_id, entry);
     const surface = make({
       appId: row.app_id, teamId: row.team_id, ...tokens, log, fetch,
@@ -83,7 +95,12 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
         if (await isOwner(row, externalUserId)) return 'owner';
         const rev = await guestsRev(row);
         return rev !== null && { rev };
-      }, channels: appChannels(db, { botId: row.bot_id, gen: row.version }) },
+      }, channels: appChannels(db, { botId: row.bot_id, gen: row.version }), joins: (place) => { // as in own-apps.js: without a query, and the database has the last word
+        if (!entry.joins || (entry.asked.get(place) ?? 0) > now()) return null;
+        if (entry.asked.size >= 1000) entry.asked.clear();
+        entry.asked.set(place, now() + REST_MS);
+        return entry.joins;
+      } },
       // A close of an older connection must not touch the new one. Fenced: it was changed or removed here, not by Slack; the next look closes it.
       live: { ...live, onHopeless: (why) => { if (why !== 'fenced' && running.get(row.bot_id) === entry) broken(row).catch((err) => log('could not mark it broken', dbError(err))); } },
     });
@@ -94,10 +111,14 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
   }
 
   async function look() {
-    const { rows } = await db.query(`SELECT a.bot_id, a.user_id, a.app_id, a.team_id, a.bot_user_id, a.version, b.name
+    const { rows } = await db.query(`SELECT a.bot_id, a.user_id, a.app_id, a.team_id, a.bot_user_id, a.version, a.channels AND a.joins AS joins, a.joins_rev, b.name
       FROM bot_slack_apps a JOIN bots b ON b.id = a.bot_id WHERE a.status = 'ok' AND b.deleted_at IS NULL`);
     const current = new Map(rows.map((r) => [r.bot_id, r]));
-    for (const [botId, one] of [...running]) if (current.get(botId)?.version !== one.version) await close(botId);
+    for (const [botId, one] of [...running]) {
+      const row = current.get(botId);
+      if (row?.version !== one.version) await close(botId);
+      else one.joins = joinsOf(row);
+    }
     for (const row of current.values()) {
       if (closed) return;
       if (running.has(row.bot_id) || (failed.get(row.bot_id)?.at ?? 0) > now()) continue;

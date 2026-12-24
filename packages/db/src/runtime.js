@@ -123,7 +123,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_synced_avatar(uuid, integer, text)': ['gateway'],
   'discord_app_synced_name(uuid, integer, text)': ['gateway'],
   'discord_app_sync_note(uuid, integer, text)': ['gateway'],
-  ...SLACK_APP_ROUTINES, // migrations 0032 to 0034
+  ...SLACK_APP_ROUTINES, // migrations 0032 to 0035
   'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
   'people_may(text, boolean)': ['gateway', 'web', 'worker'],
   'people_propose(text, text, text, text, text, text, boolean, text)': ['gateway'],

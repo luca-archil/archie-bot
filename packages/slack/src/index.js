@@ -45,7 +45,8 @@ const CONVERSATION = /^[CDG][A-Z0-9]+$/;
  *   hears through listen(), which needs appToken. It says no name before its words (the app's own name is the bot's), the only one it may open
  *   a direct message with is its owner, and what it hears carries botId and via, so the answer goes back through this app. fence() is asked before every request; hears(externalUserId) says
  *   whether a person may talk to it, and without it nobody is heard: true or 'owner', or for somebody else, only where they mention it in a channel,
- *   an object that the message then carries as guest.
+ *   an object that the message then carries as guest. joins(place) is asked when people talk in a channel without mentioning it: what it gives goes on the
+ *   'overheard' event, which has none of their words, and nothing means there is none.
  *   allowed: config.allowed, like ['slack:U0123ABC'], or a function like allowList() gives, asked each time; the gateway needs both secrets, the worker only the token
  */
 export function createSlack({ appId, teamId, allowed, signingSecret, botToken, appToken, own = null, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = null, live = {} }) {
@@ -189,12 +190,12 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     }, p.response_url);
   }
 
+  /** Text as blocks. Escaping can make it five times as long. */
+  const sections = (text) => [BLOCK, BLOCK / 5].map((n) => split(text, n).map(escape)).find((x) => x.every((part) => part.length <= BLOCK)).map((part) => ({ type: 'section', text: { type: 'mrkdwn', text: part } }));
   function blocksOf(text, buttons) {
     if (!buttons.length || buttons.some((b) => !b.action || b.action.length > ACTION_MAX)) throw new TypeError(`a card needs buttons, with ids of at most ${ACTION_MAX} characters`);
-    // Escaping can make a text five times as long.
-    const parts = [BLOCK, BLOCK / 5].map((n) => split(text, n).map(escape)).find((x) => x.every((part) => part.length <= BLOCK));
     return [
-      ...parts.map((part) => ({ type: 'section', text: { type: 'mrkdwn', text: part } })),
+      ...sections(text),
       { type: 'actions', elements: buttons.map((b) => ({ type: 'button', action_id: b.action, text: { type: 'plain_text', text: b.label }, ...(b.style ? { style: b.style } : {}) })) },
     ];
   }
@@ -213,6 +214,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   /** An own app reads a channel only while its owner has channels switched on. Asked before every request for one, retries too, and when it has answered. */
   const mayRead = async () => { if (own && await own.channels?.() !== true) throw new Error('channels are switched off'); };
   const reading = (o) => ({ ...o, check: async () => { await o?.check?.(); await mayRead(); } });
+  const mine = (m) => !!own && (m.user === own.botUserId || m.app_id === appId);
   /** A name as people chose it, without what could make it look like another label. */
   const nameOf = (s) => (typeof s === 'string' ? s.replace(/[[\]<>,:\s]+/g, ' ').trim().slice(0, 60) : '');
   /**
@@ -238,7 +240,6 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     await own?.fence(); // unlinked, or channels switched off, while Slack answered: nothing of it is used
     await mayRead();
     // Slack's ts is always seconds.micros with ten digits before the dot, so strings sort like times.
-    const mine = (m) => !!own && (m.user === own.botUserId || m.app_id === appId);
     const said = got.filter((m) => typeof m?.ts === 'string' && m.ts < at && (!m.subtype || ['bot_message', 'file_share', 'thread_broadcast'].includes(m.subtype)));
     const kept = inThread && said.length > THREAD_MAX ? [said[0], ...said.slice(-(THREAD_MAX - 1))] : said;
     // People's names, with users:read; without it, or if Slack won't say, only their id. Asked for this read only, not kept.
@@ -279,9 +280,9 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
    * which it is and the id doesn't either, so Slack is asked each time. In a channel shared with another company, only if Slack also says the sender
    * is of this workspace. What Slack won't say is a no; what couldn't be asked throws, and Slack sends the mention again.
    */
-  async function guestPlace(channelId, theirTeam, shared) {
+  async function guestPlace(channelId, theirTeam, shared, o) {
     let c;
-    try { ({ channel: c } = await call('conversations.info', { channel: channelId })); } catch (err) {
+    try { ({ channel: c } = await call('conversations.info', { channel: channelId }, o)); } catch (err) {
       if (!err.refused) throw err;
       if (err.needed && !toldInfo) { toldInfo = true; log?.('slack install', { others: 'no', needed: err.needed }); } // the scope's name, nothing else
       return false;
@@ -290,15 +291,88 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     return theirTeam === teamId || (!shared && c.is_ext_shared === false && c.is_pending_ext_shared !== true);
   }
 
+  const inside = (m) => ![m.user_team, m.source_team, m.team].some((t) => t && t !== teamId);
+  /**
+   * The last messages where people are talking, for a bot that may join in on its own: the channel's, or those of the thread they talk in. Read only
+   * now and not kept. null: nothing to join in on. That is so in a group's direct messages and in a channel shared with another company, and unless
+   * the very last message is a person's, with words, mentions no bot and has no answer of this bot under it: so the bot never answers a bot,
+   * never speaks twice in a row, and leaves a question to somebody else alone.
+   * @returns {Promise<{ chat: { from?: string, bot?: string, you?: true, text: string }[], to: object, ready: () => Promise<void> }|null>}
+   *   to: the same place, in the thread of that last message. ready: asked right before Claude gets the words and before every try to answer them. It asks o's checks too, before each of its requests.
+   *   Throws when channels are switched off or the app can't read that very place any more, when a bot has spoken there since, or when any of the words
+   *   were changed or deleted since.
+   */
+  async function listenIn(to, o) {
+    const { channelId, threadId } = to;
+    const at = to.react?.messageId;
+    if (!at || to.react.channelId !== channelId || !/^[CG][A-Z0-9]+$/.test(channelId ?? '')) return null;
+    const inThread = threadId !== at;
+    /** The latest first. A thread too long to be read to its end has none. */
+    const read = async (how, limit = RECENT) => {
+      if (!await guestPlace(channelId, null, false, reading(how))) return [];
+      const got = inThread ? await call('conversations.replies', { channel: channelId, ts: threadId, limit: 1000 }, reading(how)) : await call('conversations.history', { channel: channelId, limit }, reading(how));
+      await own.fence();
+      await mayRead();
+      if (inThread && (got.has_more || got.response_metadata?.next_cursor)) return [];
+      const said = (got.messages ?? []).filter((m) => typeof m?.ts === 'string' && (!m.subtype || ['bot_message', 'file_share', 'thread_broadcast'].includes(m.subtype)));
+      return inThread ? said.reverse() : said;
+    };
+    const byPerson = (m) => !!m?.user && !m.bot_id && !mine(m);
+    /** A bot spoke last, or this one already answered that message in its thread. */
+    const over = (m) => !byPerson(m) || !!m.reply_users?.includes(own.botUserId);
+    const all = (await read(o)).slice(0, RECENT);
+    const last = all[0];
+    const raw = String(last?.text ?? '');
+    if (!raw.trim() || over(last) || !inside(last)) return null;
+    // Who is who, with users:read, asked for this look only. Whoever is mentioned last must be known to be a person.
+    const mentioned = [...new Set([...raw.matchAll(/<@([A-Z0-9]+)/g)].map((m) => m[1]))];
+    if (mentioned.length > RECENT || mentioned.some((id) => [own.botUserId, 'USLACKBOT'].includes(id))) return null;
+    const people = new Map(await Promise.all([...new Set([...mentioned, ...all.filter(byPerson).map((m) => m.user)])].map(async (id) => [id, await call('users.info', { user: id }, reading(o)).then((a) => a.user, () => null)])));
+    if (mentioned.some((id) => people.get(id)?.is_bot !== false)) return null;
+    const called = (id) => { const u = people.get(id); return nameOf(u?.profile?.display_name || u?.profile?.real_name || u?.real_name || u?.name); };
+    const wordsOf = (m) => unescape(String(m.text ?? '').replace(/<@([A-Z0-9]+)(\|[^>]*)?>/g, (it, id) => (called(id) ? `@${called(id)}` : it))).trim().slice(0, RECENT_EACH);
+    const chat = [];
+    const used = [];
+    let size = 0;
+    for (const m of all) {
+      const text = wordsOf(m);
+      if (!text) continue;
+      if ((size += text.length) > RECENT_ALL) break;
+      used.push(m);
+      chat.unshift({ ...(mine(m) ? { you: true } : byPerson(m) ? { from: called(m.user) || 'someone' } : { bot: nameOf(m.username || m.bot_profile?.name) || 'someone' }), text });
+    }
+    return { chat, to: { ...to, threadId: last.thread_ts ?? last.ts, react: { channelId, messageId: last.ts } },
+      ready: async () => {
+        const since = await read(o, 100); // with the caller's checks, as the first time; more than before, so that new messages don't push out those it was given
+        const i = since.findIndex((m) => m.ts === last.ts);
+        const texts = new Map(since.map((m) => [m.ts, m.text]));
+        if (i < 0 || since.slice(0, i + 1).some(over) || used.some((m) => texts.get(m.ts) !== m.text)) throw Object.assign(new Error('nothing to join in on any more'), { refused: true });
+      } };
+  }
+
+  /**
+   * People talking in a channel without mentioning the bot. Slack sends their words too: nothing of them is used or passed on, only where it is.
+   * Asks nobody anything, because this is every message in every channel the app is in.
+   */
+  function overheard(e, shared) {
+    if (!own?.joins || shared || !['channel', 'group'].includes(e.channel_type) || String(e.text ?? '').includes(`<@${own.botUserId}`)) return null;
+    const threadId = e.thread_ts ?? e.ts;
+    const place = threadId === e.ts ? e.channel : `${e.channel}:${threadId}`; // a thread is a conversation of its own
+    const joins = own.joins(place);
+    if (!joins) return null;
+    return { kind: 'overheard', surface: 'slack', workspaceId: teamId, botId: own.botId, userId: own.userId, gen: own.gen, via, joins, place, channelId: e.channel, threadId, react: { channelId: e.channel, messageId: e.ts } };
+  }
+
   /** What a person said, as archie knows it; null: nothing to do. */
   async function event(body) {
     const e = body?.event;
     if (body?.type !== 'event_callback' || body.api_app_id !== appId || body.team_id !== teamId || !e || !body.event_id) return null;
     // People's own new messages only: no bots (us included), edits, joins or other changes.
     const dm = e.type === 'message' && e.channel_type === 'im';
-    if ((!dm && e.type !== 'app_mention') || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
+    if (!['message', 'app_mention'].includes(e.type) || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
     // Someone from another company in a shared channel isn't a member of this workspace.
-    if ([e.user_team, e.source_team, e.team].some((t) => t && t !== teamId)) return null;
+    if (!inside(e)) return null;
+    if (!dm && e.type === 'message') return overheard(e, body.is_ext_shared_channel === true); // shared with another company: never read, so not a look to count
     let guest = null;
     if (own) {
       // Its owner, and others only when hears() lets them in. Asked first, so that nobody it doesn't hear can make it call Slack.
@@ -332,7 +406,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   return {
     name: 'slack',
     recent,
-    ...(own ? { current, fence: own.fence } : {}),
+    ...(own ? { current, listenIn, fence: own.fence } : {}),
     appId,
     paths: own ? [] : ['/slack/events', '/slack/commands', '/slack/interactions'],
 
@@ -417,8 +491,11 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       await call('reactions.add', { channel: channelId, timestamp: messageId, name }, o);
     },
 
+    /** o.small: with this line in small letters under it. */
     async reply({ channelId, threadId, as }, text, o) {
-      const { ts } = await send(channelId, threadId, text, o, null, as);
+      const { ts } = await (o?.small
+        ? send(channelId, threadId, `${text}\n${o.small}`, o, [...sections(text), { type: 'context', elements: [{ type: 'mrkdwn', text: escape(o.small) }] }], as)
+        : send(channelId, threadId, text, o, null, as));
       return { channelId, messageId: ts };
     },
     async post({ channelId, as }, text, o) {

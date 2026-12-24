@@ -3,6 +3,8 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { migrateUp } from '@archie/db';
 import { createDiscord } from '@archie/discord';
+import { createSlack } from '@archie/slack';
+import { createFakeSlack } from '../../../packages/slack/src/fake-slack.js';
 import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
 import { createJoins, UNASKED } from '../src/joins.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
@@ -128,6 +130,29 @@ test('Message Content switched off while Discord makes the answer wait: the next
   await w.due({ to: { channelId: '300', threadId: '10', react: { channelId: '300', messageId: '10' } } });
   await w.go();
   assert.equal(fake.messages.length, 1, 'and with it on it is said');
+});
+
+test('Slack: its own switch, only while channels are on, and through the real adapter in the thread of the last message', async () => {
+  const w = await world();
+  const slack = createFakeSlack({ appId: `AJ${n}`, scopes: ['chat:write', 'users:read', 'channels:history', 'channels:read'] });
+  await db.query('UPDATE bot_discord_apps SET joins = false');
+  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels, joins) VALUES ($1, $2, $3, 'T1', 'UBOT', 'App', 1, true, true)", [w.botId, w.userId, slack.appId]);
+  const rev = async () => (await db.query('SELECT joins_rev FROM bot_slack_apps WHERE bot_id = $1', [w.botId])).rows[0].joins_rev;
+  w.real(createSlack({ appId: slack.appId, teamId: 'T1', botToken: slack.botToken, fetch: slack.fetch, own: { botId: w.botId, userId: w.userId, gen: 1, botUserId: 'UBOT', fence: async () => {}, channels: async () => true } }));
+  const say = async (text) => { const m = { channel: 'C1', ts: slack.ts(), user: 'U8', text }; slack.said.push(m);
+    const id = await w.due({ to: { via: `slack:${slack.appId}`, channelId: 'C1', threadId: m.ts, react: { channelId: 'C1', messageId: m.ts } } }); await db.query('UPDATE join_looks SET joins_rev = $2 WHERE id = $1', [id, await rev()]); return { id, ts: m.ts }; };
+  slack.names.U8 = 'Sam';
+  const one = await say('which port?');
+  await w.go();
+  assert.deepEqual([w.asked[0][2].chat, slack.messages[0].thread, slack.messages[0].text, await w.row(one.id)], [[{ from: 'Sam', text: 'which port?' }], one.ts, `try port 8080\n${UNASKED}`, ['done', true]]);
+  for (const off of ['joins = false', 'channels = false']) {
+    await db.query('UPDATE bot_slack_apps SET channels = true WHERE bot_id = $1', [w.botId]);
+    await db.query('UPDATE bot_slack_apps SET joins = true WHERE bot_id = $1', [w.botId]);
+    const two = await say('and now?');
+    await db.query(`UPDATE bot_slack_apps SET ${off} WHERE bot_id = $1`, [w.botId]);
+    await w.go();
+    assert.deepEqual([slack.messages.length, await w.row(two.id)], [1, ['dropped', false]], off);
+  }
 });
 
 test('only when it is due, one at a time for each owner, after whoever wrote to a bot, and never late', async () => {

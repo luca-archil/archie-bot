@@ -103,3 +103,61 @@ test('the gateway and the web have no right on the looks, and only their own rou
   await db.query('DELETE FROM users WHERE id = $1', [w.userId]);
   assert.equal((await w.looks()).length, 0);
 });
+
+/** The same owner's bot with a Slack app too. */
+async function onSlack(w) {
+  n += 1;
+  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, 'T1', 'UBOT', 'App', 1)", [w.botId, w.userId, `A${n}`]);
+  const web = asService(db, 'web');
+  const app = async () => (await db.query('SELECT * FROM bot_slack_apps WHERE bot_id = $1', [w.botId])).rows[0];
+  return {
+    app,
+    flip: async (what, on, { user = w.userId, gen = 1 } = {}) => (await web.query(`SELECT slack_app_${what}($1, $2, $3, $4) AS n`, [user, w.botId, gen, on])).rows[0].n,
+    ask: async ({ gen = 1, place = 'C1', to = {}, rev } = {}) => (await w.gateway.query('SELECT slack_join_look($1, $2, $3, $4, $5) AS ok', [w.botId, gen, rev ?? (await app()).joins_rev, place, JSON.stringify(to)])).rows[0].ok,
+  };
+}
+
+test('Slack: off unless the owner switched it on, and only while the bot answers in channels at all', async () => {
+  const w = await world({ on: false });
+  const s = await onSlack(w);
+  const state = async () => { const a = await s.app(); return [a.channels, a.guests, a.joins, a.joins_rev]; };
+  assert.equal(await s.ask(), false);
+  assert.equal(await s.flip('joins', true), 0, 'not without channels');
+  await s.flip('channels', true);
+  await s.flip('guests', true);
+  assert.equal(await s.ask(), false, 'the other switches don\'t let it join in');
+  assert.equal(await s.flip('joins', true, { user: (await world()).userId }), 0, 'only the owner of the bot');
+  assert.equal(await s.flip('joins', true, { gen: 2 }), 0);
+  assert.equal(await s.flip('joins', true), 1);
+  assert.deepEqual(await state(), [true, true, true, 1]);
+  assert.equal(await s.ask({ gen: 2 }), false);
+  assert.equal(await w.ask(), false, 'the switch of its Discord app is another one');
+  assert.equal(await s.ask({ to: { userId: 'forged', gen: 9, channelId: 'C1', via: 'slack:A' } }), true);
+  assert.deepEqual((await w.looks())[0].reply_to, { userId: w.userId, botId: w.botId, gen: 1, channelId: 'C1', via: 'slack:A' });
+  await s.flip('channels', false);
+  assert.deepEqual(await state(), [false, false, false, 2]);
+  await s.flip('channels', true);
+  assert.deepEqual(await state(), [true, false, false, 2], 'channels on again doesn\'t switch it on again');
+  await s.flip('joins', true);
+  assert.equal(await s.ask({ rev: 1, place: 'C2' }), false, 'from before it was switched off');
+  await db.query("UPDATE bot_slack_apps SET app_id = app_id || 'X' WHERE bot_id = $1", [w.botId]);
+  assert.deepEqual(await state(), [false, false, false, 4], 'another app');
+  await s.flip('channels', true);
+  await s.flip('joins', true);
+  await db.query('SELECT slack_bot_unlink($1, $2)', [w.userId, w.botId]);
+  assert.deepEqual((await state()).slice(0, 3), [false, false, false], 'unlinked');
+  await assert.rejects(w.gateway.query('SELECT slack_app_joins($1, $2, 1, true)', [w.userId, w.botId]), { code: '42501' });
+  await assert.rejects(asService(db, 'web').query("SELECT slack_join_look($1, 1, 0, 'c', '{}')", [w.botId]), { code: '42501' });
+});
+
+test('Slack and Discord count together', async () => {
+  const w = await world();
+  const s = await onSlack(w);
+  await s.flip('channels', true);
+  await s.flip('joins', true);
+  for (let i = 0; i < JOIN_LIMITS.waiting; i++) assert.equal(await (i % 2 ? s.ask({ place: `C${i}` }) : w.ask({ place: `d${i}` })), true);
+  assert.deepEqual([await s.ask({ place: 'C9' }), await w.ask({ place: 'd9' })], [false, false], 'enough are waiting');
+  await db.query("UPDATE join_looks SET status = 'done' WHERE user_id = $1", [w.userId]);
+  await w.fill(JOIN_LIMITS.perBotHour - JOIN_LIMITS.waiting);
+  assert.deepEqual([await s.ask({ place: 'C9' }), await w.ask({ place: 'd9' })], [false, false], 'enough for this bot this hour');
+});
