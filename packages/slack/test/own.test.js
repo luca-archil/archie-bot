@@ -31,7 +31,7 @@ async function start(t, { onIncoming, live, own, listen = true, ...o } = {}) {
   return { slack, socket, surface, heard, logged, over, state, stop, texts: () => heard.map((m) => m.text) };
 }
 
-test('own app: hears its owner in direct messages and where it is mentioned, and says which bot it is', async (t) => {
+test('own app: hears its owner in direct messages only, whatever Slack sends it, and says which bot it is', async (t) => {
   const { slack, socket, heard, surface } = await start(t);
   assert.deepEqual(surface.paths, [], 'no web address');
   socket.deliver(slack.dmFrom('U8', 'a stranger'));
@@ -40,13 +40,13 @@ test('own app: hears its owner in direct messages and where it is mentioned, and
   socket.deliver(slack.event({ type: 'app_mention', channel: 'C1', user: 'U7', text: 'other team', team: 'T2' }));
   socket.deliver(slack.dmFrom('U7', 'hello'));
   socket.deliver(slack.mention('U7', 'and here', { thread_ts: '1.5' }));
-  await until(() => heard.length === 2, 'two');
+  await until(() => heard.length === 1, 'one');
   await until(() => socket.pending.size === 0, 'all given back, those that are ignored too');
-  const [dm, at] = heard;
+  assert.equal(heard.length, 1, 'not the mention in a channel');
+  const [dm] = heard;
   assert.deepEqual([dm.kind, dm.surface, dm.workspaceId, dm.externalUserId, dm.private, dm.text], ['message', 'slack', 'T1', 'U7', true, 'hello']);
   assert.deepEqual([dm.botId, dm.userId, dm.gen, dm.via], [BOT, OWNER, 3, 'slack:AOWN']);
   assert.match(dm.dedupeKey, /^slack:AOWN:event:Ev/);
-  assert.deepEqual([at.private, at.text, at.threadId, at.channelId], [false, 'and here', '1.5', 'C1']);
   assert.equal(slack.messages.length, 0);
 });
 
@@ -171,15 +171,24 @@ test('own app: it speaks as itself with the bot\'s picture, opens a direct messa
   assert.equal(slack.calls.length, before);
 });
 
-for (const [when, held, requests] of [['before the first request', 1, 0], ['before the request Slack asked to repeat', 2, 1]]) {
-  test(`own app: a caller that lost its claim while the fence was asked, ${when}, sends nothing`, async (t) => {
-    let lost = false;
-    let asked = 0;
+// Every request asks: fence, claim, fence. The one that is held is given by its place in that order.
+for (const [what, held, ms, requests] of [
+  ['the claim is lost while the fence is asked', 0, 20, 0], ['the app is unlinked while the claim is asked', 1, 20, 0], ['the claim is lost while the last fence is slow', 2, 1100, 0],
+  ['the claim is lost while the fence is asked, for a request Slack wants again', 4, 20, 1], ['the app is unlinked while the claim is asked, for a request Slack wants again', 5, 20, 1],
+]) {
+  test(`own app: nothing is sent when ${what}`, async (t) => {
+    const over = { claim: false, app: false };
+    let step = 0;
     let sent = 0;
-    const { surface } = await start(t, { listen: false, own: { fence: async () => { asked += 1; if (asked === held) { await pause(20); lost = true; } } },
+    const ask = (mine, other) => async () => {
+      const now = step++;
+      if (over[mine]) throw new Error(`${mine} over`);
+      if (now === held) { await pause(ms); over[other] = true; }
+    };
+    const { surface } = await start(t, { listen: false, own: { fence: ask('app', 'claim') },
       fetch: async () => { sent += 1; return new Response('{"ok":false,"error":"ratelimited"}', { status: 429, headers: { 'retry-after': '0' } }); } });
-    await assert.rejects(surface.reply({ channelId: 'C1', threadId: '1.5' }, 'late', { check: async () => { if (lost) throw new Error('claim lost'); } }), /claim lost/);
-    assert.deepEqual([asked, sent], [held, requests]);
+    await assert.rejects(surface.reply({ channelId: 'C1', threadId: '1.5' }, 'late', { check: ask('claim', 'app') }), / over/);
+    assert.equal(sent, requests);
   });
 }
 
@@ -250,11 +259,9 @@ test('the link opens Slack\'s page for a new app, filled in, with nothing secret
   assert.throws(() => ownManifest({ name: ' ' }), TypeError);
 });
 
-test('the app is for direct messages, and hears mentions in channels only when that is asked for', () => {
-  for (const channels of [false, true]) {
-    const a = ownManifest({ name: 'x', channels });
-    assert.deepEqual([a.oauth_config.scopes.bot.includes('app_mentions:read'), a.settings.event_subscriptions.bot_events.includes('app_mention')], [channels, channels]);
-  }
+test('the app asks for nothing in channels', () => {
+  const a = ownManifest({ name: 'x' });
+  assert.ok(![...a.oauth_config.scopes.bot, ...a.settings.event_subscriptions.bot_events].some((s) => /mention|channels|groups/.test(s)));
 });
 
 test('only Slack\'s own addresses are connected to', () => {

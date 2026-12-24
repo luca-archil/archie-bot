@@ -84,9 +84,7 @@ test('own Slack app: removed while Slack was being asked, or signed out before t
 
 test('own Slack app: the link holds the bot\'s shown name and no secret; switched off, nothing is taken', async (t) => {
   const { userId, apps } = await start(t);
-  const links = await apps.link(userId, 'notes');
-  assert.deepEqual([links.url, links.channelsUrl].map((u) => new URL(u).searchParams.get('manifest_json').includes('app_mention')), [false, true]);
-  const url = new URL(links.url);
+  const url = new URL(await apps.link(userId, 'notes'));
   assert.equal(url.origin, 'https://api.slack.com');
   assert.equal(JSON.parse(url.searchParams.get('manifest_json')).display_information.name, 'My Notes');
   await assert.rejects(apps.link(userId, 'nobody'), { code: 'no_such_bot' });

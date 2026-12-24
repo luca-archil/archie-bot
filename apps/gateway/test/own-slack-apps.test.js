@@ -61,7 +61,7 @@ test('own Slack app: connected once, hears only its owner, and closes when it is
   assert.equal(w.dms.length, 0);
 });
 
-test('own Slack app: an owner who has to sign in gets the link in their own messages with that bot, from a message there or in a channel', async (t) => {
+test('own Slack app: an owner who has to sign in gets the link in their own messages with that bot, and a mention in a channel gets nothing', async (t) => {
   const w = await world(t, { routed: true });
   await w.m.tick();
   await until(() => w.socket.connections() === 1, 'connected');
@@ -69,8 +69,8 @@ test('own Slack app: an owner who has to sign in gets the link in their own mess
   w.socket.deliver(w.slack.dmFrom(w.me, 'hello'));
   await until(() => links().length === 1, 'the first link');
   w.socket.deliver(w.slack.mention(w.me, 'hello'));
-  await until(() => links().length === 2, 'the second link');
-  assert.ok(links().every((m) => m.channel.startsWith('D')), 'never in the channel');
+  await until(() => !w.socket.pending.size, 'given back');
+  assert.deepEqual([links().length, links()[0].channel.startsWith('D'), w.slack.messages.length], [1, true, 1]);
   assert.equal(w.dms.length, 0, 'not through the shared archie');
 });
 

@@ -729,7 +729,7 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   const page = await open({ state, other: (path, body) => {
     if (!path.startsWith('/api/bots/slack-app')) return {};
     asked.push([path, body]);
-    if (path.endsWith('/link')) return { body: { url: 'https://api.slack.com/apps?new_app=1', channelsUrl: 'https://api.slack.com/apps?new_app=1&c=1' } };
+    if (path.endsWith('/link')) return { body: { url: 'https://api.slack.com/apps?new_app=1' } };
     app = path.endsWith('/remove') ? null : { name: 'Owl', status: 'ok' };
     return { body: { appName: 'Owl' } };
   } });
@@ -740,7 +740,6 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   const give = button('Give it its own Slack app');
   await give.onclick({ target: give });
   assert.equal(find((el) => el.textContent === 'Make the app in Slack').href, 'https://api.slack.com/apps?new_app=1');
-  assert.equal(find((el) => el.textContent === 'make one that can').href, 'https://api.slack.com/apps?new_app=1&c=1');
   const [bot, token] = [/^Bot token \(xoxb/, /^App-level token/].map((p) => find((el) => p.test(el.placeholder ?? '')));
   assert.deepEqual([bot.type, token.type], ['password', 'password']);
   bot.value = 'xoxb-1'; token.value = 'xapp-1';

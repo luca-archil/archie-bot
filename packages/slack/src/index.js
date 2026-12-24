@@ -33,6 +33,7 @@ const THREAD_MAX = 50;
 const RECENT_EACH = 1500;
 const RECENT_ALL = 12_000;
 /** A conversation id: C for channels, G for private ones and group DMs, D for direct messages. */
+const FENCE_SLOW_MS = 1000;
 const CONVERSATION = /^[CDG][A-Z0-9]+$/;
 
 /**
@@ -101,6 +102,21 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   // With a log given (the services, not most tests), ask once at startup so the line is there before any post.
   const started = log && botToken && !own ? Promise.resolve().then(() => canCustomize()).catch(() => {}) : null;
 
+  /**
+   * For an own app, right before every request: is it still linked, and does the caller still hold its claim? Either may end while the other is
+   * asked. So the fence is asked last, after the claim: a claim that was just checked is held for a while. If that answer took long, both again.
+   */
+  async function mayStill(check) {
+    await own.fence();
+    for (let tries = 0; check && tries < 4; tries++) {
+      await check();
+      const at = performance.now();
+      await own.fence();
+      if (performance.now() - at < FENCE_SLOW_MS) return;
+    }
+    if (check) throw Object.assign(new Error('Slack: could not make sure in time that this may still be sent'), { refused: true });
+  }
+
   /** check: called before it is sent again; stops that by throwing. */
   async function call(method, body, { check } = {}) {
     if (!botToken) throw new Error('no Slack bot token');
@@ -108,7 +124,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
     if (!['conversations.open', 'auth.test', 'users.info'].includes(method) && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {
-      if (own) { await own.fence(); await check?.(); } // the caller's claim last: it may have gone while the fence was asked
+      if (own) await mayStill(check);
       const res = await fetch(`https://slack.com/api/${method}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: { authorization: `Bearer ${botToken}`, 'content-type': FORM.has(method) ? 'application/x-www-form-urlencoded' : 'application/json; charset=utf-8' },
@@ -255,6 +271,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (body?.type !== 'event_callback' || body.api_app_id !== appId || body.team_id !== teamId || !e || !body.event_id) return null;
     // People's own new messages only: no bots (us included), edits, joins or other changes.
     const dm = e.type === 'message' && e.channel_type === 'im';
+    if (own && !dm) return null; // direct messages only, whatever the app was given in Slack; channels are not switched on
     if ((!dm && e.type !== 'app_mention') || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
     // Someone from another company in a shared channel isn't a member of this workspace.
     if ([e.user_team, e.source_team, e.team].some((t) => t && t !== teamId)) return null;
