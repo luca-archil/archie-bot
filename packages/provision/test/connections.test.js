@@ -670,3 +670,45 @@ test('the gate\'s stand-in tool speaks MCP, takes its time and keeps the key it 
     assert.ok(tool.heard.length === 5 && tool.heard.every((h) => h === 'Bearer made-up'));
   } finally { tool.close(); }
 });
+
+test('Linear for somebody else\'s question: a grant on standard input only, the way to the relay open, and it ends with the answer', async (t) => {
+  const w = await atRelay(t);
+  const ANSWER = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'It is done.', session_id: '00000000-0000-4000-8000-000000000000', usage: {} })}\n`;
+  const { run } = w.api;
+  const asked = [];
+  w.api.run = async (id, argv, o) => {
+    if (!argv.includes('--system-prompt')) return run(id, argv, o);
+    asked.push({ argv, input: o.input, seconds: o.timeoutSeconds, before: w.api.calls.map(([m]) => m) });
+    return { output: (async function* () { yield { stream: 'stdout', data: Buffer.from(ANSWER) }; })(), wait: async () => ({ exitCode: 0 }) };
+  };
+  const ask = async (name, tools, more) => {
+    w.api.calls.length = 0;
+    const out = await w.prov.guestReply(w.user, w.bot[name], { id: '00000000-0000-4000-8000-000000000001', bot: { name, tools }, message: { from: 'person 1', text: 'ABC-1?' }, grants: { ...w.grants, waited: async () => 0 }, ...more });
+    assert.deepEqual(out, { ok: true, reply: 'It is done.' });
+    return asked.at(-1);
+  };
+  const has = (x) => [flag(x.argv, '--tools'), x.argv.includes('--mcp-config'), x.input.split('\n').length];
+
+  const one = await ask('scout', ['linear']);
+  assert.deepEqual(has(one), ['', true, 2]);
+  assert.equal(flag(one.argv, '--allowedTools'), 'mcp__linear');
+  const [servers, message] = one.input.split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(servers, { mcpServers: { linear: { type: 'http', url: 'https://archie.test/relay/v1', headers: { Authorization: `Bearer ${w.minted[0].token}` } } } });
+  assert.deepEqual(message, { earlier: [], message: { from: 'person 1', text: 'ABC-1?' } });
+  assert.ok(!JSON.stringify(one.argv).includes(w.minted[0].token) && !JSON.stringify([one.argv, one.input]).includes('key-of-sam'));
+  assert.ok(one.before.includes('updateNetwork'), 'before Claude starts');
+  assert.ok(one.seconds > 600, 'the owner has time to answer');
+  assert.equal(w.revoked, 1);
+
+  const both = await ask('scout', ['web_search', 'linear']);
+  assert.deepEqual([flag(both.argv, '--tools'), flag(both.argv, '--allowedTools')], ['WebSearch', 'WebSearch,mcp__linear']);
+  const minted = w.minted.length;
+  assert.deepEqual(has(await ask('scout', ['web_search'])), ['WebSearch', false, 1], 'not turned on');
+  assert.deepEqual(has(await ask('scout', ['linear'], { grants: undefined })), ['', false, 1], 'the relay is off');
+  assert.equal(w.minted.length, minted);
+  const none = await ask('scout', ['linear'], { grants: { mint: async () => null, revoke: async () => {}, waited: async () => 0 } });
+  assert.deepEqual(has(none), ['', false, 1], 'no grant');
+  assert.match(flag(none.argv, '--system-prompt'), /You have no tools and can't look anything up/);
+  await assert.rejects(w.prov.guestReply(w.user, w.bot.scout, { id: '00000000-0000-4000-8000-000000000001', bot: { name: 'scout', tools: ['linear'] }, message: { from: 'p', text: 'x' }, grants: { mint: async () => { throw new Error('no'); }, revoke: w.grants.revoke, waited: async () => 0 } }));
+  assert.equal(w.revoked, 3, 'also when it goes wrong');
+});

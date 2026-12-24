@@ -102,7 +102,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     return null;
   }
   const others = { rows, provisioner, surfaceOf, invited: (userId) => isInvited(db, userId, allowed), LEASE, log };
-  const [guests, joins] = [createGuests(others), createJoins(others)];
+  const [guests, joins] = [createGuests({ ...others, grants }), createJoins(others)];
   const busy = new Set();
   let running = false;
   let timer = null;
@@ -457,8 +457,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   async function sweep() {
     if (Date.now() < sweepAt) return;
     sweepAt = Date.now() + retryMs;
-    // Grants of runs that are over, were put back or lost their claim already fail every check; this only marks them.
-    if (grants) await rows("UPDATE relay_grants g SET revoked_at = now() WHERE g.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now())").catch(() => {});
+    // Grants of what is over already fail every check; this only marks them.
+    if (grants) await grants.endDead().catch(() => {});
     if (grants) await rows("DELETE FROM relay_grants WHERE (expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day')").catch(() => {}); // history goes after a day (grants.sweep does the same)
     if (cleaning?.due() && !pass && busy.size < slots) {
       const p = cleaning.pass().catch((err) => log('old tool access: not finished yet', dbError(err))).finally(() => { pass = null; busy.delete(p); });

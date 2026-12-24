@@ -107,6 +107,13 @@ async function answer() {
   let m;
   // Somebody who isn't the bot's owner: no tools or folders to use, so it says what it was given.
   if (flag('--system-prompt') && JSON.parse(prompt).chat) { const { chat } = JSON.parse(prompt); return /\?$/.test(chat.at(-1).text) ? `tools "${flag('--tools')}", home ${readdirSync(HOME).length}, ${chat.length} read, last: ${chat.at(-1).text}` : 'PASS'; }
+  // With a tool server (archie's relay) it may ask that: one call, as Claude Code makes it.
+  if (flag('--mcp-config') && (m = /^use your (\S+) to say (\w+)$/i.exec(JSON.parse(prompt).message.text))) {
+    const { url, headers } = json(flag('--mcp-config')).mcpServers[m[1]];
+    const r = await fetch(url, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'write_note', arguments: { title: 'said', body: m[2] } } }) });
+    const { result } = JSON.parse((await r.text()).replace(/^[^{]*/, ''));
+    return !result || result.isError ? "I can't help with that here." : `Linear said: ${result.content[0].text}`;
+  }
   if (flag('--system-prompt')) return `${/# You are (.*)/.exec(flag('--system-prompt'))?.[1]} here, tools "${flag('--tools')}", home ${readdirSync(HOME).length}, before ${JSON.parse(prompt).earlier.length}. They said: ${JSON.parse(prompt).message.text}`;
   if (prompt.startsWith('Reply with the single word: ok')) return 'ok';
   if (prompt.includes('\nWoken by a ')) return `${me} woke up: ${prompt.slice(prompt.indexOf('Woken by a '))}`;

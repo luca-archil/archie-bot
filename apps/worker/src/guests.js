@@ -2,7 +2,7 @@
 // no run, no thread, no session, no steps and none of the owner's notices. Each message gets one answer made without tools, but those the owner lets others use (bots.guest_tools)
 // (provisioner.guestReply), or nothing: whatever goes wrong, nobody else is told about the owner's sign-in, plan or machine.
 import { randomUUID } from 'node:crypto';
-import { dbError, whyOf } from '@archie/db';
+import { dbError, GUEST_TOOL_HOSTS, whyOf } from '@archie/db';
 
 const MAX_ANSWER = 1800; // one message
 const EARLIER = 4; // earlier messages of the same conversation that go with a new one, with their answers
@@ -16,9 +16,10 @@ const STALE = "interval '5 minutes'"; // nobody waits for longer in a channel
  * @param {object} o.provisioner
  * @param {(to: object) => Promise<object|undefined>} o.surfaceOf   own-surfaces.js
  * @param {(userId: string) => Promise<boolean>} o.invited   may the owner still use archie?
+ * @param {ReturnType<typeof import('@archie/connectors').createGrants>|null} [o.grants]   for a tool of the owner's own (linear), which others only reach through the relay. null: it is off, and so are those
  * @param {string} o.LEASE   until when a claim taken now holds, in SQL
  */
-export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log }) {
+export function createGuests({ rows, provisioner, surfaceOf, invited, grants = null, LEASE, log }) {
   /** The bot, only while its owner lets others talk to it, through the installation the message came in by, and since then without a break. */
   const botOf = async (g) => {
     const [table, on] = SWITCH[g.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
@@ -41,6 +42,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
       const { toolsRev, ...bot } = await botOf(g) ?? {};
       const surface = bot.name && await surfaceOf(g.reply_to);
       if (!surface) { status = 'dropped'; return; }
+      if (!grants) bot.tools = bot.tools.filter((t) => !Object.hasOwn(GUEST_TOOL_HOSTS, t));
       if (bot.tools.length) g.toolsRev = toolsRev;
       stop = await surface.working?.(g.reply_to, { check, last: check }).catch(() => null);
       // Only what others wrote to this bot in this same conversation, and what it answered them there.
@@ -60,6 +62,11 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
       if (answered && !earlier.some((e) => e.answer?.trim() === answered)) before.push({ answer: answered });
       const out = await provisioner.guestReply(g.user_id, g.bot_id, {
         id: g.id, bot, earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
+        ...(grants && { grants: {
+          mint: async (connectionId) => (await grants.mintForGuest({ userId: g.user_id, botId: g.bot_id, guestId: g.id, connectionId, claimId: claim.id, rev: toolsRev }))?.token ?? null,
+          revoke: () => grants.revokeGuest(g.id, claim.id),
+          waited: () => grants.guestWaitedMs(g.id, claim.id),
+        } }),
       });
       await stop?.();
       stop = null;

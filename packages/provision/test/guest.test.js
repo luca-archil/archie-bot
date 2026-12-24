@@ -12,6 +12,8 @@ import { createFakeArchil } from '../src/fake-archil.js';
 import { RUN_USER } from '../src/names.js';
 import { copiesInstructions, guestArgv, guestInput, guestPrompt, readGuest, renewArgv, staysQuiet } from '../src/guest.js';
 import { startMockApi } from '../../../runtime-cc/test/mock-api.mjs';
+import { createRelay } from '../../connectors/src/index.js';
+import { createWeb } from '../../../apps/web/src/index.js';
 
 const BOT = { name: 'scout', displayName: 'Scout', personality: 'Dry humour.', greeting: 'Ahoy', job: 'Talk like Ada.' };
 const ANSWER = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: ' hi there ', session_id: randomUUID(), usage: {} })}\n`;
@@ -318,6 +320,51 @@ test('the real Claude Code with web search: that is the only tool it offers, and
     assert.ok(!(await readdir(base)).includes('made'));
   } finally {
     await api.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('the real Claude Code with Linear: through the relay, with those tools only, waiting for the owner, and the grant is nowhere it could tell', { skip: process.env.ARCHIE_CC_BINARY !== '1' && 'set ARCHIE_CC_BINARY=1 (needs claude)', timeout: 120_000 }, async () => {
+  await mkdir(path.join(homedir(), 'tmp'), { recursive: true });
+  const base = await mkdtemp(path.join(homedir(), 'tmp', 'guest-'));
+  const token = 'G'.repeat(43);
+  const [heard, asked] = [[], []];
+  const relay = createRelay({
+    grants: { check: async (x) => (x === token ? { grantId: 'g', userId: 'u', botId: 'b', runId: null, guestId: 'm', accessGen: 1, connection: { id: 'c', name: 'linear', url: 'https://mcp.linear.app/mcp', host: 'mcp.linear.app' } } : null), liveIds: async () => ['g'] },
+    key: async () => 'the-key',
+    approve: async ({ tool, args }) => { asked.push([tool, { ...args }]); await new Promise((r) => setTimeout(r, 1500)); return args.id === 'ABC-1' ? { ok: true, tool, args } : { ok: false, message: 'Declined. Nothing was sent.' }; },
+    post: async (url, { body }) => {
+      const m = JSON.parse(body);
+      heard.push(m.method);
+      const result = m.method === 'initialize' ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'x' } }
+        : m.method === 'tools/list' ? { tools: [{ name: 'get_issue', description: 'reads one', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } }] } : { content: [{ type: 'text', text: 'ABC-1 is done' }] };
+      return m.id === undefined ? { status: 202, headers: {}, messages: [''] } : { status: 200, headers: {}, messages: [JSON.stringify({ jsonrpc: '2.0', id: m.id, result })] };
+    },
+  });
+  const web = createWeb({ db: { query: async () => ({ rows: [] }) }, origin: 'https://archie.test', oauth: {}, onboarding: {}, relay, relayStream: { afterMs: 300, everyMs: 200 } });
+  await new Promise((r) => web.listen(0, '127.0.0.1', r));
+  const api = await startMockApi([{ tool: 'mcp__linear__get_issue', input: { id: 'ABC-1' } }, { tool: 'mcp__linear__get_issue', input: { id: 'ABC-2' } }, { tool: 'Read', input: { file_path: 'tools.json' } }, { text: 'It is done.' }]);
+  try {
+    await oneUser(base);
+    const argv = guestArgv({ bot: { ...BOT, tools: ['linear'] }, ownKey: true, home: base });
+    const out = await spawned(argv, { PATH: `${base}:${process.env.PATH}`, HOME: base, TMPDIR: base, ANTHROPIC_BASE_URL: api.url }, base,
+      guestInput({ message: { from: 'person 1', text: 'how is ABC-1?' }, linear: { url: `http://127.0.0.1:${web.address().port}/relay/v1`, token } }));
+    assert.deepEqual(readGuest(out), { ok: true, reply: 'It is done.' }, out.stderr);
+    const offered = [...new Set(api.requests.map((r) => (r.body.tools ?? []).map((x) => x.name).join()).filter(Boolean))];
+    assert.deepEqual(offered, ['mcp__linear__get_issue'], 'there from the first turn, and nothing else is');
+    assert.deepEqual(asked, [['get_issue', { id: 'ABC-1' }], ['get_issue', { id: 'ABC-2' }]]);
+    assert.equal(heard.filter((m) => m === 'tools/call').length, 1);
+    assert.deepEqual(api.toolResults.map((r) => r.is_error), [false, true, true]);
+    assert.match(api.toolResults[0].text, /ABC-1 is done/);
+    const told = JSON.stringify(api.requests);
+    assert.ok(told.includes('how is ABC-1?'));
+    for (const secret of [token, 'the-key']) assert.ok(!told.includes(secret) && !`${out.stdout}${out.stderr}`.includes(secret) && !argv.join(' ').includes(secret));
+    assert.deepEqual((await readdir(base)).filter((f) => f.startsWith('archie-guest')), [], 'its home folder is gone, with the grant in it');
+  } finally {
+    relay.stop();
+    await api.close();
+    web.closeAllConnections();
+    await new Promise((r) => web.close(r));
     await rm(base, { recursive: true, force: true });
   }
 });

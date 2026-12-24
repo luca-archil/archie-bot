@@ -18,7 +18,7 @@ import { runClock, CAP_MS } from './clock.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, mountInput, networkWithTools, opensOnly, readMounts, toolsPath, unmountArgv } from './connections.js';
 import { IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_RELAY } from './image.js';
-import { copiesInstructions, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet } from './guest.js';
+import { copiesInstructions, GUEST_ASKS_CAP_MS, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet } from './guest.js';
 import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
@@ -239,6 +239,18 @@ export function createProvisioner({
     });
     await tools.settled(user.id, connected);
     return { dir: botId && toolsPath(botId), down: [...down, ...refused, ...(connected.failed[botId] ?? [])], asks: !!connected.relay && !IMAGES_WITHOUT_RELAY.includes(user.sandboxImageId) };
+  }
+  /** For an answer to somebody else that may use a tool at the relay: the relay's address and a grant, and the way there open. Null: this bot has none it may use now. Nothing is mounted. */
+  async function guestTool(user, s, send, botId, mint) {
+    const { policy, connected } = await policyOf(user.id, user.sandboxImageId);
+    if (!connected.relay) return null;
+    for (const { url, connectionId } of connected.bots[botId] ?? []) {
+      const token = await mint(connectionId);
+      if (!token) continue;
+      await send(() => api.updateNetwork(s.id, policy ?? {}));
+      return { url, token };
+    }
+    return null;
   }
   /** A run at the relay is over: its mounts go. Its grants are dead already, and the next run takes away what is left, so a failure here changes nothing. */
   const takeTools = (s, lease, botId, claim) => lease.act((send) => send(async () => {
@@ -809,58 +821,71 @@ export function createProvisioner({
      * One answer to somebody who isn't the owner (guest.js), next to the owner's runs and never instead of them: the bot's disk, session and
      * tools play no part, only what the owner lets others use (bot.tools). On record as a launch of that bot, and confirmed over like a run. claim, ready, signal: as for runBot.
      * A reply that copies a long part of the bot's instructions is no answer either.
+     * grants: for linear among the tools, while the relay is on: mint(connectionId) gives this answer's grant or null, revoke() ends it, waited() says how long the
+     * owner has been asked for, ms. That time doesn't count, up to GUEST_ASKS_CAP_MS. Without grants, or without a connected Linear, it answers without it.
      * chat instead of earlier and message: nobody asked, and the reason is 'quiet' when the bot has nothing to add.
      * @returns {Promise<{ ok: true, reply: string } | { ok: false, reason: string, detail?: string }>}
      */
-    guestReply: (userId, botId, { id, bot, earlier, message, chat, claim, ready, signal, maxMs = !chat && bot.tools?.length ? GUEST_TOOLS_MAX_MS : GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
-      if ((await loadBot(userId, botId)).deleted) throw new Error(`bot ${botId} is gone`);
-      const user = await loadUser(userId);
-      refuseDeletion(user);
-      needApproved(user.sandboxImageId);
-      const ownKey = !!await claudeKey(userId);
-      await claim?.();
-      await settleEarlier(user, lease, { botId, claim });
-      const s = await wakeOnce(user, lease, claim);
-      const stopped = AbortSignal.any([lease.signal, AbortSignal.timeout(maxMs), ...(signal ? [signal] : [])]);
-      const launch = async (what, { input, ready: may } = {}) => {
-        const handle = randomUUID();
-        await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: id, leaseId: lease.id });
-        let stdout = '';
-        let exitCode = null;
-        let failure = null;
-        try {
-          await whileHeld(lease, async () => {
-            const proc = await api.run(s.id, [groupBin, 'start', handle, 'root', ...what], { user: 'root', cwd: '/', timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S, ...(input && { input }) });
-            const dec = new TextDecoder();
-            for await (const { stream, data } of proc.output) {
-              if (stopped.aborted) return;
-              if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
+    guestReply: (userId, botId, { id, bot, earlier, message, chat, claim, ready, signal, grants, clockEveryMs = 5000, maxMs = !chat && bot.tools?.length ? GUEST_TOOLS_MAX_MS : GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
+      const asks = !chat && !!grants && !!bot.tools?.includes('linear');
+      const longest = asks ? GUEST_ASKS_CAP_MS : maxMs;
+      let clock = null;
+      try {
+        if ((await loadBot(userId, botId)).deleted) throw new Error(`bot ${botId} is gone`);
+        const user = await loadUser(userId);
+        refuseDeletion(user);
+        needApproved(user.sandboxImageId);
+        const ownKey = !!await claudeKey(userId);
+        await claim?.();
+        await settleEarlier(user, lease, { botId, claim });
+        const s = await wakeOnce(user, lease, claim);
+        if (asks) clock = runClock({ activeMs: maxMs, capMs: longest, waited: grants.waited, every: clockEveryMs });
+        const stopped = AbortSignal.any([lease.signal, clock?.signal ?? AbortSignal.timeout(maxMs), ...(signal ? [signal] : [])]);
+        const launch = async (what, { input, ready: may } = {}) => {
+          const handle = randomUUID();
+          await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: id, leaseId: lease.id });
+          let stdout = '';
+          let exitCode = null;
+          let failure = null;
+          try {
+            await whileHeld(lease, async () => {
+              const proc = await api.run(s.id, [groupBin, 'start', handle, 'root', ...what], { user: 'root', cwd: '/', timeoutSeconds: Math.ceil(longest / 1000) + RESULT_GRACE_S, ...(input && { input }) });
+              const dec = new TextDecoder();
+              for await (const { stream, data } of proc.output) {
+                if (stopped.aborted) return;
+                if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
+              }
+              ({ exitCode } = await proc.wait());
+            }, { claim, ready: may, signal: stopped });
+          } catch (err) {
+            if (err instanceof NotStarted) {
+              await store.removeLaunch(handle);
+              throw err.cause;
             }
-            ({ exitCode } = await proc.wait());
-          }, { claim, ready: may, signal: stopped });
-        } catch (err) {
-          if (err instanceof NotStarted) {
-            await store.removeLaunch(handle);
-            throw err.cause;
+            failure = err;
           }
-          failure = err;
+          // Not confirmed over: it stays on record, and is ended before anything else of this bot starts.
+          const over = await confirmEnded(s.id, handle);
+          if (over) await store.removeLaunch(handle).catch(() => {});
+          if (failure) throw failure;
+          return { stdout, exitCode, over };
+        };
+        if (!ownKey) {
+          // Without what people wrote: this may take some seconds, and whether that may be passed on is asked again after it.
+          const { exitCode, over } = await launch(renewArgv());
+          if (!over) throw new UnresolvedRunError('renewing the Claude sign-in could not be confirmed over');
+          if (exitCode !== 0) return readGuest({ stdout: '', exitCode });
         }
-        // Not confirmed over: it stays on record, and is ended before anything else of this bot starts.
-        const over = await confirmEnded(s.id, handle);
-        if (over) await store.removeLaunch(handle).catch(() => {});
-        if (failure) throw failure;
-        return { stdout, exitCode, over };
-      };
-      if (!ownKey) {
-        // Without what people wrote: this may take some seconds, and whether that may be passed on is asked again after it.
-        const { exitCode, over } = await launch(renewArgv());
-        if (!over) throw new UnresolvedRunError('renewing the Claude sign-in could not be confirmed over');
-        if (exitCode !== 0) return readGuest({ stdout: '', exitCode });
+        const linear = asks ? await lease.act((send) => guestTool(user, s, send, botId, grants.mint), { claim }) : null;
+        const has = { ...bot, tools: bot.tools?.filter((t) => t !== 'linear' || linear) };
+        const { stdout, exitCode } = await launch(guestArgv({ bot: has, joining: !!chat, ownKey }), { input: guestInput({ earlier, message, chat, linear }), ready });
+        const out = readGuest({ stdout, exitCode });
+        if (chat && out.ok && staysQuiet(out.reply)) return { ok: false, reason: 'quiet' };
+        return out.ok && copiesInstructions(out.reply, bot) ? { ok: false, reason: 'copies_instructions' } : out;
+      } finally {
+        clock?.stop();
+        if (asks) await grants.revoke().catch(() => {}); // the relay asks whether the message is still being answered every time, so it ends with that even so
       }
-      const { stdout, exitCode } = await launch(guestArgv({ bot, joining: !!chat, ownKey }), { input: guestInput({ earlier, message, chat }), ready });
-      const out = readGuest({ stdout, exitCode });
-      if (chat && out.ok && staysQuiet(out.reply)) return { ok: false, reason: 'quiet' };
-      return out.ok && copiesInstructions(out.reply, bot) ? { ok: false, reason: 'copies_instructions' } : out;
     }),
 
     /**

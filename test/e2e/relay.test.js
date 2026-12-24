@@ -295,6 +295,43 @@ if (!missing(cut).length) {
     for (const gone of [TOOL.key, LINEAR.key, token]) assert.ok(!rules.includes(gone));
   });
 
+  scenario('RL18 somebody else\'s question that needs Linear: only once the owner turned that on, and the owner is asked each time', { needs: [...cut, 'D', 'DA'] }, async () => {
+    const app = w.discord.addApp({ appId: '7190000000009', botUserId: '7290000000009', name: 'Notes app' });
+    assert.equal((await sam.try('/api/bots/discord-app', { bot: 'notes', token: app.token })).status, 200);
+    await until(() => app.connected, 'the connection of the app', 60_000);
+    const mine = async () => (await sam.state()).bots.find((b) => b.name === 'notes');
+    const { id, version } = (await mine()).discordApp;
+    assert.equal((await sam.try('/api/bots/discord-app/permission', { id, version, permission: 'guests', on: true })).status, 200);
+    const [channel, stranger] = ['5000000000000077', '300000000000009077'];
+    const says = async (word) => { const n = app.saidIn(channel, 0).length; app.inChannel(channel, stranger, `use your linear to say ${word}`); return () => until(() => app.saidIn(channel, 0).slice(n).find((m) => m.text), 'an answer to somebody else'); };
+    const calls = () => w.providers.tool.calls.length;
+    const [before2, quiet] = [calls(), w.slack.calls.length];
+    assert.match((await (await says('early'))()).text, /^notes here, tools "", /, 'off until its owner turns it on');
+    assert.deepEqual([calls(), w.slack.calls.slice(quiet).filter(([, b]) => JSON.stringify(b?.blocks ?? []).includes(R.allow)).length], [before2, 0]);
+
+    assert.deepEqual([(await mine()).guestTools, (await mine()).guestToolsConnected], [[], ['linear']]);
+    assert.equal((await sam.try('/api/bots/guest-tool', { id, tool: 'linear', on: true })).status, 200);
+    let from = w.slack.calls.length;
+    let answer = await says('yes');
+    const shown = JSON.stringify((await card(from))[1].blocks);
+    assert.ok(shown.includes('Somebody else asked this bot something in a channel') && shown.includes('write_note') && shown.includes('yes'), shown);
+    assert.equal(calls(), before2, 'nothing was sent before the yes');
+    await w.press(SAM, R.allow);
+    assert.match((await answer()).text, /^Linear said: /);
+    assert.deepEqual(w.providers.tool.calls.slice(before2), [{ name: 'write_note', arguments: { title: 'said', body: 'yes' }, key: LINEAR.key }]);
+
+    from = w.slack.calls.length;
+    answer = await says('no');
+    await card(from);
+    await w.press(SAM, R.decline);
+    assert.equal((await answer()).text, "I can't help with that here.");
+    assert.equal(calls(), before2 + 1);
+    assert.equal((await w.db.query('SELECT count(*)::int AS n FROM relay_grants WHERE guest_id IS NOT NULL AND revoked_at IS NULL')).rows[0].n, 0, 'each grant ended with its answer');
+    const rules = await rulesOf(SAM);
+    assert.ok(rules.includes('127.0.0.1') && !rules.includes(LINEAR.key));
+    assert.deepEqual(await filesWith(`${w.base}/disks`, [LINEAR.key]), []);
+  });
+
   scenario('RL17 from keys in the sandbox to the relay: off, then clean takes them out of a sleeping sandbox, then on', { needs: cut }, async () => {
     const release = async (value) => { await w.stop(); await w.start(undefined, { ARCHIE_RELAY: value }); };
     const box = await sandboxOf(SAM);

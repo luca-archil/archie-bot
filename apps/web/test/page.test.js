@@ -733,6 +733,32 @@ test('what others can use through a bot has its own switch, shown once they can 
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', tool: 'web_search', on })));
 });
 
+test('using Linear for others has a switch of its own, offered only where it can work, and says the owner is asked each time', async () => {
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], discordApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { guests: true } } };
+  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [structuredClone(bot)] }); return s; };
+  const asked = [];
+  const open1 = async () => {
+    const page = await open({ state, other: (path, body) => { if (path === '/api/bots/guest-tool') { asked.push(body); bot.guestTools = body.on ? [body.tool] : []; } return {}; } });
+    await settle();
+    return page;
+  };
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (page, text) => all(page.$('bots')).find((el) => el.textContent === text);
+  const without = await open1();
+  assert.equal(button(without, 'Let it use Linear for others'), undefined);
+  assert.doesNotMatch(textOf(without.$('bots')), /Linear/);
+  bot.guestToolsConnected = ['linear'];
+  const page = await open1();
+  assert.match(textOf(page.$('bots')), /nothing happens unless you press Allow[^]*everybody in that channel can read it/);
+  await button(page, 'Let it use Linear for others').onclick();
+  await settle();
+  assert.match(textOf(page.$('bots')), /You have 4 minutes to answer/);
+  delete bot.guestToolsConnected;
+  const later = await open1();
+  await button(later, 'Stop using Linear for others').onclick();
+  assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', tool: 'linear', on })), 'it can be turned off when Linear is gone');
+});
+
 test('a bot joins in on its own only after the owner presses for it, and the card says what it reads and costs', async () => {
   const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', public: true };
   const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, discordApp: { ...app } }] }); return s; };

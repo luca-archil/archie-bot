@@ -16,7 +16,7 @@ export const refuseCalls = async () => ({ ok: false, message: "That needs the pe
  * @param {{ check: Function }} o.grants
  * @param {(row: object) => Promise<string|null>} o.key  the tool's key, from the vault
  * @param {(url: string, o: object) => Promise<{ status: number, headers: object, messages: string[] }>} [o.post]
- * @param {(call: { userId: string, botId: string, runId: string, grantId: string, connection: object, tool: string, args: object, live: () => Promise<boolean> }) => Promise<{ ok: boolean, message?: string, tool?: string, args?: object }>} [o.approve]
+ * @param {(call: { userId: string, botId: string, runId: string|null, guestId: string|null, grantId: string, connection: object, tool: string, args: object, live: () => Promise<boolean> }) => Promise<{ ok: boolean, message?: string, tool?: string, args?: object }>} [o.approve]
  */
 export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, log = () => {} }) {
   const sessions = new Map(); // grant -> Promise<{ id: string|null }>: our own session with the tool for this run; never the bot's
@@ -144,7 +144,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       const { name, arguments: args = {} } = m.params;
       if (Object.keys(m.params).some((k) => !['name', 'arguments'].includes(k)) || typeof name !== 'string' || !name || name.length > 128
         || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refused(-32602, 'bad params', id);
-      const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, grantId: row.grantId, connection: row.connection, tool: name, args,
+      const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, tool: name, args,
         live: async () => !(gone?.() ?? false) && Boolean(await grants.check(token)) });
       if (!ok.ok || typeof ok.tool !== 'string' || !ok.args) {
         if (!await grants.check(token)) return { status: 401, json: { error: 'no' } };
