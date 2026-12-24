@@ -93,7 +93,7 @@ test('the owner must still be on the list, with the switch on', async () => {
 
 test('one at a time for each owner; what waited too long or lost its worker gets no answer, and a day later it is gone', async () => {
   const w = await world();
-  const [a, b] = [await w.say('one'), await w.say('two')];
+  const [a, b] = [await w.say('one', { age: '1 second' }), await w.say('two')];
   assert.equal((await w.guests.take()).id, a);
   assert.equal(await w.guests.take(), null);
   await db.query("UPDATE guest_messages SET lease_until = now() - interval '1 second' WHERE id = $1", [a]);
@@ -129,4 +129,29 @@ test('off and on again: what came in before is over, wherever it had got to, and
   await later.say('after');
   await later.go();
   assert.deepEqual([later.said.length, later.asked.at(-1)[2].earlier], [2, []]);
+});
+
+test('Slack: its own switch counts, off with channels too, and a bot\'s Discord conversations are no part of it', async () => {
+  const w = await world();
+  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, 'T1', 'UB', 'App', 1)", [w.botId, w.userId, `A${n}`]);
+  const flip = (what, on) => db.query(`SELECT slack_app_${what}($1, $2, 1, $3)`, [w.userId, w.botId, on]);
+  const mention = async (text) => (await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text)
+    VALUES ($1, $2, 1, (SELECT guests_rev FROM bot_slack_apps WHERE bot_id = $2), $3, 'U9', $4, $5) RETURNING id`, [w.userId, w.botId, randomUUID(), JSON.stringify({ surface: 'slack', via: `slack:A${n}`, channelId: 'c1', threadId: 't1' }), text])).rows[0].id;
+  await w.say('on Discord');
+  await w.go();
+  assert.equal(w.asked.length, 1);
+  const off = await mention('its Discord switch is on, this one is not');
+  await w.go();
+  assert.equal(await w.status(off), 'dropped');
+  await flip('channels', true);
+  await flip('guests', true);
+  const one = await mention('hello');
+  await w.go();
+  assert.equal(await w.status(one), 'done');
+  assert.deepEqual(w.asked[1][2].earlier, []);
+  const two = await mention('and now');
+  await flip('channels', false);
+  await w.go();
+  assert.equal(await w.status(two), 'dropped');
+  assert.equal(w.asked.length, 2);
 });

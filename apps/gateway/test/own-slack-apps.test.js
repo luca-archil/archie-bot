@@ -93,6 +93,58 @@ test('own Slack app: a mention in a channel counts only while its owner has chan
   assert.equal(w.heard.length, 1);
 });
 
+test('own Slack app: others are heard in a channel once the owner lets them, and only the database gets their message', async (t) => {
+  const w = await world(t);
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]);
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  const deliver = async (e) => { w.socket.deliver(e); await until(() => !w.socket.pending.size, 'given back'); };
+  const kept = async () => (await db.query('SELECT guest, text, gen, guests_rev, reply_to FROM guest_messages WHERE bot_id = $1 ORDER BY created_at', [w.bot.id])).rows;
+  const others = async (on) => assert.equal((await asService(db, 'web').query('SELECT slack_app_guests($1, $2, 1, $3) AS n', [w.user.id, w.bot.id, on])).rows[0].n, 1);
+  await switchOn(w, true);
+  await deliver(w.slack.mention('UOTHER', 'not yet'));
+  assert.equal((await kept()).length, 0, 'channels alone are not enough');
+  await others(true);
+  w.slack.scopes.push('channels:read');
+  await deliver(w.slack.dmFrom('UOTHER', 'in private'));
+  await deliver(w.slack.mention('UOTHER', 'hello', { thread_ts: '1.5' }));
+  await deliver(w.slack.mention(w.me, 'mine'));
+  const [g, ...more] = await kept();
+  assert.equal(more.length, 0);
+  assert.deepEqual([g.guest, g.text, g.gen, g.guests_rev], ['UOTHER', 'hello', 1, 1]);
+  assert.deepEqual(g.reply_to, { surface: 'slack', workspaceId: 'T1', channelId: 'C1', threadId: '1.5', via: w.via, botId: w.bot.id, userId: w.user.id, gen: 1 });
+  assert.deepEqual(w.heard.map((m) => m.text), ['mine'], 'nothing of theirs reaches the router');
+  assert.equal(w.dms.length + w.slack.messages.length, 0);
+  await switchOn(w, false);
+  await switchOn(w, true);
+  await deliver(w.slack.mention('UOTHER', 'still there?'));
+  assert.equal((await kept()).length, 1, 'off with channels, and not on again with them');
+});
+
+test('own Slack app: let in as somebody else, a message never reaches the router, also when its sender has just become the owner', async (t) => {
+  const w = await world(t);
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]);
+  await switchOn(w, true);
+  await asService(db, 'web').query('SELECT slack_app_guests($1, $2, 1, true)', [w.user.id, w.bot.id]);
+  w.slack.scopes.push('channels:read');
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  const kept = async () => (await db.query('SELECT count(*)::int AS n FROM guest_messages WHERE bot_id = $1', [w.bot.id])).rows[0].n;
+  const { fetch } = w.slack;
+  let linked = 0;
+  w.slack.fetch = async (url, init) => {
+    // After it was let in as somebody else, and before the gateway looks at who it is from.
+    if (url.endsWith('/conversations.info') && !linked++) await db.query("UPDATE identities SET external_user_id = $2 WHERE user_id = $1 AND surface = 'slack'", [w.user.id, `UNEW${w.me}`]);
+    return fetch(url, init);
+  };
+  w.socket.deliver(w.slack.mention(`UNEW${w.me}`, 'in between'));
+  await until(() => linked && !w.socket.pending.size, 'given back');
+  assert.deepEqual([w.heard.length, await kept()], [0, 0]);
+  w.socket.deliver(w.slack.mention(`UNEW${w.me}`, 'now mine'));
+  await until(() => w.heard.length === 1, 'heard as the owner');
+  assert.deepEqual([w.heard[0].text, w.heard[0].guest, await kept(), linked], ['now mine', undefined, 0, 1]);
+});
+
 test('own Slack app: new tokens replace the connection', async (t) => {
   const w = await world(t);
   await w.m.tick();

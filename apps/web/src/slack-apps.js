@@ -7,6 +7,12 @@ import { Refused } from './onboarding.js';
 
 const CODES = ['bad_bot_token', 'bad_app_token', 'missing_scope', 'other_app'];
 
+/** What the owner can let it do in channels. Each is off until switched on, and has its own routine that checks whose bot it is. */
+const PERMISSIONS = {
+  channels: 'SELECT slack_app_channels($1, $2, $3, $4) AS n', // it answers the owner there too
+  guests: 'SELECT slack_app_guests($1, $2, $3, $4) AS n', // and others, with replies only (packages/db/src/guests.js); needs channels
+};
+
 /**
  * @param {object} o
  * @param {object} o.db
@@ -57,11 +63,11 @@ export function createSlackApps({ db, vault, attach = true, inspect, reserved = 
       } catch (err) { throw err.code === 'app_taken' ? new Refused('slack_app_taken') : err; }
       return { appName: name };
     },
-    /** The owner switches answering in channels on or off, for the installation their page showed (as permit() of discord-apps.js). */
+    /** The owner switches one of PERMISSIONS on or off, for the installation their page showed (as permit() of discord-apps.js). */
     async permit(userId, { id, version }, permission, on) {
-      if (permission !== 'channels') throw new Refused('no_such_permission');
+      if (!Object.hasOwn(PERMISSIONS, permission)) throw new Refused('no_such_permission');
       if (!isInstallation(id, version)) throw new Refused('changed');
-      const { rows: [{ n }] } = await db.query('SELECT slack_app_channels($1, $2, $3, $4) AS n', [userId, id, version, on === true]);
+      const { rows: [{ n }] } = await db.query(PERMISSIONS[permission], [userId, id, version, on === true]);
       if (!n) throw new Refused('changed');
     },
     /** Back to the shared archie. Its connection closes at once, and its tokens are deleted. */

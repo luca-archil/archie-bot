@@ -24,9 +24,9 @@ const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /** The Slack methods archie uses: none that joins a channel or lists them. */
-const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.replies', 'users.info']);
+const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.info']);
 /** Slack takes these as a form only, not JSON. */
-const FORM = new Set(['conversations.history', 'conversations.replies', 'users.info']);
+const FORM = new Set(['conversations.history', 'conversations.info', 'conversations.replies', 'users.info']);
 /** How many channel messages a mentioned bot is shown; in a thread, at most THREAD_MAX of the latest. */
 export const RECENT = 20;
 const THREAD_MAX = 50;
@@ -44,7 +44,8 @@ const CONVERSATION = /^[CDG][A-Z0-9]+$/;
  *   own: { botId, userId, gen, botUserId, fence, hears } when this app belongs to one bot alone. It has no commands, buttons or web address: it
  *   hears through listen(), which needs appToken. It says no name before its words (the app's own name is the bot's), the only one it may open
  *   a direct message with is its owner, and what it hears carries botId and via, so the answer goes back through this app. fence() is asked before every request; hears(externalUserId) says
- *   whether a person may talk to it, and without it nobody is heard.
+ *   whether a person may talk to it, and without it nobody is heard: true or 'owner', or for somebody else, only where they mention it in a channel,
+ *   an object that the message then carries as guest.
  *   allowed: config.allowed, like ['slack:U0123ABC'], or a function like allowList() gives, asked each time; the gateway needs both secrets, the worker only the token
  */
 export function createSlack({ appId, teamId, allowed, signingSecret, botToken, appToken, own = null, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = null, live = {} }) {
@@ -117,14 +118,15 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (check) throw Object.assign(new Error('Slack: could not make sure in time that this may still be sent'), { refused: true });
   }
 
-  /** check: called before it is sent again; stops that by throwing. */
-  async function call(method, body, { check } = {}) {
+  /** check: called before it is sent again; stops that by throwing. last: before every request, right after the fence; nothing is waited for between it and the request. */
+  async function call(method, body, { check, last } = {}) {
     if (!botToken) throw new Error('no Slack bot token');
     if (started && method !== 'auth.test') { await started; await check?.(); } // the startup check, and its log line, come first; then the caller's claim is looked at again before the first request
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
     if (!['conversations.open', 'auth.test', 'users.info'].includes(method) && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {
       if (own) await mayStill(check);
+      await last?.();
       const res = await fetch(`https://slack.com/api/${method}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: { authorization: `Bearer ${botToken}`, 'content-type': FORM.has(method) ? 'application/x-www-form-urlencoded' : 'application/json; charset=utf-8' },
@@ -271,6 +273,23 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     await mayRead();
   }
 
+  let toldInfo = false;
+  /**
+   * May somebody who isn't the owner be heard there? Only in a public or private channel, never in a group's direct messages: a mention doesn't say
+   * which it is and the id doesn't either, so Slack is asked each time. In a channel shared with another company, only if Slack also says the sender
+   * is of this workspace. What Slack won't say is a no; what couldn't be asked throws, and Slack sends the mention again.
+   */
+  async function guestPlace(channelId, theirTeam, shared) {
+    let c;
+    try { ({ channel: c } = await call('conversations.info', { channel: channelId })); } catch (err) {
+      if (!err.refused) throw err;
+      if (err.needed && !toldInfo) { toldInfo = true; log?.('slack install', { others: 'no', needed: err.needed }); } // the scope's name, nothing else
+      return false;
+    }
+    if (c?.id !== channelId || c.is_im !== false || c.is_mpim !== false || !(c.is_channel === true || c.is_group === true)) return false;
+    return theirTeam === teamId || (!shared && c.is_ext_shared === false && c.is_pending_ext_shared !== true);
+  }
+
   /** What a person said, as archie knows it; null: nothing to do. */
   async function event(body) {
     const e = body?.event;
@@ -280,17 +299,24 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if ((!dm && e.type !== 'app_mention') || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
     // Someone from another company in a shared channel isn't a member of this workspace.
     if ([e.user_team, e.source_team, e.team].some((t) => t && t !== teamId)) return null;
+    let guest = null;
     if (own) {
-      // Its owner only. Asked first, so that nobody else can make it call Slack.
+      // Its owner, and others only when hears() lets them in. Asked first, so that nobody it doesn't hear can make it call Slack.
       try { await own.fence(); } catch (err) { if (err.fenced) return null; throw err; } // not knowing isn't over: it is tried again
-      if (![true, 'owner'].includes(await own.hears?.(e.user))) return null;
+      const who = await own.hears?.(e.user);
+      if (!who) return null;
+      if (![true, 'owner'].includes(who)) {
+        if (dm) return null; // somebody else: only in a channel (guestPlace)
+        guest = who;
+      }
       // In a channel only once its owner switched that on in archie: what the app was given in Slack decides nothing.
       if (!dm && await own.channels?.() !== true) return null;
+      if (guest && !await guestPlace(e.channel, e.user_team, body.is_ext_shared_channel === true)) return null; // e.team is where it happened, not whose they are
     }
     const self = own?.botUserId ?? (body.authorizations ?? []).find((a) => a?.is_bot)?.user_id;
     const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');
     return {
-      kind: 'message', dedupeKey: `${own ? via : 'slack'}:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}),
+      kind: 'message', dedupeKey: `${own ? via : 'slack'}:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}),
       channelId: e.channel, threadId: e.thread_ts ?? e.ts, ...(e.thread_ts && e.thread_ts !== e.ts ? { inReply: true } : {}), private: dm, text: unescape(said).trim().slice(0, TEXT_IN),
       react: { channelId: e.channel, messageId: e.ts },
     };
@@ -378,10 +404,10 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
      * If the worker dies mid-run the status stays up until Slack's own timeout clears it.
      */
     async working({ channelId, threadId }, o) {
-      const set = (status, how) => call('assistant.threads.setStatus', { channel_id: channelId, thread_ts: threadId, status }, how);
+      const set = (status, how) => call('assistant.threads.setStatus', { channel_id: channelId, thread_ts: threadId, status }, { ...how, last: o?.last });
       const again = repeating((how) => set('is thinking…', how), o);
       await again.start(statusMs);
-      return () => { again.stop(); return set('').then(() => {}, () => {}); };
+      return () => { again.stop(); return call('assistant.threads.setStatus', { channel_id: channelId, thread_ts: threadId, status: '' }).then(() => {}, () => {}); };
     },
 
     /** Post in a thread. Returns what edit() needs. */
