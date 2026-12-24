@@ -1,6 +1,6 @@
 // Backup and restore for the hosted service. Since files reach the disk inside exec commands (disk-files.js), whose
 // text Archil may keep, the database dump is sealed before it leaves (AES-256-GCM, with a key derived from the backup
-// key and bound to the backup's name). vault.json is the vault file as it is, already sealed with ARCHIE_VAULT_KEY.
+// key and bound to the backup's name), and so is the vault file, whose entries are sealed with ARCHIE_VAULT_KEY already.
 // The backup key is the settings' backupKey; a test rehearsal without one uses its ARCHIE_VAULT_KEY (backupKeyOf).
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -46,7 +46,8 @@ const keyCheck = (backupKey, name) => createHmac('sha256', dumpKey(backupKey)).u
 
 // What is written now (v2): both files sealed, each for its own place, and a manifest that is authenticated as a whole and names both.
 // trust: 'captured' when the launcher vouched for these very bytes (update), 'unverified' when only files that archie's programs can write
-// say so. Restoring runs what a dump says, so restore refuses the second kind. v1 (the dump alone sealed) is still read, never written.
+// say so. Restoring runs what a dump says, and sends the vault file on as it is, so restore refuses the second kind: 'captured' also means that
+// whoever had the vault's key saw every entry open with it. v1 (the dump alone sealed) is still read, never written.
 const FORMAT = 'archie-backup-v2';
 const FORMAT_START = Buffer.from('archie-backup-v2\n');
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -121,6 +122,7 @@ const DUMP_START = Buffer.from('PGDMP'); // what pg_dump's custom format begins 
  */
 export function createMaintenance({ backupKey, vaultKey }) {
   // Only a key the vault was sealed with can check it: none live, where the operator never holds it.
+  const trustOf = (vault) => (vault && vaultKey === undefined ? 'unverified' : 'captured'); // of a backup by the operator itself, after checkVault
   const checkVault = (vault) => { if (vaultKey !== undefined) checkVaultSealedWith(vaultKey, vault); };
   /** A backup on the backups disk, opened: the manifest is whole and by this key, and so are the files that it names. */
   async function openBackup({ backups, backup }) {
@@ -132,7 +134,7 @@ export function createMaintenance({ backupKey, vaultKey }) {
       const vault = marker.vault ? await backups.getObject(`${backup}/vault.json`) : null;
       checkVault(vault);
       // The dump itself must open too (GCM checks every byte), not only the manifest's key check.
-      return { vault, dump: openDump(backupKey, backup, await backups.getObject(`${backup}/database.dump`)), trust: 'captured' };
+      return { vault, dump: openDump(backupKey, backup, await backups.getObject(`${backup}/database.dump`)), trust: trustOf(vault) };
     }
     const { trust } = marker;
     if (!sameHex(marker.mac, manifestMac(backupKey, backup, marker)) || !['captured', 'unverified'].includes(trust)) throw new Error('The backup manifest was changed');
@@ -217,7 +219,7 @@ export function createMaintenance({ backupKey, vaultKey }) {
           databaseUrl, readVault: async () => { const v = await optionalObject(data, 'keys.json'); checkVault(v); return v; },
           output: () => createWriteStream(dump, { mode: 0o600, flags: 'wx' }),
         });
-        await step('BACKUP_WRITE', async () => writeSealed(backups, name, { dump: await readFile(dump), vault, trust: 'captured' }));
+        await step('BACKUP_WRITE', async () => writeSealed(backups, name, { dump: await readFile(dump), vault, trust: trustOf(vault) }));
       } finally { await rm(folder, { recursive: true, force: true }); }
     },
     async migrate(databaseUrl) {

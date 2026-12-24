@@ -21,6 +21,7 @@ import { basename, dirname, join } from 'node:path';
 import { capturePair } from './backup-pair.js';
 import { Writable } from 'node:stream';
 import { failureDetail } from './hosting-reason.js';
+import { vaultIsSealed } from './own-backup.js';
 
 export const PRE_MIGRATION_LIMITS = Object.freeze({ connectTimeoutMs: 60_000, checkTimeoutMs: 30_000, backupTimeoutMs: 150_000, keep: 2 });
 // The longest this step can hold up a start before it throws; the health window adds it (deploy/health-check.js).
@@ -147,11 +148,12 @@ async function expire(directory, keep) {
 }
 
 /**
- * taken: told what this start backed up once it is in place ({ createdAt, dump, vault }, the files' digests), or null when it took no dump.
+ * taken: told what this start backed up once it is in place ({ createdAt, dump, vault }, the files' digests), null when it took no dump, or
+ *   undefined when it can't vouch for it: a vault file that is not all sealed with vaultKey (own-backup.js vaultIsSealed).
  * @returns {Promise<object>} the marker written, or the one already there when nothing is pending
  */
 export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, release, connect, appliedVersions, listMigrations,
-  capture = capturePair, move = rename, sync = syncPath, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, taken = () => {}, log = console.log }) {
+  capture = capturePair, move = rename, sync = syncPath, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, vaultKey = undefined, taken = () => {}, log = console.log }) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   if (!dataPath) throw new Error('ARCHIE_VAULT_FILE is not set: it names the data disk the pre-migration backup goes on');
   const directory = join(dataPath, BACKUPS_FOLDER);
@@ -216,7 +218,9 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
       await rm(join(folder, 'failed.json'), { force: true }).catch(() => {}); // an earlier try's, as when the folder is replaced
       log('start: kept the backup from before this release\'s first migration');
     }
-    taken(digests && { createdAt: marker.createdAt, ...digests });
+    const sealed = !vault || vaultIsSealed(vaultKey, vault);
+    if (!sealed) log('start: the vault file in this backup is not all sealed, so its copy will not be one to restore');
+    taken(sealed ? digests && { createdAt: marker.createdAt, ...digests } : undefined);
     log(take ? `start: pre-migration backup taken (${pending.length} pending, ${dumpBytes} bytes)`
       : `start: no pre-migration backup needed (${pending.length ? 'new database' : 'nothing pending'})`);
     // Tidying never fails a start: the backup is already in place.

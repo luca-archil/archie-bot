@@ -70,7 +70,7 @@ test('a test rehearsal checks its vault with ARCHIE_VAULT_KEY, and restore tells
   await assert.rejects(m.checkBackup({ backups: files({ vault: false, dump: 'aes-256-gcm-v1' }, null), backup: NAME }), /Invalid backup manifest/);
 });
 
-test('live seals the dump with its own backup key and carries the console-held vault as it is (pre-live 19)', async () => {
+test('an archive of the older format opens with its own backup key, and restores only where the vault\'s entries can be checked', async () => {
   const backupKey = randomBytes(32).toString('base64');
   const consoleVaultKey = randomBytes(32).toString('base64'); // only the service knows it
   const check = (k, name) => createHmac('sha256', Buffer.from(hkdfSync('sha256', Buffer.from(k, 'base64'), Buffer.alloc(0), 'archie backup dump v1', 32)))
@@ -81,10 +81,11 @@ test('live seals the dump with its own backup key and carries the console-held v
     if (k.endsWith('complete.json')) return Buffer.from(JSON.stringify({ vault: true, dump: 'aes-256-gcm-v1', keyCheck: check(backupKey, NAME) }));
     return k.endsWith('database.dump') ? dump : vault;
   } };
-  const live = createMaintenance({ backupKey });
-  const opened = await live.checkBackup({ backups: files, backup: NAME });
+  // Live the operator can't look into the vault, and nobody who could vouched for this one: it would go to the disk through a command as it is.
+  await assert.rejects(createMaintenance({ backupKey }).checkBackup({ backups: files, backup: NAME }), { reason: 'BACKUP_UNVERIFIED' });
+  const opened = await createMaintenance({ backupKey, vaultKey: consoleVaultKey }).checkBackup({ backups: files, backup: NAME });
   assert.deepEqual(opened.dump, Buffer.from('PGDMP'));
-  assert.deepEqual(opened.vault, vault, 'the vault comes back byte for byte, never opened');
+  assert.deepEqual(opened.vault, vault, 'the vault comes back byte for byte');
   // The vault key opens neither the dump nor the key check: only the backup key does.
   assert.throws(() => openDump(consoleVaultKey, NAME, dump));
   await assert.rejects(createMaintenance({ backupKey: consoleVaultKey }).checkBackup({ backups: files, backup: NAME }), /different backup key/);

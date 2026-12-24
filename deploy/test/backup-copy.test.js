@@ -217,7 +217,7 @@ test('the off-disk copy of a real backup restores into an empty database, row fo
 
   // The service's own step, as a new release's start runs it.
   let word;
-  const marker = await preMigrationBackup({ databaseUrl: source, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, taken: (what) => { word = what; }, log: () => {} });
+  const marker = await preMigrationBackup({ databaseUrl: source, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, vaultKey, taken: (what) => { word = what; }, log: () => {} });
   assert.deepEqual([marker.dump, marker.vault, marker.pending], [true, true, all.slice(-2).map(({ version }) => version)]);
   // What happens to the database and the vault afterwards is not in the backup.
   await within(source, (db) => db.exec("DELETE FROM usage_events; UPDATE users SET display_name = 'changed later'"));

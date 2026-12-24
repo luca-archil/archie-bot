@@ -541,8 +541,8 @@ test('an accepted update copies its own backup off the data disk last; a copy th
     assert.deepEqual(result, fail ? { copied: [], alreadyThere: [], notCopied: [{ folder, reason: 'Reason: BACKUP_COPY' }, { takenAt: MADE, reason: 'Reason: BACKUP_COPY' }] }
       : { copied: [{ folder, backup: `copy-of-${folder}`, restorable: true }], alreadyThere: [], notCopied: [] });
     // What the launcher vouched for is in the record, and is what the copy is held to.
-    assert.deepEqual((await f.record.read()).ownBackups, [{ release, ...TAKEN }]);
-    assert.deepEqual(f.copies.expected[0], [{ release, ...TAKEN }]);
+    assert.deepEqual((await f.record.read()).ownBackups, [{ release, ...TAKEN, ...(fail ? {} : { settled: true }) }]);
+    assert.equal(f.copies.expected[0][0].dump, TAKEN.dump);
     assert.equal(f.services.get('svc-archie').imageId, image('b'));
     assert.equal((await f.record.read()).replacementImage, undefined);
   }
@@ -582,7 +582,35 @@ test('the record keeps the last few backups: the marker\'s beside the vouched on
   assert.deepEqual(expectedBackups({ ownBackups: [{ release: 'r', createdAt: MADE }] }, 'r', marker, TAKEN), [{ release: 'r', ...TAKEN }]);
   assert.deepEqual(expectedBackups({}, 'r', { dump: true, createdAt: '../x' }, undefined), [{ release: 'r', createdAt: null }]);
   const many = Array.from({ length: 9 }, (_, i) => ({ release: String(i), createdAt: MADE }));
-  assert.deepEqual(expectedBackups({ ownBackups: many }, 'r', marker, TAKEN), [...many.slice(-3), { release: 'r', ...TAKEN }]);
+  assert.deepEqual(expectedBackups({ ownBackups: many }, 'r', marker, TAKEN), [...many, { release: 'r', ...TAKEN }], 'none without a copy is forgotten');
+  const settled = many.map((one, i) => (i === 2 ? one : { ...one, settled: true }));
+  assert.deepEqual(expectedBackups({ ownBackups: settled }, 'r', marker, TAKEN), [settled[2], ...settled.slice(-4), { release: 'r', ...TAKEN }]);
+  // An update to the same release again, whose start took nothing: the word from before stays.
+  assert.deepEqual(expectedBackups({ ownBackups: [{ release: 'r', ...TAKEN }] }, 'r', marker, null), [{ release: 'r', ...TAKEN }]);
+});
+
+test('a lost backup is still reported after five newer releases whose backups were copied', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), env: {} });
+  Object.assign(f.copies, { lost: true, taken: TAKEN, images: [] });
+  await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' });
+  f.copies.lost = false;
+  for (const digit of ['c', 'd', 'e', 'f', '1']) assert.deepEqual((await f.make().update({ source: image(digit), migrationPolicy: 'backward-compatible' })).notCopied, []);
+  const kept = (await f.record.read()).ownBackups;
+  assert.deepEqual(kept.map(({ settled }) => !!settled), [false, true, true, true, true, true]);
+  f.copies.lost = true;
+  const lostRelease = createHash('sha256').update(`${image('b')}:app`).digest('hex');
+  assert.equal(kept[0].release, lostRelease);
+  assert.ok((await f.make().copyBackups()).notCopied.length >= 1);
+});
+
+test('a record that cannot be written after the copy fails nothing: the copy is looked at again next time', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), env: {} });
+  f.copies.taken = TAKEN;
+  f.failWrites((value) => value.ownBackups?.some(({ settled }) => settled));
+  assert.equal((await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' })).copied.length, 1);
+  assert.equal((await f.record.read()).ownBackups[0].settled, undefined);
 });
 
 test('copy-backups goes through every recorded image, once each, and one bad backup does not keep the others', async (t) => {

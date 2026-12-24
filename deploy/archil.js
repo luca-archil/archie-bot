@@ -60,12 +60,19 @@ export function checkPreMigrationMarker(bytes, release, settings) {
   return marker;
 }
 
-const KEPT_EXPECTATIONS = 4;
-/** The recorded backups with the ones of the update just accepted: the marker's, and the one the launcher vouches for (digests; own-backup.js). */
+const KEPT_SETTLED = 4;
+/**
+ * The recorded backups with the ones of the update just accepted: the marker's, and the one the launcher vouches for (digests; own-backup.js).
+ * Only one whose copy was seen whole (settled) is ever forgotten. A lost one stays, and copy-backups reports it every time.
+ */
 export function expectedBackups({ ownBackups = [] }, release, marker, taken) {
   const now = [...(taken ? [{ release, ...taken }] : []),
     ...(marker.dump === true && marker.createdAt !== taken?.createdAt ? [{ release, createdAt: BACKUP_TIME.test(marker.createdAt) ? marker.createdAt : null }] : [])];
-  return [...ownBackups.filter((old) => !now.some(({ createdAt }) => old.release === release && old.createdAt === createdAt)), ...now].slice(-KEPT_EXPECTATIONS);
+  const same = (one) => (other) => other.release === one.release && other.createdAt === one.createdAt;
+  // The same backup again, without the launcher's word this time (it took none now), keeps the digests that were recorded.
+  const all = [...ownBackups.filter((old) => !now.some(same(old))), ...now.map((one) => ({ ...ownBackups.find(same(one)), ...one }))];
+  const forgotten = new Set(all.filter(({ settled }) => settled).slice(0, -KEPT_SETTLED));
+  return all.filter((one) => !forgotten.has(one));
 }
 
 const safeTime = (at) => typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(at) ? at : null;
@@ -479,6 +486,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
    */
   async function copyOwnBackups(value, releases) {
     const result = { copied: [], alreadyThere: [], notCopied: [] };
+    let settledNow = false;
     const failed = (where, error) => result.notCopied.push({ ...where, reason: describeFailure(refusal('BACKUP_COPY', error)) });
     let from;
     let backups;
@@ -492,6 +500,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       const add = (where, { copied, backup, createdAt, restorable }) => {
         found.add(createdAt);
         result[copied ? 'copied' : 'alreadyThere'].push({ ...where, backup, restorable });
+        for (const one of expected) if (one.createdAt === createdAt && !one.settled) one.settled = settledNow = true;
       };
       for (const folder of ['', '/retry'].map((part) => `${BACKUPS_FOLDER}/${preMigrationFolder(release)}${part}`)) {
         try {
@@ -503,6 +512,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
         try { add({}, await maintenance.checkCopy({ backups, expected: one })); } catch (error) { failed({ takenAt: one.createdAt }, error); }
       }
     }
+    // Not written down, it is only looked at again next time: no reason to fail what was done.
+    if (settledNow) await record.write(value).catch(() => {});
     return result;
   }
 

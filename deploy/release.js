@@ -159,7 +159,7 @@ if (entry === 'start') {
     };
     const steps = async () => {
     try {
-      await preMigrationBackup({ databaseUrl: process.env.DATABASE_URL, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, dumpMajor, taken: (what) => { backup = what; }, log });
+      await preMigrationBackup({ databaseUrl: process.env.DATABASE_URL, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, dumpMajor, vaultKey: process.env.ARCHIE_VAULT_KEY, taken: (what) => { backup = what; }, log });
     } catch (error) {
       throw await stopped('backup', error, 'Pre-migration backup failed');
     }
