@@ -228,7 +228,7 @@ interval (e.g. 15 min free, 1 min paid).
   in the environment of that one process, with an empty home folder. That process runs as another user (`nobody`), so the
   kernel keeps every run of the owner's bots out of its environment, and it can't open the owner's disks. It is never an argument, a file, a log line or
   anything that leaves the sandbox, and the token that renews the login is not touched. Claude Code renews an expired
-  login itself (`claude auth status`, output thrown away). Nothing else may read that file.
+  login itself (`claude -p /cost`, which asks the model nothing; output thrown away; tried again for some seconds). Nothing else may read that file.
 - **Check:** one request with no tools. Stored: plan or API key, signed in yes/no, and when we last looked.
 - **Own API key instead:** sealed in a vault file outside Postgres, and added to requests to `api.anthropic.com` by
   that user's sandbox egress policy. Inside the sandbox there is only a placeholder. It goes into the vault only after a check shows it works;

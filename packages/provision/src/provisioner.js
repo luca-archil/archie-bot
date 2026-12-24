@@ -780,7 +780,7 @@ export function createProvisioner({
      * tools play no part. On record as a launch of that bot, and confirmed over like a run. claim, ready, signal: as for runBot.
      * A reply that copies a long part of the bot's instructions is no answer either.
      * chat instead of earlier and message: nobody asked, and the reason is 'quiet' when the bot has nothing to add.
-     * @returns {Promise<{ ok: true, reply: string } | { ok: false, reason: string }>}
+     * @returns {Promise<{ ok: true, reply: string } | { ok: false, reason: string, detail?: string }>}
      */
     guestReply: (userId, botId, { id, bot, earlier, message, chat, claim, ready, signal, maxMs = GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
       if ((await loadBot(userId, botId)).deleted) throw new Error(`bot ${botId} is gone`);

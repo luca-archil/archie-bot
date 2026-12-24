@@ -32,7 +32,7 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log 
       const out = await provisioner.guestReply(j.user_id, j.bot_id, { id: j.id, bot, chat: heard.chat, claim: check, ready, signal: claim.signal });
       if (!out.ok) {
         if (out.reason === 'quiet') status = 'done';
-        else log('did not join in', { id: j.id, reason: out.reason });
+        else log('did not join in', { id: j.id, reason: out.reason, ...(out.detail && { detail: out.detail }) });
         return;
       }
       spoke = true; // from here on it may have been said, so it counts as if it was
