@@ -272,7 +272,7 @@ test('a value in the shell wins and is not copied to .env; one that would undo w
 });
 
 test('an answer that is neither yes nor no is not taken as yes, and nothing of the app is saved', async (t) => {
-  for (const oauth of [[{}, 502], [{}, 200], [null, 429], [{ ok: false, error: 'internal_error' }, 200]]) {
+  for (const oauth of [[{}, 502], [{ access_token: '' }, 200], [{}, 200], [null, 429], [{ ok: false, error: 'internal_error' }, 200], [{ ok: false, error: 'invalid_code' }, 429], [{ ok: false, error: 'invalid_code' }, 503]]) {
     for (const [service, answers] of [['discord', DISCORD], ['slack', SLACK]]) {
       const w = world(t, { answers, oauth });
       await assert.rejects(w.run(service), /did not say whether the client secret is right/);
@@ -314,6 +314,11 @@ test('.env and .archie: links and folders of others are refused, and a readable 
     assert.equal(statSync(target).mode, mode);
     assert.equal(w.asked.length, 0);
   }
+  const group = world(t, { answers: DISCORD });
+  chmodSync(group.root, 0o775);
+  assert.equal(await group.run('discord'), true);
+  assert.equal(statSync(group.root).mode & 0o777, 0o755);
+  assert.match(group.said.join('\n'), /Your group could change/);
   const open = world(t);
   chmodSync(open.root, 0o777);
   await assert.rejects(open.run('discord'), /Anyone on this computer can change/);

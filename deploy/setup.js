@@ -136,7 +136,13 @@ export async function setup({ args = [], env = process.env, root = ROOT, io = te
   const { values: flags, positionals: wanted } = options;
   if (wanted.length > 1 || (wanted.length && !(wanted[0] in NEEDS))) throw new SetupStop('Usage: npm run setup [-- discord|slack] [--new-image]');
 
-  if (requireOwn(root, 'folder').mode & 0o002) throw new SetupStop(`Anyone on this computer can change ${root}. Take that away (chmod o-w) and run npm run setup again`);
+  const { mode } = requireOwn(root, 'folder');
+  if (mode & 0o002) throw new SetupStop(`Anyone on this computer can change ${root}. Take that away (chmod o-w) and run npm run setup again`);
+  // Many systems make every new folder writable for its group, and who can write here can swap .env for another.
+  if (mode & 0o020) {
+    chmodSync(root, mode & 0o7755);
+    io.say(`Your group could change what is in ${root}. Now only you can.`);
+  }
   const own = path.join(root, '.archie');
   const envFile = path.join(root, '.env');
   requireOwn(own, 'folder');
@@ -236,7 +242,7 @@ async function withSettings({ flags, service: wantedService, own, envFile, env, 
     await need('DISCORD_CLIENT_SECRET', 'Discord client secret', SECRET_SHAPES.DISCORD_CLIENT_SECRET, { check: async (secret) => {
       const { status, body } = await web('Discord', 'https://discord.com/api/oauth2/token', { method: 'POST', headers: { authorization: basic(app.id, secret) }, body: new URLSearchParams({ grant_type: 'client_credentials', scope: 'identify' }) });
       if (status === 401 || body?.error === 'invalid_client') return 'Discord does not accept it for this application';
-      if (status !== 200 || typeof body?.access_token !== 'string') throw new SetupStop(`Discord did not say whether the client secret is right (HTTP ${status}). Try again later`);
+      if (status !== 200 || typeof body?.access_token !== 'string' || !body.access_token) throw new SetupStop(`Discord did not say whether the client secret is right (HTTP ${status}). Try again later`);
       return undefined;
     } });
     const owner = !app.team && /^\d{5,20}$/.test(app.owner?.id) ? app.owner.id : null; // a team's application has no one person
@@ -280,7 +286,7 @@ async function withSettings({ flags, service: wantedService, own, envFile, env, 
       // A code that can't be good. Only "wrong code" passes: it should mean that the app itself was accepted.
       const { status, body } = await web('Slack', 'https://slack.com/api/openid.connect.token', { method: 'POST', headers: { authorization: basic(clientId, secret) }, body: new URLSearchParams({ grant_type: 'authorization_code', code: 'setup-check' }) });
       if (['bad_client_secret', 'invalid_client', 'invalid_client_id', 'invalid_auth'].includes(body?.error)) return 'Slack does not accept it with this client ID';
-      if (body?.error !== 'invalid_code') throw new SetupStop(`Slack did not say whether the client secret is right (HTTP ${status}). Try again later`);
+      if (status !== 200 || body?.error !== 'invalid_code') throw new SetupStop(`Slack did not say whether the client secret is right (HTTP ${status}). Try again later`);
       return undefined;
     } });
     await need('SLACK_SIGNING_SECRET', 'Slack signing secret', SECRET_SHAPES.SLACK_SIGNING_SECRET);
