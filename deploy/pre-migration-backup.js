@@ -14,6 +14,7 @@
 // If the backup fails, nothing is migrated: this throws, the process exits non-zero, health fails and update rolls back.
 // With nothing pending, or a database with no migrations applied yet (a new deployment: nothing to lose), no dump is
 // taken; the marker still says so, so the operator can tell "nothing to back up" from "skipped".
+// No start deletes an older release's backup: a release must not delete anything, and a clean-up has two sign-offs of its own.
 import { createWriteStream } from 'node:fs';
 import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
@@ -23,13 +24,12 @@ import { Writable } from 'node:stream';
 import { failureDetail } from './hosting-reason.js';
 import { vaultIsSealed } from './own-backup.js';
 
-export const PRE_MIGRATION_LIMITS = Object.freeze({ connectTimeoutMs: 60_000, checkTimeoutMs: 30_000, backupTimeoutMs: 150_000, keep: 2 });
+export const PRE_MIGRATION_LIMITS = Object.freeze({ connectTimeoutMs: 60_000, checkTimeoutMs: 30_000, backupTimeoutMs: 150_000 });
 // The longest this step can hold up a start before it throws; the health window adds it (deploy/health-check.js).
 export const PRE_MIGRATION_WORST_CASE_MS = PRE_MIGRATION_LIMITS.connectTimeoutMs + PRE_MIGRATION_LIMITS.checkTimeoutMs
   + PRE_MIGRATION_LIMITS.backupTimeoutMs;
 export const BACKUPS_FOLDER = 'backups';
 const RELEASE = /^[a-f0-9]{64}$/;
-const FOLDER = /^pre-[a-f0-9]{16}$/;
 const RETRY = 'retry';
 const REPLACED = '.replaced-';
 
@@ -129,31 +129,13 @@ function bounded(ms, what, run) {
   return Promise.race([run(controller.signal), expired]).finally(() => clearTimeout(timer));
 }
 
-/** Keeps the newest `keep` backups with a dump and the newest `keep` without one; drops leftover staging folders. */
-async function expire(directory, keep) {
-  const found = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    if (entry.name.startsWith('.pending-')) { await rm(join(directory, entry.name), { recursive: true, force: true }); continue; }
-    if (!FOLDER.test(entry.name)) continue;
-    const marker = await readJson(join(directory, entry.name, 'complete.json'));
-    if (!marker) { await rm(join(directory, entry.name), { recursive: true, force: true }); continue; }
-    const retry = await readJson(join(directory, entry.name, RETRY, 'complete.json'));
-    found.push({ name: entry.name, dump: marker.dump === true, at: Math.max(...[marker, retry].map((m) => Date.parse(m?.createdAt) || 0)) });
-  }
-  for (const dump of [true, false]) {
-    const list = found.filter((f) => f.dump === dump).sort((a, b) => b.at - a.at);
-    for (const old of list.slice(keep)) await rm(join(directory, old.name), { recursive: true, force: true });
-  }
-}
-
 /**
  * taken: told what this start backed up once it is in place ({ createdAt, dump, vault }, the files' digests), null when it took no dump, or
  *   undefined when it can't vouch for it: a vault file that is not all sealed with vaultKey (own-backup.js vaultIsSealed).
  * @returns {Promise<object>} the marker written, or the one already there when nothing is pending
  */
 export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, release, connect, appliedVersions, listMigrations,
-  capture = capturePair, move = rename, sync = syncPath, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, vaultKey = undefined, taken = () => {}, log = console.log }) {
+  capture = capturePair, move = rename, sync = syncPath, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, vaultKey = undefined, taken = () => {}, log = console.log }) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   if (!dataPath) throw new Error('ARCHIE_VAULT_FILE is not set: it names the data disk the pre-migration backup goes on');
   const directory = join(dataPath, BACKUPS_FOLDER);
@@ -223,8 +205,6 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
     taken(sealed ? digests && { createdAt: marker.createdAt, ...digests } : undefined);
     log(take ? `start: pre-migration backup taken (${pending.length} pending, ${dumpBytes} bytes)`
       : `start: no pre-migration backup needed (${pending.length ? 'new database' : 'nothing pending'})`);
-    // Tidying never fails a start: the backup is already in place.
-    await tidy(directory, limits.keep).catch((error) => log(`start: old pre-migration backups not tidied (${failureCode(error)})`));
     return marker;
   } catch (error) {
     await rm(staged, { recursive: true, force: true }).catch(() => {});

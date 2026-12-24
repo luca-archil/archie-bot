@@ -5,3 +5,5 @@ node_modules/
 coverage/
 *.log
 .DS_Store
+# npm run setup keeps the vault and the image checks here.
+.archie/

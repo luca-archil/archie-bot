@@ -41,7 +41,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
    */
   async function hearGuest(row, m) {
     if (!m.guest || m.private || !m.text) return;
-    const to = { surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, via: m.via };
+    const to = { surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, via: m.via, react: m.react };
     await db.query('SELECT slack_guest_admit($1, $2, $3, $4, $5, $6, $7)', [row.bot_id, row.version, m.guest.rev, m.dedupeKey, m.externalUserId, JSON.stringify(to), m.text.slice(0, GUEST_LIMITS.text)]);
   }
 

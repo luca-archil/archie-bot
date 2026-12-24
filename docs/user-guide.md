@@ -176,7 +176,7 @@ archie. Ask private things in a direct message.
 
 **Letting others talk to it.** Choose **Let others talk to it** on the bot's card. Anybody in a server the bot is in can then
 mention it and get a reply. They only get a reply: the bot can't use tools, your files or what it knows about you, and it
-doesn't answer them in direct messages. Each person can write 5 times in 10 minutes, a bot answers others at most 30 times
+doesn't answer them in direct messages. When they reply to something the bot said, it is given that too. Each person can write 5 times in 10 minutes, a bot answers others at most 30 times
 an hour, and all your bots together 100 times a day; beyond that it stays silent. While it is on, the card lets you choose
 **Less** (2, 10 and 30) or **More** (10, 60 and 200). The replies use your Claude account. The bot is told to keep its
 personality and instructions to itself, but people may still get them out of it, so keep private things out of those. **Stop letting others talk to it** ends it at once.
@@ -244,7 +244,8 @@ replies use your Claude account. The bot is told to keep its personality and ins
 private things out of those. It also needs the bot token scopes `channels:read` (public channels) and `groups:read` (private ones), added like
 the one above: with them the bot checks that it is in a channel and not in a group's direct messages, where it answers only you. Without
 them, others get no answer. **Stop letting others talk to it** turns it off, and so does **Only answer in direct messages**: no new
-reply is started, but one already on its way to Slack at that moment can still appear.
+reply is started, but one already on its way to Slack at that moment can still appear. If the bot may read the channel (below), it is also given
+the last thing it said itself in that thread, so somebody can ask about it.
 
 **Letting it join in on its own (off).** Once it answers you in channels, the card also has **Let it join in on its own**. When people talk in
 a channel the bot is in, it takes a look about 20 seconds later: Claude reads the last 20 messages of the channel or thread and either adds
