@@ -115,7 +115,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       const no = (code, status = 400) => answer({ code, message: 'no' }, status);
       if (init.headers.authorization !== `Bot ${botToken}`) return no(0, 401);
       if (busy > 0) { busy--; return answer({ retry_after: 0, global: false }, 429); }
-      if (path === '/users/@me' && init.method === 'GET') return answer({ id: self, username: 'fake-bot', bot: true });
+      if (path === '/users/@me' && init.method === 'GET') return answer({ id: self, username: 'fake-bot', bot: true, avatar: fake.avatar ?? null });
       if (path === '/applications/@me') return answer({ id: appId, name: 'Fake app', bot_public: fake.isPublic, flags: fake.flags });
       if (path === '/users/@me' && init.method === 'PATCH') {
         if (body.username && fake.nameLimit) return answer({ retry_after: 3600, global: false }, 429);

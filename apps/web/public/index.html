@@ -18,8 +18,7 @@
   </ol>
   <nav id="nav" hidden>
     <button id="to-home">Bots</button>
-    <button id="to-tools" hidden>Tools</button>
-    <button id="to-claude">Claude account</button>
+    <button id="to-connections">Connections</button>
   </nav>
   <button id="to-delete" class="link" hidden>Delete account</button>
   <button id="logout" class="link" hidden>Sign out</button>
@@ -70,7 +69,7 @@
       <h1 id="claude-title" tabindex="-1">Sign in to Claude</h1>
       <div id="claude-figure" class="figure"></div>
     </div>
-    <div class="do">
+    <div id="claude-do" class="do">
       <p id="claude-text" class="lead"></p>
       <ul id="claude-rules" class="rules">
         <li>Your password stays on claude.ai. Never type it in the terminal.</li>
@@ -107,16 +106,15 @@
     <div class="do">
       <p id="bot-unfinished" class="lead" hidden></p>
       <form id="bot-form">
-        <fieldset>
-          <legend>Start from</legend>
-          <div id="bot-templates" class="pick"></div>
-        </fieldset>
+        <label for="bot-templates">Start from</label>
+        <select id="bot-templates"></select>
         <label for="bot-name">Name</label>
         <input id="bot-name" maxlength="40" pattern="[a-z0-9][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="name-hint">
         <p id="name-hint" class="hint">Lowercase letters, numbers and dashes.</p>
         <label for="bot-job">Its job</label>
         <textarea id="bot-job" rows="4" maxlength="4000" required aria-describedby="job-hint"></textarea>
         <p id="job-hint" class="hint">Change this to fit you.</p>
+        <div id="bot-pictures"></div>
         <div class="row"><button>Create bot</button><button id="bot-cancel" type="button" class="quiet">Cancel</button></div>
       </form>
     </div>
@@ -157,42 +155,77 @@
     </section>
   </section>
 
-  <section id="tools" class="task" hidden>
-    <div class="title">
-      <h1 id="tools-title" tabindex="-1">Your tools</h1>
-      <div id="tools-figure" class="figure"></div>
+  <section id="settings" hidden>
+    <div id="settings-top">
+      <div>
+        <button id="settings-back" class="link">All bots</button>
+        <h1 id="settings-title" tabindex="-1"></h1>
+        <p id="settings-wakes"></p>
+      </div>
+      <div id="settings-figure"></div>
     </div>
-    <div class="do">
-      <p id="tools-text" class="lead"></p>
-      <button id="tools-retry" hidden>Try again</button>
-      <ul id="tool-list"></ul>
-      <form id="tool-form" hidden>
-        <h2>Connect a tool</h2>
-        <p>A tool is a service your bots can use for you. It needs the address of its MCP server, which the service’s help pages give if it has one.</p>
-        <fieldset id="tool-presets" hidden>
-          <legend>Pick a well-known one to fill in its name and address, or type your own below</legend>
-          <div id="tool-preset-list" class="pick"></div>
-        </fieldset>
-        <label for="tool-name">Name</label>
-        <input id="tool-name" maxlength="20" pattern="[a-z][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="tool-name-hint">
-        <p id="tool-name-hint" class="hint">One short word, like docs. Lowercase letters, numbers and dashes.</p>
-        <label for="tool-url">Address</label>
-        <input id="tool-url" type="url" maxlength="500" autocomplete="off" spellcheck="false" placeholder="https://…/mcp" required>
-        <h3>Before you connect it</h3>
-        <ul class="rules">
-          <li>The company behind the tool may get your key or sign-in, and your bots may send it what you saved. It may keep both. Connect only tools you trust.</li>
-          <li>Disconnecting the tool, or deleting your archie account, doesn’t erase what that company already has. It doesn’t cancel your key or sign-in there either: do that with the company.</li>
-          <li>While any bot may use the tool, your key or sign-in is added to everything any of your bots sends to that exact site, not just to the tool’s address.</li>
-          <li>Your bots don’t get the key or sign-in itself, but a site that receives it could send it back to them.</li>
-          <li>What the tool answers goes to your bots like anything else they read. Text in it, from the company or from anyone who can write there, can try to steer them, for example into sending your saved things to the tool. Let a bot use only tools you’d trust with what that bot can reach.</li>
-        </ul>
-        <p class="hint">Not every tool can be connected. Some let only apps they approved in advance sign in, and offer no key: archie can’t use those. Tools that run only on your own computer, as a desktop app or a local command, can’t be reached from archie either.</p>
-        <label for="tool-key">Key, if the tool gives you one</label>
-        <input id="tool-key" type="password" autocomplete="off" spellcheck="false" maxlength="4000" aria-describedby="tool-key-hint">
-        <p id="tool-key-hint" class="hint">Leave it empty to sign in on the tool’s own page, or if it needs neither.</p>
-        <p id="tool-key-where" class="hint" hidden></p>
-        <div class="row"><button>Connect</button></div>
-      </form>
+    <div id="settings-body">
+      <nav id="part-list" aria-label="Settings of this bot"></nav>
+      <div id="bot-parts"></div>
+    </div>
+  </section>
+
+  <section id="connections" hidden>
+    <div id="connections-top" class="sun">
+      <div>
+        <h1 id="connections-title" tabindex="-1">Connections</h1>
+        <p>Your Claude account, your bots’ apps and your tools</p>
+      </div>
+      <div id="connections-figure"></div>
+    </div>
+    <div id="connections-body">
+      <nav id="connection-list" aria-label="Connections">
+        <button id="to-claude"><span class="name">Claude account</span><span id="claude-status" class="status"></span></button>
+        <button id="to-apps"><span class="name">Bots on Discord and Slack</span><span id="apps-status" class="status"></span></button>
+        <button id="to-tools" hidden><span class="name">Tools</span><span id="tools-status" class="status"></span></button>
+      </nav>
+      <div>
+        <section id="connection-claude" class="part" hidden><h2 id="connection-claude-title"></h2></section>
+        <section id="connection-apps" class="part" hidden>
+          <h2>Bots on Discord and Slack</h2>
+          <p class="intro">Every bot works through the shared archie. Give one an app of its own and it has its own name and picture there, and you message it directly.</p>
+          <div id="bot-apps" class="panels"></div>
+        </section>
+        <section id="connection-tools" class="part" hidden>
+          <h2>Tools</h2>
+          <p id="tools-text" class="lead"></p>
+          <button id="tools-retry" hidden>Try again</button>
+          <ul id="tool-list"></ul>
+          <form id="tool-form" class="panel" hidden>
+            <h3>Connect a tool</h3>
+            <p>A tool is a service your bots can use for you. It needs the address of its MCP server, which the service’s help pages give if it has one.</p>
+            <div id="tool-presets" hidden>
+              <label for="tool-preset-list">Which tool</label>
+              <select id="tool-preset-list" aria-describedby="tool-preset-hint"></select>
+              <p id="tool-preset-hint" class="hint">A well-known one fills in its name and address for you.</p>
+            </div>
+            <label for="tool-name">Name</label>
+            <input id="tool-name" maxlength="20" pattern="[a-z][a-z0-9\-]*" autocomplete="off" autocapitalize="none" spellcheck="false" required aria-describedby="tool-name-hint">
+            <p id="tool-name-hint" class="hint">One short word, like docs. Lowercase letters, numbers and dashes.</p>
+            <label for="tool-url">Address</label>
+            <input id="tool-url" type="url" maxlength="500" autocomplete="off" spellcheck="false" placeholder="https://…/mcp" required>
+            <h4>Before you connect it</h4>
+            <ul class="rules">
+              <li>The company behind the tool may get your key or sign-in, and your bots may send it what you saved. It may keep both. Connect only tools you trust.</li>
+              <li>Disconnecting the tool, or deleting your archie account, doesn’t erase what that company already has. It doesn’t cancel your key or sign-in there either: do that with the company.</li>
+              <li>While any bot may use the tool, your key or sign-in is added to everything any of your bots sends to that exact site, not just to the tool’s address.</li>
+              <li>Your bots don’t get the key or sign-in itself, but a site that receives it could send it back to them.</li>
+              <li>What the tool answers goes to your bots like anything else they read. Text in it, from the company or from anyone who can write there, can try to steer them, for example into sending your saved things to the tool. Let a bot use only tools you’d trust with what that bot can reach.</li>
+            </ul>
+            <p class="hint">Not every tool can be connected. Some let only apps they approved in advance sign in, and offer no key: archie can’t use those. Tools that run only on your own computer, as a desktop app or a local command, can’t be reached from archie either.</p>
+            <label for="tool-key">Key, if the tool gives you one</label>
+            <input id="tool-key" type="password" autocomplete="off" spellcheck="false" maxlength="4000" aria-describedby="tool-key-hint">
+            <p id="tool-key-hint" class="hint">Leave it empty to sign in on the tool’s own page, or if it needs neither.</p>
+            <p id="tool-key-where" class="hint" hidden></p>
+            <div class="row"><button>Connect</button></div>
+          </form>
+        </section>
+      </div>
     </div>
   </section>
 

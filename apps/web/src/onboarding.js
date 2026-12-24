@@ -1,4 +1,4 @@
-import { dbError, GUEST_TOOL_HOSTS, GUEST_TOOLS } from '@archie/db';
+import { dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -10,6 +10,7 @@ import { VaultWriteUncertain } from './vault.js';
 import { randomBytes } from 'node:crypto';
 import { personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
 import { processAvatar, ImageRefused } from './avatar.js';
+import { defaultAvatar, drawnAvatar } from './drawn.js';
 
 // Pictures a person may send: a handful in ten minutes, so one person can't keep the picture workers busy.
 const UPLOAD_WINDOW_MS = 10 * 60_000;
@@ -26,6 +27,12 @@ export const TEMPLATES = Object.freeze({
   notes: { title: 'Notes and lists', job: 'Keep track of what I tell you: notes, lists and things to remember. When I ask, give me back what matters, short. If something I said has changed since, tell me what changed.' },
   research: { title: 'Research helper', job: 'When I ask a question, look into it properly and answer in a few sentences, with where each fact comes from. Say what you could not confirm. Remember what I have asked before so you can build on it.' },
   writing: { title: 'Writing partner', job: 'Help me write and edit messages, posts and documents. Learn how I like to write from my corrections and keep to it. Suggest the shorter version when there is one.' },
+  planner: { title: 'Day planner', job: 'Help me plan my days and weeks. Keep my to-dos and deadlines, tell me what matters most today, and ask when something I gave you has no date. Keep plans realistic: say so when I have put too much in one day.' },
+  ideas: { title: 'Brainstorm partner', job: 'Help me come up with ideas. Give me a handful of different directions first, not one long answer, and build on the ones I like. Tell me honestly when an idea is weak, and why.' },
+  study: { title: 'Study buddy', job: 'Help me learn. Explain things step by step in plain words, with an example, and check that I got it with a short question. Remember what I found hard and come back to it later.' },
+  cooking: { title: 'Cooking helper', job: 'Help me decide what to cook. Suggest simple meals from what I have, with amounts and steps. Remember what I like, what I don’t, and anything I can’t eat, and keep my shopping list.' },
+  travel: { title: 'Trip planner', job: 'Help me plan trips. Ask for dates, budget and what I enjoy, then suggest a simple plan day by day. Keep the bookings and details I give you in one place, and say what I should still check myself.' },
+  habits: { title: 'Habit coach', job: 'Help me stick to my habits. Keep track of what I want to do and how it goes, cheer me on without lecturing, and suggest a smaller step when I keep missing one.' },
 });
 
 /** Which tools of the owner's own (hosts: GUEST_TOOL_HOSTS as JSON) are connected to a row of bots and working. */
@@ -157,8 +164,8 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
-      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
-      const rows = botRows.map(({ discordApp, slackApp, guestTools_can: can, ...b }) => ({ ...b, ...(can.length && { guestToolsConnected: can }), ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
+      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, avatar_id AS "avatarId", (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
+      const rows = botRows.map(({ discordApp, slackApp, guestTools_can: can, avatarId, ...b }) => ({ ...b, ...(avatarId && { avatarId }), ...(can.length && { guestToolsConnected: can }), ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
       const { rows: chats } = await db.query('SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id" FROM identities WHERE user_id = $1 ORDER BY created_at, identities.id', [userId]);
       return {
         name: u.display_name,
@@ -376,11 +383,21 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       return now;
     }),
 
+    /** Bots from before they came with a drawing get one. Only where there is no picture: one that somebody chose stays. */
+    async drawMissing() {
+      const { rows } = await db.query(`SELECT id, place FROM (SELECT b.id, b.avatar_id, (row_number() OVER (PARTITION BY b.user_id ORDER BY b.created_at, b.id) - 1)::int AS place
+        FROM bots b JOIN users u ON u.id = b.user_id WHERE b.deleted_at IS NULL AND u.deleting_at IS NULL) AS live WHERE avatar_id IS NULL`);
+      for (const { id, place } of rows) {
+        await db.query('UPDATE bots SET avatar_png = $2, avatar_id = $3 WHERE id = $1 AND avatar_id IS NULL AND deleted_at IS NULL', [id, defaultAvatar(place), defaultPictureId()]);
+      }
+    },
+
     /**
-     * Give a bot a picture: the uploaded bytes (a PNG or JPEG) are checked and re-made as a 512x512 PNG, and kept under a new
+     * Give a bot a picture: one of archie's own drawings, by the names of the drawing and its background ({ figure, background }), or
+     * uploaded bytes (a PNG or JPEG), which are checked and re-made as a 512x512 PNG. It is kept under a new
      * random id, so the old address stops working. Throws Refused: no_such_bot, bad_image, image_too_big.
      */
-    setAvatar: (userId, botName, bytes, { claim } = {}) => only(userId, 'avatar', async () => {
+    setAvatar: (userId, botName, picture, { claim } = {}) => only(userId, 'avatar', async () => {
       await claim?.();
       const bot = await ownBot(userId, botName);
       const now = Date.now();
@@ -388,7 +405,10 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (recent.length >= UPLOADS_PER_WINDOW) throw new Refused('too_many_uploads');
       uploads.set(userId, [...recent, now]);
       let png;
-      try { png = await processAvatar(bytes); } catch (error) {
+      if (!Buffer.isBuffer(picture)) {
+        png = drawnAvatar(picture.figure, picture.background);
+        if (!png) throw new Refused('bad_image');
+      } else try { png = await processAvatar(picture); } catch (error) {
         if (error instanceof ImageRefused) throw new Refused(error.code);
         throw error;
       }
@@ -408,10 +428,11 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       if (bot?.ready_at) throw new Refused('name_taken');
       if (bot) await db.query('UPDATE bots SET job = $2 WHERE id = $1', [bot.id, text]);
       else {
-        bot = await one(`INSERT INTO bots (user_id, name, job, home_channel) SELECT $1, $2, $3, coalesce($5::jsonb, (
+        const { n: place } = await one('SELECT count(*)::int AS n FROM bots WHERE user_id = $1 AND deleted_at IS NULL', [userId]);
+        bot = await one(`INSERT INTO bots (user_id, name, job, avatar_png, avatar_id, home_channel) SELECT $1, $2, $3, $6, $7, coalesce($5::jsonb, (
             SELECT jsonb_build_object('surface', surface, 'workspaceId', workspace_id, 'externalUserId', external_user_id)
             FROM identities WHERE user_id = $1 ORDER BY created_at, id LIMIT 1))
-          WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home)]);
+          WHERE (SELECT count(*) FROM bots WHERE user_id = $1 AND deleted_at IS NULL) < $4 RETURNING id`, [userId, name, text, MAX_BOTS, home && JSON.stringify(home), defaultAvatar(place), defaultPictureId()]);
         if (!bot) throw new Refused('too_many_bots');
       }
       await provisioner.addBot(userId, bot.id, { agents: renderAgents({ name, job: text }), claim });

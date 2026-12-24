@@ -33,6 +33,9 @@ test('own app: the profile sets username and avatar; a name limit is a slow erro
   const fake = await createFakeDiscord().start();
   t.after(() => fake.stop());
   const d = createDiscord({ ...fake, publicKey: undefined, own: own() });
+  assert.equal(await d.hasPicture(), false);
+  fake.avatar = 'a1b2';
+  assert.equal(await d.hasPicture(), true);
   await d.profile({ name: 'Scout', png: Buffer.from('png') });
   assert.equal(fake.profiles[0].username, 'Scout');
   assert.equal(fake.profiles[0].avatar, `data:image/png;base64,${Buffer.from('png').toString('base64')}`);

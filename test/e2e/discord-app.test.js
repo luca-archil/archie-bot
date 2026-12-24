@@ -84,6 +84,8 @@ scenario('DA1 two bots with their own apps and the shared archie, at the same ti
   assert.ok(!('discordApp' in (await states(other, 'hare'))), 'a bot without its own app has no such key');
   await connected(owl);
   await connected(fox);
+  // Nobody pressed anything for this: a newly connected app takes over its bot's name and drawing.
+  await until(() => owl.profiles.some((p) => p.username === 'owl') && owl.profiles.some((p) => p.avatar), 'the owl app to get its name and picture', 60_000);
   const dm = `9${OWNER}`;
   owl.dmFrom(OWNER, 'what is your job');
   await until(() => sentTo(owl, dm).find((m) => /owls/.test(m.text)), 'the owl app to answer');

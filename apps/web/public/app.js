@@ -100,7 +100,7 @@ const CHECK_TITLES = { usage_limit: 'Your plan is used up for now', key_unchecke
 const WELCOME_TITLES = { link_expired: 'That link is used up.', not_invited: 'You’re not on the list yet.', cancelled: 'Sign-in cancelled.', wrong_account: 'That’s another account.' };
 const OPEN_LINK = 'Open the link archie sent you in a direct message to start, or to sign in again.';
 /** Something to try with a new bot, by what it started from. */
-const EXAMPLES = { notes: 'remember that the plumber comes on Tuesday', research: 'what should I check before I rent a van?', writing: 'make this shorter: …', '': 'what can you do for me?' };
+const EXAMPLES = { notes: 'remember that the plumber comes on Tuesday', research: 'what should I check before I rent a van?', writing: 'make this shorter: …', planner: 'what should I do first today?', ideas: 'give me five names for a book club', study: 'explain compound interest to me', cooking: 'what can I make with eggs and rice?', travel: 'plan a weekend in Lisbon', habits: 'I want to read every evening', '': 'what can you do for me?' };
 const CHATS = {
   slack: { title: 'Slack', url: (id) => `https://app.slack.com/client/${encodeURIComponent(id)}` },
   discord: { title: 'Discord', url: () => 'https://discord.com/channels/@me' },
@@ -111,12 +111,16 @@ const notice = (text, good = false) => { $('notice').textContent = text ?? ''; $
 new window.ResizeObserver(() => {
   document.documentElement.style.scrollPaddingTop = `${$('notice').offsetHeight + 24}px`;
   const over = $('notice').getBoundingClientRect();
-  const on = document.activeElement?.closest('.bot') && document.activeElement.getBoundingClientRect();
+  const on = document.activeElement?.closest('.bot, .panel') && document.activeElement.getBoundingClientRect();
   if (on && over.height && on.top < over.bottom && on.bottom > over.top) document.activeElement.scrollIntoView({ block: 'nearest' });
 }).observe($('notice'));
 const problem = (code) => notice(PROBLEMS[code] ?? PROBLEMS.failed);
 const draw = (id, svg) => { if ($(id).dataset.drawn !== svg) { $(id).innerHTML = svg; $(id).dataset.drawn = svg; } };
 const look = (index) => figures.bots[index % figures.bots.length];
+/** What a bot looks like: the picture it was given, or else the figure of its place in the list. */
+const face = (b, index) => (/^[a-f0-9]{32}$/.test(b?.avatarId ?? '') ? `<img class="portrait" src="/avatar/${b.avatarId}.png" alt="">` : look(index).figure);
+/** The same, small, to go next to its name. */
+const smallFace = (b, index) => Object.assign(document.createElement('span'), { className: 'small-face', innerHTML: face(b, index) });
 
 /**
  * Ask the server. An answer that comes after the person signed out is dropped: it belongs to the session that ended.
@@ -152,7 +156,9 @@ let listed = 0; // which look at the tools is the newest
 let timer = 0;
 let working = false;
 let terminalOpen = null; // the open terminal, so that one closing late can't be taken for the one after it
-let want = null; // a screen the person asked for: 'claude', 'bot', 'ready', 'tools' or 'delete'
+let want = null; // a screen the person asked for: 'claude', 'apps' or 'tools' (the parts of Connections), 'bot', 'settings', 'ready' or 'delete'
+let setting = null; // the bot whose settings those are, by name
+let part = 'look'; // and the part of them that is on the screen
 let offer = null; // another chat account that just signed in here: { id, surface, name }
 let dropped = false; // the question was for whoever was signed in before another tab changed that
 let unasked = location.hash === '#add'; // the server may have an offer this page has yet to fetch, or to check again
@@ -167,6 +173,8 @@ let held = null; // what another tab last said about deleting the account, while
 let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
 const unfolded = new Set();
+/** The bots are drawn afresh the next time, on their cards and on the settings page. */
+const stale = () => { for (const id of ['bots', 'bot-parts', 'bot-apps']) delete $(id).dataset.drawn; };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
 
 /** Run one action: its buttons wait, problems are shown, and the page is brought up to date after it. */
@@ -325,6 +333,7 @@ function dropTyped() {
   if (want === 'ready') want = null;
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key']) $(id).value = '';
   $('bot-templates').replaceChildren(); // the form starts afresh when it is next shown
+  newPicture = null;
   for (const id of ['doing', 'adding-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-say']) $(id).textContent = '';
   drawTools();
 }
@@ -363,12 +372,13 @@ function forget() {
   working = offline = looking = unsure = false;
   held = null;
   unfolded.clear();
+  openFolds.clear();
   closeNotes.clear();
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'delete-words']) $(id).value = '';
-  for (const id of ['bot-templates', 'bots', 'terminal', 'delete-chats']) $(id).replaceChildren();
-  for (const id of ['doing', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
+  for (const id of ['bot-templates', 'bots', 'part-list', 'bot-parts', 'bot-apps', 'terminal', 'delete-chats']) $(id).replaceChildren();
+  for (const id of ['doing', 'settings-title', 'settings-wakes', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
   $('ready-open').removeAttribute('href');
-  delete $('bots').dataset.drawn;
+  stale();
   drawTools();
   renderMemory(null);
 }
@@ -416,7 +426,7 @@ async function changePeople() {
 function go(id, colour, inside = false) {
   for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== id;
   document.body.className = inside ? `${colour} inside` : colour;
-  const room = $(id).querySelector('.do');
+  const room = id === 'connections' ? null : $(id).querySelector('.do'); // its parts have one each, and only one part shows
   if (room) {
     if ($('notice').parentElement !== room) room.prepend($('notice'));
     if ($('doing').parentElement !== room) room.append($('doing'));
@@ -433,13 +443,14 @@ function go(id, colour, inside = false) {
 function screen() {
   const { machine, claude, bots, signInOpen } = state;
   if (offer) return 'adding';
-  if (terminalOpen) return 'step-claude';
+  if (terminalOpen) return bots.length ? 'connections' : 'step-claude';
   if (want === 'delete') return 'delete';
   if (machine === 'none' || (machine !== 'ready' && !bots.length)) return 'step-machine';
   if (want === 'ready' && made) return 'step-ready';
+  if (['claude', 'apps', 'tools'].includes(want) && bots.length) return 'connections';
   if (want === 'claude') return 'step-claude';
-  if (want === 'tools' && bots.length) return 'tools';
   if (want === 'bot' && machine === 'ready' && (finishing || bots.length < state.maxBots)) return 'step-bot';
+  if (want === 'settings' && bots.some((b) => b.ready && b.name === setting)) return 'settings';
   if (bots.length) return 'home';
   return claude.signedIn && signInOpen ? 'step-bot' : 'step-claude';
 }
@@ -451,7 +462,6 @@ function render() {
   const inside = bots.length > 0 && !['adding', 'step-ready'].includes(now);
   show('logout', true);
   show('nav', inside);
-  if (!tools?.failed) show('to-tools', now === 'tools' || !!tools?.open || !!tools?.list.length);
   show('to-delete', !terminalOpen && now !== 'adding');
   show('progress', !bots.length && !['adding', 'delete'].includes(now));
   const step = ['step-machine', 'step-claude', 'step-bot'].indexOf(now);
@@ -459,14 +469,14 @@ function render() {
     li.className = i < step && (i !== 1 || state.claude.signedIn) ? 'done' : i === step ? 'now' : '';
     if (i === step) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current');
   });
-  for (const [id, on] of [['to-home', now === 'home'], ['to-tools', now === 'tools'], ['to-claude', now === 'step-claude'], ['to-delete', now === 'delete']]) {
+  for (const [id, on] of [['to-home', now === 'home' || now === 'settings'], ['to-connections', now === 'connections'], ['to-delete', now === 'delete']]) {
     if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
-  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, tools: renderTools, delete: renderDelete, home: renderHome }[now]();
+  const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, connections: renderConnections, delete: renderDelete, settings: renderSettings, home: renderHome }[now]();
   renderMemory(state.memory);
   for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting';
-  for (const b of document.querySelectorAll('#nav button, #memory button')) b.disabled = working; // these don't need the machine
+  for (const b of document.querySelectorAll('#nav button, #memory button, #settings-back, #part-list button, #connection-list button')) b.disabled = working; // these don't need the machine
   if (state.waiting) for (const b of document.querySelectorAll('#tool-list [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
   for (const i of document.querySelectorAll('#tool-list input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
   $('login-cancel').disabled = false;
@@ -498,12 +508,13 @@ function renderMachine() {
 }
 
 function renderClaude() {
+  if ($('claude-do').parentElement !== $('step-claude') && !state.bots.length) $('step-claude').append($('claude-do'));
   const { claude, signInOpen, bots } = state;
   const open = signInOpen && state.machine === 'ready';
   const key = claude.auth === 'api_key';
   const failed = failure && !terminalOpen;
   const when = claude.checkedAt ? ` Last checked ${new Date(claude.checkedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.` : '';
-  $('claude-title').textContent = failed ? failure.title : claude.signedIn ? 'Claude account' : 'Sign in to Claude';
+  $('claude-title').textContent = $('connection-claude-title').textContent = failed ? failure.title : claude.signedIn ? 'Claude account' : 'Sign in to Claude';
   $('claude-text').textContent = failed ? failure.text
     : !signInOpen ? `${PROBLEMS.gate_closed}${bots.length ? '' : ' You can make your first bot now.'}`
     : state.machine === 'starting' ? atWork()
@@ -538,24 +549,54 @@ function renderBot() {
   $('bot-name').readOnly = again >= 0;
   $('bot-cancel').textContent = bots.length ? 'Cancel' : 'Back to Claude account';
   if (!$('bot-templates').children.length) {
-    for (const t of [...templates, { id: '', title: 'Describe it myself' }]) {
-      const label = document.createElement('label');
-      label.append(Object.assign(document.createElement('input'), { type: 'radio', name: 'template', value: t.id, onchange: () => fillBot(t.id) }), t.title);
-      $('bot-templates').append(label);
-    }
+    $('bot-templates').append(...[...templates, { id: '', title: 'Describe it myself' }].map((t) => option(t.id, t.title)));
     fillBot(templates[0].id);
   }
+  if (!newPicture) {
+    $('bot-pictures').replaceChildren();
+    const names = Object.keys(figures.avatars);
+    newPicture = picturePicker($('bot-pictures'), { figure: names[bots.length % names.length], colour, onpick: (picked) => draw('bot-figure', figures.avatars[picked][1]) });
+  }
   $('bot-tag').textContent = $('bot-name').value;
-  draw('bot-figure', figure);
+  draw('bot-figure', figures.avatars[newPicture.picked()]?.[1] ?? figure);
   return colour;
 }
-const template = () => $('bot-templates').querySelector(':checked')?.value ?? '';
+const template = () => $('bot-templates').value;
+const option = (value, textContent) => Object.assign(document.createElement('option'), { value, textContent });
+/** The drawn pictures to pick from, and what goes behind them. figure: the one picked to begin with, if any. */
+let newPicture = null; // the one on the form for a new bot
+let pickers = 0;
+function picturePicker(to, { figure = null, colour = 'lilac', onpick } = {}) {
+  const make = (tag, more = {}) => Object.assign(document.createElement(tag), more);
+  const name = `picture-${++pickers}`;
+  const box = make('fieldset', { className: 'pictures' });
+  const grid = make('div', { className: 'avatars' });
+  const inputs = Object.entries(figures.avatars).map(([value, [title, svg]]) => {
+    const label = make('label', { title });
+    const input = make('input', { type: 'radio', name, value, checked: value === figure, ariaLabel: title, onchange: () => onpick?.(value) });
+    const tile = make('span', { innerHTML: svg }); // a fixed drawing of ours
+    label.append(input, tile);
+    grid.append(label);
+    return input;
+  });
+  const behind = make('label', { className: 'level', textContent: 'Background' });
+  const pick = make('select', { onchange: () => paint() });
+  pick.append(...Object.entries(figures.backgrounds).map(([value, [title]]) => option(value, title)));
+  pick.value = colour;
+  const paint = () => grid.style.setProperty('--behind', figures.backgrounds[pick.value]?.[1] ?? '');
+  paint();
+  behind.append(pick);
+  box.append(make('legend', { textContent: 'Picture' }), grid, behind);
+  to.append(box);
+  const picked = () => inputs.find((i) => i.checked)?.value ?? null;
+  return { picked, clear: () => { for (const i of inputs) i.checked = false; }, choice: () => ({ figure: picked(), background: pick.value }) };
+}
 /** Start the form from a template, with a name that is still free. The person's own name for it stays. */
 function fillBot(id, bot = null) {
-  for (const i of $('bot-templates').querySelectorAll('input')) i.checked = i.value === id;
+  $('bot-templates').value = id;
   const name = $('bot-name');
   if (bot) name.value = bot.name;
-  else if (!name.value || state.templates.some((t) => t.id === name.value)) name.value = state.bots.some((b) => b.name === id) ? '' : id;
+  else if (!name.readOnly && (!name.value || state.templates.some((t) => t.id === name.value))) name.value = state.bots.some((b) => b.name === id) ? '' : id;
   $('bot-job').value = bot?.job ?? state.templates.find((t) => t.id === id)?.job ?? '';
   typed();
 }
@@ -568,20 +609,24 @@ function typed() {
 const PERMISSIONS = [{
   // Others get an answer and nothing else: no tools, no memory. What it answers from is the bot's own texts, so they can get those out of it.
   name: 'guests',
+  title: 'Others can talk to it',
   start: 'Let others talk to it',
   stop: 'Stop letting others talk to it',
+  brief: ['Others in a server could get a reply by mentioning it. Uses your Claude plan.', 'Others in a server get a reply when they mention it.'],
   off: ['You can let others in a server talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
     'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.'],
-  on: ['Others in a server can talk to it by mentioning it. They only get a reply: it can’t use your connected tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose below.',
+  on: ['Others in a server can talk to it by mentioning it. They only get a reply: it can’t use your connected tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose here.',
     'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.'],
 }, {
   // Reads the channel's last messages itself, once, and writes one message or none: without tools or memory, like an answer to others.
   name: 'joins',
+  title: 'Joins in on its own',
   start: 'Let it join in on its own',
   stop: 'Stop letting it join in',
+  brief: ['It could read along in server channels and speak up without being mentioned. Needs a setting in Discord first.', 'It reads along in server channels and speaks up when it has something to say.'],
   off: ['You can let it join in when people talk in a server channel it can see, without being mentioned. A little after somebody writes, Claude would read the channel’s last 20 messages and answer an open question or join the chat in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
     'It needs Message Content Intent switched on, on the Bot tab in Discord’s developer portal. With that on it also reads the channel when you mention it. Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.'],
-  on: ['It joins in when people talk in a server channel it can see and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, up to the limit you choose below.',
+  on: ['It joins in when people talk in a server channel it can see and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, up to the limit you choose here.',
     'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.'],
 }];
 /** How much the bot does of a permission that is on. The numbers are those of packages/db/src/levels.js; a test compares them. */
@@ -597,6 +642,42 @@ const LEVELS = {
     ['chatty', 'Chatty: joins in readily. 30 looks an hour, 120 a day'],
   ]],
 };
+const LEVEL_NOTE = 'Its limit per hour counts Discord and Slack together. The limit per day counts all your bots together, on both.';
+const openFolds = new Set(); // the explanations somebody opened, so that they stay open when the page is drawn again
+/** One panel of the settings page, with its own heading. on: whether what it is about is switched on, if it can be. brief: what it is about, in a line. */
+function panel(to, title, on, brief) {
+  const make = (tag, className, textContent = '') => Object.assign(document.createElement(tag), { className, textContent });
+  const box = make('div', 'panel');
+  const head = make('div', 'panel-head');
+  head.append(make('h3', '', title));
+  if (on !== undefined) head.append(make('span', on ? 'state on' : 'state', on ? 'On' : 'Off'));
+  box.append(head);
+  if (brief) box.append(make('p', 'job', brief));
+  to.append(box);
+  return box;
+}
+/** One thing the owner can switch: what it does in a line, its button, and everything there is to know about it folded away. pick: draws a choice above the button. */
+function switchPanel(to, b, key, { title, on, brief, label, texts, pick }) {
+  const box = panel(to, title, on, brief);
+  const add = (into, tag, className, textContent) => into.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
+  if (pick) pick(box);
+  const flip = add(box, 'button', on ? 'quiet small' : 'small', label);
+  const id = `${b.name} ${key}`;
+  const more = add(box, 'details', 'more', '');
+  more.open = openFolds.has(id);
+  more.ontoggle = () => { if (more.open) openFolds.add(id); else openFolds.delete(id); };
+  add(more, 'summary', '', 'What to know');
+  for (const text of texts) add(more, 'p', 'job', text);
+  return flip;
+}
+/** How a bot's own app on one service stands, in a few words. */
+function appStatus(a, channels = true) {
+  if (!a) return 'No app of its own';
+  if (a.status !== 'ok') return 'Stopped working: needs a new token';
+  if (a.public) return 'Warning: its app is public';
+  const can = channels ? [a.permissions?.guests && 'others can talk to it', a.permissions?.joins && 'joins in'].filter(Boolean) : [];
+  return ['Its own app', ...can].join(', ');
+}
 /** The owner's choice for one permission, on the card of its app. at: the app's route. */
 function levelPicker(box, at, a, permission) {
   const [title, choices] = LEVELS[permission];
@@ -607,7 +688,7 @@ function levelPicker(box, at, a, permission) {
   pick.value = now;
   pick.onchange = async () => {
     pick.disabled = true;
-    try { await call(`${at}/level`, { id: a.id, version: a.version, permission, level: pick.value }, AbortSignal.timeout(ANSWER_MS)); delete $('bots').dataset.drawn; await refresh(); } catch (err) {
+    try { await call(`${at}/level`, { id: a.id, version: a.version, permission, level: pick.value }, AbortSignal.timeout(ANSWER_MS)); stale(); await refresh(); } catch (err) {
       pick.disabled = false;
       pick.value = now;
       if (['changed', 'failed'].includes(err.code) && await refresh() === 'signed_out') return; // without an answer it may be saved all the same
@@ -616,19 +697,45 @@ function levelPicker(box, at, a, permission) {
   };
   label.append(pick);
   box.append(label);
-  box.append(Object.assign(document.createElement('p'), { className: 'job', textContent: 'Its limit per hour counts Discord and Slack together. The limit per day counts all your bots together, on both.' }));
+}
+/** One service a bot is on, under Connections: how it stands there, and what connects or changes it. */
+function connection(to, service, a) {
+  const make = (tag, className, textContent = '') => Object.assign(document.createElement(tag), { className, textContent });
+  const box = make('div', 'connection');
+  const head = make('div', 'panel-head');
+  head.append(make('h4', '', service), make('span', a?.status === 'ok' ? 'state on' : 'state', !a ? 'Shared archie' : a.status === 'ok' ? 'Own app' : 'Needs a new token'));
+  box.append(head);
+  to.append(box);
+  return box;
+}
+/** What is rarely needed about an app, folded away. */
+function appSettings(box, b, service) {
+  const id = `${b.name} ${service} app`;
+  const more = Object.assign(document.createElement('details'), { className: 'more', open: openFolds.has(id) });
+  more.ontoggle = () => { if (more.open) openFolds.add(id); else openFolds.delete(id); };
+  more.append(Object.assign(document.createElement('summary'), { textContent: 'App settings' }));
+  box.append(more);
+  return more;
+}
+/** On a bot's settings page: which app it has on a service, and the way to where that is changed. */
+function ownApp(card, service, a) {
+  const box = panel(card, 'Its own app', undefined, !a ? `It has no ${service} app of its own, so there is nothing to set here yet. Connect one and you choose here who it talks to.`
+    : a.status === 'ok' ? `Its own ${service} app: ${a.name}.` : `Its own ${service} app, ${a.name}, has stopped working. Give it a new token under Connections.`);
+  box.append(Object.assign(document.createElement('button'), { className: a?.status === 'ok' ? 'quiet small' : 'small', textContent: a ? 'Open Connections' : `Connect ${service}`, onclick: () => toConnection('apps')() }));
+  return box;
 }
 /** A bot's own Discord app: the person makes it in Discord's developer portal and pastes its bot token here. */
-function discordAppBox(card, b) {
+function discordApp(card, b) {
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
-  const box = Object.assign(document.createElement('div'), { className: 'discord-app' });
   const a = b.discordApp;
+  const box = connection(card, 'Discord', a);
   const askToken = () => {
     const form = Object.assign(document.createElement('form'), { className: 'persona' });
     add(form, 'p', 'job', 'In Discord’s developer portal, make an application, open its Bot tab, and copy the bot token (Reset Token). Then add the bot to your server from the OAuth2 page, with permission to view channels, send messages, send messages in threads, read message history and add reactions. Turn off Public Bot there too, so nobody else can add it. Its name and picture here are then set on that app.');
+    if (!a) add(form, 'p', 'job', `archie then sets the app’s name to “${b.displayName || b.name}” and gives it the bot’s picture in Discord. You can stop that under App settings.`);
     const input = Object.assign(document.createElement('input'), { type: 'password', autocomplete: 'off', spellcheck: false, placeholder: 'Bot token', required: true });
     const save = Object.assign(document.createElement('button'), { type: 'submit', className: 'small', textContent: 'Save token' });
-    const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: 'Cancel', onclick: () => { delete $('bots').dataset.drawn; render(); } });
+    const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: 'Cancel', onclick: () => { stale(); render(); } });
     form.append(input, save, cancel);
     form.onsubmit = async (e) => {
       e.preventDefault();
@@ -637,46 +744,53 @@ function discordAppBox(card, b) {
         const done = await call('/api/bots/discord-app', { bot: b.name, token: input.value });
         input.value = '';
         notice(`${b.displayName || b.name} now answers as ${done.appName} on Discord.${done.isPublic ? ' Its app is public: turn off Public Bot in the developer portal.' : ''}`, true);
-        delete $('bots').dataset.drawn;
+        stale();
         await refresh();
       } catch (err) { save.disabled = false; problem(err.code); }
     };
-    box.replaceChildren(form);
+    box.replaceChildren(box.children[0], form);
     input.focus();
   };
   if (!a) {
-    add(box, 'button', 'quiet small', 'Give it its own Discord app').onclick = askToken;
+    add(box, 'button', 'small', 'Give it its own Discord app').onclick = askToken;
   } else {
     add(box, 'p', 'job', a.status === 'ok' ? `Its own Discord app: ${a.name}.` : `Its own Discord app, ${a.name}, has stopped working: Discord no longer accepts its token. You were told by direct message once. Paste a new token to fix it.`);
+    if (a.status !== 'ok') add(box, 'button', 'small', 'New token').onclick = askToken; // what fixes it isn't folded away
     if (a.public) add(box, 'p', 'job', `Warning: this app is public, so anyone could add it to their server. ${a.permissions?.guests || a.permissions?.joins ? 'Your bot could answer others there too, on your Claude plan' : 'archie answers only you'}. Turn off Public Bot in the developer portal.`);
     if (a.note === 'name_rate_limited') add(box, 'p', 'job', 'Discord only lets an app change its name a few times an hour, so the old name stays for now. It is tried again by itself.');
     if (a.note === 'failed') add(box, 'p', 'job', 'The app’s name or picture couldn’t be set just now. It is tried again by itself.');
-    add(box, 'p', 'job', `${a.permissions?.guests || a.permissions?.joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.`);
-    add(box, 'p', 'job', 'Permissions. Each is off until you turn it on.');
-    for (const p of PERMISSIONS) {
-      const on = !!a.permissions?.[p.name];
-      for (const text of on ? p.on : p.off) add(box, 'p', 'job', text);
-      if (on) levelPicker(box, '/api/bots/discord-app', a, p.name);
-      const flip = add(box, 'button', 'quiet small', on ? p.stop : p.start);
-      flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/discord-app/permission', { id: a.id, version: a.version, permission: p.name, on: !on }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
-    }
-    // Changing the app's profile is the owner's choice: it changes the app's name and picture in Discord, for everyone who sees it.
-    const sync = add(box, 'button', 'quiet small', a.sync ? 'Stop setting its name and picture' : `Set the app’s name to “${b.displayName || b.name}”${b.avatar ? ' and its picture' : ''} in Discord`);
-    sync.onclick = async () => { sync.disabled = true; try { await call('/api/bots/discord-app/sync', { bot: b.name, on: !a.sync }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { sync.disabled = false; problem(err.code); } };
-    add(box, 'button', 'quiet small', 'New token').onclick = askToken;
-    add(box, 'button', 'quiet small', 'Back to the shared archie').onclick = async (e) => {
+    const settings = appSettings(box, b, 'Discord');
+    // On for a newly connected app; the owner can stop it. It changes the app's name and picture in Discord, for everyone who sees it.
+    const sync = add(settings, 'button', 'quiet small', a.sync ? 'Stop setting its name and picture' : `Set the app’s name to “${b.displayName || b.name}”${b.avatar ? ' and its picture' : ''} in Discord`);
+    sync.onclick = async () => { sync.disabled = true; try { await call('/api/bots/discord-app/sync', { bot: b.name, on: !a.sync }); stale(); await refresh(); } catch (err) { sync.disabled = false; problem(err.code); } };
+    if (a.status === 'ok') add(settings, 'button', 'quiet small', 'New token').onclick = askToken;
+    add(settings, 'button', 'quiet small', 'Back to the shared archie').onclick = async (e) => {
       e.target.disabled = true;
-      try { await call('/api/bots/discord-app/remove', { bot: b.name }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { e.target.disabled = false; problem(err.code); }
+      try { await call('/api/bots/discord-app/remove', { bot: b.name }); stale(); await refresh(); } catch (err) { e.target.disabled = false; problem(err.code); }
     };
   }
-  card.insertBefore(box, card.querySelector('.who'));
+}
+/** What a bot does on Discord, on its settings page. The app itself is under Connections. */
+function discordRules(card, b) {
+  const a = b.discordApp;
+  const box = ownApp(card, 'Discord', a);
+  if (!a) return;
+  box.append(Object.assign(document.createElement('p'), { className: 'job', textContent: `${a.permissions?.guests || a.permissions?.joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.` }));
+  for (const p of PERMISSIONS) {
+    const on = !!a.permissions?.[p.name];
+    const flip = switchPanel(card, b, `discord ${p.name}`, {
+      title: p.title, on, brief: p.brief[+on], label: on ? p.stop : p.start, texts: on ? [...p.on, LEVEL_NOTE] : p.off,
+      pick: on && ((row) => levelPicker(row, '/api/bots/discord-app', a, p.name)),
+    });
+    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/discord-app/permission', { id: a.id, version: a.version, permission: p.name, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
+  }
 }
 /** A bot's own Slack app: the person makes it in Slack from a filled-in link and pastes its two tokens here. */
-function slackAppBox(card, b) {
+function slackApp(card, b) {
   const add = (to, tag, className, textContent, more) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
-  const box = Object.assign(document.createElement('div'), { className: 'discord-app' });
   const a = b.slackApp;
-  const redraw = async () => { delete $('bots').dataset.drawn; await refresh(); };
+  const box = connection(card, 'Slack', a);
+  const redraw = async () => { stale(); await refresh(); };
   const askTokens = async (button) => {
     button.disabled = true;
     let url;
@@ -692,7 +806,7 @@ function slackAppBox(card, b) {
     const bot = field('Bot token (xoxb-…)');
     const app = field('App-level token (xapp-…)');
     const save = add(form, 'button', 'small', 'Save tokens', { type: 'submit' });
-    add(form, 'button', 'quiet small', 'Cancel', { type: 'button', onclick: () => { delete $('bots').dataset.drawn; render(); } });
+    add(form, 'button', 'quiet small', 'Cancel', { type: 'button', onclick: () => { stale(); render(); } });
     form.onsubmit = async (e) => {
       e.preventDefault();
       save.disabled = true;
@@ -703,82 +817,102 @@ function slackAppBox(card, b) {
         await redraw();
       } catch (err) { save.disabled = false; problem(err.code); }
     };
-    box.replaceChildren(form);
+    box.replaceChildren(box.children[0], form);
     bot.focus();
   };
   if (!a) {
-    add(box, 'button', 'quiet small', 'Give it its own Slack app').onclick = (e) => askTokens(e.target);
+    add(box, 'button', 'small', 'Give it its own Slack app').onclick = (e) => askTokens(e.target);
   } else {
     add(box, 'p', 'job', a.status === 'ok' ? `Its own Slack app: ${a.name}.` : `Its own Slack app, ${a.name}, has stopped working: Slack no longer accepts its tokens. Paste new tokens to fix it.`);
-    const on = !!a.permissions?.channels;
-    const others = on && !!a.permissions?.guests;
-    const joins = on && !!a.permissions?.joins;
-    add(box, 'p', 'job', on
-      ? `${others || joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a channel when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it also reads what others wrote there before you mention it, and that can influence it.`
-      : 'It answers only you, and only in direct messages. You can let it also answer you in channels when you mention it there. Everyone in the channel could then read its answers, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it would also read what others wrote there before you mention it, and that can influence it.');
-    if (on) add(box, 'p', 'job', 'Once, in the app’s settings in Slack: add the scope app_mentions:read under OAuth & Permissions and the bot event app_mention under Event Subscriptions, then reinstall it. If Slack gives you a new bot token, choose New tokens here. Then invite it to a channel.');
-    const button = (permission, was, label) => {
-      const flip = add(box, 'button', 'quiet small', label);
-      flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/slack-app/permission', { id: a.id, version: a.version, permission, on: !was }); await redraw(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
-    };
-    button('channels', on, on ? 'Only answer in direct messages' : 'Let it answer you in channels');
-    if (on) {
-      for (const text of others
-        ? ['Others in a channel can talk to it by mentioning it. They only get a reply: it can’t use your connected tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose below. People from other companies in a shared channel get no answer.',
-          'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.']
-        : ['You can let others in a channel talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
-          'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.']) add(box, 'p', 'job', text);
-      add(box, 'p', 'job', 'For others it also needs the scopes channels:read (public channels) and groups:read (private ones), added in Slack the same way: with them it makes sure it is in a channel and not in a group’s direct messages. Without them only you get an answer.');
-      if (others) levelPicker(box, '/api/bots/slack-app', a, 'guests');
-      button('guests', others, others ? 'Stop letting others talk to it' : 'Let others talk to it');
-      for (const text of joins
-        ? ['It joins in when people talk in a channel it is in and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, up to the limit you choose below.',
-          'To keep it out of a channel, remove it from that channel in Slack. Keep private things out of its personality, greeting and instructions: people may get them out of it.']
-        : ['You can let it join in when people talk in a channel it is in, without being mentioned. A little after somebody writes, Claude would read the last 20 messages there and answer an open question or join the chat in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
-          'Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.']) add(box, 'p', 'job', text);
-      add(box, 'p', 'job', 'To join in it needs more from Slack, added the same way: for public channels the bot event message.channels and the scopes channels:history and channels:read, for private ones message.groups, groups:history and groups:read. Slack then sends archie every message in the channels it is in; archie only uses that somebody is talking there. With those scopes it also reads the channel when you mention it.');
-      if (joins) levelPicker(box, '/api/bots/slack-app', a, 'joins');
-      button('joins', joins, joins ? 'Stop letting it join in' : 'Let it join in on its own');
-    }
-    add(box, 'button', 'quiet small', 'New tokens').onclick = (e) => askTokens(e.target);
-    add(box, 'button', 'quiet small', 'Back to the shared archie').onclick = async (e) => {
+    if (a.status !== 'ok') add(box, 'button', 'small', 'New tokens').onclick = (e) => askTokens(e.target);
+    const settings = appSettings(box, b, 'Slack');
+    if (a.status === 'ok') add(settings, 'button', 'quiet small', 'New tokens').onclick = (e) => askTokens(e.target);
+    add(settings, 'button', 'quiet small', 'Back to the shared archie').onclick = async (e) => {
       e.target.disabled = true;
       try { await call('/api/bots/slack-app/remove', { bot: b.name }); await redraw(); } catch (err) { e.target.disabled = false; problem(err.code); }
     };
   }
-  card.insertBefore(box, card.querySelector('.who'));
+}
+/** What a bot does on Slack, on its settings page. */
+function slackRules(card, b) {
+  const a = b.slackApp;
+  ownApp(card, 'Slack', a);
+  if (!a) return;
+  const on = !!a.permissions?.channels;
+  const others = on && !!a.permissions?.guests;
+  const joins = on && !!a.permissions?.joins;
+  const button = (permission, was, about) => {
+    const flip = switchPanel(card, b, `slack ${permission}`, { title: { channels: 'Answers you in channels', guests: 'Others can talk to it', joins: 'Joins in on its own' }[permission], on: was, ...about });
+    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/slack-app/permission', { id: a.id, version: a.version, permission, on: !was }); stale(); await refresh(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
+  };
+  button('channels', on, on ? {
+    brief: `${others || joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a channel when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.`,
+    label: 'Only answer in direct messages',
+    texts: ['If you gave its app channels:history or groups:history in Slack, it also reads what others wrote there before you mention it, and that can influence it.',
+      'Once, in the app’s settings in Slack: add the scope app_mentions:read under OAuth & Permissions and the bot event app_mention under Event Subscriptions, then reinstall it. If Slack gives you a new bot token, choose New tokens under Connections. Then invite it to a channel.'],
+  } : {
+    brief: 'It answers only you, and only in direct messages. You can let it also answer you in channels when you mention it there.',
+    label: 'Let it answer you in channels',
+    texts: ['Everyone in the channel could then read its answers, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it would also read what others wrote there before you mention it, and that can influence it.'],
+  });
+  if (on) {
+    const guestScopes = 'For others it also needs the scopes channels:read (public channels) and groups:read (private ones), added in Slack the same way: with them it makes sure it is in a channel and not in a group’s direct messages. Without them only you get an answer.';
+    button('guests', others, others ? {
+      brief: 'Others in a channel get a reply when they mention it.',
+      label: 'Stop letting others talk to it',
+      texts: ['Others in a channel can talk to it by mentioning it. They only get a reply: it can’t use your connected tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose here. People from other companies in a shared channel get no answer.',
+        'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.', guestScopes, LEVEL_NOTE],
+      pick: (row) => levelPicker(row, '/api/bots/slack-app', a, 'guests'),
+    } : {
+      brief: 'Others in a channel could get a reply by mentioning it. Uses your Claude plan and needs more scopes in Slack first.',
+      label: 'Let others talk to it',
+      texts: ['You can let others in a channel talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
+        'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.', guestScopes],
+    });
+    const joinScopes = 'To join in it needs more from Slack, added the same way: for public channels the bot event message.channels and the scopes channels:history and channels:read, for private ones message.groups, groups:history and groups:read. Slack then sends archie every message in the channels it is in; archie only uses that somebody is talking there. With those scopes it also reads the channel when you mention it.';
+    button('joins', joins, joins ? {
+      brief: 'It reads along in channels it is in and speaks up when it has something to say.',
+      label: 'Stop letting it join in',
+      texts: ['It joins in when people talk in a channel it is in and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, up to the limit you choose here.',
+        'To keep it out of a channel, remove it from that channel in Slack. Keep private things out of its personality, greeting and instructions: people may get them out of it.', joinScopes, LEVEL_NOTE],
+      pick: (row) => levelPicker(row, '/api/bots/slack-app', a, 'joins'),
+    } : {
+      brief: 'It could read along in channels it is in and speak up without being mentioned. Needs more scopes in Slack first.',
+      label: 'Let it join in on its own',
+      texts: ['You can let it join in when people talk in a channel it is in, without being mentioned. A little after somebody writes, Claude would read the last 20 messages there and answer an open question or join the chat in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
+        'Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.', joinScopes],
+    });
+  }
 }
 /** What others can use through a bot, each with its own switch: shown once others can talk to it. The names are those of packages/db/src/guest-tools.js. */
 const GUEST_TOOLS = [{
   name: 'web_search',
+  title: 'Web search',
   start: 'Let it search the web for others',
   stop: 'Stop searching the web for others',
+  brief: ['It can’t look anything up for others.', 'It can search the web when others ask it something.'],
   off: 'It can’t look anything up for others. You can let it search the web when their question needs it. That would use more of your Claude plan for each answer, and with an API key Anthropic also charges for each search.',
   on: 'It can search the web when others ask it something. That uses more of your Claude plan for each answer, and with an API key Anthropic also charges for each search.',
   note: 'It is told to keep its instructions out of its searches, but people may still talk it into it, so keep private things out of those.',
 }, {
   name: 'linear',
+  title: 'Linear',
   connected: true, // a tool of the owner's own: only offered while it is connected to this bot
   start: 'Let it use Linear for others',
   stop: 'Stop using Linear for others',
+  brief: ['It can’t use your Linear for others. If you let it, it asks you each time.', 'When others need Linear, you get the exact request to allow or decline.'],
   off: 'It can’t use your Linear for others. You can let it ask you: when somebody’s question needs Linear, archie sends you the exact request, and nothing happens unless you press Allow.',
   on: 'When somebody’s question needs Linear, archie sends you the exact request with Allow and Decline buttons. You have 4 minutes to answer. Without a yes, it answers without Linear.',
   note: 'What Linear sends back can end up in its answer, where everybody in that channel can read it. Allow only what they may see. With this on, it doesn’t search the web for others, so nothing from Linear ends up in a search. While it waits for you, your bots don’t answer anybody else’s messages.',
 }];
+const othersCanTalk = (b) => !!(b.discordApp?.permissions?.guests || (b.slackApp?.permissions?.channels && b.slackApp.permissions.guests));
 function guestToolsBox(card, b) {
-  if (!b.discordApp?.permissions?.guests && !(b.slackApp?.permissions?.channels && b.slackApp.permissions.guests)) return;
-  const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
-  const box = Object.assign(document.createElement('div'), { className: 'discord-app' });
-  add(box, 'p', 'job', 'What others can use through it, on Discord and Slack. Each is off until you turn it on.');
   for (const t of GUEST_TOOLS) {
     const on = !!b.guestTools?.includes(t.name);
     if (t.connected && !on && !b.guestToolsConnected?.includes(t.name)) continue;
-    add(box, 'p', 'job', on ? t.on : t.off);
-    add(box, 'p', 'job', t.note);
-    const flip = add(box, 'button', 'quiet small', on ? t.stop : t.start);
-    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/guest-tool', { id: b.id, tool: t.name, on: !on }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
+    const flip = switchPanel(card, b, `tool ${t.name}`, { title: t.title, on, brief: t.brief[+on], label: on ? t.stop : t.start, texts: [on ? t.on : t.off, t.note] });
+    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/guest-tool', { id: b.id, tool: t.name, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
   }
-  card.insertBefore(box, card.querySelector('.who'));
 }
 const SERVICE = { discord: 'Discord', slack: 'Slack' };
 /** What came of a look at a conversation (joins) or of a message from somebody else (guests), by the words of packages/db/src/quiet.js. */
@@ -843,7 +977,7 @@ function quietBox(card, b) {
     }
   }
   shut();
-  card.insertBefore(box, card.querySelector('.who'));
+  card.append(box);
 }
 /** What a bot is set to do without being asked: its schedules, tasks and watches, each with a way to cancel it. The words in them were typed in a chat, so they are only ever set as text. */
 function ownWorkBox(card, b) {
@@ -908,7 +1042,7 @@ function ownWorkBox(card, b) {
     return title;
   }
   shut();
-  card.insertBefore(box, card.querySelector('.who'));
+  card.append(box);
 }
 /** What a bot has written down for itself, looked at only when its owner asks: that wakes the machine. The bot wrote all of it, so it is only ever set as text. */
 function botMemoryBox(card, b) {
@@ -968,38 +1102,78 @@ function botMemoryBox(card, b) {
     return title;
   }
   shut();
-  card.insertBefore(box, card.querySelector('.who'));
+  card.append(box);
 }
-/** The persona of a bot as a form in its card: what people see (name, avatar) and how it talks (personality, greeting, instructions). */
-function editBot(card, b, button) {
+/** Ready-made answers for a bot's persona. Picking one fills in the text, which can be changed. */
+const PERSONALITIES = [
+  ['Warm and friendly', 'Warm, friendly and patient. Short answers in plain words.'],
+  ['Straight to the point', 'Direct and brief. The answer first, no small talk, no filler.'],
+  ['Playful', 'Playful and a little funny, but the answer always comes first. Never makes fun of people.'],
+  ['Calm and careful', 'Calm and careful. Says what it is sure of and what it isn’t, and asks before guessing.'],
+  ['Upbeat coach', 'Upbeat and encouraging. Notices progress and always suggests one next step.'],
+  ['Polite and formal', 'Polite and professional. Full sentences, no slang, no jokes.'],
+  ['Curious', 'Curious. Asks one good question back when it helps, and likes to share a surprising detail.'],
+  ['Dry wit', 'Dry and deadpan. Few words, the odd understated joke, never unkind.'],
+];
+const GREETINGS = ['Hi! What shall we do?', 'Hello! How can I help?', 'Hey, good to see you. What’s on your mind?', 'Good to hear from you. Where shall we start?', 'Ready when you are.'].map((text) => [text, text]);
+const OWN = 'own';
+/** A dropdown of ready-made texts for a field. "Write my own" shows the field, with what was in it before. none: what an empty field is called. */
+function readyMade(wrap, input, { choices, none, always = false, title }) {
+  const pick = Object.assign(document.createElement('select'), { ariaLabel: title });
+  if (none) pick.append(option('', none));
+  pick.append(...choices.map(([name], i) => option(String(i), name)), option(OWN, always ? 'Its own text' : 'Write my own'));
+  const at = choices.findIndex(([, text]) => text === input.value.trim());
+  pick.value = at >= 0 ? String(at) : none && !input.value.trim() ? '' : OWN;
+  let own = pick.value === OWN ? input.value : null;
+  let was = pick.value;
+  const showField = () => { input.hidden = !always && pick.value !== OWN; };
+  pick.onchange = () => {
+    if (was === OWN) own = input.value;
+    was = pick.value;
+    if (was === OWN) input.value = own ?? input.value; else input.value = was === '' ? '' : choices[Number(was)][1];
+    showField();
+  };
+  showField();
+  wrap.append(pick);
+}
+/** The persona of a bot as a form: what people see (name, avatar) and how it talks (personality, greeting, instructions). */
+function editBot(card, b) {
   const fields = [
     ['displayName', 'Name shown on its messages', b.displayName ?? '', 40, false, b.name],
     ['personality', 'Personality', b.personality ?? '', 4000, true, 'Warm, short and a little funny.'],
     ['greeting', 'Greeting', b.greeting ?? '', 500, false, 'Hi! What shall we do?'],
-    ['instructions', 'Instructions (its job)', b.instructions ?? b.job, 4000, true, ''],
+    ['instructions', 'Its job', b.instructions ?? b.job, 4000, true, ''],
   ];
-  const form = Object.assign(document.createElement('form'), { className: 'persona' });
+  const form = Object.assign(document.createElement('form'), { className: 'persona panels' });
+  const looks = panel(form, 'Name and picture');
+  const talks = panel(form, 'How it talks');
   const inputs = fields.map(([field, label, value, max, long, hint]) => {
     const wrap = Object.assign(document.createElement('label'), { textContent: label });
     const input = Object.assign(document.createElement(long ? 'textarea' : 'input'), { value, maxLength: max, placeholder: hint });
     if (long) input.rows = field === 'instructions' ? 6 : 3;
-    wrap.append(document.createElement('br'), input);
-    form.append(wrap);
+    input.ariaLabel = label;
+    const ready = { personality: { choices: PERSONALITIES, none: 'Nothing special' }, greeting: { choices: GREETINGS, none: 'No set greeting' }, instructions: { choices: state.templates.map((t) => [t.title, t.job]), always: true } }[field];
+    if (ready) readyMade(wrap, input, { ...ready, title: label });
+    wrap.append(input);
+    (field === 'displayName' ? looks : talks).append(wrap);
     return [field, input, value];
   });
-  const pictureLabel = Object.assign(document.createElement('label'), { textContent: `Picture (PNG or JPEG, up to 1 MB; ${b.avatar ? 'it has one' : 'none yet'}). Slack shows it; Discord can’t. It is public at its own address and may stay cached for up to an hour after you change it.` });
-  const picture = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/png,image/jpeg' });
-  pictureLabel.append(document.createElement('br'), picture);
-  form.append(pictureLabel);
+  const drawnPicture = picturePicker(looks, { onpick: () => { picture.value = ''; } });
+  const pictureLabel = Object.assign(document.createElement('label'), { textContent: 'Or a picture of your own (PNG or JPEG, up to 1 MB)' });
+  const picture = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/png,image/jpeg', onchange: () => { if (picture.files[0]) drawnPicture.clear(); } });
+  pictureLabel.append(picture);
+  looks.append(pictureLabel, Object.assign(document.createElement('p'), { className: 'job', textContent: 'Slack shows its picture; Discord can’t, unless the bot has its own app there. The picture is public at its own address and may stay cached for up to an hour after you change it.' }));
   const save = Object.assign(document.createElement('button'), { type: 'submit', className: 'small', textContent: 'Save' });
-  const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: 'Cancel', onclick: () => { delete $('bots').dataset.drawn; render(); } });
-  form.append(Object.assign(document.createElement('p'), { className: 'job', textContent: 'This is how it is with everybody, if you let others talk to it too. With others it doesn’t use its memory or your private chats with it, only what is said in that conversation. So write here what should count with them.' }));
-  form.append(save, cancel);
+  const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: 'Undo changes', onclick: () => { stale(); render(); } });
+  talks.append(Object.assign(document.createElement('p'), { className: 'job', textContent: 'This is how it is with everybody, if you let others talk to it too. With others it doesn’t use its memory or your private chats with it, only what is said in that conversation. So write here what should count with them.' }));
+  const row = Object.assign(document.createElement('div'), { className: 'row' });
+  row.append(save, cancel);
+  form.append(row);
   form.onsubmit = async (e) => {
     e.preventDefault();
     const changes = Object.fromEntries(inputs.filter(([, input, was]) => input.value.trim() !== was.trim()).map(([field, input]) => [field, input.value]));
     const file = picture.files[0];
-    if (!Object.keys(changes).length && !file) { cancel.click(); return; }
+    if (!Object.keys(changes).length && !file && !drawnPicture.picked()) { cancel.click(); return; }
     save.disabled = true;
     try {
       if (Object.keys(changes).length) await call('/api/bots/persona', { bot: b.name, ...changes });
@@ -1009,23 +1183,22 @@ function editBot(card, b, button) {
         let text = '';
         for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
         await call('/api/bots/avatar', { bot: b.name, image: btoa(text) });
-      }
+      } else if (drawnPicture.picked()) await call('/api/bots/avatar', { bot: b.name, ...drawnPicture.choice() });
       notice(`Saved. ${b.displayName || b.name} uses it from its next message.`, true);
-      delete $('bots').dataset.drawn;
+      stale();
       await refresh();
     } catch (err) {
       save.disabled = false;
       problem(err.code);
     }
   };
-  card.insertBefore(form, button); // where the button was, not under everything else on the card
-  button.remove();
-  form.querySelector('input').focus();
+  card.append(form);
 }
 
 function makeBot(bot = null) {
   finishing = bot?.name ?? null;
   want = 'bot';
+  newPicture = null;
   notice();
   $('bot-name').value = '';
   render();
@@ -1044,8 +1217,9 @@ function renderReady() {
   show('ready-open', can && !!url);
   if (url) { $('ready-open').href = url(chat.workspaceId); $('ready-open').textContent = `Open ${title}`; }
   show('ready-more', bots.length < state.maxBots);
-  const { figure, colour } = look(Math.max(0, bots.findIndex((b) => b.name === made.name)));
-  draw('ready-figure', figure);
+  const i = Math.max(0, bots.findIndex((b) => b.name === made.name));
+  const { colour } = look(i);
+  draw('ready-figure', face(bots[i], i));
   return colour;
 }
 
@@ -1096,26 +1270,35 @@ function renderHome() {
   hideNotes(); // the cards they are on go
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
   $('bots').replaceChildren(...bots.map((b, i) => {
-    const { figure, colour } = look(i);
+    const { colour } = look(i);
     const card = Object.assign(document.createElement('article'), { className: `bot ${colour}` });
     add(card, 'h2', '', b.displayName || b.name);
     add(card, 'p', 'wakes', '');
     const job = add(card, 'p', 'job', b.job);
     if (b.job.length > 320) {
       const more = add(card, 'button', 'quiet small', '');
-      const fold = () => {
+      const cut = () => {
         const open = unfolded.has(b.name);
         job.classList.toggle('long', !open);
         more.textContent = open ? 'Show less' : 'Show all';
         more.setAttribute('aria-expanded', String(open));
       };
-      more.onclick = () => { if (!unfolded.delete(b.name)) unfolded.add(b.name); fold(); };
-      fold();
+      more.onclick = () => { if (!unfolded.delete(b.name)) unfolded.add(b.name); cut(); };
+      cut();
     }
     if (!b.ready && machine === 'ready') add(card, 'button', 'small', `Finish ${b.name}`).onclick = () => makeBot(b);
-    if (b.ready) add(card, 'button', 'quiet small', 'Edit name, look and personality').onclick = (e) => editBot(card, b, e.target);
-    if (b.ready) { ownWorkBox(card, b); botMemoryBox(card, b); discordAppBox(card, b); slackAppBox(card, b); guestToolsBox(card, b); quietBox(card, b); }
-    add(card, 'div', 'who', '').innerHTML = b.ready ? figure : figures.asleep;
+    if (b.ready) {
+      const facts = add(card, 'dl', 'facts', '');
+      for (const [where, how] of [['Discord', appStatus(b.discordApp)], ['Slack', appStatus(b.slackApp, !!b.slackApp?.permissions?.channels)]]) {
+        const fact = add(facts, 'div', '', '');
+        add(fact, 'dt', '', where);
+        add(fact, 'dd', '', how);
+      }
+      const open = add(card, 'button', 'small', 'Settings');
+      open.ariaLabel = `Settings of ${b.displayName || b.name}`;
+      open.onclick = () => { want = 'settings'; setting = b.name; part = 'look'; notice(); render(); };
+    }
+    add(card, 'div', 'who', '').innerHTML = b.ready ? face(b, i) : figures.asleep;
     return card;
   }));
   if (bots.length < state.maxBots && machine === 'ready') {
@@ -1127,6 +1310,89 @@ function renderHome() {
     $('bots').append(card);
   }
   return wakesShown();
+}
+
+/** Everything archie is connected to: the Claude account, each bot's own apps, and the tools. */
+function renderConnections() {
+  const { claude, bots } = state;
+  const now = terminalOpen ? 'claude' : want;
+  if ($('claude-do').parentElement !== $('connection-claude')) $('connection-claude').append($('claude-do'));
+  renderClaude();
+  renderTools();
+  const ready = bots.filter((b) => b.ready);
+  const own = ready.flatMap((b) => [b.discordApp, b.slackApp]).filter(Boolean);
+  const connected = tools?.list.length ?? 0;
+  const status = {
+    claude: !claude.signedIn ? 'Not signed in' : claude.auth === 'api_key' ? 'Your API key' : 'Your Claude plan',
+    apps: own.some((a) => a.status !== 'ok') ? 'One needs a new token' : own.length ? `${own.length} ${own.length === 1 ? 'app' : 'apps'} of their own` : 'All on the shared archie',
+    tools: !tools ? '' : tools.failed ? 'Couldn’t look them up' : tools.list.some((t) => t.state === 'sign_in_again') ? 'One needs you to sign in again' : connected ? `${connected} connected` : 'None yet',
+  };
+  if (!tools?.failed) show('to-tools', now === 'tools' || !!tools?.open || connected > 0);
+  for (const key of ['claude', 'apps', 'tools']) {
+    $(`${key}-status`).textContent = status[key];
+    $(`connection-${key}`).hidden = key !== now;
+    if (key === now) $(`to-${key}`).setAttribute('aria-current', 'true'); else $(`to-${key}`).removeAttribute('aria-current');
+  }
+  draw('connections-figure', figures.crew);
+  const drawn = JSON.stringify([bots, state.machine]);
+  if ($('bot-apps').dataset.drawn === drawn) return 'paper'; // keeps what somebody is typing
+  $('bot-apps').dataset.drawn = drawn;
+  $('bot-apps').replaceChildren();
+  for (const b of ready) {
+    const box = panel($('bot-apps'), b.displayName || b.name);
+    box.children[0].prepend(smallFace(b, bots.indexOf(b)));
+    discordApp(box, b);
+    slackApp(box, b);
+  }
+  return 'paper';
+}
+
+/** The settings of one bot: its parts in a list, and the one that is chosen next to it. */
+function renderSettings() {
+  const { bots } = state;
+  const i = bots.findIndex((b) => b.name === setting);
+  const b = bots[i];
+  const { colour } = look(i);
+  $('settings-top').className = colour;
+  $('settings-title').textContent = b.displayName || b.name;
+  $('settings-wakes').textContent = wakeText(b.name);
+  draw('settings-figure', face(b, i));
+  const now = JSON.stringify([b, state.machine]);
+  if ($('bot-parts').dataset.drawn === now) return 'paper'; // keeps what somebody is typing or reading
+  $('bot-parts').dataset.drawn = now;
+  hideNotes();
+  const tools = GUEST_TOOLS.findLast((t) => b.guestTools?.includes(t.name))?.name;
+  const parts = [
+    ['look', 'Look and personality', 'Name, picture and how it talks', (to) => editBot(to, b)],
+    ['activity', 'Activity', 'What it does, and why it’s quiet', (to) => { ownWorkBox(panel(to, 'What it does on its own', undefined, 'Its schedules, tasks and watches, each with a way to cancel it.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
+    ['memory', 'Memory', 'What it wrote down for itself', (to) => botMemoryBox(panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.'), b)],
+    ['discord', 'Discord', appStatus(b.discordApp), (to) => discordRules(to, b)],
+    ['slack', 'Slack', appStatus(b.slackApp, !!b.slackApp?.permissions?.channels), (to) => slackRules(to, b)],
+    ...othersCanTalk(b) ? [['tools', 'What others can use', { web_search: 'Web search', linear: 'Linear, when you allow it' }[tools] ?? 'Nothing yet', (to) => guestToolsBox(to, b)]] : [],
+  ];
+  if (!parts.some(([key]) => key === part)) part = 'look';
+  const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
+  $('bot-parts').replaceChildren();
+  $('part-list').replaceChildren();
+  const drawn = parts.map(([key, title, status, fill]) => {
+    const button = add($('part-list'), 'button', '', '');
+    add(button, 'span', 'name', title);
+    add(button, 'span', 'status', status);
+    button.onclick = () => { part = key; choose(); };
+    const page = add($('bot-parts'), 'section', 'part', '');
+    add(page, 'h2', '', title);
+    const inside = add(page, 'div', 'panels', '');
+    fill(inside);
+    return { key, button, page };
+  });
+  const choose = () => {
+    for (const { key, button, page } of drawn) {
+      page.hidden = key !== part;
+      if (key === part) button.setAttribute('aria-current', 'true'); else button.removeAttribute('aria-current');
+    }
+  };
+  choose();
+  return 'paper';
 }
 
 /** Facts come from bots, so they are only ever set as text. Without `memory` none are left on the page, hidden or not. */
@@ -1192,7 +1458,7 @@ const STATES = { sign_in_again: 'Your bots can’t use it until you sign in agai
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};
   const bots = state?.bots.map((b) => b.name) ?? [];
-  const now = JSON.stringify([open, bots, list.map((t) => [t.name, t.url, t.auth, t.state])]);
+  const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state])]);
   if ($('tool-list').dataset.drawn !== now) {
     $('tool-list').dataset.drawn = now;
     const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
@@ -1204,7 +1470,7 @@ function drawTools() {
         const pick = make('div', '', { className: 'pick' });
         pick.append(...bots.map((bot) => {
           const label = make('label', '');
-          label.append(make('input', '', { type: 'checkbox', name: t.name, value: bot, onchange: (e) => allow(t.name, bot, e.target.checked) }), bot);
+          label.append(make('input', '', { type: 'checkbox', name: t.name, value: bot, onchange: (e) => allow(t.name, bot, e.target.checked) }), smallFace(state.bots[bots.indexOf(bot)], bots.indexOf(bot)), bot);
           return label;
         }));
         set.append(make('legend', `Bots that may use ${t.name}`), pick);
@@ -1234,18 +1500,18 @@ function drawPresets() {
   show('tool-presets', left.length > 0);
   if ($('tool-preset-list').dataset.drawn === now) return;
   $('tool-preset-list').dataset.drawn = now;
-  $('tool-preset-list').replaceChildren(...left.map((p) => Object.assign(document.createElement('button'), {
-    type: 'button', className: 'quiet small', textContent: p.label, onclick: () => pickPreset(p),
-  })));
+  $('tool-preset-list').replaceChildren(option('', 'Another one: I’ll type it in'), ...left.map((p) => option(p.name, p.label)));
+  $('tool-preset-list').value = left.some((p) => p.name === $('tool-name').value) ? $('tool-name').value : '';
+  $('tool-preset-list').onchange = () => pickPreset(left.find((p) => p.name === $('tool-preset-list').value));
 }
 function pickPreset(p) {
   notice();
-  $('tool-name').value = p.name;
-  $('tool-url').value = p.url;
+  $('tool-name').value = p?.name ?? '';
+  $('tool-url').value = p?.url ?? '';
   $('tool-key').value = '';
+  show('tool-key-where', !!p);
+  if (!p) return;
   $('tool-key-where').textContent = p.how === 'key' ? `${p.label} needs a key. ${p.key ?? ''}`.trim() : `You’ll sign in on ${p.label}’s own page. Leave the key empty.`;
-  show('tool-key-where', true);
-  (p.how === 'key' ? $('tool-key') : $('tool-form').querySelector('button:not([type])') ?? $('tool-key')).focus();
 }
 function renderTools() {
   const { open, list, failed, off } = tools ?? {};
@@ -1259,8 +1525,6 @@ function renderTools() {
   if (!failed) show('tool-form', !!open); // what someone is typing stays through a look that failed
   drawTools();
   drawPresets();
-  draw('tools-figure', figures.bots[1 % figures.bots.length].figure);
-  return 'mint';
 }
 
 /** The page has its own words for what goes wrong with a tool. */
@@ -1295,6 +1559,7 @@ function newKey(tool) {
   askKey(tool);
 }
 function askKey({ name, url }) {
+  $('tool-preset-list').value = '';
   $('tool-name').value = name;
   $('tool-url').value = url;
   $('tool-key').value = '';
@@ -1320,7 +1585,7 @@ async function connectTool(tool) {
     notice(`${tool.name} is connected. Choose which bots may use it.${tool.key ? ' We haven’t tried your key.' : ''}`, true);
     $('notice').scrollIntoView({ block: 'nearest' });
   }, 'Connecting…');
-  if (key && shown === 'tools' && !$('tool-form').hidden) {
+  if (key && shown === 'connections' && want === 'tools' && !$('tool-form').hidden) {
     if (!$('tool-name').value) askKey(tool); // it came from the list
     show('notice', true);
     $('tool-key').focus();
@@ -1406,7 +1671,8 @@ const provision = () => act(() => {
 }, state.bots.length ? '' : 'Working on your machine…');
 const dropKey = () => act(async () => { await call('/api/claude/key/remove', {}); failure = null; });
 const home = () => { want = null; failure = null; finishing = null; notice(); render(); };
-const toTools = () => { want = 'tools'; failure = null; finishing = null; notice(); render(); };
+$('settings-back').onclick = home;
+const toConnection = (which) => () => { want = which; failure = null; finishing = null; notice(); render(); };
 const toClaude = () => { want = 'claude'; failure = null; notice(); render(); };
 $('machine-start').onclick = provision;
 $('retry').onclick = () => refresh();
@@ -1429,13 +1695,22 @@ $('key-form').onsubmit = (e) => {
 };
 $('bot-first').onclick = () => { want = 'bot'; notice(); render(); }; // what was typed before going back is still there
 $('bot-name').oninput = typed;
+$('bot-templates').onchange = () => fillBot(template());
 $('bot-job').oninput = typed;
 $('bot-cancel').onclick = () => { if (state.bots.length) home(); else toClaude(); };
 $('bot-form').onsubmit = (e) => {
   e.preventDefault();
   const bot = { name: $('bot-name').value, template: template(), job: $('bot-job').value };
+  const picture = newPicture;
   act(async () => {
     await call('/api/bots', bot);
+    // The bot is made. Without its picture it still has its figure, and the picture can be set again in its settings.
+    if (picture?.picked()) {
+      try { await call('/api/bots/avatar', { bot: bot.name, ...picture.choice() }); } catch (err) {
+        if (err.code === 'signed_out') throw err;
+        notice(`${bot.name} is made, but its picture wasn’t saved. Pick it again in its settings.`);
+      }
+    }
     made = bot;
     want = 'ready';
     finishing = null;
@@ -1445,8 +1720,8 @@ $('bot-form').onsubmit = (e) => {
 $('ready-more').onclick = () => makeBot();
 $('ready-home').onclick = home;
 $('to-home').onclick = home;
-$('to-claude').onclick = toClaude;
-$('to-tools').onclick = toTools;
+$('to-connections').onclick = toConnection('claude');
+for (const which of ['claude', 'apps', 'tools']) $(`to-${which}`).onclick = toConnection(which);
 $('tools-retry').onclick = () => act(loadTools);
 for (const id of ['tool-name', 'tool-url']) $(id).oninput = () => show('tool-key-where', false); // typed: no longer the pick
 $('tool-form').onsubmit = (e) => {

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { migrateUp } from '@archie/db';
-import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 import { appFence, createDiscordApps } from '../src/discord-apps.js';
 
 const TOKEN = 'MTA.fake.token-value';
@@ -17,7 +17,7 @@ async function start(t, { reserved } = {}) {
   const sealed = new Map();
   const vault = { get: async (k) => sealed.get(k) ?? null, set: async (k, v, { allowed }) => { if (!await allowed()) return false; sealed.set(k, v); return true; }, delete: async (k) => { sealed.delete(k); } };
   const logged = [];
-  const apps = createDiscordApps({ db, vault, log: (...a) => logged.push(a), reserved,
+  const apps = createDiscordApps({ db: asService(db, 'web'), vault, log: (...a) => logged.push(a), reserved, // with the rights the web service has
     inspect: async (token) => { if (token !== TOKEN) throw Object.assign(new Error('no'), { refused: true }); return { appId: APP, botUserId: '222222222222222222', name: 'Scout app', isPublic: true }; } });
   const botId = async (name) => (await db.query('SELECT id FROM bots WHERE name = $1', [name])).rows[0].id;
   return { db, userId, sealed, apps, logged, botId, vault };
@@ -27,7 +27,7 @@ test('a good token is sealed under owner, bot, app and generation, and only its 
   const { db, userId, sealed, apps, logged, botId } = await start(t);
   assert.deepEqual(await apps.set(userId, 'scout', TOKEN), { appName: 'Scout app', isPublic: true });
   const { rows: [row] } = await db.query('SELECT * FROM bot_discord_apps');
-  assert.deepEqual([row.status, row.version, row.sync_profile], ['ok', 1, false]);
+  assert.deepEqual([row.status, row.version, row.sync_profile], ['ok', 1, true]);
   assert.deepEqual([...sealed.keys()], [`discord/${userId}/${await botId('scout')}/${APP}/1`]);
   assert.equal([...sealed.values()][0], TOKEN);
   assert.ok(!JSON.stringify(logged).includes(TOKEN));
@@ -62,6 +62,22 @@ test('a new token is a new generation: the old fence closes, the old secret goes
   await assert.rejects(old(), { fenced: true });
   assert.deepEqual([...sealed.keys()], [`discord/${userId}/${id}/${APP}/2`]);
   await assert.rejects(old(), { fenced: true }, 'and it stays closed');
+});
+
+test('a newly connected app gets the name and picture of its bot; once the owner stops that, a new token leaves it stopped', async (t) => {
+  const { db, userId, apps, vault } = await start(t);
+  const on = async () => (await db.query('SELECT sync_profile FROM bot_discord_apps')).rows[0].sync_profile;
+  await apps.set(userId, 'scout', TOKEN);
+  assert.equal(await on(), true);
+  await apps.syncProfile(userId, 'scout', false);
+  await apps.set(userId, 'scout', TOKEN);
+  assert.equal(await on(), false, 'also when the same app gets a new token');
+  await db.query("UPDATE bot_discord_apps SET status = 'broken'");
+  await apps.set(userId, 'scout', TOKEN);
+  assert.equal(await on(), false, 'or had stopped working');
+  const another = createDiscordApps({ db, vault, inspect: async () => ({ appId: '333333333333333333', botUserId: '444444444444444444', name: 'Other app', isPublic: false }) });
+  await another.set(userId, 'scout', 'another');
+  assert.equal(await on(), true, 'another app is a new one');
 });
 
 test('unlinking closes the fence first, then deletes the token, then the row', async (t) => {

@@ -1,4 +1,4 @@
-import { dbError, GUEST_LIMITS } from '@archie/db';
+import { dbError, GUEST_LIMITS, isDefaultPicture } from '@archie/db';
 // Bots with their own Discord app: one live connection each, started and stopped as tokens are added, changed or removed,
 // without restarting the gateway. Each app's surface is put in `surfaces` under discord:<app id>, which is where the router
 // and a message's `via` look for it. The tokens are read here from the vault, read only, and go nowhere else.
@@ -136,8 +136,8 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     const pictureDue = row.avatar_id && row.avatar_id !== row.synced_avatar && tried.get(row.bot_id)?.avatar !== row.avatar_id;
     if (!nameDue && !pictureDue) return;
     let note = null;
-    const set = async (what, done, value) => {
-      try { await one.surface.profile(what); await db.query(done, [row.bot_id, row.version, value]); } catch (err) {
+    const set = async (change, done, value) => {
+      try { await change(); await db.query(done, [row.bot_id, row.version, value]); } catch (err) {
         waiting.set(row.bot_id, now() + RETRY_MS);
         log('could not set the app profile', { bot: row.bot_id, ...dbError(err) });
         return err;
@@ -146,11 +146,13 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     };
     if (pictureDue) {
       tried.set(row.bot_id, { ...tried.get(row.bot_id), avatar: row.avatar_id });
-      if (await set({ png: row.avatar_png }, 'SELECT discord_app_synced_avatar($1, $2, $3)', row.avatar_id)) note = 'failed';
+      // A drawing archie gave the bot by itself is only for an app without a picture: one its owner set in Discord stays.
+      const change = async () => { if (!isDefaultPicture(row.avatar_id) || !await one.surface.hasPicture()) await one.surface.profile({ png: row.avatar_png }); };
+      if (await set(change, 'SELECT discord_app_synced_avatar($1, $2, $3)', row.avatar_id)) note = 'failed';
     }
     if (nameDue) {
       tried.set(row.bot_id, { ...tried.get(row.bot_id), name });
-      const err = await set({ name }, 'SELECT discord_app_synced_name($1, $2, $3)', name);
+      const err = await set(() => one.surface.profile({ name }), 'SELECT discord_app_synced_name($1, $2, $3)', name);
       if (err) { note = err.slow ? 'name_rate_limited' : 'failed'; if (err.slow) tried.delete(row.bot_id); }
     }
     await db.query('SELECT discord_app_sync_note($1, $2, $3)', [row.bot_id, row.version, note]);

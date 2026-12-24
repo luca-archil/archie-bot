@@ -132,6 +132,7 @@ test('a bot answers under its own name and icon, from "On it" to the answer', as
   const w = await start(t, { bot: async ({ say }) => { say('looking'); } });
   const { who, id } = await w.person('notes', 'research');
   await db.query("UPDATE bots SET icon = 'owl' WHERE user_id = $1 AND name = 'research'", [id]);
+  await db.query('UPDATE bots SET avatar_id = NULL, avatar_png = NULL WHERE user_id = $1', [id]); // the icon is for a bot without a picture
   await w.work();
   await w.send(w.fake.dmFrom(who, 'notes milk', { ts: '7.1' }));
   await w.send(w.fake.dmFrom(who, 'research whales', { ts: '8.1' }));

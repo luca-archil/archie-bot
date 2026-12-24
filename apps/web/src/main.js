@@ -53,6 +53,7 @@ setInterval(sweepApps, 10 * 60_000).unref();
 // With separate users the gateway does not read the Discord vault: it reads this copy (see projection.js). None is made while own apps are off.
 const publisher = ownAppsOn(env) && env.ARCHIE_GATEWAY_DIR && env.ARCHIE_GATEWAY_KEY && discordVault ? createPublisher({ dir: `${env.ARCHIE_GATEWAY_DIR}/gateway-pub`, key: env.ARCHIE_GATEWAY_KEY, db, vault: discordVault, log }) : null;
 publisher?.start();
+onboarding.drawMissing().catch((err) => log('giving bots a picture failed', dbError(err)));
 server.listen(config.web.port, config.host, () => {
   process.send?.({ up: true, port: server.address().port }); // when started by deploy/start.js
   console.log(`web listening on :${server.address().port} for ${origin}`);
