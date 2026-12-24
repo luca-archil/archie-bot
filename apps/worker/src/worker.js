@@ -63,7 +63,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
   // With own apps off nothing goes out through one, but the vault stays: deleting an account still deletes its saved tokens.
-  const surfaceOf = ownSurfaces({ db, vault: ownApps ? discordVault : null, surfaces, log });
+  const surfaceOf = ownSurfaces({ db, vault: ownApps ? discordVault : null, surfaces, origin, log });
   // With the tool relay on, a run's own time stops while a card waits for the person (provision/clock.js); off, nothing changes.
   const waited = grants ? async (runId) => (await rows('SELECT run_waited_ms($1) AS ms', [runId]))[0]?.ms ?? 0 : undefined; // the same count the relay uses (a function in the database)
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;

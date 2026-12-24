@@ -96,6 +96,29 @@ test('own app: somebody else it lets in is heard only where they mention it in a
   assert.equal(slack.messages.length, 0);
 });
 
+test('own app: somebody else\'s words come with names for who they mention, the bot too; who Slack won\'t name stays an id', async (t) => {
+  const { slack, socket, heard } = await start(t, { own: { hears: async (id) => (id === 'U7' ? 'owner' : { rev: 4 }), channels: async () => true } });
+  slack.scopes.push('channels:read');
+  Object.assign(slack.names, { UOWN: 'Scout', U9: 'Dana' });
+  socket.deliver(slack.mention('U8', 'does <@U9|d> like <@UOWN> or <@U404>?'));
+  await until(() => heard.length === 1 && socket.pending.size === 0, 'heard');
+  assert.equal(heard[0].text, 'does @Dana like @Scout or <@U404>?');
+  socket.deliver(slack.mention('U7', 'and <@U9>?'));
+  await until(() => heard.length === 2, 'the owner');
+  assert.equal(heard[1].text, 'and <@U9>?', 'as before: a bot of the owner\'s may use the id');
+});
+
+test('own app: what names no bot is said with the bot\'s own picture, and without one when that can\'t be found', async (t) => {
+  let face = async () => ({ name: 'Notes', avatarUrl: 'https://a.example/x.png' });
+  const { slack, surface } = await start(t, { listen: false, own: { face: () => face() } });
+  const to = { channelId: 'C1', threadId: '1.5' };
+  await surface.reply(to, 'hi');
+  await surface.reply(to, 'hi', { small: 'Nobody asked me.' });
+  face = async () => { throw new Error('database away'); };
+  await surface.reply(to, 'hi');
+  assert.deepEqual(slack.calls.filter(([m]) => m === 'chat.postMessage').map(([, b]) => [b.icon_url, b.username]), [['https://a.example/x.png', undefined], ['https://a.example/x.png', undefined], [undefined, undefined]]);
+});
+
 test('own app: somebody else is never heard in a group\'s direct messages, nor where Slack won\'t say what it is', async (t) => {
   const { slack, socket, heard, logged } = await start(t, { own: { hears: async (id) => (id === 'U7' ? 'owner' : { rev: 4 }), channels: async () => true } });
   const infos = () => slack.calls.filter(([m]) => m === 'conversations.info').length;

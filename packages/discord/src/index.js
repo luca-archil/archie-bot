@@ -184,6 +184,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     const answered = m.referenced_message;
     const root = !dmed && !parent && answered?.author?.id === self && typeof answered.message_reference?.message_id === 'string' ? answered.message_reference.message_id : null;
     // Somebody else has no session with the bot, so what they reply to goes along, when the bot said it: it may have joined in on its own.
+    const words = String(m.content ?? '').replace(new RegExp(`^\\s*<@!?${self}>[\\s,:]*`), '');
     const said = guest && answered?.author?.id === self ? ownWords(answered) : '';
     return {
       kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: alone,
@@ -191,7 +192,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       react: { channelId: m.channel_id, messageId: m.id },
       ...(m.message_reference ? { inReply: true } : {}),
       ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: root ?? m.id }),
-      text: String(m.content ?? '').replace(new RegExp(`^\\s*<@!?${self}>[\\s,:]*`), '').trim().slice(0, TEXT_IN),
+      text: (guest ? withNames(words, m) : words).trim().slice(0, TEXT_IN), // somebody else's go to Claude alone, which knows nobody by id
     };
   }
 
@@ -208,11 +209,13 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     const [text, under] = [String(m.content ?? '').trim(), `\n-# ${UNASKED}`];
     return (text.endsWith(under) ? text.slice(0, -under.length) : text).replaceAll(']\\(', '](').trim();
   };
-  /** The words of a message as they can be read: names for mentions. */
-  function wordsOf(m) {
+  /** Names for the people mentioned in a message. */
+  function withNames(text, m) {
     const people = new Map((m.mentions ?? []).map((u) => [u.id, nameOf(u)]));
-    return (m.author?.id === own?.botUserId ? ownWords(m) : String(m.content ?? '')).replace(/<@!?(\d{1,20})>/g, (all, who) => (people.get(who) ? `@${people.get(who)}` : all)).trim().slice(0, RECENT.each);
+    return text.replace(/<@!?(\d{1,20})>/g, (all, who) => (people.get(who) ? `@${people.get(who)}` : all));
   }
+  /** The words of a message as they can be read. */
+  const wordsOf = (m) => withNames(m.author?.id === own?.botUserId ? ownWords(m) : String(m.content ?? ''), m).trim().slice(0, RECENT.each);
 
   /**
    * The last messages where people are talking, for a bot that may join in on its own. Needs the app's Message Content like recent(), and

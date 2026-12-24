@@ -32,6 +32,8 @@ export const RECENT = 20;
 const THREAD_MAX = 50;
 const RECENT_EACH = 1500;
 const RECENT_ALL = 12_000;
+const NAMED = 5; // people mentioned in a message from somebody else who are looked up
+const NAMES_MS = 1500; // Slack waits three seconds for us
 const ONCE_MS = 5000; // for a read somebody's answer waits for but doesn't need
 /** A conversation id: C for channels, G for private ones and group DMs, D for direct messages. */
 const FENCE_SLOW_MS = 1000;
@@ -48,6 +50,7 @@ const CONVERSATION = /^[CDG][A-Z0-9]+$/;
  *   whether a person may talk to it, and without it nobody is heard: true or 'owner', or for somebody else, only where they mention it in a channel,
  *   an object that the message then carries as guest. joins(place) is asked when people talk in a channel without mentioning it: what it gives goes on the
  *   'overheard' event, which has none of their words, and nothing means there is none.
+ *   face() gives the bot (BotIdentity) for a message that comes without one, so that everybody sees the same picture.
  *   allowed: config.allowed, like ['slack:U0123ABC'], or a function like allowList() gives, asked each time; the gateway needs both secrets, the worker only the token
  */
 export function createSlack({ appId, teamId, allowed, signingSecret, botToken, appToken, own = null, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = null, live = {} }) {
@@ -163,6 +166,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
    * customization is off from then on, and after the caller's check the message goes out as archie.
    */
   async function send(channel, thread, text, o, blocks, as) {
+    if (own && !as) as = await own.face?.().catch(() => null); // without its picture it is still said
     const body = { channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) };
     // An own app is the bot already. Slack lets nobody set an app's picture for its owner, so the bot's goes with each message.
     if (own ? !as?.avatarUrl || !await canCustomize(o) : !as?.name || !await canCustomize(o)) return call('chat.postMessage', body, o);
@@ -391,6 +395,16 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     return { kind: 'overheard', surface: 'slack', workspaceId: teamId, botId: own.botId, userId: own.userId, gen: own.gen, via, joins, place, channelId: e.channel, threadId, react: { channelId: e.channel, messageId: e.ts } };
   }
 
+  /** Somebody else's words with names for the people mentioned, the bot too: Claude knows nobody by id. Who can't be looked up in time stays an id. */
+  async function withNames(text) {
+    const ids = [...new Set([...text.matchAll(/<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>/g)].map((m) => m[1]))].slice(0, NAMED);
+    const names = new Map(await Promise.all(ids.map(async (id) => {
+      const u = await call('users.info', { user: id }, { once: NAMES_MS }).then((a) => a.user, () => null);
+      return [id, nameOf(u?.profile?.display_name || u?.profile?.real_name || u?.real_name || u?.name)];
+    })));
+    return text.replace(/<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>/g, (it, id) => (names.get(id) ? `@${names.get(id)}` : it));
+  }
+
   /** What a person said, as archie knows it; null: nothing to do. */
   async function event(body) {
     const e = body?.event;
@@ -419,7 +433,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');
     return {
       kind: 'message', dedupeKey: `${own ? via : 'slack'}:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}),
-      channelId: e.channel, threadId: e.thread_ts ?? e.ts, ...(e.thread_ts && e.thread_ts !== e.ts ? { inReply: true } : {}), private: dm, text: unescape(said).trim().slice(0, TEXT_IN),
+      channelId: e.channel, threadId: e.thread_ts ?? e.ts, ...(e.thread_ts && e.thread_ts !== e.ts ? { inReply: true } : {}), private: dm, text: unescape(guest ? await withNames(said) : said).trim().slice(0, TEXT_IN),
       react: { channelId: e.channel, messageId: e.ts },
     };
   }

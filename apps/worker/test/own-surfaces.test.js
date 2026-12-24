@@ -5,8 +5,9 @@ import { migrateUp } from '@archie/db';
 import { tokenName } from '@archie/discord';
 import { ownTokenName, packTokens } from '@archie/slack';
 import { ownSurfaces } from '../src/own-surfaces.js';
-import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
+const PICTURE = 'a'.repeat(32);
 let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
@@ -48,7 +49,7 @@ test('the surface of slack:<app> gets the bot token and the workspace, never the
   const made = [];
   const ref = ownTokenName({ userId: user.id, botId: bot.id, appId: 'A8', gen: 1 });
   const vault = { get: async (k) => (k === ref ? packTokens({ botToken: 'bot-one', appToken: 'app-one' }) : null) };
-  const find = ownSurfaces({ db, vault, surfaces, makeSlack: (o) => { made.push(o); return { name: 'own' }; } });
+  const find = ownSurfaces({ db: asService(db, 'worker'), vault, surfaces, origin: 'https://a.example', makeSlack: (o) => { made.push(o); return { name: 'own' }; } });
   const at = { surface: 'slack', via: 'slack:A8', botId: bot.id, userId: user.id, gen: 1 };
   assert.equal((await find(at)).name, 'own');
   assert.deepEqual([made[0].appId, made[0].teamId, made[0].botToken, made[0].own.botUserId], ['A8', 'T1', 'bot-one', 'UB']);
@@ -56,6 +57,9 @@ test('the surface of slack:<app> gets the bot token and the workspace, never the
   await made[0].own.fence();
   await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'UME')", [user.id]);
   assert.deepEqual([await made[0].own.hears('UME'), await made[0].own.hears('UOTHER')], [true, false], 'who it may send a link to');
+  assert.equal((await made[0].own.face()).avatarUrl, undefined);
+  await db.query('UPDATE bots SET avatar_id = $2, avatar_png = $3 WHERE id = $1', [bot.id, PICTURE, Buffer.from('png')]);
+  assert.equal((await made[0].own.face()).avatarUrl, `https://a.example/avatar/${PICTURE}.png`, 'the picture as it is now');
   assert.equal(await made[0].own.channels(), false);
   await db.query('SELECT slack_app_channels($1, $2, 1, true)', [user.id, bot.id]);
   assert.equal(await made[0].own.channels(), true, 'the owner\'s switch, read each time');

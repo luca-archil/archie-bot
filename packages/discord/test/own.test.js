@@ -335,6 +335,10 @@ test('own app in a server: others are heard only as guests, when they mention it
   fake.mention('1', 'from the owner');
   await until(() => heard.length === 2, 'both');
   assert.deepEqual(heard.map((m) => [m.externalUserId, m.guest, m.private]), [['2', { rev: 3 }, false], ['1', undefined, false]]);
+  const mentions = [{ id: '200', username: 'scout' }, { id: '5', username: 'dana', global_name: 'Dana' }];
+  for (const who of ['2', '1']) fake.mention(who, 'does <@5> like <@200>?', { mentions });
+  await until(() => heard.length === 4, 'both again');
+  assert.deepEqual(heard.slice(2).map((m) => m.text), ['does @Dana like @scout?', 'does <@5> like <@200>?'], 'names for Claude, which knows somebody else\'s words only');
 });
 
 test('own app: what is asked last is asked after the fence and before every request, retries too; and one message is one message', async () => {
