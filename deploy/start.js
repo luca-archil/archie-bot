@@ -341,7 +341,7 @@ export function start({ env = process.env, logins, gatewayEnv = [], apps = APPS,
     rootless = true;
     for (const a of held.splice(0)) writeLog?.(...a);
     prove();
-    server.listen(port, '0.0.0.0', () => report(`start: listening on :${server.address().port} for ${origin}`));
+    server.listen(port, env.ARCHIE_HOST || '0.0.0.0', () => report(`start: listening on :${server.address().port} for ${origin}`));
   }, (error) => failed(`could not give up root (${error.message})`));
   return { server, stop, done, isolation };
 }

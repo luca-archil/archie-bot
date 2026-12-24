@@ -31,13 +31,19 @@ For Discord you make the application yourself, in the
 setup shows you. For Slack, setup gives you a link that makes the app with everything filled in.
 
 Everything else is looked up or made for you: the ids, who may use archie (you), the database, and the key that saved API keys
-are sealed with. (If a team owns the Discord application, setup also asks for your user ID.)
+are sealed with. (Setup asks whether the Discord application's owner is you. If not, or if a team owns it, it asks for your user ID.)
 
 At the end setup asks before it builds **the machine your bots run in** and checks, in your Archil account, that a bot can't
 get at what isn't its own. That makes 1 image, 8 disks and 2 sandboxes. The sandboxes are stopped afterwards; the image and
 the disks stay. Until this check has passed, archie answers but runs no bots.
 
-If something goes wrong, run `npm run setup` again. It keeps what was right and asks only for the rest.
+This is for an Archil account of your own. If others use the account too, ask them first.
+
+Slack confirms two of the secrets only in use: if archie doesn't answer, check the signing secret, and if signing in fails,
+the client secret. `npm run setup -- slack` (or `discord`) checks again what is saved.
+
+If something goes wrong, run `npm run setup` again. It asks only for what is still missing. The settings of a chat app are
+saved together, once all of them fit.
 
 ## 2. Start it
 
@@ -70,4 +76,8 @@ What bots can do is in the [user guide](user-guide.md).
 - **Your secrets** are in `.env`, and `.archie/keys.json` holds saved API keys, sealed with the key in `.env`. Only your user can read them. Keep both, and the
   database, if you move archie: one without the other can't be opened.
 - **Other settings** are listed in [.env.example](../.env.example).
-- archie listens on every network address of the computer, port 8080 (`PORT`).
+- **Who can reach it:** archie listens on this computer only, port 8080 (`ARCHIE_HOST` and `PORT` in `.env`). A tunnel or a web server
+  on the same computer can pass requests on to it.
+- **What this way of running does not do:** archie's programs all run as your user. The one that receives messages is not handed
+  your other secrets, but someone who broke into it could read `.env`. For more than you and people you trust, run it on a
+  computer or a user account that has nothing else on it.

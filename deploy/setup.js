@@ -6,10 +6,11 @@
 //   npm run setup -- --new-image   builds and checks the bots' machine again, after an update of the code
 //
 // Secrets are typed at hidden prompts, checked with the service they are for, and kept in .env, which only its owner can
-// read. No message holds a value of one. What can be looked up or made here is not asked for.
+// read. No message holds a value of one. What can be looked up or made here is not asked for. The settings of a chat app
+// are saved together, once all of them fit.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
@@ -78,6 +79,16 @@ function httpsOrigin(text) {
   return url?.protocol === 'https:' && url.pathname === '/' && !url.search && !url.hash && !url.username ? url.origin : null;
 }
 
+/** What is at a path without following a link, or null. */
+const at = (file) => lstatSync(file, { throwIfNoEntry: false }) ?? null;
+
+/** Throws unless it is this user's own and no link: something else at this name could put the secrets elsewhere. */
+function requireOwn(file, kind) {
+  const there = at(file);
+  if (there && (!(kind === 'folder' ? there.isDirectory() : there.isFile()) || there.uid !== process.getuid())) throw new SetupStop(`${file} is not a plain ${kind} of yours. Move it away and run npm run setup again`);
+  return there;
+}
+
 const run = (command, args, o) => spawnSync(command, args, { encoding: 'utf8', ...o });
 
 /** null, or why the database can't be reached: a code, never the address, which may hold a password. */
@@ -125,33 +136,66 @@ export async function setup({ args = [], env = process.env, root = ROOT, io = te
   const { values: flags, positionals: wanted } = options;
   if (wanted.length > 1 || (wanted.length && !(wanted[0] in NEEDS))) throw new SetupStop('Usage: npm run setup [-- discord|slack] [--new-image]');
 
-  const envFile = existsSync(path.join(root, '.env')) ? realpathSync(path.join(root, '.env')) : path.join(root, '.env');
-  let text = existsSync(envFile) ? readFileSync(envFile, 'utf8') : '# Made by npm run setup. It holds secrets: never commit or share it. What else can be set: .env.example\n';
-  // As npm start sees them: what is exported in the shell wins over the file.
-  const value = (name) => (env[name]?.trim() || parseEnv(text)[name]?.trim() || undefined);
-  const save = (values) => {
-    text = putEnv(text, values);
-    const next = `${envFile}.${randomBytes(6).toString('hex')}`;
-    writeFileSync(next, text, { mode: 0o600, flag: 'wx' });
-    renameSync(next, envFile);
-    for (const [name, v] of Object.entries(values)) {
-      if (env[name]?.trim() && env[name].trim() !== v) io.say(`Note: ${name} is also set in your shell, to something else, and that wins over .env. Unset it before npm start.`);
+  if (requireOwn(root, 'folder').mode & 0o002) throw new SetupStop(`Anyone on this computer can change ${root}. Take that away (chmod o-w) and run npm run setup again`);
+  const own = path.join(root, '.archie');
+  const envFile = path.join(root, '.env');
+  requireOwn(own, 'folder');
+  mkdirSync(own, { recursive: true, mode: 0o700 });
+  chmodSync(own, 0o700);
+  // One setup at a time: two could each make a vault key, and the later one would replace the one in use.
+  const lock = path.join(own, 'setup.lock');
+  try { writeFileSync(lock, '', { mode: 0o600, flag: 'wx' }); } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    throw new SetupStop(`Setup is running already. If it is not (it was cut off), delete ${lock} and run it again`);
+  }
+  const unlock = () => rmSync(lock, { force: true });
+  process.once('exit', unlock);
+  try {
+    if ((requireOwn(envFile, 'file')?.mode ?? 0) & 0o077) {
+      chmodSync(envFile, 0o600);
+      io.say('Others on this computer could read .env. Now only you can. If it held secrets and others use this computer, replace them.');
     }
+    return await withSettings({ flags, service: wanted[0], own, envFile, env, root, io, fetch, listAccount, database, command, imageCheck });
+  } finally {
+    unlock();
+    process.removeListener('exit', unlock);
+  }
+}
+
+async function withSettings({ flags, service: wantedService, own, envFile, env, root, io, fetch, listAccount, database, command, imageCheck }) {
+  // Read anew each time, so what someone changes in .env while setup runs stays.
+  const read = () => (requireOwn(envFile, 'file') ? readFileSync(envFile, 'utf8') : '# Made by npm run setup. It holds secrets: never commit or share it. What else can be set: .env.example\n');
+  // As npm start sees them: what is exported in the shell wins over the file, even when it is empty.
+  const effective = () => ({ ...parseEnv(read()), ...Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined)) });
+  let waiting = {}; // checked, and saved with the rest of its chat app
+  const value = (name) => (waiting[name] ?? effective()[name])?.trim() || undefined;
+  const hidden = new Set(); // saved here, but the shell says otherwise
+  const save = (values) => {
+    const next = path.join(own, `env-${randomBytes(6).toString('hex')}`);
+    try {
+      writeFileSync(next, putEnv(read(), values), { mode: 0o600, flag: 'wx' });
+      renameSync(next, envFile);
+    } finally { rmSync(next, { force: true }); }
+    for (const [name, v] of Object.entries(values)) if (env[name] !== undefined && env[name].trim() !== v) hidden.add(name);
   };
+  const notHidden = () => {
+    if (hidden.size) throw new SetupStop(`Your shell sets ${[...hidden].join(', ')} to something else, and that wins over .env. Unset it (unset ${[...hidden].join(' ')}) and run npm run setup again`);
+  };
+  const later = (values) => { waiting = { ...waiting, ...values }; };
   /** The value there is, or one asked for, until it fits. check: resolves to what is wrong with it, or nothing. */
-  async function need(name, label, shape, { check, hidden = true } = {}) {
+  async function need(name, label, shape, { check, open = false, keep = later } = {}) {
     let there = value(name);
     for (let tries = 0; tries < 4; tries += 1) {
-      const v = there ?? (hidden ? await io.secret(label) : await io.ask(`${label}: `));
+      const v = there ?? (open ? await io.ask(`${label}: `) : await io.secret(label));
       const wrong = shape.test(v) ? await check?.(v) : 'does not look right';
       if (!wrong) {
-        if (!there) save({ [name]: v });
+        if (!there) keep({ [name]: v });
         return v;
       }
       io.say(`${label}: ${wrong}.${there ? ' The one there is can\'t be used.' : ''}`);
       there = undefined;
     }
-    throw new SetupStop(`${label} was refused each time. What was right so far is kept: run npm run setup again`);
+    throw new SetupStop(`${label} was refused each time. Run npm run setup again`);
   }
   const web = async (service, url, init) => {
     try {
@@ -159,12 +203,22 @@ export async function setup({ args = [], env = process.env, root = ROOT, io = te
       return { status: res.status, body: await res.json().catch(() => null), headers: res.headers };
     } catch (err) { throw new SetupStop(`${service} could not be reached (${err.cause?.code ?? err.name}). Try again later`); }
   };
-  const letIn = (person) => {
-    const list = (value('ARCHIE_ALLOWED_PEOPLE') ?? '').split(/[\s,]+/).filter(Boolean);
-    if (!list.includes(person)) save({ ARCHIE_ALLOWED_PEOPLE: [...list, person].join(',') });
+  const people = () => (value('ARCHIE_ALLOWED_PEOPLE') ?? '').split(/[\s,]+/).filter(Boolean);
+  /** The chat app is checked: its settings go into .env in one step, with the person who is let in. */
+  const saveApp = (person) => {
+    const values = waiting;
+    waiting = {};
+    if (person && !people().includes(person)) values.ARCHIE_ALLOWED_PEOPLE = [...people(), person].join(',');
+    if (Object.keys(values).length) save(values);
+    io.say(`Who may use archie: ${people().join(', ')}. The list is ARCHIE_ALLOWED_PEOPLE in .env.`);
   };
   const basic = (id, secret) => `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`;
-  const origin = () => value('ARCHIE_WEB_URL') ?? `http://localhost:${value('PORT') ?? 8080}`;
+  // Said on screen, so only ever a plain address: one with a name and password in it is refused, and not repeated.
+  const origin = () => {
+    try { return loadConfig({ ARCHIE_WEB_URL: value('ARCHIE_WEB_URL') }).web.origin ?? `http://localhost:${loadConfig({ PORT: value('PORT') }).gateway.port}`; } catch {
+      throw new SetupStop('ARCHIE_WEB_URL or PORT can\'t be used: the first is an address like https://archie.example.com with nothing after the name, the second a number. Correct them and run npm run setup again');
+    }
+  };
 
   async function discord() {
     io.say(`\nDiscord. Make an application at https://discord.com/developers/applications (New Application), then:
@@ -178,19 +232,24 @@ export async function setup({ args = [], env = process.env, root = ROOT, io = te
       app = body;
       return undefined;
     } });
-    save({ DISCORD_APP_ID: app.id, DISCORD_PUBLIC_KEY: app.verify_key });
+    later({ DISCORD_APP_ID: app.id, DISCORD_PUBLIC_KEY: app.verify_key });
     await need('DISCORD_CLIENT_SECRET', 'Discord client secret', SECRET_SHAPES.DISCORD_CLIENT_SECRET, { check: async (secret) => {
       const { status, body } = await web('Discord', 'https://discord.com/api/oauth2/token', { method: 'POST', headers: { authorization: basic(app.id, secret) }, body: new URLSearchParams({ grant_type: 'client_credentials', scope: 'identify' }) });
-      return status === 401 || body?.error === 'invalid_client' ? 'Discord does not accept it for this application' : undefined;
+      if (status === 401 || body?.error === 'invalid_client') return 'Discord does not accept it for this application';
+      if (status !== 200 || typeof body?.access_token !== 'string') throw new SetupStop(`Discord did not say whether the client secret is right (HTTP ${status}). Try again later`);
+      return undefined;
     } });
-    // A team's application has no one person as its owner.
-    if (!app.team && /^\d{5,20}$/.test(app.owner?.id)) {
-      letIn(`discord:${app.owner.id}`);
-      io.say(`Who may use archie: you, the application's owner (${app.owner.id}).`);
-    } else if (!/\bdiscord:\d/.test(value('ARCHIE_ALLOWED_PEOPLE') ?? '')) {
-      io.say('Who may use archie: you. In Discord, turn on Developer Mode (Settings, Advanced), then right-click your name and Copy User ID.');
-      letIn(`discord:${await person('Your Discord user ID', /^\d{17,20}$/)}`);
+    const owner = !app.team && /^\d{5,20}$/.test(app.owner?.id) ? app.owner.id : null; // a team's application has no one person
+    let me;
+    if (!people().some((p) => p.startsWith('discord:'))) {
+      // Never let in unasked: the token may be for someone else's application.
+      if (owner && (await io.ask(`The application belongs to Discord user ${owner}${/^[\w.]{2,32}$/.test(app.owner.username) ? ` (${app.owner.username})` : ''}. Is that you, and may they use archie? [yes/no] `)).toLowerCase() === 'yes') me = owner;
+      else {
+        io.say('Who may use archie: you. In Discord, turn on Developer Mode (Settings, Advanced), then right-click your name and Copy User ID.');
+        me = await person('Your Discord user ID', /^\d{17,20}$/);
+      }
     }
+    saveApp(me && `discord:${me}`);
     if (Array.isArray(app.redirect_uris) && !app.redirect_uris.includes(`${origin()}/auth/callback`)) io.say(`Discord does not list the redirect yet: add ${origin()}/auth/callback under OAuth2, or signing in will fail.`);
   }
 
@@ -209,18 +268,20 @@ export async function setup({ args = [], env = process.env, root = ROOT, io = te
     io.say('\nSlack sends messages to archie, so archie needs a public https address: a tunnel to this computer, or a server.');
     if (!httpsOrigin(value('ARCHIE_WEB_URL') ?? '')) {
       const address = await person('archie\'s address (like https://archie.example.com)', /^https:\/\/\S+$/, (a) => (httpsOrigin(a) ? undefined : 'it must be https, with nothing after the name'));
-      save({ ARCHIE_WEB_URL: httpsOrigin(address) });
+      later({ ARCHIE_WEB_URL: httpsOrigin(address) });
     }
     if (!value('SLACK_BOT_TOKEN')) {
       io.say(`Open this link: it makes the app with everything filled in. Create it, then press Install to Workspace.\n\n${slackAppLink(httpsOrigin(value('ARCHIE_WEB_URL')))}\n`);
       await io.ask('Press Enter when it is installed. ');
     }
     io.say('On the app\'s Basic Information page:');
-    const clientId = await need('SLACK_CLIENT_ID', 'Slack client ID', /^\d+\.\d+$/, { hidden: false });
+    const clientId = await need('SLACK_CLIENT_ID', 'Slack client ID', /^\d+\.\d+$/, { open: true });
     await need('SLACK_CLIENT_SECRET', 'Slack client secret', SECRET_SHAPES.SLACK_CLIENT_SECRET, { check: async (secret) => {
-      // A code that can't be good: Slack looks at the app first, and only that part of the answer counts.
-      const { body } = await web('Slack', 'https://slack.com/api/openid.connect.token', { method: 'POST', headers: { authorization: basic(clientId, secret) }, body: new URLSearchParams({ grant_type: 'authorization_code', code: 'setup-check' }) });
-      return ['bad_client_secret', 'invalid_client_id'].includes(body?.error) ? 'Slack does not accept it with this client ID' : undefined;
+      // A code that can't be good. Only "wrong code" passes: it should mean that the app itself was accepted.
+      const { status, body } = await web('Slack', 'https://slack.com/api/openid.connect.token', { method: 'POST', headers: { authorization: basic(clientId, secret) }, body: new URLSearchParams({ grant_type: 'authorization_code', code: 'setup-check' }) });
+      if (['bad_client_secret', 'invalid_client', 'invalid_client_id', 'invalid_auth'].includes(body?.error)) return 'Slack does not accept it with this client ID';
+      if (body?.error !== 'invalid_code') throw new SetupStop(`Slack did not say whether the client secret is right (HTTP ${status}). Try again later`);
+      return undefined;
     } });
     await need('SLACK_SIGNING_SECRET', 'Slack signing secret', SECRET_SHAPES.SLACK_SIGNING_SECRET);
     io.say('On OAuth & Permissions:');
@@ -237,17 +298,29 @@ export async function setup({ args = [], env = process.env, root = ROOT, io = te
       ids = { SLACK_APP_ID: about.bot.app_id, SLACK_TEAM_ID: body.team_id };
       return undefined;
     } });
-    save(ids);
-    if (/\bslack:[UW]/.test(value('ARCHIE_ALLOWED_PEOPLE') ?? '')) return;
-    io.say('Who may use archie: you. In Slack, open your profile, then the ⋮ menu, Copy member ID.');
-    letIn(`slack:${await person('Your Slack member ID', /^[UW][A-Z0-9]{5,30}$/, async (id) => {
-      const { body } = await slackCall('users.info', token, { user: id });
-      return body?.ok && !body.user?.is_bot ? undefined : 'Slack knows no such person in this workspace';
-    })}`);
+    later(ids);
+    const known = async (id) => {
+      const { status, body } = await slackCall('users.info', token, { user: id });
+      if (body?.ok) return body.user?.is_bot ? 'that is a bot' : undefined;
+      if (['user_not_found', 'user_not_visible'].includes(body?.error)) return 'Slack knows no such person in this workspace';
+      throw new SetupStop(`Slack did not say who ${id} is (HTTP ${status}). Try again later`);
+    };
+    // The people on the list may be from another workspace.
+    let some = false;
+    for (const p of people().filter((x) => x.startsWith('slack:'))) {
+      if (await known(p.slice(6))) io.say(`${p} is on the list of who may use archie, but not a person in this workspace. Take it out of ARCHIE_ALLOWED_PEOPLE in .env if it is no longer right.`);
+      else some = true;
+    }
+    if (some) saveApp();
+    else {
+      io.say('Who may use archie: you. In Slack, open your profile, then the ⋮ menu, Copy member ID.');
+      saveApp(`slack:${await person('Your Slack member ID', /^[UW][A-Z0-9]{5,30}$/, known)}`);
+    }
+    io.say('Slack only confirms the signing secret and client secret in use: if archie does not answer, check the first; if signing in fails, the second.');
   }
 
   const complete = (service) => NEEDS[service].every((name) => value(name)) && (value('ARCHIE_ALLOWED_PEOPLE') ?? '').includes(`${service}:`);
-  let service = wanted[0];
+  let service = wantedService;
   if (!service && !complete('discord') && !complete('slack')) {
     service = ['discord', 'slack'].find((s) => value(`${s.toUpperCase()}_BOT_TOKEN`));
     while (!service) {
@@ -261,19 +334,18 @@ export async function setup({ args = [], env = process.env, root = ROOT, io = te
   const region = value('ARCHIL_REGION') ?? REGION;
   if (!TARGETS[region]) throw new SetupStop(`ARCHIL_REGION is ${region}, and the bots' machine can only be checked in ${REGION}. Take it out of .env and run npm run setup again`);
   if (!value('ARCHIL_API_KEY')) io.say('\nArchil runs the bots and keeps their files. Make an API key in your Archil account.');
-  const key = await need('ARCHIL_API_KEY', 'Archil API key', SECRET_SHAPES.ARCHIL_API_KEY, { check: async (k) => {
+  const key = await need('ARCHIL_API_KEY', 'Archil API key', SECRET_SHAPES.ARCHIL_API_KEY, { keep: save, check: async (k) => {
     try { await listAccount({ target: TARGETS[region], apiKey: k }); } catch (err) {
       if (/HTTP 40[13]$/.test(err.message)) return 'Archil does not accept it';
-      throw new SetupStop(`Archil could not be asked about the key (${err.cause?.code ?? err.message}). Try again later`);
+      throw new SetupStop(`Archil could not be asked about the key (${err.cause?.code ?? /HTTP \d+$/.exec(err.message)?.[0] ?? err.name}). Try again later`);
     }
     return undefined;
   } });
   if (!value('ARCHIL_REGION')) save({ ARCHIL_REGION: region });
+  // Its programs share one user here, so only this computer may reach it unless someone chooses otherwise.
+  if (!value('ARCHIE_HOST')) save({ ARCHIE_HOST: '127.0.0.1' });
 
   // Where people's own API keys are sealed. Its key is made once: with another one, what is in the file is lost.
-  const own = path.join(root, '.archie');
-  mkdirSync(own, { recursive: true, mode: 0o700 });
-  chmodSync(own, 0o700);
   if (!value('ARCHIE_VAULT_KEY') || !value('ARCHIE_VAULT_FILE')) {
     const file = value('ARCHIE_VAULT_FILE') ?? path.join(own, 'keys.json');
     if (!value('ARCHIE_VAULT_KEY') && existsSync(file)) throw new SetupStop(`${file} holds saved keys, and the ARCHIE_VAULT_KEY that opens it is not in .env. Put it back, or move that file away to start without them`);
@@ -293,8 +365,11 @@ export async function setup({ args = [], env = process.env, root = ROOT, io = te
   io.say('Database: ready.');
 
   const image = value('ARCHIE_SANDBOX_IMAGE_ID');
-  let bots = !!image && image === value('ARCHIE_GATE_PASSED_IMAGE_ID');
+  const bots = !!image && image === value('ARCHIE_GATE_PASSED_IMAGE_ID');
   if (!bots || flags['new-image']) {
+    // Before anything is built, not after.
+    for (const name of ['ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID']) if (env[name] !== undefined) hidden.add(name);
+    notHidden();
     const git = (...a) => command('git', ['-C', root, ...a]);
     const commit = git('rev-parse', 'HEAD').stdout?.trim();
     if (!/^[0-9a-f]{40}$/.test(commit ?? '')) throw new SetupStop('This is not a git clone, and the bots\' machine is only built from a commit. Clone archie with git and run npm run setup there');
@@ -312,32 +387,37 @@ stay in your account, and Archil may charge for them. It can take a while. Leave
       const dir = path.join(own, `run-${plan.runId}`);
       let summary;
       try { summary = JSON.parse(readFileSync(path.join(dir, 'summary.json'), 'utf8')); } catch { /* it stopped before it had one */ }
-      if (status !== 0 || summary?.gate !== 0 || summary.repro !== 0 || summary.images?.length !== 1) {
+      if (status !== 0 || summary?.gate !== 0 || summary.repro !== 0 || summary.runId !== plan.runId || summary.commit !== commit
+        || !Array.isArray(summary.images) || summary.images.length !== 1 || typeof summary.images[0] !== 'string' || !summary.images[0]) {
         throw new SetupStop(`The machine did not pass its check, so ${bots ? 'archie keeps the one it has' : 'bots stay off'}. What happened, and what was made in your Archil account, is in ${dir}. Run npm run setup to try again`);
       }
       save({ ARCHIE_SANDBOX_IMAGE_ID: summary.images[0], ARCHIE_GATE_PASSED_IMAGE_ID: summary.images[0] });
-      bots = true;
     }
   }
 
-  const at = origin();
-  io.say(`\n${bots ? 'All set.' : 'Set up, with bots off.'} Now:\n  1. npm start`);
+  notHidden();
+  // What npm start will read, not what was meant to be saved.
+  const { ready } = loadConfig(effective()).archil;
+  const address = origin();
+  io.say(`\n${ready ? 'All set.' : 'Set up, with bots off.'} Now:\n  1. npm start`);
   const steps = [];
-  if (value('SLACK_BOT_TOKEN')) steps.push(`Slack: with archie running at ${at}, open the app's App Manifest page and verify the request address if Slack asks.\n     Then send archie a direct message.`);
+  if (value('SLACK_BOT_TOKEN')) steps.push(`Slack: with archie running at ${address}, open the app's App Manifest page and verify the request address if Slack asks.\n     Then send archie a direct message.`);
   if (value('DISCORD_BOT_TOKEN')) {
     steps.push(`Discord: add archie to a server you are in, then send it a direct message:\n     ${discordInvite(value('DISCORD_APP_ID'))}`);
-    if (httpsOrigin(at)) steps.push(`Discord, for /archie: set the Interactions Endpoint URL (General Information) to ${at}/discord/interactions`);
+    if (httpsOrigin(address)) steps.push(`Discord, for /archie: set the Interactions Endpoint URL (General Information) to ${address}/discord/interactions`);
   }
   steps.push('Open the link archie sends you, sign in to Claude there, and make your first bot.');
   steps.forEach((s, i) => io.say(`  ${i + 2}. ${s}`));
-  return bots;
+  return ready;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  // Ends through 'exit', which takes the lock away.
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => process.exit(1));
   try {
     await setup({ args: process.argv.slice(2) });
   } catch (err) {
-    console.error(`\n${err instanceof SetupStop || err.message === 'Cancelled' ? err.message : `Setup stopped: ${err.message}`}`);
+    console.error(`\n${err instanceof SetupStop || err.message === 'Cancelled' ? err.message : `Setup stopped (${err.code ?? err.name})`}`);
     process.exitCode = 1;
   }
 }

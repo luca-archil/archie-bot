@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +25,7 @@ const APP = { id: '112233445566778899', verify_key: word(32), owner: { id: '9988
 const DEFAULT_DB = loadConfig({}).databaseUrl;
 
 /** One person at a terminal. answers: what they type, by what the question or label starts with; a list is used up in order. */
-function world(t, { answers = {}, env = {}, file, app = APP, scopes = SLACK_SCOPES, db = [null], docker = 0, flock = 0, dirty = '', gate = {}, listing } = {}) {
+function world(t, { answers = {}, env = {}, file, app = APP, scopes = SLACK_SCOPES, db = [null], docker = 0, flock = 0, dirty = '', gate = {}, listing, oauth, during } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'archie-setup-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   if (file !== undefined) writeFileSync(path.join(root, '.env'), file, { mode: 0o644 });
@@ -40,6 +40,7 @@ function world(t, { answers = {}, env = {}, file, app = APP, scopes = SLACK_SCOP
   const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), { status, headers });
   const fetch = async (url, { headers = {}, body } = {}) => {
     const form = new URLSearchParams(body);
+    if (oauth && /token$/.test(url)) return json(...oauth);
     if (url === 'https://discord.com/api/v10/applications/@me') return headers.authorization === `Bot ${S.discordToken}` ? json(app) : json({ message: '401: Unauthorized' }, 401);
     if (url === 'https://discord.com/api/oauth2/token') return headers.authorization === `Basic ${btoa(`${app.id}:${S.discordSecret}`)}` ? json({ access_token: 'x' }) : json({ error: 'invalid_client' }, 401);
     if (url === 'https://slack.com/api/openid.connect.token') return json({ ok: false, error: headers.authorization === `Basic ${btoa(`12.34:${S.slackSecret}`)}` ? 'invalid_code' : 'bad_client_secret' });
@@ -68,23 +69,25 @@ function world(t, { answers = {}, env = {}, file, app = APP, scopes = SLACK_SCOP
       w.checks.push(o);
       const dir = path.join(path.dirname(o.planFile), `run-${o.plan.runId}`);
       mkdirSync(dir);
-      if (gate.summary !== null) writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({ gate: 0, repro: 0, images: ['img-1'], ...gate.summary }));
+      during?.(w);
+      if (gate.summary !== null) writeFileSync(path.join(dir, 'summary.json'), JSON.stringify({ runId: o.plan.runId, commit: o.commit, gate: 0, repro: 0, images: ['img-1'], ...gate.summary }));
       return gate.status ?? 0;
     },
   });
   return w;
 }
-const DISCORD = { 'Discord bot token': S.discordToken, 'Discord client secret': S.discordSecret, 'Archil API key': S.archil, 'Build and check': 'yes' };
+const DISCORD = { 'Discord bot token': S.discordToken, 'Discord client secret': S.discordSecret, 'Archil API key': S.archil, 'The application belongs to': 'yes', 'Build and check': 'yes' };
 const SLACK = { 'archie\'s address': 'https://archie.example.com', 'Press Enter': '', 'Slack client ID': '12.34', 'Slack client secret': S.slackSecret, 'Slack signing secret': S.signing, 'Slack bot token': S.slackToken, 'Your Slack member ID': 'U0123ABCD', 'Archil API key': S.archil, 'Build and check': 'yes' };
 
 test('Discord: three secrets typed, all else found or made, and archie would be open with those settings', async (t) => {
   const w = world(t, { answers: { ...DISCORD, 'Where do you want': '' } });
   assert.equal(await w.run(), true);
   assert.deepEqual(w.asked.filter(([kind]) => kind === 'hidden').map(([, q]) => q), ['Discord bot token', 'Discord client secret', 'Archil API key']);
-  assert.equal(w.asked.length, 5, 'the service, three secrets, one yes');
+  assert.equal(w.asked.length, 6, 'the service, three secrets, two times yes');
   const values = w.values();
   const config = loadConfig(values);
   assert.equal(config.archil.ready, true);
+  assert.equal(config.host, '127.0.0.1');
   assert.deepEqual(config.allowed, [`discord:${APP.owner.id}`]);
   assert.deepEqual(config.discord, { appId: APP.id, publicKey: APP.verify_key });
   assert.equal(Buffer.from(values.ARCHIE_VAULT_KEY, 'base64').length, 32);
@@ -101,7 +104,7 @@ test('Discord: three secrets typed, all else found or made, and archie would be 
   // Again: nothing to ask, nothing changed, nothing built.
   const before = w.text();
   assert.equal(await w.run(), true);
-  assert.deepEqual([w.asked.length, w.checks.length, w.text()], [5, 1, before]);
+  assert.deepEqual([w.asked.length, w.checks.length, w.text()], [6, 1, before]);
 });
 
 test('Slack: seven things typed, the app and workspace looked up, and a link that makes the app', async (t) => {
@@ -128,13 +131,11 @@ test('the Slack app calls addresses the launcher sends to the gateway, and asks 
   assert.ok(m.oauth_config.scopes.bot.every((s) => !/^(channels|groups|files|team|admin)/.test(s)));
 });
 
-test('what a service refuses is asked again and never saved; what was right stays when setup stops', async (t) => {
+test('what a service refuses is asked again and never saved; half an app is not either', async (t) => {
   const w = world(t, { answers: { ...DISCORD, 'Discord bot token': ['nonsense', `${word(13)}.${word(3)}.${word(19)}`, S.discordToken], 'Discord client secret': [word(16), word(16), word(16), word(16)] } });
   await assert.rejects(w.run('discord'), /Discord client secret was refused each time/);
   assert.match(w.said.join('\n'), /does not look right[\s\S]*Discord does not accept it/);
-  assert.equal(w.values().DISCORD_BOT_TOKEN, S.discordToken);
-  assert.equal(w.values().DISCORD_CLIENT_SECRET, undefined);
-  assert.equal(w.values().ARCHIL_API_KEY, undefined);
+  assert.equal(existsSync(path.join(w.root, '.env')), false, 'half an app is not saved');
   assert.deepEqual([w.databases, w.checks], [[], []]);
 });
 
@@ -215,7 +216,7 @@ test('the database: one that answers is used, Docker starts only the default one
 
 test('bots stay off unless the check of the machine passed in full, and nothing is built without a yes or from changed files', async (t) => {
   const off = (w) => assert.equal(loadConfig(w.values()).archil.ready, false);
-  for (const gate of [{ status: 1 }, { summary: { gate: 1 } }, { summary: { repro: null } }, { summary: { images: [] } }, { summary: { images: ['a', 'b'] } }, { summary: null }]) {
+  for (const gate of [{ status: 1 }, { summary: { gate: 1 } }, { summary: { repro: null } }, { summary: { images: [] } }, { summary: { images: ['a', 'b'] } }, { summary: { images: 'a' } }, { summary: { images: [''] } }, { summary: { runId: 'other' } }, { summary: { commit: 'other' } }, { summary: null }]) {
     const w = world(t, { answers: DISCORD, gate });
     await assert.rejects(w.run('discord'), /did not pass its check, so bots stay off/);
     off(w);
@@ -258,11 +259,85 @@ test('what the person is told the check makes is what its plan makes, and the re
   assert.deepEqual([status, /HEAD is not the reviewed commit/.test(stderr)], [2, true], stderr);
 });
 
-test('a value in the shell wins, is not copied to .env, and a different one is pointed out', async (t) => {
-  const w = world(t, { env: { ARCHIL_API_KEY: S.archil, ARCHIE_SANDBOX_IMAGE_ID: 'img-old' }, answers: DISCORD });
-  await w.run('discord');
+test('a value in the shell wins and is not copied to .env; one that would undo what is saved stops setup', async (t) => {
+  const w = world(t, { env: { ARCHIL_API_KEY: S.archil }, answers: DISCORD });
+  assert.equal(await w.run('discord'), true);
   assert.equal(w.values().ARCHIL_API_KEY, undefined);
-  assert.match(w.said.join('\n'), /ARCHIE_SANDBOX_IMAGE_ID is also set in your shell/);
+  // Empty counts too: node keeps it over .env. Nothing is built that would not be used.
+  for (const env of [{ ARCHIE_GATE_PASSED_IMAGE_ID: '' }, { ARCHIE_SANDBOX_IMAGE_ID: 'img-old' }, { DISCORD_APP_ID: '' }]) {
+    const other = world(t, { env, answers: DISCORD });
+    await assert.rejects(other.run('discord'), new RegExp(`Your shell sets ${Object.keys(env)[0]}`));
+    assert.equal(other.checks.length, 0);
+  }
+});
+
+test('an answer that is neither yes nor no is not taken as yes, and nothing of the app is saved', async (t) => {
+  for (const oauth of [[{}, 502], [{}, 200], [null, 429], [{ ok: false, error: 'internal_error' }, 200]]) {
+    for (const [service, answers] of [['discord', DISCORD], ['slack', SLACK]]) {
+      const w = world(t, { answers, oauth });
+      await assert.rejects(w.run(service), /did not say whether the client secret is right/);
+      assert.equal(existsSync(path.join(w.root, '.env')), false);
+    }
+  }
+  const refused = world(t, { answers: { ...SLACK, 'Slack client secret': Array(4).fill(S.slackSecret) }, oauth: [{ ok: false, error: 'invalid_client' }] });
+  await assert.rejects(refused.run('slack'), /refused each time/);
+});
+
+test('the owner of the application is only let in after a yes', async (t) => {
+  const w = world(t, { answers: { ...DISCORD, 'The application belongs to': '', 'Your Discord user ID': '123456789012345678' } });
+  await w.run('discord');
+  assert.deepEqual(loadConfig(w.values()).allowed, ['discord:123456789012345678']);
+  const had = world(t, { file: 'ARCHIE_ALLOWED_PEOPLE=discord:123456789012345678\n', answers: DISCORD });
+  await had.run('discord');
+  assert.deepEqual(loadConfig(had.values()).allowed, ['discord:123456789012345678'], 'someone else is not added');
+  const moved = world(t, { file: 'ARCHIE_ALLOWED_PEOPLE=slack:U0OTHER11\n', answers: SLACK });
+  await moved.run('slack');
+  assert.deepEqual(loadConfig(moved.values()).allowed, ['slack:U0OTHER11', 'slack:U0123ABCD']);
+  assert.match(moved.said.join('\n'), /slack:U0OTHER11 is on the list .* not a person in this workspace/);
+});
+
+test('.env and .archie: links and folders of others are refused, and a readable .env becomes private even if nothing is saved', async (t) => {
+  const done = world(t, { answers: DISCORD });
+  await done.run('discord');
+  chmodSync(path.join(done.root, '.env'), 0o644);
+  const before = done.text();
+  assert.equal(await done.run(), true);
+  assert.deepEqual([statSync(path.join(done.root, '.env')).mode & 0o777, done.text()], [0o600, before]);
+  assert.match(done.said.join('\n'), /Others on this computer could read \.env/);
+  for (const name of ['.env', '.archie']) {
+    const w = world(t);
+    const target = path.join(w.root, 'elsewhere');
+    if (name === '.env') writeFileSync(target, 'A=1\n', { mode: 0o644 }); else mkdirSync(target, { mode: 0o755 });
+    symlinkSync(target, path.join(w.root, name));
+    const mode = statSync(target).mode;
+    await assert.rejects(w.run('discord'), /is not a plain (file|folder) of yours/);
+    assert.equal(statSync(target).mode, mode);
+    assert.equal(w.asked.length, 0);
+  }
+  const open = world(t);
+  chmodSync(open.root, 0o777);
+  await assert.rejects(open.run('discord'), /Anyone on this computer can change/);
+});
+
+test('one setup at a time, and what someone changes in .env meanwhile stays', async (t) => {
+  const file = 'ARCHIE_ALLOWED_PEOPLE=discord:123456789012345678,slack:U0AAAAAAA\n';
+  let second;
+  const w = world(t, { file, answers: DISCORD, during(o) {
+    second = o.run('discord').then(() => null, (err) => err.message);
+    writeFileSync(path.join(o.root, '.env'), `${o.text().replace(',slack:U0AAAAAAA', '')}NEW=1\n`);
+  } });
+  assert.equal(await w.run('discord'), true);
+  assert.match(await second, /Setup is running already/);
+  assert.deepEqual([w.values().ARCHIE_ALLOWED_PEOPLE, w.values().NEW, w.values().ARCHIE_SANDBOX_IMAGE_ID], ['discord:123456789012345678', '1', 'img-1']);
+  assert.equal(existsSync(path.join(w.root, '.archie', 'setup.lock')), false);
+});
+
+test('an address with a password or more in it is refused and never said', async (t) => {
+  for (const address of ['https://me:hunter2@a.example', 'https://a.example/?key=hunter2']) {
+    const w = world(t, { file: `ARCHIE_WEB_URL=${address}\n`, answers: DISCORD });
+    await assert.rejects(w.run('discord'), (err) => /ARCHIE_WEB_URL or PORT/.test(err.message) && !err.message.includes('hunter2'));
+    assert.ok(!w.said.join('\n').includes('hunter2'));
+  }
 });
 
 test('wrong arguments, another region, and no terminal are said before anything is written', async (t) => {
