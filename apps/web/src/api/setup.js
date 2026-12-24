@@ -12,7 +12,11 @@ export const setup = {
     await onboarding.editBot(user.id, bot, changes, { claim });
     return { ok: true };
   },
-  'POST /api/bots/quiet': async (user, { bot }, { onboarding }) => onboarding.whyQuiet(user.id, bot),
+  'POST /api/bots/quiet': async (user, { bot }, { onboarding, claim }) => {
+    const why = await onboarding.whyQuiet(user.id, bot);
+    await claim(); // signed out or no longer invited while it was looked up: it isn't theirs to see any more
+    return why;
+  },
   // The bot's own Discord app: the token of an app its owner made in the developer portal. Only the app's name comes back.
   'POST /api/bots/discord-app': async (user, { bot, token }, { discordApps, claim }) => {
     if (!discordApps) throw new Refused('discord_off');

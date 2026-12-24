@@ -752,13 +752,13 @@ function quietNow({ claude, apps, reached, lookedAt }, at) {
     now.push({
       hour: r.lane === 'joins' ? `On ${where} it has used up its looks for this hour. It can look again after ${at(r.until)}.` : `On ${where} it has used up its replies to others for this hour. It can answer them again after ${at(r.until)}.`,
       day: r.lane === 'joins' ? `On ${where} your bots have used up their looks for the day. The next one is possible after ${at(r.until)}.` : `On ${where} your bots have used up their replies to others for the day. The next one is possible after ${at(r.until)}.`,
-      spoke: `It joined in on ${where} a little while ago, and leaves that channel alone until ${at(r.until)}.`,
+      spoke: `It had something to say on ${where} a little while ago, so it leaves that channel alone until ${at(r.until)}.`,
       person: `Somebody on ${where} has used up their replies for now. They can get one again after ${at(r.until)}.`,
     }[r.span]);
   }
-  if (!apps.some((a) => a.works && a.joins)) now.push('Joining in on its own is off, so it only speaks when somebody writes to it.');
-  else if (!lookedAt) now.push('It hasn’t looked at a conversation in the last day: nobody wrote where it can read along, or the chat service doesn’t let it read there.');
-  return now.length ? now : ['Nothing is holding it back right now.'];
+  if (!apps.some((a) => a.works && a.joins)) now.push('Joining in on its own is off, so it doesn’t speak up in conversations by itself.');
+  else if (!lookedAt) now.push('It has no finished look at a conversation from the last day. Often that means nobody wrote where it can read along, or the chat service doesn’t let it read there.');
+  return now.length ? now : ['No sign-in problem or used-up limit is holding it back right now.'];
 }
 /** Why a bot has been quiet, looked up when its owner asks. */
 function quietBox(card, b) {

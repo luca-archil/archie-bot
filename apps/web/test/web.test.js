@@ -1123,6 +1123,24 @@ test('bots: why one has been quiet is for its owner only, and says nothing of wh
   }
 });
 
+test('bots: signed out or no longer invited while it is looked up why one has been quiet: no answer', async (t) => {
+  let invited = true;
+  const w = await start(t, { allowed: () => invited });
+  const { query } = db;
+  t.after(() => { db.query = query; });
+  for (const leave of [async () => { await query.call(db, 'DELETE FROM web_sessions'); }, async () => { invited = false; }]) {
+    invited = true;
+    const me = await w.signIn();
+    await w.machine(me);
+    assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+    let read = 0;
+    db.query = async (sql, params) => { const r = await query.call(db, sql, params); if (sql.includes('bot_quiet(')) { read += 1; await leave(); } return r; };
+    const r = await w.post('/api/bots/quiet', { bot: 'a' }, me);
+    db.query = query;
+    assert.deepEqual([read, r.status, await r.json()], [1, 401, { error: 'signed_out' }]);
+  }
+});
+
 test('bots: the page changes a persona, checks every field, and rewrites AGENTS.md from what is saved', async (t) => {
   const w = await start(t);
   const me = await w.signIn();

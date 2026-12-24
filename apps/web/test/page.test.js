@@ -742,7 +742,7 @@ test('a card says why its bot has been quiet, when its owner asks', async () => 
   assert.equal(said(), 1, 'what went wrong is said on the card');
   answer = { body: calm };
   await press('Why has it been quiet?');
-  assert.match(shown(), /hasn’t looked at a conversation in the last day/);
+  assert.match(shown(), /has no finished look at a conversation from the last day/);
   assert.equal(said(), 0);
   const until = '2026-12-24T10:00:00+00:00';
   answer = { body: { claude: { signedIn: false, expiredAt: until, limitedUntil: until }, apps: [{ service: 'discord', works: true, joins: true, guests: true }, { service: 'slack', works: false, joins: false, guests: false }],
@@ -750,7 +750,7 @@ test('a card says why its bot has been quiet, when its owner asks', async () => 
     last: [...['spoke', 'silent', 'failed', 'dropped', ...WHY].map((what) => ({ at: until, lane: 'joins', what })), ...['spoke', 'failed', 'dropped', ...WHY.filter((w) => w !== 'unread')].map((what) => ({ at: until, lane: 'guests', what }))] } };
   answer.body.lookedAt = until;
   await press('Look again');
-  assert.doesNotMatch(shown(), /hasn’t looked/);
+  assert.doesNotMatch(shown(), /no finished look|joined in on/);
   for (const text of [/sign-in expired on/, /usage limit until about/, /own Slack app has stopped working/, /looks for this hour/, /looks for the day/, /leaves that channel alone until/, /replies to others for this hour/, /replies to others for the day/, /Somebody on Discord/,
     /chose to say nothing/, /Joined in\./, /plan was at its limit/, /repeated its own instructions/, /Answered somebody/]) assert.match(shown(), text);
   assert.doesNotMatch(shown(), /undefined|Invalid/);

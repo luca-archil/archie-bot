@@ -43,6 +43,18 @@ test('its owner hears what came of looks and messages, newest first, and nothing
   assert.ok(later.last.every((l) => l.lane === 'guests') && Math.round((Date.now() - new Date(later.lookedAt)) / 60_000) === 60, 'its last look is known, also when newer messages fill the list');
 });
 
+test('a look that was only waiting or skipped is no look, and nothing is older than a day', async () => {
+  const w = await world();
+  await w.look(5, { status: 'queued' });
+  await w.look(5, { status: 'dropped' });
+  await w.look(25 * 60);
+  await w.heard(25 * 60);
+  const q = await w.quiet();
+  assert.deepEqual([q.lookedAt, q.last.map((l) => l.what)], [null, ['dropped']]);
+  await w.look(5, { status: 'dropped', why: 'unread' });
+  assert.ok((await w.quiet()).lookedAt);
+});
+
 test('only for the owner\'s own bot, and only through the page', async () => {
   const [w, other] = [await world(), await world()];
   await w.look(5);

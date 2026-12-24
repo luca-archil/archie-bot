@@ -26,8 +26,8 @@ CREATE FUNCTION bot_quiet(p_user uuid, p_bot uuid) RETURNS jsonb LANGUAGE sql ST
     UNION ALL SELECT 'slack', status = 'ok', channels AND joins, channels AND guests, joins_level, guests_level FROM bot_slack_apps
      WHERE bot_id = p_bot AND user_id = p_user AND status <> 'disabled'),
   heard AS (
-    SELECT 'joins' AS lane, bot_id, created_at, status, why, spoke_at, NULL::text AS guest, reply_to->>'via' LIKE 'slack:%' AS slack FROM join_looks WHERE user_id = p_user
-    UNION ALL SELECT 'guests', bot_id, created_at, status, why, NULL, guest, reply_to->>'via' LIKE 'slack:%' FROM guest_messages WHERE user_id = p_user),
+    SELECT 'joins' AS lane, bot_id, created_at, status, why, spoke_at, NULL::text AS guest, reply_to->>'via' LIKE 'slack:%' AS slack FROM join_looks WHERE user_id = p_user AND created_at > now() - interval '1 day'
+    UNION ALL SELECT 'guests', bot_id, created_at, status, why, NULL, guest, reply_to->>'via' LIKE 'slack:%' FROM guest_messages WHERE user_id = p_user AND created_at > now() - interval '1 day'),
   allowed AS (
     SELECT a.service, l.* FROM app a JOIN (VALUES ${limits(JOIN_LEVELS, 'joins', ['perBotHour', 'perOwnerDay', 'afterReplyMinutes', null])},
       ${limits(GUEST_LEVELS, 'guests', ['perBotHour', 'perOwnerDay', null, 'perPerson'])})
@@ -48,7 +48,7 @@ CREATE FUNCTION bot_quiet(p_user uuid, p_bot uuid) RETURNS jsonb LANGUAGE sql ST
     'claude', jsonb_build_object('signedIn', u.claude_signed_in, 'expiredAt', u.login_expired_at, 'limitedUntil', CASE WHEN u.limited_until > now() THEN u.limited_until END),
     'apps', (SELECT coalesce(jsonb_agg(jsonb_build_object('service', service, 'works', works, 'joins', joins, 'guests', guests) ORDER BY service), '[]') FROM app),
     'reached', (SELECT coalesce(jsonb_agg(jsonb_build_object('service', service, 'lane', lane, 'span', span, 'until', until) ORDER BY until DESC, service, lane, span), '[]') FROM reached WHERE until > now()),
-    'lookedAt', (SELECT max(created_at) FROM heard WHERE bot_id = p_bot AND lane = 'joins'),
+    'lookedAt', (SELECT max(created_at) FROM heard WHERE bot_id = p_bot AND lane = 'joins' AND (status IN ('done', 'failed') OR why = 'unread')),
     'last', (SELECT coalesce(jsonb_agg(jsonb_build_object('at', created_at, 'lane', lane, 'what', what) ORDER BY created_at DESC), '[]') FROM (
       SELECT created_at, lane, CASE WHEN status = 'done' AND lane = 'joins' AND spoke_at IS NULL THEN 'silent' WHEN status = 'done' THEN 'spoke' ELSE coalesce(why, status) END AS what
         FROM heard WHERE bot_id = p_bot AND status IN ('done', 'failed', 'dropped') ORDER BY created_at DESC LIMIT ${SHOWN}) newest))
