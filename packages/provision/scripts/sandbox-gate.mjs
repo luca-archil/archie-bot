@@ -16,7 +16,7 @@ import { parseArgs } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import {
-  createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, toolsVerdict, AFTER_PAUSE, pauseVerdict, withOldTool, opensOnly, DEFAULT_NETWORK, GUEST, RUN_USER,
+  createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, toolsVerdict, AFTER_PAUSE, pauseVerdict, withOldTool, hasOldTool, HOLDING, opensOnly, DEFAULT_NETWORK, GUEST, RUN_USER,
 } from '../src/index.js';
 import { withMountCheck } from './lib/mount-check.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
@@ -88,9 +88,18 @@ try {
   say('that tool and its grant after a pause and a resume:');
   const root = { user: 'root', cwd: '/', timeoutSeconds: 60 };
   // The command stays a second: what it starts is ended with it if it hasn't its own session yet (gate run 2e3bfe91e9d03368).
-  const leave = () => sh(['sh', '-c', 'MCPFS_BEARER_TOKEN="$1" setsid sleep 900 </dev/null >/dev/null 2>&1 & sleep 1', 'sh', nonce], root);
-  await leave();
-  await prov.pauseUser(userId);
+  // Then a command of its own sees it running: if it isn't, not finding it later shows nothing.
+  const leave = async (grant) => {
+    await sh(['sh', '-c', 'MCPFS_BEARER_TOKEN="$1" setsid sleep 900 </dev/null >/dev/null 2>&1 & sleep 1', 'sh', grant], root);
+    const { stdout } = await sh(['sh', '-c', HOLDING, 'sh', grant], { ...root, quiet: true });
+    if (stdout !== '1') throw new Error('the program left on purpose was not seen running before the pause');
+  };
+  const pause = async () => {
+    const status = await prov.pauseUser(userId);
+    if (status !== 'paused') throw new Error(`the sandbox is ${status}, not paused`);
+  };
+  await leave(nonce);
+  await pause();
   await prov.resumeUser(userId);
   const p = await sh(['sh', '-c', AFTER_PAUSE, 'sh', nonce], root);
   const paused = pauseVerdict({ exitCode: p.exitCode, evidence: p.stdout });
@@ -104,13 +113,15 @@ try {
   const not = (w) => { cleaned = false; say(`  not passed: ${w}`); }; // said at once: the clean-up itself may throw
   if (!opensOnly(DEFAULT_NETWORK, await api.getNetwork(sandboxId))) not("the rules without an old tool were not recognized as ours, so refusing them with one shows nothing");
   await api.updateNetwork(sandboxId, withOldTool(DEFAULT_NETWORK, nonce));
-  if (opensOnly(DEFAULT_NETWORK, await api.getNetwork(sandboxId))) not("the old tool's rule was not seen before, so not seeing it after shows nothing");
-  await leave();
-  await prov.pauseUser(userId);
+  const old = await api.getNetwork(sandboxId);
+  if (!hasOldTool(old) || opensOnly(DEFAULT_NETWORK, old)) not("the old tool's rule was not seen before, so not seeing it after shows nothing");
+  const grant = randomUUID(); // another one than before the first pause, so that this is the program looked for
+  await leave(grant);
+  await pause();
   await clean.clearTools(userId);
   await prov.resumeUser(userId);
   if (!opensOnly(DEFAULT_NETWORK, await api.getNetwork(sandboxId))) not("after the clean-up: the old tool's rule was not shown to be gone");
-  const c = await sh(['sh', '-c', AFTER_PAUSE, 'sh', nonce], root);
+  const c = await sh(['sh', '-c', AFTER_PAUSE, 'sh', grant], root);
   pauseVerdict({ exitCode: c.exitCode, evidence: c.stdout, cold: true }).why.forEach(not);
   passed = verdict.passed && tools.passed && paused.passed && cleaned;
 } catch (err) {

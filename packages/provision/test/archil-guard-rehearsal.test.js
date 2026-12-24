@@ -21,10 +21,11 @@ const ROOT_LINE = '27 1 254:0 / / rw,relatime shared:1 - ext4 /dev/vda rw';
  * Answers for the commands the gate and the repro run. The mount check in front of each is really run, on what the
  * sandbox mounts (changed by `seen`); of the command itself only the outcome is simulated.
  */
-function fakeGuest({ gatePasses = true, toolsPass = true, pausePasses = true, coldPasses = true, seen = (lines) => lines, log = [] } = {}, { root, sandbox, tenant }) {
+function fakeGuest({ gatePasses = true, toolsPass = true, pausePasses = true, coldPasses = true, stays = 2, seen = (lines) => lines, log = [] } = {}, { root, sandbox, tenant }) {
   const ended = new Set();
   let nonce = null;
   let looks = 0;
+  let left = 0;
   return ({ sandboxId, command, env }) => {
     const argv = [...command.matchAll(/'((?:[^']|'\\'')*)'/g)].map((m) => m[1]);
     const [cmd, ...args] = uncheckedArgv(argv);
@@ -44,6 +45,7 @@ function fakeGuest({ gatePasses = true, toolsPass = true, pausePasses = true, co
         steps: { ...Object.fromEntries(GATE_ALLOWED.map((x) => [x, 'worked'])), ...Object.fromEntries(GATE_DENIED.map((x) => [x, 'denied'])) },
         probes: { inside: pick(GATE_PROBES.inside), outside: pick(GATE_PROBES.outside) } }) };
     }
+    if (cmd === 'sh' && args[1].includes('grep -qxF')) return { stdout: left++ < stays ? '1' : '0' };
     if (cmd === 'sh' && args[1].includes('/environ')) return { stdout: JSON.stringify({ control: looks++ && coldPasses ? 0 : 1, held: pausePasses ? 0 : 1, programs: 0, unread: 0, mounts: 0 }) }; // AFTER_PAUSE: resumed, then started cold
     if (cmd.endsWith('/check-tools')) return { stdout: JSON.stringify({ nonce: args[0], checks: Object.fromEntries(TOOLS_CHECKS.map((c) => [c, toolsPass])) }) };
     if (cmd.endsWith('run-group') && args[0] === 'end') { ended.add(args[1]); return {}; }
@@ -122,6 +124,23 @@ test('rehearsal summary reports a sandbox create with a lost response', async (t
   assert.equal(r.code, 1);
   assert.equal(r.summary.repro, null);
   assert.deepEqual(r.summary.unresolvedCreates.map(({ kind, outcome }) => ({ kind, outcome })), [{ kind: 'sandbox', outcome: 'unclear' }]);
+});
+
+test('rehearsal: the gate fails unless it saw its own leftovers before each pause: the program, and the rule with its header', async (t) => {
+  for (const stays of [0, 1]) {
+    const r = await rehearse(t, { guest: { stays } });
+    assert.deepEqual([r.code, r.summary.repro, r.summary.leftOpen], [1, null, []]);
+    assert.match(await r.read('gate.txt'), /GATE ERROR: the program left on purpose was not seen running before the pause/);
+  }
+  // An answer that isn't ours for another reason than the made-up rule.
+  let put = 0;
+  const r = await rehearse(t, { intercept: ({ method, path: p }) => {
+    if (!p.endsWith('/network')) return null;
+    if (method === 'PUT') { put++; return null; }
+    return put === 1 ? { status: 200, json: { success: true, data: { egress: { default: 'deny', allow: ['other.example.com'] } } } } : null;
+  } });
+  assert.equal(r.code, 1);
+  assert.match(await r.read('gate.txt'), /not passed: the old tool's rule was not seen before/);
 });
 
 test('rehearsal: a failed gate cleans up and skips the repro; an interrupted build creates nothing', async (t) => {
