@@ -191,7 +191,8 @@ Record the lines (check names and PASS or FAIL only) in the run's result note.
   has to write to the day log.
 - `status` shows what the record says exists, and reads the recorded app to report its live status and address.
   `runsRecorded: false`: the service does not have the image or start command of the record. Find out why before anything else.
-  It is left out while an operation is unfinished.
+  It compares what the service is set to run: `true` does not say that this has started or is healthy. It is left out while a
+  create, update or first login switch is unfinished; while a change of a secret or the Discord key is open, either side counts.
 
 ## Clean-up, by recorded ids only
 

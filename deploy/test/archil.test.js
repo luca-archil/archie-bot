@@ -1843,6 +1843,18 @@ test('status says when a change that was given up arrives after a newer one', as
   await assert.rejects(change('three'), { reason: 'PENDING_OPERATION' });
 });
 
+test('a start command without the recorded refusal of the Discord key is not what the record says', async (t) => {
+  const { f } = await keyless(t);
+  const service = f.services.get('svc-archie');
+  assert.match(service.command.at(-1), /^no-discord-key:/);
+  assert.equal((await f.make().status()).runsRecorded, true);
+  service.command = service.command.slice(0, -1);
+  assert.equal((await f.make().status()).runsRecorded, false);
+  const sent = f.updates.length;
+  await assert.rejects(f.make().setSecret('SLACK_BOT_TOKEN', () => assert.fail('it asked'), { cfg: { releaseSettings: 'a'.repeat(64) } }), { reason: 'PENDING_OPERATION' });
+  assert.equal(f.updates.length, sent);
+});
+
 test('clear-pending gives up no change that the service shows', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false, env: { ARCHIL_REGION: 'aws-us-west-2' } });

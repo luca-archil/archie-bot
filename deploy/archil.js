@@ -625,7 +625,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
 
   // Until the Discord key's step has arrived, the service still has the launch from before it (setSecrets).
   const runsWith = (service, value, secrets) => service.imageId === value.image
-    && [value.keylessLaunch, value.discordKey?.keylessLaunch].some((keyless) => isDeepStrictEqual(service.command, command('start', revision(value.image, 'app'), { ...recordedLaunch(value), secrets, keyless })));
+    && [value.keylessLaunch, ...(value.discordKey?.keylessLaunch ? [value.discordKey.keylessLaunch] : [])].some((keyless) => isDeepStrictEqual(service.command, command('start', revision(value.image, 'app'), { ...recordedLaunch(value), secrets, keyless })));
   // Recorded before the write it is about, so that an unanswered one is never forgotten. from, to: secretsUse, or null for nothing named.
   async function openSecretsChange(value, from, to) {
     value.secretsChange = { from: from ?? null, to: to ?? null, at: new Date().toISOString() };
