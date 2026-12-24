@@ -4,7 +4,8 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES } from '../archil-plan.js';
+import { GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, serviceEnv } from '../archil-plan.js';
+import { forApp } from '../start.js';
 import { liveSettingsProblem, prepareEnv, withLiveSettings, withReleaseSettings, SETTING_NAMES } from '../live-settings.js';
 
 const [IMAGE, OLD_IMAGE] = GATE_PASSED_IMAGE_IDS;
@@ -12,7 +13,7 @@ const doc = (env, revision = 1) => ({ version: 1, revision, env });
 const file = (env) => JSON.stringify(doc(env));
 const read = (env) => () => file(env);
 const good = { SLACK_APP_ID: 'A01ABCDEFGH', SLACK_TEAM_ID: 'T01ABCDEFGH',
-  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off' };
+  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '' };
 
 test('the example release settings file is complete and valid; main ships no live file of its own', () => {
   const settings = JSON.parse(readFileSync(new URL('../live-settings.example.json', import.meta.url), 'utf8'));
@@ -190,4 +191,23 @@ test('release settings: own Discord apps are named in every file, on or off, and
   // The way back: separate users stay on, own apps go off, whatever the service's environment says.
   const back = withLiveSettings({ ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' }, { read: read({ ...both, ARCHIE_OWN_APPS: 'off' }) });
   assert.deepEqual([back.ARCHIE_SEPARATE_USERS, back.ARCHIE_OWN_APPS], ['on', 'off']);
+});
+
+test("release settings: the machine's size is named in every file, empty (not counted on) or in MiB, and only the file can say it", () => {
+  const without = { ...good };
+  delete without.ARCHIE_MACHINE_MB;
+  assert.equal(liveSettingsProblem(doc(without)), 'ARCHIE_MACHINE_MB', 'a file must say');
+  for (const value of ['off', '0', '8', '999', '08192', '8192.0', ' 8192', '8GB', '-8192', '8589934592']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_MACHINE_MB: value })), 'ARCHIE_MACHINE_MB', value);
+  const typed = { ARCHIE_MACHINE_MB: '16384' };
+  assert.equal(withLiveSettings(typed, { read: read({ ...good, ARCHIE_MACHINE_MB: '8192' }) }).ARCHIE_MACHINE_MB, '8192');
+  assert.equal('ARCHIE_MACHINE_MB' in withLiveSettings(typed, { read: read(good) }), false, 'empty: the old copy in the environment is dropped');
+  // On live it goes only by the file: the operator never sends it as environment.
+  const cfg = withReleaseSettings(cfgOf(), file({ ...good, ARCHIE_MACHINE_MB: '8192' }));
+  assert.equal(cfg.env.ARCHIE_MACHINE_MB, '8192');
+  assert.equal('ARCHIE_MACHINE_MB' in serviceEnv(cfg), false);
+  assert.throws(() => withReleaseSettings(cfgOf({ ARCHIE_MACHINE_MB: '8192' }), file(good)), { reason: 'RELEASE_SETTINGS_MISMATCH' });
+  // The web program, which makes the pictures, is told; the gateway, which faces the internet, is not.
+  const env = { ARCHIE_MACHINE_MB: '8192' };
+  assert.equal(forApp('web', env, [], true).ARCHIE_MACHINE_MB, '8192');
+  assert.equal('ARCHIE_MACHINE_MB' in forApp('gateway', env, [], true), false);
 });

@@ -39,6 +39,15 @@ const PROBLEMS = {
   discord_off: 'Own Discord apps aren’t switched on here yet.',
   app_taken: 'That Discord app is already used by another bot.',
   reserved_app: 'That is archie’s own Discord app. Make a new application for your bot in the developer portal.',
+  slack_bad_bot_token: 'Slack doesn’t accept that bot token. It starts with xoxb- and is on the app’s OAuth & Permissions page once the app is installed. Paste it whole.',
+  slack_bad_app_token: 'Slack doesn’t accept that app-level token. It starts with xapp- and is made on the app’s Basic Information page, with the connections:write scope. Paste it whole.',
+  slack_missing_scope: 'That app is missing some permissions archie needs. Make the app from the link here, or add them and install it again.',
+  slack_other_app: 'Those two tokens are from different Slack apps. Copy both from the same one.',
+  slack_unreachable: 'Couldn’t reach Slack just now. Try again in a minute.',
+  slack_off: 'Own Slack apps aren’t switched on here yet.',
+  slack_app_taken: 'That Slack app is already used by another bot.',
+  slack_reserved_app: 'That is archie’s own Slack app. Make a new one for your bot from the link here.',
+  slack_other_workspace: 'That app is in a Slack workspace where archie doesn’t know you. Install it in the workspace where you already talk to archie.',
   changed: 'Something changed in the meantime. Try again.',
   name_taken: 'You already have a bot with that name.',
   memory_full: 'You have the most facts you can have. Forget one first.',
@@ -539,6 +548,26 @@ function typed() {
   const job = $('bot-job');
   requestAnimationFrame(() => { job.style.height = 'auto'; job.style.height = `${job.scrollHeight + 5}px`; });
 }
+/** What a bot's owner can let it do with other people, each with its own switch. Off until pressed (apps/web/src/discord-apps.js has the same names). */
+const PERMISSIONS = [{
+  // Others get an answer and nothing else: no tools, no memory. What it answers from is the bot's own texts, so they can get those out of it.
+  name: 'guests',
+  start: 'Let others talk to it',
+  stop: 'Stop letting others talk to it',
+  off: ['You can let others in a server talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
+    'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.'],
+  on: ['Others in a server can talk to it by mentioning it. They only get a reply: it can’t use tools, your files or what it knows about you. It does use your Claude plan, up to a limit.',
+    'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.'],
+}, {
+  // Reads the channel's last messages itself, once, and writes one message or none: without tools or memory, like an answer to others.
+  name: 'joins',
+  start: 'Let it join in on its own',
+  stop: 'Stop letting it join in',
+  off: ['You can let it join in when people talk in a server channel it can see, without being mentioned. A little after somebody writes, Claude would read the channel’s last 20 messages and answer an open question or join the chat in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day.',
+    'It needs Message Content Intent switched on, on the Bot tab in Discord’s developer portal. With that on it also reads the channel when you mention it. Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.'],
+  on: ['It joins in when people talk in a server channel it can see and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, at most 60 a day.',
+    'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.'],
+}];
 /** A bot's own Discord app: the person makes it in Discord's developer portal and pastes its bot token here. */
 function discordAppBox(card, b) {
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
@@ -546,7 +575,7 @@ function discordAppBox(card, b) {
   const a = b.discordApp;
   const askToken = () => {
     const form = Object.assign(document.createElement('form'), { className: 'persona' });
-    add(form, 'p', 'job', 'In Discord’s developer portal, make an application, open its Bot tab, and copy the bot token (Reset Token). Then add the bot to your server from the OAuth2 page, with permission to view channels, send messages, read message history and add reactions. Turn off Public Bot there too, so nobody else can add it. Its name and picture here are then set on that app.');
+    add(form, 'p', 'job', 'In Discord’s developer portal, make an application, open its Bot tab, and copy the bot token (Reset Token). Then add the bot to your server from the OAuth2 page, with permission to view channels, send messages, send messages in threads, read message history and add reactions. Turn off Public Bot there too, so nobody else can add it. Its name and picture here are then set on that app.');
     const input = Object.assign(document.createElement('input'), { type: 'password', autocomplete: 'off', spellcheck: false, placeholder: 'Bot token', required: true });
     const save = Object.assign(document.createElement('button'), { type: 'submit', className: 'small', textContent: 'Save token' });
     const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: 'Cancel', onclick: () => { delete $('bots').dataset.drawn; render(); } });
@@ -569,11 +598,17 @@ function discordAppBox(card, b) {
     add(box, 'button', 'quiet small', 'Give it its own Discord app').onclick = askToken;
   } else {
     add(box, 'p', 'job', a.status === 'ok' ? `Its own Discord app: ${a.name}.` : `Its own Discord app, ${a.name}, has stopped working: Discord no longer accepts its token. You were told by direct message once. Paste a new token to fix it.`);
-    if (a.public) add(box, 'p', 'job', 'Warning: this app is public, so anyone could add it to their server. archie answers only you. Turn off Public Bot in the developer portal.');
+    if (a.public) add(box, 'p', 'job', `Warning: this app is public, so anyone could add it to their server. ${a.permissions?.guests || a.permissions?.joins ? 'Your bot could answer others there too, on your Claude plan' : 'archie answers only you'}. Turn off Public Bot in the developer portal.`);
     if (a.note === 'name_rate_limited') add(box, 'p', 'job', 'Discord only lets an app change its name a few times an hour, so the old name stays for now. It is tried again by itself.');
     if (a.note === 'failed') add(box, 'p', 'job', 'The app’s name or picture couldn’t be set just now. It is tried again by itself.');
-    // Only direct messages from the owner, for now: server channels stay with the shared archie.
-    add(box, 'p', 'job', 'It answers you in direct messages. Servers and channels still go through the shared archie.');
+    add(box, 'p', 'job', `${a.permissions?.guests || a.permissions?.joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.`);
+    add(box, 'p', 'job', 'Permissions. Each is off until you turn it on.');
+    for (const p of PERMISSIONS) {
+      const on = !!a.permissions?.[p.name];
+      for (const text of on ? p.on : p.off) add(box, 'p', 'job', text);
+      const flip = add(box, 'button', 'quiet small', on ? p.stop : p.start);
+      flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/discord-app/permission', { id: a.id, version: a.version, permission: p.name, on: !on }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
+    }
     // Changing the app's profile is the owner's choice: it changes the app's name and picture in Discord, for everyone who sees it.
     const sync = add(box, 'button', 'quiet small', a.sync ? 'Stop setting its name and picture' : `Set the app’s name to “${b.displayName || b.name}”${b.avatar ? ' and its picture' : ''} in Discord`);
     sync.onclick = async () => { sync.disabled = true; try { await call('/api/bots/discord-app/sync', { bot: b.name, on: !a.sync }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { sync.disabled = false; problem(err.code); } };
@@ -581,6 +616,60 @@ function discordAppBox(card, b) {
     add(box, 'button', 'quiet small', 'Back to the shared archie').onclick = async (e) => {
       e.target.disabled = true;
       try { await call('/api/bots/discord-app/remove', { bot: b.name }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { e.target.disabled = false; problem(err.code); }
+    };
+  }
+  card.insertBefore(box, card.querySelector('.who'));
+}
+/** A bot's own Slack app: the person makes it in Slack from a filled-in link and pastes its two tokens here. */
+function slackAppBox(card, b) {
+  const add = (to, tag, className, textContent, more) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
+  const box = Object.assign(document.createElement('div'), { className: 'discord-app' });
+  const a = b.slackApp;
+  const redraw = async () => { delete $('bots').dataset.drawn; await refresh(); };
+  const askTokens = async (button) => {
+    button.disabled = true;
+    let url;
+    try { ({ url } = await call('/api/bots/slack-app/link', { bot: b.name })); } catch (err) { button.disabled = false; return problem(err.code); }
+    const form = Object.assign(document.createElement('form'), { className: 'persona' });
+    if (!a) {
+      const first = add(form, 'p', 'job', '1. ');
+      add(first, 'a', '', 'Make the app in Slack', { href: url, target: '_blank', rel: 'noopener noreferrer' });
+      first.append('. It is filled in already: pick your workspace, press Create, then Install to Workspace.');
+      add(form, 'p', 'job', '2. On its OAuth & Permissions page, copy the Bot User OAuth Token. On Basic Information, under App-Level Tokens, make one with the connections:write scope and copy it.');
+    } else add(form, 'p', 'job', 'Copy the Bot User OAuth Token from the app’s OAuth & Permissions page, and an app-level token with the connections:write scope from Basic Information.');
+    const field = (placeholder) => add(form, 'input', '', '', { type: 'password', autocomplete: 'off', spellcheck: false, required: true, placeholder });
+    const bot = field('Bot token (xoxb-…)');
+    const app = field('App-level token (xapp-…)');
+    const save = add(form, 'button', 'small', 'Save tokens', { type: 'submit' });
+    add(form, 'button', 'quiet small', 'Cancel', { type: 'button', onclick: () => { delete $('bots').dataset.drawn; render(); } });
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      save.disabled = true;
+      try {
+        const done = await call('/api/bots/slack-app', { bot: b.name, botToken: bot.value, appToken: app.value });
+        bot.value = app.value = '';
+        notice(`${b.displayName || b.name} now answers as ${done.appName} on Slack.`, true);
+        await redraw();
+      } catch (err) { save.disabled = false; problem(err.code); }
+    };
+    box.replaceChildren(form);
+    bot.focus();
+  };
+  if (!a) {
+    add(box, 'button', 'quiet small', 'Give it its own Slack app').onclick = (e) => askTokens(e.target);
+  } else {
+    add(box, 'p', 'job', a.status === 'ok' ? `Its own Slack app: ${a.name}.` : `Its own Slack app, ${a.name}, has stopped working: Slack no longer accepts its tokens. Paste new tokens to fix it.`);
+    const on = !!a.permissions?.channels;
+    add(box, 'p', 'job', on
+      ? 'It answers only you: in direct messages, and in a channel when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it also reads what others wrote there before you mention it, and that can influence it.'
+      : 'It answers only you, and only in direct messages. You can let it also answer you in channels when you mention it there. Everyone in the channel could then read its answers, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it would also read what others wrote there before you mention it, and that can influence it.');
+    if (on) add(box, 'p', 'job', 'Once, in the app’s settings in Slack: add the scope app_mentions:read under OAuth & Permissions and the bot event app_mention under Event Subscriptions, then reinstall it. If Slack gives you a new bot token, choose New tokens here. Then invite it to a channel.');
+    const flip = add(box, 'button', 'quiet small', on ? 'Only answer in direct messages' : 'Let it answer you in channels');
+    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/slack-app/permission', { id: a.id, version: a.version, permission: 'channels', on: !on }); await redraw(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
+    add(box, 'button', 'quiet small', 'New tokens').onclick = (e) => askTokens(e.target);
+    add(box, 'button', 'quiet small', 'Back to the shared archie').onclick = async (e) => {
+      e.target.disabled = true;
+      try { await call('/api/bots/slack-app/remove', { bot: b.name }); await redraw(); } catch (err) { e.target.disabled = false; problem(err.code); }
     };
   }
   card.insertBefore(box, card.querySelector('.who'));
@@ -725,7 +814,7 @@ function renderHome() {
     }
     if (!b.ready && machine === 'ready') add(card, 'button', 'small', `Finish ${b.name}`).onclick = () => makeBot(b);
     if (b.ready) add(card, 'button', 'quiet small', 'Edit name, look and personality').onclick = (e) => { e.target.remove(); editBot(card, b); };
-    if (b.ready) discordAppBox(card, b);
+    if (b.ready) { discordAppBox(card, b); slackAppBox(card, b); }
     add(card, 'div', 'who', '').innerHTML = b.ready ? figure : figures.asleep;
     return card;
   }));

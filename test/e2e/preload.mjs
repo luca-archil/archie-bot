@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import tls from 'node:tls';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 
 // The two addresses come in the preload's own URL (?providers=&archil=), because the gateway's environment is an allowlist
@@ -30,7 +31,9 @@ globalThis.fetch = (input, init) => {
 const PAGE = { host: 'news.example.com', address: '93.184.216.34', family: 4 };
 // A person's outside tool (the tool relay's upstream): a public-looking name that really goes to the stand-in, with the method and body kept.
 const TOOL = { host: 'tools.example.com', address: '93.184.216.35', family: 4 };
-const standIn = (name) => [PAGE, TOOL].find((h) => h.host === name.replace(/\.$/, ''));
+// The same stand-in under the address of a tool the relay may use.
+const LINEAR = { ...TOOL, host: 'mcp.linear.app' };
+const standIn = (name) => [PAGE, TOOL, LINEAR].find((h) => h.host === name.replace(/\.$/, ''));
 const { lookup } = dns;
 dns.lookup = async (name, options) => {
   const h = standIn(name);
@@ -42,6 +45,10 @@ https.request = (url, options, done) => {
   if (!(url instanceof URL) || !standIn(url.hostname)) return request(url, options, done);
   return http.request(`${providers}/${url.hostname}${url.pathname}${url.search}`, { method: options.method, headers: options.headers, signal: options.signal }, done);
 };
+
+// A bot's own Slack app listens on an address that Slack gives it, wss://<name>.slack.com. The stand-in's has the port it listens on.
+const secure = tls.connect;
+tls.connect = (options, ...rest) => (String(options?.host).endsWith('.slack.com') ? net.connect({ host: '127.0.0.1', port: options.port }) : secure(options, ...rest));
 
 // The SDK has its addresses built in. If a later version keeps them elsewhere, the guard below stops it.
 registerHooks({

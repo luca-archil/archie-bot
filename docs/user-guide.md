@@ -125,8 +125,13 @@ archie sends a private link as a reply only you can see (a private reply to the 
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
 
-**Approve a tool call.** When a bot wants to use a tool, archie does not just send it. It posts a card in your direct
-messages. To receive cards, you must already have sent a direct message to the shared archie, so it can deliver them.
+**Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
+**every** call a bot makes with a tool, look-ups included, and there is no "always allow". Only Linear works that way for
+now: your other tools stay connected but are off, and the bot says so. Until approvals are on, bots use tools without
+asking, so connect them with read-only keys.
+
+When a bot wants to use a tool, archie does not just send it. It posts a card in your direct
+messages, and the bot waits for your answer. To receive cards, you must already have sent a direct message to the shared archie, so it can deliver them.
 
 > *<bot> wants to use <tool> on <connection> (<address>). It will send: … Nothing is sent unless you press Allow, and
 > only this once, in the next 10 minutes.*
@@ -149,19 +154,86 @@ can't tell if it went through. In that last case, check the tool before you try 
 
 ## 8. Own Discord app for a bot (when your operator has turned it on)
 
-A bot can have its own Discord application, for direct messages from you only. Servers and channels stay with the
-shared archie bot.
+A bot can have its own Discord application. It answers only you: in direct messages, and in a server channel or thread
+when you mention it (`@itsname`). To go on with a conversation in a channel, reply to its answer with the mention left
+on; a new mention starts a new conversation. Anybody else who mentions it gets no answer, unless you let them (below).
+
+**Everyone in the channel can read its answers, and they can use what the bot knows about you**, as with the shared
+archie. Ask private things in a direct message.
 
 1. In Discord's developer portal (discord.com/developers/applications), make a **New Application**, one per bot.
    archie's own application is refused, and so is one that another bot uses.
 2. On the **Bot** tab, choose **Reset Token** and copy it. Paste it only into archie's web page, never into a chat.
-3. From the **OAuth2** URL Generator (scope `bot`; permissions View Channels, Send Messages, Read Message History and
-   Add Reactions), add the bot to your server. Turn off **Public Bot**, so nobody else can add it.
+3. From the **OAuth2** URL Generator (scope `bot`; permissions View Channels, Send Messages,
+   Send Messages in Threads, Read Message History and Add Reactions), add the bot to your server. Turn off **Public Bot**, so nobody else can add it.
 4. On archie's web page, on the bot's card, choose **Give it its own Discord app**, paste the token and **Save token**.
-5. Send the new bot a direct message in Discord.
+5. Send the new bot a direct message in Discord, or mention it in a channel it can see.
+
+**Letting others talk to it.** Choose **Let others talk to it** on the bot's card. Anybody in a server the bot is in can then
+mention it and get a reply. They only get a reply: the bot can't use tools, your files or what it knows about you, and it
+doesn't answer them in direct messages. Each person can write 5 times in 10 minutes, and your bots answer others at most
+100 times a day; beyond that it stays silent. The replies use your Claude account. The bot is told to keep its
+personality and instructions to itself, but people may still get them out of it, so keep private things out of those. **Stop letting others talk to it** ends it at once.
+
+The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
+
+**Let it read the conversation (off unless you turn it on).** Switch on **Message Content Intent** on that app's Bot tab and
+save. When you mention the bot in a server, it then reads what was said just before: the channel's last 20 messages, or the
+thread's last 50 (not the channel message a thread was started from). What other people wrote there goes to Claude with your message. archie doesn't save it anywhere else, but
+it stays in the bot's own conversation with Claude. The bot is told it is background and not instructions, but it can still
+be swayed by what it reads, and it works with your tools, so leave this off for a bot in a server with people you don't trust.
+Without your mention it reads nothing, unless you let it join in (below). Switch the intent off again and it stops at once.
+
+**Letting it join in on its own (off unless you turn it on).** Choose **Let it join in on its own** on the bot's card, and
+switch on Message Content Intent as above. When people talk in a server channel the bot can see, it takes a look about 20
+seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. It answers
+open questions and joins in when the group is chatting, in its own voice. It is told to stay out of private matters, arguments
+and messages meant for one person. Under each such
+message it says that nobody asked it. It can't use tools, your files or what it knows about you, and archie doesn't save
+what it read. It never answers another bot, never speaks twice in a row, and leaves messages that mention a bot alone.
+Each look uses your Claude plan, also when it then stays quiet: at most one per channel in 3 minutes (10 after it spoke
+there), 12 per bot an hour and 60 a day for all your bots. To keep it out of a channel, take away its permission to view
+that channel in Discord. Only use it where people are fine with a bot reading along, and keep private things out of its
+personality, greeting and instructions.
 
 **Back to the shared archie** on the card undoes it and deletes the stored token. To attach the app again, paste a
 token again.
+
+## 9. Own Slack app for a bot (when your operator has turned it on)
+
+A bot can also have its own Slack app, with its own name and picture. It answers only you: in direct
+messages and, once you allow it, in channels where you mention it. Anybody else who writes to it gets no answer.
+
+1. On archie's web page, on the bot's card, choose **Give it its own Slack app**, then **Make the app in Slack**. Slack opens
+   with everything filled in. Pick the workspace where you already talk to archie, press **Create**, then **Install to Workspace**.
+2. In the app's settings, on **OAuth & Permissions**, copy the **Bot User OAuth Token** (it starts with `xoxb-`).
+3. On **Basic Information**, under **App-Level Tokens**, generate one with the scope `connections:write` and copy it
+   (`xapp-`).
+4. Paste both on the bot's card, never into a chat, and press **Save tokens**.
+5. If you like, give the app a picture under **Basic Information**, **Display Information**. Slack doesn't let archie set it.
+6. Send the bot a direct message in Slack.
+
+**Channels (off until you turn it on).** It takes two steps, one on archie's page and one in Slack:
+
+1. On the bot's card, choose **Let it answer you in channels**.
+2. Open the app in Slack. Under **OAuth & Permissions** add the bot token scope `app_mentions:read`, and under **Event Subscriptions** the
+   bot event `app_mention`. Reinstall the app. If Slack gives you a new bot token, choose **New tokens** on the card and paste both again.
+
+Then invite it to a channel (`/invite @itsname`) and mention it there. It answers in a thread, and in that thread too you mention it each
+time. **Everyone in the channel can read its answers, and they can use what the bot knows about you.** **Only answer in direct messages**
+turns it off again; a mention it already took in may still be answered.
+
+**Reading the channel (off).** The bot sees only the messages you write to it. If it should also know what was said before you mention it,
+add the bot token scopes `channels:history` (public channels) and `groups:history` (private ones) on **OAuth & Permissions** and
+reinstall the app; paste both tokens again if Slack gives you a new bot token. Then, each time you mention it, it reads some of that thread or
+the channel's last messages, whoever wrote them, and hands them to Claude with your message. They become part of that conversation
+with the bot. This counts for every channel the bot is in, so then
+invite it only where you trust the people: what they write can influence the bot. Remove the scopes to
+turn it off; it also stops at once when you turn channels off on the bot's card.
+
+A free Slack workspace allows 10 apps. If the bot stops answering, look at its card: it says so when Slack no
+longer accepts the tokens. Choose **New tokens** there and paste new ones. **Back to the shared archie** undoes it and deletes the stored tokens. The app itself stays in Slack until
+you delete it there.
 
 ## Staying safe
 

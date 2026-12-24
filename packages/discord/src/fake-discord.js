@@ -45,7 +45,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
 
   const fake = {
     appId, self, botToken, publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
-    reactions: [], profiles: [], isPublic: false, nameLimit: false, messages, calls, channels, commands, sessions, seen, sign, dmOf,
+    reactions: [], profiles: [], isPublic: false, flags: 0, history: new Map(), // history: channel -> its messages as Discord has them, oldest first
+    nameLimit: false, messages, calls, channels, commands, sessions, seen, sign, dmOf,
     /** What only that person sees after a command or press: `request` as command() or press() made it. */
     answerTo: (request) => answers.get(JSON.parse(request.body).token)?.content ?? null,
     texts: (channel) => messages.filter((m) => m.channel === channel).map((m) => m.text),
@@ -115,7 +116,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       if (init.headers.authorization !== `Bot ${botToken}`) return no(0, 401);
       if (busy > 0) { busy--; return answer({ retry_after: 0, global: false }, 429); }
       if (path === '/users/@me' && init.method === 'GET') return answer({ id: self, username: 'fake-bot', bot: true });
-      if (path === '/applications/@me') return answer({ id: appId, name: 'Fake app', bot_public: fake.isPublic });
+      if (path === '/applications/@me') return answer({ id: appId, name: 'Fake app', bot_public: fake.isPublic, flags: fake.flags });
       if (path === '/users/@me' && init.method === 'PATCH') {
         if (body.username && fake.nameLimit) return answer({ retry_after: 3600, global: false }, 429);
         fake.profiles.push({ username: body.username, avatar: body.avatar });
@@ -124,6 +125,13 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       if (path === '/gateway/bot') return answer({ url: fake.url, shards: 1 });
       if (path === '/users/@me/channels') return answer({ id: dmOf(body.recipient_id), type: 1 });
       if (path === `/applications/${appId}/commands`) { commands.set(body.name, body); return answer({ id: '1', ...body }); }
+      const past = /^\/channels\/(\d+)\/messages\?(?:before=(\d+)&)?limit=(\d+)$/.exec(path);
+      if (past && init.method === 'GET') {
+        if (!channels.has(past[1])) return no(10003, 404);
+        const reads = fake.flags & ((1 << 18) | (1 << 19));
+        const seenBy = (m) => (reads || m.author.id === self || m.mentions?.some((u) => u.id === self) ? m : { ...m, content: '' });
+        return answer((fake.history.get(past[1]) ?? []).filter((m) => !past[2] || BigInt(m.id) < BigInt(past[2])).slice(-Number(past[3])).reverse().map(seenBy));
+      }
       const typing = /^\/channels\/(\d+)\/typing$/.exec(path);
       if (typing) { if (!channels.has(typing[1])) return no(10003, 404); fake.typing.push({ channel: typing[1], at: Date.now() }); return new Response(null, { status: 204 }); }
       const hook = /^\/webhooks\/(\d+)\/(\w+)(\/messages\/@original)?$/.exec(path);

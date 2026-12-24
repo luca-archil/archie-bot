@@ -4,6 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { validPoolSize } from '@archie/db';
 import { HostingRefusal } from './hosting-reason.js';
+import { FILE_SECRETS, usedFile, vaultKeyBytes } from './secrets-file.js';
+
+export { vaultKeyBytes };
 
 const LIVE_NAMES = Object.freeze({
   data: 'archie-data', backups: 'archie-backups', keeperDisk: 'archie-keeper', database: 'archie-db',
@@ -12,13 +15,15 @@ const LIVE_NAMES = Object.freeze({
 // The plain settings a release file carries (deploy/live-settings.js): never secrets, never people lists.
 export const SETTING_NAMES = Object.freeze([
   'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SEPARATE_USERS', 'ARCHIE_OWN_APPS',
+  'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SEPARATE_USERS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB',
 ]);
 const SERVICE_ENV = new Set([
   'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SETTINGS', 'ARCHIE_OWN_APPS',
+  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SETTINGS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB',
 ]);
+/** The size of the machine the service has to itself, in MiB (apps/web/src/avatar.js: without a cgroup limit to read, pictures are taken only when it is named and true). A size in GB or bytes is refused. */
+export const validMachineSize = (value) => /^[1-9]\d{3,5}$/.test(value);
 // Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
 // may already use this archie: the plan shows the list, so approving it is approving who gets tools.
 const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
@@ -31,11 +36,12 @@ export function toolsPeopleProblem(env) {
   const allowed = new Set(peopleOf(env.ARCHIE_ALLOWED_PEOPLE).filter((p) => PERSON.test(p)));
   return !tools.every((p) => PERSON.test(p) && allowed.has(p)) || new Set(tools).size !== tools.length;
 }
-// The sandbox images that passed the hard gate. The first is the newest (gate run d0e4e7847a3fe671, on the host source
-// after 257da75; notes/plan/gate-257da75-d0e4.md); the older one (security run 2) stays so that settings for a rollback
-// are still accepted. Bots run on one of these only, and both image variables must be the same one; another image needs
-// a new gate run and a reviewed line here.
+// The sandbox images that passed the hard gate. The first is the newest (gate run 876f8088a99a32ed, on main c7e64c7;
+// notes/plan/gate-c7e64c7-876f.md); the older ones (gate run d0e4e7847a3fe671 and security run 2) stay so that settings
+// for a rollback are still accepted. Bots run on one of these only, and both image variables must be the same one;
+// another image needs a new gate run and a reviewed line here.
 export const GATE_PASSED_IMAGE_IDS = Object.freeze([
+  '32513215304fed2f1ea4855605c22db5e168cce81df4c6a467e6a96e7ca9de6c',
   '521871a2339c050c85b6fc95cd1bdc3105fafa11d2a990c8cd485d5ee06c9f3d',
   '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109',
 ]);
@@ -148,6 +154,7 @@ export function requireRelease1Return(state, source) {
     || state.discordKey !== undefined || state.keylessLaunch !== undefined || state.loginSwitch !== undefined) {
     throw new HostingRefusal('PENDING_OPERATION', {}, 'The record does not hold the one stopped update that this action takes back');
   }
+  if (state.secretsFile) throw new HostingRefusal('SECRETS_LABEL', {}, 'Release 1 does not know the secrets file');
   requireReadsFloor(state);
   // Release 1 goes by the lists in the environment, so a list recorded for whatever image rules it out.
   if (state.peopleList !== undefined) throw new HostingRefusal('PEOPLE_FLOOR', {}, 'Release 1 does not go by the list of people in the database');
@@ -194,6 +201,35 @@ export function liveSecretProblem(secrets, cfg, asked) {
   if (new Set(values).size !== values.length || values.some((v) => v === cfg.sealKey || v === cfg.backupKey)) return 'SECRET_REUSED';
   return null;
 }
+/** The same for the one value of a `secret` step. What the others are is not known here, so it can't be compared with them. */
+export function oneSecretProblem(secrets, cfg, name) {
+  const value = object(secrets) ? secrets[name] : undefined;
+  if (!FILE_SECRETS.includes(name) || typeof value !== 'string' || !SECRET_SHAPES[name].test(value)) return name;
+  if (value.replace(/^key-/, '') === cfg.apiKey.replace(/^key-/, '') || value === cfg.sealKey || value === cfg.backupKey) return name;
+  return null;
+}
+/**
+ * state.secretsFile: what the recorded start command names, a secrets file or none, and in which write (secretsUse).
+ * state.secretsChange: a step that changes it was started and not finished, so the service may run with the one or the other
+ * ({ from, to, at }: null for nothing named).
+ * Refuses what would start archie again as long as that is not known.
+ */
+export function requireSecretsSettled(state) {
+  if (state.secretsChange) throw new HostingRefusal('PENDING_OPERATION', {}, 'A change of the secrets file is not finished: run secret, secrets or secrets-file-off again, or clear-pending');
+}
+/** name: the secret to change, or undefined for secrets-file-off. */
+export function requireSecretStep(state, cfg, name) {
+  if (cfg.healthOnly || !state.configured || state.pending || state.replacementImage || state.loginSwitch || keyHeld(state) || state.discordKey?.state === 'started') {
+    throw new HostingRefusal('PENDING_OPERATION', {}, 'A secret changes only on a configured service with nothing else in progress');
+  }
+  if (name === undefined) {
+    if (!usedFile(state.secretsFile) && !state.secretsChange) throw new Error('No secrets file is in use');
+    return;
+  }
+  if (!FILE_SECRETS.includes(name) || (DISCORD_SECRETS.includes(name) && !discordOn(cfg))) throw new Error(`Use secret <${FILE_SECRETS.join('|')}>`);
+  // The full form may have arrived, and the values in the file would then take the place of newer ones.
+  if (state.secretsChange && !usedFile(state.secretsChange.to)) throw new HostingRefusal('PENDING_OPERATION', {}, 'The service may have no secrets file any more: run secrets or secrets-file-off again');
+}
 /** True when the service's secrets are typed in the Archil console, not carried in these settings: live with bots. */
 export const consoleHeld = (cfg) => cfg.mode === 'live' && !cfg.healthOnly;
 /**
@@ -237,6 +273,7 @@ export function parseHostingSettings(raw) {
         // The isolation and slack-coloc probes (deploy/probe-*.js) run on a test rehearsal only; live never accepts it.
         || (cfg.env?.ARCHIE_PROBE !== undefined && (cfg.mode !== 'test' || !['isolation', 'slack-coloc'].includes(cfg.env.ARCHIE_PROBE) || cfg.healthOnly))
         || (cfg.env.ARCHIE_DB_POOL_MAX !== undefined && !validPoolSize(cfg.env.ARCHIE_DB_POOL_MAX))
+        || (cfg.env.ARCHIE_MACHINE_MB !== undefined && !validMachineSize(cfg.env.ARCHIE_MACHINE_MB))
         // ARCHIE_SETTINGS=env tells a test rehearsal to take its settings from the environment, not the image's file: never live.
         || (cfg.env?.ARCHIE_SETTINGS !== undefined && (cfg.mode !== 'test' || cfg.env.ARCHIE_SETTINGS !== 'env'))
         || toolsPeopleProblem(cfg.env) || discordSettingsProblem(cfg.env)
@@ -376,12 +413,6 @@ function sealKeyBytes(text) {
   return typeof text === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(text) && Buffer.from(text, 'base64').length === 32;
 }
 
-/** The 32 bytes of ARCHIE_VAULT_KEY, read as the vault reads it (apps/web/src/vault.js), or null if it isn't 32. */
-export function vaultKeyBytes(text) {
-  const raw = typeof text === 'string' ? Buffer.from(text, 'base64') : Buffer.alloc(0);
-  return raw.length === 32 ? raw : null;
-}
-
 /**
  * The key that seals and opens database dumps: backupKey when set. Live holds ARCHIE_VAULT_KEY only in the Archil
  * console, so it needs backupKey; a test rehearsal may still use the ARCHIE_VAULT_KEY from its settings.
@@ -413,29 +444,34 @@ export function requirePeopleFloor(state) {
   }
 }
 
-/** Who may change the list, with the workspace and the app they do it in: the release's own. Discord has no workspace. */
-function peopleTarget(cfg) {
+/**
+ * Who may change the list, with the workspace and the app they do it in: the release's own. Discord has no workspace.
+ * cfg: the whole settings, the release file's names included (serviceEnv leaves those out). Undefined when they name none that is whole.
+ */
+export function peopleTarget(cfg) {
   const { SLACK_TEAM_ID, SLACK_APP_ID, DISCORD_APP_ID } = cfg.env ?? {};
   const target = !cfg.peopleOwner ? {} : cfg.peopleOwner.startsWith('slack:')
     ? { owner: cfg.peopleOwner, workspace: SLACK_TEAM_ID, app: SLACK_APP_ID } : { owner: cfg.peopleOwner, workspace: '', app: DISCORD_APP_ID };
-  if (!parsePeople(['people', '0'.repeat(64), target.owner, target.workspace, target.app].join(':'))) {
-    throw new HostingRefusal('PEOPLE_OWNER', {}, 'The settings must name the owner of the list of people, and the release their workspace and app');
-  }
-  return target;
+  return parsePeople(['people', '0'.repeat(64), target.owner, target.workspace, target.app].join(':')) ? target : undefined;
 }
 
-/** An update keeps the list as it is recorded: another owner, workspace or app is never taken over silently, only by the people action. */
-export function requirePeopleKept(state, cfg) {
+/** What create, update and the like get from the settings: only the service's own environment, and apart from it whom the list is for. */
+export const deploymentOptions = (cfg) => ({ ...cfg, env: serviceEnv(cfg), people: peopleTarget(cfg) });
+
+/**
+ * Once recorded, the list keeps its owner, workspace and app, in every action. A start sent for the owner before could otherwise arrive
+ * after the new one's and give the list back (the same restore id, so nothing tells which is newer). target: peopleTarget(cfg).
+ */
+export function requirePeopleKept(state, target) {
   if (state.peopleList === undefined) return;
-  const target = peopleTarget(cfg);
-  if (Object.entries(target).some(([name, value]) => state.peopleList[name] !== value)) {
+  if (!target || ['owner', 'workspace', 'app'].some((name) => state.peopleList[name] !== target[name])) {
     throw new HostingRefusal('PEOPLE_OWNER', {}, 'The list of people is recorded with another owner, workspace or app');
   }
 }
 
 /**
- * The people action: the accepted image starts again, now going by the list in the database, or with another owner. Nothing else may be
- * open, and it must be the very release that these settings name. Returns whom the list will be for.
+ * The people action: the accepted image starts again, now going by the list in the database; run again, it is the same start. Nothing
+ * else may be open, and it must be the very release that these settings name. Returns whom the list is for.
  */
 export function requirePeopleStep(state, cfg) {
   if (!state.configured || state.pending || state.replacementImage || state.loginSwitch || state.discordKey?.state === 'started') {
@@ -447,7 +483,10 @@ export function requirePeopleStep(state, cfg) {
   requirePeopleFloor(state);
   requireReadsFloor(state);
   if (fallbackLogins(state) !== 'program') throw new HostingRefusal('LOGIN_FLOOR', {}, 'The recorded image has no database login per program');
-  return peopleTarget(cfg);
+  const target = peopleTarget(cfg);
+  if (!target) throw new HostingRefusal('PEOPLE_OWNER', {}, 'The settings must name the owner of the list of people, and the release their workspace and app');
+  requirePeopleKept(state, target);
+  return target;
 }
 
 /**
@@ -511,8 +550,10 @@ function imageBefore(state, cfg) {
  */
 export const takesSwitchBack = (state) => state.loginSwitch !== undefined && Boolean(state.replacementImage);
 
-export function hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt }) {
-  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return', 'people'].includes(action)) throw new Error('Unknown hosting action');
+export function hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt, secret }) {
+  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return', 'secret', 'secrets-file-off', 'people'].includes(action)) throw new Error('Unknown hosting action');
+  if (['secret', 'secrets-file-off'].includes(action)) requireSecretStep(state, cfg, action === 'secret' ? String(secret) : undefined);
+  if (['update', 'release-1-return', 'people'].includes(action)) requireSecretsSettled(state);
   if (['secrets', 'discord-key'].includes(action) && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
     throw new Error('Secrets go only to a configured live service with no update in progress');
   }
@@ -532,7 +573,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
     requireRelease1Return(state, cfg.source);
     returnWrittenAt(writtenAt);
   }
-  if (action === 'update') requirePeopleKept(state, cfg);
+  if (action === 'update') requirePeopleKept(state, peopleTarget(cfg));
   const people = action === 'people' ? requirePeopleStep(state, cfg) : undefined;
   if (action === 'adopt' && (!['app', 'keeper'].includes(state.pending) || 'install' in state || 'installSent' in state)) {
     throw new Error('Adopt only takes a pending service marker from a record that predates the install mark');
@@ -542,11 +583,13 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
   const pendingImage = action === 'clear-pending' && !state.pending && state.entries?.replacementImage;
   // Or it finishes ending the logins of a failed first switch, and nothing else.
   const pendingLogins = action === 'clear-pending' && !state.pending && !pendingImage && state.loginSwitch !== undefined;
+  // Or it gives up a change of the secrets file that Archil never answered (archil.js giveUpSecretsChange).
+  const givenUp = action === 'clear-pending' && !state.pending && !pendingImage && !pendingLogins && state.secretsChange;
   // An update that finds a first switch unfinished takes it back (archil.js update).
   const takenBack = action === 'update' && takesSwitchBack(state);
   const ending = state.loginSwitch && `the database logins and sessions of attempt ${state.loginSwitch.attempt} are ended in recorded database ${state.entries?.database?.id ?? state.database}, and a role that blocks its late start is made there`;
-  if (action === 'clear-pending' && !pendingImage && !pendingLogins && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
-  if (action === 'clear-pending' && !pendingImage && !pendingLogins && !(state.install?.slot === state.pending && state.install.sent === false && !state.installSent)) {
+  if (action === 'clear-pending' && !pendingImage && !pendingLogins && !givenUp && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
+  if (action === 'clear-pending' && !pendingImage && !pendingLogins && !givenUp && !(state.install?.slot === state.pending && state.install.sent === false && !state.installSent)) {
     throw new Error('The install request may have been sent; its marker cannot be cleared');
   }
   if (action === 'restore' && !/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(backup ?? '')) {
@@ -592,13 +635,25 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
     ...(action === 'discord-key' ? {
       discordKey: `opens own Discord apps on recorded image ${state.image}; ${state.discordKey ? 'this step was started before and is sent again; refused unless the running start proves that it already has a key, or, without one, is the one in isolationPass' : 'refused if the data disk already has a Discord token file, and unless the running start is still the one in isolationPass'}; it is recorded as set only when a new start proves that web and worker have the key, the gateway does not, and its database logins have exactly their rights; once it starts there is NO WAY BACK: a failure or a lost answer is fixed by running it again or by a newer release, never by an older image`,
     } : {}),
+    ...(action === 'secret' ? {
+      secret: `change ${secret} only: typed at one hidden prompt after this plan, sealed so that only archie can open it, and written as a new file on recorded data disk ${state.entries?.data?.id ?? state.data}; then recorded image ${state.image} starts again with that file named in its command, and no environment is sent. If no start says that it uses the file, archie starts again with ${usedFile(state.secretsFile) ? `the file before it (${state.secretsFile.slice(0, 16)})` : 'no file, as now'}`,
+    } : {}),
+    ...(action === 'secret' && state.secretsChange ? {
+      unfinishedSecret: `an earlier secret step stopped before it was known whether file ${usedFile(state.secretsChange.to)?.slice(0, 16)} is used. If the running start uses it, it is kept and this value is added to it; if the service does not name it, this step refuses: that change may still arrive, and only clear-pending gives it up`,
+    } : {}),
+    ...(action === 'secrets-file-off' ? {
+      secretsFileOff: `starts recorded image ${state.image} again without the secrets file ${(usedFile(state.secretsFile) ?? usedFile(state.secretsChange?.to) ?? 'none').slice(0, 16)}: EVERY VALUE CHANGED WITH secret GOES BACK TO THE ONE TYPED BEFORE IT IN THE FULL FORM, which may be revoked by now. Sends no environment; the file stays on the disk`,
+    } : {}),
+    ...(['secrets', 'discord-key', 'discord-key-remove'].includes(action) && usedFile(state.secretsFile) ? {
+      secretsFile: 'the values typed now replace the ones in the secrets file: the service starts without that file, so type each value as it is NOW',
+    } : {}),
     // What the two who approve this plan are asked to look at (Red Team, Dec 22): it is part of the fingerprint they confirm.
     ...(action === 'discord-key' && state.discordKey?.state !== 'set' && state.livePass ? {
       isolationPass: { review: 'BOTH APPROVERS REVIEW THIS PASS. The running start\'s launcher found its three programs apart and without the key, and the database showed their logins with exactly their rights. Any restart makes it worthless: run isolation-check and plan again. A restart in the moment between the last look and Archil\'s handling of the update cannot be seen: the new start then checks its own programs before it uses the key', ...state.livePass },
     } : {}),
     ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
     ...(people ? {
-      peopleList: `starts recorded image ${state.image} again with ${state.peopleList ? 'the list of people as below' : 'who may use archie taken from the list in the database, no longer from the environment'}. Only ${people.owner}${people.workspace ? ` in workspace ${people.workspace}` : ''}, through app ${people.app}, can change the list${state.peopleList && state.peopleList.owner !== people.owner ? ` (IT WAS ${state.peopleList.owner})` : ''}. NO WAY BACK: this is recorded before the start is sent, and from then on no image that goes by the environment starts, also if this start fails. Then archie may be down until this action is run again or another image that knows the list is released`,
+      peopleList: `starts recorded image ${state.image} again with ${state.peopleList ? 'the same list of people' : 'who may use archie taken from the list in the database, no longer from the environment'}. Only ${people.owner}${people.workspace ? ` in workspace ${people.workspace}` : ''}, through app ${people.app}, can change the list. NO WAY BACK, and THE OWNER CANNOT BE CHANGED AFTERWARDS: this is recorded before the start is sent, and from then on no image that goes by the environment starts, also if this start fails. Then archie may be down until this action is run again or another image that knows the list is released`,
     } : {}),
     ...(action === 'update' && !takenBack && (state.peopleList || cfg.peopleOwner !== undefined) ? {
       peopleList: state.peopleList ? `stays on, and only ${state.peopleList.owner} can change it` : 'STAYS OFF: this update goes by the lists in the environment; the people action switches the list on afterwards',
@@ -621,6 +676,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
     ...(pendingImage ? {
       clear: `drop pending image ${pendingImage.id} (source ${pendingImage.source}) from the record only if the recorded app service runs recorded image ${state.entries.image?.id}; it stays retained, never deleted; ${state.loginSwitch ? `before that, ${ending}, and nothing is dropped unless that is confirmed; no other change` : 'changes nothing'} on Archil`,
     } : pendingLogins ? { clear: `${ending}, and nothing else` }
+      : givenUp ? { clear: `give up the change of the secrets file sent at ${givenUp.at}, which Archil never answered, only if the service still does not show it 15 minutes later; changes nothing on Archil. THIS ASSUMES THAT ARCHIL WILL NOT CARRY IT OUT ANY MORE, which nothing can prove: if it still does, archie starts with ${usedFile(givenUp.to) ? `file ${usedFile(givenUp.to).slice(0, 16)}` : 'the values typed in that form'} in place of anything newer. Ask Archil first if you can` }
       : action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: 'not sent: the guard refused before the request' } : {}),
   };
   // Bind to all settings, including credentials and the exact journal. Only

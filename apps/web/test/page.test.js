@@ -27,9 +27,9 @@ async function open(answers, browser = new Set()) {
   let n = 0;
   let giveUp = () => {};
   const AbortSignal = { timeout: () => ({ ended: new Promise((_, no) => { giveUp = () => no(new Error('timed out')); }) }) };
-  const fetch = async (path, { signal } = {}) => {
+  const fetch = async (path, { signal, body: sent } = {}) => {
     signal?.ended.catch(() => {}); // only the wait that is raced below may fail
-    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await answers.other?.(path) ?? {};
+    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await answers.other?.(path, sent && JSON.parse(sent)) ?? {};
     return { ok: status === 200, status, json: async () => body };
   };
   const on = {};
@@ -685,4 +685,80 @@ test('the owner sees the change and the list after signing in for it, and it cou
   await link.$('connect').onclick();
   assert.deepEqual(asked, ['/api/people/start']);
   assert.match(link.$('welcome-text').textContent, /expired or was already used/);
+});
+
+test('others may talk to a bot only after the owner presses for it, and the card says what they get and can find out', async () => {
+  const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok' };
+  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, discordApp: { ...app } }] }); return s; };
+  const asked = [];
+  const page = await open({ state, other: (path, body) => { if (path === '/api/bots/discord-app/permission') { asked.push([path, body]); app.permissions = { [body.permission]: body.on }; } return {}; } });
+  await settle();
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (text) => all(page.$('bots')).find((el) => el.textContent === text);
+  assert.match(textOf(page.$('bots')), /It answers only you/);
+  assert.match(textOf(page.$('bots')), /people may still get them out of it, so take private things out/);
+  await button('Let others talk to it').onclick();
+  await settle();
+  assert.deepEqual(asked, [['/api/bots/discord-app/permission', { id: 'b1', version: 7, permission: 'guests', on: true }]]);
+  assert.match(textOf(page.$('bots')), /They only get a reply/);
+  await button('Stop letting others talk to it').onclick();
+  assert.deepEqual(asked[1], ['/api/bots/discord-app/permission', { id: 'b1', version: 7, permission: 'guests', on: false }]);
+});
+
+test('a bot joins in on its own only after the owner presses for it, and the card says what it reads and costs', async () => {
+  const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', public: true };
+  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, discordApp: { ...app } }] }); return s; };
+  const asked = [];
+  const page = await open({ state, other: (path, body) => { if (path === '/api/bots/discord-app/permission') { asked.push(body); app.permissions = { [body.permission]: body.on }; } return {}; } });
+  await settle();
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (text) => all(page.$('bots')).find((el) => el.textContent === text);
+  assert.match(textOf(page.$('bots')), /would read the channel’s last 20 messages[^]*at most 60 a day[^]*Message Content Intent/);
+  await button('Let it join in on its own').onclick();
+  await settle();
+  assert.match(textOf(page.$('bots')), /Your bot could answer others there too/);
+  assert.ok(button('Let others talk to it'), 'the other switch is still off');
+  await button('Stop letting it join in').onclick();
+  assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', version: 7, permission: 'joins', on })));
+});
+
+test('a bot gets its own Slack app from a filled-in link and two tokens, and goes back to the shared archie', async () => {
+  let app = null;
+  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, ...(app && { slackApp: app }) }] }); return s; };
+  const asked = [];
+  const page = await open({ state, other: (path, body) => {
+    if (!path.startsWith('/api/bots/slack-app')) return {};
+    asked.push([path, body]);
+    if (path.endsWith('/link')) return { body: { url: 'https://api.slack.com/apps?new_app=1' } };
+    if (path.endsWith('/permission')) { app.permissions = { [body.permission]: body.on }; return {}; }
+    app = path.endsWith('/remove') ? null : { id: 'b1', version: 7, name: 'Owl', status: 'ok', permissions: { channels: false } };
+    return { body: { appName: 'Owl' } };
+  } });
+  await settle();
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const find = (test) => all(page.$('bots')).find(test);
+  const button = (text) => find((el) => el.textContent === text);
+  const give = button('Give it its own Slack app');
+  await give.onclick({ target: give });
+  assert.equal(find((el) => el.textContent === 'Make the app in Slack').href, 'https://api.slack.com/apps?new_app=1');
+  const [bot, token] = [/^Bot token \(xoxb/, /^App-level token/].map((p) => find((el) => p.test(el.placeholder ?? '')));
+  assert.deepEqual([bot.type, token.type], ['password', 'password']);
+  bot.value = 'xoxb-1'; token.value = 'xapp-1';
+  await find((el) => el.onsubmit && all(el).includes(bot)).onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual([bot.value, token.value], ['', '']);
+  assert.match(textOf(page.$('bots')), /Its own Slack app: Owl\./);
+  assert.match(textOf(page.$('bots')), /only in direct messages[^]*Everyone in the channel could then read its answers[^]*channels:history or groups:history in Slack, it would also read what others wrote/);
+  await button('Let it answer you in channels').onclick();
+  await settle();
+  assert.match(textOf(page.$('bots')), /in a channel when you mention it\. Everyone in that channel can read its answers/);
+  await button('Only answer in direct messages').onclick();
+  await settle();
+  assert.ok(button('Let it answer you in channels'));
+  assert.deepEqual(asked.splice(2, 2), [true, false].map((on) => ['/api/bots/slack-app/permission', { id: 'b1', version: 7, permission: 'channels', on }]));
+  const back = button('Back to the shared archie');
+  await back.onclick({ target: back });
+  await settle();
+  assert.deepEqual(asked, [['/api/bots/slack-app/link', { bot: 'owl' }], ['/api/bots/slack-app', { bot: 'owl', botToken: 'xoxb-1', appToken: 'xapp-1' }], ['/api/bots/slack-app/remove', { bot: 'owl' }]]);
+  assert.ok(button('Give it its own Slack app'));
 });

@@ -22,6 +22,9 @@ export const DEFAULT_LIMITS = Object.freeze({
 
 const VERSION_TRIES = 3;
 export const HOOK_PATH = fileURLToPath(new URL('./guard-hook.js', import.meta.url));
+/** How long a Bash command may take when tools ask first: longer than a card waits and than mcpfs does (11 minutes, sandbox/Dockerfile). */
+const ASK_MS = 12 * 60_000;
+
 /** `claude --version`, parsed; null if it can't be run or read. */
 async function claudeVersionOnce(bin, env, timeoutMs) {
   let out = '';
@@ -86,6 +89,7 @@ export async function runClaudeCode({
   homeDir,
   toolsDir = null,
   toolsDown = [],
+  toolsAsk = false,
   event,
   runId = randomUUID(),
   resumeSessionId = null,
@@ -166,7 +170,8 @@ export async function runClaudeCode({
   };
 
   try {
-    await writeLog('event.json', { runId, event, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
+    // Without the channel's earlier messages: they were read for this run only, and are not kept.
+    await writeLog('event.json', { runId, event: { ...event, context: undefined }, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
 
     // The hook fences off the folder that holds the bot disks, except this bot's disk and the profile.
     const hookArgs = ['--home', home, '--fence', path.dirname(real.botDir), '--allow', real.botDir, ...(real.userDir ? ['--allow', real.userDir] : []), '--fence', tools ? path.dirname(tools) : TOOLS_ROOT, ...(tools ? ['--allow', tools] : [])];
@@ -182,6 +187,8 @@ export async function runClaudeCode({
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       DISABLE_AUTOUPDATER: '1',
       ARCHIE_BOT_DIR: real.botDir, // for the `archie` command
+      // A call that waits for the person's OK is one Bash command: it may take as long as the card stays up (10 minutes), and a little.
+      ...(toolsAsk ? { BASH_DEFAULT_TIMEOUT_MS: String(ASK_MS), BASH_MAX_TIMEOUT_MS: String(ASK_MS) } : {}),
       ...apiEnv,
     };
     const version = await claudeVersion(claudeBin, childEnv, versionRetryMs, (tries) => log({ at: now().toISOString(), claudeVersionTries: tries }));
@@ -208,7 +215,7 @@ export async function runClaudeCode({
       '--strict-mcp-config',
       '--disable-slash-commands',
       '--append-system-prompt',
-      await buildAppendedPrompt(scope, { ...real, toolsDir: tools, toolsDown }),
+      await buildAppendedPrompt(scope, { ...real, toolsDir: tools, toolsDown, toolsAsk }),
       // The profile is a working directory so native Read/Grep/Glob reach it; writes to it are denied by
       // Edit rules and the sandbox's denyWrite (and the profile disk should be mounted read-only).
       ...(real.userDir ? ['--add-dir', real.userDir] : []),

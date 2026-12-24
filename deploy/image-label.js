@@ -14,10 +14,13 @@ export const LOGINS_VALUE = 'program-attempt';
 // gateway asks for no more. Own Discord apps' tokens are only ever there with such an image running (archil-plan.js requireDiscordKeyStep).
 export const READS_LABEL = 'org.archie.gateway-reads';
 export const READS_VALUE = 'named-columns';
-// Will be set in the Dockerfile once the programs do it: this image goes by the list of people in the database. One without it goes by the
+// And this: with the list in its start command, the image goes by the list of people in the database. One without it goes by the
 // lists in the environment, where somebody the owner has removed since may still be (archil-plan.js requirePeopleFloor).
 export const PEOPLE_LABEL = 'org.archie.people-list';
 export const PEOPLE_VALUE = 'database';
+// And this: the launcher takes a secrets file (secrets-file.js). Asked for only once one is in use.
+export const SECRETS_LABEL = 'org.archie.secrets-file';
+export const SECRETS_VALUE = 'sealed-1';
 const MANIFESTS = [
   'application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
   'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json',
@@ -56,7 +59,7 @@ export async function readImageSettingsHash(source, options) { return settingsOf
 const settingsOf = ({ [SETTINGS_LABEL]: label }) => (typeof label === 'string' && /^[a-f0-9]{64}$/.test(label) ? label : undefined);
 
 /** Refuse before any write unless the selected image carries exactly the release settings file the plan shows. */
-export async function checkImageSettings(cfg, { people = false, ...options } = {}) {
+export async function checkImageSettings(cfg, options = {}) {
   if (!cfg.releaseSettings || cfg.healthOnly) return;
   const labels = await readImageLabels(cfg.source, options);
   const label = settingsOf(labels);
@@ -65,15 +68,14 @@ export async function checkImageSettings(cfg, { people = false, ...options } = {
       ? 'The selected image carries no release settings label (an image from before the release settings file)'
       : 'The selected image carries another release settings file than the plan\'s');
   }
-  requireFloor(labels, { people });
+  requireFloor(labels, options);
 }
 
-/**
- * Refuse unless the image says that it gives each program its own database login, and that its gateway reads by name only.
- * people: and that it goes by the list of people in the database when its command says so (archil-plan.js peopleLaunch).
- */
-export async function checkImageFloor(source, { people = false, ...options } = {}) { requireFloor(await readImageLabels(source, options), { people }); }
-function requireFloor(labels, { people }) {
+/** Refuse unless the image says that it gives each program its own database login, and that its gateway reads by name only. */
+export async function checkImageFloor(source, options = {}) { requireFloor(await readImageLabels(source, options), options); }
+/** secretsFile: whether the service runs with one now. people: whether its start goes by the list of people in the database (archil-plan.js peopleLaunch). */
+function requireFloor(labels, { secretsFile = false, people = false }) {
+  if (secretsFile && labels[SECRETS_LABEL] !== SECRETS_VALUE) throw new HostingRefusal('SECRETS_LABEL', {}, 'The selected image does not know the secrets file that is in use');
   if (labels[LOGINS_LABEL] !== LOGINS_VALUE) throw new HostingRefusal('LOGINS_MISSING', {}, 'The selected image would run its programs on the admin database login');
   if (labels[READS_LABEL] !== READS_VALUE) throw new HostingRefusal('READS_MISSING', {}, 'The selected image does not say that its gateway reads only named tables and columns');
   if (people && labels[PEOPLE_LABEL] !== PEOPLE_VALUE) throw new HostingRefusal('PEOPLE_MISSING', {}, 'The selected image does not say that it goes by the list of people in the database');

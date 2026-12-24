@@ -5,7 +5,8 @@
 // then runs step 3's mock-API policy test there as the run user, on the production paths: the first bot is the
 // one under test, the second its sibling, and the home disk holds a fake login. It passes only if the test
 // leaves evidence (src/gate.js) that sandboxed Bash worked and every denial was enforced. No real Claude login:
-// the test talks to a local mock Messages API with a dummy key. The recorded sandbox is stopped afterwards. Storage is retained.
+// the test talks to a local mock Messages API with a dummy key. Then bin/check-tools shows, with a made-up grant, that a tool
+// mounts and answers slowly, and that the bots' user can't read the grant. The recorded sandbox is stopped afterwards. Storage is retained.
 //
 // Run by shared-account.mjs, which puts a guard in front of Archil; it refuses to run without one.
 // Exit code 0 = gate passed and its sandbox is inactive.
@@ -13,7 +14,7 @@ import { parseArgs } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import {
-  createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, GUEST, RUN_USER,
+  createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, toolsVerdict, GUEST, RUN_USER,
 } from '../src/index.js';
 import { withMountCheck } from './lib/mount-check.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
@@ -75,8 +76,13 @@ try {
   });
   const { stdout: evidence } = await sh(['cat', EVIDENCE], { quiet: true });
   const verdict = gateVerdict({ exitCode: r.exitCode, evidence, nonce });
-  passed = verdict.passed;
   for (const w of verdict.why) say(`  not passed: ${w}`);
+
+  say('a tool with a run\'s grant (made-up, at a stand-in in the sandbox):');
+  const t = await sh(['/opt/archie/bin/check-tools', nonce], { user: 'root', cwd: '/', timeoutSeconds: 120 });
+  const tools = toolsVerdict({ exitCode: t.exitCode, evidence: t.stdout, nonce });
+  for (const w of tools.why) say(`  not passed: ${w}`);
+  passed = verdict.passed && tools.passed;
 } catch (err) {
   say(`GATE ERROR: ${err.message}`);
 } finally {

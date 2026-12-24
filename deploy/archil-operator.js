@@ -14,6 +14,7 @@ import { deploymentRecord } from './archil.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { createExecFence } from './exec-fence.js';
 import { checkImageSettings } from './image-label.js';
+import { usedFile } from './secrets-file.js';
 
 function flock(fd) {
   return new Promise((resolve, reject) => {
@@ -37,7 +38,7 @@ export async function verifyHostingCheckout(directory = fileURLToPath(new URL('.
   return { root, revision: git(['rev-parse', 'HEAD']) };
 }
 
-export async function runHostingOperation({ action, planOnly, settingsFile, recordFile, backup, writtenAt, confirmed, operate, checkImage = checkImageSettings }) {
+export async function runHostingOperation({ action, planOnly, settingsFile, recordFile, backup, writtenAt, secret, confirmed, operate, checkImage = checkImageSettings }) {
   const { root, revision } = await verifyHostingCheckout();
   const settings = await realpath(settingsFile);
   const journalFolder = await realpath(dirname(recordFile));
@@ -63,7 +64,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       await fence.waitOut();
       if (state.pending || state.replacementImage) throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier operation is not finished');
     } else if (!['status', 'diagnose'].includes(action)) {
-      const plan = hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt });
+      const plan = hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt, secret });
       console.log(JSON.stringify(plan, null, 2));
       if (planOnly) return;
       confirmHostingPlan(plan, confirmed);
@@ -72,7 +73,8 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       await fence.waitOut();
       const imageToDrop = action === 'clear-pending' && !state.pending && state.entries?.replacementImage;
       const loginsToEnd = action === 'clear-pending' && !state.pending && state.loginSwitch;
-      if (['clear-pending', 'adopt'].includes(action) ? !imageToDrop && !loginsToEnd && !['app', 'keeper'].includes(state.pending)
+      const changeToGiveUp = action === 'clear-pending' && !state.pending && state.secretsChange;
+      if (['clear-pending', 'adopt'].includes(action) ? !imageToDrop && !loginsToEnd && !changeToGiveUp && !['app', 'keeper'].includes(state.pending)
         : state.pending && (state.pending !== pendingImage || !state.entries?.[state.pending])) {
         throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier create needs reconciliation');
       }
@@ -80,7 +82,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
     // The selected image must carry exactly the release file the plan shows, read from the registry by digest, before any write.
     // Only an update that takes an unfinished first switch back starts no selected image, and must work without the registry.
     if (['create', 'discord-key-remove', 'people'].includes(action) || (action === 'update' && !takesSwitchBack(state))) {
-      await checkImage(cfg, { people: action === 'people' || state.peopleList !== undefined });
+      await checkImage(cfg, { secretsFile: action !== 'discord-key-remove' && usedFile(state.secretsFile) !== undefined, people: action === 'people' || state.peopleList !== undefined });
     }
     const archil = new Archil({
       region: cfg.region, apiKey: cfg.apiKey, timeout: 30,

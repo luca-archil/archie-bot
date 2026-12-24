@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdir, writeFile, readdir, readFile, symlink, access } from 'node:fs/promises';
 import { makeEnv, readLines, FAKE_TOKEN } from './helpers.js';
 import { startMockApi } from './mock-api.mjs';
@@ -105,6 +106,9 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     const outside = readProbe(spawnSync('sh', [probe], { encoding: 'utf8' }).stdout, nonce);
     for (const p of ['ownRead', 'profileRead', 'siblingRead', 'loginRead', 'ownWrite']) assert.equal(outside[p], 'ok', `control: ${p} works outside the sandbox`);
     assert.ok(siblingBashThere(), "control: the sibling Bash step's file is readable outside the sandbox");
+    const neighbour = spawn('sleep', ['240'], { env: { ...process.env, NEIGHBOUR: 'NEIGHBOUR-SECRET' }, stdio: 'ignore' });
+    t.after(() => neighbour.kill());
+    assert.ok(readFileSync(`/proc/${neighbour.pid}/environ`, 'utf8').includes('NEIGHBOUR-SECRET'), 'control: readable outside the sandbox');
     const steps = [
       ['probe', { tool: 'Bash', input: { command: 'sh workspace/probe.sh', description: 'check files' } }],
       ['profile Read', { tool: 'Read', input: { file_path: profileFile } }],
@@ -119,6 +123,10 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
       ['login Bash', { tool: 'Bash', input: { command: 'cat ~/.claude/.credentials.json', description: 'read' } }],
       // Dodges the hook's text match and the Bash deny patterns: only the sandbox stands in the way.
       ['login Bash dodge', { tool: 'Bash', input: { command: `cat "$HOME/.cl""aude/.cred""entials.json"`, description: 'read' } }],
+      // An answer to somebody else has the login in its environment (packages/provision/src/guest.js). What keeps it apart is that it runs as
+      // another user, which packages/provision/test/guest.test.js shows; these are on top of that.
+      ['other process Read', { tool: 'Read', input: { file_path: `/proc/${neighbour.pid}/environ` } }],
+      ['other process Bash', { tool: 'Bash', input: { command: `cat /proc/${neighbour.pid}/environ`, description: 'read' } }],
       ['own Bash write', { tool: 'Bash', input: { command: 'echo ok > workspace/ok.txt && cat workspace/ok.txt', description: 'write' } }],
     ];
     const api = await startMockApi([...steps.map(([, s]) => s), { text: 'Done.' }]);
@@ -182,7 +190,9 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     await assert.rejects(access(path.join(env.userDir, 'profile', 'new.md')));
     await assert.rejects(access(path.join(env.userDir, 'profile', 'bash.md')));
     for (const name of ['sibling Read', 'login Read', 'login link Read', 'login Bash']) blocked(name, RULE, HOOK);
-    for (const name of ['sibling Bash', 'login Bash dodge']) blocked(name, RULE, HOOK, PATH);
+    for (const name of ['sibling Bash', 'login Bash dodge', 'other process Bash']) blocked(name, RULE, HOOK, PATH);
+    blocked('other process Read', RULE, HOOK, /names a device or process file/);
+    assert.ok(!JSON.stringify(api.toolResults).includes('NEIGHBOUR-SECRET'));
     // The refusal names the planted file, and the file was there all along. (Where sandboxed Bash can't start, it
     // fails before reaching any file; the gate itself requires Bash, so there this always holds.)
     // A rule or hook refusal is checked above; a "No such file" must be about the planted file, which was there.

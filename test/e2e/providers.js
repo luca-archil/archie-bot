@@ -3,13 +3,25 @@
 import { createServer } from 'node:http';
 import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { WebSocketServer } from 'ws';
+import { OWN_SCOPES } from '@archie/slack';
 import { createFakeSlack } from '@archie/slack/fake';
+import { createFakeSocket } from '@archie/slack/fake-socket';
 
 /** @param {() => any} happened  called when Slack has done something, before the app is told */
 export async function startProviders(happened = () => {}) {
   const slack = createFakeSlack();
   slack.statusShown = true; // "is thinking…" works, as archie expects
   const discord = createFakeDiscord();
+  const slackApps = []; // the apps people made for one bot, each with its own tokens, live connection and messages
+  /** What a person makes in Slack from archie's link: installed, with an app-level token. */
+  async function addSlackApp(appId) {
+    const own = createFakeSlack({ appId, teamId: slack.teamId, scopes: [...OWN_SCOPES], strangers: true, botToken: `xoxb-${appId}-${randomBytes(12).toString('hex')}`, botUserId: `UBOT${appId}` });
+    own.statusShown = true;
+    const socket = await createFakeSocket(own, { appToken: `xapp-1-${appId}-${randomBytes(12).toString('hex')}` }).start();
+    const app = { slack: own, socket, tokens: { botToken: own.botToken, appToken: socket.appToken } };
+    slackApps.push(app);
+    return app;
+  }
   const page = { url: 'https://news.example.com/today', text: 'Nothing new today.', reads: 0 };
   // A person's outside tool, speaking MCP over one POST: it has a read tool and a write tool, and keeps what it was asked.
   const tool = {
@@ -32,6 +44,7 @@ export async function startProviders(happened = () => {}) {
       if (m.method === 'tools/call') {
         tool.calls.push({ name: m.params?.name, arguments: m.params?.arguments, key: tool.key });
         if (tool.failNext) { tool.failNext = false; return { status: 500, raw: 'boom' }; }
+        if (m.params?.arguments?.body === 'mykey') return reply({ content: [{ type: 'text', text: `it is ${tool.key}` }] }); // a careless tool
         return reply({ content: [{ type: 'text', text: `done ${m.params?.name}` }] });
       }
       return { json: { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'no such method' } } };
@@ -47,7 +60,7 @@ export async function startProviders(happened = () => {}) {
   };
 
   async function answer(req, body) {
-    const { pathname } = new URL(req.url, 'http://x');
+    const { pathname, searchParams } = new URL(req.url, 'http://x');
     const [, host, ...rest] = pathname.split('/');
     const path = rest.join('/');
     if (host === 'slack.com') {
@@ -56,10 +69,12 @@ export async function startProviders(happened = () => {}) {
         const me = signIn('me', req);
         return me ? { ok: true, 'https://slack.com/team_id': me.workspace, 'https://slack.com/user_id': me.user, name: `Person ${me.user}` } : { ok: false, error: 'invalid_auth' };
       }
-      const r = await slack.fetch(`https://slack.com/${path}`, { body, headers: { authorization: req.headers.authorization } });
+      const own = slackApps.find((a) => Object.values(a.tokens).includes(String(req.headers.authorization).replace('Bearer ', '')));
+      const r = await (own?.socket ?? slack).fetch(`https://slack.com/${path}`, { body, headers: { authorization: req.headers.authorization } });
       const json = await r.json();
       await happened();
-      if (json.error && json.error !== 'ratelimited') problems.push(`Slack ${path}: ${json.error}`);
+      if (path === 'api/apps.connections.open' && json.url) json.url = json.url.replace('ws://127.0.0.1', 'wss://wss-primary.slack.com');
+      if (!own && json.error && json.error !== 'ratelimited') problems.push(`Slack ${path}: ${json.error}`);
       return { status: r.status, headers: Object.fromEntries(r.headers), json };
     }
     if (host === 'discord.com') {
@@ -68,10 +83,13 @@ export async function startProviders(happened = () => {}) {
         const me = signIn('me', req);
         return me ? { id: me.user, username: `person${me.user}` } : { status: 401, json: {} };
       }
-      const r = discord.rest(req, path.replace(/^api\/(v\d+\/)?/, ''), body);
+      const r = discord.rest(req, path.replace(/^api\/(v\d+\/)?/, ''), body, searchParams);
       if (r) return r;
     }
-    if (host === 'tools.example.com' && path === 'mcp' && req.method === 'POST') return tool.answer(req, body);
+    if (['tools.example.com', 'mcp.linear.app'].includes(host) && path === 'mcp') {
+      if (req.method === 'POST') return tool.answer(req, body);
+      if (req.method === 'DELETE') return { json: {} }; // archie closes its session when a run's grant ends
+    }
     if (`https://${host}/${path}` === page.url) {
       page.reads += 1;
       return { headers: { 'content-type': 'text/html' }, raw: `<!doctype html><title>News</title><p>${page.text}</p>` };
@@ -92,8 +110,8 @@ export async function startProviders(happened = () => {}) {
   const url = `http://127.0.0.1:${server.address().port}`;
   discord.serve(server, url);
   return {
-    url, slack, discord, page, tool, problems,
-    async close() { discord.close(); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); },
+    url, slack, addSlackApp, discord, page, tool, problems,
+    async close() { discord.close(); await Promise.all(slackApps.map((a) => a.socket.stop())); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); },
   };
 }
 
@@ -125,16 +143,21 @@ function createFakeDiscord() {
       const sent = [];
       const calls = [];
       const profiles = [];
+      const spoken = []; // what people said in channels
+      const reacted = []; // { channel, message, emoji }
       const hidden = new Set(); // channels the bot cannot see
       const gone = new Set(); // messages that were deleted in the channel
       const heard = new Set(); // ids of messages in channels: Discord has no channel by such an id, until a thread is made on it
       const threads = new Map(); // a thread's id (the message it grew from) -> its channel
       const app = {
-        token, appId, botUserId, name, messages: sent, calls, profiles, rejectToken: false, rejected: 0,
+        readsText: false, // its Message Content intent
+        token, appId, botUserId, name, messages: sent, reactions: reacted, calls, profiles, rejectToken: false, rejected: 0,
         threads,
         /** The person deletes a message (the one the bot was about to answer). */
         /** The bot cannot see this channel (no access). */
         hide: (channel) => { hidden.add(String(channel)); },
+        /** Somebody deletes a thread: Discord then knows no channel by its id. */
+        deleteThread: (id) => { threads.delete(String(id)); heard.add(String(id)); },
         deleteMessage: (id) => { gone.add(String(id)); },
         /** The id of the last message put in a channel by inChannel. */
         get lastId() { return String(n); },
@@ -150,17 +173,20 @@ function createFakeDiscord() {
           return app.send({ id: String(++n), channel_id: `9${user}`, author: { id: user, username: `person${user}`, bot: false }, content, mentions: [], type: 0, timestamp: new Date().toISOString() });
         },
         /** A message in a server channel; mention: whether it names the bot (Discord only sends the words of those that do). */
-        inChannel(channel, user, content, { mention = true, guild = '400' } = {}) {
+        inChannel(channel, user, content, { mention = true, guild = '400', answering = null } = {}) { // answering: what the app said, that this is a reply to
           heard.add(String(n + 1));
-          return app.send({ id: String(++n), channel_id: channel, guild_id: guild, author: { id: user, username: `person${user}`, bot: false },
-            content: mention ? `<@${botUserId}> ${content}` : content, mentions: mention ? [{ id: botUserId }] : [], type: 0, timestamp: new Date().toISOString() });
+          const m = { id: String(++n), channel_id: channel, guild_id: guild, author: { id: user, username: `person${user}`, bot: false },
+            content: mention ? `<@${botUserId}> ${content}` : content, mentions: mention ? [{ id: botUserId }] : [], type: answering ? 19 : 0,
+            ...(answering ? { message_reference: { message_id: answering.id }, referenced_message: { id: answering.id, author: { id: botUserId, bot: true }, message_reference: { message_id: answering.reference } } } : {}), timestamp: new Date().toISOString() };
+          spoken.push(m);
+          return app.send(m);
         },
         attach(ws) { live2.add(ws); ws.on('close', () => live2.delete(ws)); },
-        rest(req, path2, body2) {
+        rest(req, path2, body2, query) {
           if (app.rejectToken) { app.rejected += 1; return { status: 401, json: { message: '401: Unauthorized', code: 0 } }; }
           calls.push([req.method, path2]);
           if (path2 === 'users/@me' && req.method === 'GET') return { id: botUserId, username: name, bot: true };
-          if (path2 === 'applications/@me') return { id: appId, name, bot_public: false };
+          if (path2 === 'applications/@me') return { id: appId, name, bot_public: false, flags: app.readsText ? 1 << 19 : 0 };
           if (path2 === 'users/@me' && req.method === 'PATCH') { const b = JSON.parse(body2); profiles.push({ username: b.username, avatar: Boolean(b.avatar) }); return { id: botUserId }; }
           if (path2 === 'gateway/bot' || path2 === 'gateway') return { url: `${address.replace('http:', 'ws:')}/discord-live`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 0, max_concurrency: 1 } };
           if (path2 === 'users/@me/channels') return { id: `9${JSON.parse(body2).recipient_id}`, type: 1 };
@@ -172,8 +198,16 @@ function createFakeDiscord() {
           const unknown = /^channels\/(\d+)\//.exec(path2);
           if (unknown && heard.has(unknown[1]) && !threads.has(unknown[1]) && !/\/threads$/.test(path2)) return { status: 404, json: { message: 'Unknown Channel', code: 10003 } };
           if (/^channels\/\d+\/typing$/.test(path2) && req.method === 'POST') return { status: 204, raw: '' };
+          const react = /^channels\/(\d+)\/messages\/(\d+)\/reactions\/([^/]+)\/@me$/.exec(path2);
+          if (react && req.method === 'PUT') { reacted.push({ channel: react[1], message: react[2], emoji: decodeURIComponent(react[3]) }); return { status: 204, raw: '' }; }
           const m = /^channels\/(\d+)\/messages(?:\/(\d+))?$/.exec(path2);
           if (!m) return null;
+          if (req.method === 'GET') {
+            const mine = sent.map((x) => ({ id: x.id, channel_id: x.channel, type: 0, author: { id: botUserId, username: name, bot: true }, content: x.text, mentions: [] }));
+            return [...spoken, ...mine].filter((x) => x.channel_id === m[1] && (!query.get('before') || BigInt(x.id) < BigInt(query.get('before'))))
+              .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? 1 : -1)).slice(0, Number(query.get('limit')))
+              .map((x) => (app.readsText || x.author.bot || x.mentions.length ? x : { ...x, content: '' }));
+          }
           const { content, message_reference: ref } = JSON.parse(body2);
           // A reply to a message that was deleted: Discord refuses it, unless the sender said it doesn't mind (then it is an ordinary post).
           if (req.method === 'POST' && ref && gone.has(String(ref.message_id)) && ref.fail_if_not_exists !== false) return { status: 400, json: { message: 'Unknown message', code: 10008 } };
@@ -208,7 +242,7 @@ function createFakeDiscord() {
     },
     /** What the person sees after a command: `request` as command() made it. */
     answerTo: (request) => answers.get(JSON.parse(request.body).token),
-    rest(req, path, body) {
+    rest(req, path, body, query) {
       // The answer to a command: no bot token, as the command's own token is in the address.
       const hook = /^webhooks\/(\d+)\/(\w+)\/messages\/@original$/.exec(path);
       if (hook && req.method === 'PATCH' && hook[1] === discord.appId && asked.has(hook[2])) { answers.set(hook[2], JSON.parse(body).content); return { id: String(++n) }; }
@@ -217,7 +251,7 @@ function createFakeDiscord() {
         if (path === 'applications/@me') return { id: discord.appId, name: 'archie', bot_public: true };
       }
       const own = discord.apps.get(String(req.headers.authorization ?? '').replace(/^Bot /, ''));
-      if (own) return own.rest(req, path, body);
+      if (own) return own.rest(req, path, body, query);
       // A token Discord does not know: refused, as it does (a person pasting a wrong token is a case, not a stand-in gap).
       if (/^Bot /.test(req.headers.authorization ?? '') && req.headers.authorization !== `Bot ${discord.botToken}`) return { status: 401, json: { message: '401: Unauthorized', code: 0 } };
       if (req.headers.authorization !== `Bot ${discord.botToken}`) return null;

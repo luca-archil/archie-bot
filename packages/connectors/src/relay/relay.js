@@ -3,7 +3,7 @@
 // request of ours to the tool's recorded address with the key from the vault. The bot cannot choose the tool, the address, the
 // session or any header: only the method and its parameters, from a short list.
 import { post as defaultPost } from './upstream.js';
-import { readAnswer, readRequest, Refused } from './protocol.js';
+import { readAnswer, readRequest, Refused, withoutKey } from './protocol.js';
 
 const VERSION = '2025-03-26';
 const clip = (s, n) => String(s ?? '').slice(0, n);
@@ -69,7 +69,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
     if (message.notification) return { headers: res.headers };
     for (const text of res.messages) {
       let parsed;
-      try { parsed = JSON.parse(text); } catch { continue; }
+      try { parsed = withoutKey(JSON.parse(text), k); } catch { continue; } // before anything is shortened, or a piece of the key could be left
       const answer = readAnswer(parsed, upId); // a request of the tool's to us, or someone else's answer, is dropped
       if (answer) return { answer, headers: res.headers };
     }

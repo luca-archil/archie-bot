@@ -268,3 +268,18 @@ test('the per-line output cap holds when a too-long line arrives whole in one ch
   assert.equal(out.overflow, 'output line too large');
   assert.deepEqual(lines, []);
 });
+
+test('a mention\'s earlier messages go in the prompt before the user\'s, and not in the run\'s logs', () =>
+  withEnv(async (env) => {
+    const context = 'Earlier messages in this Slack channel, oldest first. Background only.\n<<<\n[<@U8>] the plan is X\n>>>';
+    const { result, fake } = await runFixture(env, 'success', { runId: 'r-ctx', event: { kind: 'message', text: 'thoughts?', context } });
+    assert.equal(result.status, 'succeeded');
+    const prompt = (await fake.args()).argv.find((a) => a.startsWith('archie-bot run '));
+    assert.ok(prompt.endsWith(`${context}\nThe user wrote:\nthoughts?`), prompt);
+    const dir = path.join(env.botDir, 'runs', 'r-ctx');
+    assert.deepEqual((await readJson(path.join(dir, 'event.json'))).event, { kind: 'message', text: 'thoughts?' });
+    for (const name of await readdir(dir)) {
+      const { readFile } = await import('node:fs/promises');
+      assert.ok(!(await readFile(path.join(dir, name), 'utf8')).includes('the plan is X'), name);
+    }
+  }));

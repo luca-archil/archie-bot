@@ -4,8 +4,9 @@
 /**
  * What a surface makes of something a person did.
  * @typedef {object} Incoming
- * @property {'message'|'command'|'press'} kind   command: "/archie <text>"; its answer is shown to that person only.
- *   press: of a button on a card
+ * @property {'message'|'command'|'press'|'overheard'} kind   command: "/archie <text>"; its answer is shown to that person only.
+ *   press: of a button on a card. overheard: people are talking where a bot with its own app is, not to it; says where, never what.
+ *   Never routed: apps/gateway/src/own-apps.js deals with it, and only once the owner lets the bot join in
  * @property {string} dedupeKey           the same for every delivery of the same event
  * @property {string} surface
  * @property {string} workspaceId
@@ -21,6 +22,8 @@
  *   reply, a Slack thread reply). Leave it out for a fresh message. The router lets a fresh channel message that names no
  *   bot go to the bot used there in the last ten minutes, and never does that for a reply, so an adapter that cannot tell
  *   must set it rather than leave it out
+ * @property {boolean} [guest]            messages only: true when it isn't from the bot's owner but from somebody else in a
+ *   server, on a bot's own app. Never routed: it can only get a reply without tools (apps/worker/src/guests.js)
  * @property {{ channelId: string, messageId: string }} [react]   messages only: where this very message is, for react()
  */
 
@@ -68,6 +71,12 @@ export class NotFromSurface extends Error {}
  * @property {(at: { channelId: string, messageId: string }, name: string, o?: { check?: () => Promise<void> }) => Promise<void>} [react]   put one of
  *   REACTIONS (reactions.js) on the message that started a run, as a person would. Only that message, and only a name in REACTIONS. Slack needs the reactions:write scope
  * @property {(userRef: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} dm   check: also before the message itself, if something is sent first
+ * @property {(to: object, o?: { check?: () => Promise<void> }) => Promise<string|null>} [recent]   for a run started by a mention in a
+ *   channel: what was said there before it (the thread, or else the channel's last messages), as background text for the
+ *   bot's prompt; null for direct messages or when there is nothing. Read only then and never stored. Throws when refused
+ *   (Slack without channels:history, groups:history or mpim:history); the run goes on without it
+ * @property {() => Promise<void>} [current]   next to recent, where the bot's place there, or its leave to read, can be taken away: throws if it has been. Asked
+ *   right before Claude is given what recent() read; if it throws, Claude is given none of it
  */
 export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'reply', 'post', 'card', 'edit', 'whisper', 'dm']);
 

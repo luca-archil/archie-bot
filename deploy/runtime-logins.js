@@ -207,7 +207,7 @@ export async function loginsOnStart({ adminUrl, attempt, limits = LOGIN_LIMITS, 
       }, limits);
       return checkLogins(urls, adminUrl);
     } catch (error) {
-      if (['LOGIN_FENCED', 'PEOPLE_LAUNCH'].includes(error?.code)) throw error; // final: another try finds the same
+      if (['LOGIN_FENCED', 'PEOPLE_LAUNCH', 'PEOPLE_OWNER'].includes(error?.code)) throw error; // final: another try finds the same
       failure = error;
     }
   }

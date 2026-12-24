@@ -2,6 +2,8 @@
 // program makes on its own connection. Design: notes/plan/scoped-runtime-logins.md and Red Team's
 // notes/security/2026-12-22-live-postgres-runtime-roles.md. The admin login stays the only one that migrates, backs up or lays out roles.
 
+import { SLACK_APP_READS, SLACK_APP_ROUTINES } from './slack-apps.js';
+
 /** The group role each program's login is a member of. A login is a member of its one role and nothing else. */
 export const RUNTIME_ROLES = Object.freeze({ gateway: 'archie_gateway', web: 'archie_web', worker: 'archie_worker' });
 const SERVICES = Object.keys(RUNTIME_ROLES);
@@ -23,7 +25,7 @@ const GRANTS = {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.
@@ -37,7 +39,8 @@ const READS = {
     users: ['id', 'claude_signed_in', 'login_expired_at', 'sandbox_id', 'deleting_at', 'time_zone'],
     identities: ['user_id', 'surface', 'workspace_id', 'external_user_id', 'created_at'],
     bots: ['id', 'user_id', 'name', 'job', 'display_name', 'avatar_id', 'avatar_png', 'ready_at', 'created_at', 'deleted_at'],
-    bot_discord_apps: ['bot_id', 'user_id', 'app_id', 'bot_user_id', 'version', 'status', 'sync_profile', 'synced_name', 'synced_avatar'],
+    bot_discord_apps: ['bot_id', 'user_id', 'app_id', 'bot_user_id', 'version', 'status', 'sync_profile', 'synced_name', 'synced_avatar', 'guests', 'guests_rev', 'joins', 'joins_rev'],
+    bot_slack_apps: SLACK_APP_READS,
     surface_events: ['dedupe_key', 'answer', 'user_id', 'created_at'],
     threads: ['surface', 'workspace_id', 'channel_id', 'thread_id', 'user_id', 'bot_id', 'session_id'],
     runs: ['id', 'user_id', 'bot_id', 'trigger_id', 'trigger_kind', 'reply_to', 'status', 'created_at', 'finished_at', 'claim_id', 'lease_until', 'wake_state'],
@@ -52,7 +55,7 @@ const READS = {
 };
 // The other two read everything but these: tables whose rows they have no business seeing. (Secrets tables only hold vault names, never tokens.)
 const NO_READ = {
-  web: ['people', 'people_changes', 'people_policy', 'people_proposals'],
+  web: ['guest_messages', 'join_looks', 'people', 'people_changes', 'people_policy', 'people_proposals'],
   worker: ['web_sessions', 'oauth_states', 'people', 'people_changes', 'people_policy', 'people_proposals'],
 };
 // UPDATE on named columns only. The gateway locks the owner row (FOR NO KEY UPDATE, FOR SHARE) to serialise admissions and keep the
@@ -111,11 +114,16 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_secrets_finish(uuid, text[])': ['web'],
   'discord_app_attach(uuid, uuid, text, text, text, boolean, integer)': ['web'],
   'discord_app_sync_profile(uuid, uuid, boolean)': ['web'],
+  'discord_app_guests(uuid, uuid, integer, boolean)': ['web'],
+  'discord_guest_admit(uuid, integer, integer, text, text, jsonb, text)': ['gateway'], // migration 0030: the gateway's one way to guest_messages
+  'discord_app_joins(uuid, uuid, integer, boolean)': ['web'],
+  'discord_join_look(uuid, integer, integer, text, jsonb)': ['gateway'], // migration 0031: and to join_looks
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],
   'discord_app_synced_avatar(uuid, integer, text)': ['gateway'],
   'discord_app_synced_name(uuid, integer, text)': ['gateway'],
   'discord_app_sync_note(uuid, integer, text)': ['gateway'],
+  ...SLACK_APP_ROUTINES, // migrations 0032 and 0033
   'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
   'people_may(text, boolean)': ['gateway', 'web', 'worker'],
   'people_propose(text, text, text, text, text, text, boolean, text)': ['gateway'],
@@ -155,7 +163,7 @@ const lit = (value) => `'${String(value).replaceAll("'", "''")}'`;
 
 /**
  * The SQL that puts the role layout in place in the current schema, safe to run twice: create the roles if missing, take every right
- * from PUBLIC and the roles (also what new tables would be given), then give each role exactly what is above. Run by the admin login, by migrations 0025 to 0029 and again after a
+ * from PUBLIC and the roles (also what new tables would be given), then give each role exactly what is above. Run by the admin login, by migrations 0025 to 0032 and again after a
  * restore (pg_restore --no-owner --no-privileges drops the privileges, not the roles).
  */
 export function runtimeLayoutSql() {

@@ -57,6 +57,9 @@ test('the first start has only the owner, held; a restored list is held again; a
     assert.equal(await may(db, 'slack:UANN'), true);
     assert.doesNotMatch(lines.at(-1), /held/);
     for (const line of lines) assert.doesNotMatch(line, /UOWNER|UANN/, 'names nobody');
+    // A start sent for another owner that arrives now, as one from before would.
+    await assert.rejects(peopleOnStart(db, checkPeople(DISCORD, ENV), silent), { code: 'PEOPLE_OWNER' });
+    assert.deepEqual([await may(db, 'slack:UOWNER'), await may(db, 'slack:UANN')], [true, true]);
     // The same rows brought back into another disk or database.
     await peopleOnStart(db, checkPeople(SLACK.replace(G1, G2), ENV), silent);
     assert.deepEqual([await may(db, 'slack:UOWNER'), await may(db, 'slack:UANN')], [true, false]);
@@ -72,11 +75,11 @@ test('release.js takes the part only from an app\'s command, in its place, and s
     assert.notEqual(code, 0, args.join(' '));
     return output;
   };
-  const [attempt, keyless] = ['b'.repeat(32), `no-discord-key:${'c'.repeat(32)}`];
-  const shape = [['keeper', revision, SLACK], ['start', revision, SLACK, attempt], ['start', revision, keyless, SLACK], ['start', revision, SLACK, SLACK], ['start', SLACK]];
+  const [attempt, keyless, secrets] = ['b'.repeat(32), `no-discord-key:${'c'.repeat(32)}`, `secrets:none:${'d'.repeat(32)}`];
+  const shape = [['keeper', revision, SLACK], ['start', revision, SLACK, attempt], ['start', revision, keyless, SLACK], ['start', revision, SLACK, SLACK], ['start', revision, secrets, SLACK], ['start', SLACK]];
   const outputs = await Promise.all([
     ...shape.map((args) => run(args, ENV)),
-    run(['start', revision, `${SLACK}x!`], ENV), run(['start', revision, SLACK]), run(['start', revision, attempt, SLACK, keyless], { ...ENV, SLACK_APP_ID: 'A0000APP2', PORT: '0' }),
+    run(['start', revision, `${SLACK}x!`], ENV), run(['start', revision, SLACK]), run(['start', revision, attempt, SLACK, secrets, keyless], { ...ENV, SLACK_APP_ID: 'A0000APP2', PORT: '0' }),
   ]);
   for (const output of outputs.slice(0, shape.length)) assert.match(output, /Invalid release command/);
   for (const output of outputs.slice(shape.length)) assert.match(output, /stopped before serving \(PEOPLE_LAUNCH\)/);

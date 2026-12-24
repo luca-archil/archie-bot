@@ -350,6 +350,29 @@ test('a conversation belongs to one installation: the shared app, an own app and
   assert.deepEqual(rows.map((r) => r.workspace_id), ['', 'discord:888#1', 'discord:888#2']);
 });
 
+test('a bot\'s own Discord app in a server: its owner starts a run there without a name, each conversation is its own, and the last bot spoken to in the channel plays no part', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const user = await person('discord', who);
+  const { rows: [first] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [user]);
+  const { rows: [second] } = await db.query("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, 'second', 'be second', now()) RETURNING id", [user]);
+  const base = { kind: 'message', externalUserId: who, channelId: 'c', private: false };
+  const own = { via: 'discord:889', botId: second.id, gen: 1, userId: user };
+  await w.toDiscord({ ...base, dedupeKey: `d:${who}:a`, threadId: 'm1', text: 'notes hello' }); // the shared app, by name
+  await w.toDiscord({ ...base, ...own, dedupeKey: `d:${who}:b`, threadId: 'm2', text: 'notes are what I need', react: { channelId: 'c', messageId: 'm2' } });
+  await w.toDiscord({ ...base, ...own, dedupeKey: `d:${who}:c`, threadId: 'm3', text: 'and more' });
+  await w.toDiscord({ ...base, dedupeKey: `d:${who}:d`, threadId: 'm4', text: 'who are you' }); // the shared app: still the one it was talking to
+  const { rows } = await db.query("SELECT bot_id, event->>'text' AS text, reply_to->>'via' AS via, reply_to->>'threadId' AS thread, reply_to->'react'->>'messageId' AS react FROM runs WHERE user_id = $1 ORDER BY created_at, id", [user]);
+  assert.deepEqual(rows.map((r) => [r.bot_id, r.text, r.via, r.thread, r.react]), [
+    [first.id, 'hello', null, 'm1', null],
+    [second.id, 'notes are what I need', 'discord:889', 'm2', 'm2'], // its words are not taken for a bot's name
+    [second.id, 'and more', 'discord:889', 'm3', null],
+    [first.id, 'who are you', null, 'm4', null],
+  ]);
+  const { rows: threads } = await db.query("SELECT workspace_id, thread_id FROM threads WHERE user_id = $1 AND channel_id = 'c' ORDER BY thread_id", [user]);
+  assert.deepEqual(threads.map((r) => [r.workspace_id, r.thread_id]), [['', 'm1'], ['discord:889#1', 'm2'], ['discord:889#1', 'm3'], ['', 'm4']]);
+});
+
 /** A tool call waiting for its owner, with its card already sent to `ref` on `surface`. */
 async function waiting(userId, surface, ref, actor) {
   const { rows: [bot] } = await db.query('SELECT id FROM bots WHERE user_id = $1', [userId]);

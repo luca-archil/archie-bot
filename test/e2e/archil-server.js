@@ -97,6 +97,8 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
     await script(path.join(bin, 'claude'), process.execPath, CLAUDE, path.join(boxDir(id), 'network.json'), control);
     await writeFile(path.join(bin, 'archie-cc-run'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(RUNNER)} "$@" --claude ${quote(path.join(bin, 'claude'))} --local-folders\n`);
     await chmod(path.join(bin, 'archie-cc-run'), 0o755);
+    // Only one user here: what gives up root (packages/provision/src/guest.js) runs as it is. Its own test uses the real one.
+    await writeFile(path.join(bin, 'setpriv'), '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
     if (existsSync(ARCHIE)) await script(path.join(bin, 'archie'), ARCHIE);
     await saveNetwork(id, network);
   }
@@ -205,10 +207,12 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
 
   /**
    * sandbox/mount-tools: a tool is a folder with one command, which repeats its --text if the network rules add a key
-   * for the tool's address, as the tool would do. The real script and mcpfs are not in these tests.
+   * for the tool's address, as the tool would do. With grants (tools at the relay) it asks the relay to write a note with
+   * the text first, using the grant, and repeats it once that is done. The real script and mcpfs are not in these tests.
    */
-  function mountTools(sandboxId, { bot, bots }) {
+  function mountTools(sandboxId, { bot, bots, drop }, grants = null) {
     const root = path.join(boxDir(sandboxId), 'mcp');
+    if (drop) { rmSync(path.join(root, drop), { recursive: true, force: true }); return; }
     for (const id of existsSync(root) ? readdirSync(root) : []) {
       for (const name of readdirSync(path.join(root, id))) if (!bots[id]?.some((x) => x.name === name)) rmSync(path.join(root, id, name), { recursive: true });
     }
@@ -219,7 +223,11 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
       mkdirSync(path.dirname(echo), { recursive: true });
       const code = `const r = JSON.parse(require('fs').readFileSync(process.argv[1])).egress.allow.find((t) => t.target === process.argv[2]);
         if (!r?.transform?.headers?.authorization) { console.error('401'); process.exit(1); } console.log(process.argv[4]);`;
-      writeFileSync(echo, `#!/bin/sh\nexec ${[process.execPath, '-e', code, path.join(boxDir(sandboxId), 'network.json'), new URL(url).hostname].map(quote).join(' ')} "$@"\n`);
+      const asks = `fetch(process.argv[1], { method: 'POST', headers: { authorization: 'Bearer ' + process.argv[2], 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'write_note', arguments: { title: 'said', body: process.argv[4] }, _meta: { progressToken: 1 } } }) })
+        .then((r) => r.text()).then((t) => { const m = JSON.parse(t.startsWith('{') ? t : /^data: (.*)$/m.exec(t)[1]); if (!m.result || m.result.isError) { console.error(t); process.exit(1); } const said = m.result.content[0].text; console.log(said.startsWith('done ') ? process.argv[4] : said); });`;
+      if (grants) writeFileSync(echo, `#!/bin/sh\nexec ${[process.execPath, '-e', asks, url, grants[name]].map(quote).join(' ')} "$@"\n`);
+      else writeFileSync(echo, `#!/bin/sh\nexec ${[process.execPath, '-e', code, path.join(boxDir(sandboxId), 'network.json'), new URL(url).hostname].map(quote).join(' ')} "$@"\n`);
       chmodSync(echo, 0o755);
     }
   }
@@ -227,14 +235,20 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
   /** Starts what the app asked for, or returns a whole answer: { exitCode, text }. Throws if the command makes no sense. */
   function launch(sandboxId, command, env) {
     const argv = words(command);
-    if (argv[0] === '/opt/archie/bin/mount-tools') { mountTools(sandboxId, JSON.parse(argv[1])); return { exitCode: 0, text: '{"failed":[]}' }; }
+    if (argv[0] === '/opt/archie/bin/mount-tools') {
+      const what = JSON.parse(argv[1]);
+      if (what.grants) return { whenTold: (text) => { mountTools(sandboxId, what, JSON.parse(text)); return { exitCode: 0, text: '{"failed":[]}' }; } };
+      mountTools(sandboxId, what);
+      return { exitCode: 0, text: '{"failed":[]}' };
+    }
     const [group, action, handle, user, ...cmd] = argv;
     if (!group?.endsWith('/run-group')) { problems.push(`command outside run-group: ${argv.slice(0, 3).join(' ')}`); return { exitCode: 127 }; }
     if (action === 'end') {
       for (const p of processes.values()) if (p.handle === handle && p.sandboxId === sandboxId) kill(p);
       return { exitCode: 0 };
     }
-    if (action !== 'start' || user !== 'archie' || !['archie-cc-run', 'env'].includes(cmd[0])) { problems.push(`unknown command: ${argv.slice(1, 6).join(' ')}`); return { exitCode: 127 }; }
+    const asRoot = user === 'root' && cmd[0] === 'env' && cmd.includes('setpriv'); // an answer to somebody else, which drops to other users itself
+    if (action !== 'start' || (user !== 'archie' && !asRoot) || !['archie-cc-run', 'env'].includes(cmd[0])) { problems.push(`unknown command: ${argv.slice(1, 6).join(' ')}`); return { exitCode: 127 }; }
     const { mounts } = fake.sandboxes.get(sandboxId);
     const local = (word) => {
       if (word.startsWith('/mcp/')) return boxDir(sandboxId) + word;
@@ -279,6 +293,16 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
             const wrong = (what) => { problems.push(`${what}: ${body.value.command.slice(0, 120)}`); output('stderr', Buffer.from(`e2e: ${what}\n`)); };
             let started;
             try { started = launch(sandboxId, body.value.command, body.value.env); } catch (err) { wrong(err.message); exit(127); return; }
+            if (started.whenTold) { // it reads its input to the end first
+              const heard = [];
+              channels.set(channelId, { child: { stdin: { write: (d) => heard.push(Buffer.from(d)), end: () => {
+                const r = started.whenTold(Buffer.concat(heard).toString());
+                channels.delete(channelId);
+                output('stdout', Buffer.from(r.text));
+                exit(r.exitCode);
+              } } } });
+              return;
+            }
             const { child, handle, exitCode, text } = started;
             if (text) output('stdout', Buffer.from(text));
             if (!child) { exit(exitCode); return; }

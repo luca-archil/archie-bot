@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { ImageNotApprovedError, UnresolvedRunError, createArchilApi, createMemoryStore, createProvisioner, DEFAULT_NETWORK, KEY_PLACEHOLDER, networkWithKey, readCheck } from '../src/index.js';
+import { ImageNotApprovedError, UnresolvedRunError, createArchilApi, createMemoryStore, createProvisioner, DEFAULT_NETWORK, IMAGES_WITHOUT_CONTEXT, KEY_PLACEHOLDER, networkWithKey, readCheck } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 
 const SETTLE = { waitMs: 40, retryMs: 5, callMs: 20 };
@@ -289,4 +289,12 @@ test('a claim lost while an earlier sign-in is being settled is said as that, no
   assert.equal((await w.store.listLaunches(w.userId)).length, 1, 'it is still on record');
   await w.prov.provisionUser(w.userId);
   assert.deepEqual(await w.store.listLaunches(w.userId), []);
+});
+
+test('only an approved image from after event.context is given it: not the two approved before, nor one that is not approved', () => {
+  const make = (approvedImageId, imageId = approvedImageId) => createProvisioner({ api: {}, store: {}, imageId: imageId ?? 'i', approvedImageId }).takesContext;
+  assert.equal(IMAGES_WITHOUT_CONTEXT.length, 2);
+  for (const id of IMAGES_WITHOUT_CONTEXT) assert.equal(make(id), false);
+  assert.equal(make(null), false);
+  assert.equal(make('f'.repeat(64)), true);
 });

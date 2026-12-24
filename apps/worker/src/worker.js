@@ -11,6 +11,8 @@ import { botIdentity, previewText, reactionNote, REACTIONS, takeReactions } from
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
+import { createGuests } from './guests.js';
+import { createJoins } from './joins.js';
 import { ownSurfaces } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
 import { STEPS } from './steps/index.js';
@@ -21,6 +23,8 @@ class ClaimLost extends Error {}
 /** Whoever it is for was taken off the list meanwhile. Handled like a lost claim: what runs is stopped, and nothing more goes out. */
 class NotInvited extends ClaimLost {}
 /** A step no longer wants this run to start. */
+/** Where the earlier messages came from is not the bot's any more, so the run starts again without them. */
+class ContextOver extends Error {}
 class NotReady extends Error { constructor(step) { super('not ready'); this.step = step; } }
 const READY_TRIES = 3;
 
@@ -52,13 +56,13 @@ const NEW_BOT = {
  * @param {import('@archie/core').CreateStep[]} [o.steps]
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, discordVault = null, ownApps = false, profileWrites = false, relayOn = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, grants = null, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
   // With own apps off nothing goes out through one, but the vault stays: deleting an account still deletes its saved tokens.
   const surfaceOf = ownSurfaces({ db, vault: ownApps ? discordVault : null, surfaces, log });
   // With the tool relay on, a run's own time stops while a card waits for the person (provision/clock.js); off, nothing changes.
-  const waited = relayOn ? async (runId) => (await rows('SELECT run_waited_ms($1) AS ms', [runId]))[0]?.ms ?? 0 : undefined; // the same count the relay uses (a function in the database)
+  const waited = grants ? async (runId) => (await rows('SELECT run_waited_ms($1) AS ms', [runId]))[0]?.ms ?? 0 : undefined; // the same count the relay uses (a function in the database)
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;
   const deleteAccount = createDeleteAccount({
     db, provisioner, vault, discordVault, revokers, log,
@@ -84,6 +88,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     return null;
   }
+  const others = { rows, provisioner, surfaceOf, invited: (userId) => isInvited(db, userId, allowed), LEASE, log };
+  const [guests, joins] = [createGuests(others), createJoins(others)];
   const busy = new Set();
   let running = false;
   let timer = null;
@@ -131,10 +137,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   };
   async function sendLink(run, why, claim) {
     const l = await signInLink(run.user_id, run.to);
-    if (!l) return;
+    if (!l) return false;
     const check = async () => { await claim.check(); if (!await allowed(l.to)) throw new NotInvited(); };
     await check();
     await (await surfaceOf(run.to)).dm(l.to, `${why}\n${l.url}\nIt works once, for 15 minutes, and only for you.`, { check });
+    return true;
   }
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home. */
@@ -300,14 +307,30 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const ready = async () => {
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
+      // Waking the machine takes a while. A bot's own app that was unlinked or changed meanwhile: Claude isn't started for it at all.
+      if (asked) await surface.fence?.();
+      // One that may not read there any more: Claude gets nothing of what it read.
+      if (event.context && surface.current) await surface.current(to).catch(() => { throw new ContextOver(); });
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
-    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event: reactable ? { ...run.event, text: `${run.event.text}${reactionNote()}` } : run.event, runId: run.id, approvedOnly: true, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+    // Where the bot was mentioned in a channel or thread, what was said there before (surfaces with recent(): Slack). Read
+    // now, for this run only, and never stored; if it can't be read (no scope yet), the bot answers without it.
+    // Not even read for a sandbox image that can't take it.
+    const context = asked && surface.recent && provisioner.takesContext && run.event?.kind === 'message' && typeof run.event.text === 'string' ? await aside(() => surface.recent(to, claim)) : null;
+    const said = reactable ? { ...run.event, text: `${run.event.text}${reactionNote()}` } : run.event;
+    let event = typeof context === 'string' && context ? { ...said, context } : said;
+    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, runId: run.id, approvedOnly: true, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+    // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
+    const own = grants && {
+      mint: async (connectionId) => (await grants.mint({ userId: run.user_id, botId: run.bot_id, runId: run.id, connectionId, claimId: claim.id }))?.token ?? null,
+      revoke: () => grants.revokeRun(run.id, claim.id),
+    };
     let out;
     try {
       for (let i = 1; !out; i++) {
         try { out = await launch(); } catch (err) {
+          if (err instanceof ContextOver) { event = said; i -= 1; continue; } // once: there is no context after this
           if (!(err instanceof NotReady)) throw err;
           await claim.check();
           const held = await err.step.beforeRun?.(run);
@@ -348,9 +371,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       }
       const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : 'failed';
       const link = ['old_machine', 'key_pending'].includes(why);
-      await tell(link ? "I can't work right now. I've sent you a direct message about it." : SAY[why]);
       if (link) await claim.check();
-      if (link) await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', dbError(e)); });
+      const sent = link && await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', dbError(e)); return false; });
+      await tell(!link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`); // said only when it was sent
       await end(run, claim, { status: 'failed', reason: why });
       return;
     }
@@ -420,8 +443,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (Date.now() < sweepAt) return;
     sweepAt = Date.now() + retryMs;
     // Grants of runs that are over, were put back or lost their claim already fail every check; this only marks them.
-    if (relayOn) await rows("UPDATE relay_grants g SET revoked_at = now() WHERE g.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now())").catch(() => {});
-    if (relayOn) await rows("DELETE FROM relay_grants WHERE (expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day')").catch(() => {}); // history goes after a day (grants.sweep does the same)
+    if (grants) await rows("UPDATE relay_grants g SET revoked_at = now() WHERE g.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now())").catch(() => {});
+    if (grants) await rows("DELETE FROM relay_grants WHERE (expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day')").catch(() => {}); // history goes after a day (grants.sweep does the same)
     for (const userId of await provisioner.abandoned()) {
       if (settling.has(userId) || busy.size >= slots) continue;
       settling.add(userId);
@@ -475,7 +498,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         await rows('UPDATE bots SET deleted_at = coalesce(deleted_at, now()), avatar_id = NULL, avatar_png = NULL WHERE id = $1 AND user_id = $2', [c.args.botId, c.user_id]);
         const dropped = await rows(`UPDATE runs SET status = 'cancelled', error = 'bot deleted', finished_at = now() WHERE bot_id = $1 AND status = 'queued' RETURNING ${RUN}`, [c.args.botId]);
         for (const run of dropped) await each('afterRun', run, { status: 'cancelled', reason: 'bot deleted' });
-        await discordApps?.disable(c.user_id, c.args.botId); // unlinked now; the web process deletes its token
+        for (const apps of [discordApps, slackApps]) await apps?.disable(c.user_id, c.args.botId); // unlinked now; the web process deletes the tokens
         await provisioner.removeBot(c.user_id, c.args.botId, { claim: claim.check });
         text = `${name} is gone, with its memory and files.`;
       }
@@ -507,7 +530,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   function start(table, job, from, work) {
     // Settling what a lost run left behind, and deleting an account, go on for somebody taken off the list too.
-    const wanted = work === doRun ? () => hears(job) : work === doChore && job.kind !== 'delete_user' ? () => askerInvited(job) : undefined;
+    const wanted = work === doRun ? () => hears(job) : work === doChore && job.kind !== 'delete_user' ? () => askerInvited(job) : work === guests.answer ? () => guests.wanted(job) : work === joins.look ? () => joins.wanted(job) : undefined;
     const p = claimed(table, job, from, (claim) => work(job, claim), wanted)
       .catch((err) => log(err instanceof NotInvited ? `${table} stopped: not invited` : err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, ...dbError(err) })) // its claim runs out, and it is dealt with then
       .finally(() => { busy.delete(p); if (running) wake(0); });
@@ -534,6 +557,18 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     for (const [take, table, work] of queues) {
       while (running && busy.size < slots) {
+        const from = Date.now();
+        const job = await take();
+        if (!job) break;
+        start(table, job, from, work);
+      }
+    }
+    // Other people's messages last, and never into the last free place: owners come first.
+    // Then conversations nobody asked a bot into.
+    await guests.tidy(); // whatever is switched off: what others wrote is kept for a day only
+    await joins.tidy();
+    for (const [take, table, work] of botsOn && ownApps ? [[guests.take, 'guest_messages', guests.answer], [joins.take, 'join_looks', joins.look]] : []) {
+      while (running && busy.size < slots - 1) {
         const from = Date.now();
         const job = await take();
         if (!job) break;

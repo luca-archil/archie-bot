@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +30,7 @@ async function live(t) {
   git(['add', 'deploy', 'package.json']);
   git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture']);
   const from = (name) => import(pathToFileURL(join(checkout, 'deploy', name)));
-  const [{ runHostingOperation }, { createArchilDeployment, deploymentRecord }, { authenticatedRecord, hostingPlan }, { withReleaseSettings }] = await Promise.all(
+  const [{ runHostingOperation }, { createArchilDeployment, deploymentRecord }, { authenticatedRecord, deploymentOptions, hostingPlan }, { withReleaseSettings }] = await Promise.all(
     ['archil-operator.js', 'archil.js', 'archil-plan.js', 'live-settings.js'].map(from));
 
   const image = release.env.ARCHIE_SANDBOX_IMAGE_ID;
@@ -59,18 +59,26 @@ async function live(t) {
   const app = { imageId: 'img-new', hostname: 'app.fixture.example' };
   const ended = [];
   let operated = 0;
-  const update = async () => {
+  const update = async ({ resources, ...more } = {}) => {
     const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, env: { PATH: process.env.PATH }, encoding: 'utf8' }).trim();
     const plan = hostingPlan({ action: 'update', cfg: withReleaseSettings(cfg, JSON.stringify(release)), state: await record().read(), recordFile, revision });
-    const run = runHostingOperation({ action: 'update', settingsFile, recordFile, confirmed: plan.fingerprint,
+    const run = runHostingOperation({ action: 'update', settingsFile, recordFile, confirmed: plan.fingerprint, ...more,
       operate: ({ record: sealed, cfg: confirmed }) => {
         operated += 1;
         return createArchilDeployment({ record: sealed, region: confirmed.region, checkHealth: async () => true, maintenance: {},
           logins: { end: async ({ attempt }) => { ended.push(attempt); return { ended: 3 }; } },
           resources: { async preflight() {}, async getService() { return app; }, async getDatabase() { return { connectionString: 'postgres://stand-in' }; },
-            async updateApp(options) { Object.assign(app, options); }, finishImage() {} } }).update(confirmed);
+            async updateApp(options) { Object.assign(app, options); }, finishImage() {}, ...resources } }).update(deploymentOptions(confirmed));
       } });
     return { plan, error: await run.then(() => null, (error) => error) };
+  };
+  // Any other step that needs a plan: `run` gets the confirmed step's own deployment.
+  const step = async (action, run) => {
+    const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, env: { PATH: process.env.PATH }, encoding: 'utf8' }).trim();
+    const plan = hostingPlan({ action, cfg: withReleaseSettings(cfg, JSON.stringify(release)), state: await record().read(), recordFile, revision });
+    return runHostingOperation({ action, settingsFile, recordFile, confirmed: plan.fingerprint,
+      operate: ({ record: sealed, cfg: confirmed }) => run(createArchilDeployment({ record: sealed, region: confirmed.region, checkHealth: async () => true, maintenance: {},
+        resources: { async preflight() {}, async getService() { return app; } } })) }).then((result) => ({ plan, result }), (error) => ({ plan, error }));
   };
   const check = (operate) => runHostingOperation({ action: 'isolation-check', settingsFile, recordFile, operate }).then((result) => ({ result }), (error) => ({ error }));
   // Stops where the image is asked about: what it is asked is all this shows.
@@ -82,7 +90,7 @@ async function live(t) {
       checkImage: async (given, more) => { options = [given.source, more]; throw new Error('asked'); } }), /asked/);
     return options;
   };
-  return { asks, confirmedCfg, check, seal, update, app, asked, ended, operated: () => operated, read: () => record().read() };
+  return { step, asks, confirmedCfg, check, seal, update, app, asked, ended, operated: () => operated, read: () => record().read() };
 }
 const attempt = 'c'.repeat(32);
 const loginSwitch = { attempt, place: { system: '1', oid: '2', name: 'archie', schema: 'public' }, state: 'open' };
@@ -134,8 +142,51 @@ test('the image must know the list of people for the people action, and for ever
   const { env, releaseSettings } = f.confirmedCfg;
   const accepted = { source: source('b'), image: 'img-old', programLogins: 'img-old', namedReads: 'img-old', settingsDigest: releaseSettings };
   await f.seal(accepted);
-  assert.deepEqual(await f.asks('update'), [source('b'), { people: false }]);
-  assert.deepEqual(await f.asks('people'), [source('b'), { people: true }]);
+  assert.deepEqual(await f.asks('update'), [source('b'), { secretsFile: false, people: false }]);
+  assert.deepEqual(await f.asks('people'), [source('b'), { secretsFile: false, people: true }]);
   await f.seal({ ...accepted, peopleList: { owner: 'slack:UOWNER', workspace: env.SLACK_TEAM_ID, app: env.SLACK_APP_ID, image: 'img-old' } });
-  assert.deepEqual(await f.asks('update'), [source('b'), { people: true }]);
+  assert.deepEqual(await f.asks('update'), [source('b'), { secretsFile: false, people: true }]);
+});
+
+test('an update that keeps the recorded list passes its plan and its run with the same release file, and another owner passes neither', async (t) => {
+  const f = await live(t);
+  const { env, releaseSettings } = f.confirmedCfg;
+  const people = { owner: 'slack:UOWNER', workspace: env.SLACK_TEAM_ID, app: env.SLACK_APP_ID, image: 'img-old' };
+  const accepted = { source: source('b'), image: 'img-old', programLogins: 'img-old', namedReads: 'img-old', settingsDigest: releaseSettings };
+  // Stops at the first question to Archil, which comes after every check of the settings and the record.
+  const resources = { async preflight() { throw new Error('reached Archil'); } };
+  await f.seal({ ...accepted, peopleList: people });
+  const { plan, error } = await f.update({ resources, checkImage: async () => {} });
+  assert.match(plan.peopleList, /^stays on, and only slack:UOWNER/);
+  assert.equal(error.message, 'reached Archil', error.stack);
+  await f.seal({ ...accepted, peopleList: { ...people, owner: 'slack:UOTHER' } });
+  await assert.rejects(f.update({ resources, checkImage: async () => {} }), { reason: 'PEOPLE_OWNER' });
+});
+
+test('the operator asks the image whether it knows the secrets file as soon as one is in use', async (t) => {
+  const f = await live(t);
+  for (const secretsFile of [undefined, `none:${'f'.repeat(32)}`, `${'d'.repeat(64)}:${'f'.repeat(32)}`]) {
+    await f.seal(secretsFile ? { secretsFile } : {});
+    let asked;
+    const { error } = await f.update({ checkImage: async (cfg, options) => { asked = options; throw new Error('stop here'); } });
+    assert.equal(error.message, 'stop here');
+    assert.deepEqual(asked, { secretsFile: Boolean(secretsFile?.startsWith('d')), people: false });
+  }
+  assert.equal(f.operated(), 0);
+});
+
+test('the operator runs the clear-pending that gives up an unanswered change of the secrets file', async (t) => {
+  const f = await live(t);
+  const change = (minutes) => ({ from: null, to: `${'d'.repeat(64)}:${'f'.repeat(32)}`, at: new Date(Date.now() - minutes * 60_000).toISOString() });
+  Object.assign(f.app, { imageId: 'img-old', command: ['node', 'deploy/release.js', 'start', createHash('sha256').update('img-old:app').digest('hex')] });
+  await f.seal({ secretsChange: change(1) });
+  assert.equal((await f.step('clear-pending', (d) => d.clearPending())).error?.reason, 'PENDING_SLOT', 'too early');
+  const secretsChange = change(16);
+  await f.seal({ secretsChange });
+  const { plan, error, result } = await f.step('clear-pending', (d) => d.clearPending());
+  assert.match(plan.clear, /give up the change of the secrets file/);
+  assert.equal(error, undefined, error?.stack);
+  assert.deepEqual(result.cleared.secretsChange, secretsChange);
+  const after = await f.read();
+  assert.deepEqual([after.secretsChange, after.secretsFile, after.clearedPending.length], [undefined, undefined, 1]);
 });

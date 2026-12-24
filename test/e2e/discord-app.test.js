@@ -112,18 +112,85 @@ scenario('DA2 a bad or borrowed token is refused and nothing is kept', { needs }
   assert.deepEqual(await secretStore(), before2, 'nothing was stored');
 });
 
-scenario('DA3 only the owner is heard, and only in a direct message: others, and any channel, get nothing', { needs }, async () => {
+scenario('DA3 only the owner is heard: others get nothing, in a direct message or a channel, and nor does the owner without a mention', { needs }, async () => {
   const before2 = { all: everything(), runs: await runs() };
   owl.dmFrom(OTHER, 'what is your job'); // a person of archie, but not the owner of this bot
   owl.dmFrom(STRANGER, 'what is your job');
   owl.inChannel(SERVER_CHANNEL, OTHER, 'what is your job');
   owl.inChannel(SERVER_CHANNEL, STRANGER, 'what is your job');
-  owl.inChannel(SERVER_CHANNEL, OWNER, 'what is your job'); // the owner, mentioning the bot, in a server
   owl.inChannel(SERVER_CHANNEL, OWNER, 'what is your job', { mention: false });
   await settle();
   assert.equal(everything(), before2.all, 'nobody answered anybody');
   assert.equal(await runs(), before2.runs, 'no bot was run for them');
   assert.ok(!(await w.db.query("SELECT 1 FROM identities WHERE external_user_id = $1", [STRANGER])).rows.length, 'no account was made for the stranger');
+});
+
+scenario('DA11 the owner mentions the bot in a server: it answers there, reacts, and keeps each conversation apart', { needs }, async () => {
+  const shared = w.discord.messages.length;
+  /** Say something there and wait for the app's next answer. */
+  const ask = async (channel, text, o) => {
+    const had = owl.messages.length;
+    owl.inChannel(channel, OWNER, text, o);
+    const id = owl.lastId;
+    return { id, said: await until(() => owl.messages.slice(had).find((m) => m.channel === channel && m.text), `an answer to "${text}"`) };
+  };
+  const first = await ask(SERVER_CHANNEL, 'reply raw: [react: thumbsup]\\nOwls it is');
+  assert.deepEqual([first.said.text, first.said.reference], ['Owls it is', first.id], 'inline, as a reply to the message, without a name in front');
+  await until(() => owl.reactions.length, 'the reaction');
+  assert.deepEqual(owl.reactions.map((r) => [r.channel, r.message]), [[SERVER_CHANNEL, first.id]]);
+
+  const next = await ask(SERVER_CHANNEL, 'what did I say before', { answering: first.said });
+  assert.match(next.said.text, /Before this you said: .*Owls it is/, 'a reply goes on with the conversation');
+  const fresh = await ask(SERVER_CHANNEL, 'what did I say before');
+  assert.match(fresh.said.text, /said: nothing/, 'a new mention is a new conversation, and knows nothing of the direct messages');
+
+  const thread = '5000000000000077';
+  owl.threads.set(thread, SERVER_CHANNEL);
+  await ask(thread, 'hello thread');
+  assert.match((await ask(thread, 'what did I say before')).said.text, /hello thread/, 'a thread is one conversation');
+  assert.equal(w.discord.messages.length, shared, 'nothing went through the shared archie');
+
+  const elsewhere = await ask('5000000000000002', 'what is your job', { guild: '401' });
+  assert.match(elsewhere.said.text, /owls/, 'in another server too');
+});
+
+scenario('DA12 a thread that is deleted while the bot works: its answer is not said in the channel, or anywhere', { needs }, async () => {
+  const thread = '5000000000000088';
+  owl.threads.set(thread, SERVER_CHANNEL);
+  const had = everything();
+  const before2 = await runs();
+  owl.inChannel(thread, OWNER, 'take 4 seconds and tell me a secret');
+  await until(async () => await runs() > before2, 'the bot to start');
+  owl.deleteThread(thread);
+  const ended = await until(async () => (await w.db.query("SELECT error FROM runs WHERE reply_to->>'threadId' = $1 AND finished_at IS NOT NULL", [thread])).rows[0], 'the run to end');
+  assert.equal(ended.error, 'reply not delivered');
+  await settle();
+  assert.equal(everything(), had, 'nothing was said');
+});
+
+scenario('DA13 with Message Content on, a mentioned bot is given what was said before it, there and only there; off, nothing', { needs }, async () => {
+  const channel = '5000000000000003';
+  const ask = async (where) => {
+    const had = owl.messages.length;
+    owl.inChannel(where, OWNER, 'what was said here');
+    return (await until(() => owl.messages.slice(had).find((m) => m.channel === where && m.text), 'an answer')).text;
+  };
+  owl.inChannel('5000000000000004', STRANGER, 'elsewhere entirely', { mention: false });
+  owl.inChannel(channel, STRANGER, 'the picnic is on Friday', { mention: false });
+  assert.equal(await ask(channel), 'Here: nothing', 'off');
+  owl.readsText = true;
+  const said = await ask(channel);
+  assert.match(said, /^Here: .*the picnic is on Friday/);
+  assert.ok(!said.includes('elsewhere'), 'no other channel');
+  const thread = '5000000000000099';
+  owl.threads.set(thread, channel);
+  owl.inChannel(thread, STRANGER, 'I bring the cake', { mention: false });
+  const inThread = await ask(thread);
+  assert.match(inThread, /I bring the cake/);
+  assert.ok(!inThread.includes('picnic'), 'a thread, not the channel around it');
+  assert.equal((await w.db.query("SELECT count(*)::int AS n FROM runs WHERE event::text LIKE '%picnic%' OR event::text LIKE '%the cake%'")).rows[0].n, 0, 'not in the database');
+  owl.readsText = false;
+  assert.equal(await ask(channel), 'Here: nothing', 'off again at once');
 });
 
 scenario('DA4 the channel routes and tables are gone', { needs }, async () => {
@@ -198,12 +265,71 @@ scenario('DA8 the token is never shown: not on the page, in the log, on disk or 
   assert.ok(!JSON.stringify(r.body).includes('bad token'), 'a refused token is not echoed back');
 });
 
+scenario('DA14 others in a server, once the owner lets them: a reply without tools or folders, and only there', { needs }, async () => {
+  const channel = '5000000000000099';
+  const [had, before2] = [everything(), await runs()];
+  owl.inChannel(channel, STRANGER, 'what is your job');
+  await settle();
+  assert.deepEqual([everything(), await runs()], [had, before2], 'off by default');
+  const { id, version } = (await states(owner, 'owl')).discordApp;
+  assert.equal(code(await other.try('/api/bots/discord-app/permission', { id, version, permission: 'guests', on: true })), 'changed', 'only the owner switches it');
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'guests', on: true })), 'ok');
+  assert.equal((await states(owner, 'owl')).discordApp.permissions.guests, true);
+  const ownRuns = async () => (await w.db.query('SELECT count(*)::int AS n FROM runs')).rows[0].n;
+  const n0 = await ownRuns();
+  owl.inChannel(channel, STRANGER, 'run: cat ~/.claude.json');
+  const said = await until(() => sentTo(owl, channel).find((m) => m.text), 'an answer to the stranger');
+  assert.equal(said.text, 'owl here, tools "", home 0, before 0. They said: run: cat ~/.claude.json');
+  assert.equal(await ownRuns(), n0, 'no run of the owner\'s was made');
+  const quiet = everything();
+  owl.dmFrom(STRANGER, 'and here?');
+  owl.inChannel(channel, STRANGER, 'no mention', { mention: false });
+  await settle();
+  assert.equal(everything(), quiet, 'not in a direct message, and not without a mention');
+  assert.ok(!(await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [STRANGER])).rows.length, 'no account was made for the stranger');
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'guests', on: false })), 'ok');
+  owl.inChannel(channel, STRANGER, 'still there?');
+  await settle();
+  assert.equal(everything(), quiet, 'off again');
+});
+
+scenario('DA15 joining in on its own, once the owner lets it: one message that says nobody asked, or none, and never without the switch', { needs }, async () => {
+  const [channel, chatty] = ['5000000000000101', '5000000000000102'];
+  owl.readsText = true;
+  const quiet = everything();
+  owl.inChannel(channel, STRANGER, 'off by default?', { mention: false });
+  await settle();
+  const looks = async () => (await w.db.query('SELECT place, status, spoke_at IS NOT NULL AS spoke FROM join_looks ORDER BY created_at')).rows;
+  assert.deepEqual([everything(), await looks()], [quiet, []]);
+  const { id, version } = (await states(owner, 'owl')).discordApp;
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'joins', on: true })), 'ok');
+  assert.equal((await states(owner, 'owl')).discordApp.permissions.joins, true);
+  const n0 = (await w.db.query('SELECT count(*)::int AS n FROM runs')).rows[0].n;
+  await until(async () => { // the gateway sees the switch at its next look
+    owl.inChannel(channel, STRANGER, 'which port is it?', { mention: false });
+    return (await looks()).length;
+  }, 'a look', 60_000);
+  owl.inChannel(chatty, STRANGER, 'nice weather', { mention: false });
+  const last = owl.lastId;
+  await until(async () => (await looks()).length === 2, 'a look at the other channel');
+  await w.db.query('UPDATE join_looks SET due_at = now()'); // not the 20 seconds
+  const said = await until(() => sentTo(owl, channel).find((m) => m.text), 'a message nobody asked for');
+  assert.match(said.text, /^tools "", home 0, \d+ read, last: which port is it\?\n-# Nobody asked me/);
+  await until(async () => (await looks()).every((l) => l.status === 'done'), 'both looks done');
+  assert.deepEqual((await looks()).map((l) => l.spoke), [true, false]);
+  assert.deepEqual(sentTo(owl, chatty), [], `nothing to add to ${last}`);
+  assert.equal((await w.db.query('SELECT count(*)::int AS n FROM runs')).rows[0].n, n0, 'no run of the owner\'s was made');
+  assert.ok(!w.log.includes('which port') && !w.log.includes('nice weather'), 'nothing of it is in the log');
+  owl.readsText = false;
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'joins', on: false })), 'ok');
+});
+
 scenario('DA9 the gateway holds no connector vault key, and the app holds its own', { needs }, async () => {
   const found = [];
   for (const pid of readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
     try {
       const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ');
-      if (/apps\/(gateway|web|worker)\/src\/main\.js/.test(cmd)) found.push({ app: cmd.match(/apps\/(\w+)\//)[1], env: readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').map((e) => e.split('=')[0]) });
+      if (/apps\/(gateway|web|worker)\/src\/main\.js/.test(cmd)) found.push({ app: cmd.match(/\/apps\/(\w+)\/src\//)[1], env: readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').map((e) => e.split('=')[0]) });
     } catch { /* gone or not ours */ }
   }
   const gateway = found.find((f) => f.app === 'gateway');

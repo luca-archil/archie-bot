@@ -26,7 +26,8 @@ record files. Where a value is a secret, it is written `<like-this>`.
 
 Run from a clean checkout of the commit you are releasing. `SETTINGS` and `RECORD` are your own files:
 
-Actions: `create`, `update`, `clear-pending`, `adopt`, `secrets` and `restore`, plus `discord-key`, `discord-key-remove`
+Actions: `create`, `update`, `clear-pending`, `adopt`, `secrets` and `restore`, plus `secret` and `secrets-file-off`
+([One secret at a time](#one-secret-at-a-time)), and `discord-key`, `discord-key-remove`
 and `release-1-return` (all under [Release settings](#release-settings-deploylive-settingsjson), with `isolation-check`). In the examples below, replace `ACTION` with
 exactly one of `create`, `update`, `clear-pending` or `adopt`; never type the choices together.
 
@@ -41,6 +42,8 @@ node --use-system-ca deploy/archil-cli.js ACTION SETTINGS RECORD --confirm FINGE
 node --use-system-ca deploy/archil-cli.js restore SETTINGS RECORD BACKUP --confirm FINGERPRINT
 node --use-system-ca deploy/archil-cli.js secrets SETTINGS RECORD --confirm FINGERPRINT            # hidden terminal prompt
 node --use-system-ca deploy/archil-cli.js secrets SETTINGS RECORD --form PORT --confirm FINGERPRINT  # no terminal: web form
+node --use-system-ca deploy/archil-cli.js plan SETTINGS RECORD secret NAME                        # one secret only
+node --use-system-ca deploy/archil-cli.js secret SETTINGS RECORD NAME --confirm FINGERPRINT        # or NAME --form PORT
 
 # read only
 node --use-system-ca deploy/archil-cli.js status   SETTINGS RECORD
@@ -65,8 +68,43 @@ Things that catch people:
 - `update` needs a record whose `configured` is true (set only after the service's ready check passes), a backup key and a
   `migrationPolicy` of `backward-compatible`.
 - The live service's environment changes only through `secrets`, `discord-key` and `discord-key-remove`. Each resends the
-  whole environment, because reads never return it. `update` and `release-1-return` send only the image and command.
+  whole environment, because reads never return it. `update`, `release-1-return`, `secret` and `secrets-file-off` send no environment.
 - Keep the settings and record files off any shared channel.
+
+## One secret at a time
+
+`secret NAME` changes one live secret; nothing else is typed. NAME is ARCHIL_API_KEY, SLACK_SIGNING_SECRET,
+SLACK_CLIENT_SECRET or SLACK_BOT_TOKEN, and with Discord on also DISCORD_BOT_TOKEN or DISCORD_CLIENT_SECRET.
+ARCHIE_VAULT_KEY (it opens the file) and ARCHIE_DISCORD_KEY are not among them. Plan it, then run it with its fingerprint.
+
+The new value is sealed with a public key made from archie's own ARCHIE_VAULT_KEY and written to a new file on the data
+disk. Then archie restarts on the same image, with the file's sha256 and a number of this one restart in its start command.
+The values typed at first stay in the environment; archie uses the file's value in place of the old one, or does not start.
+The record keeps the sha256, never a value, and every later release carries it. Older files stay on the disk; nothing deletes
+them.
+
+- **It checks that archie starts, not that the value is right.** A well-formed but wrong Slack token or signing secret can
+  pass. Try archie in chat afterwards, and run `secret` again if it does not answer.
+- SECRET_RETURNED: no start used the new file in time, and archie runs as before. Run it again with the right value.
+- SECRET_UNCLEAR: Archil did not answer, and the service does not show the change. It may still arrive, so nothing else is
+  sent, not even a way back. Run the same step again: it goes on at once if the change has arrived. If it has not, every secret
+  step and updates stay refused, however long it takes. Ask Archil whether the request can still be carried out.
+- `clear-pending`, 15 minutes later at the earliest, gives such a change up. NOTHING PROVES THAT IT WON'T STILL ARRIVE, and it
+  would replace newer values: that is the decision its plan asks for. If it does arrive, `status` says
+  `runsRecorded: false` (look at it now and then after giving one up) and secret steps refuse with PENDING_OPERATION; the next release puts the recorded file back, but not values from a full form that came late: type that form again.
+- READY_TIMEOUT: archie did not become healthy, with the new file nor the one before. `secret` needs a running archie; if
+  it stays down, use `secrets-file-off` or the full form. Updates are refused until one of the three has finished.
+- After a step that stopped, `secret` first settles which file archie uses and adds the new value to that one. If the
+  earlier value was given up, type it again.
+- Nobody else may change the service, here or in Archil's console, while one of these steps runs: Archil can't refuse the later write.
+- SECRETS_FILE: the running start is from before this feature, or the file in use is gone from the disk or was changed.
+  If it is the file, use the full `secrets` form.
+- SECRETS_LABEL: the image is from before this feature and would run on the old values. Choose a newer one, or first use
+  the full `secrets` form.
+- The full `secrets` form sends everything again and leaves the file; it is finished when the start of that very form says that
+  it runs. Type today's values in it, the changed ones too.
+- `secrets-file-off` leaves the file without typing anything: archie GOES BACK to the values typed at the last full form.
+- After a `restore` to a new disk, or with a new ARCHIE_VAULT_KEY, use the full form: the file does not carry over.
 
 ## The release check
 
@@ -152,6 +190,9 @@ Record the lines (check names and PASS or FAIL only) in the run's result note.
 - The console cannot be read from the CLI. If a program writes only to the console, diagnose won't see it; the program
   has to write to the day log.
 - `status` shows what the record says exists, and reads the recorded app to report its live status and address.
+  `runsRecorded: false`: the service does not have the image or start command of the record. Find out why before anything else.
+  It compares what the service is set to run: `true` does not say that this has started or is healthy. It is left out while a
+  create, update or first login switch is unfinished; while a change of a secret or the Discord key is open, either side counts.
 
 ## Clean-up, by recorded ids only
 
@@ -217,7 +258,7 @@ but the window before it notices is not safe, and this runbook makes no promise 
 
 ## Release settings (deploy/live-settings.json)
 
-Plain settings no longer need a secrets form. Each release branch adds `deploy/live-settings.json` (`{ "version": 1, "revision": N, "env": { ... } }`; `deploy/live-settings.example.json` shows the shape; main ships no real file). It must name every plain setting the loader knows: SLACK_APP_ID, SLACK_TEAM_ID, SLACK_CLIENT_ID, DISCORD_APP_ID and DISCORD_PUBLIC_KEY (both empty means Discord off), the two sandbox image ids (gate-passed, both the same), ARCHIE_DB_POOL_MAX, ARCHIE_OWN_APPS (`on` or `off`: whether bots may use their own Discord apps; `on` is refused unless ARCHIE_SEPARATE_USERS is `on` and Discord is on; saved tokens stay sealed while it is off, and deleting an account still removes them) and ARCHIE_SEPARATE_USERS (`on` or `off`). Images can be pulled by anyone, so it holds no people ids and no secret: the people lists and secrets stay in the environment.
+Plain settings no longer need a secrets form. Each release branch adds `deploy/live-settings.json` (`{ "version": 1, "revision": N, "env": { ... } }`; `deploy/live-settings.example.json` shows the shape; main ships no real file). It must name every plain setting the loader knows: SLACK_APP_ID, SLACK_TEAM_ID, SLACK_CLIENT_ID, DISCORD_APP_ID and DISCORD_PUBLIC_KEY (both empty means Discord off), the two sandbox image ids (gate-passed, both the same), ARCHIE_DB_POOL_MAX, ARCHIE_OWN_APPS (`on` or `off`: whether bots may use their own Discord apps; `on` is refused unless ARCHIE_SEPARATE_USERS is `on` and Discord is on; saved tokens stay sealed while it is off, and deleting an account still removes them), ARCHIE_SEPARATE_USERS (`on` or `off`) and ARCHIE_MACHINE_MB (the size in MiB of the machine the service has to itself, `8192` for 8 GiB, which lets people upload bot pictures on a service with no cgroup memory limit to read, as live is today; empty turns that off, and a service with a readable limit takes pictures either way. Name a size only for a service known to have a machine of its own with no lower memory limit set from outside, and after the picture rehearsal). Images can be pulled by anyone, so it holds no people ids and no secret: the people lists and secrets stay in the environment.
 
 A live start refuses, naming only a code or the setting's name and never a value, when the file is missing, does not parse, lacks a name, has an unknown name or a bad value, or when ARCHIE_PROBE is set. The environment's old copy of any of these names is dropped, so deleting a line cannot bring an old value back; to revoke, write the off value. Rehearsals (test mode) carry ARCHIE_SETTINGS=env, which is refused for live, and use their own environment. An image-only update of a rehearsal keeps the values it was created with (ARCHIE_OWN_APPS among them): changing its private settings afterwards does not change them, so create a new rehearsal to try another value.
 
@@ -249,7 +290,7 @@ Once an image was accepted this way it refuses the key itself, so a later failed
 
 - There is no way back. The sealed record says so (`peopleList`) before the start is sent, and keeps it if the start fails or its answer is lost. From then on every start carries the owner and a restore id in its command, taken from the record, and the guard sends no other. An image that does not know the list refuses such a command.
 - If it fails, archie may be down. Run `people` again, or `update` to another image that knows the list.
-- Another owner takes the same action again, never an `update`.
+- The owner, workspace and app stay as they were first recorded. `people` and `update` both refuse others (PEOPLE_OWNER), and so does the start itself: a start sent for an earlier owner could otherwise arrive late and give the list back. So check the owner in the plan with care before the sign-off. Only a backup restored into a new disk and database can begin with another owner; handing the list over in place is not built.
 - The restore id is made from the ids of the recorded disk and database, so a backup restored into new ones brings a list that is held until the owner confirms it. A database that Archil itself turns back in place keeps its id: that is not seen.
 
 **The Discord key's own step.** The ordinary `secrets` action does not ask for `ARCHIE_DISCORD_KEY`. It goes in with the action `discord-key`, with its own plan and sign-off, at the same prompts or `--form PORT`. Every secret is typed again, because one update resends the whole environment. It is refused (DISCORD_KEY_EARLY) unless the release has separate users and own apps on, the running image was accepted by an `update` without the key, that image is recorded as reading the gateway's tables by name, and an isolation pass is recorded for it. From the step's start every `secrets` update asks for the key too.

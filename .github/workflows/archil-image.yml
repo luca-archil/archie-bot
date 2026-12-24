@@ -236,6 +236,7 @@ jobs:
               has_column_privilege(r.oid, 'threads', 'bot_id', 'SELECT'), has_any_column_privilege(r.oid, 'tool_approvals', 'SELECT')) FROM pg_roles r WHERE r.rolcanlogin AND r.rolname LIKE 'archie_gateway_%'"
           }
           [ "$(docker image inspect -f '{{index .Config.Labels "org.archie.gateway-reads"}}' archie-host:check)" = named-columns ] || fail 'the image has no label for its gateway reads'
+          [ "$(docker image inspect -f '{{index .Config.Labels "org.archie.secrets-file"}}' archie-host:check)" = sealed-1 ] || fail 'the image has no label for its secrets file'
           # An image step's start says no-discord-key and a launch id. With the key in its environment, even empty, it must stop before it writes
           # to the database or the disk (but for its line in the day log) and never answer.
           launch=$(openssl rand -hex 16)
@@ -261,22 +262,37 @@ jobs:
             IFS=: read -r users discord apps <<<"$run"; key=(-e ARCHIE_DISCORD_KEY); keyless=()
             [ $discord = present ] || { key=(); launch=$(openssl rand -hex 16); keyless=("no-discord-key:$launch"); }
             echo "separate users $users, Discord key $discord, own apps $apps"
+            # One start with a secret changed later (deploy/secrets-file.js), in a file as the operator writes it once separate users are on.
+            file=; changed=()
+            if [ "$run" = on:present:on ]; then
+              # shellcheck disable=SC2016
+              file=$(docker run --rm -e ARCHIE_VAULT_KEY -v "$disk:/mnt/archil" archie-host:check node -e '
+                import("/app/deploy/secrets-file.js").then(async (s) => {
+                  const { chownSync, writeFileSync } = await import("node:fs");
+                  const bytes = s.addSecret(null, s.secretsKeyOf(process.env.ARCHIE_VAULT_KEY), "SLACK_SIGNING_SECRET", "changed-later"), sha = s.fingerprintOf(bytes);
+                  const path = `/mnt/archil/${s.secretsFileName(sha)}`;
+                  writeFileSync(path, bytes, { mode: 0o600 }); chownSync(path, 10003, 10020); console.log(sha);
+                })')
+              file=$file:$(openssl rand -hex 16); changed=("secrets:$file")
+            fi
             docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY "${key[@]}" -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users -e ARCHIE_OWN_APPS=$apps \
               -e SLACK_APP_ID=A0TEST -e SLACK_TEAM_ID=T0TEST -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up -e ARCHIE_RELEASE_SETTINGS=$settings \
               -e ARCHIE_VAULT_FILE=/mnt/archil/keys.json -e ARCHIE_DISCORD_FILE=/mnt/archil/discord-keys.json -e ARCHIE_LOG_DIR=/mnt/archil/logs \
-              -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" "${keyless[@]}" >/dev/null
+              -v "$disk:/mnt/archil" -p 127.0.0.1::8080 archie-host:check node deploy/release.js start "$release" "${changed[@]}" "${keyless[@]}" >/dev/null
             address=$(docker port app 8080/tcp); healthy=no
             for attempt in {1..45}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && { healthy=yes; break; }; sleep 1; done
             [ $healthy = yes ] || fail "did not start with separate users $users"
             # The operator can't read the environment: the answer that shows an image step healthy must name its launch and say there is no key.
-            # With separate users it also says that this start's programs are apart (deploy/isolation-pass.js), and repeats the asker's number.
+            # With separate users it also says that this start's programs are apart (deploy/isolation-pass.js). Every start repeats the asker's
+            # number, for what it says of its secrets file (deploy/secrets-file.js).
             nonce=$(openssl rand -hex 16)
             heard=$(curl -fsS --max-time 5 -H "x-archie-nonce: $nonce" -D - -o /dev/null "http://$address/healthz" | tr -d '\r' | tr 'A-Z' 'a-z')
             header() { sed -n "s/^x-archie-$1: //p" <<<"$heard"; }
             says="$(header launch)/$(header discord-key)/$(header isolation)/$(header nonce)/$(header settings)"
             if [ $users = on ]; then want="$([ $discord = present ] && echo /web-worker || echo "$launch/absent")/proven/$nonce/$settings"
-            else want="$([ $discord = present ] && echo / || echo "$launch/absent")///"; fi
+            else want="$([ $discord = present ] && echo / || echo "$launch/absent")//$nonce/"; fi
             [ "$says" = "$want" ] || fail "the health answer says $says, not $want"
+            [ "$(header secrets-file)" = "${file:-none}" ] || fail "the start says that it uses secrets file $(header secrets-file)"
             # The server's side: three logins, all in use, no session of the admin's, and none left of the launch before.
             logins=$(sql "SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname LIKE 'archie%' ORDER BY 1")
             [ "$(sed -E 's/_[0-9a-f]{16}$//' <<<"$logins" | xargs)" = 'archie_gateway archie_web archie_worker' ] || fail "not one login each: $logins"
@@ -303,7 +319,7 @@ jobs:
             # shellcheck disable=SC2086
             differs=$(rights $logins $empty); [ "$differs" = ok ] || fail "the logins' rights on the database: $differs"
             # The programs' side: what each was started with, read from outside the container.
-            launcher=$(docker inspect -f '{{.State.Pid}}' app); programs=0; passwords=
+            launcher=$(docker inspect -f '{{.State.Pid}}' app); programs=0; passwords=; signing=
             for pid in $(pgrep -P "$launcher"); do
               given=$(sudo cat "/proc/$pid/environ" | tr '\0' '\n'); programs=$((programs + 1))
               ! grep -q admin-fixture <<<"$given" || fail 'the admin login reached a program'
@@ -318,9 +334,12 @@ jobs:
                   *) [ "$vaults" = "$([ $discord = present ] && echo 4 || echo 3)" ] || fail "$own was given $vaults of the vaults' names" ;;
                 esac
               fi
+              case "$own" in archie_gateway_*) signing=$(sed -n 's/^SLACK_SIGNING_SECRET=//p' <<<"$given") ;; esac
               passwords+=$(sed -nE 's#^DATABASE_URL=[a-z]+://[^:]+:([^@]+)@.*#\1#p' <<<"$given")$'\n'
             done
             [ $programs = 3 ] || fail "$programs programs, not 3"
+            uses=made-up; [ -z "$file" ] || uses=changed-later
+            [ "$signing" = $uses ] || fail "the gateway's signing secret is not the one of this start"
             [ "$(grep -c . <<<"$(sort -u <<<"$passwords")")" = 3 ] || fail 'not three different passwords'
             # The launcher was started with the admin login (control). No user the programs run as can get at it: not in what any process was
             # started with, the launcher's memory or open files, a file in the container or on the disk, or Node's debugger.

@@ -4,9 +4,10 @@
 // Written before the code: names that may differ (the card's buttons, the answers a bot gets) are in wording.relay in pieces.js.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { after, before } from 'node:test';
 import { createGrants } from '@archie/connectors';
-import { sleep, startWorld, until } from './app.js';
+import { filesWith, sleep, startWorld, until } from './app.js';
 import { missing, playIn, scenario, wording } from './pieces.js';
 
 const SAM = 'U1';
@@ -207,28 +208,72 @@ scenario('RL12 a run has at most one call waiting; the next is refused and nothi
 });
 
 // --- Step 3: the cut-over. A run gets its grant from archie, and the machine reaches tools only through the relay.
+// Linear is the one tool this is on for so far; the notebook of the scenarios above is another host, and off.
 
 const cut = ['G', 'C', 'R2', 'R3'];
 // Only registered once step 3 is in the tree: in a strict run a scenario that is still waiting would fail the whole run.
 if (!missing(cut).length) {
-  scenario('RL9 a run is given a grant for the tools its bot has, and only those, and the tool key is not in the machine', { needs: cut }, async () => {
-    const run = await newRun(SAM, 'notes', 60);
-    const grant = await until(async () => (await w.db.query('SELECT * FROM relay_grants WHERE run_id = $1', [run.id])).rows[0], 'a grant made by archie for the run');
-    assert.ok(new Date(grant.expires_at) - Date.now() <= 15 * 60_000);
-    const none = await (async () => { await newRun(KIM, 'kimbot', 60); await sleep(2000); return (await w.db.query('SELECT 1 FROM relay_grants g JOIN bots b ON b.id = g.bot_id WHERE b.name = $1', ['kimbot'])).rows.length; })();
-    assert.equal(none, 0, 'a bot without the tool gets no grant');
-    const { filesWith } = await import('./app.js').then((m) => ({ filesWith: m.filesWith })).catch(() => ({}));
-    if (filesWith) assert.deepEqual(await filesWith(`${w.base}/disks`, [TOOL.key]), [], 'the key is not on any machine disk');
+  const LINEAR = { name: 'linear', url: 'https://mcp.linear.app/mcp', key: 'e2e-linear-key-7890123' };
+  const rulesOf = async (who) => {
+    const { rows: [{ sandbox_id: sandbox }] } = await w.db.query('SELECT sandbox_id FROM users u JOIN identities i ON i.user_id = u.id WHERE i.external_user_id = $1', [who]);
+    return readFile(`${w.base}/sandboxes/${sandbox}/network.json`, 'utf8');
+  };
+  const grantsOf = (run) => w.db.query('SELECT g.*, c.name FROM relay_grants g JOIN connections c ON c.id = g.connection_id WHERE g.run_id = $1', [run]).then((r) => r.rows);
+
+  scenario('RL9 a run is given a grant for the tools its bot has, and only those, and no tool key is in the machine', { needs: cut }, async () => {
+    await sam.post('/api/connections', LINEAR);
+    await sam.post('/api/connections/enable', { name: 'linear', bot: 'notes' });
+    const run = await newRun(SAM, 'notes', 20);
+    const given = await until(async () => { const g = await grantsOf(run.id); return g.length ? g : null; }, 'a grant made by archie for the run');
+    assert.deepEqual(given.map((g) => g.name), ['linear'], 'not for the notebook, which has no approvals yet');
+    const kims = await newRun(KIM, 'kimbot', 5);
+    await sleep(2000);
+    assert.deepEqual(await grantsOf(kims.id), [], 'a bot without tools gets no grant');
+    assert.deepEqual(await filesWith(`${w.base}/disks`, [TOOL.key, LINEAR.key]), [], 'the keys are not on any machine disk');
   });
 
-  scenario('RL10 the run ending, an unlink or a new key ends the grant; the old firewall rule for the tool host is gone', { needs: cut }, async () => {
-    const run = await newRun(SAM, 'notes', 60);
-    await until(async () => (await w.db.query('SELECT 1 FROM relay_grants WHERE run_id = $1', [run.id])).rows.length, 'a grant');
-    await finishRun(run.id);
-    await until(async () => (await w.db.query('SELECT 1 FROM relay_grants WHERE run_id = $1 AND revoked_at IS NOT NULL', [run.id])).rows.length, 'the grant to be revoked when the run is over');
-    const { rows: [{ sandbox_id: sandbox }] } = await w.db.query('SELECT sandbox_id FROM users u JOIN identities i ON i.user_id = u.id WHERE i.external_user_id = $1', [SAM]);
-    const rules = await import('node:fs/promises').then((f) => f.readFile(`${w.base}/sandboxes/${sandbox}/network.json`, 'utf8')).catch(() => '');
-    assert.ok(!rules.includes(TOOL.key), 'no header rule carries the tool key any more');
-    assert.ok(!rules.includes('tools.example.com'), 'the machine is not allowed to the tool\'s host');
+  scenario('RL10 the run ending ends the grant; the machine may reach the relay, and neither tool\'s host nor key is in its rules', { needs: cut }, async () => {
+    const run = await newRun(SAM, 'notes', 3);
+    await until(async () => (await grantsOf(run.id)).length, 'a grant');
+    await until(async () => (await grantsOf(run.id)).every((g) => g.revoked_at), 'the grant to be revoked when the run is over');
+    const rules = await rulesOf(SAM);
+    for (const gone of [TOOL.key, LINEAR.key, 'tools.example.com', 'mcp.linear.app']) assert.ok(!rules.includes(gone), gone);
+    assert.ok(rules.includes('127.0.0.1'), 'archie itself');
+  });
+
+  scenario('RL13 the whole way: the bot uses its tool in a chat, the owner allows it on the card, and then it is done and said', { needs: cut }, async () => {
+    const before2 = w.providers.tool.calls.length;
+    const from = w.slack.calls.length;
+    const said = w.say(SAM, 'notes use your linear to say pong', /^pong$/);
+    const shown = JSON.stringify((await card(from))[1].blocks);
+    assert.ok(shown.includes('write_note') && shown.includes('pong'), 'the exact call is on the card');
+    assert.equal(w.providers.tool.calls.length, before2, 'nothing was sent before the yes');
+    await w.press(SAM, R.allow);
+    await said;
+    assert.deepEqual(w.providers.tool.calls.slice(before2), [{ name: 'write_note', arguments: { title: 'said', body: 'pong' }, key: LINEAR.key }], 'once, as approved, with the key only archie has');
+  });
+
+  scenario('RL14 the whole way with a no: nothing is sent and the bot says it did not work', { needs: cut }, async () => {
+    const before2 = w.providers.tool.calls.length;
+    const from = w.slack.calls.length;
+    const said = w.say(SAM, 'notes use your linear to say never', /did not work/);
+    await card(from);
+    await w.press(SAM, R.decline);
+    await said;
+    assert.equal(w.providers.tool.calls.length, before2);
+    assert.deepEqual(await filesWith(`${w.base}/disks`, [LINEAR.key]), []);
+    assert.ok(!w.log.includes(LINEAR.key));
+  });
+
+  scenario('RL15 a tool that answers with the very key it was sent: the bot, the chat and what is kept only have [key]', { needs: cut }, async () => {
+    const from = w.slack.calls.length;
+    const said = w.say(SAM, 'notes use your linear to say mykey', /^it is \[key\]$/);
+    await card(from);
+    await w.press(SAM, R.allow);
+    await said;
+    assert.equal(w.providers.tool.calls.at(-1).key, LINEAR.key, 'the tool did have it to repeat');
+    assert.ok(!JSON.stringify(w.slack.calls.slice(from)).includes(LINEAR.key));
+    assert.deepEqual(await filesWith(`${w.base}/disks`, [LINEAR.key]), []);
+    assert.ok(!w.log.includes(LINEAR.key));
   });
 }
