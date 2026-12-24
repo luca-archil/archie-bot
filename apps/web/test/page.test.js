@@ -721,3 +721,35 @@ test('a bot joins in on its own only after the owner presses for it, and the car
   await button('Stop letting it join in').onclick();
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', version: 7, permission: 'joins', on })));
 });
+
+test('a bot gets its own Slack app from a filled-in link and two tokens, and goes back to the shared archie', async () => {
+  let app = null;
+  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, ...(app && { slackApp: app }) }] }); return s; };
+  const asked = [];
+  const page = await open({ state, other: (path, body) => {
+    if (!path.startsWith('/api/bots/slack-app')) return {};
+    asked.push([path, body]);
+    if (path.endsWith('/link')) return { body: { url: 'https://api.slack.com/apps?new_app=1' } };
+    app = path.endsWith('/remove') ? null : { name: 'Owl', status: 'ok' };
+    return { body: { appName: 'Owl' } };
+  } });
+  await settle();
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const find = (test) => all(page.$('bots')).find(test);
+  const button = (text) => find((el) => el.textContent === text);
+  const give = button('Give it its own Slack app');
+  await give.onclick({ target: give });
+  assert.equal(find((el) => el.textContent === 'Make the app in Slack').href, 'https://api.slack.com/apps?new_app=1');
+  const [bot, token] = [/^Bot token \(xoxb/, /^App-level token/].map((p) => find((el) => p.test(el.placeholder ?? '')));
+  assert.deepEqual([bot.type, token.type], ['password', 'password']);
+  bot.value = 'xoxb-1'; token.value = 'xapp-1';
+  await find((el) => el.onsubmit && all(el).includes(bot)).onsubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual([bot.value, token.value], ['', '']);
+  assert.match(textOf(page.$('bots')), /Its own Slack app: Owl\./);
+  const back = button('Back to the shared archie');
+  await back.onclick({ target: back });
+  await settle();
+  assert.deepEqual(asked, [['/api/bots/slack-app/link', { bot: 'owl' }], ['/api/bots/slack-app', { bot: 'owl', botToken: 'xoxb-1', appToken: 'xapp-1' }], ['/api/bots/slack-app/remove', { bot: 'owl' }]]);
+  assert.ok(button('Give it its own Slack app'));
+});

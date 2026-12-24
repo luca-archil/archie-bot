@@ -6,6 +6,7 @@ import { openVault } from '@archie/web';
 import { openProjection } from '@archie/web/projection';
 import { liveSession } from './live-session.js';
 import { manageOwnApps } from './own-apps.js';
+import { manageOwnSlackApps } from './own-slack-apps.js';
 import { createRouter } from './router.js';
 import { createGateway, listener } from './server.js';
 
@@ -47,15 +48,15 @@ if (db && scopedLogins) await requireRuntimeLogin(db, 'gateway', runtimeLogin).c
 });
 const route = any ? createRouter({ db, surfaces, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), toolsAllowed: allowList(config.toolsPeople), origin: config.web.origin ?? `http://localhost:${config.web.port}`, botsOn: config.archil.ready }) : null;
 const server = createGateway(config, { surfaces, route, log });
-// Bots with their own Discord app: the gateway reads their tokens from the Discord vault (its own key), read only, and nowhere else.
+// Bots with their own Discord or Slack app: the gateway reads their tokens from the vault for own apps (its own key), read only, and nowhere else.
 // Only when the release turns own apps on and drop.js has proved this program runs as its own user: otherwise no own app connects.
 // With separate users it reads web's copy of the current tokens (apps/web/src/projection.js) and cannot read the vault at all; otherwise the vault itself.
 const ownApps = any && ownAppsOn(env);
 const copy = ownApps && env.ARCHIE_GATEWAY_DIR && env.ARCHIE_GATEWAY_KEY ? openProjection({ dir: `${env.ARCHIE_GATEWAY_DIR}/gateway-pub`, key: env.ARCHIE_GATEWAY_KEY }) : null;
 const discordVault = copy ? null : ownApps && env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY }) : null;
 const vault = copy ?? (discordVault && { get: (name) => discordVault.get(name) }); // read only: it can't write or delete
-const own = vault ? manageOwnApps({ db, vault, surfaces, route, log, allowed: allowList(config.allowed) }) : null;
-own?.tick();
+const own = vault ? [manageOwnApps, manageOwnSlackApps].map((manage) => manage({ db, vault, surfaces, route, log, allowed: allowList(config.allowed) })) : [];
+for (const apps of own) apps.tick();
 const stops = await Promise.all(Object.entries(surfaces).filter(([, s]) => s.listen)
   .map(([name, s]) => s.listen(listener(route, log), liveSession(db, `${name}:${config[name].appId}`))));
 server.listen(config.gateway.port, config.host, () => {
@@ -70,7 +71,7 @@ server.listen(config.gateway.port, config.host, () => {
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
   // Each stop also keeps where its connection was, for the process that comes next.
   const closed = new Promise((r) => { server.close(r); });
-  Promise.allSettled([closed, own?.stop(), ...stops.map((stop) => stop())]).then(() => db?.close()).then(() => process.exit(0));
+  Promise.allSettled([closed, ...own.map((apps) => apps.stop()), ...stops.map((stop) => stop())]).then(() => db?.close()).then(() => process.exit(0));
 });
 
 /** Every reason bots are off, so the log names exactly what is still missing. */

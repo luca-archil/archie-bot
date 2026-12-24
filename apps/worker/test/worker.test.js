@@ -1125,6 +1125,45 @@ for (const at of [1, 2]) test(`what was read is not given to Claude once the bot
   assert.deepEqual([asked, w.runs.length, w.runs[0].context], [at, 1, null], 'one start, without it');
 });
 
+for (const [where, how] of [['a direct message', 'dmFrom'], ['a channel', 'mention']]) {
+  test(`a bot with its own Slack app, asked in ${where}, sends its owner the link itself, and says so only when it was sent`, async (t) => {
+    const w = await start(t);
+    const { who, id } = await w.person('notes');
+    await db.query("UPDATE users SET sandbox_image_id = 'older' WHERE id = $1", [id]);
+    let owner = who;
+    const own = { botId: randomUUID(), userId: id, gen: 1, botUserId: 'UOWN', fence: async () => {}, hears: async (x) => x === owner };
+    const slack = createSlack({ appId: w.fake.appId, teamId: 'T1', botToken: w.fake.botToken, own, fetch: w.fake.fetch, statusMs: 20 });
+    await w.work({ surfaces: { slack } });
+    const place = how === 'mention' ? 'C1' : `D${who}`;
+    const links = () => w.fake.texts(`D${who}`).filter((x) => /needs an update[\s\S]*#connect=/.test(x)).length;
+    await w.send(w.fake[how](who, 'hi', { ts: '9.3' }));
+    await until(() => w.fake.texts(place, '9.3').some((x) => x.includes("I've sent you a direct message about it")));
+    assert.equal(links(), 1);
+    owner = 'USOMEONE';
+    await w.send(w.fake[how](who, 'hi', { ts: '9.4' }));
+    await until(() => w.fake.texts(place, '9.4').some((x) => x.includes("Open archie's page")));
+    await idle();
+    assert.equal(links(), 1);
+    assert.ok(!w.fake.texts(place, '9.4').join().includes('sent you'));
+    assert.ok(!w.fake.texts('C1').join().includes('#connect='));
+  });
+}
+
+test('an own app that is unlinked while its machine starts: Claude is not started, with or without what was read', async (t) => {
+  const w = await start(t);
+  const { who, id } = await w.person('notes');
+  const { run } = w.archil;
+  w.archil.run = async (...a) => { if (a[1].includes('archie-cc-run')) await sending.getStore().check(); return run(...a); };
+  w.surfaces.slack.fence = async () => { throw Object.assign(new Error('changed'), { refused: true, fenced: true }); };
+  await w.work();
+  await w.send(w.fake.mention(who, 'hello', { ts: '8.5' }));
+  w.surfaces.slack.recent = async () => 'said before';
+  w.surfaces.slack.current = async () => {};
+  await w.send(w.fake.mention(who, 'again', { ts: '8.6' }));
+  await until(async () => (await db.query("SELECT 1 FROM runs WHERE user_id = $1 AND status = 'failed'", [id])).rows.length === 2);
+  assert.equal(w.runs.length, 0);
+});
+
 test('slack: a bot mentioned in a channel gets what was said there before as background; nothing is kept, and without the scope it answers as before', async (t) => {
   const w = await start(t, { scopes: ['chat:write', 'chat:write.customize', 'im:history', 'im:write', 'reactions:write', 'channels:history', 'users:read'] });
   const { who, id } = await w.person('notes');

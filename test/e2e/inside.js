@@ -18,6 +18,7 @@ const all = ['story.test.js', 'delete-account.test.js', 'reactions.test.js', 'gu
   // Personas are played once the persona code is here: until then, with --strict, their WAITING would fail every run on main.
   .concat(missing(['P']).length ? [] : ['persona.test.js'])
   .concat(missing(['DA']).length ? [] : ['discord-app.test.js', 'own-apps-off.test.js'])
+  .concat(missing(['SA']).length ? [] : ['slack-app.test.js'])
   .concat(missing(['R2']).length ? [] : ['relay.test.js'])
   .map((f) => `test/e2e/${f}`);
 const files = filesFor(all, shard)

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import tls from 'node:tls';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 
 // The two addresses come in the preload's own URL (?providers=&archil=), because the gateway's environment is an allowlist
@@ -42,6 +43,10 @@ https.request = (url, options, done) => {
   if (!(url instanceof URL) || !standIn(url.hostname)) return request(url, options, done);
   return http.request(`${providers}/${url.hostname}${url.pathname}${url.search}`, { method: options.method, headers: options.headers, signal: options.signal }, done);
 };
+
+// A bot's own Slack app listens on an address that Slack gives it, wss://<name>.slack.com. The stand-in's has the port it listens on.
+const secure = tls.connect;
+tls.connect = (options, ...rest) => (String(options?.host).endsWith('.slack.com') ? net.connect({ host: '127.0.0.1', port: options.port }) : secure(options, ...rest));
 
 // The SDK has its addresses built in. If a later version keeps them elsewhere, the guard below stops it.
 registerHooks({

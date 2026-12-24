@@ -329,7 +329,7 @@ scenario('DA9 the gateway holds no connector vault key, and the app holds its ow
   for (const pid of readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {
     try {
       const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ');
-      if (/apps\/(gateway|web|worker)\/src\/main\.js/.test(cmd)) found.push({ app: cmd.match(/apps\/(\w+)\//)[1], env: readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').map((e) => e.split('=')[0]) });
+      if (/apps\/(gateway|web|worker)\/src\/main\.js/.test(cmd)) found.push({ app: cmd.match(/\/apps\/(\w+)\/src\//)[1], env: readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').map((e) => e.split('=')[0]) });
     } catch { /* gone or not ours */ }
   }
   const gateway = found.find((f) => f.app === 'gateway');

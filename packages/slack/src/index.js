@@ -1,6 +1,10 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { NotFromSurface, ACTION_MAX, ICON, REACTIONS, repeating, senderName, split as cut } from '@archie/core';
+import { hopeless, openSocket } from './live.js';
+import { DEAD, socketAddress } from './own.js';
+
+export { inspectTokens, OWN_SCOPES, ownAppLink, ownManifest, ownTokenName, packTokens, unpackTokens } from './own.js';
 
 const SKEW_S = 5 * 60;
 const TEXT_IN = 20_000;
@@ -29,6 +33,7 @@ const THREAD_MAX = 50;
 const RECENT_EACH = 1500;
 const RECENT_ALL = 12_000;
 /** A conversation id: C for channels, G for private ones and group DMs, D for direct messages. */
+const FENCE_SLOW_MS = 1000;
 const CONVERSATION = /^[CDG][A-Z0-9]+$/;
 
 /**
@@ -36,10 +41,19 @@ const CONVERSATION = /^[CDG][A-Z0-9]+$/;
  * It writes only in channels it is already in: it never joins or lists channels. The only people it may start a direct
  * message with are those on ARCHIE_ALLOWED_PEOPLE.
  * @param {{ appId: string, teamId: string, allowed: readonly string[]|((who: { surface: string, externalUserId: string }) => boolean|Promise<boolean>), signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
+ *   own: { botId, userId, gen, botUserId, fence, hears } when this app belongs to one bot alone. It has no commands, buttons or web address: it
+ *   hears through listen(), which needs appToken. It says no name before its words (the app's own name is the bot's), the only one it may open
+ *   a direct message with is its owner, and what it hears carries botId and via, so the answer goes back through this app. fence() is asked before every request; hears(externalUserId) says
+ *   whether a person may talk to it, and without it nobody is heard.
  *   allowed: config.allowed, like ['slack:U0123ABC'], or a function like allowList() gives, asked each time; the gateway needs both secrets, the worker only the token
  */
-export function createSlack({ appId, teamId, allowed, signingSecret, botToken, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = null }) {
+export function createSlack({ appId, teamId, allowed, signingSecret, botToken, appToken, own = null, fetch = globalThis.fetch, now = Date.now, statusMs = 90_000, log = null, live = {} }) {
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
+  if (own) {
+    if (signingSecret || !botToken || !/^[0-9a-f-]{36}$/.test(own.botId ?? '') || !/^[0-9a-f-]{36}$/.test(own.userId ?? '') || !Number.isInteger(own.gen) || typeof own.fence !== 'function' || !/^[UW][A-Z0-9]+$/.test(own.botUserId ?? '')) throw new TypeError('an app of one bot needs its bot, owner, generation, bot user, fence and token');
+    allowed = async (who) => [true, 'owner'].includes(await own.hears?.(who.externalUserId)); // its owner only: a sign-in link after something they asked
+  }
+  const via = own ? `slack:${appId}` : null;
   if (!Array.isArray(allowed) && typeof allowed !== 'function') throw new TypeError('Slack needs the list of allowed people');
   const mayOpen = async (externalUserId) => (typeof allowed === 'function' ? await allowed({ surface: 'slack', externalUserId }) === true : allowed.includes(`slack:${externalUserId}`));
 
@@ -86,7 +100,22 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
   }
 
   // With a log given (the services, not most tests), ask once at startup so the line is there before any post.
-  const started = log && botToken ? Promise.resolve().then(() => canCustomize()).catch(() => {}) : null;
+  const started = log && botToken && !own ? Promise.resolve().then(() => canCustomize()).catch(() => {}) : null;
+
+  /**
+   * For an own app, right before every request: is it still linked, and does the caller still hold its claim? Either may end while the other is
+   * asked. So the fence is asked last, after the claim: a claim that was just checked is held for a while. If that answer took long, both again.
+   */
+  async function mayStill(check) {
+    await own.fence();
+    for (let tries = 0; check && tries < 4; tries++) {
+      await check();
+      const at = performance.now();
+      await own.fence();
+      if (performance.now() - at < FENCE_SLOW_MS) return;
+    }
+    if (check) throw Object.assign(new Error('Slack: could not make sure in time that this may still be sent'), { refused: true });
+  }
 
   /** check: called before it is sent again; stops that by throwing. */
   async function call(method, body, { check } = {}) {
@@ -95,6 +124,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
     if (!['conversations.open', 'auth.test', 'users.info'].includes(method) && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {
+      if (own) await mayStill(check);
       const res = await fetch(`https://slack.com/api/${method}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: { authorization: `Bearer ${botToken}`, 'content-type': FORM.has(method) ? 'application/x-www-form-urlencoded' : 'application/json; charset=utf-8' },
@@ -117,7 +147,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       const said = answer?.ok === false && /^[a-z_]{1,60}$/.test(answer.error ?? '') && !['internal_error', 'fatal_error', 'request_timeout', 'service_unavailable'].includes(answer.error);
       if (!answer?.ok) {
         throw Object.assign(new Error(`Slack ${method}: ${said ? answer.error : `HTTP ${res.status}`}`), {
-          refused: said, ...(said && answer.error === 'missing_scope' && typeof answer.needed === 'string' ? { needed: answer.needed } : {}),
+          refused: said, ...(said ? { code: answer.error } : {}), ...(said && answer.error === 'missing_scope' && typeof answer.needed === 'string' ? { needed: answer.needed } : {}),
         });
       }
       return answer;
@@ -130,9 +160,10 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
    */
   async function send(channel, thread, text, o, blocks, as) {
     const body = { channel, text: escape(text), unfurl_links: false, unfurl_media: false, ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) };
-    if (!as?.name || !await canCustomize(o)) return call('chat.postMessage', body, o);
+    // An own app is the bot already. Slack lets nobody set an app's picture for its owner, so the bot's goes with each message.
+    if (own ? !as?.avatarUrl || !await canCustomize(o) : !as?.name || !await canCustomize(o)) return call('chat.postMessage', body, o);
     try {
-      return await call('chat.postMessage', { ...body, username: senderName(as), ...(as.avatarUrl ? { icon_url: as.avatarUrl } : ICON.test(as.icon ?? '') ? { icon_emoji: `:${as.icon}:` } : {}) }, o);
+      return await call('chat.postMessage', { ...body, ...(own ? {} : { username: senderName(as) }), ...(as.avatarUrl ? { icon_url: as.avatarUrl } : ICON.test(as.icon ?? '') ? { icon_emoji: `:${as.icon}:` } : {}) }, o);
     } catch (error) {
       if (!(error.refused && error.needed === 'chat:write.customize')) throw error;
       customize = false;
@@ -198,11 +229,13 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       if (err.needed && !toldRead) { toldRead = true; log?.('slack install', { reads: 'no', needed: err.needed }); } // the scope's name, nothing else
       throw err;
     }
+    await own?.fence(); // unlinked while Slack answered: nothing of it is used
     // Slack's ts is always seconds.micros with ten digits before the dot, so strings sort like times.
+    const mine = (m) => !!own && (m.user === own.botUserId || m.app_id === appId);
     const said = got.filter((m) => typeof m?.ts === 'string' && m.ts < at && (!m.subtype || ['bot_message', 'file_share', 'thread_broadcast'].includes(m.subtype)));
     const kept = inThread && said.length > THREAD_MAX ? [said[0], ...said.slice(-(THREAD_MAX - 1))] : said;
     // People's names, with users:read; without it, or if Slack won't say, only their id. Asked for this read only, not kept.
-    const ids = [...new Set(kept.filter((m) => m.user && !m.bot_id && /^[UW][A-Z0-9]+$/.test(m.user)).map((m) => m.user))];
+    const ids = [...new Set(kept.filter((m) => m.user && !m.bot_id && !mine(m) && /^[UW][A-Z0-9]+$/.test(m.user)).map((m) => m.user))];
     const names = new Map(await Promise.all(ids.map(async (id) => {
       const u = await call('users.info', { user: id }, o).then((a) => a.user, () => null);
       return [id, nameOf(u?.profile?.display_name || u?.profile?.real_name || u?.real_name || u?.name)];
@@ -212,7 +245,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
     for (const m of kept.reverse()) { // the latest first, until there is no more room
       const person = m.user && !m.bot_id;
       const name = person ? names.get(m.user) : nameOf(m.username || m.bot_profile?.name);
-      const who = person ? `${name ? `${name} ` : ''}<@${m.user}>${m.user === externalUserId ? ', the user' : ''}` : `a bot${name ? `: ${name}` : ''}`;
+      const who = mine(m) ? 'you' : person ? `${name ? `${name} ` : ''}<@${m.user}>${m.user === externalUserId ? ', the user' : ''}` : `a bot${name ? `: ${name}` : ''}`;
       const text = unescape(String(m.text ?? '')).slice(0, RECENT_EACH).replace(/\r/g, '').split('\n').join('\n    ');
       const line = `[${who}] ${text}`; // a name can't hold [ ] < > , : or a new line, so it can't pose as someone else
       if (size + line.length > RECENT_ALL) break;
@@ -226,11 +259,49 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
     ].join('\n');
   }
 
+  /** Right before Claude is given what recent() read: throws if the app was unlinked, or may not read that channel any more. */
+  async function current({ channelId }, o) {
+    await call('conversations.history', { channel: channelId, limit: 1 }, o);
+    await own.fence();
+  }
+
+  /** What a person said, as archie knows it; null: nothing to do. */
+  async function event(body) {
+    const e = body?.event;
+    if (body?.type !== 'event_callback' || body.api_app_id !== appId || body.team_id !== teamId || !e || !body.event_id) return null;
+    // People's own new messages only: no bots (us included), edits, joins or other changes.
+    const dm = e.type === 'message' && e.channel_type === 'im';
+    if (own && !dm) return null; // direct messages only, whatever the app was given in Slack; channels are not switched on
+    if ((!dm && e.type !== 'app_mention') || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
+    // Someone from another company in a shared channel isn't a member of this workspace.
+    if ([e.user_team, e.source_team, e.team].some((t) => t && t !== teamId)) return null;
+    if (own) {
+      // Its owner only. Asked first, so that nobody else can make it call Slack.
+      try { await own.fence(); } catch (err) { if (err.fenced) return null; throw err; } // not knowing isn't over: it is tried again
+      if (![true, 'owner'].includes(await own.hears?.(e.user))) return null;
+    }
+    const self = own?.botUserId ?? (body.authorizations ?? []).find((a) => a?.is_bot)?.user_id;
+    const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');
+    return {
+      kind: 'message', dedupeKey: `${own ? via : 'slack'}:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user, ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}),
+      channelId: e.channel, threadId: e.thread_ts ?? e.ts, ...(e.thread_ts && e.thread_ts !== e.ts ? { inReply: true } : {}), private: dm, text: unescape(said).trim().slice(0, TEXT_IN),
+      react: { channelId: e.channel, messageId: e.ts },
+    };
+  }
+
+  /** Is this still the bot's own installation? Asked each time before connecting: Slack may take the token back while nothing is connected. */
+  async function installed() {
+    let who;
+    try { who = await call('auth.test', {}); } catch (err) { throw err.fenced ? hopeless('fenced') : DEAD.has(err.code) ? hopeless(err.code) : err; }
+    if (who.team_id !== teamId || who.user_id !== own.botUserId) throw hopeless('wrong_bot');
+  }
+
   return {
     name: 'slack',
     recent,
+    ...(own ? { current, fence: own.fence } : {}),
     appId,
-    paths: ['/slack/events', '/slack/commands', '/slack/interactions'],
+    paths: own ? [] : ['/slack/events', '/slack/commands', '/slack/interactions'],
 
     /**
      * Events, slash commands and presses of buttons. Throws NotFromSlack unless the request is signed by our app's secret, recently.
@@ -249,22 +320,25 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, f
       let body;
       try { body = JSON.parse(text); } catch { throw new NotFromSlack('not JSON'); }
       if (body?.type === 'url_verification') return { challenge: String(body.challenge ?? '') };
-      const e = body?.event;
-      if (body?.type !== 'event_callback' || body.api_app_id !== appId || body.team_id !== teamId || !e || !body.event_id) return null;
-      // People's own new messages only: no bots (us included), edits, joins or other changes.
-      const dm = e.type === 'message' && e.channel_type === 'im';
-      if ((!dm && e.type !== 'app_mention') || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
-      // Someone from another company in a shared channel isn't a member of this workspace.
-      if ([e.user_team, e.source_team, e.team].some((t) => t && t !== teamId)) return null;
-      const self = (body.authorizations ?? []).find((a) => a?.is_bot)?.user_id;
-      const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');
-      return {
-        kind: 'message', dedupeKey: `slack:event:${body.event_id}`, surface: 'slack', workspaceId: teamId, externalUserId: e.user,
-        channelId: e.channel, threadId: e.thread_ts ?? e.ts, ...(e.thread_ts && e.thread_ts !== e.ts ? { inReply: true } : {}), private: dm, text: unescape(said).trim().slice(0, TEXT_IN),
-        react: { channelId: e.channel, messageId: e.ts },
-      };
+      return event(body);
     },
 
+    ...(own ? {
+      /** Only for an own app: hear through a connection archie opens. Slack sends an event again until it has been handled, so nothing is kept here. */
+      listen(onIncoming) {
+        if (!appToken) throw new TypeError('an own app needs its app token to listen');
+        return openSocket({
+          ...live, appId, log: log ?? (() => {}),
+          address: async () => { await installed(); return socketAddress(appToken, fetch); },
+          async handle(body) {
+            const type = body?.type === 'event_callback' && body.api_app_id === appId && body.team_id === teamId ? body.event?.type : null;
+            if (type === 'app_uninstalled' || (type === 'tokens_revoked' && body.event.tokens?.bot?.length)) throw hopeless(type);
+            const m = await event(body);
+            if (m) await onIncoming(m);
+          },
+        });
+      },
+    } : {}),
     answer,
     defer: (incoming) => incoming.kind === 'press' || responseUrls.has(incoming) ? {} : null,
     async finish(incoming, text, failed, o) {

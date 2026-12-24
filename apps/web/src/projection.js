@@ -1,4 +1,4 @@
-// What the gateway may know of the Discord vault: the current bot token of each own Discord app that is installed and in use, and
+// What the gateway may know of the vault for own apps: the current tokens of each own Discord or Slack app that is installed and in use, and
 // nothing else. The canonical vault and the database stay the source of truth. The web process publishes this copy; the gateway
 // only reads it. It is sealed as one piece under its own key (made fresh at each start of the service, passed to web and gateway
 // only), so a stale, cut or swapped file is refused, never half used.
@@ -12,6 +12,7 @@ import fs, { readFile, rename, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { tokenName } from '@archie/discord';
+import { ownTokenName } from '@archie/slack';
 
 export const FILE = 'current';
 const STAGE = '.next';
@@ -75,12 +76,14 @@ export function createPublisher({ dir, key, db, vault, log = () => {}, everyMs =
   let running = null;
   let closed = false;
   const snapshot = async () => {
-    const { rows } = await db.query(`SELECT a.user_id, a.bot_id, a.app_id, a.version, clock_timestamp() AS at FROM bot_discord_apps a
+    const { rows } = await db.query(`SELECT a.surface, a.user_id, a.bot_id, a.app_id, a.version FROM (
+        SELECT 'discord' AS surface, user_id, bot_id, app_id, version, status FROM bot_discord_apps
+        UNION ALL SELECT 'slack', user_id, bot_id, app_id, version, status FROM bot_slack_apps) a
       JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
-      WHERE a.status = 'ok' ORDER BY a.bot_id, a.version`);
+      WHERE a.status = 'ok' ORDER BY a.surface, a.bot_id, a.version`);
     return rows;
   };
-  const same = (x, y) => x.length === y.length && x.every((r, i) => r.user_id === y[i].user_id && r.bot_id === y[i].bot_id && r.app_id === y[i].app_id && r.version === y[i].version);
+  const same = (x, y) => x.length === y.length && x.every((r, i) => r.surface === y[i].surface && r.user_id === y[i].user_id && r.bot_id === y[i].bot_id && r.app_id === y[i].app_id && r.version === y[i].version);
   // One launcher run has one folder and one key; the web program restarting under it keeps both, so it keeps its record (and what it holds).
   const runtime = createHash('sha256').update(key).digest('hex').slice(0, 32);
   const host = hostname();
@@ -101,7 +104,7 @@ export function createPublisher({ dir, key, db, vault, log = () => {}, everyMs =
     await register();
     const began = (await db.query('SELECT clock_timestamp() AS at')).rows[0].at;
     let rows = await snapshot();
-    const names = (list) => list.map((r) => tokenName({ userId: r.user_id, botId: r.bot_id, appId: r.app_id, gen: r.version }));
+    const names = (list) => list.map((r) => (r.surface === 'slack' ? ownTokenName : tokenName)({ userId: r.user_id, botId: r.bot_id, appId: r.app_id, gen: r.version }));
     const owners = (list) => [...new Set(list.map((r) => r.user_id))];
     const signature = names(rows).join('\n');
     if (signature === last && now() - wroteAt < beatMs) return false;

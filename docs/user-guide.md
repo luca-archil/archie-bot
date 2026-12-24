@@ -194,6 +194,24 @@ personality, greeting and instructions.
 **Back to the shared archie** on the card undoes it and deletes the stored token. To attach the app again, paste a
 token again.
 
+## 9. Own Slack app for a bot (when your operator has turned it on)
+
+A bot can also have its own Slack app, with its own name and picture. It answers only you, and only in direct
+messages. Anybody else who writes to it gets no answer, and neither does a mention in a channel.
+
+1. On archie's web page, on the bot's card, choose **Give it its own Slack app**, then **Make the app in Slack**. Slack opens
+   with everything filled in. Pick the workspace where you already talk to archie, press **Create**, then **Install to Workspace**.
+2. In the app's settings, on **OAuth & Permissions**, copy the **Bot User OAuth Token** (it starts with `xoxb-`).
+3. On **Basic Information**, under **App-Level Tokens**, generate one with the scope `connections:write` and copy it
+   (`xapp-`).
+4. Paste both on the bot's card, never into a chat, and press **Save tokens**.
+5. If you like, give the app a picture under **Basic Information**, **Display Information**. Slack doesn't let archie set it.
+6. Send the bot a direct message in Slack.
+
+A free Slack workspace allows 10 apps. If the bot stops answering, look at its card: it says so when Slack no
+longer accepts the tokens. Choose **New tokens** there and paste new ones. **Back to the shared archie** undoes it and deletes the stored tokens. The app itself stays in Slack until
+you delete it there.
+
 ## Staying safe
 
 - archie never asks for a key in a chat message. If something asks, don't send it.
