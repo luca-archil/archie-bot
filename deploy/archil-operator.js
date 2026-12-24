@@ -73,7 +73,8 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       await fence.waitOut();
       const imageToDrop = action === 'clear-pending' && !state.pending && state.entries?.replacementImage;
       const loginsToEnd = action === 'clear-pending' && !state.pending && state.loginSwitch;
-      if (['clear-pending', 'adopt'].includes(action) ? !imageToDrop && !loginsToEnd && !['app', 'keeper'].includes(state.pending)
+      const changeToGiveUp = action === 'clear-pending' && !state.pending && state.secretsChange;
+      if (['clear-pending', 'adopt'].includes(action) ? !imageToDrop && !loginsToEnd && !changeToGiveUp && !['app', 'keeper'].includes(state.pending)
         : state.pending && (state.pending !== pendingImage || !state.entries?.[state.pending])) {
         throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier create needs reconciliation');
       }

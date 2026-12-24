@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -71,8 +71,16 @@ async function live(t) {
       } });
     return { plan, error: await run.then(() => null, (error) => error) };
   };
+  // Any other step that needs a plan: `run` gets the confirmed step's own deployment.
+  const step = async (action, run) => {
+    const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, env: { PATH: process.env.PATH }, encoding: 'utf8' }).trim();
+    const plan = hostingPlan({ action, cfg: withReleaseSettings(cfg, JSON.stringify(release)), state: await record().read(), recordFile, revision });
+    return runHostingOperation({ action, settingsFile, recordFile, confirmed: plan.fingerprint,
+      operate: ({ record: sealed, cfg: confirmed }) => run(createArchilDeployment({ record: sealed, region: confirmed.region, checkHealth: async () => true, maintenance: {},
+        resources: { async preflight() {}, async getService() { return app; } } })) }).then((result) => ({ plan, result }), (error) => ({ plan, error }));
+  };
   const check = (operate) => runHostingOperation({ action: 'isolation-check', settingsFile, recordFile, operate }).then((result) => ({ result }), (error) => ({ error }));
-  return { check, seal, update, app, asked, ended, operated: () => operated, read: () => record().read() };
+  return { check, seal, update, step, app, asked, ended, operated: () => operated, read: () => record().read() };
 }
 const attempt = 'c'.repeat(32);
 const loginSwitch = { attempt, place: { system: '1', oid: '2', name: 'archie', schema: 'public' }, state: 'open' };
@@ -129,4 +137,20 @@ test('the operator asks the image whether it knows the secrets file as soon as o
     assert.deepEqual(asked, { secretsFile: Boolean(secretsFile?.startsWith('d')) });
   }
   assert.equal(f.operated(), 0);
+});
+
+test('the operator runs the clear-pending that gives up an unanswered change of the secrets file', async (t) => {
+  const f = await live(t);
+  const change = (minutes) => ({ from: null, to: `${'d'.repeat(64)}:${'f'.repeat(32)}`, at: new Date(Date.now() - minutes * 60_000).toISOString() });
+  Object.assign(f.app, { imageId: 'img-old', command: ['node', 'deploy/release.js', 'start', createHash('sha256').update('img-old:app').digest('hex')] });
+  await f.seal({ secretsChange: change(1) });
+  assert.equal((await f.step('clear-pending', (d) => d.clearPending())).error?.reason, 'PENDING_SLOT', 'too early');
+  const secretsChange = change(16);
+  await f.seal({ secretsChange });
+  const { plan, error, result } = await f.step('clear-pending', (d) => d.clearPending());
+  assert.match(plan.clear, /give up the change of the secrets file/);
+  assert.equal(error, undefined, error?.stack);
+  assert.deepEqual(result.cleared.secretsChange, secretsChange);
+  const after = await f.read();
+  assert.deepEqual([after.secretsChange, after.secretsFile, after.clearedPending.length], [undefined, undefined, 1]);
 });
