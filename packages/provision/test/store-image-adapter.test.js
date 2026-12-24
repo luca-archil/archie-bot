@@ -209,6 +209,6 @@ test('listAllSandboxIds: every page, and no answer that could be missing some', 
   const { ids, asked } = await list(page(['a', 'b'], 'p2'), page([], 'p3'), page(['c']));
   assert.deepEqual(ids, ['a', 'b', 'c']);
   assert.deepEqual(asked, [undefined, 'p2', 'p3'].map((cursor) => ['/api/sandboxes', { label: ['app=x', 'env=y'], limit: 100, cursor }]));
-  for (const bad of [[page(['a'], 'p2'), page(['b'], 'p2')], [page(['a'], 'p2'), page(['b'], 'p3'), page(['c'], 'p2')], [page(['a'], '')], [page(['a'], 7)], [page([1])], [{ data: { success: true, data: {} } }],
+  for (const bad of [[page(['a'], 'p2'), page(['b'], 'p2')], [page(['a'], 'p2'), page(['b'], 'p3'), page(['c'], 'p2')], [page(['a'], '')], [page(['a'], null)], [page([], null)], [page(['a'], 7)], [page([1])], [{ data: { success: true, data: {} } }],
     [{ data: { success: false, data: { sandboxes: [] } } }], [{ error: { error: 'busy' } }], [page(['a'], 'p2'), { error: {} }]]) await assert.rejects(list(...bad), /incomplete|no clear end/);
 });

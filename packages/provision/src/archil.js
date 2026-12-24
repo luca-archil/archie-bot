@@ -152,8 +152,8 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
         const page = data?.success === true ? data.data?.sandboxes : null;
         if (!Array.isArray(page) || !page.every((s) => typeof s?.sandbox_id === 'string')) throw new Error("Archil's list of sandboxes is incomplete");
         ids.push(...page.map((s) => s.sandbox_id));
-        cursor = data.nextCursor ?? undefined;
-        if (cursor === undefined) return ids;
+        cursor = data.nextCursor;
+        if (cursor === undefined) return ids; // left out on the last page, and only there
         if (typeof cursor !== 'string' || !cursor || seen.has(cursor)) throw new Error("Archil's list of sandboxes has no clear end");
         seen.add(cursor);
       }
