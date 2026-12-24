@@ -9,7 +9,7 @@ import test from 'node:test';
 import { vaultKeyRules } from '../archil-maintenance.js';
 import { createArchilDeployment } from '../archil.js';
 import { createDiskControl } from '../archil-disk-control.js';
-import { createHostingGuard, leftAsideCommand } from '../archil-guard.js';
+import { createHostingGuard, leftAsideCommand, releaseBackupsCommand } from '../archil-guard.js';
 import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
 import { withLiveSettings, withReleaseSettings } from '../live-settings.js';
@@ -633,10 +633,11 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
         const app = [...f.services.values()].find(({ name }) => name === f.names.app);
         return Buffer.from(JSON.stringify({ release: app.command[3], pending: ['0042'], dump: true, dumpBytes: 4096, vault: true, logins: 'program' }));
       },
-      async exec(id, command) { assert.deepEqual([id, command], [dataId, leftAsideCommand()]); return { exitCode: 0, stdout: listing }; },
+      async exec(id, command) { assert.deepEqual([id, command], asked ?? [dataId, leftAsideCommand()]); return { exitCode: 0, stdout: listing }; },
     } });
   const read = [];
   let listing;
+  let asked;
   const deployment = createArchilDeployment({ ...noDatabase, resources: updated.deployment, record: f.record, region: f.cfg.region,
     checkHealth: async () => true, maintenance: {} });
   await deployment.update({ ...updateCfg, migrationPolicy: 'backward-compatible' });
@@ -667,7 +668,21 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
   listing = 'aside\nlisted\n';
   assert.equal(await updated.deployment.backupLeftAside(dataId), true);
   for (listing of ['aside\n', '', 'other\nlisted\n']) await assert.rejects(updated.deployment.backupLeftAside(dataId), /did not list its backups/);
-  await assert.rejects(updated.deployment.backupLeftAside((await f.record.read()).entries.backups.id), /does not match its creation record/);
+  const copiesId = (await f.record.read()).entries.backups.id;
+  await assert.rejects(updated.deployment.backupLeftAside(copiesId), /does not match its creation record/);
+  // Its list of backups: on the two recorded disks only, and an answer that is cut off or odd is none.
+  asked = [dataId, releaseBackupsCommand('data')];
+  listing = `pre-${'1'.repeat(16)} whole 100 5\n.pending-aB3dE6 partial 200 4\nlisted\n`;
+  assert.deepEqual(await updated.deployment.listReleaseBackups('data', dataId), [{ name: `pre-${'1'.repeat(16)}`, whole: true, at: 100_000, bytes: 5 }, { name: '.pending-aB3dE6', whole: false, at: 200_000, bytes: 4 }]);
+  for (listing of ['', `pre-${'1'.repeat(16)} whole 100 5\n`, 'other whole 1 2\nlisted\n', '2026-12-01T10-20-30-456Z whole 1 2\nlisted\n']) await assert.rejects(updated.deployment.listReleaseBackups('data', dataId), /did not list its backups/);
+  asked = [copiesId, releaseBackupsCommand('backups')];
+  for (const day of ['2026-02-30T10-20-30-456Z', '2026-13-01T10-20-30-456Z', '2026-12-01T24-00-00-000Z']) {
+    listing = `${day} whole 300 6\nlisted\n`;
+    await assert.rejects(updated.deployment.listReleaseBackups('backups', copiesId), /did not list its backups/, day);
+  }
+  listing = '2026-12-01T10-20-30-456Z whole 300 6\nlisted\n';
+  assert.deepEqual(await updated.deployment.listReleaseBackups('backups', copiesId), [{ name: '2026-12-01T10-20-30-456Z', whole: true, at: Date.parse('2026-12-01T10:20:30.456Z'), bytes: 6 }]);
+  for (const [slot, id] of [['data', copiesId], ['backups', dataId], ['keeperDisk', dataId]]) await assert.rejects(updated.deployment.listReleaseBackups(slot, id), /does not match its creation record/);
   assert.equal(read.length, 7);
   await f.deployment().controller.restore('2026-12-16T12-00-00-000Z');
 

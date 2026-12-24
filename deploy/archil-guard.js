@@ -22,6 +22,39 @@ for p in backups/.replaced-* backups/pre-*/.replaced-*; do
   if [ -e "$p" ] || [ -L "$p" ]; then echo aside; fi
 done
 echo listed`;
+// The database backups that releases made, for the release check too: on the data disk (pre-migration-backup.js, with the dumps that a cut-off
+// start left) or their copies on the backups disk. A line for each that holds a dump: name, whether a dump in it is whole (its marker, written
+// last, is there), the time of its newest dump in seconds, and bytes. Opens no file and follows no link. It looks by path, so archie's
+// programs, which can write the data disk, could swap a folder meanwhile: good enough to tell a person, not to delete by.
+const some = (one, times) => one.repeat(times);
+const BACKUP_NAMES = { data: `backups/pre-${some('[0-9a-f]', 16)} backups/.pending-${some('[A-Za-z0-9]', 6)}`,
+  backups: `${some('[0-9]', 4)}-${some('[0-9]', 2)}-${some('[0-9]', 2)}T${some(`${some('[0-9]', 2)}-`, 3)}${some('[0-9]', 3)}Z` };
+export const releaseBackupsCommand = (slot, root = '/mnt/archil') => `LC_ALL=C; cd -P ${root} || exit 3
+if [ -L backups ]; then exit 3; fi
+for p in ${BACKUP_NAMES[slot]}; do
+  if [ -L "$p" ] || [ ! -d "$p" ]; then continue; fi
+  bytes=0; newest=; whole=partial
+  for part in "$p" "$p/retry"; do
+    if [ -L "$part" ]; then continue; fi
+    for file in database.dump vault.json; do
+      if [ -L "$part/$file" ] || [ ! -f "$part/$file" ]; then continue; fi
+      size=$(stat -c %s "$part/$file") || exit 4
+      bytes=$((bytes + size))
+      if [ $file = vault.json ]; then continue; fi
+      time=$(stat -c %Y "$part/$file") || exit 4
+      if [ -z "$newest" ] || [ "$time" -gt "$newest" ]; then newest=$time; fi
+      if [ -f "$part/complete.json" ] && [ ! -L "$part/complete.json" ]; then whole=whole; fi
+    done
+  done
+  if [ -n "$newest" ]; then echo "\${p#backups/} $whole $newest $bytes"; fi
+done
+echo listed`;
+const RELEASE_BACKUP = { data: /^(pre-[a-f0-9]{16}|\.pending-[A-Za-z0-9]{6}) (whole|partial) (\d{1,12}) (\d{1,15})$/, backups: /^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z) (whole|partial) (\d{1,12}) (\d{1,15})$/ };
+/** When the backup in this folder of the backups disk was taken: its name says so (archil-maintenance.js archiveName). NaN when that is no real time. */
+const takenAt = (name) => {
+  const at = Date.parse(name.replace(/T(\d\d)-(\d\d)-(\d\d)-/, 'T$1:$2:$3.'));
+  return Number.isFinite(at) && new Date(at).toISOString().replace(/[:.]/g, '-') === name ? at : NaN;
+};
 // After the release, on an app only: the attempt of a first switch to a database login per program (switch-logins.js), then whose list of
 // people it goes by (archil-plan.js peopleLaunch), then the launch id of an image step that must have no Discord key (archil.js update).
 // Each can be there without the others.
@@ -386,6 +419,16 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       const lines = stdout.split('\n').filter(Boolean);
       if (exitCode !== 0 || lines.pop() !== 'listed' || lines.some((line) => line !== 'aside')) throw new Error('The data disk did not list its backups');
       return lines.length > 0;
+    },
+    /** The database backups on the data disk or the backups disk: [{ name, whole, at, bytes }], at in ms: its newest dump's. Reads names, times and sizes only. */
+    async listReleaseBackups(slot, id) {
+      required(Object.hasOwn(RELEASE_BACKUP, slot) && (await disk(slot)).id === id);
+      const { exitCode, stdout } = await diskControl.exec(id, releaseBackupsCommand(slot));
+      const lines = stdout.split('\n').filter(Boolean);
+      const found = lines.slice(0, -1).map((line) => RELEASE_BACKUP[slot].exec(line));
+      const backups = found.map((match) => match && { name: match[1], whole: match[2] === 'whole', at: slot === 'backups' ? takenAt(match[1]) : Number(match[3]) * 1000, bytes: Number(match[4]) });
+      if (exitCode !== 0 || lines.at(-1) !== 'listed' || !backups.every((one) => Number.isFinite(one?.at))) throw new Error('The disk did not list its backups');
+      return backups;
     },
     async getDatabase(slot, id) {
       const item = await database(slot);
