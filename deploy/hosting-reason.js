@@ -55,6 +55,7 @@ export const REASONS = Object.freeze([
   'SECRETS_FILE', // the running start does not take a secrets file, or the file it uses is missing from the data disk or changed there. Nothing was started
   'SECRETS_LABEL', // a secrets file is in use, and the image does not say that it knows one: it would run on older values
   'SECRET_RETURNED', // no start used the new secrets file in time, so archie was started again as it was before
+  'SECRET_UNCLEAR', // it is not known whether Archil has a change of the secrets file, so nothing else is sent until that is known or 15 minutes have passed
   'BACKUP_KEY', // update or restore without a valid backup key (backupKey, or a test's ARCHIE_VAULT_KEY) to seal or open the database dump
   // The update's backup and migrate steps, each on its own, so a failure says where it stopped (04984d99).
   'DB_CONNECT', // the operator's machine could not open a database connection

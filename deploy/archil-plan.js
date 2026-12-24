@@ -207,7 +207,7 @@ export function oneSecretProblem(secrets, cfg, name) {
 }
 /**
  * state.secretsFile: the sha256 of the secrets file that the recorded start command names. state.secretsChange: a step that changes it was
- * started and not finished, so the service may run with the one or the other ({ to }: null when it was to run without a file).
+ * started and not finished, so the service may run with the one or the other ({ from, to, at }: null for no file).
  * Refuses what would start archie again as long as that is not known.
  */
 export function requireSecretsSettled(state) {
@@ -545,7 +545,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
       secret: `change ${secret} only: typed at one hidden prompt after this plan, sealed so that only archie can open it, and written as a new file on recorded data disk ${state.entries?.data?.id ?? state.data}; then recorded image ${state.image} starts again with that file named in its command, and no environment is sent. If no start says that it uses the file, archie starts again with ${state.secretsFile ? `the file before it (${state.secretsFile.slice(0, 16)})` : 'no file, as now'}`,
     } : {}),
     ...(action === 'secret' && state.secretsChange ? {
-      unfinishedSecret: `an earlier secret step stopped before it was known whether file ${state.secretsChange.to.slice(0, 16)} is used. That file is left behind: a value typed in that step must be typed again`,
+      unfinishedSecret: `an earlier secret step stopped before it was known whether file ${(state.secretsChange.to ?? 'none').slice(0, 16)} is used. If the running start uses it, it is kept and this value is added to it; if the service does not name it, this step refuses for 15 minutes after that one, and then goes on from what is in use, so a value typed in that step must be typed again`,
     } : {}),
     ...(action === 'secrets-file-off' ? {
       secretsFileOff: `starts recorded image ${state.image} again without the secrets file ${(state.secretsFile ?? state.secretsChange.to ?? 'none').slice(0, 16)}: EVERY VALUE CHANGED WITH secret GOES BACK TO THE ONE TYPED BEFORE IT IN THE FULL FORM, which may be revoked by now. Sends no environment; the file stays on the disk`,

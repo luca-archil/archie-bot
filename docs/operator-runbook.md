@@ -85,13 +85,19 @@ sha256, never a value, and every later release carries it. Older files stay on t
 - **It checks that archie starts, not that the value is right.** A well-formed but wrong Slack token or signing secret can
   pass. Try archie in chat afterwards, and run `secret` again if it does not answer.
 - SECRET_RETURNED: no start used the new file in time, and archie runs as before. Run it again with the right value.
-- READY_TIMEOUT: neither the new file nor the one before became healthy. Updates are refused until `secret` was run again,
-  or `secrets-file-off`. A value typed in the step that stopped must be typed again; the plan says so.
+- SECRET_UNCLEAR: Archil did not answer, and the service does not show the change. It may still arrive, so nothing else is
+  sent, not even a way back. Run `secret` again 15 minutes later (or sooner: it goes on at once if the change has arrived).
+  Until then the full form, `secrets-file-off` and updates are refused too.
+- READY_TIMEOUT: archie did not become healthy, with the new file nor the one before. `secret` needs a running archie; if
+  it stays down, use `secrets-file-off` or the full form. Updates are refused until one of the three has finished.
+- After a step that stopped, `secret` first settles which file archie uses and adds the new value to that one. If the
+  earlier value never arrived, type it again.
+- Nobody else may change the service, here or in Archil's console, while one of these steps runs: Archil can't refuse the later write.
 - SECRETS_FILE: the running start is from before this feature, or the file in use is gone from the disk or was changed.
   If it is the file, use the full `secrets` form.
 - SECRETS_LABEL: the image is from before this feature and would run on the old values. Choose a newer one, or first use
   the full `secrets` form.
-- The full `secrets` form sends everything again and leaves the file. Type today's values in it, the changed ones too.
+- The full `secrets` form sends everything again and leaves the file; it is finished when a new start says that it uses none. Type today's values in it, the changed ones too.
 - `secrets-file-off` leaves the file without typing anything: archie GOES BACK to the values typed at the last full form.
 - After a `restore` to a new disk, or with a new ARCHIE_VAULT_KEY, use the full form: the file does not carry over.
 

@@ -1738,6 +1738,12 @@ test('the operator writes only a secrets file to the data disk, under the name i
   const file = addSecret(null, secretsKeyOf(randomBytes(32).toString('base64')), 'SLACK_BOT_TOKEN', 'made-up');
   const name = secretsFileName(fingerprintOf(file));
   for (const key of ['keys.json', 'discord-keys.json', `x/${name}`, secretsFileName('a'.repeat(64))]) await assert.rejects(data.putObject(key, file), { reason: 'RECORD_MISMATCH' }, key);
+  const values = JSON.parse(file).values;
+  for (const other of ['made-up', '{"version":1,"values":{}}', JSON.stringify({ version: 1, values: { SLACK_BOT_TOKEN: 'made-up' } }), JSON.stringify({ version: 1, values, note: 'made-up' }),
+    JSON.stringify({ version: 1, values: { SLACK_BOT_TOKEN: 'A'.repeat(20_000) } })].map((text) => Buffer.from(text))) {
+    await assert.rejects(data.putObject(secretsFileName(fingerprintOf(other)), other), { reason: 'RECORD_MISMATCH' });
+  }
+  assert.equal(f.top.wrote, undefined);
   await data.putObject(name, file);
   assert.equal(f.top.wrote, '1000:1000');
   f.top.owner = '0:10020'; // once the programs have users of their own

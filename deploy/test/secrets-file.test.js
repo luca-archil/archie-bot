@@ -66,7 +66,7 @@ test('the launcher reads exactly the named file: never a link, a huge one or ano
 
 test('the public key is said only to an asker with a number of its own', () => {
   const nonce = 'b'.repeat(32);
-  assert.deepEqual(secretsHeaders({ key, nonce }), { 'cache-control': 'no-store', 'x-archie-nonce': nonce, 'x-archie-secrets-key': key, 'x-archie-secrets-file': 'none' });
+  assert.deepEqual(secretsHeaders({ key, start: 's', nonce }), { 'cache-control': 'no-store', 'x-archie-nonce': nonce, 'x-archie-secrets-key': key, 'x-archie-secrets-file': 'none', 'x-archie-secrets-start': 's' });
   assert.equal(secretsHeaders({ key, file: 'c'.repeat(64), nonce })['x-archie-secrets-file'], 'c'.repeat(64));
   for (const said of [{ key }, { key, nonce: 'x' }, { nonce }]) assert.deepEqual(secretsHeaders(said), {});
 });

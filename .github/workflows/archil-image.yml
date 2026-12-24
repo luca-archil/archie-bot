@@ -333,12 +333,12 @@ jobs:
                   *) [ "$vaults" = "$([ $discord = present ] && echo 4 || echo 3)" ] || fail "$own was given $vaults of the vaults' names" ;;
                 esac
               fi
-              signing+=$(sed -n 's/^SLACK_SIGNING_SECRET=/=/p' <<<"$given")
+              case "$own" in archie_gateway_*) signing=$(sed -n 's/^SLACK_SIGNING_SECRET=//p' <<<"$given") ;; esac
               passwords+=$(sed -nE 's#^DATABASE_URL=[a-z]+://[^:]+:([^@]+)@.*#\1#p' <<<"$given")$'\n'
             done
             [ $programs = 3 ] || fail "$programs programs, not 3"
             uses=made-up; [ -z "$file" ] || uses=changed-later
-            [[ "$signing" =~ ^(=$uses)+$ ]] || fail "a program's signing secret is not the one of this start"
+            [ "$signing" = $uses ] || fail "the gateway's signing secret is not the one of this start"
             [ "$(grep -c . <<<"$(sort -u <<<"$passwords")")" = 3 ] || fail 'not three different passwords'
             # The launcher was started with the admin login (control). No user the programs run as can get at it: not in what any process was
             # started with, the launcher's memory or open files, a file in the container or on the disk, or Node's debugger.

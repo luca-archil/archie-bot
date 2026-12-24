@@ -24,6 +24,7 @@ const LABEL = 'archie secrets file 1';
 const MAX_BYTES = 16 * 1024;
 const PKCS8 = Buffer.from('302e020100300506032b656e04220420', 'hex'); // the fixed bytes before a raw X25519 private key, and before a public one
 const SPKI = Buffer.from('302a300506032b656e032100', 'hex');
+const SEALED = /^[A-Za-z0-9+/]{82,}={0,2}$/; // base64 of a public key, an iv, a tag and at least one byte
 const refuse = (message) => Object.assign(new Error(message), { code: 'SECRETS_FILE' });
 const rawPublic = (key) => createPublicKey(key).export({ type: 'spki', format: 'der' }).subarray(-32);
 const publicFrom = (raw) => createPublicKey({ key: Buffer.concat([SPKI, raw]), format: 'der', type: 'spki' });
@@ -31,8 +32,9 @@ const valueKey = (shared, sender, receiver, name) => Buffer.from(hkdfSync('sha25
 
 export const isSecretsKey = (text) => typeof text === 'string' && /^[A-Za-z0-9_-]{43}$/.test(text);
 /** The launcher's own word on it in its health answer, only for an asker's number (isolation-pass.js), so that no stored answer can pass for it. */
-export const secretsHeaders = ({ key, file, nonce }) => (key && /^[a-f0-9]{32}$/.test(nonce ?? '')
-  ? { 'cache-control': 'no-store', 'x-archie-nonce': nonce, 'x-archie-secrets-key': key, 'x-archie-secrets-file': file ?? 'none' } : {});
+/** start: a number of this one start, so that the start before, of the same image and file, can't pass for it. */
+export const secretsHeaders = ({ key, file, start, nonce }) => (key && /^[a-f0-9]{32}$/.test(nonce ?? '')
+  ? { 'cache-control': 'no-store', 'x-archie-nonce': nonce, 'x-archie-secrets-key': key, 'x-archie-secrets-file': file ?? 'none', 'x-archie-secrets-start': start } : {});
 export const fingerprintOf = (bytes) => createHash('sha256').update(bytes).digest('hex');
 /** Each file has a name of its own, so the one before stays for the way back. */
 export const secretsFileName = (fingerprint) => `secrets-${fingerprint.slice(0, 32)}.json`;
@@ -46,11 +48,17 @@ function privateKeyOf(vaultKey) {
 export const secretsKeyOf = (vaultKey) => (vaultKeyBytes(vaultKey) ? rawPublic(privateKeyOf(vaultKey)).toString('base64url') : undefined);
 
 function parse(bytes) {
+  if (bytes.length > MAX_BYTES) throw refuse('The secrets file is not valid');
   let file;
   try { file = JSON.parse(Buffer.from(bytes).toString('utf8')); } catch { throw refuse('The secrets file is not valid'); }
-  const values = file?.version === 1 && file.values !== null && typeof file.values === 'object' ? Object.entries(file.values) : [];
-  if (!values.length || !values.every(([name, sealed]) => FILE_SECRETS.includes(name) && typeof sealed === 'string')) throw refuse('The secrets file is not valid');
+  const values = file?.version === 1 && Object.keys(file).length === 2 && file.values !== null && typeof file.values === 'object' ? Object.entries(file.values) : [];
+  if (!values.length || !values.every(([name, sealed]) => FILE_SECRETS.includes(name) && typeof sealed === 'string' && SEALED.test(sealed))) throw refuse('The secrets file is not valid');
   return Object.fromEntries(values);
+}
+
+/** Whether this can be a secrets file: its form only, as its values can't be opened here. */
+export function isSecretsFile(bytes) {
+  try { parse(bytes); return true; } catch { return false; }
 }
 
 /** The next file: what `before` holds (a file's bytes, or null), as it is, and this value in place of any earlier one of its name. */

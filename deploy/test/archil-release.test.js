@@ -91,7 +91,9 @@ test('the integrated release boot command serves Archie and its keeper on loopba
     assert.ok(healthy, `release was unhealthy on loopback port ${port}\n${logs}`);
   }
   assert.deepEqual([...statuses], [503, 200]);
-  assert.deepEqual(await readSecretsState(origin(appPort), revision), { key: secretsKeyOf(vaultKey), file: fingerprintOf(changed) });
+  const { start, ...said } = await readSecretsState(origin(appPort), revision);
+  assert.match(start, /^[a-f0-9]{32}$/);
+  assert.deepEqual(said, { key: secretsKeyOf(vaultKey), file: fingerprintOf(changed) });
   assert.equal((await fetch(`${origin(appPort)}/healthz`)).headers.get('x-archie-secrets-key'), null);
   // The operator sees the same, over its own connection, once web is made to read the database as the operator does it (archil.js).
   const operator = createSwitchLogins();

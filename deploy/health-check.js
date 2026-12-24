@@ -56,9 +56,9 @@ export async function readSecretsState(origin, build, { fetchHealth = fetch, non
   try {
     const response = await fetchHealth(`${origin}/healthz`, { redirect: 'error', cache: 'no-store', headers: { 'cache-control': 'no-cache', 'x-archie-nonce': nonce }, signal: AbortSignal.timeout(10_000) });
     const said = (name) => response.headers.get(`x-archie-${name}`);
-    const [key, file] = [said('secrets-key'), said('secrets-file')];
+    const [key, file, start] = [said('secrets-key'), said('secrets-file'), said('secrets-start')];
     if (!response.ok || (await response.json()).ok !== true || said('nonce') !== nonce || said('release') !== build
-      || !isSecretsKey(key) || !/^([a-f0-9]{64}|none)$/.test(file ?? '')) return undefined;
-    return { key, file: file === 'none' ? undefined : file };
+      || !isSecretsKey(key) || !/^([a-f0-9]{64}|none)$/.test(file ?? '') || !/^[a-f0-9]{32}$/.test(start ?? '')) return undefined;
+    return { key, start, file: file === 'none' ? undefined : file };
   } catch { return undefined; }
 }

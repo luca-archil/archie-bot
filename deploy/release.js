@@ -1,6 +1,7 @@
 // Node opens its debugger on SIGUSR1, and through it any program of the same user could read this process's memory, the admin login
 // included. A listener of our own replaces that; it is set before anything else runs.
 process.on('SIGUSR1', () => {});
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 // Identifies the running process independently of the provider's service metadata.
 // ARCHIE_RELEASE_PREP is only ever set by this file, for the one step that runs as the worker's user (see below).
@@ -105,6 +106,7 @@ if (entry === 'start') {
   let start;
   let passHeaders;
   let secretsHeaders;
+  let secretsStart;
   let logins;
   log(`start: release ${release.slice(0, 16)} starting`);
   try {
@@ -201,6 +203,7 @@ if (entry === 'start') {
     ({ start } = await import('./start.js'));
     ({ passHeaders } = await import('./isolation-pass.js'));
     ({ secretsHeaders } = await import('./secrets-file.js'));
+    secretsStart = randomBytes(16).toString('hex');
   } catch (error) {
     // Anything else that stops a start before the service runs: a module that will not load, a missing setting.
     if (!said.has(error)) log(`start: stopped before serving (${/^[A-Z][A-Z0-9_]{1,40}$/.test(String(error?.code)) ? error.code : 'ERROR'})`);
@@ -215,7 +218,7 @@ if (entry === 'start') {
     // This process checked the key above, and its answer is its own: no program is asked, and none can write it.
     const nonce = req.headers['x-archie-nonce'];
     const pass = passHeaders(service.isolation(), { settings: process.env.ARCHIE_RELEASE_SETTINGS, nonce });
-    for (const [name, value] of Object.entries({ ...pass, ...secretsHeaders({ key: secretsKey, file: secretsFile, nonce }), ...sayings() })) res.setHeader(name, value);
+    for (const [name, value] of Object.entries({ ...pass, ...secretsHeaders({ key: secretsKey, file: secretsFile, start: secretsStart, nonce }), ...sayings() })) res.setHeader(name, value);
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, service.stop);
   process.exitCode = await service.done;

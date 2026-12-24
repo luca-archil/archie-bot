@@ -3,7 +3,7 @@ import { CONSOLE_SECRETS, consoleHeld, hostingNames, keyless, liveSecretProblem,
 import { HostingRefusal, refusal } from './hosting-reason.js';
 import { DISK_OWNER, writeDiskFile } from './disk-files.js';
 import { GROUPS, USERS } from './isolate.js';
-import { fingerprintOf, secretsFileName } from './secrets-file.js';
+import { fingerprintOf, isSecretsFile, secretsFileName } from './secrets-file.js';
 
 const DISKS = ['data', 'backups', 'keeperDisk', 'restoreDisk'];
 const DATABASES = ['database', 'restoreDatabase'];
@@ -340,7 +340,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
         async putObject(key, value) {
           // Of the data disk the operator writes only a new secrets file, under the name its content gives it.
           const secrets = slot === 'data';
-          required(secrets ? key === secretsFileName(fingerprintOf(value)) : permittedKey(key));
+          required(secrets ? isSecretsFile(value) && key === secretsFileName(fingerprintOf(value)) : permittedKey(key));
           const { id: diskId } = await disk(slot);
           required(diskId === id);
           const owner = secrets ? await dataWriter((command) => diskControl.exec(diskId, command)) : DISK_OWNER;
