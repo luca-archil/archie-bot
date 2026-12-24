@@ -190,6 +190,8 @@ test('chat commands dedupe an add request and scope list, pause and delete to th
   assert.equal(await run(f.other, `pause ${created.id}`), 'Schedule not found.');
   assert.equal(await run(f.user, `pause ${created.id}`), 'Schedule paused.');
   assert.equal(await run(f.user, `delete ${created.id}`), 'Schedule deleted.');
+  assert.equal(await run(f.user, 'list'), 'You have no schedules.');
+  assert.equal((await triggerCommand('watch').run({ user: { id: f.user }, args: 'list', db: asService(f.db, 'gateway'), bots: [] })).answer, 'You have no watches.');
 });
 
 test('web routes enforce ownership and the wake migration rolls back cleanly', async (t) => {

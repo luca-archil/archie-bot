@@ -30,7 +30,7 @@ async function open(answers, browser = new Set()) {
   const AbortSignal = { timeout: () => ({ ended: new Promise((_, no) => { giveUp = () => no(new Error('timed out')); }) }) };
   const fetch = async (path, { signal, body: sent } = {}) => {
     signal?.ended.catch(() => {}); // only the wait that is raced below may fail
-    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await answers.other?.(path, sent && JSON.parse(sent)) ?? {};
+    const { status = 200, body = {} } = path === '/api/bots' ? await answers.bots() : path === '/api/adding' ? await answers.adding() : path.startsWith('/api/people') ? await answers.people(path) : path === '/api/logout' ? await answers.logout?.() ?? {} : path === '/api/state' ? await Promise.race([answers.state(), ...(signal ? [signal.ended] : [])])  : path === '/api/connections/list' ? await answers.tools?.() ?? { body: { open: false, tools: [] } } : path.startsWith('/api/connections') ? await answers.change(path) : await Promise.race([answers.other?.(path, sent && JSON.parse(sent)), ...(signal ? [signal.ended] : [])]) ?? {};
     return { ok: status === 200, status, json: async () => body };
   };
   const on = {};
@@ -786,6 +786,15 @@ test('how chatty a bot is and how much others can talk to it are chosen on the c
     pick.value = 'quiet';
     await pick.onchange();
     assert.deepEqual([pick.value, picks()[0].value], ['chatty', 'chatty'], 'not saved, so not shown');
+    fail = new Promise(() => {});
+    pick.value = 'quiet';
+    const saving = pick.onchange();
+    assert.equal(pick.disabled, true);
+    await tick();
+    page.giveUp();
+    await saving;
+    assert.deepEqual([pick.disabled, pick.value], [false, 'chatty'], 'no answer: it can be chosen again');
+    assert.match(page.$('notice').textContent, /Something went wrong/);
     app.permissions = { channels: true, guests: true, joins: false };
     const others = await open({ state });
     await settle();
@@ -859,6 +868,7 @@ test('what a bot does on its own is shown on its card and cancelled after a seco
     row('s1', 'schedule', { when: 'daily 09:00', prompt: 'Say <b>hi</b>' }),
     row('t1', 'task', { due: soon, prompt: 'Order cake' }, { enabled: false }),
     row('t2', 'task', { due: '2026-01-01T09:00:00Z', prompt: 'LONG GONE' }, { enabled: false, nextRunAt: null }),
+    row('s2', 'schedule', { when: 'every 6h', prompt: 'Look around' }, { nextRunAt: null }),
     row('w1', 'watch', { url: 'https://example.com/news', intervalMinutes: 15, prompt: '' }),
   ];
   let gone = { body: { ok: true } };
@@ -874,6 +884,7 @@ test('what a bot does on its own is shown on its card and cancelled after a seco
   page.$('bots').querySelectorAll = (which) => all(page.$('bots')).filter((el) => `.${el.className}` === which);
   await button('See what it does on its own').onclick();
   assert.match(shown(), /Repeats: daily 09:00[^]*Next: [^]*Say <b>hi<\/b>[^]*Once: [^]*Paused[^]*Order cake[^]*Watches https:\/\/example\.com\/news, every 15 minutes/);
+  assert.doesNotMatch(shown(), /Invalid Date/);
   assert.doesNotMatch(shown(), /LONG GONE/, 'a task that has run is over');
   button('Cancel this: Repeats: daily 09:00').onclick();
   assert.equal(asked.length, 1, 'nothing yet');

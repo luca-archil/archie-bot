@@ -52,7 +52,7 @@ export function triggerCommand(kind) {
           }
           if (action === 'list') {
             const triggers = await store.list(userId, kind, bot?.id);
-            return reply(triggers.map(summary).join('\n') || `You have no ${kind}s.`);
+            return reply(triggers.map(summary).join('\n') || `You have no ${kind === 'watch' ? 'watches' : `${kind}s`}.`);
           }
           const made = await store.create(userId, bot.id, kind, addInput(kind, rest), { requestId });
           return reply(made ? `${label} added. Its ID is ${made.id}.` : 'You have no bot by that name.');
