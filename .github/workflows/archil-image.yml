@@ -212,8 +212,7 @@ jobs:
           own=$disk/backups/pre-${release:0:16}; address=$(docker port app 8080/tcp); said=
           want="$(sudo jq -r .createdAt "$own/complete.json") $(sudo sha256sum "$own/database.dump" | cut -d' ' -f1) $(if sudo test -e "$own/vault.json"; then sudo sha256sum "$own/vault.json" | cut -d' ' -f1; else echo none; fi)"
           for attempt in {1..15}; do
-            said=$(curl -fsS --max-time 5 -H "x-archie-nonce: $(openssl rand -hex 16)" -D - -o /dev/null "http://$address/healthz" | tr -d '\r' | sed -n 's/^x-archie-backup: //Ip')
-            [ -z "$said" ] || break
+            said=$(curl -fsS --max-time 5 -H "x-archie-nonce: $(openssl rand -hex 16)" -D - -o /dev/null "http://$address/healthz" | tr -d '\r' | sed -n 's/^x-archie-backup: //Ip') && [ -n "$said" ] && break # a failed request is tried again
             sleep 1
           done
           [ "$said" = "$want" ] || fail "separate users: the launcher says of its backup: ${said:-nothing}, not $want" app
