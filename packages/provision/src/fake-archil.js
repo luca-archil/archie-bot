@@ -205,6 +205,12 @@ export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }), onTerm
       need(s, ['running'], 'change the network of');
       s.spec.network = structuredClone(network);
     },
+    async getNetwork(id) {
+      calls.push(['getNetwork', id]);
+      const s = get(id);
+      need(s, ['running'], 'read the network of');
+      return structuredClone(s.spec.network ?? null);
+    },
     async buildImage({ dockerfile, contextDir }) {
       calls.push(['buildImage', { contextDir }]);
       if (!dockerfile?.includes('FROM ')) throw err(400, 'bad_dockerfile', 'Dockerfile has no FROM');

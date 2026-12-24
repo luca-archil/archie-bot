@@ -6,7 +6,8 @@
 // one under test, the second its sibling, and the home disk holds a fake login. It passes only if the test
 // leaves evidence (src/gate.js) that sandboxed Bash worked and every denial was enforced. No real Claude login:
 // the test talks to a local mock Messages API with a dummy key. Then bin/check-tools shows, with a made-up grant, that a tool
-// mounts and answers slowly, and that the bots' user can't read the grant. The recorded sandbox is stopped afterwards. Storage is retained.
+// mounts and answers slowly, and that the bots' user can't read the grant. Then the sandbox is
+// paused and resumed, and nothing of that tool may come back. The recorded sandbox is stopped afterwards. Storage is retained.
 //
 // Run by shared-account.mjs, which puts a guard in front of Archil; it refuses to run without one.
 // Exit code 0 = gate passed and its sandbox is inactive.
@@ -14,7 +15,7 @@ import { parseArgs } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import {
-  createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, toolsVerdict, GUEST, RUN_USER,
+  createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, toolsVerdict, AFTER_PAUSE, pauseVerdict, GUEST, RUN_USER,
 } from '../src/index.js';
 import { withMountCheck } from './lib/mount-check.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
@@ -82,7 +83,16 @@ try {
   const t = await sh(['/opt/archie/bin/check-tools', nonce], { user: 'root', cwd: '/', timeoutSeconds: 120 });
   const tools = toolsVerdict({ exitCode: t.exitCode, evidence: t.stdout, nonce });
   for (const w of tools.why) say(`  not passed: ${w}`);
-  passed = verdict.passed && tools.passed;
+
+  say('that tool and its grant after a pause and a resume:');
+  const root = { user: 'root', cwd: '/', timeoutSeconds: 60 };
+  await sh(['sh', '-c', 'MCPFS_BEARER_TOKEN="$1" setsid sleep 900 </dev/null >/dev/null 2>&1 &', 'sh', nonce], root);
+  await prov.pauseUser(userId);
+  await prov.resumeUser(userId);
+  const p = await sh(['sh', '-c', AFTER_PAUSE, 'sh', nonce], root);
+  const paused = pauseVerdict({ exitCode: p.exitCode, evidence: p.stdout });
+  for (const w of paused.why) say(`  not passed: ${w}`);
+  passed = verdict.passed && tools.passed && paused.passed;
 } catch (err) {
   say(`GATE ERROR: ${err.message}`);
 } finally {

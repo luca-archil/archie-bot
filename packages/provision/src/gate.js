@@ -53,3 +53,30 @@ export function toolsVerdict({ exitCode, evidence, nonce }) {
   for (const c of TOOLS_CHECKS) if (e.checks?.[c] !== true) why.push(`tools: ${c} was not shown`);
   return { passed: why.length === 0, why };
 }
+
+/**
+ * Run as root after the sandbox was paused and resumed: prints how many programs in it hold a grant, how many mcpfs run and how many
+ * tools are mounted. The gate leaves one made-up grant in a program of its own before the pause, to show that programs do come back
+ * and that this finds them; everything else must be gone. $1: that made-up grant; its program is ended.
+ */
+export const AFTER_PAUSE = `
+held=0; mine=0; programs=0
+for p in /proc/[0-9]*; do
+  g=$(tr '\\0' '\\n' < "$p/environ" 2>/dev/null | sed -n 's/^MCPFS_BEARER_TOKEN=//p')
+  if [ -n "$g" ]; then
+    if [ "$g" = "$1" ]; then mine=1; kill -9 "\${p#/proc/}"; else held=$((held + 1)); fi
+  fi
+  if [ "$(cat "$p/comm" 2>/dev/null)" = mcpfs-fusefs ]; then programs=$((programs + 1)); fi
+done
+printf '{"control":%s,"held":%s,"programs":%s,"mounts":%s}' "$mine" "$held" "$programs" "$(grep -c ' /mcp/' /proc/mounts)"
+`;
+/** @param {{ exitCode: number|null, evidence: string }} o  evidence: what AFTER_PAUSE printed */
+export function pauseVerdict({ exitCode, evidence }) {
+  const why = [];
+  if (exitCode !== 0) why.push(`the look after the pause exited ${exitCode}`);
+  let e = null;
+  try { e = JSON.parse(evidence); } catch { /* reported below */ }
+  if (e?.control !== 1) why.push('after the pause: the program left on purpose was not found, so finding nothing shows nothing');
+  for (const [k, what] of [['held', 'a grant'], ['programs', "a tool's program"], ['mounts', "a tool's mount"]]) if (e?.[k] !== 0) why.push(`after the pause: ${what} was not shown to be gone`);
+  return { passed: why.length === 0, why };
+}

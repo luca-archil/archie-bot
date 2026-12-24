@@ -23,6 +23,7 @@
 //   openTerminal(id, argv, { user, cwd, cols, rows, timeoutSeconds })
 //                                              → the same, plus write(text) and resize({ cols, rows })
 //   updateNetwork(id, network)                 → replaces a running sandbox's egress policy; kept across restarts
+//   getNetwork(id)                             → the policy a running sandbox has now, as Archil tells it. It may hold keys: never log it
 //   buildImage({ dockerfile, contextDir })     → { imageId, status, failureReason? }
 // SandboxInfo: { id, name, status, labels, mounts: [{ diskId, path, readOnly }] }
 
@@ -190,6 +191,9 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
     },
     async updateNetwork(id, network) {
       await (await sandbox(id)).updateNetwork(network);
+    },
+    async getNetwork(id) {
+      return (await sandbox(id)).getNetwork();
     },
     async buildImage({ dockerfile, contextDir }) {
       const image = await client.images.build({ dockerfile, context: contextDir });

@@ -23,6 +23,22 @@ export function networkWithTools(network, rules = []) {
 }
 
 /**
+ * Does the policy Archil says a sandbox has open only what ours does, and add a header only where ours does? For showing that a
+ * tool's key is gone. Archil may leave the values out, so they are not compared; an answer in any other form is a no.
+ */
+export function opensOnly(ours, seen) {
+  const allow = seen?.egress?.allow;
+  if (!Array.isArray(allow)) return false;
+  const known = new Map((ours?.egress?.allow ?? []).map((t) => (typeof t === 'string' ? [t, false] : [t.target, !!t.transform])));
+  return allow.every((t) => {
+    if (typeof t === 'string') return known.has(t);
+    if (typeof t?.target !== 'string' || !known.has(t.target)) return false;
+    const plain = Object.keys(t).every((k) => k === 'target' || t[k] === null || t[k] === undefined);
+    return plain || known.get(t.target);
+  });
+}
+
+/**
  * Names and addresses only: this is a command line inside the sandbox. grants: this bot's tools are at the relay, and
  * their grants follow on mount-tools' standard input (mountInput), where no other program can read them.
  */

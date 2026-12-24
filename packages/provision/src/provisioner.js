@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { createLocalLocks, saidNo, sending } from './locks.js';
 import { runClock, CAP_MS } from './clock.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
-import { mountArgv, mountInput, networkWithTools, readMounts, toolsPath, unmountArgv } from './connections.js';
+import { mountArgv, mountInput, networkWithTools, opensOnly, readMounts, toolsPath, unmountArgv } from './connections.js';
 import { IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_RELAY } from './image.js';
 import { copiesInstructions, GUEST_MAX_MS, guestArgv, guestInput, readGuest, staysQuiet } from './guest.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
@@ -26,6 +26,8 @@ export class OwnershipError extends Error {}
 export class MachineLimitError extends Error {
   constructor(message, { byArchil = false, cause } = {}) { super(message, { cause }); this.byArchil = byArchil; }
 }
+/** clearTools did all it could, and what Archil or the sandbox says afterwards doesn't show that the tools' keys are gone. */
+export class ToolsNotGoneError extends Error {}
 const UNHEARD_MS = 60 * 60_000;
 const noRoomAtArchil = (err) => err?.status === 429 || (err?.status === 503 && ['no_capacity', 'runtime_retryable'].includes(err.code));
 
@@ -928,6 +930,45 @@ export function createProvisioner({
       const s = await wakeOnce(user, lease);
       if (await tools.pending(userId)) await syncTools(user, s, lease); // that wake had begun before this was taken away
     }),
+
+    /**
+     * Before the relay takes over: take what direct tools left in the person's sandbox out of it, asleep or not. Their keys
+     * and addresses in the network rules, the mounts, and the programs behind those, which a pause keeps. Waits for runs. The
+     * sandbox is started cold, because resuming would bring old programs back; then it is looked at, and stopped. Nothing is
+     * deleted: the next message starts it again. Rejects unless all of it is shown to be gone. claim: as for addBot.
+     * @returns {Promise<{ sandbox: 'none'|'cleared', unrecorded: number }>}  unrecorded: machines at Archil with this
+     *   person's labels that aren't the one on record. Only counted, never touched
+     */
+    clearTools: (userId, { claim } = {}) => exclusive(userId, (lease) => lease.act(async (send) => {
+      const user = await loadUser(userId);
+      const s = await ownedSandbox(user);
+      const unrecorded = (await api.listSandboxesByLabels({ ...labels, ...names.sandboxLabels(userId) })).filter((x) => x.id !== user.sandboxId).length;
+      if (!s) return { sandbox: 'none', unrecorded };
+      // In a sandbox from another image no Claude key belongs either; it gets one when it is replaced.
+      const { policy, connected } = await policyOf(userId, user.sandboxImageId, approvedImageId && user.sandboxImageId === approvedImageId ? undefined : '');
+      if (!connected.relay) throw new Error('tools still work with keys in the sandbox; nothing changed');
+      const bots = await store.listBotDisks(userId);
+      const mounts = mountsFor(user, bots);
+      await checkDisks(user, bots);
+      await needRoom(userId);
+      try {
+        await restart(s, mounts, send);
+        await send(() => api.updateNetwork(s.id, policy));
+        if (!opensOnly(policy, await api.getNetwork(s.id))) throw new ToolsNotGoneError("Archil's answer doesn't show that the tools' rules are gone");
+        // Told to keep none, mount-tools fails if a mount or a program of one is still there.
+        const { exitCode } = await send(async () => {
+          const proc = await api.run(s.id, mountArgv({}, null), { user: 'root', cwd: '/', timeoutSeconds: 60 });
+          for await (const part of proc.output) void part;
+          return proc.wait();
+        });
+        if (exitCode !== 0) throw new ToolsNotGoneError(`the sandbox doesn't show that the tools' mounts are gone (exit ${exitCode})`);
+      } finally {
+        const now = await ownedSandbox(user);
+        if (now) await stop(now, send);
+      }
+      await tools.settled(userId, connected);
+      return { sandbox: 'cleared', unrecorded };
+    }, { claim }), { claim }),
 
     /** Pause the user's sandbox (memory kept). No-op unless it is running. */
     pauseUser: (userId) => exclusive(userId, (lease) => lease.act(async (send) => {

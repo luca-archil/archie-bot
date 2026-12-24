@@ -6,7 +6,7 @@ import { migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createConnections } from '../../connectors/src/index.js';
 import { fakeTool } from '../../connectors/test/fake-tool.js';
-import { createMemoryStore, createProvisioner, DEFAULT_NETWORK, IMAGES_WITHOUT_RELAY, MachineLimitError, networkWithTools } from '../src/index.js';
+import { createMemoryStore, createProvisioner, DEFAULT_NETWORK, IMAGES_WITHOUT_RELAY, MachineLimitError, networkWithTools, opensOnly, ToolsNotGoneError } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 import { isolated, plan } from '../sandbox/mount-tools';
 import { standIn } from '../sandbox/check-tools';
@@ -475,6 +475,97 @@ test('switching the relay on takes the keys and the direct mounts out with the n
   const { start } = await w.go('scout', { grants: undefined });
   assert.ok(!start.includes('--tools-ask'));
   assert.deepEqual([w.rules().length, w.mounts], [2, [scout('linear'), scout('notes')]]);
+});
+
+/** ARCHIE_RELAY=clean, and a sandbox still as direct tools left it: their keys in its rules, and their mounts. */
+async function leftOver(t) {
+  const w = await atRelay(t, { relay: { url: null } });
+  const clean = w.tools;
+  w.as = (tools, o) => { w.tools = tools; w.prov = w.make(o); };
+  w.direct = createConnections({ db: w.db, vault: { get: async (k) => w.sealed.get(k) ?? null }, open: async () => true, fetch: w.tool.fetch });
+  w.claude = 'claude-key-of-sam';
+  w.as(w.direct);
+  await w.go('scout', { grants: undefined });
+  assert.deepEqual([w.rules().length, w.mounts.length], [2, 2]);
+  w.as(clean);
+  w.net = () => JSON.stringify(w.api.specOf(w.sandbox).network);
+  w.status = () => w.api.sandboxes.get(w.sandbox).status;
+  w.from = w.api.calls.length;
+  w.did = () => w.api.calls.slice(w.from).map(([op]) => op);
+  return w;
+}
+
+for (const state of ['running', 'paused', 'stopped']) {
+  test(`before the relay: keys, rules, mounts and saved programs of direct tools are taken out of a ${state} sandbox`, async (t) => {
+    const w = await leftOver(t);
+    if (state === 'paused') await w.prov.pauseUser(w.user);
+    if (state === 'stopped') await w.api.stopSandbox(w.sandbox);
+    assert.equal(w.status(), state);
+    w.from = w.api.calls.length;
+    assert.deepEqual(await w.prov.clearTools(w.user), { sandbox: 'cleared', unrecorded: 0 });
+    assert.deepEqual([w.rules(), w.mounts, w.status()], [[], [], 'stopped']);
+    assert.ok(!/key-of-sam|key-two/.test(w.net().replaceAll('claude-key-of-sam', '')), 'no key of a tool');
+    assert.ok(w.net().includes('claude-key-of-sam'), "the person's own Claude key stays");
+    assert.ok(w.did().includes('startSandbox') && !w.did().includes('resumeSandbox'), 'started cold: nothing saved comes back');
+    assert.ok(!w.did().some((op) => op.startsWith('delete')), 'nothing is deleted');
+    const { out, start } = await w.go('scout');
+    assert.equal(out.result.status, 'succeeded');
+    assert.deepEqual([flag(start, '--tools-down'), w.rules(), w.vaultReads], ['linear,notes', [], []], 'the next run works, without tools, and no key was read');
+    assert.deepEqual(await w.prov.clearTools(w.user), { sandbox: 'cleared', unrecorded: 0 }, 'twice does no harm');
+  });
+}
+
+test('before the relay: without proof it says so, stops the sandbox all the same, and is never done while tools are direct', async (t) => {
+  const w = await leftOver(t);
+  const clean = w.tools;
+  w.as(w.direct);
+  await assert.rejects(w.prov.clearTools(w.user), /nothing changed/);
+  w.as(clean);
+  await assert.rejects(w.prov.clearTools(w.user, { claim: async () => { throw new Error('stopping'); } }), /stopping/);
+  assert.ok(!w.did().some((op) => ['stopSandbox', 'startSandbox', 'updateNetwork'].includes(op)));
+  assert.equal(w.rules().length, 2, 'as it was');
+
+  w.broken = true;
+  await assert.rejects(w.prov.clearTools(w.user), ToolsNotGoneError);
+  assert.equal(w.status(), 'stopped');
+  w.broken = false;
+  const { getNetwork } = w.api;
+  for (const answer of [null, {}, { egress: { allow: [rule('mcp.linear.app', '***')] } }]) {
+    w.api.getNetwork = async () => answer;
+    await assert.rejects(w.prov.clearTools(w.user), ToolsNotGoneError);
+    assert.equal(w.status(), 'stopped');
+  }
+  w.api.getNetwork = getNetwork;
+  await w.prov.clearTools(w.user);
+});
+
+test('before the relay: a sandbox from an image that isn\'t approved keeps no key at all; one not on record is counted, not touched', async (t) => {
+  const w = await leftOver(t);
+  const { labels, name } = w.api.sandboxes.get(w.sandbox);
+  const other = await w.api.createSandbox({ name: `${name}-old`, labels, mounts: [] });
+  const before = JSON.stringify(w.api.sandboxes.get(other.id));
+  w.as(w.tools, { approvedImageId: 'f'.repeat(64) });
+  w.from = w.api.calls.length;
+  assert.deepEqual(await w.prov.clearTools(w.user), { sandbox: 'cleared', unrecorded: 1 });
+  assert.ok(!w.net().includes('key-of-sam') && !w.net().includes('key-two'));
+  assert.equal(JSON.stringify(w.api.sandboxes.get(other.id)), before);
+});
+
+test('opensOnly: nothing opened that isn\'t ours, a header only where ours has one, and no answer is a no', () => {
+  const ours = { egress: { allow: ['a.dev', rule('claude.dev', 'k')] } };
+  const seen = (...allow) => opensOnly(ours, { egress: { allow } });
+  assert.ok(seen() && seen('a.dev') && seen({ target: 'a.dev' }, { target: 'claude.dev', transform: { headers: { authorization: '***' } } }));
+  assert.ok(seen({ target: 'a.dev', transform: null }));
+  for (const bad of ['b.dev', { target: 'b.dev' }, rule('a.dev', 'k'), { target: 'a.dev', other: 1 }, null, 1, {}]) assert.equal(seen(bad), false, JSON.stringify(bad));
+  for (const bad of [null, undefined, {}, { egress: {} }, { egress: { allow: 'a.dev' } }]) assert.equal(opensOnly(ours, bad), false);
+});
+
+test('at the relay: after a run, a pause and a resume bring back no mount, key or rule', async (t) => {
+  const w = await atRelay(t);
+  await w.go('scout');
+  await w.prov.pauseUser(w.user);
+  await w.prov.resumeUser(w.user);
+  assert.deepEqual([w.mounts, w.rules()], [[], ['archie.test']]);
 });
 
 test('mount-tools with grants: this bot\'s are always mounted anew, and dropping one bot leaves the others', () => {

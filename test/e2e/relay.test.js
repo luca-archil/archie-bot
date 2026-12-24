@@ -276,4 +276,49 @@ if (!missing(cut).length) {
     assert.deepEqual(await filesWith(`${w.base}/disks`, [LINEAR.key]), []);
     assert.ok(!w.log.includes(LINEAR.key));
   });
+
+  const sandboxOf = async (who) => (await w.db.query('SELECT sandbox_id FROM users u JOIN identities i ON i.user_id = u.id WHERE i.external_user_id = $1', [who])).rows[0].sandbox_id;
+
+  scenario('RL16 a finished run\'s grant stays dead after its sandbox is paused and resumed', { needs: cut }, async () => {
+    const { run, token } = await runWithGrant(3);
+    await finishRun(run);
+    await sleep(4000); // the bot itself has ended too
+    const before2 = w.providers.tool.calls.length;
+    const box = await sandboxOf(SAM);
+    assert.equal((await call(token)).status, 401);
+    if (w.archil.fake.sandboxes.get(box).status === 'running') await w.archil.fake.pauseSandbox(box);
+    await w.archil.fake.resumeSandbox(box);
+    assert.equal(w.archil.fake.sandboxes.get(box).status, 'running');
+    assert.equal((await call(token)).status, 401);
+    assert.equal(w.providers.tool.calls.length, before2);
+    const rules = await rulesOf(SAM);
+    for (const gone of [TOOL.key, LINEAR.key, token]) assert.ok(!rules.includes(gone));
+  });
+
+  scenario('RL17 from keys in the sandbox to the relay: off, then clean takes them out of a sleeping sandbox, then on', { needs: cut }, async () => {
+    const release = async (value) => { await w.stop(); await w.start(undefined, { ARCHIE_RELAY: value }); };
+    const box = await sandboxOf(SAM);
+    try {
+      await release('off');
+      await w.say(SAM, 'notes hello', /./);
+      assert.ok((await rulesOf(SAM)).includes(LINEAR.key), 'as it is before the relay');
+      await until(async () => !(await w.db.query("SELECT 1 FROM runs WHERE status = 'running'")).rows.length, 'the run to be over');
+      await w.stop();
+      if (w.archil.fake.sandboxes.get(box).status === 'running') await w.archil.fake.pauseSandbox(box);
+      const from = w.log.length;
+      await w.start(undefined, { ARCHIE_RELAY: 'clean' });
+      await until(() => w.log.slice(from).includes('old tool access: gone everywhere'), () => `the clean-up to end:\n${w.log.slice(from)}`);
+      const rules = await rulesOf(SAM);
+      for (const gone of [TOOL.key, LINEAR.key, 'tools.example.com', 'mcp.linear.app']) assert.ok(!rules.includes(gone), gone);
+      assert.equal(w.archil.fake.sandboxes.get(box).status, 'stopped');
+      assert.equal((await rpc('x'.repeat(43), 'tools/list', {})).status, 404, 'the relay is not open yet');
+      await w.say(SAM, 'notes hello again', /./);
+      assert.ok(!(await rulesOf(SAM)).includes(LINEAR.key), 'a run in between puts no key back');
+    } finally { await release('on'); }
+    const from = w.slack.calls.length;
+    const said = w.say(SAM, 'notes use your linear to say back', /^back$/);
+    await card(from);
+    await w.press(SAM, R.allow);
+    await said;
+  });
 }
