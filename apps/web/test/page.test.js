@@ -748,7 +748,7 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   await settle();
   assert.deepEqual([bot.value, token.value], ['', '']);
   assert.match(textOf(page.$('bots')), /Its own Slack app: Owl\./);
-  assert.match(textOf(page.$('bots')), /only in direct messages[^]*Everyone in the channel could then read its answers/);
+  assert.match(textOf(page.$('bots')), /only in direct messages[^]*Everyone in the channel could then read its answers[^]*channels:history or groups:history in Slack, it would also read what others wrote/);
   await button('Let it answer you in channels').onclick();
   await settle();
   assert.match(textOf(page.$('bots')), /in a channel when you mention it\. Everyone in that channel can read its answers/);

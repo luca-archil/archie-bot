@@ -2,15 +2,10 @@
 // in Slack; archie never holds anything that could make or change one.
 import { greeting, hopeless } from './live.js';
 
-/** All an own app can't do without. */
+/** All an own app needs. The app the link makes is for direct messages only and asks for nothing in channels: an owner who wants it
+ * to answer there adds app_mentions:read and the event app_mention in Slack themselves, and switches channels on in archie. */
 export const OWN_SCOPES = Object.freeze(['chat:write', 'chat:write.customize', 'im:history', 'im:write', 'reactions:write', 'users:read']);
 export const OWN_EVENTS = Object.freeze(['app_uninstalled', 'message.im', 'tokens_revoked']);
-
-/**
- * To be told of its mentions in a channel. Asked for in the link, and not missed in an app that lacks it: archie ignores them until the bot's owner
- * switches channels on. channels:history and groups:history are left out on purpose: they are the switch for reading what others said before a mention.
- */
-const MENTIONS = Object.freeze({ scope: 'app_mentions:read', event: 'app_mention' });
 
 /** The app as Slack is asked to make it. It hears through a connection archie opens (Socket Mode), so it holds no address. */
 export function ownManifest({ name }) {
@@ -23,9 +18,9 @@ export function ownManifest({ name }) {
       app_home: { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false },
       bot_user: { display_name: cut(80), always_online: true },
     },
-    oauth_config: { scopes: { bot: [...OWN_SCOPES, MENTIONS.scope] } },
+    oauth_config: { scopes: { bot: [...OWN_SCOPES] } },
     settings: {
-      event_subscriptions: { bot_events: [...OWN_EVENTS, MENTIONS.event] },
+      event_subscriptions: { bot_events: [...OWN_EVENTS] },
       interactivity: { is_enabled: false },
       org_deploy_enabled: false,
       socket_mode_enabled: true,

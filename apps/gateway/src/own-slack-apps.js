@@ -3,7 +3,7 @@
 // name or picture, and a connection has nothing to resume. Each app's surface is put in `surfaces` under slack:<app id>.
 import { dbError } from '@archie/db';
 import { createSlack, ownTokenName, unpackTokens } from '@archie/slack';
-import { appFence } from '@archie/web';
+import { appChannels, appFence } from '@archie/web';
 import { listener } from './server.js';
 
 const WAIT_MS = 5_000; // before an app whose token copy is not there yet is tried again
@@ -31,9 +31,6 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
   /** Who the owner is in the workspace the app is in. */
   const ownerThere = async (row) => (await db.query("SELECT external_user_id FROM identities WHERE user_id = $1 AND surface = 'slack' AND workspace_id = $2 ORDER BY created_at", [row.user_id, row.team_id])).rows.map((r) => r.external_user_id);
   const isOwner = async (row, externalUserId) => (await ownerThere(row)).includes(externalUserId);
-
-  /** Did the owner switch channels on, for this installation? Asked at every mention, so off is off at once. */
-  const inChannels = async (row) => (await db.query("SELECT 1 FROM bot_slack_apps WHERE bot_id = $1 AND version = $2 AND status = 'ok' AND channels", [row.bot_id, row.version])).rows.length === 1;
 
   /** A token stopped working. The bot's card on the page says so; nobody is written to. */
   async function broken(row) {
@@ -65,7 +62,7 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
     running.set(row.bot_id, entry);
     const surface = make({
       appId: row.app_id, teamId: row.team_id, ...tokens, log, fetch,
-      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: (externalUserId) => isOwner(row, externalUserId), channels: () => inChannels(row) },
+      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: (externalUserId) => isOwner(row, externalUserId), channels: appChannels(db, { botId: row.bot_id, gen: row.version }) },
       // A close of an older connection must not touch the new one. Fenced: it was changed or removed here, not by Slack; the next look closes it.
       live: { ...live, onHopeless: (why) => { if (why !== 'fenced' && running.get(row.bot_id) === entry) broken(row).catch((err) => log('could not mark it broken', dbError(err))); } },
     });

@@ -220,7 +220,7 @@ for (const [what, held, ms, requests] of [
 }
 
 test('own app: earlier messages say which ones are its own', async (t) => {
-  const { slack, surface } = await start(t, { listen: false });
+  const { slack, surface } = await start(t, { listen: false, own: { channels: async () => true } });
   slack.scopes = READS;
   slack.names = { U8: 'Dana' };
   slack.said.push({ channel: 'C1', ts: '1700000000.000001', user: 'U8', text: 'where?' }, { channel: 'C1', ts: '1700000000.000002', bot_id: 'BOWN', app_id: 'AOWN', subtype: 'bot_message', text: 'there' },
@@ -230,7 +230,7 @@ test('own app: earlier messages say which ones are its own', async (t) => {
 });
 
 test('own app: it reads nobody else\'s messages until its owner adds that to the app, and asks again right before Claude is given them', async (t) => {
-  const { slack, surface, state } = await start(t, { listen: false });
+  const { slack, surface, state } = await start(t, { listen: false, own: { channels: async () => true } });
   slack.said.push({ channel: 'C1', ts: '1700000000.000001', user: 'U8', text: 'from somebody else' });
   const at = { channelId: 'C1', threadId: '1700000000.000009', externalUserId: 'U7', react: { channelId: 'C1', messageId: '1700000000.000009' } };
   assert.ok(!ownManifest({ name: 'x' }).oauth_config.scopes.bot.some((s) => ['channels:history', 'groups:history', 'mpim:history'].includes(s)), 'not asked for');
@@ -244,6 +244,34 @@ test('own app: it reads nobody else\'s messages until its owner adds that to the
   state.fence = fenced();
   await assert.rejects(surface.current(at), { fenced: true });
   await assert.rejects(surface.fence(), { fenced: true });
+});
+
+test('own app: with channels off, or the switch unreadable, a waiting mention reads nothing of the channel, and what was read before is not used', async (t) => {
+  const at = { channelId: 'C1', threadId: '1700000000.000009', externalUserId: 'U7', react: { channelId: 'C1', messageId: '1700000000.000009' } };
+  let on = true;
+  let during = null;
+  const asked = [];
+  const { slack } = await start(t, { listen: false });
+  const inner = slack.fetch;
+  const watched = createSlack({ appId: 'AOWN', teamId: 'T1', botToken: slack.botToken,
+    fetch: async (url, o) => { asked.push(String(url).split('/').at(-1)); const res = await inner(url, o); during?.(); return res; },
+    own: { botId: BOT, userId: OWNER, gen: 3, botUserId: 'UOWN', fence: async () => {}, channels: async () => { if (on === null) throw new Error('no database'); return on; } } });
+  slack.scopes = READS;
+  slack.said.push({ channel: 'C1', ts: '1700000000.000001', user: 'U8', text: 'from somebody else' });
+  assert.match(await watched.recent(at), /from somebody else/);
+  await watched.current(at);
+  for (const off of [false, null]) {
+    on = off;
+    asked.length = 0;
+    await assert.rejects(watched.recent(at), /switched off|no database/);
+    await assert.rejects(watched.recent({ ...at, threadId: '1700000000.000001' }), /switched off|no database/);
+    await assert.rejects(watched.current(at), /switched off|no database/);
+    assert.deepEqual(asked, [], 'Slack is not asked at all');
+    during = () => { on = off; };
+    for (const read of ['recent', 'current']) { on = true; await assert.rejects(watched[read](at), /switched off|no database/, 'switched off while Slack answered'); }
+    assert.ok(asked.every((x) => x === 'conversations.history') && asked.length === 2);
+    during = null;
+  }
 });
 
 test('own app: it must be told exactly whose it is', () => {
@@ -280,16 +308,15 @@ test('the link opens Slack\'s page for a new app, filled in, with nothing secret
   assert.equal(url.searchParams.get('new_app'), '1');
   const m = JSON.parse(url.searchParams.get('manifest_json'));
   assert.deepEqual(m, ownManifest({ name: 'My "notes" & <bot>' }));
-  assert.deepEqual([m.display_information.name, m.settings.socket_mode_enabled, m.settings.event_subscriptions.request_url, m.oauth_config.scopes.bot], ['My "notes" & <bot>', true, undefined, [...OWN_SCOPES, 'app_mentions:read']]);
+  assert.deepEqual([m.display_information.name, m.settings.socket_mode_enabled, m.settings.event_subscriptions.request_url, m.oauth_config.scopes.bot], ['My "notes" & <bot>', true, undefined, [...OWN_SCOPES]]);
   const long = ownManifest({ name: '🐳'.repeat(100) });
   assert.deepEqual([[...long.display_information.name].length, [...long.features.bot_user.display_name].length], [35, 80]);
   assert.throws(() => ownManifest({ name: ' ' }), TypeError);
 });
 
-test('the app may be told of its mentions, and asks for nothing else in channels; one without that is good too', () => {
+test('the app asks for nothing in channels', () => {
   const a = ownManifest({ name: 'x' });
-  assert.deepEqual([...a.oauth_config.scopes.bot, ...a.settings.event_subscriptions.bot_events].filter((s) => /mention|channels|groups|mpim/.test(s)), ['app_mentions:read', 'app_mention']);
-  assert.ok(!OWN_SCOPES.includes('app_mentions:read'), 'not missed when the tokens are checked');
+  assert.ok(![...a.oauth_config.scopes.bot, ...a.settings.event_subscriptions.bot_events].some((s) => /mention|channels|groups|mpim/.test(s)));
 });
 
 test('only Slack\'s own addresses are connected to', () => {

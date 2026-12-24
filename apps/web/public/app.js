@@ -661,9 +661,9 @@ function slackAppBox(card, b) {
     add(box, 'p', 'job', a.status === 'ok' ? `Its own Slack app: ${a.name}.` : `Its own Slack app, ${a.name}, has stopped working: Slack no longer accepts its tokens. Paste new tokens to fix it.`);
     const on = !!a.permissions?.channels;
     add(box, 'p', 'job', on
-      ? 'It answers only you: in direct messages, and in a channel when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.'
-      : 'It answers only you, and only in direct messages. You can let it also answer you in channels when you mention it there. Everyone in the channel could then read its answers, and they can use what it knows about you.');
-    if (on) add(box, 'p', 'job', 'Invite it to a channel first. If it doesn’t answer there, its app in Slack may lack the app_mentions:read scope or the app_mention event.');
+      ? 'It answers only you: in direct messages, and in a channel when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it also reads what others wrote there before you mention it, and that can influence it.'
+      : 'It answers only you, and only in direct messages. You can let it also answer you in channels when you mention it there. Everyone in the channel could then read its answers, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it would also read what others wrote there before you mention it, and that can influence it.');
+    if (on) add(box, 'p', 'job', 'Once, in the app’s settings in Slack: add the scope app_mentions:read under OAuth & Permissions and the bot event app_mention under Event Subscriptions, then reinstall it. If Slack gives you a new bot token, choose New tokens here. Then invite it to a channel.');
     const flip = add(box, 'button', 'quiet small', on ? 'Only answer in direct messages' : 'Let it answer you in channels');
     flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/slack-app/permission', { id: a.id, version: a.version, permission: 'channels', on: !on }); await redraw(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
     add(box, 'button', 'quiet small', 'New tokens').onclick = (e) => askTokens(e.target);

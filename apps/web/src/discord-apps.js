@@ -10,6 +10,11 @@ import { Refused } from './onboarding.js';
 /** Which table holds the own apps of a chat service. */
 const TABLES = { discord: 'bot_discord_apps', slack: 'bot_slack_apps' };
 
+/** Whether the owner of a bot with its own Slack app has channels switched on, for this installation. Asked each time, so off is off at once. */
+export function appChannels(db, { botId, gen }) {
+  return async () => (await db.query("SELECT 1 FROM bot_slack_apps WHERE bot_id = $1 AND version = $2 AND status = 'ok' AND channels", [botId, gen])).rows.length === 1;
+}
+
 /**
  * Asks, at the moment something is sent for an app (every request and retry, the live connection, every message
  * taken in), whether its generation is still the current one. Nothing is remembered but a "no": that is for good.

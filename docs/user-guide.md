@@ -208,18 +208,23 @@ messages and, once you allow it, in channels where you mention it. Anybody else 
 5. If you like, give the app a picture under **Basic Information**, **Display Information**. Slack doesn't let archie set it.
 6. Send the bot a direct message in Slack.
 
-**Channels (off until you turn it on).** On the bot's card, choose **Let it answer you in channels**. Then invite it to a channel
-(`/invite @itsname`) and mention it there; it answers in a thread, and in that thread too you mention it each time. **Everyone in the
-channel can read its answers, and they can use what the bot knows about you.** **Only answer in direct messages** turns it off again; a
-mention it already took in may still be answered. If it never answers in channels, open the app in Slack: under **OAuth & Permissions** it
-needs the scope `app_mentions:read`, and under **Event Subscriptions** the bot event `app_mention`. Reinstall it after a change.
+**Channels (off until you turn it on).** It takes two steps, one on archie's page and one in Slack:
+
+1. On the bot's card, choose **Let it answer you in channels**.
+2. Open the app in Slack. Under **OAuth & Permissions** add the bot token scope `app_mentions:read`, and under **Event Subscriptions** the
+   bot event `app_mention`. Reinstall the app. If Slack gives you a new bot token, choose **New tokens** on the card and paste both again.
+
+Then invite it to a channel (`/invite @itsname`) and mention it there. It answers in a thread, and in that thread too you mention it each
+time. **Everyone in the channel can read its answers, and they can use what the bot knows about you.** **Only answer in direct messages**
+turns it off again; a mention it already took in may still be answered.
 
 **Reading the channel (off).** The bot sees only the messages you write to it. If it should also know what was said before you mention it,
 add the bot token scopes `channels:history` (public channels) and `groups:history` (private ones) on **OAuth & Permissions** and
-reinstall the app; paste both tokens again if Slack gives you a new bot token. Then, each time you mention it, it reads that thread or
+reinstall the app; paste both tokens again if Slack gives you a new bot token. Then, each time you mention it, it reads some of that thread or
 the channel's last messages, whoever wrote them, and hands them to Claude with your message. They become part of that conversation
-with the bot. Only turn it on where you trust the people in the channel: what they write can influence the bot. Remove the scopes to
-turn it off.
+with the bot. This counts for every channel the bot is in, so then
+invite it only where you trust the people: what they write can influence the bot. Remove the scopes to
+turn it off; it also stops at once when you turn channels off on the bot's card.
 
 A free Slack workspace allows 10 apps. If the bot stops answering, look at its card: it says so when Slack no
 longer accepts the tokens. Choose **New tokens** there and paste new ones. **Back to the shared archie** undoes it and deletes the stored tokens. The app itself stays in Slack until
