@@ -29,7 +29,7 @@ export const PRE_MIGRATION_WORST_CASE_MS = PRE_MIGRATION_LIMITS.connectTimeoutMs
   + PRE_MIGRATION_LIMITS.backupTimeoutMs;
 export const BACKUPS_FOLDER = 'backups';
 const RELEASE = /^[a-f0-9]{64}$/;
-const FOLDER = /^pre-[a-f0-9]{16}$/;
+export const FOLDER = /^pre-[a-f0-9]{16}$/;
 const RETRY = 'retry';
 const REPLACED = '.replaced-';
 
@@ -129,8 +129,13 @@ function bounded(ms, what, run) {
   return Promise.race([run(controller.signal), expired]).finally(() => clearTimeout(timer));
 }
 
-/** Keeps the newest `keep` backups with a dump and the newest `keep` without one; drops leftover staging folders. */
-async function expire(directory, keep) {
+/** When a folder's backup was taken: the newer of its two, for one with a retry. */
+export const takenAt = (marker, retry) => Math.max(...[marker, retry].map((m) => Date.parse(m?.createdAt) || 0));
+/** Which backups go: all but the newest `keep` with a dump and the newest `keep` without one. The release check asks this too (daily-check.js). */
+export const outdated = (found, keep) => [true, false].flatMap((dump) => found.filter((f) => f.dump === dump).sort((a, b) => b.at - a.at).slice(keep));
+
+/** Drops the outdated backups, folders without a whole marker and leftover staging folders. */
+export async function expire(directory, keep) {
   const found = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
@@ -139,12 +144,9 @@ async function expire(directory, keep) {
     const marker = await readJson(join(directory, entry.name, 'complete.json'));
     if (!marker) { await rm(join(directory, entry.name), { recursive: true, force: true }); continue; }
     const retry = await readJson(join(directory, entry.name, RETRY, 'complete.json'));
-    found.push({ name: entry.name, dump: marker.dump === true, at: Math.max(...[marker, retry].map((m) => Date.parse(m?.createdAt) || 0)) });
+    found.push({ name: entry.name, dump: marker.dump === true, at: takenAt(marker, retry) });
   }
-  for (const dump of [true, false]) {
-    const list = found.filter((f) => f.dump === dump).sort((a, b) => b.at - a.at);
-    for (const old of list.slice(keep)) await rm(join(directory, old.name), { recursive: true, force: true });
-  }
+  for (const old of outdated(found, keep)) await rm(join(directory, old.name), { recursive: true, force: true });
 }
 
 /**

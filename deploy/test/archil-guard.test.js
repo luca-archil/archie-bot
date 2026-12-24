@@ -9,7 +9,7 @@ import test from 'node:test';
 import { vaultKeyRules } from '../archil-maintenance.js';
 import { createArchilDeployment } from '../archil.js';
 import { createDiskControl } from '../archil-disk-control.js';
-import { createHostingGuard } from '../archil-guard.js';
+import { createHostingGuard, listBackupsCommand } from '../archil-guard.js';
 import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
 import { withLiveSettings, withReleaseSettings } from '../live-settings.js';
@@ -633,8 +633,10 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
         const app = [...f.services.values()].find(({ name }) => name === f.names.app);
         return Buffer.from(JSON.stringify({ release: app.command[3], pending: ['0042'], dump: true, dumpBytes: 4096, vault: true, logins: 'program' }));
       },
+      async exec(id, command) { assert.deepEqual([id, command], [dataId, listBackupsCommand()]); return { exitCode: 0, stdout: listing }; },
     } });
   const read = [];
+  let listing;
   const deployment = createArchilDeployment({ ...noDatabase, resources: updated.deployment, record: f.record, region: f.cfg.region,
     checkHealth: async () => true, maintenance: {} });
   await deployment.update({ ...updateCfg, migrationPolicy: 'backward-compatible' });
@@ -659,6 +661,12 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
     await assert.rejects(own.getObject(key), /does not match its creation record/, key);
   }
   await assert.rejects(updated.deployment.getOwnBackups((await f.record.read()).entries.backups.id), /does not match its creation record/);
+  // The release check lists them: on the recorded data disk only, and a list that was cut off is none.
+  listing = 'folder pre-0000000000000000\nlisted\n';
+  assert.deepEqual(await updated.deployment.listOwnBackups(dataId), ['folder pre-0000000000000000']);
+  listing = 'folder pre-0000000000000000\n';
+  await assert.rejects(updated.deployment.listOwnBackups(dataId), /did not list its backups/);
+  await assert.rejects(updated.deployment.listOwnBackups((await f.record.read()).entries.backups.id), /does not match its creation record/);
   assert.equal(read.length, 7);
   await f.deployment().controller.restore('2026-12-16T12-00-00-000Z');
 

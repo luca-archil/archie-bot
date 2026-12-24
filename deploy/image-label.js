@@ -21,7 +21,7 @@ export const PEOPLE_VALUE = 'database';
 // And this: the launcher takes a secrets file (secrets-file.js). Asked for only once one is in use.
 export const SECRETS_LABEL = 'org.archie.secrets-file';
 export const SECRETS_VALUE = 'sealed-1';
-const MANIFESTS = [
+export const MANIFESTS = [
   'application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
   'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json',
 ].join(', ');

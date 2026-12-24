@@ -15,6 +15,21 @@ const BACKUP_MEMBER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\/(database\.d
 const DATA_READS = [/^backups\/pre-[a-f0-9]{16}\/(complete|failed)\.json$/, /^logs\/\d{4}-\d{2}-\d{2}\.log$/];
 // The backups the service takes of itself (pre-migration-backup.js), whole. Only through getOwnBackups, which can't write.
 const OWN_BACKUP = /^backups\/pre-[a-f0-9]{16}\/(retry\/)?(complete\.json|database\.dump|vault\.json)$/;
+// What is in the data disk's backups folder, for the release check (daily-check.js): names, the markers (one line of JSON each) and the
+// dumps' sizes, never a dump or a vault. A fixed command that only reads. A name is printed only when it is one that archie makes.
+export const listBackupsCommand = (root = '/mnt/archil') => `cd -P ${root} || exit 3
+if [ -L backups ]; then exit 4; fi
+for p in backups/* backups/.pending-*; do
+  if [ -L "$p" ] || [ ! -d "$p" ]; then continue; fi
+  n=\${p#backups/}
+  case "$n" in *[!A-Za-z0-9.-]*) echo "other"; continue;; esac
+  case "$n" in pre-*|.pending-*) echo "folder $n";; *) echo "other"; continue;; esac
+  for m in complete.json retry/complete.json; do
+    if [ -f "$p/$m" ]; then printf 'marker %s %s %s\\n' "$n" "$m" "$(head -c 4096 "$p/$m" | tr -d '\\n\\r')"; fi
+  done
+  if [ -f "$p/database.dump" ]; then printf 'size %s %s\\n' "$n" "$(wc -c < "$p/database.dump" | tr -d ' ')"; fi
+done
+echo listed`;
 // After the release, on an app only: the attempt of a first switch to a database login per program (switch-logins.js), then whose list of
 // people it goes by (archil-plan.js peopleLaunch), then the launch id of an image step that must have no Discord key (archil.js update).
 // Each can be there without the others.
@@ -371,6 +386,14 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
           return diskControl.readFile((await disk('data')).id, key);
         },
       };
+    },
+    /** The lines of listBackupsCommand on the data disk. Reads only. */
+    async listOwnBackups(id) {
+      required((await disk('data')).id === id);
+      const { exitCode, stdout } = await diskControl.exec(id, listBackupsCommand());
+      const lines = stdout.split('\n').filter(Boolean);
+      if (exitCode !== 0 || lines.pop() !== 'listed') throw new Error('The data disk did not list its backups');
+      return lines;
     },
     async getDatabase(slot, id) {
       const item = await database(slot);

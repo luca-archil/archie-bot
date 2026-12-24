@@ -106,6 +106,38 @@ them.
 - `secrets-file-off` leaves the file without typing anything: archie GOES BACK to the values typed at the last full form.
 - After a `restore` to a new disk, or with a new ARCHIE_VAULT_KEY, use the full form: the file does not carry over.
 
+## The daily release
+
+One command does everything up to the go. It changes nothing on live: the only thing it sends is the new release branch.
+
+```bash
+node --use-system-ca deploy/daily-release.js prepare SETTINGS RECORD FOLDER [--set NAME=VALUE]
+```
+
+SETTINGS are the private settings of the last release, RECORD the live record, and FOLDER a new private folder for this
+release, both outside any checkout. Run it from a checkout of main with its packages installed. It takes as long as CI
+does; if it stops, run the same command again and it goes on with the same release. `--set` changes a release setting and
+raises the file's revision.
+
+It makes the release branch from main with the live release settings, waits until `test`, `e2e`, `image` and `publish`
+have passed on that commit, takes the image's digest from the registry, and writes `settings.json` with only the image
+changed (it holds keys: keep the folder private). Then it reads live: that the recorded image runs and is healthy, which
+migrations are pending, which old backups the new start will delete and whether each has a copy, and the fingerprint of
+the update. It refuses when a failed update could leave archie down.
+
+1. Read `go-question.md`. Add what the command cannot know: what is off until somebody switches it on, and what was never
+   tried on live. Send it to Luca with `spindle need --file`.
+2. If old backups go, two members other than you look at them. Write each into `deletion-ok` in the folder, one line per
+   member: the name, a space, and the folders with commas between. Luca's go does not replace these two.
+3. If no migration is pending, archie takes no backup at its start: take the daily database backup yourself.
+4. After the go, run what is in `after-the-go.txt`, once. `ready` reads everything again right before the update and stops
+   if live, the plan or the list of deletions is not what the go was for, or a sign-off or a copy is missing.
+5. If only the update's last step fails and it says that the release is live, run `copy-backups`; don't go back to the
+   old image. Then do step 7 of the release check below.
+
+The release's checkout is next to yours, named after the branch. Remove it with `git worktree remove` once a later
+release is live.
+
 ## The release check
 
 Before any release, in this order:

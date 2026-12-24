@@ -76,7 +76,7 @@ export function expectedBackups({ ownBackups = [] }, release, marker, taken) {
 }
 
 const safeTime = (at) => typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(at) ? at : null;
-const revision = (id, phase) => createHash('sha256').update(id).update(':').update(phase).digest('hex');
+export const revision = (id, phase) => createHash('sha256').update(id).update(':').update(phase).digest('hex');
 // attempt: only for the image of a first switch to a database login per program, for as long as that image is the recorded one.
 // keyless: only for an image step that must find no Discord key, for as long as its image is the recorded one and the key's step was not
 // started. Every start with it stops before it touches anything if the key is there (release.js).

@@ -111,7 +111,7 @@ async function optionalObject(disk, key) {
   try { return await disk.getObject(key); }
   catch (error) { if (error.status === 404) return null; throw error; }
 }
-const archiveName = (at = new Date().toISOString()) => at.replace(/[:.]/g, '-');
+export const archiveName = (at = new Date().toISOString()) => at.replace(/[:.]/g, '-');
 const isBackupTime = (at) => typeof at === 'string' && BACKUP_TIME.test(at);
 const DUMP_START = Buffer.from('PGDMP'); // what pg_dump's custom format begins with
 
