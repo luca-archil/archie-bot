@@ -89,8 +89,26 @@ export function goQuestion({ release, check }) {
   ].join('\n');
 }
 
-// What the go is for. Copying an earlier backup meanwhile is no reason to ask again.
-const agreed = (check) => JSON.stringify({ ...check, uncopied: undefined });
+const megabytes = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
+/** For the runner: the backups that releases made, and by name the ones a clean-up should remove. prepare itself removes none. */
+export function backupLines(releaseBackups) {
+  const lines = [];
+  for (const [slot, disk] of [['data', 'live\'s data disk'], ['backups', 'the backups disk']]) {
+    const found = releaseBackups[slot];
+    if (!found) { lines.push(`The release backups on ${disk} could not be listed: look at them yourself.`); continue; }
+    const day = ({ at }) => new Date(at).toISOString().slice(0, 10);
+    lines.push(`Release backups on ${disk}: ${found.length}${found.length ? `, ${megabytes(found.reduce((sum, { bytes }) => sum + bytes, 0))}, the oldest from ${day(found[0])}` : ''}.`);
+    const overdue = found.filter((one) => one.overdue);
+    if (overdue.length) {
+      lines.push(`WARNING: ${overdue.length} of them ${overdue.length === 1 ? 'is' : 'are'} older than 7 days, and we tell people that backups are gone by then. A clean-up, with its two sign-offs, would remove:`,
+        ...overdue.map((one) => `  ${one.name} (${day(one)}, ${megabytes(one.bytes)})`));
+    }
+  }
+  return lines;
+}
+
+// What the go is for. Copying an earlier backup meanwhile, or one getting older, is no reason to ask again.
+const agreed = (check) => JSON.stringify({ ...check, uncopied: undefined, releaseBackups: undefined });
 
 export function createDailyRelease({ root = fileURLToPath(new URL('..', import.meta.url)), run = program, fetchImpl = fetch, now = () => new Date(), wait = sleep, say = console.log } = {}) {
   const git = (...args) => run('git', ['-C', root, ...args]);
@@ -179,7 +197,7 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
   /** Waits for the tests and the image of exactly this commit. */
   async function passed({ repository, commit }) {
     const until = now().getTime() + WAIT_MS;
-    for (let unanswered = 0; ;) {
+    for (let unanswered = 0, looks = 1; ; looks++) {
       let runs = [];
       try {
         runs = JSON.parse(await run('gh', ['api', `repos/${repository}/commits/${commit}/check-runs?per_page=100`])).check_runs;
@@ -189,6 +207,8 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
       if (bad) throw new ReleaseStop(`The check "${bad.name}" did not pass on the release commit`);
       if (runs.every(({ status }) => status === 'completed') && CHECKS.every((name) => runs.some((one) => one.name === name && one.conclusion === 'success'))) return;
       if (now().getTime() > until) throw new ReleaseStop('The checks are still not done. Run prepare again to go on waiting');
+      // Without a word for 90 s, whatever runs this may give up on it.
+      if (looks % 3 === 0) say(`Still waiting for ${runs.filter(({ status }) => status !== 'completed').map(({ name }) => name).join(', ') || 'GitHub to list the checks'}`);
       await wait(20_000);
     }
   }
@@ -252,6 +272,7 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
         ...(later ? [`Main has ${plural(later, 'newer change')} that ${later === 1 ? 'is' : 'are'} not in this release.`] : []),
         ...(check.uncopied ? ['An earlier backup has no copy on the backups disk (copy-backups says which).'] : []),
         ...(check.pending.length ? [] : ['No migration is pending, so archie takes no backup at this start: take the daily one yourself.']),
+        ...backupLines(check.releaseBackups),
         `After the go, and not before, once: the commands in ${join(folder, 'after-the-go.txt')}`].join('\n'));
     },
 

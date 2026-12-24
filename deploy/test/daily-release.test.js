@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { leftAsideCommand } from '../archil-guard.js';
+import { leftAsideCommand, releaseBackupsCommand } from '../archil-guard.js';
 import { revision } from '../archil.js';
-import { checkLive } from '../daily-check.js';
-import { createDailyRelease, goQuestion, nextSettings } from '../daily-release.js';
+import { checkLive, withAge } from '../daily-check.js';
+import { backupLines, createDailyRelease, goQuestion, nextSettings } from '../daily-release.js';
 import { withReleaseSettings } from '../live-settings.js';
-import { preMigrationMarkerKey } from '../pre-migration-backup.js';
+import { preMigrationFolder, preMigrationMarkerKey } from '../pre-migration-backup.js';
 
 const example = JSON.parse(await readFile(new URL('../live-settings.example.json', import.meta.url), 'utf8'));
 const source = (c) => `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${c.repeat(64)}`;
@@ -37,6 +37,56 @@ test('a backup left aside is seen, at either place, by a command that opens and 
   assert.equal(aside(root), 'aside\naside\nlisted\n');
 });
 
+// ---- the backups that releases made
+
+test('the backups with a dump are listed with their time and size, by a command that opens nothing and follows no link', async (t) => {
+  const root = await temporary(t);
+  const list = (slot) => execFileSync('sh', ['-c', releaseBackupsCommand(slot, root)], { encoding: 'utf8' });
+  assert.equal(list('data') + list('backups'), 'listed\nlisted\n', 'nothing there yet');
+  const put = async (path, text, seconds) => {
+    await mkdir(join(root, path, '..'), { recursive: true });
+    await writeFile(join(root, path), text, { mode: 0o000 });
+    await utimes(join(root, path), seconds, seconds);
+  };
+  const one = `backups/${name('1')}`;
+  await put(`${one}/database.dump`, '12345', 50);
+  await put(`${one}/vault.json`, '12', 50);
+  await put(`${one}/complete.json`, '{}', 100);
+  await put(`${one}/retry/database.dump`, '123', 900);
+  await put(`${one}/retry/complete.json`, '{}', 900);
+  await put(`backups/${name('2')}/complete.json`, '{}', 100); // nothing was pending: no dump
+  await put('backups/.pending-aB3dE6/database.dump', '1234', 200);
+  await utimes(join(root, 'backups/.pending-aB3dE6'), 200, 200);
+  await put(`backups/${name('3')}\nlisted/database.dump`, '1', 100);
+  await symlink(join(root, one), join(root, 'backups', name('4')));
+  await mkdir(join(root, 'backups', name('5')));
+  await symlink(join(root, one, 'database.dump'), join(root, 'backups', name('5'), 'database.dump'));
+  await put('2026-12-01T10-20-30-456Z/database.dump', '123456', 300);
+  assert.equal(list('data'), `${name('1')} 100 10\n.pending-aB3dE6 200 4\nlisted\n`);
+  assert.equal(list('backups').replace(/ \d+ 6\n/, ' TIME 6\n'), '2026-12-01T10-20-30-456Z TIME 6\nlisted\n');
+});
+
+const DAY = 86_400_000;
+const NOW = Date.parse('2026-12-24T10:00:00Z');
+const aged = (one, days) => ({ name: one, at: NOW - days * DAY, bytes: 1_500_000 });
+test('a backup is overdue after 7 days, but never the newest whole one or the live release\'s', () => {
+  const overdue = (list, liveFolder) => withAge(list, { now: NOW, liveFolder }).filter((one) => one.overdue).map((one) => one.name);
+  assert.deepEqual(overdue([aged(name('3'), 6.9), aged(name('2'), 7.1), aged(name('1'), 30)]), [name('1'), name('2')]);
+  assert.deepEqual(overdue([aged(name('2'), 20), aged(name('1'), 30)]), [name('1')], 'the newest stays, however old');
+  assert.deepEqual(overdue([aged(name('2'), 20), aged(name('1'), 30)], name('1')), []);
+  assert.deepEqual(overdue([aged('.pending-aB3dE6', 10), aged(name('1'), 30)]), ['.pending-aB3dE6'], 'a cut-off dump does not count as the newest');
+  assert.deepEqual(overdue([]), []);
+});
+
+test('the runner is told what there is, and by name what a clean-up would remove', () => {
+  const lines = backupLines({ data: withAge([aged(name('1'), 30), aged(name('2'), 1)], { now: NOW }), backups: null }).join('\n');
+  assert.match(lines, /live's data disk: 2, 3\.0 MB, the oldest from 2026-11-24\./);
+  assert.match(lines, new RegExp(`WARNING: 1 of them is older than 7 days.*two sign-offs.*\\n  ${name('1')} \\(2026-11-24, 1\\.5 MB\\)`));
+  assert.ok(!lines.includes(name('2')));
+  assert.match(lines, /backups disk could not be listed/);
+  assert.deepEqual(backupLines({ data: [], backups: [] }), ['Release backups on live\'s data disk: 0.', 'Release backups on the backups disk: 0.']);
+});
+
 // ---- the look at live
 
 function lookAt(changes = {}) {
@@ -52,6 +102,11 @@ function lookAt(changes = {}) {
     async getService() { return app; },
     async getDatabase() { return { connectionString: 'postgres://stand-in' }; },
     async backupLeftAside(id) { assert.equal(id, 'disk-1'); return changes.aside ?? false; },
+    async listReleaseBackups(slot, id) {
+      assert.equal(id, { data: 'disk-1', backups: 'disk-2' }[slot]);
+      if (slot === 'backups') throw new Error('no answer');
+      return [aged(name('9'), 1), aged(preMigrationFolder(revision('img-old', 'app')), 9), aged(name('8'), 8)];
+    },
     async getDisk(slot) {
       assert.equal(slot, 'data');
       return { async getObject(path) {
@@ -65,7 +120,7 @@ function lookAt(changes = {}) {
   const look = () => checkLive({ guard: { deployment }, record, cfg, state }, {
     from: source('a'), commit: 'c'.repeat(40), recordFile: '/private/record.json', checkImage: async () => {},
     fetchHealth: async () => new Response(JSON.stringify({ ok: true }), { headers: { 'x-archie-release': changes.serving ?? revision('img-old', 'app') } }),
-    logins: { applied: async () => changes.applied ?? ['001', '002'] }, migrations: async () => ['001', '002', '003'].map((version) => ({ version })) });
+    logins: { applied: async () => changes.applied ?? ['001', '002'] }, migrations: async () => ['001', '002', '003'].map((version) => ({ version })), now: () => NOW });
   return { look, cfg };
 }
 
@@ -73,6 +128,8 @@ test('the look at live says what the update will do, and gives its fingerprint, 
   const check = await lookAt().look();
   assert.deepEqual([check.pending, check.applied, check.lastApplied, check.uncopied], [['003'], 2, '002', false]);
   assert.match(check.updateFingerprint, /^[a-f0-9]{64}$/);
+  // A list that could not be read stops no release.
+  assert.deepEqual([check.releaseBackups.data.map(({ overdue }) => overdue), check.releaseBackups.backups], [[false, true, false], null]);
 });
 
 test('the look refuses when live is not as recorded, a backup could go, or the update would be refused later', async () => {
@@ -104,7 +161,7 @@ test('a changed setting gets a higher revision, and nothing outside the release 
   assert.throws(() => nextSettings(example, ['ARCHIE_SEPARATE_USERS=maybe']), /do not fit/);
 });
 
-const checkOf = (commit, more = {}) => ({ commit, source: source('b'), from: source('a'), liveImage: 'img-old', applied: 2, lastApplied: '002', pending: [], uncopied: false,
+const checkOf = (commit, more = {}) => ({ commit, source: source('b'), from: source('a'), liveImage: 'img-old', applied: 2, lastApplied: '002', pending: [], uncopied: false, releaseBackups: { data: [], backups: [] },
   updateFingerprint: '5'.repeat(64), ...more });
 test('the question comes first and alone, and says that no earlier backup goes', () => {
   const text = goQuestion({ release: { changes: ['One (#1)'], changed: [], foreign: ['web/x.js'] }, check: checkOf('c'.repeat(40), { pending: ['003'] }) });
@@ -150,10 +207,11 @@ async function daily(t, { liveRevision = example } = {}) {
   await mkdir(at('private'), { mode: 0o700 });
   const settings = at('private/settings.json');
   await writeFile(settings, JSON.stringify({ mode: 'live', apiKey: 'fake-private-key', source: digest(live) }), { mode: 0o600 });
-  const f = { at, git, runner, live, merge, digest, settings, record: at('private/record.json'), folder: at('release1'), said: [], ran: [], conclusion: 'success', npmFails: 1, look: {} };
+  const f = { at, git, runner, live, merge, digest, settings, record: at('private/record.json'), folder: at('release1'), said: [], ran: [], conclusion: 'success', npmFails: 1, unfinished: 0, look: {} };
   const run = (file, args, { cwd } = {}) => {
     f.ran.push([file, ...args]);
     if (file === 'git') return new Promise((done, failed) => { execFile('git', args, { cwd, env, encoding: 'utf8' }, (error, stdout) => (error ? failed(error) : done(stdout.trim()))); });
+    if (file === 'gh' && f.unfinished-- > 0) return Promise.resolve(JSON.stringify({ check_runs: [{ name: 'test', status: 'completed', conclusion: 'success' }, { name: 'image', status: 'in_progress', conclusion: null }] }));
     if (file === 'gh') return Promise.resolve(JSON.stringify({ check_runs: ['test', 'e2e', 'image', 'publish'].map((one) => ({ name: one, status: 'completed', conclusion: one === 'publish' ? f.conclusion : 'success' })) }));
     if (file === 'npm') return f.npmFails-- > 0 ? Promise.reject(new Error('npm')) : Promise.resolve('');
     const release = git(cwd, 'rev-parse', 'HEAD');
@@ -197,6 +255,14 @@ test('prepare makes the release from main, waits for its checks and writes the q
   await assert.rejects(f.prepare('ARCHIE_DB_POOL_MAX=12'), /Use a new folder/);
 });
 
+test('prepare says every minute what it still waits for', async (t) => {
+  const f = await daily(t);
+  await f.merge('2', 'Second');
+  f.unfinished = 7;
+  await f.prepare();
+  assert.deepEqual(f.said.filter((line) => line.startsWith('Still')), ['Still waiting for image', 'Still waiting for image']);
+});
+
 test('prepare raises the settings revision for a change, and stops when there is nothing to release', async (t) => {
   const f = await daily(t);
   await assert.rejects(f.prepare(), /Nothing to release/);
@@ -221,7 +287,7 @@ test('ready refuses when anything moved since the go was asked for', async (t) =
   f.look = { uncopied: true };
   await f.prepare();
   assert.match(f.said.at(-1), /copy-backups/);
-  f.look = {}; // copied since: the go still counts
+  f.look = { releaseBackups: { data: [{ ...aged(name('1'), 8), overdue: true }], backups: null } }; // copied since, or one got older: the go still counts
   await f.daily.ready(f.folder);
   assert.match(f.said.at(-1), /^READY/);
   for (const moved of [{ updateFingerprint: '7'.repeat(64) }, { pending: ['003'] }, { liveImage: 'img-other' }]) {

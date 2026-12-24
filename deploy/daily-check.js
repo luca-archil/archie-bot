@@ -3,9 +3,22 @@
 import { listMigrations } from '@archie/db';
 import { createArchilDeployment, revision } from './archil.js';
 import { hostingPlan } from './archil-plan.js';
-import { preMigrationMarkerKey } from './pre-migration-backup.js';
+import { preMigrationFolder, preMigrationMarkerKey } from './pre-migration-backup.js';
 import { ReleaseStop } from './hosting-reason.js';
 import { createSwitchLogins } from './switch-logins.js';
+
+// What we tell people who delete their account (apps/web/public/index.html, "What stays").
+export const BACKUP_DAYS = 7;
+
+/**
+ * The backups on one disk, oldest first, each with whether a clean-up should remove it: older than BACKUP_DAYS, and neither the newest whole
+ * one nor the live release's, whose marker the next release looks for.
+ */
+export function withAge(backups, { now, liveFolder }) {
+  const sorted = backups.toSorted((a, b) => a.at - b.at);
+  const newest = sorted.findLast(({ name }) => !name.startsWith('.pending-'));
+  return sorted.map((one) => ({ ...one, overdue: now - one.at > BACKUP_DAYS * 86_400_000 && one !== newest && one.name !== liveFolder }));
+}
 
 /**
  * @param {object} context      what runHostingOperation gives a read-only action: { guard, record, cfg, state }
@@ -16,7 +29,7 @@ import { createSwitchLogins } from './switch-logins.js';
  * @returns {Promise<object>} what is live and what the update will do. Throws, with a sentence that can be shown, when it should not go out.
  */
 export async function checkLive({ guard, record, cfg, state }, { from, commit, recordFile, fetchHealth = fetch,
-  logins = createSwitchLogins(), migrations = listMigrations, checkImage }) {
+  logins = createSwitchLogins(), migrations = listMigrations, checkImage, now = Date.now }) {
   const resources = guard.deployment;
   const unfinished = ['pending', 'replacementImage', 'loginSwitch', 'secretsChange'].filter((name) => state[name]);
   if (unfinished.length || !state.configured) throw new ReleaseStop('An earlier operation on live is not finished: finish that first');
@@ -50,11 +63,15 @@ export async function checkLive({ guard, record, cfg, state }, { from, commit, r
   try { marked = JSON.parse(Buffer.from(marker ?? '').toString('utf8'))?.release; } catch { /* none that can be read */ }
   if (marked !== release) throw new ReleaseStop('The live release has no backup marker of its own, so going back to it could delete old backups');
 
+  // Only to tell the runner: a list that can't be read stops no release.
+  const list = (slot) => resources.listReleaseBackups(slot, state[slot]).then((found) => withAge(found, { now: now(), liveFolder: preMigrationFolder(release) }), () => null);
+  const [onData, onBackups] = await Promise.all([list('data'), list('backups')]);
+
   const update = hostingPlan({ action: 'update', cfg, state, recordFile, revision: commit });
   if (JSON.stringify(update).includes('ONLY IF THE NEW IMAGE')) throw new ReleaseStop('A failed update could leave archie down (see fallback in the plan): this is not a daily release');
   return {
     commit, source: cfg.source, from, liveImage: state.image, liveRelease: release, sandboxImage: update.sandboxImage,
     applied: applied.length, lastApplied: applied.at(-1), pending, uncopied: (state.ownBackups ?? []).some(({ settled }) => !settled),
-    updateFingerprint: update.fingerprint,
+    updateFingerprint: update.fingerprint, releaseBackups: { data: onData, backups: onBackups },
   };
 }

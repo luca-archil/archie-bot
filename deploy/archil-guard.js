@@ -22,6 +22,32 @@ for p in backups/.replaced-* backups/pre-*/.replaced-*; do
   if [ -e "$p" ] || [ -L "$p" ]; then echo aside; fi
 done
 echo listed`;
+// The database backups that releases made, for the release check too: on the data disk (pre-migration-backup.js, with the dumps that a cut-off
+// start left) or their copies on the backups disk. A line for each that holds a dump: name, time in seconds, bytes. Opens no file, follows no link.
+export const releaseBackupsCommand = (slot, root = '/mnt/archil') => `LC_ALL=C; cd -P ${root} || exit 3
+if [ -L backups ]; then exit 3; fi
+for p in ${slot === 'data' ? 'backups/pre-* backups/.pending-*' : '[0-9]*Z'}; do
+  if [ -L "$p" ] || [ ! -d "$p" ]; then continue; fi
+  name=\${p#backups/}
+  case "$name" in *[!A-Za-z0-9.-]*) continue;; esac
+  bytes=0; dump=
+  for part in "$p" "$p/retry"; do
+    if [ -L "$part" ]; then continue; fi
+    for file in database.dump vault.json; do
+      if [ -L "$part/$file" ] || [ ! -f "$part/$file" ]; then continue; fi
+      if [ $file = database.dump ]; then dump=1; fi
+      size=$(stat -c %s "$part/$file") || exit 4
+      bytes=$((bytes + size))
+    done
+  done
+  if [ -z "$dump" ]; then continue; fi
+  made=$p
+  if [ -f "$p/complete.json" ] && [ ! -L "$p/complete.json" ]; then made=$p/complete.json; fi
+  time=$(stat -c %Y "$made") || exit 4
+  echo "$name $time $bytes"
+done
+echo listed`;
+const RELEASE_BACKUP = { data: /^(pre-[a-f0-9]{16}|\.pending-[A-Za-z0-9]{6}) (\d{1,12}) (\d{1,15})$/, backups: /^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z) (\d{1,12}) (\d{1,15})$/ };
 // After the release, on an app only: the attempt of a first switch to a database login per program (switch-logins.js), then whose list of
 // people it goes by (archil-plan.js peopleLaunch), then the launch id of an image step that must have no Discord key (archil.js update).
 // Each can be there without the others.
@@ -386,6 +412,17 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       const lines = stdout.split('\n').filter(Boolean);
       if (exitCode !== 0 || lines.pop() !== 'listed' || lines.some((line) => line !== 'aside')) throw new Error('The data disk did not list its backups');
       return lines.length > 0;
+    },
+    /** The database backups on the data disk or the backups disk: [{ name, at, bytes }], at in ms. Reads names, times and sizes only. */
+    async listReleaseBackups(slot, id) {
+      required(Object.hasOwn(RELEASE_BACKUP, slot) && (await disk(slot)).id === id);
+      const { exitCode, stdout } = await diskControl.exec(id, releaseBackupsCommand(slot));
+      const lines = stdout.split('\n').filter(Boolean);
+      const found = lines.slice(0, -1).map((line) => RELEASE_BACKUP[slot].exec(line));
+      if (exitCode !== 0 || lines.at(-1) !== 'listed' || found.includes(null)) throw new Error('The disk did not list its backups');
+      // A copy is named after the time its backup was taken.
+      return found.map(([, name, seconds, bytes]) => ({ name, bytes: Number(bytes),
+        at: slot === 'backups' ? Date.parse(name.replace(/T(\d\d)-(\d\d)-(\d\d)-/, 'T$1:$2:$3.')) : Number(seconds) * 1000 }));
     },
     async getDatabase(slot, id) {
       const item = await database(slot);
