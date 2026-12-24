@@ -5,6 +5,7 @@ import { mkdirSync, cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, 
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, serviceEnv } from '../archil-plan.js';
+import { IMAGES_WITHOUT_RELAY } from '@archie/provision/image';
 import { forApp } from '../start.js';
 import { liveSettingsProblem, prepareEnv, withLiveSettings, withReleaseSettings, SETTING_NAMES } from '../live-settings.js';
 
@@ -13,7 +14,7 @@ const doc = (env, revision = 1) => ({ version: 1, revision, env });
 const file = (env) => JSON.stringify(doc(env));
 const read = (env) => () => file(env);
 const good = { SLACK_APP_ID: 'A01ABCDEFGH', SLACK_TEAM_ID: 'T01ABCDEFGH',
-  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '' };
+  SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '', ARCHIE_SANDBOX_IMAGE_ID: IMAGE, ARCHIE_GATE_PASSED_IMAGE_ID: IMAGE, ARCHIE_DB_POOL_MAX: '10', ARCHIE_SEPARATE_USERS: 'off', ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '', ARCHIE_RELAY: 'off' };
 
 test('the example release settings file is complete and valid; main ships no live file of its own', () => {
   const settings = JSON.parse(readFileSync(new URL('../live-settings.example.json', import.meta.url), 'utf8'));
@@ -210,4 +211,24 @@ test("release settings: the machine's size is named in every file, empty (not co
   const env = { ARCHIE_MACHINE_MB: '8192' };
   assert.equal(forApp('web', env, [], true).ARCHIE_MACHINE_MB, '8192');
   assert.equal('ARCHIE_MACHINE_MB' in forApp('gateway', env, [], true), false);
+});
+
+test('release settings: the tool relay is said in every file, on or off, and never on with an image from before it', () => {
+  const without = { ...good };
+  delete without.ARCHIE_RELAY;
+  assert.equal(liveSettingsProblem(doc(without)), 'ARCHIE_RELAY', 'a file must say');
+  for (const value of ['', 'yes', 'ON', ' on']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_RELAY: value })), 'ARCHIE_RELAY', value);
+  for (const image of GATE_PASSED_IMAGE_IDS) {
+    const on = doc({ ...good, ARCHIE_SANDBOX_IMAGE_ID: image, ARCHIE_GATE_PASSED_IMAGE_ID: image, ARCHIE_RELAY: 'on' });
+    assert.equal(liveSettingsProblem(on), IMAGES_WITHOUT_RELAY.includes(image) ? 'ARCHIE_RELAY' : null, image);
+  }
+  // Only the file can turn it on: the environment's old copy is dropped, and the operator never sends one.
+  assert.equal(withLiveSettings({ ARCHIE_RELAY: 'on' }, { read: read(good) }).ARCHIE_RELAY, 'off');
+  assert.equal('ARCHIE_RELAY' in serviceEnv(withReleaseSettings(cfgOf(), file(good))), false);
+  assert.throws(() => withReleaseSettings(cfgOf({ ARCHIE_RELAY: 'on' }), file(good)), { reason: 'RELEASE_SETTINGS_MISMATCH' });
+  // The web program answers the relay and the worker makes the grants; the gateway has no part in it.
+  for (const separate of [true, false]) {
+    for (const name of ['web', 'worker']) assert.equal(forApp(name, { ARCHIE_RELAY: 'on' }, [], separate).ARCHIE_RELAY, 'on');
+    assert.equal('ARCHIE_RELAY' in forApp('gateway', { ARCHIE_RELAY: 'on' }, [], separate), false);
+  }
 });
