@@ -14,8 +14,8 @@ function element() {
     append(...kids) { this.children.push(...kids); },
     appendChild(kid) { this.children.push(kid); kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; return kid; },
     replaceChildren(...kids) { this.children = kids; },
-    insertBefore(kid) { this.children.push(kid); return kid; }, prepend() {}, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, scrollIntoView() {}, getClientRects: () => [1],
-    contains: () => false, querySelector: () => element(), querySelectorAll: () => [],
+    insertBefore(kid, next) { const at = this.children.indexOf(next); this.children.splice(at < 0 ? this.children.length : at, 0, kid); return kid; }, prepend() {}, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, scrollIntoView() {}, getClientRects: () => [1],
+    contains: () => false, closest: () => null, getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0 }), querySelector: () => element(), querySelectorAll: () => [],
   };
 }
 const textOf = (el) => typeof el === 'string' ? el : [el.textContent, ...el.children.map(textOf)].join(' ');
@@ -36,8 +36,8 @@ async function open(answers, browser = new Set()) {
   const on = {};
   const kept = new Map(Object.entries(answers.kept ?? {}));
   const sessionStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v); }, removeItem: (k) => { kept.delete(k); } };
-  const document = { hidden: false, getElementById: $, createElement: element, querySelectorAll: () => [], addEventListener: (name, fn) => { on[name] = fn; }, body: element(), activeElement: element() };
-  const window = { addEventListener() {}, scrollTo() {} };
+  const document = { hidden: false, getElementById: $, createElement: element, querySelectorAll: () => [], addEventListener: (name, fn) => { on[name] = fn; }, body: element(), documentElement: element(), activeElement: element() };
+  const window = { addEventListener() {}, scrollTo() {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } } };
   const figures = { bots: [{ figure: '', colour: 'sun' }], machine: '', asleep: '', oops: '' };
   class BroadcastChannel {
     constructor() { browser.add(this); }
@@ -748,6 +748,38 @@ test('a bot joins in on its own only after the owner presses for it, and the car
   assert.ok(button('Let others talk to it'), 'the other switch is still off');
   await button('Stop letting it join in').onclick();
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', version: 7, permission: 'joins', on })));
+});
+
+test('what the keyboard moves to stops below the message, however long that is', async () => {
+  const page = await open({ state: () => stateOf('Sam') });
+  await settle();
+  for (const height of [62, 240, 0]) {
+    page.$('notice').offsetHeight = height;
+    page.$('notice').resized();
+    assert.equal(page.document.documentElement.style.scrollPaddingTop, `${height + 24}px`);
+  }
+  let moved = 0;
+  const button = page.document.activeElement;
+  Object.assign(button, { closest: () => ({}), scrollIntoView: () => { moved++; } });
+  page.$('notice').getBoundingClientRect = () => ({ top: 12, bottom: 74, height: 62 });
+  for (const [top, times] of [[17, 1], [300, 1], [-500, 1]]) { // under the message, below it, scrolled away
+    button.getBoundingClientRect = () => ({ top, bottom: top + 44, height: 44 });
+    page.$('notice').resized();
+    assert.equal(moved, times, `button at ${top}`);
+  }
+});
+
+test('the form for a bot’s name and personality opens where its button was, not under the rest of the card', async () => {
+  const state = () => { const s = stateOf('Sam'); s.body.bots = [{ name: 'owl', job: 'x', ready: true }]; return s; };
+  const page = await open({ state });
+  await settle();
+  const card = page.$('bots').children[0];
+  const at = card.children.findIndex((el) => el.textContent === 'Edit name, look and personality');
+  const after = card.children[at + 1];
+  assert.ok(at > 0 && after);
+  card.children[at].onclick({ target: card.children[at] });
+  assert.equal(card.children[at].className, 'persona');
+  assert.equal(card.children[at + 1], after, 'the button is gone and the rest follows the form');
 });
 
 test('a card says why its bot has been quiet, when its owner asks', async () => {

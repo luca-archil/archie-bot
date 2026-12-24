@@ -105,6 +105,14 @@ const CHATS = {
   discord: { title: 'Discord', url: () => 'https://discord.com/channels/@me' },
 };
 const notice = (text, good = false) => { $('notice').textContent = text ?? ''; $('notice').classList.toggle('good', good); show('notice', !!text); };
+// It stays in sight over the cards, so what the keyboard moves to stops below it, however long it is. What the keyboard is
+// already on moves out from under it when it comes up; somewhere else on the page, nothing scrolls.
+new window.ResizeObserver(() => {
+  document.documentElement.style.scrollPaddingTop = `${$('notice').offsetHeight + 24}px`;
+  const over = $('notice').getBoundingClientRect();
+  const on = document.activeElement?.closest('.bot') && document.activeElement.getBoundingClientRect();
+  if (on && over.height && on.top < over.bottom && on.bottom > over.top) document.activeElement.scrollIntoView({ block: 'nearest' });
+}).observe($('notice'));
 const problem = (code) => notice(PROBLEMS[code] ?? PROBLEMS.failed);
 const draw = (id, svg) => { if ($(id).dataset.drawn !== svg) { $(id).innerHTML = svg; $(id).dataset.drawn = svg; } };
 const look = (index) => figures.bots[index % figures.bots.length];
@@ -952,7 +960,7 @@ function botMemoryBox(card, b) {
   card.insertBefore(box, card.querySelector('.who'));
 }
 /** The persona of a bot as a form in its card: what people see (name, avatar) and how it talks (personality, greeting, instructions). */
-function editBot(card, b) {
+function editBot(card, b, button) {
   const fields = [
     ['displayName', 'Name shown on its messages', b.displayName ?? '', 40, false, b.name],
     ['personality', 'Personality', b.personality ?? '', 4000, true, 'Warm, short and a little funny.'],
@@ -999,7 +1007,9 @@ function editBot(card, b) {
       problem(err.code);
     }
   };
-  card.insertBefore(form, card.querySelector('.who'));
+  card.insertBefore(form, button); // where the button was, not under everything else on the card
+  button.remove();
+  form.querySelector('input').focus();
 }
 
 function makeBot(bot = null) {
@@ -1092,7 +1102,7 @@ function renderHome() {
       fold();
     }
     if (!b.ready && machine === 'ready') add(card, 'button', 'small', `Finish ${b.name}`).onclick = () => makeBot(b);
-    if (b.ready) add(card, 'button', 'quiet small', 'Edit name, look and personality').onclick = (e) => { e.target.remove(); editBot(card, b); };
+    if (b.ready) add(card, 'button', 'quiet small', 'Edit name, look and personality').onclick = (e) => editBot(card, b, e.target);
     if (b.ready) { ownWorkBox(card, b); botMemoryBox(card, b); discordAppBox(card, b); slackAppBox(card, b); guestToolsBox(card, b); quietBox(card, b); }
     add(card, 'div', 'who', '').innerHTML = b.ready ? figure : figures.asleep;
     return card;
