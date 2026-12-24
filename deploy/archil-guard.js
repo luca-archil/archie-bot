@@ -13,6 +13,8 @@ const SERVICES = { app: 'data', keeper: 'keeperDisk' };
 const BACKUP_MEMBER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\/(database\.dump|vault\.json|complete\.json)$/;
 // Reads only, on the data disk: a release's pre-migration marker or start failure, and a day's service log (diagnose).
 const DATA_READS = [/^backups\/pre-[a-f0-9]{16}\/(complete|failed)\.json$/, /^logs\/\d{4}-\d{2}-\d{2}\.log$/];
+// The backups the service takes of itself (pre-migration-backup.js), whole. Only through getOwnBackups, which can't write.
+const OWN_BACKUP = /^backups\/pre-[a-f0-9]{16}\/(retry\/)?(complete\.json|database\.dump|vault\.json)$/;
 // After the release, on an app only: the attempt of a first switch to a database login per program (switch-logins.js), then whose list of
 // people it goes by (archil-plan.js peopleLaunch), then the launch id of an image step that must have no Discord key (archil.js update).
 // Each can be there without the others.
@@ -336,7 +338,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     async getDisk(slot, id) {
       const item = await disk(slot);
       required(item.id === id);
-      // On the data disk, besides the vault file, only a release's marker or failure and a day's log: never a dump.
+      // On the data disk, besides the vault file, only a release's marker or failure and a day's log: never a dump (getOwnBackups).
       const permittedKey = (key) => slot === 'data' && (SECRETS_NAME.test(key) || DATA_READS.some((pattern) => pattern.test(key))) ? true
         : slot === 'data' || slot === 'restoreDisk' ? key === 'keys.json' || (slot === 'data' && key === 'discord-keys.json')
         : slot === 'backups' && BACKUP_MEMBER.test(key);
@@ -357,6 +359,16 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
           await writeDiskFile((command) => diskControl.exec(diskId, command), key, value, {
             owner, fence: fence && ((untilMs) => fence.hold(untilMs)),
           });
+        },
+      };
+    },
+    /** Reads the service's own backups on the data disk, dump included, to copy them off it (archil.js copyBackups). Nothing else, and no writes. */
+    async getOwnBackups(id) {
+      required((await disk('data')).id === id);
+      return {
+        async getObject(key) {
+          required(OWN_BACKUP.test(key));
+          return diskControl.readFile((await disk('data')).id, key);
         },
       };
     },

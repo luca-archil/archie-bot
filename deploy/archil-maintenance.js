@@ -1,10 +1,10 @@
 // Backup and restore for the hosted service. Since files reach the disk inside exec commands (disk-files.js), whose
 // text Archil may keep, the database dump is sealed before it leaves (AES-256-GCM, with a key derived from the backup
-// key and bound to the backup's name). vault.json is the vault file as it is, already sealed with ARCHIE_VAULT_KEY.
+// key and bound to the backup's name), and so is the vault file, whose entries are sealed with ARCHIE_VAULT_KEY already.
 // The backup key is the settings' backupKey; a test rehearsal without one uses its ARCHIE_VAULT_KEY (backupKeyOf).
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, migrateUp } from '@archie/db';
@@ -12,6 +12,7 @@ import { CONNECT_TIMEOUT_MS, capturePair, step } from './backup-pair.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { restorePair } from './restore-pair.js';
 import { vaultKeyBytes } from './archil-plan.js';
+import { BACKUP_TIME } from './own-backup.js';
 
 const MAGIC = Buffer.from('archie-dump-v1\n');
 const SEALED = 'aes-256-gcm-v1';
@@ -42,6 +43,34 @@ export function openDump(backupKey, name, sealed) {
 
 // complete.json carries this, so restore can tell a wrong backup key before it makes anything.
 const keyCheck = (backupKey, name) => createHmac('sha256', dumpKey(backupKey)).update(`archie backup key check v1\n${name}`).digest('hex');
+
+// What is written now (v2): both files sealed, each for its own place, and a manifest that is authenticated as a whole and names both.
+// trust: 'captured' when the launcher vouched for these very bytes (update), 'unverified' when only files that archie's programs can write
+// say so. Restoring runs what a dump says, and sends the vault file on as it is, so restore refuses the second kind: 'captured' also means that
+// whoever had the vault's key saw every entry open with it. v1 (the dump alone sealed) is still read, never written.
+const FORMAT = 'archie-backup-v2';
+const FORMAT_START = Buffer.from('archie-backup-v2\n');
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const place = (name, trust, role) => Buffer.from(JSON.stringify([FORMAT, name, trust, role]));
+
+function sealMember(backupKey, at, bytes) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', dumpKey(backupKey), iv).setAAD(at);
+  return Buffer.concat([FORMAT_START, iv, cipher.update(bytes), cipher.final(), cipher.getAuthTag()]);
+}
+
+function openMember(backupKey, at, sealed) {
+  const bytes = Buffer.from(sealed);
+  const start = FORMAT_START.length;
+  if (bytes.length < start + 28 || !bytes.subarray(0, start).equals(FORMAT_START)) throw new Error('Invalid sealed backup file');
+  const decipher = createDecipheriv('aes-256-gcm', dumpKey(backupKey), bytes.subarray(start, start + 12)).setAAD(at);
+  decipher.setAuthTag(bytes.subarray(bytes.length - 16));
+  return Buffer.concat([decipher.update(bytes.subarray(start + 12, bytes.length - 16)), decipher.final()]);
+}
+
+const manifestMac = (backupKey, name, { trust, release, dumpSha256, vaultSha256 }) => createHmac('sha256', dumpKey(backupKey))
+  .update(JSON.stringify([FORMAT, 'manifest', name, trust, release, dumpSha256, vaultSha256])).digest('hex');
+const sameHex = (a, b) => { const [x, y] = [Buffer.from(String(a), 'hex'), Buffer.from(b, 'hex')]; return x.length === y.length && timingSafeEqual(x, y); };
 
 /** Throws unless every entry of the vault file opens with vaultKey (the same sealing as apps/web/src/vault.js). */
 export function checkVaultSealedWith(vaultKey, vault) {
@@ -82,7 +111,9 @@ async function optionalObject(disk, key) {
   try { return await disk.getObject(key); }
   catch (error) { if (error.status === 404) return null; throw error; }
 }
-const archiveName = () => new Date().toISOString().replace(/[:.]/g, '-');
+const archiveName = (at = new Date().toISOString()) => at.replace(/[:.]/g, '-');
+const isBackupTime = (at) => typeof at === 'string' && BACKUP_TIME.test(at);
+const DUMP_START = Buffer.from('PGDMP'); // what pg_dump's custom format begins with
 
 /**
  * @param {{ backupKey?: string|null, vaultKey?: string }} o  backupKey seals the dump (backupKeyOf). vaultKey: the
@@ -91,21 +122,90 @@ const archiveName = () => new Date().toISOString().replace(/[:.]/g, '-');
  */
 export function createMaintenance({ backupKey, vaultKey }) {
   // Only a key the vault was sealed with can check it: none live, where the operator never holds it.
+  const trustOf = (vault) => (vault && vaultKey === undefined ? 'unverified' : 'captured'); // of a backup by the operator itself, after checkVault
   const checkVault = (vault) => { if (vaultKey !== undefined) checkVaultSealedWith(vaultKey, vault); };
-  /** Before restore makes anything: the backup is complete, its dump opens with the backup key, and its vault with ARCHIE_VAULT_KEY if known. */
-  async function checkBackup({ backups, backup }) {
+  /** A backup on the backups disk, opened: the manifest is whole and by this key, and so are the files that it names. */
+  async function openBackup({ backups, backup }) {
     const marker = JSON.parse(Buffer.from(await backups.getObject(`${backup}/complete.json`)));
-    if (typeof marker.vault !== 'boolean' || marker.dump !== SEALED || typeof marker.keyCheck !== 'string') throw new Error('Invalid backup manifest');
-    const want = Buffer.from(keyCheck(backupKey, backup), 'hex');
-    const got = Buffer.from(marker.keyCheck, 'hex');
-    if (got.length !== want.length || !timingSafeEqual(got, want)) throw new Error('This backup was sealed with a different backup key');
-    const vault = marker.vault ? await backups.getObject(`${backup}/vault.json`) : null;
+    const v2 = marker.format === FORMAT;
+    if ((!v2 && (typeof marker.vault !== 'boolean' || marker.dump !== SEALED)) || typeof marker.keyCheck !== 'string') throw new Error('Invalid backup manifest');
+    if (!sameHex(marker.keyCheck, keyCheck(backupKey, backup))) throw new Error('This backup was sealed with a different backup key');
+    if (!v2) {
+      const vault = marker.vault ? await backups.getObject(`${backup}/vault.json`) : null;
+      checkVault(vault);
+      // The dump itself must open too (GCM checks every byte), not only the manifest's key check.
+      return { vault, dump: openDump(backupKey, backup, await backups.getObject(`${backup}/database.dump`)), trust: trustOf(vault) };
+    }
+    const { trust } = marker;
+    if (!sameHex(marker.mac, manifestMac(backupKey, backup, marker)) || !['captured', 'unverified'].includes(trust)) throw new Error('The backup manifest was changed');
+    const member = async (role, digest) => {
+      const sealed = Buffer.from(await backups.getObject(`${backup}/${role}`));
+      if (sha256(sealed) !== digest) throw new Error('The backup manifest names another file');
+      return openMember(backupKey, place(backup, trust, role), sealed);
+    };
+    const dump = await member('database.dump', marker.dumpSha256);
+    const vault = marker.vaultSha256 === null ? null : await member('vault.json', marker.vaultSha256);
     checkVault(vault);
-    // The dump itself must open too (GCM checks every byte), not only the manifest's key check.
-    const dump = openDump(backupKey, backup, await backups.getObject(`${backup}/database.dump`));
+    return { vault, dump, trust };
+  }
+  /** Before restore makes anything: the backup is complete, opens with the backup key (its vault with ARCHIE_VAULT_KEY if known), and was vouched for. */
+  async function checkBackup({ backups, backup }) {
+    const { vault, dump, trust } = await openBackup({ backups, backup });
+    if (trust !== 'captured') throw new HostingRefusal('BACKUP_UNVERIFIED', {}, 'Nothing but archie\'s own disk vouches for this backup, so restore does not run it');
     return { vault, dump };
   }
+  /** complete.json goes last: without it a backup is not one, and is written again. Only sealed bytes leave this computer. */
+  async function writeSealed(backups, name, { dump, vault, trust, release = null }) {
+    const sealed = { dump: sealMember(backupKey, place(name, trust, 'database.dump'), dump), vault: vault && sealMember(backupKey, place(name, trust, 'vault.json'), vault) };
+    await backups.putObject(`${name}/database.dump`, sealed.dump);
+    if (vault) await backups.putObject(`${name}/vault.json`, sealed.vault);
+    const manifest = { trust, release, dumpSha256: sha256(sealed.dump), vaultSha256: vault ? sha256(sealed.vault) : null };
+    await backups.putObject(`${name}/complete.json`, Buffer.from(JSON.stringify({ format: FORMAT, ...manifest, keyCheck: keyCheck(backupKey, name), mac: manifestMac(backupKey, name, manifest) })));
+  }
+  /** Whether these are the bytes that the launcher vouched for (own-backup.js). */
+  const vouched = (expected, { dump, vault }) => sha256(dump) === expected.dump && (vault ? sha256(vault) : null) === expected.vault;
+  /**
+   * Copies one backup that the service took of itself (pre-migration-backup.js) from the data disk to the backups disk, sealed.
+   * Its name is the time it was taken, so another run finds the copy, checks it and writes nothing. The data disk is only read.
+   * from: reads those backups only. expected: what updates recorded of this release's backups ({ createdAt, dump?, vault? }, with the
+   * launcher's digests when it vouched): only bytes with those digests become a copy that restore takes.
+   * Returns null when the folder holds no backup, or its start had nothing to back up.
+   */
+  async function copyBackup({ from, backups, folder, release, expected = [] }) {
+    dumpKey(backupKey); // refuse before reading a dump that couldn't be sealed
+    const seen = await optionalObject(from, `${folder}/complete.json`);
+    if (!seen) return null;
+    const marker = JSON.parse(Buffer.from(seen).toString('utf8'));
+    if (marker?.release !== release) throw new Error('This backup is another release\'s');
+    if (marker.dump === false) return null;
+    if (marker.dump !== true || typeof marker.vault !== 'boolean' || !isBackupTime(marker.createdAt)) throw new Error('Invalid pre-migration marker');
+    const dump = Buffer.from(await from.getObject(`${folder}/database.dump`));
+    const vault = marker.vault ? Buffer.from(await from.getObject(`${folder}/vault.json`)) : null;
+    // A start may put a newer backup in the same folder meanwhile: these files must be the ones of the marker that was read.
+    const after = await optionalObject(from, `${folder}/complete.json`);
+    if (!after || !Buffer.from(after).equals(Buffer.from(seen))) throw new Error('The backup was replaced while it was read');
+    if (dump.length !== marker.dumpBytes || !dump.subarray(0, DUMP_START.length).equals(DUMP_START)) throw new Error('The dump is not whole');
+    if (vault) JSON.parse(vault.toString('utf8'));
+    checkVault(vault);
+    const word = expected.find(({ createdAt, dump: digest }) => createdAt === marker.createdAt && digest !== undefined);
+    if (word && !vouched(word, { dump, vault })) throw new Error('This is not the backup that the start took');
+    const name = archiveName(marker.createdAt);
+    const exists = await optionalObject(backups, `${name}/complete.json`) !== null;
+    if (!exists) await step('BACKUP_WRITE', () => writeSealed(backups, name, { dump, vault, release, trust: word ? 'captured' : 'unverified' }));
+    // Read back and opened; one that was there and is not the same is left as it is.
+    const there = await openBackup({ backups, backup: name });
+    if (!there.dump.equals(dump) || !(vault ? there.vault?.equals(vault) : there.vault === null)) throw new Error('The copy is not the same as the backup');
+    return { backup: name, createdAt: marker.createdAt, copied: !exists, restorable: there.trust === 'captured' };
+  }
+  /** The copy of a backup that is no longer on the data disk: throws unless it is there and whole, and is what the launcher vouched for if it did. */
+  async function checkCopy({ backups, expected }) {
+    const backup = archiveName(expected.createdAt);
+    const there = await openBackup({ backups, backup });
+    if (expected.dump !== undefined && !vouched(expected, there)) throw new Error('The copy is not the backup that the start took');
+    return { backup, createdAt: expected.createdAt, copied: false, restorable: there.trust === 'captured' };
+  }
   return {
+    copyBackup, checkCopy,
     async backup({ data, backups, databaseUrl }) {
       dumpKey(backupKey); // refuse before taking a dump that couldn't be sealed
       // or one whose vault opens with another key than the settings'
@@ -119,11 +219,7 @@ export function createMaintenance({ backupKey, vaultKey }) {
           databaseUrl, readVault: async () => { const v = await optionalObject(data, 'keys.json'); checkVault(v); return v; },
           output: () => createWriteStream(dump, { mode: 0o600, flags: 'wx' }),
         });
-        await step('BACKUP_WRITE', async () => {
-          await backups.putObject(`${name}/database.dump`, sealDump(backupKey, name, await readFile(dump)));
-          if (vault) await backups.putObject(`${name}/vault.json`, vault);
-          await backups.putObject(`${name}/complete.json`, Buffer.from(JSON.stringify({ vault: !!vault, dump: SEALED, keyCheck: keyCheck(backupKey, name) })));
-        });
+        await step('BACKUP_WRITE', async () => writeSealed(backups, name, { dump: await readFile(dump), vault, trust: trustOf(vault) }));
       } finally { await rm(folder, { recursive: true, force: true }); }
     },
     async migrate(databaseUrl) {

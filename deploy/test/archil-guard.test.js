@@ -161,7 +161,7 @@ function fixture(overrides = {}) {
 }
 
 // The registry and the database side of a first switch, which have their own tests (image-label.test.js, switch-logins.test.js).
-const noDatabase = { wakeWeb: async () => {}, checkFloor: async () => {}, logins: { inspect: async () => ({}), confirm: async () => {}, end: async () => ({ ended: 0 }) } };
+const noDatabase = { readBackup: async () => undefined, wakeWeb: async () => {}, checkFloor: async () => {}, logins: { inspect: async () => ({}), confirm: async () => {}, end: async () => ({ ended: 0 }) } };
 
 test('the isolation probe switch is accepted on a test rehearsal only, with its one value', () => {
   const ok = { ...FIXTURE, env: { ARCHIE_PROBE: 'isolation' } };
@@ -650,6 +650,16 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
   }
   await assert.rejects(data.putObject(read[0][1], Buffer.from('{}')), /does not match its creation record/);
   assert.equal(read.length, 1);
+  // Only this reads the dumps, to copy them off the disk: the service's own backups, on the recorded data disk, and no way to write.
+  const own = await updated.deployment.getOwnBackups(dataId);
+  assert.deepEqual(Object.keys(own), ['getObject']);
+  for (const file of ['complete.json', 'database.dump', 'vault.json', 'retry/complete.json', 'retry/database.dump', 'retry/vault.json']) await own.getObject(prefix + file);
+  assert.deepEqual(read.slice(1).map(([id, key]) => [id, key.slice(prefix.length)]), ['complete.json', 'database.dump', 'vault.json', 'retry/complete.json', 'retry/database.dump', 'retry/vault.json'].map((file) => [dataId, file]));
+  for (const key of ['keys.json', 'discord-keys.json', 'logs/2026-12-23.log', 'backups/pre-zz/database.dump', `${prefix}retry/retry/database.dump`, `${prefix}../keys.json`, `/${prefix}database.dump`, `${prefix}database.dump\n`]) {
+    await assert.rejects(own.getObject(key), /does not match its creation record/, key);
+  }
+  await assert.rejects(updated.deployment.getOwnBackups((await f.record.read()).entries.backups.id), /does not match its creation record/);
+  assert.equal(read.length, 7);
   await f.deployment().controller.restore('2026-12-16T12-00-00-000Z');
 
   for (const slot of Object.keys((await f.record.read()).entries)) {
@@ -1361,6 +1371,19 @@ test('update and restore are refused before anything is made when ARCHIE_VAULT_K
     assert.equal(hostingPlan({ ...base, action, backup, cfg: { ...FIXTURE, env: { ARCHIE_VAULT_KEY: key } } }).action, action);
   }
   assert.equal(hostingPlan({ ...base, action: 'create', cfg: HEALTH_ONLY }).action, 'create');
+});
+
+test('copy-backups needs the backup key and both recorded disks, and the plan says that whole dumps are read and nothing is deleted', () => {
+  const state = { data: 'dsk-data', backups: 'dsk-backups' };
+  const env = { ARCHIE_VAULT_KEY: randomBytes(32).toString('base64') };
+  const base = { action: 'copy-backups', cfg: { ...FIXTURE, env }, state, recordFile: '/private/test.json', revision: 'fixture' };
+  const plan = hostingPlan(base);
+  assert.match(plan.copyBackups, /^reads the database backups.* on data disk dsk-data, WHOLE DATABASE DUMPS INCLUDED, .* to backups disk dsk-backups\..*Deletes nothing.*starts nothing/);
+  assert.equal(plan.backupSeal, 'ARCHIE_VAULT_KEY (test only)');
+  assert.throws(() => hostingPlan({ ...base, cfg: { ...FIXTURE, env: {} } }), (error) => error.reason === 'BACKUP_KEY');
+  for (const missing of ['data', 'backups']) assert.throws(() => hostingPlan({ ...base, state: { ...state, [missing]: undefined } }), /names no data disk and backups disk/);
+  assert.match(hostingPlan({ ...base, action: 'update' }).copyBackups, /^once the release is recorded, .*if copying fails the release stays$/);
+  assert.equal('copyBackups' in hostingPlan({ ...base, action: 'create' }), false);
 });
 
 test('live updates and restores need the settings\' own backup key, since ARCHIE_VAULT_KEY is only in the console (pre-live 19)', () => {

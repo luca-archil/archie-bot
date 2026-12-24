@@ -563,7 +563,7 @@ function imageBefore(state, cfg) {
 export const takesSwitchBack = (state) => state.loginSwitch !== undefined && Boolean(state.replacementImage);
 
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt, secret }) {
-  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return', 'secret', 'secrets-file-off', 'people'].includes(action)) throw new Error('Unknown hosting action');
+  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return', 'secret', 'secrets-file-off', 'people', 'copy-backups'].includes(action)) throw new Error('Unknown hosting action');
   if (['secret', 'secrets-file-off'].includes(action)) requireSecretStep(state, cfg, action === 'secret' ? String(secret) : undefined);
   if (['update', 'release-1-return', 'people'].includes(action)) requireSecretsSettled(state, action);
   if (['secrets', 'discord-key'].includes(action)) requirePeopleSettled(state);
@@ -611,9 +611,10 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
   // Update backs up and restore opens a backup, both with the backup key (archil-maintenance.js): backupKey, or for a
   // test rehearsal without one, ARCHIE_VAULT_KEY. Checked here, before anything is made, so neither can build an image
   // or a disk and only then find it missing. A health-only setup holds neither, so it can't update or restore: it is rebuilt.
-  if (['update', 'restore'].includes(action) && !backupKeyOf(cfg)) {
-    throw new HostingRefusal('BACKUP_KEY', {}, consoleHeld(cfg) ? 'Update and restore need backupKey (32 bytes as base64) in the settings'
-      : 'Update and restore need backupKey or ARCHIE_VAULT_KEY (32 bytes as base64) in the settings');
+  if (action === 'copy-backups' && !(state.data && state.backups)) throw new Error('The record names no data disk and backups disk');
+  if (['update', 'restore', 'copy-backups'].includes(action) && !backupKeyOf(cfg)) {
+    throw new HostingRefusal('BACKUP_KEY', {}, consoleHeld(cfg) ? 'Update, restore and copy-backups need backupKey (32 bytes as base64) in the settings'
+      : 'Update, restore and copy-backups need backupKey or ARCHIE_VAULT_KEY (32 bytes as base64) in the settings');
   }
   const names = hostingNames(cfg);
   const recorded = Object.entries(state.entries ?? {}).map(([slot, item]) => [slot, item.kind, item.name, item.id, item.createdAt]);
@@ -635,7 +636,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
     ...(cfg.env.ARCHIE_TOOLS_PEOPLE !== undefined ? { toolsPeople: peopleOf(cfg.env.ARCHIE_TOOLS_PEOPLE) } : {}),
     recordSeal: cfg.sealKey !== undefined ? 'its own secret' : 'the operator key (test only)',
     names, recorded, ...(setsAside ? { image: `import the source; recorded image ${unused.id} runs nowhere and stays retained, never deleted` } : {}),
-    ...(['update', 'restore'].includes(action) ? { backupSeal: cfg.backupKey !== undefined ? 'its own backup key' : 'ARCHIE_VAULT_KEY (test only)' } : {}),
+    ...(['update', 'restore', 'copy-backups'].includes(action) ? { backupSeal: cfg.backupKey !== undefined ? 'its own backup key' : 'ARCHIE_VAULT_KEY (test only)' } : {}),
     ...(action === 'discord-key-remove' ? {
       discordKeyRemoval: `starts the stopped update's image ${state.replacementImage} once more, as a new launch that refuses the key, with ARCHIE_DISCORD_KEY left out; recorded image ${state.image} is NOT started. If that launch says there is no key, the image goes on and may back up, migrate and serve, still not accepted; then run update again. If the key is still there, or it says nothing, ARCHIE STAYS DOWN and only this step or an update of the same image may follow`,
     } : {}),
@@ -665,6 +666,9 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
       isolationPass: { review: 'BOTH APPROVERS REVIEW THIS PASS. The running start\'s launcher found its three programs apart and without the key, and the database showed their logins with exactly their rights. Any restart makes it worthless: run isolation-check and plan again. A restart in the moment between the last look and Archil\'s handling of the update cannot be seen: the new start then checks its own programs before it uses the key', ...state.livePass },
     } : {}),
     ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
+    ...(action === 'copy-backups' || (action === 'update' && !takenBack) ? {
+      copyBackups: `${action === 'update' ? 'once the release is recorded, ' : ''}reads the database backups that ${action === 'update' ? 'this image\'s start' : 'the starts of the recorded images'} took on data disk ${state.data}, WHOLE DATABASE DUMPS INCLUDED, and writes a copy, sealed with the backup key, to backups disk ${state.backups}. Only a backup that archie's launcher vouched for, recorded at its update, becomes a copy that restore takes; any other is kept as unverified. A copy that is there already is checked and kept. Deletes nothing, changes nothing on the data disk${action === 'update' ? '; if copying fails the release stays' : ', starts nothing and does not connect to the database'}`,
+    } : {}),
     ...(people ? {
       peopleList: `${state.secretsChange ? `SENDS NOTHING: only looks whether the start sent at ${state.secretsChange.at} has arrived, which ` : state.peopleList ? 'sends nothing if the service already has this start, and otherwise ' : ''}starts recorded image ${state.image} again with ${state.peopleList ? 'the same list of people' : 'who may use archie taken from the list in the database, no longer from the environment'}. Only ${people.owner}${people.workspace ? ` in workspace ${people.workspace}` : ''}, through app ${people.app}, can change the list. NO WAY BACK, and THE OWNER CANNOT BE CHANGED AFTERWARDS: this is recorded before the start is sent, and from then on no image that goes by the environment starts, also if this start fails. Then archie may be down until this action is run again or another image that knows the list is released`,
     } : {}),

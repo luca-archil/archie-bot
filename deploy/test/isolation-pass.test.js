@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { USERS } from '../isolate.js';
 import { loginsDigest, notApart, passHeaders, runsAs, vaultNames } from '../isolation-pass.js';
+import { checkTaken, readTaken } from '../own-backup.js';
 import { start } from '../start.js';
 
 const four = (id) => Array(4).fill(id).join('\t');
@@ -122,6 +123,16 @@ test('the health answer repeats only a well-formed question and says nothing wit
   const said = passHeaders(pass, { settings: 'e'.repeat(64), nonce: 'd'.repeat(32) });
   assert.deepEqual([said['x-archie-nonce'], said['x-archie-discord-key'], said['x-archie-settings'], said['cache-control']], ['d'.repeat(32), 'web-worker', 'e'.repeat(64), 'no-store']);
   for (const nonce of [undefined, 'x', 'D'.repeat(32), `${'d'.repeat(32)}\n`, ['d']]) assert.equal('x-archie-nonce' in passHeaders(pass, { nonce }), false);
+});
+
+test('the start\'s word on its own backup needs the pass and a well-formed question, and is read back as it was said', () => {
+  const pass = { startup: 'b'.repeat(32), logins: 'c'.repeat(64), discordKey: 'absent' };
+  const nonce = 'd'.repeat(32);
+  const taken = { createdAt: '2026-12-23T06:54:31.061Z', dump: 'e'.repeat(64), vault: 'f'.repeat(64) };
+  for (const backup of [taken, { ...taken, vault: null }, null]) assert.deepEqual(readTaken(passHeaders(pass, { nonce, backup })['x-archie-backup']), backup);
+  for (const said of [passHeaders(undefined, { nonce, backup: taken }), passHeaders(pass, { backup: taken }), passHeaders(pass, { nonce })]) assert.equal('x-archie-backup' in said, false);
+  for (const wrong of [undefined, {}, 'x', { ...taken, vault: undefined }, { ...taken, dump: 'E'.repeat(64) }, { ...taken, createdAt: 'now' }]) assert.equal(checkTaken(wrong), undefined);
+  for (const said of [null, '', 'x', `${taken.createdAt} ${taken.dump}`, `${taken.createdAt} ${taken.dump} none more`]) assert.equal(readTaken(said), undefined);
 });
 
 test('a program under drop.js counts as isolated only after its launcher said so for this start', async () => {

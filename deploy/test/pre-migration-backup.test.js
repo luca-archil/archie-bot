@@ -3,7 +3,7 @@
 import { FACTS_PATTERN } from '../pg-tls-facts.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { failureCode, preMigrationBackup, preMigrationFailedKey, preMigrationFolder, preMigrationMarkerKey, PRE_MIGRATION_WORST_CASE_MS,
   recordStartFailure, serverMajor } from '../pre-migration-backup.js';
 import { HEALTH_WINDOW_MS } from '../health-check.js';
+import { vaultIsSealed } from '../own-backup.js';
 import { MIGRATION_WORST_CASE_MS } from '../migrate-on-start.js';
 
 const release = (c) => c.repeat(64);
@@ -62,6 +63,52 @@ test('pending migrations: the dump, the vault and the marker land on the data di
   assert.deepEqual(await f.run({ appliedVersions: async () => ['0001', '0002', '0003'] }), marker);
   assert.deepEqual(f.calls, ['connect', 'close']);
   assert.deepEqual((await readdir(folder)).sort(), ['complete.json', 'database.dump', 'vault.json']);
+});
+
+/** As apps/web/src/vault.js seals an entry. */
+function sealedVault(key, name = 'k', value = 'made up') {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', Buffer.from(key, 'base64'), iv).setAAD(Buffer.from(name));
+  return JSON.stringify({ [name]: Buffer.concat([iv, cipher.update(value), cipher.final(), cipher.getAuthTag()]).toString('base64') });
+}
+
+test('a start does not vouch for a backup whose vault file holds anything not sealed with its key, and backs up all the same', async (t) => {
+  const vaultKey = randomBytes(32).toString('base64');
+  const good = sealedVault(vaultKey);
+  const value = JSON.parse(good).k;
+  assert.equal(vaultIsSealed(vaultKey, good), true);
+  assert.equal(vaultIsSealed(vaultKey, '{}'), true);
+  for (const bad of ['{"k":"in the clear"}', `{"k":"in the clear","k":"${value}"}`, `{"k":"${value}","x":"in the clear"}`, `{"k":"${value} !"}`, `{"other":"${value}"}`,
+    `[${JSON.stringify(value)}]`, '"in the clear"', '12345', 'null', '{"k":{"a":1}}', '{"k":', `${good} `, sealedVault(randomBytes(32).toString('base64'))]) {
+    assert.equal(vaultIsSealed(vaultKey, bad), false, bad);
+  }
+  assert.equal(vaultIsSealed(undefined, good), false);
+  const f = await fixture(t, { vault: '{"k":"in the clear"}' });
+  const [said, lines] = [[], []];
+  assert.equal((await f.run({ vaultKey, taken: (what) => said.push(what), log: (line) => lines.push(line) })).dump, true);
+  assert.deepEqual(said, [undefined]);
+  assert.ok(lines.some((line) => /not all sealed/.test(line)) && !lines.some((line) => /in the clear/.test(line)));
+});
+
+test('a start says what it backed up by digests of what it wrote, not of what is on the disk, and says so when it took nothing', async (t) => {
+  const vaultKey = randomBytes(32).toString('base64');
+  const sealed = sealedVault(vaultKey);
+  const f = await fixture(t, { vault: sealed });
+  const said = [];
+  const digest = (text) => createHash('sha256').update(text).digest('hex');
+  const marker = await f.run({ vaultKey, taken: (what) => said.push(what), sync: async () => {}, move: async (from, to) => {
+    await writeFile(join(from, 'database.dump'), 'PGDMP-planted!').catch(() => {}); // another program on the disk, meanwhile
+    await rename(from, to);
+  } });
+  assert.deepEqual(said, [{ createdAt: marker.createdAt, dump: digest('PGDMP-stand-in'), vault: digest(sealed) }]);
+  await f.run({ taken: (what) => said.push(what), appliedVersions: async () => ['0001', '0002', '0003'] });
+  assert.equal(said[1], null, 'nothing pending: the marker on the disk is not this start\'s');
+  const without = await fixture(t, { vault: null });
+  await without.run({ taken: (what) => said.push(what) });
+  assert.equal(said[2].vault, null);
+  await without.run({ taken: (what) => said.push(what), release: release('b'), appliedVersions: async () => [] });
+  assert.equal(said[3], null, 'a new database');
+  await assert.rejects(f.run({ release: release('c'), taken: () => assert.fail('nothing was taken'), capture: async ({ output }) => { output().on('error', () => {}).destroy(new Error('disk full')); throw new Error('disk full'); } }), /disk full/);
 });
 
 const writes = (text) => async ({ readVault, output }) => {
