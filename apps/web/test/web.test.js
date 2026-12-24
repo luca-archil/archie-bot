@@ -1240,6 +1240,7 @@ test('a change of who may use archie counts after the owner signs in for it agai
   const listed = async () => (await own.query('SELECT person FROM people ORDER BY person')).rows.map((r) => r.person);
   const propose = async (surface, action, person) => {
     const [workspaceId, id, app] = surface === 'slack' ? ['T1', 'UOWNER', 'A1'] : ['', '12345', 'D9'];
+    await own.query('DELETE FROM people_policy'); // a list keeps its owner, so each platform's owner gets a list of their own
     await startPeople(own, { owner: `${surface}:${id}`, workspaceId, app, generation: 'g1', first: { people: ['slack:UANN'], tools: [] } });
     const { rows: [user] } = await own.query('INSERT INTO users DEFAULT VALUES RETURNING id');
     await own.query('INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [user.id, surface, workspaceId, id]);

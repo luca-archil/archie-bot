@@ -9,7 +9,7 @@ import { preMigrationFailedKey, preMigrationMarkerKey } from '../pre-migration-b
 import { psqlEnv } from '../pg-tools.js';
 import { HostingRefusal, describeFailure, describeFallback } from '../hosting-reason.js';
 import { holdForCapture } from '../rehearsal-hold.js';
-import { PRE_LOADER_HOST_IMAGES, RELEASE_1_RETURN } from '../archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, RELEASE_1_RETURN, peopleGeneration, peopleTarget } from '../archil-plan.js';
 import { fingerprintOf, openSecrets, secretsFileName, secretsKeyOf, usedFile } from '../secrets-file.js';
 
 const image = (digit) => `ghcr.io/example/archie@sha256:${digit.repeat(64)}`;
@@ -161,6 +161,7 @@ async function fixture(t) {
   // Test-mode services carry the rehearsal marker, as the operator's create gives them (unless a test says it has none).
   let legacy = false;
   const unlabelled = new Map(); // image source -> the reason it is refused
+  const byEnvironment = new Set(); // image sources without the people-list label
   // The database side of a first switch (switch-logins.js); its own tests are in switch-logins.test.js.
   const place = { system: '1', oid: '5', name: 'archie', schema: 'public' };
   const loginCalls = [];
@@ -221,7 +222,11 @@ async function fixture(t) {
       return secrets.knows && origin === 'https://archie.example.com' && service.command[3] === build ? { key: secretsKeyOf(secrets.vaultKey), ...(secrets.lag > 0 && secrets.lag-- ? secrets.old : startsNow()) } : undefined;
     },
     logins, wakeWeb: async () => {}, hold: async (given) => { holds.push({ ...given, image: services.get('svc-archie').imageId }); },
-    checkFloor: async (source, { secretsFile } = {}) => { secrets.asked = secretsFile; if (unlabelled.has(source)) throw new HostingRefusal(unlabelled.get(source)); },
+    checkFloor: async (source, { people, secretsFile } = {}) => {
+      secrets.asked = secretsFile;
+      if (unlabelled.has(source)) throw new HostingRefusal(unlabelled.get(source));
+      if (people && byEnvironment.has(source)) throw new HostingRefusal('PEOPLE_MISSING');
+    },
     resources, record: {
       read: record.read,
       async write(value) {
@@ -233,7 +238,9 @@ async function fixture(t) {
         await record.write(value);
       },
     }, maintenance, region: 'aws-us-west-2',
-    checkHealth: async (origin, expectedRelease, { keyless, stopped, heard } = {}) => {
+    checkHealth: async (origin, expectedRelease, { keyless, people, stopped, heard } = {}) => {
+      // The operator must wait for the very list in the start command (people-start.js), which only that start says it goes by.
+      assert.equal(people, services.get('svc-archie')?.command.find((part) => part.startsWith('people:')));
       const service = [...services.values()].find(({ hostname }) => `https://${hostname}` === origin);
       const serving = staleRelease && origin === 'https://archie.example.com' ? staleRelease : service.command[3];
       checks.push({ expectedRelease, serving });
@@ -280,7 +287,7 @@ async function fixture(t) {
     await record.write(value);
   };
   return { pass, lock, secrets, longAgo, silentLaunch: (value) => { silentLaunch = value; }, mergesEnv: (value) => { mergesEnv = value; }, secretsSent, loseSecrets: () => { loseSecrets = true; }, failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
-    unlabelled, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, markerDiscordKey: (value) => { markerDiscordKey = value; }, discordKey: (value) => { discordKey = value; }, healthSays: (value) => { healthSays = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
+    unlabelled, byEnvironment, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, markerDiscordKey: (value) => { markerDiscordKey = value; }, discordKey: (value) => { discordKey = value; }, healthSays: (value) => { healthSays = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
 test('creation resumes from recorded IDs and keeps keeper settings and the record free of secrets', async (t) => {
@@ -958,6 +965,225 @@ test('once an image that reads by name is recorded, no other may start again, wh
   const before = [f.updates.length, f.calls.length];
   for (const revision of [2, 3, 99]) await assert.rejects(f.make().update(release('d', revision)), { reason: 'READS_FLOOR' });
   assert.deepEqual([f.updates.length, f.calls.length], before);
+});
+
+// Two releases accepted with the list off, on image b.
+async function readyForPeople(t) {
+  const f = await fixture(t);
+  const env = { SLACK_TEAM_ID: 'T0000TEAM', SLACK_APP_ID: 'A00000APP', DISCORD_APP_ID: '1'.repeat(18) };
+  const given = (letter, more = {}) => ({ source: image(letter), migrationPolicy: 'backward-compatible', releaseRevision: 2, releaseSettings: 'a'.repeat(64), env, peopleOwner: 'slack:UOWNER', ...more });
+  // As the CLI hands them to update: whom the list is for apart from the environment, which has no name of the release file.
+  const updated = (letter, more) => { const cfg = given(letter, more); return { ...cfg, env: {}, people: peopleTarget(cfg) }; };
+  f.markerSettings('a'.repeat(64));
+  await f.make().create({ source: image('a'), keeper: false, releaseRevision: 1, releaseSettings: 'a'.repeat(64) });
+  await f.make().update(given('b'));
+  const app = () => f.services.get('svc-archie');
+  const part = async () => { const { data, database } = await f.record.read(); return `people:${peopleGeneration({ data, database }, await f.record.read())}`; };
+  return { ...f, given, updated, app, part, list: async () => (await f.record.read()).peopleList };
+}
+const PEOPLE = { owner: 'slack:UOWNER', workspace: 'T0000TEAM', app: 'A00000APP' };
+
+test('an update leaves the list of people off, also with an owner in the settings', async (t) => {
+  const f = await readyForPeople(t);
+  assert.equal(await f.list(), undefined);
+  assert.ok(!f.app().command.join(' ').includes('people:'));
+  // With the list off, a failed update goes back to an image that goes by the environment, as always.
+  f.healthy(image('b'));
+  await assert.rejects(f.make().update(f.given('c')));
+  assert.deepEqual([f.app().imageId, await f.list(), f.app().command.join(' ').includes('people:')], [image('b'), undefined, false]);
+});
+
+test('the people action writes the floor before it sends the start, and never takes it back', async (t) => {
+  const f = await readyForPeople(t);
+  const run = (more) => f.make().switchPeople(f.given('b', more));
+  const quiet = async (reason, more) => {
+    const before = [f.updates.length, await f.record.read()];
+    await assert.rejects(run(more), { reason });
+    assert.deepEqual([f.updates.length, await f.record.read()], before, reason);
+  };
+  await quiet('PEOPLE_OWNER', { peopleOwner: undefined });
+  await quiet('PEOPLE_OWNER', { env: { SLACK_TEAM_ID: 'T0000TEAM' } });
+  await quiet('RECORD_MISMATCH', { source: image('c') });
+  await quiet('RELEASE_SETTINGS_CHANGED', { releaseSettings: 'b'.repeat(64) });
+  f.byEnvironment.add(image('b'));
+  await quiet('PEOPLE_MISSING');
+  f.byEnvironment.clear();
+  // Not written down: nothing is sent.
+  const sent = f.updates.length;
+  f.failWrites((next) => next.peopleList !== undefined);
+  await assert.rejects(run(), /record write failure/);
+  assert.deepEqual([f.updates.length, await f.list()], [sent, undefined]);
+  f.failWrites(undefined);
+  // Sent, but not healthy: the floor stays and nothing goes back.
+  const command = [...f.app().command];
+  f.healthy(image('z'));
+  await assert.rejects(run(), { reason: 'READY_TIMEOUT' });
+  assert.deepEqual(await f.list(), { ...PEOPLE, image: image('b') });
+  const said = `${await f.part()}:slack:UOWNER:T0000TEAM:A00000APP`;
+  // Before the launch id of the image step, which stays last. The start arrived, so it is no open change any more.
+  const { secretsFile, secretsChange } = await f.record.read();
+  assert.deepEqual([fileIn(secretsFile), secretsChange], ['none', undefined]);
+  assert.deepEqual(f.app().command, [...command.slice(0, -1), said, `secrets:${secretsFile}`, command.at(-1)]);
+  const once = f.updates.length;
+  f.healthy(undefined);
+  assert.deepEqual(await run(), { origin: 'https://archie.example.com', peopleList: 'on', owner: 'slack:UOWNER' });
+  // Run again it only looks for that start; for another owner nothing is written or sent.
+  await run();
+  assert.deepEqual([f.updates.length, (await f.record.read()).secretsFile], [once, secretsFile]);
+  assert.ok(f.app().command.includes(said));
+  await quiet('PEOPLE_OWNER', { peopleOwner: 'discord:12345' });
+  await quiet('PEOPLE_OWNER', { peopleOwner: 'slack:UOTHER' });
+});
+
+test('once the list of people is on, every later start goes by it', async (t) => {
+  const f = await readyForPeople(t);
+  await f.make().switchPeople(f.given('b'));
+  const said = `${await f.part()}:slack:UOWNER:T0000TEAM:A00000APP`;
+  const now = async () => [f.app().imageId, f.app().command.filter((part) => part.startsWith('people:')), (await f.list()).image];
+  const nothing = async (reason, given) => {
+    const before = [f.updates.length, await f.record.read()];
+    await assert.rejects(f.make().update(given), { reason });
+    assert.deepEqual([f.updates.length, await f.record.read()], before, reason);
+  };
+  // Another owner, workspace or app, or none, is not taken over by an update; an image without the label is refused.
+  await nothing('PEOPLE_OWNER', f.updated('c', { peopleOwner: undefined }));
+  await nothing('PEOPLE_OWNER', f.updated('c', { peopleOwner: 'slack:UOTHER' }));
+  await nothing('PEOPLE_OWNER', f.updated('c', { env: { SLACK_TEAM_ID: 'T0000TEAM', SLACK_APP_ID: 'A0000APP2' } }));
+  f.byEnvironment.add(image('c'));
+  await nothing('PEOPLE_MISSING', f.updated('c'));
+  // A failed update: both the image that failed and the one that came back went by the list.
+  f.healthy(image('b'));
+  const from = f.updates.length;
+  await assert.rejects(f.make().update(f.updated('d')));
+  assert.deepEqual(await now(), [image('b'), [said], image('b')]);
+  assert.ok(f.updates.length - from >= 2);
+  for (const { command } of f.updates.slice(from)) assert.ok(command.includes(said));
+  f.healthy(undefined);
+  await f.make().update(f.updated('d'));
+  assert.deepEqual(await now(), [image('d'), [said], image('d')]);
+  // A record that names another image to go back to: refused before anything is sent.
+  await f.record.write({ ...await f.record.read(), image: image('b'), programLogins: image('b'), namedReads: image('b') });
+  await nothing('PEOPLE_FLOOR', f.updated('e'));
+});
+
+test('the ways back from a Discord key that may be there keep the list of people too', async (t) => {
+  // An accepted image without a launch id of its own, so a failed update asks about the key first.
+  const open = async () => {
+    const f = await readyForPeople(t);
+    await f.make().switchPeople(f.given('b'));
+    const { keylessLaunch, ...older } = await f.record.read();
+    assert.ok(keylessLaunch);
+    await f.record.write(older);
+    return { ...f, said: `${await f.part()}:slack:UOWNER:T0000TEAM:A00000APP` };
+  };
+  // The new image's launch says only when it is asked once more that there is no key: then the old image comes back, by the list.
+  const f = await open();
+  f.healthy(image('b'));
+  let asked = 0;
+  f.healthSays((launch) => (++asked === 1 ? {} : { launch, key: 'absent' }));
+  await assert.rejects(f.make().update(f.updated('c')), { reason: 'READY_TIMEOUT' });
+  assert.deepEqual([asked >= 2, f.app().imageId, f.app().command.slice(4)], [true, image('b'), [f.said, `secrets:${(await f.record.read()).secretsFile}`]]);
+  // The removal of a key starts the stopped update's image as a new launch, by the list.
+  const g = await open();
+  g.discordKey(true);
+  await assert.rejects(g.make().update(g.updated('c')), { reason: 'DISCORD_KEY_PRESENT' });
+  assert.equal((await g.make().removeDiscordKey(VAULT_SECRETS, g.given('c'))).discordKey, 'absent');
+  assert.deepEqual([g.app().imageId, g.app().command[4]], [image('c'), g.said]);
+});
+
+test('the list of people and the secrets file go together: each step keeps the other, and one is finished before the next', async (t) => {
+  const f = await readyForPeople(t);
+  const change = (value) => f.make().setSecret('SLACK_BOT_TOKEN', async () => value, { cfg: { releaseSettings: 'a'.repeat(64) } });
+  const now = () => f.app().command.filter((part) => /^(people|secrets):/.test(part));
+  const recorded = async () => `secrets:${(await f.record.read()).secretsFile}`;
+  const said = `${await f.part()}:slack:UOWNER:T0000TEAM:A00000APP`;
+  await change('made-up-one');
+  await f.make().switchPeople(f.given('b'));
+  assert.equal(f.secrets.asked, true, 'the image is asked about both');
+  assert.deepEqual(now(), [said, await recorded()]);
+  const before = await recorded();
+  await change('made-up-two');
+  assert.notEqual(await recorded(), before);
+  assert.deepEqual(now(), [said, await recorded()]);
+  await f.make().update(f.updated('c'));
+  assert.deepEqual([f.app().imageId, ...now()], [image('c'), said, await recorded()]);
+  // A change of a secret that is not settled: the list's step sends and writes nothing.
+  const value = await f.record.read();
+  await f.record.write({ ...value, secretsChange: { from: value.secretsFile, to: `${'d'.repeat(64)}:${'f'.repeat(32)}`, at: new Date().toISOString() } });
+  const [sent, open] = [f.updates.length, await f.record.read()];
+  await assert.rejects(f.make().switchPeople(f.given('c')), { reason: 'PENDING_OPERATION' });
+  assert.deepEqual([f.updates.length, await f.record.read()], [sent, open]);
+});
+
+test('a start by the list of people that Archil never answered holds every other write, and is never sent twice', async (t) => {
+  const f = await readyForPeople(t);
+  const settings = { releaseSettings: 'a'.repeat(64) };
+  const change = (ask) => f.make().setSecret('SLACK_BOT_TOKEN', ask, { cfg: settings });
+  const { secretsFile: first } = await change(async () => 'one');
+  const run = () => f.make().switchPeople(f.given('b'));
+  const said = `${await f.part()}:slack:UOWNER:T0000TEAM:A00000APP`;
+  const listed = () => f.app().command.includes(said);
+  const refused = async (tries) => {
+    const before = [f.updates.length, f.secretsSent.length, await f.record.read()];
+    for (const [reason, go] of tries) await assert.rejects(go(), { reason });
+    assert.deepEqual([f.updates.length, f.secretsSent.length, await f.record.read()], before);
+  };
+  const others = [
+    ['PENDING_OPERATION', () => change(() => assert.fail('it asked'))],
+    ['PENDING_OPERATION', () => f.make().setSecret(undefined, undefined, { cfg: settings })],
+    ['PENDING_OPERATION', () => f.make().setSecrets(VAULT_SECRETS, settings)],
+    ['PENDING_OPERATION', () => f.make().update(f.updated('c'))],
+  ];
+
+  // The answer is lost and the service does not show the start.
+  f.secrets.lose = ['late'];
+  await assert.rejects(run(), { reason: 'PEOPLE_UNCLEAR' });
+  const open = await f.record.read();
+  assert.deepEqual([open.peopleList, open.secretsChange.people, fileIn(open.secretsChange.from), fileIn(open.secretsChange.to)], [{ ...PEOPLE, image: image('b') }, true, first, first]);
+  assert.notEqual(open.secretsChange.to, open.secretsChange.from, 'a number of its own');
+  assert.equal(listed(), false);
+  assert.equal((await f.make().status()).runsRecorded, true);
+  await refused([['PEOPLE_UNCLEAR', run], ...others, ['PENDING_SLOT', () => f.make().clearPending()]]);
+
+  // It arrives late: the others still wait for the action, which then finishes without sending anything.
+  f.secrets.arrives();
+  await refused([...others, ['PENDING_SLOT', () => f.make().clearPending()]]);
+  let sent = f.updates.length;
+  f.secrets.late = 2; // the start before still answers
+  await run();
+  await run();
+  const done = await f.record.read();
+  assert.deepEqual([f.updates.length, done.secretsFile, done.secretsChange, listed()], [sent, open.secretsChange.to, undefined, true]);
+  const { secretsFile: second } = await change(async () => 'two');
+  assert.deepEqual([fileIn((await f.record.read()).secretsFile), listed()], [second, true]);
+
+  // Lost, but there: it is finished at once.
+  const g = await readyForPeople(t);
+  g.secrets.lose = ['arrived'];
+  await g.make().switchPeople(g.given('b'));
+  assert.equal((await g.record.read()).secretsChange, undefined);
+
+  // Given up: the list stays recorded, no secret goes to the start from before it, and the action sends a new start.
+  const h = await readyForPeople(t);
+  h.secrets.lose = ['late'];
+  await assert.rejects(h.make().switchPeople(h.given('b')), { reason: 'PEOPLE_UNCLEAR' });
+  await h.longAgo(14);
+  await assert.rejects(h.make().clearPending(), { reason: 'PENDING_SLOT' });
+  await h.longAgo();
+  assert.equal((await h.make().clearPending()).cleared.secretsChange.people, true);
+  assert.deepEqual([(await h.list()).owner, (await h.record.read()).secretsChange, (await h.make().status()).runsRecorded], ['slack:UOWNER', undefined, false]);
+  await assert.rejects(h.make().setSecret('SLACK_BOT_TOKEN', () => assert.fail('it asked'), { cfg: settings }), { reason: 'PENDING_OPERATION' });
+  sent = h.updates.length;
+  await h.make().switchPeople(h.given('b'));
+  assert.deepEqual([h.updates.length, (await h.make().status()).runsRecorded], [sent + 1, true]);
+});
+
+test('the people action sends nothing to a service that changed while it was read, and the record is as before', async (t) => {
+  const f = await readyForPeople(t);
+  const [sent, before] = [f.updates.length, await f.record.read()];
+  f.pass.duringUpdate = () => { delete f.pass.duringUpdate; f.app().imageId = image('c'); };
+  await assert.rejects(f.make().switchPeople(f.given('b')), { reason: 'PENDING_OPERATION' });
+  assert.deepEqual([f.updates.length, await f.record.read()], [sent, before]);
 });
 
 test('a failed write of the start of the key step sends nothing', async (t) => {

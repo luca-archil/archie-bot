@@ -263,6 +263,14 @@ test('taken off the list: the next run has no tools, rules or keys', async (t) =
   assert.deepEqual([w.rules(), w.mounts], [[], []]);
 });
 
+test('a sandbox may hold a tool itself only once one is connected, and never with the relay', async (t) => {
+  const w = await setup(t);
+  assert.equal(await w.tools.direct(w.user), false);
+  await w.connect();
+  assert.equal(await w.tools.direct(w.user), true);
+  assert.equal(await createConnections({ db: w.db, vault: null, relay: { url: null } }).direct(w.user), false);
+});
+
 test('a tool that repeats the key it was sent: the key goes no further than the sandbox', async (t) => {
   const w = await setup(t);
   await w.connect();

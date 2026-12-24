@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { checkImageFloor, checkImageSettings, LOGINS_LABEL, LOGINS_VALUE, READS_LABEL, READS_VALUE, readImageSettingsHash, SECRETS_LABEL, SECRETS_VALUE, SETTINGS_LABEL } from '../image-label.js';
+import { checkImageFloor, checkImageSettings, LOGINS_LABEL, LOGINS_VALUE, PEOPLE_LABEL, PEOPLE_VALUE, READS_LABEL, READS_VALUE, readImageSettingsHash, SECRETS_LABEL, SECRETS_VALUE, SETTINGS_LABEL } from '../image-label.js';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const hash = 'a'.repeat(64);
 
 // A stand-in registry: serves the token, the manifests and the config blob, by digest, from local bytes.
-function registry({ label = hash, logins = LOGINS_VALUE, reads = READS_VALUE, secrets = null, index = true, tamper = false, status = 200 } = {}) {
-  const config = Buffer.from(JSON.stringify({ config: { Labels: { ...(label === null ? {} : { [SETTINGS_LABEL]: label }), ...(logins === null ? {} : { [LOGINS_LABEL]: logins }), ...(reads === null ? {} : { [READS_LABEL]: reads }), ...(secrets === null ? {} : { [SECRETS_LABEL]: secrets }) } } }));
+function registry({ label = hash, logins = LOGINS_VALUE, reads = READS_VALUE, secrets = null, people = null, index = true, tamper = false, status = 200 } = {}) {
+  const config = Buffer.from(JSON.stringify({ config: { Labels: { ...(label === null ? {} : { [SETTINGS_LABEL]: label }), ...(logins === null ? {} : { [LOGINS_LABEL]: logins }), ...(reads === null ? {} : { [READS_LABEL]: reads }), ...(people === null ? {} : { [PEOPLE_LABEL]: people }), ...(secrets === null ? {} : { [SECRETS_LABEL]: secrets }) } } }));
   const child = Buffer.from(JSON.stringify({ config: { digest: `sha256:${sha(config)}` } }));
   const top = index
     ? Buffer.from(JSON.stringify({ manifests: [{ platform: { os: 'linux', architecture: 'arm64' }, digest: `sha256:${'1'.repeat(64)}` }, { platform: { os: 'linux', architecture: 'amd64' }, digest: `sha256:${sha(child)}` }] }))
@@ -73,6 +73,23 @@ test('the login and read labels alone are read the same way, with no release fil
   await assert.rejects(checkImageFloor(wide.source, { fetchImpl: wide.fetchImpl }), { reason: 'READS_MISSING' });
   const down = registry({ status: 500 });
   await assert.rejects(checkImageFloor(down.source, { fetchImpl: down.fetchImpl }), { reason: 'IMAGE_LABEL' });
+});
+
+test('for a start that goes by the list the image must say that it goes by the list of people in the database', async () => {
+  const run = (people, on) => {
+    const r = registry({ people });
+    return Promise.all([
+      checkImageFloor(r.source, { fetchImpl: r.fetchImpl, people: on }),
+      checkImageSettings({ releaseSettings: hash, source: r.source }, { fetchImpl: r.fetchImpl, people: on }),
+    ]);
+  };
+  await run(PEOPLE_VALUE, true);
+  await run(null, false);
+  for (const people of [null, 'environment', '']) {
+    const r = registry({ people });
+    await assert.rejects(checkImageFloor(r.source, { fetchImpl: r.fetchImpl, people: true }), { reason: 'PEOPLE_MISSING' });
+    await assert.rejects(checkImageSettings({ releaseSettings: hash, source: r.source }, { fetchImpl: r.fetchImpl, people: true }), { reason: 'PEOPLE_MISSING' });
+  }
 });
 
 test('only while a secrets file is in use must the image say that it knows one', async () => {

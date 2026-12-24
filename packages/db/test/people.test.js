@@ -105,7 +105,7 @@ test('only the owner, in their own direct message with archie\'s app, can propos
   } finally { await db.close(); }
 });
 
-test('a proposal is over when it is late, replaced, or the list, the owner or the restore is another', async () => {
+test('a proposal is over when it is late, replaced, or the list or the restore is another', async () => {
   const { db, may, propose, confirm } = await setup();
   try {
     const late = await propose('allow', 'discord:99999');
@@ -117,12 +117,27 @@ test('a proposal is over when it is late, replaced, or the list, the owner or th
     await db.query('UPDATE people_policy SET revision = revision + 1');
     assert.equal(await confirm(newest.proposal), 'over');
     const before = await propose('allow', 'discord:99999');
-    await startPeople(db, { owner: 'discord:12345', app: 'D9', generation: 'g1' });
+    await startPeople(db, { owner: 'discord:12345', app: 'D9', generation: 'g2' });
     assert.equal(await confirm(before.proposal), 'over');
     assert.equal(await confirm(before.proposal, { surface: 'discord', workspace: '', actor: '12345' }), 'over');
     assert.deepEqual([await may('discord:12345'), await may('slack:UOWNER'), await may('discord:99999')], [true, false, false]);
-    await startPeople(db, { ...OWNER, generation: 'g1' });
+    await startPeople(db, { ...OWNER, generation: 'g3' });
     assert.equal(await may('discord:12345'), false, 'an owner of before is on the list only if they were put there');
+  } finally { await db.close(); }
+});
+
+test('a late start for another owner, workspace or app is refused in the same restore, and changes nothing', async () => {
+  const { db, may, propose, confirm } = await setup();
+  try {
+    const open = await propose('allow', 'discord:99999');
+    const all = async () => (await Promise.all(['people_policy', 'people', 'people_proposals', 'people_changes'].map((name) => db.query(`SELECT * FROM ${name} ORDER BY 1`)))).map((r) => r.rows);
+    const before = await all();
+    for (const other of [{ owner: 'discord:12345', workspaceId: '', app: 'D9' }, { ...OWNER, workspaceId: 'T0000OTHER' }, { ...OWNER, app: 'A0000OTHER' }]) {
+      await assert.rejects(startPeople(db, { ...other, generation: 'g1' }), { code: 'PEOPLE_OWNER' });
+    }
+    assert.deepEqual(await all(), before);
+    assert.equal(await may('slack:UOWNER'), true);
+    assert.notEqual(await confirm(open.proposal), 'over');
   } finally { await db.close(); }
 });
 

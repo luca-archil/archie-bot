@@ -1,5 +1,5 @@
-import { loadConfig, allowList, ownAppsOn, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
-import { connectRuntime, dbError, requireRuntimeLogin } from '@archie/db';
+import { loadConfig, accessChecks, ownAppsOn, stopWithLauncher, cgroupFields, memoryView } from '@archie/core';
+import { connectRuntime, createPeople, dbError, requireRuntimeLogin } from '@archie/db';
 import { createDiscord } from '@archie/discord';
 import { createSlack } from '@archie/slack';
 import { createMachines } from '@archie/web';
@@ -14,7 +14,8 @@ log('memory-view', memoryView()); // read-only: which memory limit files this co
 const { appId, teamId } = config.slack;
 // Each chat service that is set up. A new one is one line here.
 const surfaces = {};
-if (appId && teamId && env.SLACK_BOT_TOKEN) surfaces.slack = createSlack({ appId, teamId, allowed: config.allowed, botToken: env.SLACK_BOT_TOKEN, log });
+let may; // who may use archie: known once the database is, before any work is taken
+if (appId && teamId && env.SLACK_BOT_TOKEN) surfaces.slack = createSlack({ appId, teamId, allowed: (who) => may.allowed(who), botToken: env.SLACK_BOT_TOKEN, log });
 if (config.discord.appId && env.DISCORD_BOT_TOKEN) surfaces.discord = createDiscord({ appId: config.discord.appId, botToken: env.DISCORD_BOT_TOKEN });
 // Set by the launcher once each program has its own database login (phase A of the scoped logins): then this program refuses any other login.
 const scopedLogins = process.env.ARCHIE_RUNTIME_LOGINS === 'on';
@@ -36,8 +37,10 @@ if (db && scopedLogins) await requireRuntimeLogin(db, 'worker', runtimeLogin).ca
   log('database login refused', dbError(err));
   process.exit(1);
 });
-const { provisioner, onboarding, vault, discordVault, discordApps, slackApps, grants } = await createMachines({ config, env, db, log });
-const worker = createWorker({ ownApps: ownAppsOn(env), grants: env.ARCHIE_RELAY === 'on' ? grants : null, db, log, onboarding, vault, discordVault: discordVault && { get: (n) => discordVault.get(n), delete: (n) => discordVault.delete(n) }, discordApps, slackApps, provisioner, surfaces, profileWrites: config.profileWrites, allowed: allowList(config.allowed), watchAllowed: allowList(config.watchPeople ?? config.allowed), origin: config.web.origin ?? `http://localhost:${config.web.port}` });
+const people = config.peopleInDatabase ? createPeople(db) : null;
+may = accessChecks(config, people);
+const { provisioner, onboarding, connections, vault, discordVault, discordApps, slackApps, grants } = await createMachines({ config, env, db, log, people });
+const worker = createWorker({ ownApps: ownAppsOn(env), grants: env.ARCHIE_RELAY === 'on' ? grants : null, tools: connections, db, log, onboarding, vault, discordVault: discordVault && { get: (n) => discordVault.get(n), delete: (n) => discordVault.delete(n) }, discordApps, slackApps, provisioner, surfaces, profileWrites: config.profileWrites, allowed: may.allowed, watchAllowed: may.watchAllowed, origin: config.web.origin ?? `http://localhost:${config.web.port}` });
 if (!surfaces.slack) log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID and SLACK_BOT_TOKEN');
 if (!surfaces.discord) log('Discord is off: set DISCORD_APP_ID and DISCORD_BOT_TOKEN');
 if (!config.profileWrites) log('Profile writes are off: saved facts stay on record and no suggestion cards are sent (ARCHIE_PROFILE_WRITES=on turns them on)');

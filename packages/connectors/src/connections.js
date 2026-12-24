@@ -252,6 +252,11 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       return out;
     },
 
+    /** May a sandbox of theirs hold a tool itself, key and all? Not with the relay, which asks again at every call. */
+    async direct(userId) {
+      return !relay && (await db.query("SELECT 1 FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%' LIMIT 1", [userId])).rows.length > 0;
+    },
+
     /** Was a tool taken away that may still be in their sandbox? */
     async pending(userId) {
       return (await db.query('SELECT 1 FROM connections WHERE user_id = $1 AND taken_off_at IS NOT NULL LIMIT 1', [userId])).rows.length > 0;

@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { parsePeople } from './people-start.js';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { validPoolSize } from '@archie/db';
@@ -159,6 +160,8 @@ export function requireRelease1Return(state, source) {
   }
   if (state.secretsFile) throw new HostingRefusal('SECRETS_LABEL', {}, 'Release 1 does not know the secrets file');
   requireReadsFloor(state);
+  // Release 1 goes by the lists in the environment, so a list recorded for whatever image rules it out.
+  if (state.peopleList !== undefined) throw new HostingRefusal('PEOPLE_FLOOR', {}, 'Release 1 does not go by the list of people in the database');
   if (fallbackLogins(state) !== 'program') throw new HostingRefusal('LOGIN_FLOOR', {}, 'Release 1 is not recorded with a database login per program');
 }
 // Shapes from Discord's developer portal: the application id is a snowflake, the public key 32 bytes in hex, the bot token
@@ -212,14 +215,21 @@ export function oneSecretProblem(secrets, cfg, name) {
 /**
  * state.secretsFile: what the recorded start command names, a secrets file or none, and in which write (secretsUse).
  * state.secretsChange: a step that changes it was started and not finished, so the service may run with the one or the other
- * ({ from, to, at }: null for nothing named).
- * Refuses what would start archie again as long as that is not known.
+ * ({ from, to, at }: null for nothing named). people: true when that step is the one that switches the list of people on.
+ * Refuses what would start archie again as long as that is not known. The people action itself goes on with its own.
  */
-export function requireSecretsSettled(state) {
+export function requireSecretsSettled(state, action) {
+  if (action === 'people' && state.secretsChange?.people) return;
+  requirePeopleSettled(state);
   if (state.secretsChange) throw new HostingRefusal('PENDING_OPERATION', {}, 'A change of the secrets file is not finished: run secret, secrets or secrets-file-off again, or clear-pending');
+}
+/** Everything else waits for the start that switches the list of people on: if it arrived later, it would undo what was sent after it. */
+export function requirePeopleSettled(state) {
+  if (state.secretsChange?.people) throw new HostingRefusal('PENDING_OPERATION', {}, 'The start that switches the list of people on is not finished: run people again, or clear-pending');
 }
 /** name: the secret to change, or undefined for secrets-file-off. */
 export function requireSecretStep(state, cfg, name) {
+  requirePeopleSettled(state);
   if (cfg.healthOnly || !state.configured || state.pending || state.replacementImage || state.loginSwitch || keyHeld(state) || state.discordKey?.state === 'started') {
     throw new HostingRefusal('PENDING_OPERATION', {}, 'A secret changes only on a configured service with nothing else in progress');
   }
@@ -240,7 +250,9 @@ export const consoleHeld = (cfg) => cfg.mode === 'live' && !cfg.healthOnly;
 export const separateUsersEnv = ({ mode, separateUsers }) => (mode === 'test' && separateUsers === 'off' ? {} : { ARCHIE_SEPARATE_USERS: 'on' });
 /** A test's first switch that is always rejected, to rehearse the way back (archil.js update). Never live. */
 export const REHEARSED_FAILURES = Object.freeze(['after-ready', 'cleanup-unreachable']);
-const FIELDS = new Set(['rehearseFailure', 'separateUsers', 'apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy']);
+// The same accounts as people_propose in the database takes.
+const OWNER = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
+const FIELDS = new Set(['rehearseFailure', 'separateUsers', 'apiKey', 'runtimeApiKey', 'sealKey', 'backupKey', 'healthOnly', 'region', 'mode', 'deployment', 'source', 'registryAuth', 'keeper', 'env', 'migrationPolicy', 'peopleOwner']);
 const text = (v) => typeof v === 'string' && v.length > 0 && v === v.trim() && !/[\r\n\0]/.test(v);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (entry, fields) => object(entry) && Object.keys(entry).every((field) => fields.has(field));
@@ -283,6 +295,8 @@ export function parseHostingSettings(raw) {
         || (cfg.separateUsers !== undefined && (cfg.mode !== 'test' || cfg.separateUsers !== 'off'))
         || (cfg.rehearseFailure !== undefined && (cfg.mode !== 'test' || !REHEARSED_FAILURES.includes(cfg.rehearseFailure)))
         || (!text(cfg.deployment) || (cfg.mode === 'live' ? cfg.deployment !== 'live' : !/^[a-z0-9]{8,20}$/.test(cfg.deployment)))
+        // Who may change the list of people (requirePeopleFloor): one Slack or Discord account. Only the people action switches it on.
+        || (cfg.peopleOwner !== undefined && (cfg.healthOnly || typeof cfg.peopleOwner !== 'string' || !OWNER.test(cfg.peopleOwner)))
         || (cfg.migrationPolicy !== undefined && cfg.migrationPolicy !== 'backward-compatible')
         // The record's seal: 32 random bytes, kept only in these private settings. Live needs one; a test rehearsal
         // without one is sealed with the operator key, which may be a placeholder (pre-live 5).
@@ -371,6 +385,8 @@ export function authenticatedRecord(storage, cfg) {
   return {
     get entries() { return load(); },
     get retainedImages() { return retainedImages; },
+    /** What the command of every start must say about the list of people (archil-guard.js), by the record as it was last read or written. */
+    get peopleLaunch() { load(); return latest && peopleLaunch(latest); },
     retainImage(image) { retainedImages.push(image); },
     async checkpoint(fields = {}) {
       if (!latest?.pending) throw new Error('No pending creation to record');
@@ -430,6 +446,85 @@ export function requireReadsFloor(state) {
 }
 
 /**
+ * The same for the list of people. peopleList is written before the first start that goes by the list in the database is sent (archil.js
+ * switchPeople) and stays, whatever comes of that start: from then on none that goes by the lists in the environment may start again, or
+ * somebody the owner has removed since would be let in. (peopleList.image is the image it was recorded for, so another never inherits it.)
+ */
+export function requirePeopleFloor(state) {
+  if (state.peopleList !== undefined && state.peopleList.image !== state.image) {
+    throw new HostingRefusal('PEOPLE_FLOOR', {}, 'The recorded image is not the one recorded as going by the list of people in the database');
+  }
+}
+
+/**
+ * Who may change the list, with the workspace and the app they do it in: the release's own. Discord has no workspace.
+ * cfg: the whole settings, the release file's names included (serviceEnv leaves those out). Undefined when they name none that is whole.
+ */
+export function peopleTarget(cfg) {
+  const { SLACK_TEAM_ID, SLACK_APP_ID, DISCORD_APP_ID } = cfg.env ?? {};
+  const target = !cfg.peopleOwner ? {} : cfg.peopleOwner.startsWith('slack:')
+    ? { owner: cfg.peopleOwner, workspace: SLACK_TEAM_ID, app: SLACK_APP_ID } : { owner: cfg.peopleOwner, workspace: '', app: DISCORD_APP_ID };
+  return parsePeople(['people', '0'.repeat(64), target.owner, target.workspace, target.app].join(':')) ? target : undefined;
+}
+
+/** What create, update and the like get from the settings: only the service's own environment, and apart from it whom the list is for. */
+export const deploymentOptions = (cfg) => ({ ...cfg, env: serviceEnv(cfg), people: peopleTarget(cfg) });
+
+/**
+ * Once recorded, the list keeps its owner, workspace and app, in every action. A start sent for the owner before could otherwise arrive
+ * after the new one's and give the list back (the same restore id, so nothing tells which is newer). target: peopleTarget(cfg).
+ */
+export function requirePeopleKept(state, target) {
+  if (state.peopleList === undefined) return;
+  if (!target || ['owner', 'workspace', 'app'].some((name) => state.peopleList[name] !== target[name])) {
+    throw new HostingRefusal('PEOPLE_OWNER', {}, 'The list of people is recorded with another owner, workspace or app');
+  }
+}
+
+/**
+ * The people action: the accepted image starts again, now going by the list in the database; run again, it only looks for that start. Nothing
+ * else may be open, and it must be the very release that these settings name. Returns whom the list is for.
+ */
+export function requirePeopleStep(state, cfg) {
+  if (!state.configured || state.pending || state.replacementImage || state.loginSwitch || state.discordKey?.state === 'started') {
+    throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier operation is not finished');
+  }
+  if (keyHeld(state)) throw new HostingRefusal('DISCORD_KEY_UNKNOWN', {}, 'The recorded image may not start again: finish an update first');
+  if (cfg.source !== state.source) throw new HostingRefusal('RECORD_MISMATCH', {}, 'The settings name another image than the one that was accepted');
+  if (cfg.releaseSettings !== state.settingsDigest) throw new HostingRefusal('RELEASE_SETTINGS_CHANGED', {}, 'The release settings file is not the running release\'s');
+  requirePeopleFloor(state);
+  requireReadsFloor(state);
+  if (fallbackLogins(state) !== 'program') throw new HostingRefusal('LOGIN_FLOOR', {}, 'The recorded image has no database login per program');
+  const target = peopleTarget(cfg);
+  if (!target) throw new HostingRefusal('PEOPLE_OWNER', {}, 'The settings must name the owner of the list of people, and the release their workspace and app');
+  requirePeopleKept(state, target);
+  return target;
+}
+
+/**
+ * What every start must say in its command once the list is recorded, or undefined. All of it comes from the signed record, and none of it
+ * is secret: the owner still signs in for each change. An image that does not know the list takes no such command, so it can't start.
+ */
+export function peopleLaunch(state) {
+  if (state.peopleList === undefined) return undefined;
+  const { owner, workspace, app } = state.peopleList;
+  const part = ['people', peopleGeneration(state, state), owner, workspace, app].join(':');
+  if (!parsePeople(part)) throw new HostingRefusal('RECORD_MISMATCH', {}, 'The recorded list of people is not whole');
+  return part;
+}
+
+/**
+ * Which restore the list of people belongs to. The database keeps the one its owner confirmed the list under, and holds the list when a
+ * start brings another. Made from the ids in the signed record: a backup is only ever restored into a new disk and database, so what it
+ * brings back is always held, with nothing to count and nothing to forget. A database that Archil itself turned back in place keeps its
+ * id: that can't be seen here.
+ */
+export function peopleGeneration({ data, database }, { mode, deployment, region }) {
+  if (![data, database].every((id) => typeof id === 'string' && id)) throw new HostingRefusal('RECORD_MISMATCH', {}, 'The record names no disk and database');
+  return createHash('sha256').update(JSON.stringify(['people', region, mode, deployment, data, database])).digest('hex');
+}
+
+/**
  * Which database login the programs of the recorded image use, the one a failed update goes back to. 'program': it was recorded with a
  * login for each. 'admin': no release with those was ever recorded, so it is from before them. Anything else refuses: once there was
  * one, no image without them may start again. (state.programLogins is the image it was recorded for, so another image never inherits it.)
@@ -450,6 +545,7 @@ function fallbackOf(state, cfg) {
 }
 function imageBefore(state, cfg) {
   requireReadsFloor(state);
+  requirePeopleFloor(state);
   const logins = fallbackLogins(state);
   const image = `${state.image} (source ${state.source})`;
   if (logins === 'program') return `if the new image is not ready, image ${image} starts again; each of its programs has its own database login`;
@@ -467,9 +563,10 @@ function imageBefore(state, cfg) {
 export const takesSwitchBack = (state) => state.loginSwitch !== undefined && Boolean(state.replacementImage);
 
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt, secret }) {
-  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return', 'secret', 'secrets-file-off'].includes(action)) throw new Error('Unknown hosting action');
+  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return', 'secret', 'secrets-file-off', 'people'].includes(action)) throw new Error('Unknown hosting action');
   if (['secret', 'secrets-file-off'].includes(action)) requireSecretStep(state, cfg, action === 'secret' ? String(secret) : undefined);
-  if (['update', 'release-1-return'].includes(action)) requireSecretsSettled(state);
+  if (['update', 'release-1-return', 'people'].includes(action)) requireSecretsSettled(state, action);
+  if (['secrets', 'discord-key'].includes(action)) requirePeopleSettled(state);
   if (['secrets', 'discord-key'].includes(action) && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
     throw new Error('Secrets go only to a configured live service with no update in progress');
   }
@@ -489,6 +586,8 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
     requireRelease1Return(state, cfg.source);
     returnWrittenAt(writtenAt);
   }
+  if (action === 'update') requirePeopleKept(state, peopleTarget(cfg));
+  const people = action === 'people' ? requirePeopleStep(state, cfg) : undefined;
   if (action === 'adopt' && (!['app', 'keeper'].includes(state.pending) || 'install' in state || 'installSent' in state)) {
     throw new Error('Adopt only takes a pending service marker from a record that predates the install mark');
   }
@@ -566,6 +665,13 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
       isolationPass: { review: 'BOTH APPROVERS REVIEW THIS PASS. The running start\'s launcher found its three programs apart and without the key, and the database showed their logins with exactly their rights. Any restart makes it worthless: run isolation-check and plan again. A restart in the moment between the last look and Archil\'s handling of the update cannot be seen: the new start then checks its own programs before it uses the key', ...state.livePass },
     } : {}),
     ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
+    ...(people ? {
+      peopleList: `${state.secretsChange ? `SENDS NOTHING: only looks whether the start sent at ${state.secretsChange.at} has arrived, which ` : state.peopleList ? 'sends nothing if the service already has this start, and otherwise ' : ''}starts recorded image ${state.image} again with ${state.peopleList ? 'the same list of people' : 'who may use archie taken from the list in the database, no longer from the environment'}. Only ${people.owner}${people.workspace ? ` in workspace ${people.workspace}` : ''}, through app ${people.app}, can change the list. NO WAY BACK, and THE OWNER CANNOT BE CHANGED AFTERWARDS: this is recorded before the start is sent, and from then on no image that goes by the environment starts, also if this start fails. Then archie may be down until this action is run again or another image that knows the list is released`,
+    } : {}),
+    ...(action === 'update' && !takenBack && (state.peopleList || cfg.peopleOwner !== undefined) ? {
+      peopleList: state.peopleList ? `stays on, and only ${state.peopleList.owner} can change it` : 'STAYS OFF: this update goes by the lists in the environment; the people action switches the list on afterwards',
+    } : {}),
+    ...(people || (action === 'update' && state.peopleList) ? { peopleGeneration: peopleGeneration(state, cfg) } : {}),
     ...(action === 'update' && cfg.rehearseFailure !== undefined && !takenBack ? {
       rehearseFailure: `${cfg.rehearseFailure} (test only): the new image is ALWAYS REJECTED once it is healthy and captured, and the recorded image starts again${cfg.rehearseFailure === 'cleanup-unreachable' ? '; ending its logins is made to fail' : ''}`,
     } : {}),
@@ -583,6 +689,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
     ...(pendingImage ? {
       clear: `drop pending image ${pendingImage.id} (source ${pendingImage.source}) from the record only if the recorded app service runs recorded image ${state.entries.image?.id}; it stays retained, never deleted; ${state.loginSwitch ? `before that, ${ending}, and nothing is dropped unless that is confirmed; no other change` : 'changes nothing'} on Archil`,
     } : pendingLogins ? { clear: `${ending}, and nothing else` }
+      : givenUp?.people ? { clear: `give up the start that switches the list of people on, sent at ${givenUp.at}, which Archil never answered, only if the service still does not show it 15 minutes later; changes nothing on Archil. The list stays recorded, so run people again afterwards. THIS ASSUMES THAT ARCHIL WILL NOT CARRY IT OUT ANY MORE, which nothing can prove: if it still does, archie starts with image ${state.image} and ${usedFile(givenUp.to) ? `file ${usedFile(givenUp.to).slice(0, 16)}` : 'no secrets file'} in place of anything newer. Ask Archil first if you can` }
       : givenUp ? { clear: `give up the change of the secrets file sent at ${givenUp.at}, which Archil never answered, only if the service still does not show it 15 minutes later; changes nothing on Archil. THIS ASSUMES THAT ARCHIL WILL NOT CARRY IT OUT ANY MORE, which nothing can prove: if it still does, archie starts with ${usedFile(givenUp.to) ? `file ${usedFile(givenUp.to).slice(0, 16)}` : 'the values typed in that form'} in place of anything newer. Ask Archil first if you can` }
       : action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: 'not sent: the guard refused before the request' } : {}),
   };

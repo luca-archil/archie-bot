@@ -12,6 +12,8 @@ if (keyless) args.pop();
 // secrets:<sha256 or none>:<write id>, before that one, on an app: the file with the secrets that were changed one at a time (secrets-file.js).
 const secretsUse = !prep && args[0] === 'start' ? /^secrets:((?:[a-f0-9]{64}|none):[a-f0-9]{32})$/.exec(args.at(-1))?.[1] : undefined;
 if (secretsUse) args.pop();
+// people:<restore id>:<owner>:<workspace>:<app>, before those two, on an app: who may use archie is in the database (people-start.js).
+const listed = args[0] === 'start' && args.at(-1)?.startsWith('people:') ? args.pop() : undefined;
 const [entry, release, attempt, ...others] = args;
 // attempt: the operator's id of a first switch to a login per program (switch-logins.js); a start outside one has none.
 if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry) || others.length
@@ -49,6 +51,14 @@ if (!prep && entry === 'start') {
       throw await stoppedEarly('SECRETS_FILE');
     }
   }
+}
+// Only the command says where the list of people is, never the environment. Checked before the backup and the migrations.
+const { checkPeople, peopleDigest, peopleOnStart } = await import('./people-start.js');
+let people;
+delete process.env.ARCHIE_PEOPLE_LIST;
+if (listed !== undefined) {
+  try { people = checkPeople(listed, process.env); } catch (error) { throw await stoppedEarly(error.code); }
+  process.env.ARCHIE_PEOPLE_LIST = 'database';
 }
 // A start that stops before its log below is open still says why in the day log, which is all the operator can read. Codes and fixed words only.
 // Returns the error to stop with. It has no cause on purpose: Node prints one, and it can name a path.
@@ -108,7 +118,7 @@ if (entry === 'start') {
   let logins;
   log(`start: release ${release.slice(0, 16)} starting`);
   try {
-    const { connect, migrateUp, appliedVersions, listMigrations } = await import('@archie/db');
+    const { connect, migrateUp, appliedVersions, listMigrations, startPeople } = await import('@archie/db');
     const { preMigrationBackup, failureCode, recordStartFailure } = await import('./pre-migration-backup.js');
     const { failureDetail } = await import('./hosting-reason.js');
     const { migrateOnStart } = await import('./migrate-on-start.js');
@@ -159,7 +169,7 @@ if (entry === 'start') {
     }
     // Then a database login for each program. The admin's stays with this step; no program starts without its own.
     try {
-      return await loginsOnStart({ adminUrl: process.env.DATABASE_URL, attempt, log });
+      return await loginsOnStart({ adminUrl: process.env.DATABASE_URL, attempt, log, first: (db) => peopleOnStart(db, people, { startPeople, log }) });
     } catch (error) {
       throw await stopped('logins', error, 'Making the database logins failed');
     }
@@ -180,7 +190,7 @@ if (entry === 'start') {
       const { forApp } = await import('./start.js');
       const { keepStartLines } = await import('./disk-log.js');
       // The worker's user may not write the day log (the folder is the supervisor's), so this process saves that step's lines.
-      const env = { ...forApp('worker', process.env, [], true), ARCHIE_RELEASE_PREP: [entry, release, attempt].filter(Boolean).join(' ') };
+      const env = { ...forApp('worker', process.env, [], true), ARCHIE_RELEASE_PREP: [entry, release, attempt, listed].filter(Boolean).join(' ') };
       delete env.ARCHIE_LOG_DIR;
       const child = fork(fileURLToPath(new URL('./drop.js', import.meta.url)), ['worker', fileURLToPath(import.meta.url)], { env, stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
       const lines = keepStartLines(child.stdout, { log, other: (line) => console.log(line) });
@@ -215,7 +225,7 @@ if (entry === 'start') {
     // This process checked the key above, and its answer is its own: no program is asked, and none can write it.
     const nonce = req.headers['x-archie-nonce'];
     const pass = passHeaders(service.isolation(), { settings: process.env.ARCHIE_RELEASE_SETTINGS, nonce });
-    for (const [name, value] of Object.entries({ ...pass, ...secretsHeaders({ key: secretsKey, use: secretsUse, nonce }), ...sayings() })) res.setHeader(name, value);
+    for (const [name, value] of Object.entries({ ...pass, ...secretsHeaders({ key: secretsKey, use: secretsUse, nonce }), ...sayings(), ...(listed ? { 'x-archie-people': peopleDigest(listed) } : {}) })) res.setHeader(name, value);
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, service.stop);
   process.exitCode = await service.done;
