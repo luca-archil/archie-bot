@@ -146,6 +146,15 @@ test('strange names, long files, a pipe and an index that is too long are shown 
   assert.equal(statSync(d.root).isDirectory(), true);
 });
 
+test('a file that is no text says so; one cut in the middle of a character is text', (t) => {
+  const d = disk(t, { 'memory/photo.bin': Buffer.from([0x89, 0x50, 0xff, 1]), 'memory/zero.md': 'a\0b', 'memory/long.md': `a${'é'.repeat(3000)}`, 'memory/ok.md': 'é' });
+  assert.deepEqual(d.run().files.map((f) => [f.path, f.text?.length ?? null]), [['long.md', 2000], ['ok.md', 1], ['photo.bin', null], ['zero.md', null]]);
+  d.put('memory/index.md', Buffer.from([0xff, 0xfe]));
+  assert.deepEqual(d.run().files.find((f) => f.path === 'index.md').text, null);
+  d.run({ file: 'ok.md' });
+  assert.deepEqual([d.has('memory/ok.md'), d.has('memory/index.md')], [false, true]);
+});
+
 test('what to forget is checked before anything is asked of the sandbox', () => {
   for (const ok of [{ file: 'facts/a.md' }, { line: '- x' }, { all: true }]) assert.deepEqual(forgetting(ok), ok);
   for (const bad of [undefined, {}, { all: false }, { all: 'yes' }, { file: '' }, { file: '../AGENTS.md' }, { file: 'a/../../x' }, { file: '/etc/passwd' }, { file: 'a//b' }, { file: '.' }, { file: 'a\0b' }, { file: 5 }, { file: 'a/b/c/d/e/f/g' },

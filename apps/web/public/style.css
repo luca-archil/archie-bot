@@ -172,7 +172,7 @@ form .row, #key-form button { margin-top: 24px; }
 .bot .bot-memory ul { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 14px; }
 .bot .bot-memory li { padding-left: 14px; border-left: 5px solid var(--ink); }
 .bot .bot-memory .from { font-weight: 700; overflow-wrap: anywhere; }
-.bot .bot-memory .fact { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
+.bot .bot-memory .fact { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; max-height: 14em; overflow-y: auto; }
 .bot .bot-memory button { margin: 4px 10px 4px 0; }
 .bot .level { display: block; max-width: 34em; margin: 8px 0; font-weight: 700; }
 .bot .level select { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px; font: inherit; font-weight: 400; color: inherit; background: var(--field); border: 2.5px solid var(--ink); border-radius: 12px; }

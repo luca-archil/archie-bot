@@ -741,35 +741,38 @@ function botMemoryBox(card, b) {
   const name = b.displayName || b.name;
   let looks = 0;
   const shut = () => { looks++; closeNotes.delete(shut); box.replaceChildren(); add(box, 'button', 'quiet small', 'See what it remembers', { onclick: () => ask('/api/bots/memory', {}) }); };
-  /** Asks the server, with every button here waiting, and shows what the bot remembers now. */
-  async function ask(path, what) {
+  let failed = null;
+  /** Asks the server, with every button here waiting, and shows what the bot remembers now. place: where it says how that goes, near the button. */
+  async function ask(path, what, place = box) {
     const buttons = [...box.querySelectorAll('button')];
     for (const button of buttons) button.disabled = true;
     notice();
     const mine = ++looks;
     closeNotes.add(shut);
-    const waiting = add(box, 'p', 'job', 'Looking… This can take a moment if its machine is asleep.', { role: 'status' });
+    failed?.remove();
+    failed = null;
+    const waiting = add(place, 'p', 'job', 'Looking… This can take a moment if its machine is asleep.', { role: 'status' });
     try {
       const now = await call(path, { id: b.id, ...what });
-      if (mine === looks) draw(now);
+      if (mine === looks) draw(now).focus({ preventScroll: true }); // the button that had the focus is gone
     } catch (err) {
       if (mine !== looks) return;
       waiting.remove();
       for (const button of buttons) button.disabled = false;
-      if (err.code !== 'signed_out') problem(err.code);
+      if (err.code !== 'signed_out') failed = add(place, 'p', 'job', PROBLEMS[err.code] ?? PROBLEMS.failed, { role: 'alert' });
     }
   }
-  const forget = (what) => ask('/api/bots/memory/forget', what);
+  const forget = (what, place) => ask('/api/bots/memory/forget', what, place);
   function draw({ files, lines, more }) {
     box.replaceChildren();
-    add(box, 'h3', '', `What ${name} remembers`);
+    const title = add(box, 'h3', '', `What ${name} remembers`, { tabIndex: -1 });
     const some = files.length + lines.length > 0;
     if (!some && !more) add(box, 'p', 'job', 'Nothing yet.');
     const list = add(box, 'ul', '', '');
     const row = (texts, title, what) => {
       const li = add(list, 'li', '', '');
       for (const [className, text] of texts) add(li, 'p', className, text);
-      add(li, 'button', 'quiet small', 'Forget', { ariaLabel: `Forget: ${title}`, onclick: () => forget(what) });
+      add(li, 'button', 'quiet small', 'Forget', { ariaLabel: `Forget: ${title}`, onclick: () => forget(what, li) });
     };
     for (const f of files) {
       row([['from', f.path], ...f.lines.map((l) => ['fact', l]), ['fact', f.text === null ? 'This isn’t a text file, so it can’t be shown.' : f.cut ? `${f.text}…` : f.text]], f.path, { file: f.path });
@@ -786,6 +789,7 @@ function botMemoryBox(card, b) {
     }
     add(box, 'p', 'job', 'These are its own notes. Its earlier conversations and work files can still contain something you forget here, and it can write it down again. If it is working right now, it may still use it.');
     add(box, 'button', 'quiet small', 'Close', { onclick: shut });
+    return title;
   }
   shut();
   card.insertBefore(box, card.querySelector('.who'));

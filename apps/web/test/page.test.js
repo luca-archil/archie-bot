@@ -845,12 +845,17 @@ test('what a bot remembers is asked for by its owner, forgotten piece by piece o
   now = null;
   await button('Yes, forget everything').onclick();
   assert.match(shown(), /Lives in Oslo/, 'a failure leaves what was there');
+  await button('Forget: - Lives in Oslo').onclick();
+  const alerts = () => all(page.$('bots')).filter((el) => el.role === 'alert');
+  assert.equal(alerts().length, 1, 'only the newest');
+  const row = all(page.$('bots')).find((el) => el.children.includes(alerts()[0]));
+  assert.ok(row.children.includes(button('Forget: - Lives in Oslo')), 'what went wrong is said next to the button');
   now = { files: [], lines: [], more: false };
   await button('Yes, forget everything').onclick();
   assert.match(shown(), /Nothing yet\./);
   assert.equal(button('Forget everything'), undefined);
   assert.deepEqual(asked, [['/api/bots/memory', { id: 'b-notes' }], ['/api/bots/memory/forget', { id: 'b-notes', file: 'facts/cat.md' }], ['/api/bots/memory/forget', { id: 'b-notes', line: '- Lives in Oslo' }],
-    ...[1, 2].map(() => ['/api/bots/memory/forget', { id: 'b-notes', all: true }])]);
+    ['/api/bots/memory/forget', { id: 'b-notes', all: true }], ['/api/bots/memory/forget', { id: 'b-notes', line: '- Lives in Oslo' }], ['/api/bots/memory/forget', { id: 'b-notes', all: true }]]);
 
   // Out of sight, somebody else may sign in: what is shown goes, and so does an answer on its way.
   now = { files: [], lines: ['- PRIVATE'], more: false };

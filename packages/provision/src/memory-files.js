@@ -24,7 +24,7 @@ function program(fs, root, forget, max) {
   const folder = (fd, name, fn) => using(fs.openSync(at(fd, name), O_RDONLY | O_DIRECTORY | O_NOFOLLOW), fn);
   const gone = (err) => { if (err.code !== 'ENOENT') throw err; };
   const unlink = (fd, name) => { try { fs.unlinkSync(at(fd, name)); } catch (err) { gone(err); } };
-  /** The start of a regular file, or null for anything else. */
+  /** The start of a regular file (its text is null if it holds something else than text), or null for anything else. */
   const read = (fd, name, most) => {
     let file;
     try { file = fs.openSync(at(fd, name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK); } catch { return null; }
@@ -34,13 +34,16 @@ function program(fs, root, forget, max) {
       const bytes = Buffer.alloc(most);
       let n = 0;
       for (let got; n < most && (got = fs.readSync(file, bytes, n, most - n, null)) > 0;) n += got;
-      return { text: bytes.toString('utf8', 0, n), cut: s.size > n, mode: s.mode & 0o777 };
+      let text = null;
+      // As a stream, so that a character cut in two at the end is left out and not taken for no text.
+      try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, n), { stream: s.size > n }); } catch { /* no text */ }
+      return { text: text?.includes('\0') ? null : text, cut: s.size > n, mode: s.mode & 0o777 };
     });
   };
-  /** The index as its lines. One that is too long, has a line too long to send back, or is no regular file, is no index but a file like the others. */
+  /** The index as its lines. One that is too long, has a line too long to send back, or is no text file, is no index but a file like the others. */
   const index = (memory) => {
     const f = read(memory, 'index.md', max.index);
-    const lines = f && !f.cut ? f.text.split('\n') : null;
+    const lines = f && !f.cut && f.text !== null ? f.text.split('\n') : null;
     return lines?.every((l) => l.length <= max.line) ? { lines, mode: f.mode } : null;
   };
   const saveIndex = (memory, lines, mode) => {
