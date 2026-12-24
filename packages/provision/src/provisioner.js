@@ -17,6 +17,7 @@ import { createLocalLocks, saidNo, sending } from './locks.js';
 import { runClock, CAP_MS } from './clock.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, networkWithTools, readMounts, toolsPath } from './connections.js';
+import { IMAGES_WITHOUT_CONTEXT } from './image.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
 export class OwnershipError extends Error {}
@@ -481,6 +482,8 @@ export function createProvisioner({
     imageId,
     /** New sandboxes may hold a Claude login or key. */
     approved: !!approvedImageId && approvedImageId === imageId,
+    /** An approvedOnly run may be given event.context: it runs on the approved image and no other. */
+    takesContext: !!approvedImageId && !IMAGES_WITHOUT_CONTEXT.includes(approvedImageId),
 
     /**
      * Create (or finish creating) the user's home and profile disks and sandbox. Safe to call again. A sandbox made

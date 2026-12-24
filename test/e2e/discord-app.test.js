@@ -168,6 +168,31 @@ scenario('DA12 a thread that is deleted while the bot works: its answer is not s
   assert.equal(everything(), had, 'nothing was said');
 });
 
+scenario('DA13 with Message Content on, a mentioned bot is given what was said before it, there and only there; off, nothing', { needs }, async () => {
+  const channel = '5000000000000003';
+  const ask = async (where) => {
+    const had = owl.messages.length;
+    owl.inChannel(where, OWNER, 'what was said here');
+    return (await until(() => owl.messages.slice(had).find((m) => m.channel === where && m.text), 'an answer')).text;
+  };
+  owl.inChannel('5000000000000004', STRANGER, 'elsewhere entirely', { mention: false });
+  owl.inChannel(channel, STRANGER, 'the picnic is on Friday', { mention: false });
+  assert.equal(await ask(channel), 'Here: nothing', 'off');
+  owl.readsText = true;
+  const said = await ask(channel);
+  assert.match(said, /^Here: .*the picnic is on Friday/);
+  assert.ok(!said.includes('elsewhere'), 'no other channel');
+  const thread = '5000000000000099';
+  owl.threads.set(thread, channel);
+  owl.inChannel(thread, STRANGER, 'I bring the cake', { mention: false });
+  const inThread = await ask(thread);
+  assert.match(inThread, /I bring the cake/);
+  assert.ok(!inThread.includes('picnic'), 'a thread, not the channel around it');
+  assert.equal((await w.db.query("SELECT count(*)::int AS n FROM runs WHERE event::text LIKE '%picnic%' OR event::text LIKE '%the cake%'")).rows[0].n, 0, 'not in the database');
+  owl.readsText = false;
+  assert.equal(await ask(channel), 'Here: nothing', 'off again at once');
+});
+
 scenario('DA4 the channel routes and tables are gone', { needs }, async () => {
   const r = await owner.try('/api/bots/discord-app/channel', { bot: 'owl', channel: SERVER_CHANNEL, allow: true });
   assert.ok(r.status === 404 || r.status >= 400, `no such route: ${r.status}`);

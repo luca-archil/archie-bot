@@ -1,5 +1,6 @@
 // Slack, and the main conversations on Discord too, end to end on fakes: signed requests into the real gateway, the real queue, database, provisioner and worker,
 // with a fake Slack and a fake Archil. The fake bot answers from what it is sent.
+import { sending } from '../../../packages/provision/src/locks.js';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -36,7 +37,7 @@ const gatewayDb = () => {
 after(() => db.close());
 
 /** @param {{ bot?: (x: { text: string, resume: string|null, say: (t: string) => void }) => Promise<object|void>, botsOn?: boolean }} [o] */
-async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {}, on = 'slack', max = null, scopes = null } = {}) {
+async function start(t, { bot = async () => {}, botsOn = true, approved = true, worker: more = {}, on = 'slack', max = null, scopes = null, takesContext = true } = {}) {
   await db.query('DELETE FROM machine_slots');
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')"); // left by an earlier test
   const fake = on === 'slack' ? createFakeSlack(scopes ? { scopes } : {}) : await createFakeDiscord().start();
@@ -60,6 +61,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
   const log = (event, f) => logged.push(`${event} ${JSON.stringify(f ?? {})}`);
   const process = () => {
     const provisioner = createProvisioner({ api: archil, store: createPgStore(db), locks: createPgLocks(db, { ttlMs: 2000, pollMs: 10, graceMs: 2000 }), room: max ? createPgRoom(db, { max }) : undefined, imageId, approvedImageId: approved ? imageId : null, settle: { waitMs: 40, retryMs: 5, callMs: 20 } });
+    if (!takesContext) provisioner.takesContext = false; // as on an approved image from before event.context
     return { provisioner, onboarding: createOnboarding({ db, provisioner, vault: null, log }) };
   };
   const { provisioner, onboarding } = process();
@@ -181,6 +183,7 @@ test('slack: "is thinking…" is cleared when the run is lost mid-way, which is 
   await until(() => w.fake.texts(`D${who}`, '4.2').length, 'it is told'); // the run is closed first, then the person is told
   const seen = w.fake.statuses.map((x) => x.status);
   assert.ok(seen.slice(0, -1).every((x) => x === 'is thinking…') && seen.at(-1) === '' && seen.length >= 2, 'thinking, maybe again, then cleared once');
+  await until(() => w.fake.texts(`D${who}`, '4.2').length, 'told'); // said after the run is marked as over
   assert.deepEqual(w.fake.texts(`D${who}`, '4.2').map((x) => /interrupted/.test(x)), [true]);
 });
 
@@ -1085,6 +1088,32 @@ test('a database failure checking the claim during delivery is logged safely and
   assert.match(logged, /57P01/);
   assert.ok(!w.logged.some((line) => line.includes(privateValue)));
   assert.deepEqual(w.fake.texts(`D${who}`, '98.1'), []);
+});
+
+test('on an approved image from before event.context nothing is read, and the bot answers', async (t) => {
+  const w = await start(t, { takesContext: false });
+  const { who } = await w.person('notes');
+  let read = 0;
+  w.surfaces.slack.recent = async () => { read += 1; return 'said before'; };
+  await w.work();
+  await w.send(w.fake.mention(who, 'hello', { ts: '7.1' }));
+  await until(() => w.fake.texts('C1', '7.1').includes('did: hello'));
+  assert.deepEqual([read, w.runs.length, w.runs[0].context], [0, 1, null]);
+});
+
+for (const at of [1, 2]) test(`what was read is not given to Claude once the bot's place there is taken away while its machine starts (check ${at})`, async (t) => {
+  const w = await start(t);
+  const { who } = await w.person('notes');
+  let asked = 0;
+  const { run } = w.archil;
+  w.archil.run = async (...a) => { if (a[1].includes('archie-cc-run')) await sending.getStore().check(); return run(...a); }; // as the real one, before each request
+  w.surfaces.slack.recent = async () => 'said before';
+  w.surfaces.slack.current = async () => { asked += 1; if (asked >= at) throw new Error('unlinked'); };
+  await w.work();
+  await w.send(w.fake.mention(who, 'hello', { ts: '8.1' }));
+  await until(() => w.fake.texts('C1', '8.1').includes('did: hello'));
+  await idle();
+  assert.deepEqual([asked, w.runs.length, w.runs[0].context], [at, 1, null], 'one start, without it');
 });
 
 test('slack: a bot mentioned in a channel gets what was said there before as background; nothing is kept, and without the scope it answers as before', async (t) => {
