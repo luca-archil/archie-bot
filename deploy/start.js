@@ -303,6 +303,7 @@ export function start({ env = process.env, logins, gatewayEnv = [], apps = APPS,
     given[name] = vaultNames(own);
     names[name] = own.ARCHIE_RUNTIME_LOGIN;
     const child = launch(separate ? DROP : file, separate ? [name, file] : [], {
+      execArgv: childFlags(process.execArgv),
       env: { ...own, ...(!separate && env.ARCHIE_E2E_FAKE_ISOLATION === 'yes' && env.NODE_ENV !== 'production' ? { ARCHIE_ISOLATED: 'proven' } : {}), // the end-to-end run only, never hosted (the image sets NODE_ENV=production)
       ...(separate ? { ARCHIE_STARTUP_ID: startup, ARCHIE_VAULT_GROUP: String(GROUPS.app), ARCHIE_DISCORD_GROUP: String(GROUPS.app) } : {}), PORT: '0', ARCHIE_WEB_PORT: '0', ARCHIE_HOST: LOCAL, ARCHIE_WEB_URL: origin },
       ...(saveLog ? { stdio: ['inherit', 'pipe', 'pipe', 'ipc'] } : {}),
@@ -351,6 +352,9 @@ function unavailable(res, status = 503) {
   res.writeHead(status, { connection: 'close' });
   res.end();
 }
+
+/** This process's own flags for the programs, but for --env-file: with it each would read all of .env itself, past what forApp leaves out. */
+export const childFlags = (flags) => flags.filter((flag, i) => !/^--env-file(-if-exists)?(=|$)/.test(flag) && !/^--env-file(-if-exists)?$/.test(flags[i - 1] ?? ''));
 
 const target = (url) => (/^\/(slack|discord)\//.test(url) ? 'gateway' : 'web');
 
