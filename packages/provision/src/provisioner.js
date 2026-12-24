@@ -18,7 +18,7 @@ import { runClock, CAP_MS } from './clock.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, mountInput, networkWithTools, readMounts, toolsPath, unmountArgv } from './connections.js';
 import { IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_RELAY } from './image.js';
-import { copiesInstructions, GUEST_MAX_MS, guestArgv, guestInput, readGuest, staysQuiet } from './guest.js';
+import { copiesInstructions, GUEST_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet } from './guest.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
 export class OwnershipError extends Error {}
@@ -791,33 +791,43 @@ export function createProvisioner({
       await claim?.();
       await settleEarlier(user, lease, { botId, claim });
       const s = await wakeOnce(user, lease, claim);
-      const handle = randomUUID();
-      const argv = [groupBin, 'start', handle, 'root', ...guestArgv({ bot, joining: !!chat, ownKey })];
-      await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: id, leaseId: lease.id });
-      let stdout = '';
-      let exitCode = null;
-      let failure = null;
       const stopped = AbortSignal.any([lease.signal, AbortSignal.timeout(maxMs), ...(signal ? [signal] : [])]);
-      try {
-        await whileHeld(lease, async () => {
-          const proc = await api.run(s.id, argv, { user: 'root', cwd: '/', timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S, input: guestInput({ earlier, message, chat }) });
-          const dec = new TextDecoder();
-          for await (const { stream, data } of proc.output) {
-            if (stopped.aborted) return;
-            if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
+      const launch = async (what, { input, ready: may } = {}) => {
+        const handle = randomUUID();
+        await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: id, leaseId: lease.id });
+        let stdout = '';
+        let exitCode = null;
+        let failure = null;
+        try {
+          await whileHeld(lease, async () => {
+            const proc = await api.run(s.id, [groupBin, 'start', handle, 'root', ...what], { user: 'root', cwd: '/', timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S, ...(input && { input }) });
+            const dec = new TextDecoder();
+            for await (const { stream, data } of proc.output) {
+              if (stopped.aborted) return;
+              if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
+            }
+            ({ exitCode } = await proc.wait());
+          }, { claim, ready: may, signal: stopped });
+        } catch (err) {
+          if (err instanceof NotStarted) {
+            await store.removeLaunch(handle);
+            throw err.cause;
           }
-          ({ exitCode } = await proc.wait());
-        }, { claim, ready, signal: stopped });
-      } catch (err) {
-        if (err instanceof NotStarted) {
-          await store.removeLaunch(handle);
-          throw err.cause;
+          failure = err;
         }
-        failure = err;
+        // Not confirmed over: it stays on record, and is ended before anything else of this bot starts.
+        const over = await confirmEnded(s.id, handle);
+        if (over) await store.removeLaunch(handle).catch(() => {});
+        if (failure) throw failure;
+        return { stdout, exitCode, over };
+      };
+      if (!ownKey) {
+        // Without what people wrote: this may take some seconds, and whether that may be passed on is asked again after it.
+        const { exitCode, over } = await launch(renewArgv());
+        if (!over) throw new UnresolvedRunError('renewing the Claude sign-in could not be confirmed over');
+        if (exitCode !== 0) return readGuest({ stdout: '', exitCode });
       }
-      // Not confirmed over: it stays on record, and is ended before anything else of this bot starts.
-      if (await confirmEnded(s.id, handle)) await store.removeLaunch(handle).catch(() => {});
-      if (failure) throw failure;
+      const { stdout, exitCode } = await launch(guestArgv({ bot, joining: !!chat, ownKey }), { input: guestInput({ earlier, message, chat }), ready });
       const out = readGuest({ stdout, exitCode });
       if (chat && out.ok && staysQuiet(out.reply)) return { ok: false, reason: 'quiet' };
       return out.ok && copiesInstructions(out.reply, bot) ? { ok: false, reason: 'copies_instructions' } : out;

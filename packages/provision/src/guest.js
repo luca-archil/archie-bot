@@ -58,28 +58,39 @@ const READ_TOKEN = `try {
   process.stdout.write(t);
 } catch { process.exit(1); }`;
 
-// Starts as root, which only passes the token on: the login is read and renewed as the owner's runs (RUN_USER), and the command drops to GUEST_USER.
-// $1 the owner's home folder, $2 READ_TOKEN, $3 RENEW_WAITS, then the command. An expired login is renewed by Claude Code itself, which it does
-// before any command that may need it: /cost is answered on the spot, without asking the model anything. ("auth status" renews only in a home
-// folder where Claude Code never ran.) What it prints is thrown away. The machine may have been woken a second ago, so it is tried again. No try
-// is cut short on its own: the old login may be used up before the new one is saved. Without a login that works: no answer, and the exit code
-// says why (NO_LOGIN).
-const RENEW_WAITS = '1 3 6'; // seconds before each new try
+// Both start as root, which only passes the token on: the login is read and renewed as the owner's runs (RUN_USER), and the command drops to
+// GUEST_USER. $1 the owner's home folder, $2 READ_TOKEN. Without a login that works: no answer, and the exit code says why (NO_LOGIN).
 const NO_LOGIN = { 90: 'login_unreadable', 91: 'login_not_renewed' };
-const RENEW = "claude -p /cost --max-turns 1 --tools '' --setting-sources '' --strict-mcp-config --no-session-persistence"; // no hooks, tools or MCP servers of the owner's
-const WITH_LOGIN = `home=$1; read=$2; waits=$3; shift 3
+const LOGIN = `home=$1; read=$2
 owner() { ${as(RUN_USER).join(' ')} env HOME="$home" "$@" </dev/null 2>/dev/null; }
 token() { owner node -e "$read" "$home/.claude/.credentials.json"; }
-CLAUDE_CODE_OAUTH_TOKEN=$(token); got=$?
-for w in 0 $waits; do
-  [ "$got" = 0 ] && break
-  sleep "$w"
-  owner ${RENEW} >/dev/null
-  CLAUDE_CODE_OAUTH_TOKEN=$(token); got=$?
-done
-case $got in 0) ;; 2) exit 91 ;; *) exit 90 ;; esac
+got() { case $1 in 0) ;; 2) exit 91 ;; *) exit 90 ;; esac; }
+`;
+// Then the command.
+const WITH_LOGIN = `${LOGIN}shift 2
+CLAUDE_CODE_OAUTH_TOKEN=$(token); got $?
 export CLAUDE_CODE_OAUTH_TOKEN
 exec "$@"`;
+// $3 RENEW_WAITS. An expired login is renewed by Claude Code itself, which it does before any command that may need it: /cost is answered on the
+// spot, without asking the model anything. ("auth status" renews only in a home folder where Claude Code never ran.) What it prints is thrown
+// away. The machine may have been woken a second ago, so it is tried again. No try is cut short on its own: the old login may be used up before
+// the new one is saved.
+const RENEW_WAITS = '1 3 6'; // seconds before each new try
+const RENEW = `${LOGIN}token >/dev/null; now=$?
+for w in 0 $3; do
+  [ "$now" = 0 ] && break
+  sleep "$w"
+  owner claude -p /cost --max-turns 1 --tools '' --setting-sources '' --strict-mcp-config --no-session-persistence >/dev/null
+  token >/dev/null; now=$?
+done
+got "$now"`;
+const ENV = ['env', '-u', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER=1', 'CLAUDE_CODE_DISABLE_ATTACHMENTS=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1'];
+
+/**
+ * Makes sure the owner's Claude sign-in still works for a while. To be started as root, before guestArgv() and on its own: it may take some
+ * seconds, and what people wrote is handed over only after that, once it was asked again whether it may be. Exits with 0, or see readGuest().
+ */
+export const renewArgv = ({ home = GUEST.home, waits = RENEW_WAITS } = {}) => [...ENV, 'sh', '-c', RENEW, 'sh', home, READ_TOKEN, waits];
 
 /**
  * To be started as root: it gives that up itself. It reads guestInput() from its standard input: what people wrote is in no argument, which
@@ -89,19 +100,20 @@ exec "$@"`;
  * @param {boolean} [o.joining]   nobody asked the bot: it may join in or not
  * @param {boolean} [o.ownKey]   the owner uses an API key, which Archil adds on the way out; otherwise their Claude sign-in
  * @param {string} [o.home]      the owner's home folder
- * @param {string} [o.waits]     RENEW_WAITS, shorter in tests
  */
-export const guestArgv = ({ bot, joining = false, ownKey = false, home = GUEST.home, waits = RENEW_WAITS }) => ['env', '-u', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER=1', 'CLAUDE_CODE_DISABLE_ATTACHMENTS=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
-  ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : ['sh', '-c', WITH_LOGIN, 'sh', home, READ_TOKEN, waits]),
+export const guestArgv = ({ bot, joining = false, ownKey = false, home = GUEST.home }) => [...ENV,
+  ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : ['sh', '-c', WITH_LOGIN, 'sh', home, READ_TOKEN]),
   ...as(GUEST_USER), 'sh', '-c', IN_EMPTY_HOME, 'sh',
   'claude', '-p', '--system-prompt', guestPrompt(bot, joining ? JOIN_RULES : RULES), '--output-format', 'stream-json', '--verbose', '--max-turns', '1', '--tools', '',
   '--setting-sources', '', '--settings', SETTINGS, '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence'];
 
+const RESULTS = new Set(['success', 'error_during_execution', 'error_max_turns', 'error_max_budget_usd']);
 /** Why Claude Code ended with an error, in fixed words and numbers only: never its text, which may repeat what people wrote. */
-function detailOf(state, error, exitCode) {
+function detailOf(state, exitCode) {
   const said = state.result?.is_error && typeof state.result.result === 'string' ? state.result.result : '';
   const status = /^(?:Failed to authenticate\. )?API Error: (\d{3})\b/.exec(said)?.[1];
-  return [error, `exit ${Number.isInteger(exitCode) ? exitCode : 'unknown'}`, status && `api ${status}`, /safeguards flagged|usage policy/i.test(said) && 'declined by Claude'].filter(Boolean).join(', ');
+  const ended = !state.result ? 'no result' : `result ${RESULTS.has(state.result.subtype) ? state.result.subtype : 'unknown'}`;
+  return [ended, `exit ${Number.isInteger(exitCode) ? exitCode : 'unknown'}`, status && `api ${status}`, /safeguards flagged|usage policy/i.test(said) && 'declined by Claude'].filter(Boolean).join(', ');
 }
 
 /**
@@ -112,9 +124,9 @@ export function readGuest({ stdout, exitCode }) {
   if (!stdout.trim() && NO_LOGIN[exitCode]) return { ok: false, reason: NO_LOGIN[exitCode] };
   const state = createStreamState();
   for (const line of stdout.split('\n')) if (line.trim()) state.push(line);
-  const { status, reason, error } = classify(state, { exitCode, signal: null, timedOut: false, overflow: null, stderr: '' });
+  const { status, reason } = classify(state, { exitCode, signal: null, timedOut: false, overflow: null, stderr: '' });
   const reply = status === 'succeeded' && typeof state.result?.result === 'string' ? state.result.result.trim() : '';
-  return reply ? { ok: true, reply } : { ok: false, reason: reason ?? 'empty', detail: detailOf(state, error, exitCode) };
+  return reply ? { ok: true, reply } : { ok: false, reason: reason ?? 'empty', detail: detailOf(state, exitCode) };
 }
 
 /** Did it choose to stay quiet? Also when it says why: that is not for the channel. */

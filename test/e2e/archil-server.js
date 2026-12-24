@@ -247,7 +247,7 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
       for (const p of processes.values()) if (p.handle === handle && p.sandboxId === sandboxId) kill(p);
       return { exitCode: 0 };
     }
-    const asRoot = user === 'root' && cmd[0] === 'env' && cmd.includes('setpriv'); // an answer to somebody else, which drops to other users itself
+    const asRoot = user === 'root' && cmd[0] === 'env' && cmd.some((a) => a.includes('setpriv')); // an answer to somebody else, or the sign-in renewed for one: they drop to other users themselves
     if (action !== 'start' || (user !== 'archie' && !asRoot) || !['archie-cc-run', 'env'].includes(cmd[0])) { problems.push(`unknown command: ${argv.slice(1, 6).join(' ')}`); return { exitCode: 127 }; }
     const { mounts } = fake.sandboxes.get(sandboxId);
     const local = (word) => {
