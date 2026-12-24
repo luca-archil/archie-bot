@@ -2,7 +2,7 @@
 // owner's runs: a table of its own, for about a day. The gateway has no right on it. It can only ask for one message to be taken in, and the
 // database decides (the switch, the installation, the owner's sign-in and the limits), so nothing the gateway says gets past the limits.
 
-/** How much others may ask of one owner's Claude. In the routine below, which is the only way in. */
+/** How much others may ask of one owner's Claude. In the routine below, which is the only way in; since migration 0036 these are the limits of the level "normal" (levels.js). */
 export const GUEST_LIMITS = Object.freeze({ perPerson: 5, perPersonMinutes: 10, perBotHour: 30, perOwnerDay: 100, waiting: 5, text: 2000 });
 
 /** The one way in for a message to a bot's own app on one service. The limits count all of an owner's bots and both services together. */

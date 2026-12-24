@@ -291,6 +291,11 @@ test('joining in unasked: its own rules and the channel as JSON, the same call w
   assert.deepEqual([after('--tools'), after('--setting-sources'), after('--max-turns')], ['', '', '1']);
   assert.match(after('--system-prompt'), /nobody asked you anything[^]*stay quiet[^]*# You are Scout/);
   assert.match(after('--system-prompt'), /Join in when somebody asks the room something, or when the group is just chatting[^]*Stay quiet about private matters, in arguments, and when a message is meant for one particular person/);
+  const rules = (joinsLevel) => { const a = guestArgv({ bot: { name: 'scout', joinsLevel }, joining: true }); return a[a.indexOf('--system-prompt') + 1]; };
+  assert.match(rules('quiet'), /a quiet one\. Join in only when somebody asks[^]*Stay quiet about private matters/);
+  assert.match(rules('chatty'), /a talkative one\. Join in readily[^]*Stay quiet about private matters/);
+  for (const other of [undefined, 'normal', 'loud']) assert.equal(rules(other), rules('normal'));
+  assert.equal(new Set(['quiet', 'normal', 'chatty'].map(rules)).size, 3);
   for (const reply of ['PASS', ' **PASS**.', 'PASS: they are only chatting', 'Nothing to add here. PASS']) {
     const quiet = await setup({ onRun: async () => ({ stdout: ANSWER.replace(' hi there ', reply) }) });
     assert.deepEqual(await quiet.ask({ chat }), { ok: false, reason: 'quiet' }, reply);

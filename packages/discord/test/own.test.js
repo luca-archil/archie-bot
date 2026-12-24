@@ -397,6 +397,46 @@ test('own app: listening in gives the last messages when a person spoke last, wi
   assert.ok(!fake.calls.some(([, path]) => path.includes('/messages')), 'nothing is read with Message Content off');
 });
 
+test('own app: words changed or deleted since are not joined in on, and new ones from people are fine', async () => {
+  const { fake, d, at } = reader();
+  const chat = [said(10, '2', 'which port?'), said(11, '3', 'no idea'), said(60, '2', 'anyone?')];
+  fake.history.set('300', chat);
+  const { ready } = await d.listenIn(at('50'));
+  const more = Array.from({ length: 30 }, (_, i) => said(61 + i, '4', 'more'));
+  fake.history.set('300', [...chat, ...more]);
+  await ready();
+  for (const [i, m] of chat.entries()) {
+    fake.history.set('300', chat.with(i, { ...m, content: 'changed' }));
+    await assert.rejects(ready(), /nothing to join in on/, `message ${i} was changed`);
+    fake.history.set('300', [...chat.toSpliced(i, 1), ...more]);
+    await assert.rejects(ready(), /nothing to join in on/, `message ${i} was deleted`);
+  }
+  fake.history.set('300', chat);
+  await ready();
+});
+
+test('own app: once joining in is switched off nothing more is asked of Discord, also not by the last check or a retry', async () => {
+  const { fake, d, at } = reader();
+  let left = Infinity;
+  const check = async () => { if (left-- <= 0) throw Object.assign(new Error('switched off'), { refused: true }); };
+  const o = { check, last: check };
+  fake.history.set('300', [said(60, '2', 'anyone?')]);
+  const heard = await d.listenIn(at('50'), o);
+  await heard.ready();
+  left = 0;
+  fake.calls.length = 0;
+  await assert.rejects(heard.ready(), /switched off/);
+  await assert.rejects(d.reply(heard.to, 'late', { last: heard.ready }), /switched off/);
+  assert.deepEqual([fake.calls, fake.messages], [[], []]);
+  for (const from of [() => d.listenIn(at('50'), o), heard.ready]) {
+    left = 1; // the one before the first try
+    fake.slowDown(1);
+    fake.calls.length = 0;
+    await assert.rejects(from(), /switched off/);
+    assert.equal(fake.calls.length, 1, 'the one that was told to wait, and not again');
+  }
+});
+
 test('own app: a line in small letters under a reply always fits, and pings nobody', async () => {
   const { fake, d, at } = reader();
   for (const text of ['hi @everyone', 'x'.repeat(3000), '](' .repeat(900)]) {
