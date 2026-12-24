@@ -14,7 +14,7 @@ function element() {
     append(...kids) { this.children.push(...kids); },
     appendChild(kid) { this.children.push(kid); kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; return kid; },
     replaceChildren(...kids) { this.children = kids; },
-    insertBefore(kid) { this.children.push(kid); return kid; }, prepend() {}, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, scrollIntoView() {}, getClientRects: () => [1],
+    insertBefore(kid, next) { const at = this.children.indexOf(next); this.children.splice(at < 0 ? this.children.length : at, 0, kid); return kid; }, prepend() {}, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, scrollIntoView() {}, getClientRects: () => [1],
     contains: () => false, querySelector: () => element(), querySelectorAll: () => [],
   };
 }
@@ -724,6 +724,19 @@ test('a bot joins in on its own only after the owner presses for it, and the car
   assert.ok(button('Let others talk to it'), 'the other switch is still off');
   await button('Stop letting it join in').onclick();
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', version: 7, permission: 'joins', on })));
+});
+
+test('the form for a bot’s name and personality opens where its button was, not under the rest of the card', async () => {
+  const state = () => { const s = stateOf('Sam'); s.body.bots = [{ name: 'owl', job: 'x', ready: true }]; return s; };
+  const page = await open({ state });
+  await settle();
+  const card = page.$('bots').children[0];
+  const at = card.children.findIndex((el) => el.textContent === 'Edit name, look and personality');
+  const after = card.children[at + 1];
+  assert.ok(at > 0 && after);
+  card.children[at].onclick({ target: card.children[at] });
+  assert.equal(card.children[at].className, 'persona');
+  assert.equal(card.children[at + 1], after, 'the button is gone and the rest follows the form');
 });
 
 test('a card says why its bot has been quiet, when its owner asks', async () => {
