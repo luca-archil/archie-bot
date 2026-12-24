@@ -497,6 +497,29 @@ test('own app: nothing to join in on after a bot, a mention of one, no words, so
   assert.equal(await surface.listenIn(at(asks)), null, 'who may be a bot is left alone');
 });
 
+test('own app: once joining in is switched off nothing more is read, also not by the last check or a retry', async (t) => {
+  const { slack, surface, say, at } = await listening(t);
+  let left = Infinity;
+  const check = async () => { if (left-- <= 0) throw Object.assign(new Error('switched off'), { refused: true }); };
+  const o = { check, last: check };
+  const m = say('hello?');
+  const heard = await surface.listenIn(at(m), o);
+  await heard.ready();
+  left = 0;
+  slack.calls.length = 0;
+  await assert.rejects(heard.ready());
+  await assert.rejects(surface.reply(heard.to, 'late', { last: heard.ready, small: 'x' }));
+  assert.deepEqual([slack.calls, slack.messages], [[], []], 'Slack is asked nothing');
+  for (const from of [() => surface.listenIn(at(m), o), () => heard.ready().then(() => 'ready')]) {
+    left = 2; // those before the first try
+    slack.slowDown(1);
+    slack.calls.length = 0;
+    assert.equal(await from().catch(() => null), null);
+    assert.ok(!slack.calls.some(([x]) => x.startsWith('conversations.') && x !== 'conversations.info'), 'not read after it was told to wait');
+    slack.slowDown(0);
+  }
+});
+
 test('own app: a bot spoke, the message is gone, or the channel may no longer be read since: it isn\'t said', async (t) => {
   let on = true;
   const { slack, surface, say, at, state } = await listening(t, { channels: async () => on });

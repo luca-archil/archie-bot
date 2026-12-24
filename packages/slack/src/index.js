@@ -298,7 +298,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
    * the very last message is a person's, with words, mentions no bot and has no answer of this bot under it: so the bot never answers a bot,
    * never speaks twice in a row, and leaves a question to somebody else alone.
    * @returns {Promise<{ chat: { from?: string, bot?: string, you?: true, text: string }[], to: object, ready: () => Promise<void> }|null>}
-   *   to: the same place, in the thread of that last message. ready: asked right before Claude gets the words and before every try to answer them.
+   *   to: the same place, in the thread of that last message. ready: asked right before Claude gets the words and before every try to answer them. It asks o's checks too, before each of its requests.
    *   Throws when channels are switched off or the app can't read that very place any more, when a bot has spoken there since, or when any of the words
    *   were changed or deleted since.
    */
@@ -343,7 +343,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     }
     return { chat, to: { ...to, threadId: last.thread_ts ?? last.ts, react: { channelId, messageId: last.ts } },
       ready: async () => {
-        const since = await read(undefined, 100); // more than before, so that new messages don't push out those it was given
+        const since = await read(o, 100); // with the caller's checks, as the first time; more than before, so that new messages don't push out those it was given
         const i = since.findIndex((m) => m.ts === last.ts);
         const texts = new Map(since.map((m) => [m.ts, m.text]));
         if (i < 0 || since.slice(0, i + 1).some(over) || used.some((m) => texts.get(m.ts) !== m.text)) throw Object.assign(new Error('nothing to join in on any more'), { refused: true });
