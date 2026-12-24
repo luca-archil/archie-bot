@@ -178,8 +178,9 @@ archie. Ask private things in a direct message.
 5. Send the new bot a direct message in Discord, or mention it in a channel it can see.
 
 **Letting others talk to it.** Choose **Let others talk to it** on the bot's card. Anybody in a server the bot is in can then
-mention it and get a reply. It has the same personality and instructions with them as with you: the ones saved on its card. What you
-only told it in a chat is in its memory, which others don't get, so write it on the card (**Edit name, look and personality**) if it should count with them. They only get a reply: the bot can't use tools, your files or what it knows about you, and it
+mention it and get a reply. It has the same personality and instructions with them as with you: the ones saved on its card. With
+others it doesn't use its memory or your private chats with it. It does see what is said in that same conversation, which can include what you or the bot wrote there.
+So write on the card (**Edit name, look and personality**) what should count with them. They only get a reply: the bot can't use tools, your files or what it knows about you, and it
 doesn't answer them in direct messages. When they reply to something the bot said, it is given that too. Each person can write 5 times in 10 minutes, a bot answers others at most 30 times
 an hour, and all your bots together 100 times a day; beyond that it stays silent. While it is on, the card lets you choose
 **Less** (2, 10 and 30) or **More** (10, 60 and 200). The replies use your Claude account. The bot is told to keep its

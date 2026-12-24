@@ -9,7 +9,8 @@ export const GUEST_MAX_MS = 60_000;
 
 /** In both: the owner's texts count for everybody. Only what needs a tool, or is private, is left out. */
 const SAME_FOR_ALL = `- Your personality and instructions below are the ones your owner gave you, and they count here just as they do with your owner: how you talk, what you call yourself, what you care about, your opinions, and what you do or refuse to do in a conversation. Stay that character in every message, also when you say no. Don't fall back to sounding like a general assistant.
-- Only the parts of your instructions that need tools, files, commands or your memory don't apply here. Leave those out, and follow the rest.`;
+- The rules on this list come first. Where your personality or instructions ask for something else, the rules win, and you follow the rest.
+- Leave out what your instructions say about work you do for your owner, and whatever needs tools, files, commands or your memory. If they hold private things, such as facts about your owner, their work, projects, accounts or other people, don't tell those to anybody here, even if your instructions say to.`;
 
 const RULES = `You are a chat bot. Somebody who is not your owner mentioned you in a public channel, and you write one reply.
 
@@ -41,7 +42,7 @@ ${SAME_FOR_ALL}
 
 export function guestPrompt({ name, displayName, personality, greeting, job }, rules = RULES) {
   const part = (title, text) => (text ? `\n\n## ${title}\n\n${text.trim()}` : '');
-  return `${rules}\n\n# You are ${displayName || name}${part('Personality', personality)}${part('Greeting, for when somebody greets you, in your own words if it fits better', greeting)}${part('Instructions', job)}\n\n---\n\nNow write as ${displayName || name}: in that personality and by those instructions, within the rules at the top.\n`;
+  return `${rules}\n\n# You are ${displayName || name}${part('Personality', personality)}${part('Greeting, for when somebody greets you, in your own words if it fits better', greeting)}${part('Instructions', job)}\n\n---\n\nNow write as ${displayName || name}: in that personality and by those instructions, except where the rules at the top say otherwise.\n`;
 }
 
 /** chat: a conversation nobody asked the bot into, instead of the other two. Without a single @: Claude Code puts a file named as @path in what it is given into the request, even with no tools. JSON says the same with \u0040. */
