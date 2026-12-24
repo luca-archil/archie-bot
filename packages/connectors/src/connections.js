@@ -107,8 +107,18 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     allowed: async () => { await may?.(); return (await db.query('SELECT 1 FROM connection_secrets WHERE ref = $1 AND NOT closed', [ref])).rows.length > 0; },
   });
 
+  const renewing = new Map(); // secret_ref -> the renewal under way: a sign-in service may take a refresh token only once
   /** A token that lasts the coming run, or null if the person has to sign in again. */
-  async function access(row, refresh = true) {
+  function access(row, refresh = true) {
+    if (!refresh) return stored(row, false);
+    let p = renewing.get(row.secret_ref);
+    if (!p) {
+      p = stored(row, true).finally(() => renewing.delete(row.secret_ref));
+      renewing.set(row.secret_ref, p);
+    }
+    return p;
+  }
+  async function stored(row, refresh) {
     const sealed = await vault?.get(row.secret_ref);
     if (!sealed) return null;
     const secret = JSON.parse(sealed);

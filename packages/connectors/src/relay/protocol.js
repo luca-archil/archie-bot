@@ -123,6 +123,18 @@ export function readRequest(text) {
   return { id, method: m.method, params };
 }
 
+/**
+ * What a tool sent, with the key it was sent taken out wherever it repeats it: the bot must not see it, and nothing after us knows
+ * it to look for it. Only the key as it is; a tool that encodes it first is not caught.
+ */
+export function withoutKey(value, key) {
+  if (!key) return value;
+  if (typeof value === 'string') return value.replaceAll(key, '[key]');
+  if (Array.isArray(value)) return value.map((v) => withoutKey(v, key));
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k.replaceAll(key, '[key]'), withoutKey(v, key)]));
+}
+
 /** What a tool answered, if it is the answer to the request: a result or an error for this id, nothing that asks us anything. */
 export function readAnswer(message, id) {
   if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0' || 'method' in message || message.id !== id) return null;

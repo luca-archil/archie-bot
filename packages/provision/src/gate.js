@@ -39,3 +39,17 @@ export function gateVerdict({ exitCode, evidence, nonce }) {
   }
   return { passed: why.length === 0, why };
 }
+
+/** What bin/check-tools must show, each true. control: that user could read the same made-up grant in a program that is not closed. */
+export const TOOLS_CHECKS = Object.freeze(['isolated', 'mounted', 'sent', 'slowCall', 'control', 'grantHidden', 'memoryClosed', 'gone']);
+/** @param {{ exitCode: number|null, evidence: string, nonce: string }} o  evidence: what check-tools printed */
+export function toolsVerdict({ exitCode, evidence, nonce }) {
+  const why = [];
+  if (exitCode !== 0) why.push(`check-tools exited ${exitCode}`);
+  let e = null;
+  try { e = JSON.parse(evidence); } catch { /* reported below */ }
+  if (!e || typeof e !== 'object') return { passed: false, why: [...why, 'no evidence that check-tools ran to its end'] };
+  if (e.nonce !== nonce) why.push('the evidence of check-tools is from another run');
+  for (const c of TOOLS_CHECKS) if (e.checks?.[c] !== true) why.push(`tools: ${c} was not shown`);
+  return { passed: why.length === 0, why };
+}

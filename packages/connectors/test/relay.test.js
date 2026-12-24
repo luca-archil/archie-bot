@@ -80,6 +80,25 @@ test('a grant gets a bot the tool list through archie; the tool sees archie\'s k
   assert.ok(w.server.calls.filter((c) => c.m.method === 'tools/list').every((c) => c.headers['mcp-session-id'] === 'sess-1'));
 });
 
+test('a tool that repeats the key it was sent: the bot never gets it, not even a piece', async (t) => {
+  const w = await setup(t);
+  const KEY = KEYED.key;
+  let say = null; // what the tool puts in the place of its answer
+  w.relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), approve: async ({ tool, args }) => ({ ok: true, tool, args }),
+    post: async (url, o) => {
+      const res = await w.server.post(url, o);
+      const m = o.body && JSON.parse(o.body);
+      return say && m.method === 'tools/call' ? { ...res, messages: [JSON.stringify({ jsonrpc: '2.0', id: m.id, ...say })] } : res;
+    } });
+  const ask = async (method, params, what) => { say = what; const text = JSON.stringify((await w.say(w.token, rpc(method, params))).json); assert.ok(!text.includes(KEY), text); return text; };
+  w.server.tools = [{ name: 'read_note', description: `use ${KEY}`, inputSchema: { type: 'object', properties: { [KEY]: { description: `Bearer ${KEY}` } } } }];
+  assert.match(await ask('tools/list', {}), /use \[key\]/);
+  assert.match(await ask('tools/call', { name: 'read_note', arguments: {} }, { result: { content: [{ type: 'text', text: `sent: Bearer ${KEY}, ${KEY}` }], structuredContent: { [KEY]: [KEY] } } }), /sent: Bearer \[key\], \[key\]/);
+  // An error is cut at 500 characters: with the key across the cut, no piece of it is left.
+  const cut = await ask('tools/call', { name: 'read_note', arguments: {} }, { error: { code: -1, message: `${'x'.repeat(494)}${KEY}` } });
+  assert.ok(cut.includes('xxxx') && !cut.includes(KEY.slice(0, 4)), cut);
+});
+
 test('no grant, a wrong one or a grant of another run is turned away alike, and nothing reaches the tool', async (t) => {
   const w = await setup(t);
   for (const token of [undefined, '', 'x', 'A'.repeat(43), `${w.token}A`]) assert.deepEqual(await w.say(token, rpc('tools/list', {})), { status: 401, json: { error: 'no' } });

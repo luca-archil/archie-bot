@@ -264,4 +264,16 @@ if (!missing(cut).length) {
     assert.deepEqual(await filesWith(`${w.base}/disks`, [LINEAR.key]), []);
     assert.ok(!w.log.includes(LINEAR.key));
   });
+
+  scenario('RL15 a tool that answers with the very key it was sent: the bot, the chat and what is kept only have [key]', { needs: cut }, async () => {
+    const from = w.slack.calls.length;
+    const said = w.say(SAM, 'notes use your linear to say mykey', /^it is \[key\]$/);
+    await card(from);
+    await w.press(SAM, R.allow);
+    await said;
+    assert.equal(w.providers.tool.calls.at(-1).key, LINEAR.key, 'the tool did have it to repeat');
+    assert.ok(!JSON.stringify(w.slack.calls.slice(from)).includes(LINEAR.key));
+    assert.deepEqual(await filesWith(`${w.base}/disks`, [LINEAR.key]), []);
+    assert.ok(!w.log.includes(LINEAR.key));
+  });
 }

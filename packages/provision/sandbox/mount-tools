@@ -5,16 +5,19 @@
 // No keys here: Archil adds them to the requests on their way out.
 // With "grants":true the tools are at archie's relay, and standard input has {"<tool>":"<this run's grant>"}. A grant goes only
 // into the environment of the mcpfs that uses it, and that program's memory and environment are closed to the user it runs as
-// (it may be run but not read: Dockerfile), so no bot can take it from there. It is never written down.
+// (it may be run but not read: Dockerfile), so no bot can take it from there. That is tried with a made-up grant first, every
+// time: if it doesn't hold here, no process is given a real one. It is never written down.
 // mount-tools '{"drop":"<bot id>"}' takes one bot's away: its run is over.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, chownSync, mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = '/mcp';
 const STATE = '/run/archie-tools.json'; // root's: folder -> { url }
-const USER = { uid: 1001, gid: 1001 };  // archie (Dockerfile)
+export const USER = { uid: 1001, gid: 1001 };  // archie (Dockerfile)
 const WAIT_MS = 15_000;
 const BOT = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
@@ -42,12 +45,12 @@ export function plan({ bot, bots, grants, drop }, { mounts, served = [], state, 
   };
 }
 
-const mounted = () => [...new Set(readFileSync('/proc/mounts', 'utf8').split('\n').map((l) => l.split(' ')[1]).filter((d) => d?.startsWith(`${ROOT}/`)))];
+export const mounted = () => [...new Set(readFileSync('/proc/mounts', 'utf8').split('\n').map((l) => l.split(' ')[1]).filter((d) => d?.startsWith(`${ROOT}/`)))];
 /**
  * The mcpfs processes and their folders. Asked of the system: what we wrote down may be missing or out of date, and a
  * folder can be unmounted while its process is still connected (umount -l, and then we were stopped).
  */
-const processes = () => readdirSync('/proc').filter((pid) => /^\d+$/.test(pid)).flatMap((pid) => {
+export const processes = () => readdirSync('/proc').filter((pid) => /^\d+$/.test(pid)).flatMap((pid) => {
   let argv;
   try { argv = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0'); } catch { return []; } // over meanwhile
   const dir = path.basename(argv[0]) === 'mcpfs-fusefs' && argv.find((a) => a.startsWith(`${ROOT}/`));
@@ -56,6 +59,35 @@ const processes = () => readdirSync('/proc').filter((pid) => /^\d+$/.test(pid)).
 const closed = (pid) => { try { return statSync(`/proc/${pid}/environ`).uid === 0; } catch { return false; } };
 const serving = (dir) => processes().filter((p) => p.dir === dir).map((p) => p.pid);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Start the mcpfs of one tool. */
+export function start(url, dir, grant, { command = 'mcpfs-fusefs', user = USER } = {}) {
+  return spawn(command, ['mount', url, dir], { ...user, cwd: '/', detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: '/tmp', ...(grant ? { MCPFS_BEARER_TOKEN: grant } : {}) } });
+}
+
+/**
+ * Is what we give mcpfs really out of reach of the user it runs as, here and now? Tried with a made-up grant, on the same
+ * program, kept waiting by an address that never answers. Anything unclear is a no.
+ */
+export async function isolated(o = {}) {
+  const quiet = createServer();
+  const dir = mkdtempSync(path.join(tmpdir(), 'archie-check-'));
+  let p;
+  try {
+    await new Promise((resolve, reject) => { quiet.once('error', reject).listen(0, '127.0.0.1', resolve); });
+    p = start(`http://127.0.0.1:${quiet.address().port}/`, dir, 'made-up'.padEnd(43, '-'), o);
+    await new Promise((resolve, reject) => { p.once('spawn', resolve).once('error', reject); });
+    const opens = (file) => spawnSync('sh', ['-c', `: < /proc/${p.pid}/${file}`], { ...(o.user ?? USER), stdio: 'ignore' }).status === 0;
+    const running = () => { try { return readFileSync(`/proc/${p.pid}/cmdline`).length > 0; } catch { return false; } }; // a dead one has nothing to open
+    // The control: a file of that process anyone may open. If even that fails, the others failing says nothing.
+    return closed(p.pid) && opens('cmdline') && !opens('environ') && !opens('mem') && running();
+  } catch { return false; } finally {
+    p?.on('error', () => {});
+    p?.kill('SIGKILL');
+    quiet.close();
+    try { rmdirSync(dir); } catch { /* left empty */ }
+  }
+}
 
 async function main() {
   const input = JSON.parse(process.argv[2]);
@@ -81,18 +113,18 @@ async function main() {
   if (add.length) chmodSync('/dev/fuse', 0o666); // root's only, in a fresh sandbox
   if (input.drop) try { rmdirSync(`${ROOT}/${input.drop}`); } catch { /* not there */ }
   const failed = [];
+  const safe = !grants || !add.length || await isolated(); // before any process is given a grant
   await Promise.all(add.map(async ({ dir, name, url }) => {
     const grant = grants && Object.hasOwn(grants, name) ? grants[name] : null;
-    if (grants && !grant) { failed.push(name); return; }
+    if (!safe || (grants && !grant)) { failed.push(name); return; }
     mkdirSync(dir, { recursive: true });
     chownSync(dir, USER.uid, USER.gid);
-    const p = spawn('mcpfs-fusefs', ['mount', url, dir], { ...USER, cwd: '/', detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: '/tmp', ...(grant ? { MCPFS_BEARER_TOKEN: grant } : {}) } });
+    const p = start(url, dir, grant);
     let over = false;
     p.on('error', () => { over = true; });
     p.on('exit', () => { over = true; });
     p.unref();
-    // Closed to its own user, or it doesn't get to run: the system gives root the files of a program that can't be read.
-    if (grant && p.pid && !closed(p.pid)) { over = true; }
+    if (grant && p.pid && !closed(p.pid)) over = true; // and this very one: the system gives root the files of a program that can't be read
     for (let t = 0; t < WAIT_MS && !over && !mounted().includes(dir); t += 100) await sleep(100);
     if (!over && mounted().includes(dir)) { state[dir] = { url }; return; }
     failed.push(name);

@@ -1,13 +1,15 @@
 // A person's outside tools in their sandbox, against the fake Archil, with the real @archie/connectors and a fake tool.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
 import { createConnections } from '../../connectors/src/index.js';
 import { fakeTool } from '../../connectors/test/fake-tool.js';
 import { createMemoryStore, createProvisioner, DEFAULT_NETWORK, IMAGES_WITHOUT_RELAY, MachineLimitError, networkWithTools } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
-import { plan } from '../sandbox/mount-tools';
+import { isolated, plan } from '../sandbox/mount-tools';
+import { standIn } from '../sandbox/check-tools';
 
 const back = { redirectUri: 'https://archie.test/tools/back' };
 const event = { kind: 'message', text: 'hi' };
@@ -485,4 +487,37 @@ test('mount-tools with grants: this bot\'s are always mounted anew, and dropping
   assert.deepEqual(go({ bot: null, bots: { [a]: x, [b]: x } }), [[], []], 'a change made while they run leaves both');
   assert.deepEqual(go({ drop: a }), [[ax], []]);
   assert.throws(() => go({ drop: '..' }), /bad/);
+});
+
+// The real kernel, with a small program in the place of mcpfs. Not on every disk: the system closes only what sits on a normal one.
+const shm = existsSync('/dev/shm') && process.getuid() !== 0;
+test('before any grant is given out, a made-up one shows whether it would be out of reach', { skip: !shm }, async () => {
+  const dir = mkdtempSync('/dev/shm/archie-test-');
+  try {
+    const user = { uid: process.getuid(), gid: process.getgid() };
+    const command = `${dir}/tool`;
+    copyFileSync('/usr/bin/yes', command); // a real program (a script would have to be readable) that goes on whatever it is asked
+    chmodSync(command, 0o111);
+    assert.equal(await isolated({ command, user }), true, 'may be run, not read');
+    chmodSync(command, 0o755);
+    assert.equal(await isolated({ command, user }), false, 'readable: open');
+    assert.equal(await isolated({ command: `${dir}/none`, user }), false, 'not there');
+    const short = `${dir}/short`;
+    copyFileSync('/bin/true', short);
+    chmodSync(short, 0o111);
+    assert.equal(await isolated({ command: short, user }), false, 'over at once: nothing was shown');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the gate\'s stand-in tool speaks MCP, takes its time and keeps the key it was sent', async () => {
+  const tool = await standIn({ slowMs: 50 });
+  try {
+    const ask = (method, params, id) => fetch(tool.url, { method: 'POST', headers: { authorization: 'Bearer made-up' }, body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) });
+    assert.equal((await (await ask('initialize', {}, 1)).json()).result.serverInfo.name, 'stand-in');
+    assert.equal((await ask('notifications/initialized')).status, 202);
+    assert.deepEqual((await (await ask('tools/list', {}, 2)).json()).result.tools.map((x) => x.name), ['echo']);
+    assert.equal((await (await ask('tools/call', { name: 'echo', arguments: { text: 'n' } }, 3)).json()).result.content[0].text, 'heard n');
+    assert.equal((await (await ask('server/discover', {}, 4)).json()).error.code, -32601);
+    assert.ok(tool.heard.length === 5 && tool.heard.every((h) => h === 'Bearer made-up'));
+  } finally { tool.close(); }
 });

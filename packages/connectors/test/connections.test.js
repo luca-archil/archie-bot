@@ -412,6 +412,21 @@ test('asking for a key without a refresh never signs in again, even when the tok
   assert.ok(w.tool.calls.length > calls);
 });
 
+test('two at once who find the token about to end renew it once, and both get the new one', async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, NOTES, back);
+  await w.signIn();
+  const row = async () => (await w.db.query('SELECT * FROM connections WHERE user_id = $1 AND name = $2', [w.sam.id, NOTES.name])).rows[0];
+  w.time += 46 * 60_000;
+  const [a, b] = [await row(), await row()];
+  const n = w.tool.n;
+  assert.deepEqual(await Promise.all([w.c.key(a), w.c.key(b)]), ['access-2', 'access-2']);
+  assert.equal(w.tool.n, n + 1);
+  assert.equal((await row()).status, 'active');
+  w.time += 46 * 60_000;
+  assert.equal(await w.c.key(await row()), 'access-3', 'and the next time it renews again');
+});
+
 test('taken off or signed out at any point of connecting: nothing is switched on and no key stays; what they had is only replaced by someone who may', async (t) => {
   for (const by of ['open', 'claim']) {
     for (let n = 1; ; n++) {

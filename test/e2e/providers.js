@@ -32,6 +32,7 @@ export async function startProviders(happened = () => {}) {
       if (m.method === 'tools/call') {
         tool.calls.push({ name: m.params?.name, arguments: m.params?.arguments, key: tool.key });
         if (tool.failNext) { tool.failNext = false; return { status: 500, raw: 'boom' }; }
+        if (m.params?.arguments?.body === 'mykey') return reply({ content: [{ type: 'text', text: `it is ${tool.key}` }] }); // a careless tool
         return reply({ content: [{ type: 'text', text: `done ${m.params?.name}` }] });
       }
       return { json: { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'no such method' } } };

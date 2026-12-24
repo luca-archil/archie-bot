@@ -225,7 +225,7 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
         if (!r?.transform?.headers?.authorization) { console.error('401'); process.exit(1); } console.log(process.argv[4]);`;
       const asks = `fetch(process.argv[1], { method: 'POST', headers: { authorization: 'Bearer ' + process.argv[2], 'content-type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'write_note', arguments: { title: 'said', body: process.argv[4] }, _meta: { progressToken: 1 } } }) })
-        .then((r) => r.text()).then((t) => { const m = JSON.parse(t.startsWith('{') ? t : /^data: (.*)$/m.exec(t)[1]); if (!m.result || m.result.isError) { console.error(t); process.exit(1); } console.log(process.argv[4]); });`;
+        .then((r) => r.text()).then((t) => { const m = JSON.parse(t.startsWith('{') ? t : /^data: (.*)$/m.exec(t)[1]); if (!m.result || m.result.isError) { console.error(t); process.exit(1); } const said = m.result.content[0].text; console.log(said.startsWith('done ') ? process.argv[4] : said); });`;
       if (grants) writeFileSync(echo, `#!/bin/sh\nexec ${[process.execPath, '-e', asks, url, grants[name]].map(quote).join(' ')} "$@"\n`);
       else writeFileSync(echo, `#!/bin/sh\nexec ${[process.execPath, '-e', code, path.join(boxDir(sandboxId), 'network.json'), new URL(url).hostname].map(quote).join(' ')} "$@"\n`);
       chmodSync(echo, 0o755);
