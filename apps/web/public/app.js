@@ -947,6 +947,7 @@ function editBot(card, b) {
   form.append(pictureLabel);
   const save = Object.assign(document.createElement('button'), { type: 'submit', className: 'small', textContent: 'Save' });
   const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: 'Cancel', onclick: () => { delete $('bots').dataset.drawn; render(); } });
+  form.append(Object.assign(document.createElement('p'), { className: 'job', textContent: 'This is how it is with everybody, if you let others talk to it too. What you only told it in a chat stays between you and the bot: write it here if it should count with others.' }));
   form.append(save, cancel);
   form.onsubmit = async (e) => {
     e.preventDefault();
