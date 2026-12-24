@@ -69,6 +69,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
   if ([...(result?.copied ?? []), ...(result?.alreadyThere ?? [])].some(({ restorable }) => !restorable)) {
     console.error('A copy with "restorable": false was not vouched for by the start that took it. It is kept, but restore refuses it.');
   }
+  if (result?.notDeleted?.length) console.error('The release is live and recorded, but backups older than 7 days may still be there. The next update tries again.');
   if (result?.notCopied?.length) {
     console.error(`${action === 'update' ? 'The release is live and recorded, but its' : 'A'} database backup has no copy on the backups disk yet. Run copy-backups.`);
     process.exitCode = 1;

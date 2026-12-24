@@ -5,7 +5,7 @@
 //   ready    FOLDER                                      after the go, right before the update: looks again, and refuses if anything moved.
 //
 // NOTHING HERE CHANGES LIVE, with or without a go: the only thing it sends anywhere is the new release branch. The update stays archil-cli.js
-// with the fingerprint. A release deletes nothing either: a clean-up of old backups is a step of its own, with two sign-offs.
+// with the fingerprint. The update deletes the backups of releases that are older than 7 days (release-backups.js), and says so in its plan and in the question.
 //
 // SETTINGS: the private settings of the last release. FOLDER: this release's own private folder; its settings.json is that file with the new
 // image in it, as private as the first.
@@ -89,7 +89,7 @@ export function goQuestion({ release, check }) {
     '**Database and backups**', '',
     ...list([
       pending.length ? `Migrations ${pending.join(', ')}. archie takes a backup of the database first, and does not migrate without it.` : 'No migration, so archie takes no backup of its own at this start.',
-      'Deletes no backup of an earlier release. Only an earlier try of this same release can be replaced by a newer backup.',
+      'Afterwards it deletes the backups that releases made more than 7 days ago, and always keeps the newest one that can be restored.',
     ]), '',
     '**If it fails**', '', '- The release that is live now starts again. Migrations that were applied stay.', '',
     ...(foreign.length ? ['**Not in main**', '', `- Live also has changes of its own to ${foreign.join(', ')}. This release is built from main and drops them.`, ''] : []),
@@ -101,7 +101,7 @@ export function goQuestion({ release, check }) {
 const megabytes = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
 /**
  * For the runner: the backups that releases made, and by name the ones that are too old. It is no list to delete by: names, times and sizes
- * don't tell which backup restore takes (archil-maintenance.js, trust). prepare itself removes none.
+ * don't tell which backup restore takes (archil-maintenance.js, trust). The update looks at that itself (release-backups.js).
  */
 export function backupLines(releaseBackups) {
   const lines = [];
@@ -112,9 +112,9 @@ export function backupLines(releaseBackups) {
     lines.push(`Release backups on ${disk}: ${found.length}${found.length ? `, ${megabytes(found.reduce((sum, { bytes }) => sum + bytes, 0))}, the oldest from ${day(found[0])}` : ''}.`);
     const overdue = found.filter((one) => one.overdue);
     if (overdue.length) {
-      lines.push(`WARNING: ${overdue.length} of them ${overdue.length === 1 ? 'is' : 'are'} older than 7 days, and we tell people that backups are gone by then:`,
+      lines.push(`WARNING: ${overdue.length} of them ${overdue.length === 1 ? 'is' : 'are'} older than 7 days, and the update deletes them once a newer one can be restored:`,
         ...overdue.map((one) => `  ${one.name} (${day(one)}, ${megabytes(one.bytes)})`),
-        'This list can\'t tell which backups restore takes. Before a clean-up, with its two sign-offs, make sure that the newest one it takes stays.');
+        'One that is still here after the update needs a clean-up, with its two sign-offs. This list can\'t tell which backups restore takes: make sure that the newest one it takes stays.');
     }
   }
   return lines;

@@ -8,7 +8,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { leftAsideCommand, releaseBackupsCommand } from '../archil-guard.js';
 import { revision } from '../archil.js';
-import { checkLive, withAge } from '../daily-check.js';
+import { checkLive } from '../daily-check.js';
+import { withAge } from '../release-backups.js';
 import { backupLines, createDailyRelease, goQuestion, nextSettings, privateSettings } from '../daily-release.js';
 import { withReleaseSettings } from '../live-settings.js';
 import { preMigrationFolder, preMigrationMarkerKey } from '../pre-migration-backup.js';
@@ -81,12 +82,12 @@ test('a backup is overdue after 7 days, but never the newest whole one or the li
 test('the runner is told what there is, and by name what is too old, but not what to delete', () => {
   const lines = backupLines({ data: withAge([aged(name('1'), 30), aged(name('2'), 1)], { now: NOW }), backups: null }).join('\n');
   assert.match(lines, /live's data disk: 2, 3\.0 MB, the oldest from 2026-11-24\./);
-  assert.match(lines, new RegExp(`WARNING: 1 of them is older than 7 days.*\\n  ${name('1')} \\(2026-11-24, 1\\.5 MB\\)\\n.*two sign-offs, make sure that the newest one it takes stays`));
+  assert.match(lines, new RegExp(`WARNING: 1 of them is older than 7 days.*\\n  ${name('1')} \\(2026-11-24, 1\\.5 MB\\)\\n.*two sign-offs.*make sure that the newest one it takes stays`));
   assert.ok(!lines.includes(name('2')));
   assert.match(lines, /backups disk could not be listed/);
   // The older copy may be the only one that restore takes, and the newer one refused: the list can't tell, so it says so and advises nothing.
   const copies = backupLines({ data: [], backups: withAge([aged('2026-12-10T10-00-00-000Z', 14), aged('2026-12-11T10-00-00-000Z', 13)], { now: NOW }) }).join('\n');
-  assert.match(copies, /2026-12-10T10-00-00-000Z .*\nThis list can't tell which backups restore takes\./);
+  assert.match(copies, /2026-12-10T10-00-00-000Z .*\nOne that is still here after the update needs a clean-up.*This list can't tell which backups restore takes:/);
   assert.doesNotMatch(copies, /would remove|should remove/);
   assert.deepEqual(backupLines({ data: [], backups: [] }), ['Release backups on live\'s data disk: 0.', 'Release backups on the backups disk: 0.']);
 });
@@ -175,7 +176,7 @@ test('the question comes first and alone, and says that no earlier backup goes',
   const text = goQuestion({ release: { changes: ['One (#1)'], changed: [], foreign: ['web/x.js'] }, check: checkOf('c'.repeat(40), { pending: ['003'] }) });
   const [question, details] = text.split('\n---\n');
   assert.equal(question, 'OK to update the live archie to today\'s release, with 1 change and 1 database migration?');
-  for (const part of ['- One (#1)', 'Migrations 003', 'Deletes no backup of an earlier release', 'web/x.js', '5'.repeat(12)]) assert.ok(details.includes(part), part);
+  for (const part of ['- One (#1)', 'Migrations 003', 'deletes the backups that releases made more than 7 days ago', 'web/x.js', '5'.repeat(12)]) assert.ok(details.includes(part), part);
 });
 
 test('a stop names its reason and never an address or a path of the private files', async (t) => {

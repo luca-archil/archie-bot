@@ -14,6 +14,7 @@
 //
 // Those bounds count on the exec VM's clock agreeing with ours. So a write first asks a VM the time, every piece
 // says the time it started, and the write stops if any answer is more than MAX_SKEW_S off: well inside CLOCK_SLACK_S.
+import { asideName } from './release-backups.js';
 import { createHash, randomBytes } from 'node:crypto';
 
 /** Who owns our hosting disks' roots (archil.js makes them so) and so every file written on them. */
@@ -107,6 +108,59 @@ export function dropStageCommand({ owner, startBy, stage }) {
   return asOwner(owner, startBy, [`if [ -L '${stage}' ]; then no 'the staging folder is a link'; fi`, `rm -rf -- '${stage}'`]);
 }
 
+const ASK_CLOCK = 'echo "archie-clock $(date +%s)"'; // writes nothing
+/** The VM's time, from an answer that says it, must fall between our send and our receipt, give or take MAX_SKEW_S. */
+function clockOf(r, { sentAt, now, what }) {
+  const said = /^archie-clock (\d{1,12})$/m.exec(String(r?.stdout ?? ''));
+  if (!said) throw new Error(`${what}: the exec answer did not say its clock`);
+  const at = Number(said[1]) * 1000;
+  if (at < sentAt - (MAX_SKEW_S + 1) * 1000 || at > now() + MAX_SKEW_S * 1000) {
+    throw new Error(`${what}: the exec VM's clock is more than ${MAX_SKEW_S} s from ours, so its time bounds can't be trusted`);
+  }
+}
+
+const RELEASE_FOLDER = /^(pre-[a-f0-9]{16}|\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)$/;
+/**
+ * Deletes these release backups ({ name, at }: release-backups.js), as the owner, so a folder that archie's programs swap for a link leads to
+ * nothing that they couldn't delete themselves. inside: the folder on the data disk that they are in, where a start can write too. There each
+ * one is first moved aside, and goes only if its newest dump is still the one that was listed; if not, it is put back. The dumps go first, so
+ * one that was cut off holds none.
+ */
+export function dropBackupsCommand({ owner, startBy, inside, backups }) {
+  checkOwner(owner);
+  if (inside !== undefined && !FOLDER.test(inside)) throw new TypeError('bad folder');
+  if (!backups.length || !backups.every(({ name, at }) => typeof name === 'string' && RELEASE_FOLDER.test(name) && Number.isSafeInteger(at) && at >= 0)) throw new TypeError('bad backup');
+  const remove = (at) => `rm -rf -- '${at}/database.dump' '${at}/vault.json' '${at}/retry' '${at}'`;
+  const notLink = (name) => `if [ -L '${name}' ]; then no 'a backup is a link'; fi`;
+  if (!inside) return asOwner(owner, startBy, [...backups.flatMap(({ name }) => [notLink(name), remove(name)]), 'sync -f . 2>/dev/null || sync']);
+  return asOwner(owner, startBy, [
+    isFolder(inside, 'the backups folder'), `cd -P '${inside}'`,
+    'newest() { n=; for f in "$1/database.dump" "$1/retry/database.dump"; do if [ -f "$f" ]; then t=$(stat -c %Y "$f"); if [ -z "$n" ] || [ "$t" -gt "$n" ]; then n=$t; fi; fi; done; }',
+    ...backups.flatMap(({ name, at }) => {
+      const aside = asideName(name);
+      return [notLink(name), `if [ -e '${name}' ]; then`,
+        `if [ -e '${aside}' ] || [ -L '${aside}' ]; then no 'a leftover is in the way'; fi`,
+        `mv -T '${name}' '${aside}'`, `newest '${aside}'`,
+        `if [ -L '${aside}' ] || [ "$n" != '${Math.floor(at / 1000)}' ]; then mv -T '${aside}' '${name}'; no 'a backup changed'; fi`,
+        remove(aside), 'fi'];
+    }),
+    'sync -f . 2>/dev/null || sync',
+  ]);
+}
+
+/** One bounded command, behind the fence like a write. It says exactly what it deletes, so running late or twice does no more harm than once. */
+export async function dropBackups(exec, { owner, fence, inside, backups, now = Date.now }) {
+  if (typeof fence !== 'function') throw new TypeError('A deletion through exec needs a fence');
+  const what = 'deleting old backups';
+  const sentAt = now();
+  clockOf(await exec(ASK_CLOCK), { sentAt, now, what });
+  const startBy = Math.floor(now() / 1000) + START_WITHIN_S;
+  const command = dropBackupsCommand({ owner, startBy, inside, backups });
+  await fence((startBy + RUN_LIMIT_S + CLOCK_SLACK_S) * 1000);
+  const r = await exec(command);
+  if (r?.exitCode !== 0) throw new Error(`${what} exited ${r?.exitCode}: ${String(r?.stderr ?? '').slice(0, 300)}`);
+}
+
 /**
  * Writes value at key through exec(command) → { exitCode, stderr }. A failed piece stops the write and its staging
  * folder is removed if possible; the key is only ever replaced whole. If a piece got no clear answer (exec threw),
@@ -125,15 +179,7 @@ export async function writeDiskFile(exec, key, value, { owner, fence, mode = 0o6
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const count = Math.max(1, Math.ceil(bytes.length / CHUNK_BYTES));
   let unsureUntil = 0; // ms: by then no piece without a clear answer can still be running
-  // The VM's time, from an answer that says it, must fall between our send and our receipt, give or take MAX_SKEW_S.
-  const checkClock = (r, sentAt) => {
-    const said = /^archie-clock (\d{1,12})$/m.exec(String(r?.stdout ?? ''));
-    if (!said) throw new Error(`writing ${key}: the exec answer did not say its clock`);
-    const at = Number(said[1]) * 1000;
-    if (at < sentAt - (MAX_SKEW_S + 1) * 1000 || at > now() + MAX_SKEW_S * 1000) {
-      throw new Error(`writing ${key}: the exec VM's clock is more than ${MAX_SKEW_S} s from ours, so its time bounds can't be trusted`);
-    }
-  };
+  const checkClock = (r, sentAt) => clockOf(r, { sentAt, now, what: `writing ${key}` });
   const run = async (make) => {
     const startBy = Math.floor(now() / 1000) + START_WITHIN_S;
     const endsBy = (startBy + RUN_LIMIT_S + CLOCK_SLACK_S) * 1000;
@@ -149,7 +195,7 @@ export async function writeDiskFile(exec, key, value, { owner, fence, mode = 0o6
   };
   {
     const sentAt = now();
-    checkClock(await exec('echo "archie-clock $(date +%s)"'), sentAt); // writes nothing
+    checkClock(await exec(ASK_CLOCK), sentAt);
   }
   const waitOut = async () => { while (now() < unsureUntil) await sleep(Math.min(unsureUntil - now(), 10_000)); };
   try {

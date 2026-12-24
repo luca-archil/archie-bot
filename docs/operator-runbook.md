@@ -128,14 +128,14 @@ runs and is healthy, which
 migrations are pending, and the fingerprint of the update. It refuses when a failed update could leave archie down, and
 when a start that was cut off left a backup aside, which the next start could delete.
 
-A release deletes no backup of an earlier release: they all stay in `backups/` on the data disk, and so does what a start
-that was cut off left in `.pending-*`. Clearing them out is a step of its own, with two sign-offs from members other than
-the runner. `prepare` lists the backups that releases made, on the data disk and their copies on the backups disk, and names
+The update deletes the backups that releases made more than 7 days ago, without sign-offs
+([Old backups go by themselves](#old-backups-go-by-themselves)). `prepare` lists the backups that releases made, on the data disk and their copies on the backups disk, and names
 the ones older than 7 days: that is how long we tell people who delete their account that backups stay. It never names the
 newest whole one on a disk, nor the live release's folder on the data disk; its copy on the backups disk goes by age like the
 others. A folder counts as old once its newest dump is. The names are no list to delete by: a newer copy can be one that
-`restore` refuses (`BACKUP_UNVERIFIED`), and the list can't tell. Before a clean-up, make sure that the newest copy that
-`restore` takes stays. `prepare` only lists: it opens and deletes nothing. Archil's disks have no size limit on
+`restore` refuses (`BACKUP_UNVERIFIED`), and the list can't tell. What the update leaves needs a clean-up of its own, with two
+sign-offs from members other than the runner: make sure that the newest copy that `restore` takes stays. `prepare` only
+lists: it opens and deletes nothing. Archil's disks have no size limit on
 a paid plan, so free space is not what to watch.
 
 1. Read `go-question.md`. Add what the command cannot know: what is off until somebody switches it on, and what was never
@@ -206,7 +206,25 @@ migrations pending takes no backup, so it lists none.
   `restore` refuses it with `BACKUP_UNVERIFIED` before it makes anything. Getting data out of one needs an isolated place that holds no keys; there is no command for it.
 - `copy-backups` does the same for every image in the record: use it after an update that failed, and once for the
   backups from before updates copied them. It can be run again at any time: a copy that is there is checked, not written again.
-- Neither deletes anything or writes on the data disk. A copy that is there under the same name but is not the same is reported and left as it is.
+- Copying deletes nothing and writes nothing on the data disk. A copy that is there under the same name but is not the same is reported and left as it is.
+
+### Old backups go by themselves
+
+Luca's rule of Dec 24: archie may delete the backups that releases made once they are older than 7 days, without two
+sign-offs, and always keeps the newest one. It is the last step of an `update`, after the release is recorded and its own
+backup has its copy. If anything is in `notCopied`, it deletes nothing.
+
+- It first opens the copies on the backups disk, newest first, until it finds one that a release made and that `restore`
+  takes. That one stays, and only what is older than it is deleted, on either disk. If there is none, nothing is deleted.
+- A folder on the data disk goes only if each backup in it has a sealed copy that is older than 7 days too. Its copy goes after it.
+- These stay: the live release's folder and the newest whole one on the data disk, a backup that an update recorded and that
+  was never seen copied, any folder without a copy (`copy-backups` makes one for the recorded images), what a cut-off start
+  left in `.pending-*`, and a copy that does not prove, under the backup key, that a release made it. What `prepare` goes on naming
+  needs a clean-up with two sign-offs.
+- A folder is moved to a `.pending-*` name right before it is deleted, and put back if it is not the one that was listed.
+- The answer lists `deleted`, by disk, and `notDeleted`, with the reason (`BACKUP_EXPIRE`). The release stays either way and
+  the exit code stays 0. The next update tries again, and the next `prepare` names what is still there.
+- Without an update nothing is deleted, so a backup can get older than 7 days when no release comes.
 - The operator's computer holds each dump in memory while it copies it, up to 32 MiB for the sealed file (the dump itself a few bytes less); a larger one is listed in `notCopied`.
 - A backup in the older format (made by the operator itself, before images backed themselves up) with a vault file restores only where the settings hold ARCHIE_VAULT_KEY.
 - The vault file's own entries stay sealed with the vault key inside the copy. The Discord keys file (`discord-keys.json`) is not in any backup.
