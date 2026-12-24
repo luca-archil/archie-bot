@@ -10,7 +10,7 @@ import { leftAsideCommand, releaseBackupsCommand } from '../archil-guard.js';
 import { revision } from '../archil.js';
 import { checkLive } from '../daily-check.js';
 import { withAge } from '../release-backups.js';
-import { backupLines, createDailyRelease, goQuestion, nextSettings } from '../daily-release.js';
+import { backupLines, createDailyRelease, goQuestion, nextSettings, privateSettings } from '../daily-release.js';
 import { withReleaseSettings } from '../live-settings.js';
 import { preMigrationFolder, preMigrationMarkerKey } from '../pre-migration-backup.js';
 
@@ -275,11 +275,27 @@ test('prepare says every minute what it still waits for', async (t) => {
 test('prepare raises the settings revision for a change, and stops when there is nothing to release', async (t) => {
   const f = await daily(t);
   await assert.rejects(f.prepare(), /Nothing to release/);
+  // The private settings repeat it, and hold secrets beside it.
+  const own = { ...JSON.parse(await readFile(f.settings, 'utf8')), env: { ARCHIE_DB_POOL_MAX: '10', SLACK_BOT_TOKEN: 'fake-token' } };
+  await writeFile(f.settings, JSON.stringify(own));
   await f.prepare('ARCHIE_DB_POOL_MAX=12');
   const { commit } = JSON.parse(await f.file('release.json'));
   const settings = JSON.parse(f.git(f.runner, 'show', `${commit}:deploy/live-settings.json`));
   assert.deepEqual([settings.revision, settings.env.ARCHIE_DB_POOL_MAX], [2, '12']);
   assert.match(await f.file('go-question.md'), /ARCHIE_DB_POOL_MAX: from 10 to 12/);
+  assert.deepEqual(JSON.parse(await f.file('settings.json')), { ...own, source: f.digest(commit), env: { ...own.env, ARCHIE_DB_POOL_MAX: '12' } });
+  assert.deepEqual(JSON.parse(await readFile(f.settings, 'utf8')), own, 'the runner\'s own file stays');
+});
+
+test('only what --set changed is changed in the private settings, and only from the live value: any other difference is still refused', () => {
+  const live = { version: 1, revision: 1, env: { ...example.env, ARCHIE_DB_POOL_MAX: '10' } };
+  const { settings: next, changed } = nextSettings(live, ['ARCHIE_DB_POOL_MAX=12']);
+  const prepared = (env) => privateSettings({ mode: 'live', source: 'old', env }, 'new', changed);
+  const fits = (cfg) => withReleaseSettings(cfg, JSON.stringify(next)).env.ARCHIE_DB_POOL_MAX;
+  assert.equal(fits(prepared({ ARCHIE_DB_POOL_MAX: '10', OTHER: 'x' })), '12');
+  assert.deepEqual(prepared({ OTHER: 'x' }), { mode: 'live', source: 'new', env: { OTHER: 'x' } }, 'nothing is added');
+  for (const env of [{ ARCHIE_DB_POOL_MAX: '11' }, { ARCHIE_DB_POOL_MAX: '10', ARCHIE_OWN_APPS: 'neither' }]) assert.throws(() => fits(prepared(env)), { reason: 'RELEASE_SETTINGS_MISMATCH' });
+  assert.deepEqual(privateSettings({ source: 'old' }, 'new', changed), { source: 'new' });
 });
 
 test('prepare does not guess which release is live', async (t) => {

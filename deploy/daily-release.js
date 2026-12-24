@@ -62,6 +62,15 @@ export function nextSettings(live, changes) {
   return { settings: next, changed };
 }
 
+/**
+ * The private settings of this release: the last ones with the new image. They can repeat a release setting (live-settings.js,
+ * withReleaseSettings), so one that --set changed is changed there too, if it was the live value. Any other difference stays, to be refused.
+ */
+export function privateSettings(settings, source, changed) {
+  const repeated = changed.filter(({ name, from, to }) => from !== null && to !== null && settings.env?.[name] === from);
+  return { ...settings, source, ...(repeated.length ? { env: { ...settings.env, ...Object.fromEntries(repeated.map(({ name, to }) => [name, to])) } } : {}) };
+}
+
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const titled = (value) => (value === null ? 'not there' : value === '' ? 'empty' : value);
 
@@ -258,9 +267,9 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
       const source = await imageOf(release.repository, release.commit, fetchImpl);
       if (!source) throw new ReleaseStop('The checks passed, but the registry has no image of the release commit');
 
-      // Everything in the private settings stays as it was; only the image is another.
+      // Everything in the private settings stays as it was, but for the image and what --set changed.
       await privateFolder(folder); // still outside every checkout, now that there is one more
-      await save(join(folder, 'settings.json'), json({ ...settings, source }));
+      await save(join(folder, 'settings.json'), json(privateSettings(settings, source, release.changed)));
       const check = await look(folder, release);
       const earlier = await read(join(folder, 'check.json'));
       const other = earlier !== null && agreed(JSON.parse(earlier)) !== agreed(check);

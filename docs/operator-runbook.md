@@ -117,11 +117,14 @@ node --use-system-ca deploy/daily-release.js prepare SETTINGS RECORD FOLDER [--s
 SETTINGS are the private settings of the last release, RECORD the live record, and FOLDER a new private folder for this
 release, both outside any checkout. Run it from a checkout of main with its packages installed. It takes as long as CI
 does; if it stops, run the same command again and it goes on with the same release. `--set` changes a release setting and
-raises the file's revision.
+raises the file's revision. If SETTINGS repeat that setting with the live value (the sandbox image ids, for instance), the
+new `settings.json` gets the new value too; your own file is not changed. Any other difference, also
+for a setting that live does not have yet, still stops with `RELEASE_SETTINGS_MISMATCH`: change SETTINGS yourself.
 
 It makes the release branch from main with the live release settings, waits until `test`, `e2e`, `image` and `publish`
 have passed on that commit, takes the image's digest from the registry, and writes `settings.json` with only the image
-changed (it holds keys: keep the folder private). Then it reads live: that the recorded image runs and is healthy, which
+and such repeated settings changed (it holds keys: keep the folder private). Then it reads live: that the recorded image
+runs and is healthy, which
 migrations are pending, and the fingerprint of the update. It refuses when a failed update could leave archie down, and
 when a start that was cut off left a backup aside, which the next start could delete.
 
