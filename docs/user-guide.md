@@ -110,6 +110,11 @@ pending and are not part of the shared profile until you save them. `/archie for
 bot that is already starting or working can still use it, and a bot's own notes or earlier conversations can still
 contain it.
 
+**A bot's own notes.** Each bot also writes down things for itself. On the web page, press **See what it remembers** on
+the bot's card to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
+machine if it is asleep. The bot's earlier conversations and work files can still contain what you deleted, and it can
+write it down again.
+
 ## 7. Connect a tool and approve a tool call
 
 **Connect a tool.** Type:

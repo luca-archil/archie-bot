@@ -8,5 +8,6 @@ export { buildSandboxImage, writeBuildContext, RUNNER_WORKSPACES, IMAGES_WITHOUT
 export { gateVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, toolsVerdict, TOOLS_CHECKS } from './gate.js';
 export { CONTROL_HOSTS, bashAllowedHosts, egressTargets, privateTargets, PRIVATE_NAMES, ARCHIL_ISOLATION, controlApiTarget, archilDisks, run3Verdict, sanitizeOutcome } from './probes.js';
 export { KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
+export { forgetting } from './memory-files.js';
 export { shellQuote, fileWriteCommand, START_WITHIN_S, RUN_LIMIT_S } from './shell.js';
 export { networkWithTools } from './connections.js';
