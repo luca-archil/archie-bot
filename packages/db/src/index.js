@@ -6,5 +6,6 @@ export { requireSlackManagedLogin } from './slack-managed.js';
 export { RUNTIME_ROLES, RUNTIME_RIGHTS, RUNTIME_WRITES, RUNTIME_ROUTINES, requireRuntimeLogin, applyRuntimeLayout, runtimeLayoutSql, runtimeRoutinesSql, accountDeletionGuardSql, toolApprovalPressSql, GATEWAY_READS } from './runtime.js';
 export { guestsSql, slackGuestsSql, GUEST_LIMITS } from './guests.js';
 export { joinsSql, slackJoinsSql, JOIN_LIMITS } from './joins.js';
+export { levelsSql, LEVELS, JOIN_LEVELS, GUEST_LEVELS } from './levels.js';
 export { slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql } from './slack-apps.js';
 export { peopleSql, createPeople, startPeople } from './people.js';

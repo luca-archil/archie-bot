@@ -2,7 +2,7 @@
 // only says where people are talking, and the database decides (the switch, the installation, the owner's sign-in and the limits). Nothing
 // of what anybody wrote is kept here: the worker reads the channel once, when it is about to look.
 
-/** How often bots may look at a conversation (each look asks the owner's Claude once, also when it then stays quiet). In the routine below, the only way in. */
+/** How often bots may look at a conversation (each look asks the owner's Claude once, also when it then stays quiet). In the routine below, the only way in; since migration 0036 these are the limits of the level "normal" (levels.js). */
 export const JOIN_LIMITS = Object.freeze({ waitSeconds: 20, placeMinutes: 3, afterReplyMinutes: 10, perBotHour: 12, perOwnerDay: 60, waiting: 5 });
 
 /** The one way to join_looks, for an app of `table` (also: what else must hold of it). The limits count a bot's and an owner's looks in every service together. */

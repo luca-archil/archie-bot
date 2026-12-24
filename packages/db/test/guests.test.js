@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { GUEST_LIMITS, migrateUp } from '@archie/db';
+import { GUEST_LEVELS, GUEST_LIMITS, migrateUp } from '@archie/db';
 import { asService, openTestDb } from './helpers.js';
 
 let db;
@@ -180,4 +180,28 @@ test('Slack and Discord count together', async () => {
   await db.query("UPDATE guest_messages SET status = 'done' WHERE user_id = $1", [w.userId]);
   for (let i = GUEST_LIMITS.waiting; i < GUEST_LIMITS.perBotHour; i++) { assert.equal(await s.say({ guest: `V${i}` }), true); await w.done(); }
   assert.deepEqual([await s.say(), await w.say({ guest: 'g9' })], [false, false], 'enough for this bot this hour');
+});
+
+test('how much others can talk to it: every bot starts at normal, and each level has its own limits, per person, bot and hour, owner and day', async () => {
+  assert.equal((await db.query('SELECT guests_level FROM bot_discord_apps WHERE bot_id = $1', [(await world()).botId])).rows[0].guests_level, 'normal');
+  for (const [level, l] of Object.entries(GUEST_LEVELS)) for (const service of ['discord', 'slack']) {
+    const at = async () => {
+      const w = await world();
+      const s = await onSlack(w);
+      for (const what of ['channels', 'guests']) await s.flip(what, true);
+      assert.equal((await asService(db, 'web').query(`SELECT ${service}_app_level($1, $2, 1, 'guests', $3) AS n`, [w.userId, w.botId, level])).rows[0].n, 1);
+      const fill = (count, age, guest = null) => db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, status, created_at)
+        SELECT $1, $2, 1, 0, gen_random_uuid()::text, coalesce($5, 'f' || i), '{}', 'x', 'done', now() - $4::interval FROM generate_series(1, $3::int) i`, [w.userId, w.botId, count, age, guest]);
+      return { say: service === 'slack' ? s.say : w.say, fill };
+    };
+    const one = await at();
+    await one.fill(l.perPerson - 1, '1 minute', 'U1');
+    assert.deepEqual([await one.say({ guest: 'U1' }), await one.say({ guest: 'U1' }), await one.say({ guest: 'U2' })], [true, false, true], `${service} ${level}: one person`);
+    const hour = await at();
+    await hour.fill(l.perBotHour - 1, '30 minutes');
+    assert.deepEqual([await hour.say({ guest: 'U1' }), await hour.say({ guest: 'U2' })], [true, false], `${service} ${level}: the hour`);
+    const day = await at();
+    await day.fill(l.perOwnerDay - 1, '2 hours');
+    assert.deepEqual([await day.say({ guest: 'U1' }), await day.say({ guest: 'U2' })], [true, false], `${service} ${level}: the day`);
+  }
 });

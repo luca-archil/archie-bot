@@ -111,6 +111,11 @@ test('own Slack app: its owner switches channels on and off from the page they s
   assert.deepEqual([(await row()).guests, (await row()).joins], [true, false], 'one does not bring the other');
   await apps.permit(userId, { id, version }, 'joins', true);
   assert.equal((await row()).joins, true);
+  await apps.level(userId, { id, version }, 'joins', 'quiet');
+  await apps.level(userId, { id, version }, 'guests', 'more');
+  await assert.rejects(apps.level(randomUUID(), { id, version }, 'joins', 'chatty'), { code: 'changed' });
+  await assert.rejects(apps.level(userId, { id, version }, 'joins', 'more'), { code: 'no_such_level' });
+  assert.deepEqual([(await row()).joins_level, (await row()).guests_level], ['quiet', 'more']);
   await apps.permit(userId, { id, version }, 'channels', false);
   assert.deepEqual([(await row()).channels, (await row()).guests, (await row()).joins], [false, false, false]);
 });

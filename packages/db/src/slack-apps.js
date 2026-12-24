@@ -18,6 +18,7 @@ export const SLACK_APP_ROUTINES = Object.freeze({
   'slack_guest_admit(uuid, integer, integer, text, text, jsonb, text)': ['gateway'], // and the gateway's way to guest_messages for Slack
   'slack_app_joins(uuid, uuid, integer, boolean)': ['web'], // migration 0035
   'slack_join_look(uuid, integer, integer, text, jsonb)': ['gateway'], // and to join_looks
+  'slack_app_level(uuid, uuid, integer, text, text)': ['web'], // migration 0036
 });
 
 /** What the gateway reads of it, by name. */

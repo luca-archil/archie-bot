@@ -1,6 +1,7 @@
 // The page's own script, with a stand-in for the browser: whose facts it shows when sessions end and change.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { GUEST_LEVELS, JOIN_LEVELS } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 
 const script = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*$/gm, '');
@@ -723,6 +724,39 @@ test('a bot joins in on its own only after the owner presses for it, and the car
   assert.ok(button('Let others talk to it'), 'the other switch is still off');
   await button('Stop letting it join in').onclick();
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', version: 7, permission: 'joins', on })));
+});
+
+test('how chatty a bot is and how much others can talk to it are chosen on the card, only while that is on', async () => {
+  for (const service of ['discord', 'slack']) {
+    const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { channels: true, guests: false, joins: true }, levels: { guests: 'normal', joins: 'normal' } };
+    const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, [`${service}App`]: structuredClone(app) }] }); return s; };
+    const asked = [];
+    let fail = null;
+    const page = await open({ state, other: (path, body) => { if (path.endsWith('/level')) { asked.push([path, body]); if (fail) return fail; app.levels[body.permission] = body.level; } return {}; } });
+    await settle();
+    const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+    const picks = () => all(page.$('bots')).filter((el) => el.onchange);
+    const options = (pick) => pick.children.map((o) => [o.value, o.textContent]);
+    assert.deepEqual(picks().map((p) => p.value), ['normal'], 'only for what is on');
+    for (const [value, text] of options(picks()[0])) { const l = JOIN_LEVELS[value]; assert.ok(text.endsWith(` ${l.perBotHour} looks an hour, ${l.perOwnerDay} a day`), text); }
+    assert.deepEqual(options(picks()[0]).map(([value]) => value), Object.keys(JOIN_LEVELS));
+    picks()[0].value = 'chatty';
+    await picks()[0].onchange();
+    await settle();
+    assert.deepEqual(asked, [[`/api/bots/${service}-app/level`, { id: 'b1', version: 7, permission: 'joins', level: 'chatty' }]]);
+    assert.equal(picks()[0].value, 'chatty');
+    fail = { status: 409, body: { error: 'changed' } };
+    const pick = picks()[0];
+    pick.value = 'quiet';
+    await pick.onchange();
+    assert.deepEqual([pick.value, picks()[0].value], ['chatty', 'chatty'], 'not saved, so not shown');
+    app.permissions = { channels: true, guests: true, joins: false };
+    const others = await open({ state });
+    await settle();
+    const [guests, ...more] = all(others.$('bots')).filter((el) => el.onchange);
+    assert.deepEqual([guests.value, more.length, options(guests).map(([value]) => value)], ['normal', 0, Object.keys(GUEST_LEVELS)]);
+    for (const [value, text] of options(guests)) { const l = GUEST_LEVELS[value]; assert.ok(text.endsWith(`: ${l.perPerson} replies per person in ${l.perPersonMinutes} minutes, ${l.perBotHour} an hour, ${l.perOwnerDay} a day`), text); }
+  }
 });
 
 test('a bot gets its own Slack app from a filled-in link and two tokens, and goes back to the shared archie', async () => {

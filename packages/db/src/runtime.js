@@ -118,12 +118,13 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_guest_admit(uuid, integer, integer, text, text, jsonb, text)': ['gateway'], // migration 0030: the gateway's one way to guest_messages
   'discord_app_joins(uuid, uuid, integer, boolean)': ['web'],
   'discord_join_look(uuid, integer, integer, text, jsonb)': ['gateway'], // migration 0031: and to join_looks
+  'discord_app_level(uuid, uuid, integer, text, text)': ['web'], // migration 0036
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],
   'discord_app_synced_avatar(uuid, integer, text)': ['gateway'],
   'discord_app_synced_name(uuid, integer, text)': ['gateway'],
   'discord_app_sync_note(uuid, integer, text)': ['gateway'],
-  ...SLACK_APP_ROUTINES, // migrations 0032 to 0035
+  ...SLACK_APP_ROUTINES, // migrations 0032 to 0036
   'tool_approval_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'],
   'people_may(text, boolean)': ['gateway', 'web', 'worker'],
   'people_propose(text, text, text, text, text, text, boolean, text)': ['gateway'],

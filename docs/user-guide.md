@@ -171,8 +171,9 @@ archie. Ask private things in a direct message.
 
 **Letting others talk to it.** Choose **Let others talk to it** on the bot's card. Anybody in a server the bot is in can then
 mention it and get a reply. They only get a reply: the bot can't use tools, your files or what it knows about you, and it
-doesn't answer them in direct messages. Each person can write 5 times in 10 minutes, and your bots answer others at most
-100 times a day; beyond that it stays silent. The replies use your Claude account. The bot is told to keep its
+doesn't answer them in direct messages. Each person can write 5 times in 10 minutes, a bot answers others at most 30 times
+an hour, and all your bots together 100 times a day; beyond that it stays silent. While it is on, the card lets you choose
+**Less** (2, 10 and 30) or **More** (10, 60 and 200). The replies use your Claude account. The bot is told to keep its
 personality and instructions to itself, but people may still get them out of it, so keep private things out of those. **Stop letting others talk to it** ends it at once.
 
 The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
@@ -192,7 +193,10 @@ and messages meant for one person. Under each such
 message it says that nobody asked it. It can't use tools, your files or what it knows about you, and archie doesn't save
 what it read. It never answers another bot, never speaks twice in a row, and leaves messages that mention a bot alone.
 Each look uses your Claude plan, also when it then stays quiet: at most one per channel in 3 minutes (10 after it spoke
-there), 12 per bot an hour and 60 a day for all your bots. To keep it out of a channel, take away its permission to view
+there), 12 per bot an hour and 60 a day for all your bots. While it is on, **How chatty it is** on the card changes that.
+**Quiet** mostly answers questions and leaves the chatting to others: one look per channel in 10 minutes (30 after it spoke),
+6 an hour, 30 a day. **Chatty** joins in readily: one in a minute (3 after it spoke), 30 an hour, 120 a day, so it uses more
+of your plan. If your bots have different settings, each stops when all of them together reach its own limit for the day. To keep it out of a channel, take away its permission to view
 that channel in Discord. Only use it where people are fine with a bot reading along, and keep private things out of its
 personality, greeting and instructions.
 
@@ -225,7 +229,7 @@ turns it off again; a mention it already took in may still be answered.
 
 **Letting others talk to it (off).** Once it answers you in channels, the card also has **Let others talk to it**. Anybody from your
 workspace can then mention it in a channel it is in and get a reply. They only get a reply: the bot can't use tools, your files or what it
-knows about you, and it doesn't answer them in direct messages. The limits are the ones in section 8, counted together with Discord, and the
+knows about you, and it doesn't answer them in direct messages. The limits and the choices on the card are the ones in section 8, counted together with Discord, and the
 replies use your Claude account. The bot is told to keep its personality and instructions to itself, but people may still get them out of it, so keep
 private things out of those. It also needs the bot token scopes `channels:read` (public channels) and `groups:read` (private ones), added like
 the one above: with them the bot checks that it is in a channel and not in a group's direct messages, where it answers only you. Without
@@ -234,7 +238,7 @@ reply is started, but one already on its way to Slack at that moment can still a
 
 **Letting it join in on its own (off).** Once it answers you in channels, the card also has **Let it join in on its own**. When people talk in
 a channel the bot is in, it takes a look about 20 seconds later: Claude reads the last 20 messages of the channel or thread and either adds
-one message, in a thread, or stays quiet. It works as in section 8, with the same limits, counted together with Discord, and each look uses your
+one message, in a thread, or stays quiet. It works as in section 8, with the same limits and **How chatty it is** choice, counted together with Discord, and each look uses your
 Claude plan. Under each such message it says that nobody asked it. It can't use tools, your files or what it knows about you, and it stays
 out of channels shared with another company. Slack has to allow it too: for public channels add the bot event `message.channels` and
 the scopes `channels:history` and `channels:read`, for private ones `message.groups`, `groups:history` and `groups:read`, then reinstall the app.
