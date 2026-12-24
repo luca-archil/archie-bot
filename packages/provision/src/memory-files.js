@@ -53,14 +53,33 @@ function program(fs, root, forget, max) {
       } catch (err) { unlink(memory, name); throw err; }
     });
   };
-  /** The lines of the index about a file: those that name it, or else those that start with its name without .md. */
-  const about = (lines, file) => {
-    const base = file.split('/').at(-1);
-    const plain = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-    const names = new RegExp(`(?<![\\p{L}\\p{N}_.-])${plain(base)}(?![\\p{L}\\p{N}_])`, 'u');
-    const starts = new RegExp(`^\\s*(?:[-*+]\\s+)?[\`*_[("']*${plain(base.replace(/\.md$/, ''))}(?![\\p{L}\\p{N}_-])`, 'iu');
-    const named = lines.filter((l) => names.test(l));
-    return named.length ? named : lines.filter((l) => starts.test(l));
+  /**
+   * Which file each line of the index is about: Map(line -> path). By the file's path, else its name alone, else (for a file
+   * no line names) a line that starts with its name without .md. A line that fits several files is about none of them: it
+   * is shown by itself, so that forgetting one file never takes what the index says about another.
+   */
+  const about = (lines, paths) => {
+    const plain = (t) => t.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+    const naming = (t) => new RegExp(`(?:^|[^\\p{L}\\p{N}_./-])(?:\\./|(?:\\S*/)?memory/)?${plain(t)}(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}])`, 'u');
+    const starting = (t) => new RegExp(`^\\s*(?:[-*+]\\s+)?[\`*_[("']*${plain(t)}(?![\\p{L}\\p{N}_-])`, 'iu');
+    const fits = [new Map(), new Map(), new Map()]; // line -> the files it fits, for each of the three ways
+    for (const path of paths) {
+      const base = path.split('/').at(-1);
+      const by = (way, t, re) => {
+        const found = lines.filter((l) => l.toLowerCase().includes(t.toLowerCase()) && re.test(l));
+        for (const l of found) fits[way].set(l, (fits[way].get(l) ?? new Set()).add(path));
+        return found.length > 0;
+      };
+      const named = [by(0, path, naming(path)), by(1, base, naming(base))].includes(true);
+      const stem = base.replace(/\.md$/, '');
+      if (!named && stem) by(2, stem, starting(stem));
+    }
+    const one = new Map();
+    for (const line of new Set(lines)) {
+      const files = fits.map((m) => m.get(line)).find(Boolean);
+      if (files?.size === 1) one.set(line, [...files][0]);
+    }
+    return one;
   };
   let entries = 0;
   let more = 0;
@@ -84,14 +103,20 @@ function program(fs, root, forget, max) {
     more = 0;
     const lines = index(memory)?.lines;
     const files = [];
+    const paths = [];
     walk(memory, '', 1, (fd, name, path) => {
       if (path === 'index.md' && lines) return;
+      paths.push(path);
       if (files.length >= max.files) { more++; return; }
       const f = read(fd, name, max.text);
-      files.push({ path, text: f ? f.text : null, cut: !!f?.cut, lines: about(lines ?? [], path) });
+      files.push({ path, text: f ? f.text : null, cut: !!f?.cut, lines: [] });
     });
-    const used = new Set(files.flatMap((f) => f.lines));
-    return { files, lines: [...new Set(lines ?? [])].filter((l) => l.trim() && !used.has(l)), more };
+    const whose = about(lines ?? [], paths);
+    const left = [];
+    for (const l of new Set(lines ?? [])) {
+      if (l.trim()) (files.find((f) => f.path === whose.get(l))?.lines ?? left).push(l);
+    }
+    return { files, lines: left, more };
   };
   const drop = (memory) => {
     if (forget.all) {
@@ -104,7 +129,10 @@ function program(fs, root, forget, max) {
       const steps = forget.file.split('/');
       const last = steps.pop();
       const down = (fd, [next, ...rest]) => (next === undefined ? unlink(fd, last) : folder(fd, next, (sub) => down(sub, rest)));
-      out = about(now?.lines ?? [], forget.file);
+      const paths = [];
+      walk(memory, '', 1, (fd, name, path) => { if (path !== 'index.md') paths.push(path); });
+      const whose = about(now?.lines ?? [], paths);
+      out = [...whose.keys()].filter((l) => whose.get(l) === forget.file);
       try { down(memory, steps); } catch (err) { gone(err); }
     }
     const left = now?.lines.filter((l) => !out.includes(l));

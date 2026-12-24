@@ -242,7 +242,8 @@ async function refresh(quiet = false) {
       show('retry', true);
       return;
     }
-    state.memory = null; // not known whose session this is
+    hideNotes(); // not known whose session this is
+    state.memory = null;
     if (!quiet) { offline = true; problem(err.code); }
   }
   render();
@@ -299,13 +300,15 @@ async function lookAtWakes(mine) {
 
 // Someone else may have signed in to this browser since this tab last asked. So its facts go when another tab signs in or
 // out and when it is out of sight, and come back only with a fresh answer.
+function hideNotes() { for (const close of closeNotes) close(); }
 function hideMemory() {
-  for (const close of closeNotes) close();
+  hideNotes();
   if (state) state.memory = null;
   renderMemory(null);
 }
 /** What was typed, made or asked may be an earlier person's: it doesn't stay for the next one. */
 function dropTyped() {
+  hideNotes();
   unasked ||= !!offer; // if it is still the same person, the question is asked again
   dropped = unasked;
   for (const id of ['adding-yes', 'adding-no']) $(id).disabled = true; // until it is

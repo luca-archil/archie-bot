@@ -19,7 +19,7 @@ function disk(t, files = {}) {
   for (const [name, text] of Object.entries(files)) put(name, text);
   const run = (forget) => {
     const [, , ...node] = memoryArgv(root); // without the user and env
-    const r = spawnSync(process.execPath, node.slice(1), { input: memoryInput(forget), encoding: 'utf8' });
+    const r = spawnSync(process.execPath, node.slice(1), { input: memoryInput(forget), encoding: 'utf8', maxBuffer: 8e6 });
     if (r.status !== 0) assert.match(r.stderr, /ENOTDIR|ELOOP/); // the only failures these tests are about
     return readMemory({ stdout: r.stdout, exitCode: r.status });
   };
@@ -55,6 +55,28 @@ test('forgetting a file takes its lines too, and nothing else; again is fine', (
   assert.equal(d.has('memory/facts/tone.md'), true);
   assert.deepEqual(readdirSync(path.join(d.root, 'memory')).sort(), ['facts', 'index.md'], 'no half-written index is left');
   assert.deepEqual(d.run({ file: 'gone/x.md' }).files.length, 2);
+});
+
+test('forgetting a file never takes a line that is, or may be, about another', (t) => {
+  const index = ['- [Old](old/topic.md): a', '- [New](memory/new/topic.md): b', '- topic: c', '- topic.md: d', '- both: old/x.md and new/y.md', '- [Gone](old/topic.md.bak): e', '- X marks it', '- x.md: f'];
+  const d = disk(t, { 'memory/index.md': index.join('\n'), 'memory/old/topic.md': '1', 'memory/new/topic.md': '2', 'memory/old/x.md': '3', 'memory/new/y.md': '4' });
+  const seen = d.run();
+  assert.deepEqual(Object.fromEntries(seen.files.map((f) => [f.path, f.lines])), { 'new/topic.md': [index[1]], 'new/y.md': [], 'old/topic.md': [index[0]], 'old/x.md': [index[7]] });
+  assert.deepEqual(seen.lines, [2, 3, 4, 5, 6].map((i) => index[i]));
+  d.run({ file: 'old/topic.md' });
+  assert.equal(d.text('memory/index.md'), index.slice(1).join('\n'));
+  d.run({ line: '- topic: c' });
+  assert.equal(d.text('memory/index.md'), index.toSpliced(2, 1).slice(1).join('\n'));
+  assert.equal(d.has('memory/new/topic.md'), true);
+});
+
+test('a full index with many files still gives a whole answer', (t) => {
+  const long = Array.from({ length: 30 }, (_, i) => `- a ${i} ${'\u0001'.repeat(1900)}`);
+  const d = disk(t, { 'memory/index.md': long.join('\n') });
+  for (let i = 0; i < 200; i++) d.put(`memory/${i}/a.md`, '\u0001'.repeat(4000));
+  const r = d.run();
+  assert.deepEqual([r.files.length, r.lines.length], [200, 30]);
+  assert.ok(JSON.stringify(r).length < 8e6);
 });
 
 test('forgetting everything empties memory/ and leaves the rest of the disk', (t) => {

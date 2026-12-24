@@ -869,3 +869,30 @@ test('what a bot remembers is asked for by its owner, forgotten piece by piece o
   await late;
   assert.doesNotMatch(shown(), /PRIVATE/);
 });
+
+test('what a bot remembers leaves the page, and stays off it when still on its way, once the clock finds another person or no answer', async () => {
+  for (const found of ['another person', 'no answer']) {
+    for (const pending of [false, true]) {
+      let next = () => stateOf('Sam');
+      let go;
+      const page = await open({ state: () => next(), other: async (path) => {
+        if (!path.startsWith('/api/bots/memory')) return {};
+        if (pending) await new Promise((r) => { go = r; });
+        return { body: { files: [], lines: ['- PRIVATE'], more: false } };
+      } });
+      await settle();
+      const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+      const asked = all(page.$('bots')).find((el) => el.textContent === 'See what it remembers').onclick();
+      if (!pending) { await asked; assert.match(textOf(page.$('bots')), /PRIVATE/); }
+      // The same card as before: only the person behind it is another.
+      next = found === 'no answer' ? () => ({ status: 500, body: { error: 'failed' } }) : () => { const s = stateOf('Kim'); s.body.chats = [{ surface: 'slack', workspaceId: 'T1', id: 'U2' }]; return s; };
+      page.clock();
+      await settle();
+      go?.();
+      await asked;
+      await settle();
+      assert.doesNotMatch(textOf(page.$('bots')), /PRIVATE/, `${found}, ${pending ? 'on its way' : 'shown'}`);
+      assert.ok(all(page.$('bots')).some((el) => el.textContent === 'See what it remembers'));
+    }
+  }
+});
