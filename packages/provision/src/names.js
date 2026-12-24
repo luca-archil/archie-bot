@@ -29,14 +29,17 @@ export function assertId(kind, id) {
  */
 export function namesFor(prefix = 'archie') {
   if (!PREFIX_RE.test(prefix)) throw new TypeError(`name prefix must match ${PREFIX_RE}, got ${JSON.stringify(prefix)}`);
+  const ours = Object.freeze({ app: 'archie-bot', env: prefix });
   return Object.freeze({
     prefix,
+    /** What every sandbox of this deployment carries, whoever it is for. */
+    deploymentLabels: ours,
     homeDisk: (userId) => `${prefix}-h-${assertId('user', userId)}`,
     profileDisk: (userId) => `${prefix}-u-${assertId('user', userId)}`,
     botDisk: (botId) => `${prefix}-b-${assertId('bot', botId)}`,
     sandbox: (userId) => `${prefix}-s-${assertId('user', userId)}`,
     /** Labels every sandbox we create carries; deletion checks them. */
-    sandboxLabels: (userId, extra = {}) => ({ app: 'archie-bot', env: prefix, user: assertId('user', userId), ...extra }),
+    sandboxLabels: (userId, extra = {}) => ({ ...ours, user: assertId('user', userId), ...extra }),
     botPath: (botId) => `${GUEST.bots}/${assertId('bot', botId)}`,
   });
 }

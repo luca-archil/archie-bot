@@ -198,3 +198,17 @@ test('Archil adapter: maps the SDK objects to plain info, treats 404 as missing,
   assert.equal('exec' in api, false, 'no serverless exec on a disk');
   assert.equal('listDisks' in api, false, 'no disk listing');
 });
+
+test('listAllSandboxIds: every page, and no answer that could be missing some', async () => {
+  const list = async (...answers) => {
+    const asked = [];
+    const api = await createArchilApi({ client: { sandboxes: { _client: { GET: async (path, { params }) => { asked.push([path, params.query]); return answers[asked.length - 1]; } } } } });
+    return { ids: await api.listAllSandboxIds({ app: 'x', env: 'y' }), asked };
+  };
+  const page = (ids, nextCursor) => ({ data: { success: true, data: { sandboxes: ids.map((sandbox_id) => ({ sandbox_id })) }, nextCursor } });
+  const { ids, asked } = await list(page(['a', 'b'], 'p2'), page([], 'p3'), page(['c']));
+  assert.deepEqual(ids, ['a', 'b', 'c']);
+  assert.deepEqual(asked, [undefined, 'p2', 'p3'].map((cursor) => ['/api/sandboxes', { label: ['app=x', 'env=y'], limit: 100, cursor }]));
+  for (const bad of [[page(['a'], 'p2'), page(['b'], 'p2')], [page(['a'], 'p2'), page(['b'], 'p3'), page(['c'], 'p2')], [page(['a'], '')], [page(['a'], null)], [page([], null)], [page(['a'], 7)], [page([1])], [{ data: { success: true, data: {} } }],
+    [{ data: { success: false, data: { sandboxes: [] } } }], [{ error: { error: 'busy' } }], [page(['a'], 'p2'), { error: {} }]]) await assert.rejects(list(...bad), /incomplete|no clear end/);
+});

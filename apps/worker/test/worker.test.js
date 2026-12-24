@@ -1219,3 +1219,21 @@ test('with the relay on, a run can be given grants only for itself, under the cl
   assert.match(claimId, /^[0-9a-f-]{36}$/);
   assert.deepEqual(asked, [...['conn-1', 'conn-2'].map((connectionId) => ({ userId: sam.id, botId: run.bot_id, runId: run.id, connectionId, claimId })), [run.id, claimId]]);
 });
+
+test('the clean-up before the relay goes over everyone with a sandbox while messages are answered; without the setting nothing is touched', async (t) => {
+  const w = await start(t);
+  const sam = await w.person('scout');
+  const asked = [];
+  const provisioner = Object.assign(Object.create(w.provisioner), { clearTools: async (user) => { asked.push(user); return rows.find((r) => r.id === user).sandbox_id; }, listMachines: async () => rows.map((r) => r.sandbox_id) });
+  const { rows } = await db.query('SELECT id, sandbox_id FROM users WHERE sandbox_id IS NOT NULL ORDER BY id');
+  assert.ok(rows.some((r) => r.id === sam.id));
+  const plain = await w.work({ provisioner });
+  await w.send(w.fake.dmFrom(sam.who, 'scout hello', { ts: '5.1' }));
+  await until(() => w.runs.length === 1, 'a run');
+  await idle();
+  assert.deepEqual(asked, []);
+  await plain?.stop?.();
+  await w.work({ provisioner, cleanTools: true });
+  await until(() => w.logged.some((l) => l.startsWith("old tool access: archie's rules, mounts and programs are gone")), 'the end of the clean-up');
+  assert.deepEqual(asked, rows.map((r) => r.id));
+});

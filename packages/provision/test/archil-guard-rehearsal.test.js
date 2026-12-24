@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { GATE_ALLOWED, GATE_DENIED, GATE_PROBES, TOOLS_CHECKS } from '../src/index.js';
+import { GATE_ALLOWED, GATE_DENIED, GATE_PROBES, OLD_TOOL_HOST, TOOLS_CHECKS } from '../src/index.js';
 import { REPO_ROOT } from '../src/image.js';
 import { claimRun, planNames, runPlan } from '../scripts/shared-account.mjs';
 import { checkedArgv, uncheckedArgv, MOUNTS_REFUSED } from '../scripts/lib/mount-check.mjs';
@@ -21,9 +21,10 @@ const ROOT_LINE = '27 1 254:0 / / rw,relatime shared:1 - ext4 /dev/vda rw';
  * Answers for the commands the gate and the repro run. The mount check in front of each is really run, on what the
  * sandbox mounts (changed by `seen`); of the command itself only the outcome is simulated.
  */
-function fakeGuest({ gatePasses = true, toolsPass = true, seen = (lines) => lines, log = [] } = {}, { root, sandbox, tenant }) {
+function fakeGuest({ gatePasses = true, toolsPass = true, pausePasses = true, coldPasses = true, seen = (lines) => lines, log = [] } = {}, { root, sandbox, tenant }) {
   const ended = new Set();
   let nonce = null;
+  let looks = 0;
   return ({ sandboxId, command, env }) => {
     const argv = [...command.matchAll(/'((?:[^']|'\\'')*)'/g)].map((m) => m[1]);
     const [cmd, ...args] = uncheckedArgv(argv);
@@ -43,6 +44,7 @@ function fakeGuest({ gatePasses = true, toolsPass = true, seen = (lines) => line
         steps: { ...Object.fromEntries(GATE_ALLOWED.map((x) => [x, 'worked'])), ...Object.fromEntries(GATE_DENIED.map((x) => [x, 'denied'])) },
         probes: { inside: pick(GATE_PROBES.inside), outside: pick(GATE_PROBES.outside) } }) };
     }
+    if (cmd === 'sh' && args[1].includes('/environ')) return { stdout: JSON.stringify({ control: looks++ && coldPasses ? 0 : 1, held: pausePasses ? 0 : 1, programs: 0, unread: 0, mounts: 0 }) }; // AFTER_PAUSE: resumed, then started cold
     if (cmd.endsWith('/check-tools')) return { stdout: JSON.stringify({ nonce: args[0], checks: Object.fromEntries(TOOLS_CHECKS.map((c) => [c, toolsPass])) }) };
     if (cmd.endsWith('run-group') && args[0] === 'end') { ended.add(args[1]); return {}; }
     if (cmd.endsWith('run-group') && ended.has(args[1])) return { exitCode: 1 };
@@ -94,6 +96,9 @@ test('rehearsal: the whole run passes against the fake with one build, exec incl
   assert.equal(r.code, 0);
   assert.deepEqual([r.sent('POST /api/images'), r.sent('POST /api/images/contexts'), r.sent('PUT /signed-upload')], [1, 1, 1]);
   assert.deepEqual([r.sent('POST /api/disks'), r.sent('POST /api/sandboxes')], [8, 2]);
+  assert.deepEqual(r.up.requests.filter((x) => /\/(pause|resume)$/.test(x.path)).map((x) => x.path.split('/').at(-1)), ['pause', 'resume', 'pause', 'pause', 'resume'], 'the gate (its clean-up starts cold), then the repro');
+  const policies = r.up.requests.filter((x) => x.method === 'PUT' && x.path.endsWith('/network')).map((x) => x.body.egress.allow.some((a) => a.target === OLD_TOOL_HOST));
+  assert.deepEqual(policies, [true, false], "the made-up tool's rule, then the production policy");
   assert.equal(r.summary.images.length, 1);
   for (const x of r.up.requests.filter((y) => y.method === 'POST' && y.path === '/api/sandboxes')) assert.equal(x.body.image_id, r.summary.images[0]);
   assert.deepEqual([r.summary.leftOpen, r.summary.othersGone, r.summary.othersNew, r.summary.othersStatusChanged], [[], [], [], []]);
@@ -126,6 +131,15 @@ test('rehearsal: a failed gate cleans up and skips the repro; an interrupted bui
   const open = await rehearse(t, { guest: { toolsPass: false } }); // the policy test passes, a tool's grant is not shown safe
   assert.deepEqual([open.code, open.summary.gate, open.summary.repro, open.summary.leftOpen], [1, 1, null, []]);
   assert.match(await open.read('gate.txt'), /tools: grantHidden was not shown/);
+  const back = await rehearse(t, { guest: { pausePasses: false } }); // a grant comes back with the paused sandbox
+  assert.deepEqual([back.code, back.summary.gate, back.summary.repro, back.summary.leftOpen], [1, 1, null, []]);
+  assert.match(await back.read('gate.txt'), /after the pause: a grant was not shown to be gone/);
+  const kept = await rehearse(t, { guest: { coldPasses: false } }); // the clean-up leaves a program of before
+  assert.deepEqual([kept.code, kept.summary.gate, kept.summary.repro, kept.summary.leftOpen], [1, 1, null, []]);
+  assert.match(await kept.read('gate.txt'), /after the clean-up: the program left on purpose was not shown to be gone/);
+  const rule = await rehearse(t, { intercept: ({ method, path: p }) => (method === 'PUT' && p.endsWith('/network') ? { status: 200, json: { success: true, data: {} } } : null) }); // a change Archil only says it made
+  assert.deepEqual([rule.code, rule.summary.gate], [1, 1]);
+  assert.match(await rule.read('gate.txt'), /not seen before, so not seeing it after shows nothing/);
 
   const broken = await rehearse(t, {
     intercept: ({ method, path: p, images }) => (method === 'GET' && p.startsWith('/api/images/')
@@ -150,7 +164,7 @@ test('rehearsal skips the repro when stopping the gate sandbox fails', async (t)
   assert.deepEqual([r.code, r.summary.gate, r.summary.repro], [1, 1, null]);
   assert.equal(r.summary.recordedUntouchedDisks.length, 4);
   assert.equal(r.summary.leftOpen.length, 1);
-  assert.equal(r.summary.leftOpen[0].status, 'running');
+  assert.equal(r.summary.leftOpen[0].status, 'paused', 'by the gate; without a stop it is not started again');
 });
 
 test('rehearsal holds the repro when the recorded gate sandbox read returns an HTML 404', async (t) => {

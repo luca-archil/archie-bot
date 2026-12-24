@@ -59,12 +59,16 @@ export async function startFakeArchil({ pageSize = 2, intercept = () => null, on
       return image ? ok(Object.assign(image, { status: 'ready', digest: 'sha256:d' })) : { status: 404, json: { success: false, error: 'not found' } };
     }
     if (path === '/api/sandboxes') {
-      return ok(sbxWire(await fake.createSandbox({ name: body.name, imageId: body.image_id, labels: body.labels, mounts: mountsIn(body.mounts) })), 202);
+      return ok(sbxWire(await fake.createSandbox({ name: body.name, imageId: body.image_id, labels: body.labels, network: body.network, mounts: mountsIn(body.mounts) })), 202);
     }
     if ((m = /^\/api\/disks\/([^/]+)$/.exec(path))) {
       if (method === 'DELETE') { await fake.deleteDisk(m[1]); return ok({}); }
       const d = await fake.getDisk(m[1]);
       return d ? ok(diskWire(d)) : { status: 404, json: { success: false, error: 'not found' } };
+    }
+    if ((m = /^\/api\/sandboxes\/([^/]+)\/network$/.exec(path)) && ['GET', 'PUT'].includes(method)) {
+      if (method === 'PUT') await fake.updateNetwork(m[1], body);
+      return ok(await fake.getNetwork(m[1]));
     }
     if ((m = /^\/api\/sandboxes\/([^/]+)(?:\/(\w+))?$/.exec(path))) {
       if (method === 'DELETE') { await fake.deleteSandbox(m[1]); return { status: 204 }; }

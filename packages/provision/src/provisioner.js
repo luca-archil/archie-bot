@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { createLocalLocks, saidNo, sending } from './locks.js';
 import { runClock, CAP_MS } from './clock.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
-import { mountArgv, mountInput, networkWithTools, readMounts, toolsPath, unmountArgv } from './connections.js';
+import { mountArgv, mountInput, networkWithTools, opensOnly, readMounts, toolsPath, unmountArgv } from './connections.js';
 import { IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_RELAY } from './image.js';
 import { copiesInstructions, GUEST_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet } from './guest.js';
 import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
@@ -27,6 +27,8 @@ export class OwnershipError extends Error {}
 export class MachineLimitError extends Error {
   constructor(message, { byArchil = false, cause } = {}) { super(message, { cause }); this.byArchil = byArchil; }
 }
+/** clearTools did all it could, and what Archil or the sandbox says afterwards doesn't show that the tools' keys are gone. */
+export class ToolsNotGoneError extends Error {}
 const UNHEARD_MS = 60 * 60_000;
 const noRoomAtArchil = (err) => err?.status === 429 || (err?.status === 503 && ['no_capacity', 'runtime_retryable'].includes(err.code));
 
@@ -111,6 +113,7 @@ export function createProvisioner({
   const shape = { ...DEFAULT_SANDBOX, ...sandbox };
   const { waitMs, retryMs, callMs } = { waitMs: 60_000, retryMs: 5000, callMs: 20_000, ...settle };
   const waking = new Map();
+  const cleared = new Set(); // sandboxes shown to be without what direct tools left (takeOut)
 
   async function loadUser(userId) {
     assertId('user', userId);
@@ -329,14 +332,38 @@ export function createProvisioner({
     };
     const { s, mounts } = await look();
     const stale = async () => !!await tools?.pending(user.id);
-    if (s.status === 'running' && !await stale()) return assertUp(s, mounts);
+    // Before the relay takes over nothing uses a sandbox until it is shown to be without old tools, also if the clean-up hasn't come to it yet.
+    const uncleared = (id) => !!tools?.clearing && !cleared.has(id);
+    if (s.status === 'running' && !uncleared(s.id) && !await stale()) return assertUp(s, mounts);
     // Looked at again inside: a run in another process may have woken it while this one waited its turn.
     return lease.act(async (send) => {
-      const up = await wakeFrom(user, await look(), send, await stale());
+      const now = await look();
+      const up = await wakeFrom(user, now, send, uncleared(now.s.id) || await stale());
+      if (uncleared(up.id)) await takeOut(user, up, send);
       // Until none is left: another may be taken away meanwhile. Still recorded if this fails, so nothing gets to use the sandbox.
       while (await stale()) await putTools(user, up, send);
       return up;
     }, { claim });
+  }
+  /**
+   * Take what direct tools left out of a running sandbox: their rules (and the keys in those), mounts, and the programs behind those.
+   * Rejects unless Archil's answer and the sandbox show that it is gone. It takes no key back that a tool or a bot copied elsewhere.
+   */
+  async function takeOut(user, s, send) {
+    // In a sandbox from another image no Claude key belongs either; it gets one when it is replaced.
+    const { policy, connected } = await policyOf(user.id, user.sandboxImageId, approvedImageId && user.sandboxImageId === approvedImageId ? undefined : '');
+    if (!connected.relay) throw new Error('tools still work with keys in the sandbox; nothing changed');
+    await send(() => api.updateNetwork(s.id, policy));
+    if (!opensOnly(policy, await api.getNetwork(s.id))) throw new ToolsNotGoneError("Archil's answer doesn't show that the tools' rules are gone");
+    // Told to keep none, mount-tools fails if a mount or a program of one is still there.
+    const { exitCode } = await send(async () => {
+      const proc = await api.run(s.id, mountArgv({}, null), { user: 'root', cwd: '/', timeoutSeconds: 60 });
+      for await (const part of proc.output) void part;
+      return proc.wait();
+    });
+    if (exitCode !== 0) throw new ToolsNotGoneError(`the sandbox doesn't show that the tools' mounts are gone (exit ${exitCode})`);
+    await tools.settled(user.id, connected);
+    cleared.add(s.id);
   }
   /** fresh: without its saved processes, which would come back with the network rules of before. */
   async function wakeFrom(user, { s, bots, mounts }, send, fresh) {
@@ -979,6 +1006,38 @@ export function createProvisioner({
       const s = await wakeOnce(user, lease);
       if (await tools.pending(userId)) await syncTools(user, s, lease); // that wake had begun before this was taken away
     }),
+
+    /**
+     * Before the relay takes over: take what direct tools left in the person's sandbox out of it, asleep or not. Their keys
+     * and addresses in the network rules, the mounts, and the programs behind those, which a pause keeps. Waits for runs. The
+     * sandbox is started cold, because resuming would bring old programs back; then it is looked at, and stopped. Nothing is
+     * deleted: the next message starts it again. Rejects unless all of it is shown to be gone. claim: as for addBot.
+     * @returns {Promise<string|null>}  the id of the sandbox it was done for. null: they have none that Archil knows
+     */
+    clearTools: (userId, { claim } = {}) => exclusive(userId, (lease) => lease.act(async (send) => {
+      const user = await loadUser(userId);
+      const s = await ownedSandbox(user);
+      if (!s) return null;
+      if (!(await tools?.forSandbox(userId))?.relay) throw new Error('tools still work with keys in the sandbox; nothing changed');
+      const bots = await store.listBotDisks(userId);
+      const mounts = mountsFor(user, bots);
+      await checkDisks(user, bots);
+      await needRoom(userId);
+      try {
+        await restart(s, mounts, send);
+        await takeOut(user, s, send);
+      } finally {
+        const now = await ownedSandbox(user);
+        if (now) await stop(now, send);
+      }
+      return s.id;
+    }, { claim }), { claim }),
+
+    /**
+     * The ids of all sandboxes at Archil with this deployment's labels, on record or not. Only for comparing with the record: one that
+     * isn't on it was made without us hearing of it, and is never touched. Rejects unless the list is complete.
+     */
+    listMachines: async () => api.listAllSandboxIds({ ...labels, ...names.deploymentLabels }),
 
     /** Pause the user's sandbox (memory kept). No-op unless it is running. */
     pauseUser: (userId) => exclusive(userId, (lease) => lease.act(async (send) => {

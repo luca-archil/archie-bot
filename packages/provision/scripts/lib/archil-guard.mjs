@@ -15,7 +15,8 @@
 //   - A create that is refused or finds something existing: no more creates ("refused").
 //   - A create or image build with no clear answer: no more writes of any kind ("unclear").
 //   - Network: every sandbox gets the production policy, except run 3's control sandbox C (plan.controlSandbox),
-//     which gets exactly the open one and no disks.
+//     which gets exactly the open one and no disks. The policy of another sandbox of this run may be read, and replaced by the
+//     production one, or by that one and a made-up tool's rule (withOldTool, with a random id as the key), nothing else.
 //   - Mounts: when the plan lists them, each disk goes only into its own sandbox, at its own path, read-only as
 //     planned. Checked on what is asked for (create, start) and on what Archil reports before code runs.
 //   - Reads: one disk or sandbox, by an id this run created. No lists, no one else's ids (the operator's own
@@ -24,14 +25,14 @@
 //     (src/shell.js) makes to write profile/index.md (as RUN_USER, mode 600, at most 1 KiB, due to start within
 //     START_WITHIN_S), forwarded as checked JSON with no query. That is how the
 //     operator writes the test profile from outside the sandbox, on the control host the key reaches.
-//   - Everything else (tokens, API keys, network policy of an existing sandbox, ports, shares, branches, disk
+//   - Everything else (tokens, API keys, any other network policy, ports, shares, branches, disk
 //     users, allowed IPs, any other exec, forks, billing...) has no route here at all.
 import { createServer } from 'node:http';
 import { openSync, writeSync, fsyncSync, closeSync, readFileSync, existsSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomBytes } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import { DEFAULT_NETWORK, RUN_USER, START_WITHIN_S, fileWriteCommand } from '../../src/index.js';
+import { DEFAULT_NETWORK, RUN_USER, START_WITHIN_S, fileWriteCommand, withOldTool } from '../../src/index.js';
 
 const DISK_KEYS = new Set(['name', 'rootAttrs']);
 // No env, credential or token fields: the guard refuses them on a create. Labels are the caller's own values, so
@@ -487,6 +488,21 @@ export async function startGuard({ target, apiKey, journal, plan, before, cleanu
         canCreate();
       }
       return r;
+    }
+    if ((m = /^(GET|PUT) \/api\/sandboxes\/([A-Za-z0-9-]+)\/network$/.exec(at))) {
+      if (url.search) refuse(`query is not allowed on ${at}`);
+      mine('sandbox', m[2]);
+      if (journal.nameOf('sandbox', m[2]) === plan.controlSandbox) refuse('the network policy of control sandbox C stays as it was made');
+      if (m[1] === 'GET') return pass(upstream);
+      canWrite();
+      canCreate();
+      const body = json();
+      const key = /^Bearer ([0-9a-f-]{36})$/.exec(body?.egress?.allow?.at?.(-1)?.transform?.headers?.authorization)?.[1];
+      const allowed = key ? withOldTool(DEFAULT_NETWORK, key) : DEFAULT_NETWORK;
+      if (!isDeepStrictEqual(body, JSON.parse(JSON.stringify(allowed)))) refuse("a sandbox's network policy may only become the production one, with or without the made-up tool");
+      await readOwnedSandbox(m[2]);
+      canWrite();
+      return pass(upstream);
     }
     if ((m = /^DELETE \/api\/(disks|sandboxes)\/([A-Za-z0-9-]+)$/.exec(at))) {
       canWrite();

@@ -213,14 +213,16 @@ test("release settings: the machine's size is named in every file, empty (not co
   assert.equal('ARCHIE_MACHINE_MB' in forApp('gateway', env, [], true), false);
 });
 
-test('release settings: the tool relay is said in every file, on or off, and never on with an image from before it', () => {
+test('release settings: the tool relay is said in every file, off, clean or on, and only off with an image from before it', () => {
   const without = { ...good };
   delete without.ARCHIE_RELAY;
   assert.equal(liveSettingsProblem(doc(without)), 'ARCHIE_RELAY', 'a file must say');
-  for (const value of ['', 'yes', 'ON', ' on']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_RELAY: value })), 'ARCHIE_RELAY', value);
+  for (const value of ['', 'yes', 'ON', ' on', 'Clean']) assert.equal(liveSettingsProblem(doc({ ...good, ARCHIE_RELAY: value })), 'ARCHIE_RELAY', value);
   for (const image of GATE_PASSED_IMAGE_IDS) {
-    const on = doc({ ...good, ARCHIE_SANDBOX_IMAGE_ID: image, ARCHIE_GATE_PASSED_IMAGE_ID: image, ARCHIE_RELAY: 'on' });
-    assert.equal(liveSettingsProblem(on), IMAGES_WITHOUT_RELAY.includes(image) ? 'ARCHIE_RELAY' : null, image);
+    for (const value of ['clean', 'on']) {
+      const file = doc({ ...good, ARCHIE_SANDBOX_IMAGE_ID: image, ARCHIE_GATE_PASSED_IMAGE_ID: image, ARCHIE_RELAY: value });
+      assert.equal(liveSettingsProblem(file), IMAGES_WITHOUT_RELAY.includes(image) ? 'ARCHIE_RELAY' : null, `${value} ${image}`);
+    }
   }
   // Only the file can turn it on: the environment's old copy is dropped, and the operator never sends one.
   assert.equal(withLiveSettings({ ARCHIE_RELAY: 'on' }, { read: read(good) }).ARCHIE_RELAY, 'off');

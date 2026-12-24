@@ -24,10 +24,12 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   // With the relay on, tools are reached only through it, by everyone and at once: no key and no tool's address goes to a sandbox. Its address
   // must be archie's own https one (or this computer, for the tests: a real sandbox's mount-tools takes only https); without that, bots have no
   // tools at all rather than their keys.
+  // ARCHIE_RELAY=clean comes between off and on: the relay without an address, so nobody has tools and no key can go into a sandbox,
+  // while the worker takes the old ones out of every sandbox (apps/worker/src/clean-tools.js).
   const relayOn = env.ARCHIE_RELAY === 'on';
   const relayUrl = relayOn && /^(https:\/\/|http:\/\/127\.0\.0\.1:)/.test(config.web.origin ?? '') ? new URL('/relay/v1', config.web.origin).href : null;
   if (relayOn && !relayUrl) log('ARCHIE_RELAY is on without an https address for the web app: connected tools are off');
-  const connections = createConnections({ db, vault, relay: relayOn ? { url: relayUrl } : null, open: (user, tx = db) => isInvited(tx, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
+  const connections = createConnections({ db, vault, relay: relayOn || env.ARCHIE_RELAY === 'clean' ? { url: relayUrl } : null, open: (user, tx = db) => isInvited(tx, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
     if (!provisioner) throw new Error('machines are off');
     return provisioner.applyTools(user);
   } });

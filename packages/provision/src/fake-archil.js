@@ -112,6 +112,10 @@ export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }), onTerm
       const s = sandboxes.get(id);
       return s ? info(s) : null;
     },
+    async listAllSandboxIds(labels) {
+      calls.push(['listAllSandboxIds', labels]);
+      return [...sandboxes.values()].filter((s) => Object.entries(labels).every(([k, v]) => s.labels[k] === v)).map((s) => s.id);
+    },
     async listSandboxesByLabels(labels) {
       calls.push(['listSandboxesByLabels', labels]);
       return [...sandboxes.values()].filter((s) => Object.entries(labels).every(([k, v]) => s.labels[k] === v)).map(info);
@@ -204,6 +208,12 @@ export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }), onTerm
       const s = get(id);
       need(s, ['running'], 'change the network of');
       s.spec.network = structuredClone(network);
+    },
+    async getNetwork(id) {
+      calls.push(['getNetwork', id]);
+      const s = get(id);
+      need(s, ['running'], 'read the network of');
+      return structuredClone(s.spec.network ?? null);
     },
     async buildImage({ dockerfile, contextDir }) {
       calls.push(['buildImage', { contextDir }]);

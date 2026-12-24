@@ -11,6 +11,7 @@ import { botIdentity, previewText, reactionNote, REACTIONS, takeReactions } from
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
+import { createCleanTools } from './clean-tools.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { ownSurfaces } from './own-surfaces.js';
@@ -55,9 +56,10 @@ const NEW_BOT = {
  * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.allowed]   allowList() in packages/core; without it, nobody
  * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.watchAllowed]
  * @param {import('@archie/core').CreateStep[]} [o.steps]
+ * @param {boolean} [o.cleanTools]  take what direct tools left behind out of every sandbox (clean-tools.js)
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, grants = null, tools = null, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, grants = null, tools = null, cleanTools = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
   // With own apps off nothing goes out through one, but the vault stays: deleting an account still deletes its saved tokens.
@@ -449,6 +451,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   /** Other work nobody is doing any more: a sign-in whose process died, or a bot that answered but didn't stop. */
   const settling = new Set();
+  const cleaning = cleanTools ? createCleanTools({ rows, provisioner, log, retryMs, going: () => running }) : null;
+  let pass = null;
   let sweepAt = 0;
   async function sweep() {
     if (Date.now() < sweepAt) return;
@@ -456,6 +460,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Grants of runs that are over, were put back or lost their claim already fail every check; this only marks them.
     if (grants) await rows("UPDATE relay_grants g SET revoked_at = now() WHERE g.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now())").catch(() => {});
     if (grants) await rows("DELETE FROM relay_grants WHERE (expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day')").catch(() => {}); // history goes after a day (grants.sweep does the same)
+    if (cleaning?.due() && !pass && busy.size < slots) {
+      const p = cleaning.pass().catch((err) => log('old tool access: not finished yet', dbError(err))).finally(() => { pass = null; busy.delete(p); });
+      pass = p;
+      busy.add(p);
+    }
     for (const userId of await provisioner.abandoned()) {
       if (settling.has(userId) || busy.size >= slots) continue;
       settling.add(userId);

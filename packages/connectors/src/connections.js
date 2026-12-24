@@ -252,6 +252,9 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       return out;
     },
 
+    /** At the relay, and it has no address: nobody has tools, and what direct ones left in a sandbox is to be taken out (ARCHIE_RELAY=clean). */
+    clearing: !!relay && !relay.url,
+
     /** May a sandbox of theirs hold a tool itself, key and all? Not with the relay, which asks again at every call. */
     async direct(userId) {
       return !relay && (await db.query("SELECT 1 FROM connections WHERE user_id = $1 AND provider LIKE 'mcp:%' LIMIT 1", [userId])).rows.length > 0;

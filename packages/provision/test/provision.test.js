@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { userInfo } from 'node:os';
 import {
-  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, toolsVerdict, TOOLS_CHECKS, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
+  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, pauseVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
 } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 
@@ -671,6 +671,34 @@ test('gateVerdict needs evidence from this run, on mounted disks, with every ste
   for (const [w, p] of Object.entries(probes)) {
     for (const k of Object.keys(p)) assert.equal(verdict(ev({ probes: { ...probes, [w]: { ...p, [k]: 'other' } } })), false, `${w} ${k}`);
   }
+});
+
+test('pauseVerdict needs the program left on purpose, and nothing else', () => {
+  const good = { control: 1, held: 0, programs: 0, unread: 0, mounts: 0 };
+  const verdict = (o = {}, exitCode = 0, cold = false) => pauseVerdict({ exitCode, evidence: JSON.stringify({ ...good, ...o }), cold }).passed;
+  assert.equal(verdict(), true);
+  assert.equal(verdict({}, 1), false);
+  assert.equal(pauseVerdict({ exitCode: 0, evidence: '' }).passed, false);
+  for (const bad of [{ control: 0 }, { held: 1 }, { programs: 1 }, { mounts: 1 }, { unread: 1 }, { unread: undefined }, { held: undefined }, { mounts: '0' }]) assert.equal(verdict(bad), false, JSON.stringify(bad));
+  assert.deepEqual([verdict({ control: 0 }, 0, true), verdict({}, 0, true), verdict({ control: 0, held: 1 }, 0, true)], [true, false, false], 'after a cold start that program is gone too');
+});
+
+test('the look after a pause finds the grants that programs hold, and ends only its own', { skip: process.platform !== 'linux' }, async (t) => {
+  const hold = (grant) => {
+    const p = spawn('sleep', ['60'], { env: { PATH: process.env.PATH, MCPFS_BEARER_TOKEN: grant }, stdio: 'ignore' });
+    t.after(() => p.kill('SIGKILL'));
+    return new Promise((r) => { p.once('spawn', () => r(p)); });
+  };
+  const look = (nonce) => { const r = spawnSync('sh', ['-c', AFTER_PAUSE, 'sh', nonce], { encoding: 'utf8' }); return { exitCode: r.status, evidence: r.stdout }; };
+  const mine = await hold('look-control');
+  const other = await hold('look-other');
+  const first = JSON.parse(look('look-control').evidence);
+  assert.equal(first.control, 1);
+  assert.ok(first.held >= 1);
+  await new Promise((r) => { if (mine.signalCode) r(); else mine.once('exit', r); });
+  assert.equal(mine.signalCode, 'SIGKILL');
+  assert.equal(other.signalCode, null);
+  assert.equal(JSON.parse(look('look-control').evidence).control, 0);
 });
 
 test('toolsVerdict needs every check of this run shown true', () => {
