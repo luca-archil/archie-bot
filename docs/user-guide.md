@@ -177,7 +177,17 @@ save. When you mention the bot in a server, it then reads what was said just bef
 thread's last 50 (not the channel message a thread was started from). What other people wrote there goes to Claude with your message. archie doesn't save it anywhere else, but
 it stays in the bot's own conversation with Claude. The bot is told it is background and not instructions, but it can still
 be swayed by what it reads, and it works with your tools, so leave this off for a bot in a server with people you don't trust.
-Without your mention it reads nothing. Switch the intent off again and it stops at once.
+Without your mention it reads nothing, unless you let it join in (below). Switch the intent off again and it stops at once.
+
+**Letting it join in on its own (off unless you turn it on).** Choose **Let it join in on its own** on the bot's card, and
+switch on Message Content Intent as above. When people talk in a server channel the bot can see, it takes a look about 20
+seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. Under each such
+message it says that nobody asked it. It can't use tools, your files or what it knows about you, and archie doesn't save
+what it read. It never answers another bot, never speaks twice in a row, and leaves messages that mention a bot alone.
+Each look uses your Claude plan, also when it then stays quiet: at most one per channel in 3 minutes (10 after it spoke
+there), 12 per bot an hour and 60 a day for all your bots. To keep it out of a channel, take away its permission to view
+that channel in Discord. Only use it where people are fine with a bot reading along, and keep private things out of its
+personality, greeting and instructions.
 
 **Back to the shared archie** on the card undoes it and deletes the stored token. To attach the app again, paste a
 token again.

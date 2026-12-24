@@ -1,0 +1,99 @@
+// Migration 0031: whether a bot may take a look at a conversation nobody asked it into is the database's to decide.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { JOIN_LIMITS, migrateUp } from '@archie/db';
+import { asService, openTestDb } from './helpers.js';
+
+let db;
+before(async () => { db = await openTestDb(); await migrateUp(db); });
+after(() => db.close());
+let n = 0;
+async function world({ on = true } = {}) {
+  const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id');
+  const bot = async (name) => {
+    n += 1;
+    const { rows: [{ id }] } = await db.query("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, $2, 'x', now()) RETURNING id", [userId, name]);
+    await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, joins) VALUES ($1, $2, $3, $3, 'App', 1, $4)", [id, userId, String(111111111111111111n + BigInt(n)), on]);
+    return id;
+  };
+  const botId = await bot('scout');
+  const gateway = asService(db, 'gateway');
+  const rev = async (b) => (await db.query('SELECT joins_rev FROM bot_discord_apps WHERE bot_id = $1', [b])).rows[0]?.joins_rev ?? 0;
+  const ask = async ({ bot: b = botId, gen = 1, place = 'c1', to = {}, rev: r } = {}) =>
+    (await gateway.query('SELECT discord_join_look($1, $2, $3, $4, $5) AS ok', [b, gen, r === undefined ? await rev(b) : r, place, JSON.stringify(to)])).rows[0].ok;
+  const flip = async (enabled, { user = userId, gen = 1 } = {}) => (await asService(db, 'web').query('SELECT discord_app_joins($1, $2, $3, $4) AS n', [user, botId, gen, enabled])).rows[0].n;
+  const looks = async () => (await db.query('SELECT * FROM join_looks WHERE user_id = $1 ORDER BY created_at', [userId])).rows;
+  const fill = (count, { bot: b = botId, age = '4 minutes', place = 'old', spoke = false } = {}) => db.query(`INSERT INTO join_looks (user_id, bot_id, gen, joins_rev, place, reply_to, spoke, status, due_at, created_at)
+    SELECT $1, $2, 1, 0, $5, '{}', $6, 'done', now(), now() - $4::interval FROM generate_series(1, $3::int)`, [userId, b, count, age, place, spoke]);
+  return { userId, botId, bot, ask, flip, looks, fill, gateway };
+}
+
+test('off unless its owner switched it on, for the installation that is there now and the time it is on', async () => {
+  const w = await world({ on: false });
+  assert.equal(await w.ask(), false);
+  assert.equal(await w.flip(true, { user: (await world()).userId }), 0, 'only the owner of the bot');
+  assert.equal(await w.flip(true, { gen: 2 }), 0);
+  assert.equal(await w.flip(true), 1);
+  assert.equal(await w.ask({ gen: 2 }), false);
+  await w.flip(false);
+  await w.flip(true);
+  assert.equal(await w.ask({ rev: 1 }), false, 'from before it was switched off');
+  assert.equal(await w.ask({ to: { userId: 'forged', gen: 9, channelId: 'c1' } }), true);
+  const [look] = await w.looks();
+  assert.deepEqual(look.reply_to, { userId: w.userId, botId: w.botId, gen: 1, channelId: 'c1' });
+  assert.equal(look.due_at - look.created_at, JOIN_LIMITS.waitSeconds * 1000);
+});
+
+test('another app or an unlink switches it off again, and the switch for others is a separate one', async () => {
+  const w = await world();
+  const now = async () => (await db.query('SELECT joins, guests FROM bot_discord_apps WHERE bot_id = $1', [w.botId])).rows[0];
+  assert.deepEqual(await now(), { joins: true, guests: false });
+  await db.query('UPDATE bot_discord_apps SET version = 2 WHERE bot_id = $1', [w.botId]);
+  assert.equal((await now()).joins, true, 'a new token for the same app');
+  await db.query("UPDATE bot_discord_apps SET app_id = '9' || substr(app_id, 2) WHERE bot_id = $1", [w.botId]);
+  assert.equal((await now()).joins, false);
+  await db.query('UPDATE bot_discord_apps SET joins = true WHERE bot_id = $1', [w.botId]);
+  await db.query("UPDATE bot_discord_apps SET status = 'disabled' WHERE bot_id = $1", [w.botId]);
+  assert.equal((await now()).joins, false);
+});
+
+test('an owner who is signed out, at their plan limit or leaving, and a bot that is gone: no look', async () => {
+  for (const change of ['UPDATE users SET claude_signed_in = false WHERE id = $1', 'UPDATE users SET login_expired_at = now() WHERE id = $1', "UPDATE users SET limited_until = now() + interval '1 hour' WHERE id = $1",
+    'UPDATE users SET deleting_at = now() WHERE id = $1', 'UPDATE bots SET deleted_at = now() WHERE user_id = $1', "UPDATE bot_discord_apps SET status = 'broken' WHERE user_id = $1"]) {
+    const w = await world();
+    await db.query(change, [w.userId]);
+    assert.equal(await w.ask(), false, change);
+  }
+});
+
+test('the limits: per place, longer after it spoke there, waiting, per bot and hour, per owner and day', async () => {
+  const w = await world();
+  const got = await Promise.all(Array.from({ length: 6 }, () => w.ask()));
+  assert.equal(got.filter(Boolean).length, 1, 'once for a place, also when asked at the same moment');
+  await w.fill(1, { place: 'quiet' });
+  assert.equal(await w.ask({ place: 'quiet' }), true, 'it stayed quiet there four minutes ago');
+  await w.fill(1, { place: 'spoke', spoke: true });
+  assert.equal(await w.ask({ place: 'spoke' }), false, 'it spoke there four minutes ago');
+  const waiting = await world();
+  for (let i = 0; i < JOIN_LIMITS.waiting; i++) assert.equal(await waiting.ask({ place: `w${i}` }), true);
+  assert.equal(await waiting.ask({ place: 'more' }), false);
+  const hour = await world();
+  await hour.fill(JOIN_LIMITS.perBotHour);
+  assert.equal(await hour.ask(), false);
+  const second = await hour.bot('owl');
+  assert.equal(await hour.ask({ bot: second }), true, 'another bot of theirs still may');
+  await hour.fill(JOIN_LIMITS.perOwnerDay, { bot: second, age: '2 hours' });
+  assert.equal(await hour.ask({ bot: second, place: 'c2' }), false, 'the owner, today');
+});
+
+test('the gateway and the web have no right on the looks, and only their own routine; an account takes its looks with it', async () => {
+  const w = await world();
+  await w.ask();
+  for (const service of ['gateway', 'web']) for (const sql of ['SELECT place FROM join_looks', 'DELETE FROM join_looks']) await assert.rejects(asService(db, service).query(sql), { code: '42501' }, `${service}: ${sql}`);
+  await assert.rejects(w.gateway.query('SELECT discord_app_joins($1, $2, 1, true)', [w.userId, w.botId]), { code: '42501' });
+  await assert.rejects(asService(db, 'web').query("SELECT discord_join_look($1, 1, 0, 'c', '{}')", [w.botId]), { code: '42501' });
+  await assert.rejects(asService(db, 'worker').query("INSERT INTO join_looks (user_id, bot_id, gen, joins_rev, place, reply_to, due_at) VALUES ($1, $2, 1, 0, $3, '{}', now())", [w.userId, w.botId, randomUUID()]), { code: '42501' });
+  await db.query('DELETE FROM users WHERE id = $1', [w.userId]);
+  assert.equal((await w.looks()).length, 0);
+});

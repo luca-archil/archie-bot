@@ -248,3 +248,35 @@ test('others in a server: only with the switch on, never through the router, and
   assert.equal((await kept()).length, 2);
   assert.deepEqual([routed, w.logged.map(([what]) => what)], [[], ['discord app connected']]);
 });
+
+test('joining in: off by default, only a place is passed on, not again for a while, and never through the router', async (t) => {
+  const w = await world();
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]);
+  const routed = [];
+  let time = Date.now();
+  const m = manageOwnApps({ db: w.db, vault: w.vault, surfaces: w.surfaces, route: async (x) => { routed.push(x); return {}; }, log: (...a) => w.logged.push(a), make: w.make, pollMs: 3_600_000, now: () => time });
+  t.after(() => m.stop());
+  await m.tick();
+  const [{ hear, own: { joins } }] = w.made;
+  const flip = (on) => db.query('UPDATE bot_discord_apps SET joins = $2 WHERE bot_id = $1', [w.bot.id, on]);
+  const looks = async () => (await db.query('SELECT place, reply_to FROM join_looks WHERE bot_id = $1', [w.bot.id])).rows;
+  const said = (more) => hear({ kind: 'overheard', botId: w.bot.id, gen: 1, via: `discord:${w.appId}`, surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', react: { channelId: '555', messageId: '556' }, joins: { rev: 1 }, ...more });
+  assert.equal(joins('555'), null);
+  await said();
+  assert.deepEqual(await looks(), [], 'the database has the last word');
+  await flip(true);
+  await m.tick();
+  assert.deepEqual([joins('555'), joins('555'), joins('777')], [{ rev: 1 }, null, { rev: 1 }]);
+  time += 10_000;
+  assert.deepEqual(joins('555'), { rev: 1 });
+  await said({ gen: 0 });
+  assert.equal(await said(), null);
+  assert.deepEqual(await looks(), [{ place: '555', reply_to: { surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', react: { channelId: '555', messageId: '556' }, via: `discord:${w.appId}`, botId: w.bot.id, userId: w.user.id, gen: 1 } }]);
+  await flip(false);
+  await db.query('DELETE FROM join_looks');
+  await said();
+  assert.deepEqual([await looks(), routed], [[], []], 'off at once, whatever the gateway still thinks');
+  await m.tick();
+  time += 10_000;
+  assert.equal(joins('555'), null);
+});

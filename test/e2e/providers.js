@@ -186,7 +186,7 @@ function createFakeDiscord() {
           if (!m) return null;
           if (req.method === 'GET') {
             const mine = sent.map((x) => ({ id: x.id, channel_id: x.channel, type: 0, author: { id: botUserId, username: name, bot: true }, content: x.text, mentions: [] }));
-            return [...spoken, ...mine].filter((x) => x.channel_id === m[1] && BigInt(x.id) < BigInt(query.get('before')))
+            return [...spoken, ...mine].filter((x) => x.channel_id === m[1] && (!query.get('before') || BigInt(x.id) < BigInt(query.get('before'))))
               .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? 1 : -1)).slice(0, Number(query.get('limit')))
               .map((x) => (app.readsText || x.author.bot || x.mentions.length ? x : { ...x, content: '' }));
           }

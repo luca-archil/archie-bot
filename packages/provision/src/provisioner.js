@@ -18,7 +18,7 @@ import { runClock, CAP_MS } from './clock.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, networkWithTools, readMounts, toolsPath } from './connections.js';
 import { IMAGES_WITHOUT_CONTEXT } from './image.js';
-import { copiesInstructions, GUEST_MAX_MS, guestArgv, readGuest } from './guest.js';
+import { copiesInstructions, GUEST_MAX_MS, guestArgv, readGuest, staysQuiet } from './guest.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
 export class OwnershipError extends Error {}
@@ -747,9 +747,10 @@ export function createProvisioner({
      * One answer to somebody who isn't the owner (guest.js), next to the owner's runs and never instead of them: the bot's disk, session and
      * tools play no part. On record as a launch of that bot, and confirmed over like a run. claim, signal: as for runBot.
      * A reply that copies a long part of the bot's instructions is no answer either.
+     * chat instead of earlier and message: nobody asked, and the reason is 'quiet' when the bot has nothing to add.
      * @returns {Promise<{ ok: true, reply: string } | { ok: false, reason: string }>}
      */
-    guestReply: (userId, botId, { id, bot, earlier, message, claim, signal, maxMs = GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
+    guestReply: (userId, botId, { id, bot, earlier, message, chat, claim, signal, maxMs = GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
       if ((await loadBot(userId, botId)).deleted) throw new Error(`bot ${botId} is gone`);
       const user = await loadUser(userId);
       refuseDeletion(user);
@@ -759,7 +760,7 @@ export function createProvisioner({
       await settleEarlier(user, lease, { botId, claim });
       const s = await wakeOnce(user, lease, claim);
       const handle = randomUUID();
-      const argv = [groupBin, 'start', handle, 'root', ...guestArgv({ bot, earlier, message, ownKey })];
+      const argv = [groupBin, 'start', handle, 'root', ...guestArgv({ bot, earlier, message, chat, ownKey })];
       await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: id, leaseId: lease.id });
       let stdout = '';
       let exitCode = null;
@@ -786,6 +787,7 @@ export function createProvisioner({
       if (await confirmEnded(s.id, handle)) await store.removeLaunch(handle).catch(() => {});
       if (failure) throw failure;
       const out = readGuest({ stdout, exitCode });
+      if (chat && out.ok && staysQuiet(out.reply)) return { ok: false, reason: 'quiet' };
       return out.ok && copiesInstructions(out.reply, bot) ? { ok: false, reason: 'copies_instructions' } : out;
     }),
 

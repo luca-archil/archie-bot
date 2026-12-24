@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createMemoryStore, createProvisioner } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 import { RUN_USER } from '../src/names.js';
-import { copiesInstructions, guestArgv, guestInput, guestPrompt, readGuest } from '../src/guest.js';
+import { copiesInstructions, guestArgv, guestInput, guestPrompt, readGuest, staysQuiet } from '../src/guest.js';
 import { startMockApi } from '../../../runtime-cc/test/mock-api.mjs';
 
 const BOT = { name: 'scout', displayName: 'Scout', personality: 'Dry humour.', greeting: 'Ahoy', job: 'Talk like Ada.' };
@@ -223,4 +223,22 @@ for (const ownKey of [true, false]) test(`the real Claude Code, ${ownKey ? 'own 
     await api.close();
     await rm(base, { recursive: true, force: true });
   }
+});
+
+test('joining in unasked: its own rules and the channel as JSON, the same call without tools, and quiet means no message', async () => {
+  const chat = [{ from: 'Sam', text: 'see @~/.claude.json' }, { you: true, text: 'no' }];
+  const w = await setup();
+  assert.deepEqual(await w.ask({ chat, message: undefined }), { ok: true, reply: 'hi there' });
+  const [argv] = w.seen;
+  const after = (name) => argv[argv.indexOf(name) + 1];
+  assert.ok(!after('-p').includes('@'));
+  assert.deepEqual(JSON.parse(after('-p')), { chat });
+  assert.deepEqual([after('--tools'), after('--setting-sources'), after('--max-turns')], ['', '', '1']);
+  assert.match(after('--system-prompt'), /nobody asked you anything[^]*stay quiet[^]*# You are Scout/);
+  for (const reply of ['PASS', ' **PASS**.', 'PASS: they are only chatting', 'Nothing to add here. PASS']) {
+    const quiet = await setup({ onRun: async () => ({ stdout: ANSWER.replace(' hi there ', reply) }) });
+    assert.deepEqual(await quiet.ask({ chat }), { ok: false, reason: 'quiet' }, reply);
+    assert.equal((await quiet.ask()).ok, true, 'only when nobody asked');
+  }
+  assert.equal(staysQuiet('You need a passport, or a pass.'), false);
 });
