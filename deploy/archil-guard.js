@@ -15,19 +15,31 @@ const BACKUP_MEMBER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\/(database\.d
 const DATA_READS = [/^backups\/pre-[a-f0-9]{16}\/(complete|failed)\.json$/, /^logs\/\d{4}-\d{2}-\d{2}\.log$/];
 // The backups the service takes of itself (pre-migration-backup.js), whole. Only through getOwnBackups, which can't write.
 const OWN_BACKUP = /^backups\/pre-[a-f0-9]{16}\/(retry\/)?(complete\.json|database\.dump|vault\.json)$/;
-// What is in the data disk's backups folder, for the release check (daily-check.js): names, the markers (one line of JSON each) and the
-// dumps' sizes, never a dump or a vault. A fixed command that only reads. A name is printed only when it is one that archie makes.
+// What is in the data disk's backups folder, for the release check (daily-check.js): names only. A fixed command that opens no file and
+// follows no link; what the files hold is read with getOwnBackups, which refuses links. A name is printed only when it is one archie makes.
 export const listBackupsCommand = (root = '/mnt/archil') => `cd -P ${root} || exit 3
 if [ -L backups ]; then exit 4; fi
-for p in backups/* backups/.pending-*; do
-  if [ -L "$p" ] || [ ! -d "$p" ]; then continue; fi
-  n=\${p#backups/}
-  case "$n" in *[!A-Za-z0-9.-]*) echo "other"; continue;; esac
-  case "$n" in pre-*|.pending-*) echo "folder $n";; *) echo "other"; continue;; esac
-  for m in complete.json retry/complete.json; do
-    if [ -f "$p/$m" ]; then printf 'marker %s %s %s\\n' "$n" "$m" "$(head -c 4096 "$p/$m" | tr -d '\\n\\r')"; fi
+[ -d backups ] || { echo listed; exit 0; }
+cd -P backups || exit 3
+for n in * .[!.]*; do
+  if [ ! -e "$n" ] && [ ! -L "$n" ]; then continue; fi
+  case "$n" in *[!A-Za-z0-9.-]*) echo other; continue;; pre-*|.pending-*|.replaced-*) ;; *) echo other; continue;; esac
+  if [ -L "$n" ] || [ ! -d "$n" ]; then echo "notfolder $n"; continue; fi
+  echo "folder $n"
+  for r in "" retry/; do
+    if [ -n "$r" ] && { [ -L "$n/retry" ] || [ ! -d "$n/retry" ]; }; then continue; fi
+    for q in "$n/$r"* "$n/$r".[!.]*; do
+      if [ ! -e "$q" ] && [ ! -L "$q" ]; then continue; fi
+      e=\${q#"$n/$r"}
+      if [ -L "$q" ]; then e=unknown; fi
+      case "$r$e" in
+        retry) [ -d "$q" ] || e=unknown;;
+        complete.json|failed.json|database.dump|vault.json|retry/complete.json|retry/database.dump|retry/vault.json) [ -f "$q" ] || e=unknown;;
+        *) e=unknown;;
+      esac
+      echo "has $n $r$e"
+    done
   done
-  if [ -f "$p/database.dump" ]; then printf 'size %s %s\\n' "$n" "$(wc -c < "$p/database.dump" | tr -d ' ')"; fi
 done
 echo listed`;
 // After the release, on an app only: the attempt of a first switch to a database login per program (switch-logins.js), then whose list of

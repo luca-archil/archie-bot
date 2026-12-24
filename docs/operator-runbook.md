@@ -122,15 +122,20 @@ raises the file's revision.
 It makes the release branch from main with the live release settings, waits until `test`, `e2e`, `image` and `publish`
 have passed on that commit, takes the image's digest from the registry, and writes `settings.json` with only the image
 changed (it holds keys: keep the folder private). Then it reads live: that the recorded image runs and is healthy, which
-migrations are pending, which old backups the new start will delete and whether each has a copy, and the fingerprint of
-the update. It refuses when a failed update could leave archie down.
+migrations are pending, which old backups the new start will delete, whether the copy of each opens and is the same, and
+the fingerprint of the update. It refuses when a failed update could leave archie down, and when the start would delete
+something that is not a whole backup, or finds what an earlier start left half done: that needs a clean-up of its own,
+with its two sign-offs.
 
 1. Read `go-question.md`. Add what the command cannot know: what is off until somebody switches it on, and what was never
    tried on live. Send it to Luca with `spindle need --file`.
-2. If old backups go, two members other than you look at them. Write each into `deletion-ok` in the folder, one line per
-   member: the name, a space, and the folders with commas between. Luca's go does not replace these two.
+2. If old backups go, two members other than you look at them and each give you their own OK for the code that `prepare`
+   shows. Write each into `deletion-ok` in the folder, one line per member: the name, a space, and the code. The command
+   can't know who really agreed: never write a name without that member's own message. The code is for this release and
+   these exact backups; if it changes, ask both again. Luca's go does not replace these two.
 3. If no migration is pending, archie takes no backup at its start: take the daily database backup yourself.
-4. After the go, run what is in `after-the-go.txt`, once. `ready` reads everything again right before the update and stops
+4. After the go, run what is in `after-the-go.txt`, once and as a whole: the update itself does not look at the deletions,
+   so never run it without `ready` right before it. `ready` reads everything again right before the update and stops
    if live, the plan or the list of deletions is not what the go was for, or a sign-off or a copy is missing.
 5. If only the update's last step fails and it says that the release is live, run `copy-backups`; don't go back to the
    old image. Then do step 7 of the release check below.

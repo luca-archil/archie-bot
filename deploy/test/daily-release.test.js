@@ -8,10 +8,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { listBackupsCommand } from '../archil-guard.js';
 import { revision } from '../archil.js';
+import { createMaintenance } from '../archil-maintenance.js';
 import { backupsToDelete, checkLive } from '../daily-check.js';
-import { createDailyRelease, goQuestion, nextSettings, signedOff } from '../daily-release.js';
+import { createDailyRelease, deletionCode, goQuestion, nextSettings, signedOff } from '../daily-release.js';
 import { withReleaseSettings } from '../live-settings.js';
-import { expire } from '../pre-migration-backup.js';
+import { preMigrationBackup } from '../pre-migration-backup.js';
 
 const example = JSON.parse(await readFile(new URL('../live-settings.example.json', import.meta.url), 'utf8'));
 const source = (c) => `ghcr.io/luca-archil/archie-bot/archie-host@sha256:${c.repeat(64)}`;
@@ -25,91 +26,155 @@ const temporary = async (t) => {
 // ---- what the start will delete
 
 const listing = (root) => execFileSync('sh', ['-c', listBackupsCommand(root)], { encoding: 'utf8' }).split('\n').filter(Boolean).slice(0, -1);
+const reads = (root) => ({ getObject: (key) => readFile(join(root, key)).catch((error) => { throw Object.assign(error, { status: error.code === 'ENOENT' ? 404 : 500 }); }) });
+const DUMP = Buffer.from('PGDMP');
 async function backup(root, folder, { dump = true, at, retry }) {
   const put = async (path, createdAt) => {
     await mkdir(path, { recursive: true });
-    if (dump) await writeFile(join(path, 'database.dump'), 'PGDMP');
-    await writeFile(join(path, 'complete.json'), JSON.stringify({ dump, dumpBytes: dump ? 5 : 0, createdAt }, null, 2));
+    if (dump) await writeFile(join(path, 'database.dump'), DUMP);
+    await writeFile(join(path, 'complete.json'), JSON.stringify({ release: folder.slice(4).repeat(4), dump, dumpBytes: dump ? 5 : 0, vault: false, createdAt }));
   };
   await put(join(root, 'backups', folder), at);
   if (retry) await put(join(root, 'backups', folder, 'retry'), retry);
 }
 const day = (n) => `2026-12-${String(n).padStart(2, '0')}T01:02:03.004Z`;
+/** The new image's own start, on a stand-in database. */
+const start = (root, takesDump) => preMigrationBackup({ databaseUrl: 'postgres://stand-in', dataPath: root, release: '9'.repeat(64), clock: () => Date.parse(day(20)), log: () => {},
+  connect: async () => ({ close: async () => {} }), appliedVersions: async () => ['001'], listMigrations: async () => ['001', ...(takesDump ? ['002'] : [])].map((version) => ({ version })),
+  capture: async ({ output }) => { const out = output(); await new Promise((done, failed) => { out.on('error', failed); out.end(DUMP, done); }); return null; } });
+const foresee = (root, takesDump = true) => backupsToDelete(listing(root), { own: reads(root), takesDump, now: Date.parse(day(20)) });
 
 for (const takesDump of [true, false]) {
-  test(`the foreseen deletions are those of the real clean-up, for a start that takes ${takesDump ? 'a dump' : 'no dump'}`, async (t) => {
+  test(`the foreseen deletions are those of the real start, when it takes ${takesDump ? 'a dump' : 'no dump'}`, async (t) => {
     const root = await temporary(t);
     await backup(root, name('1'), { at: day(1), retry: day(9) }); // its retry makes it the newest with a dump
     await backup(root, name('2'), { at: day(2) });
     await backup(root, name('3'), { at: day(3) });
     for (const n of [4, 5, 6]) await backup(root, name(String(n)), { at: day(n), dump: false });
-    await mkdir(join(root, 'backups', name('7'))); // no marker
+    await mkdir(join(root, 'backups', name('7'))); // a start that failed before its backup
+    await writeFile(join(root, 'backups', name('7'), 'failed.json'), '{}');
     await mkdir(join(root, 'backups', '.pending-abc'));
     await mkdir(join(root, 'backups', 'somebody else\'s'));
     await symlink(join(root, 'backups', name('2')), join(root, 'backups', name('8')));
     const lines = listing(root);
     assert.ok(lines.includes('other') && !lines.some((line) => line.includes('somebody')));
-    const foreseen = backupsToDelete(lines, { takesDump, now: Date.parse(day(20)) });
+    const foreseen = await foresee(root, takesDump);
     const before = await readdir(join(root, 'backups'));
-    await backup(root, name('9'), { at: day(20), dump: takesDump });
-    await expire(join(root, 'backups'), 2);
+    await start(root, takesDump);
     const after = await readdir(join(root, 'backups'));
     assert.deepEqual(foreseen.map(({ folder }) => folder).sort(), before.filter((one) => !after.includes(one)).sort());
     assert.ok(foreseen.length >= 4);
-    if (takesDump) assert.deepEqual(foreseen.find(({ folder }) => folder === name('2')).dumps, [day(2)]);
+    if (takesDump) assert.deepEqual(foreseen.find(({ folder }) => folder === name('2')).backups, [{ at: day(2), path: name('2'), vault: false, bytes: 5 }]);
   });
 }
 
-test('a deletion that cannot be foreseen for sure stops the release', () => {
-  const lines = (folder, marker, bytes = 5) => [`folder ${folder}`, `marker ${folder} complete.json ${JSON.stringify(marker)}`, `size ${folder} ${bytes}`];
-  const good = { dump: true, dumpBytes: 5, createdAt: day(1) };
-  const now = Date.parse(day(20));
-  const foresee = (...all) => backupsToDelete(all.flat(), { takesDump: true, now });
-  assert.deepEqual(foresee(lines(name('1'), good)), []);
-  assert.throws(() => foresee(lines(name('1'), { ...good, createdAt: new Date(now - 60_000).toISOString() })), /ten minutes/);
-  assert.throws(() => foresee(lines(name('1'), { ...good, createdAt: undefined })), /no time/);
-  assert.throws(() => foresee(lines(name('1'), good, 4)), /not whole/);
-  assert.throws(() => foresee(lines(name('1'), good), lines(name('2'), good)), /same time/);
-  assert.throws(() => foresee(['cat: backups: error']), /cannot be read/);
+test('what a cut-off start left aside stops the release: the next start would delete it or put it back', async (t) => {
+  const root = await temporary(t);
+  await backup(root, name('1'), { at: day(1) });
+  assert.deepEqual(await foresee(root), []);
+  await backup(root, `.replaced-${name('1')}`, { at: day(2) });
+  await assert.rejects(foresee(root), /clean-up of its own/);
+  await start(root, true);
+  assert.ok(!(await readdir(join(root, 'backups'))).includes(`.replaced-${name('1')}`), 'the real start did delete it');
+});
+
+test('a folder that would go but is not a whole backup stops the release; the listing opens and follows nothing', async (t) => {
+  const outside = await temporary(t);
+  await writeFile(join(outside, 'complete.json'), 'private-elsewhere');
+  await writeFile(join(outside, 'secret-name'), 'x');
+  const cases = {
+    'a dump with no marker': (at) => writeFile(join(at, 'database.dump'), DUMP),
+    'a dump with a marker that cannot be read': async (at) => { await writeFile(join(at, 'database.dump'), DUMP); await writeFile(join(at, 'complete.json'), '{'); },
+    'a dump that its marker denies': async (at) => { await writeFile(join(at, 'database.dump'), DUMP); await writeFile(join(at, 'complete.json'), JSON.stringify({ dump: false, createdAt: day(1) })); },
+    'an unknown file': (at) => writeFile(join(at, 'notes'), 'x'),
+    'a linked marker': (at) => symlink(join(outside, 'complete.json'), join(at, 'complete.json')),
+    'a linked retry folder': (at) => symlink(outside, join(at, 'retry')),
+    'a dump in retry with no marker': async (at) => { await mkdir(join(at, 'retry')); await writeFile(join(at, 'retry/database.dump'), DUMP); },
+  };
+  for (const [what, make] of Object.entries(cases)) {
+    const root = await temporary(t);
+    const at = join(root, 'backups', name('1'));
+    await mkdir(at, { recursive: true });
+    await make(at);
+    for (const n of [2, 3, 4]) await backup(root, name(String(n)), { at: day(n), dump: false }); // so that a marked one without a dump goes, too
+    assert.ok(!/private-elsewhere|secret-name|notes/.test(listing(root).join('\n')), what);
+    await assert.rejects(foresee(root), /not a whole backup/, what);
+  }
+});
+
+test('a backup without a sure time stops the release', async () => {
+  const markers = {};
+  const see = (all) => {
+    all.forEach((marker, n) => { markers[`backups/${name(String(n))}/complete.json`] = Buffer.from(JSON.stringify(marker)); });
+    return backupsToDelete(all.flatMap((_, n) => [`folder ${name(String(n))}`, `has ${name(String(n))} complete.json`]), { own: { getObject: async (key) => markers[key] }, takesDump: true, now: Date.parse(day(20)) });
+  };
+  assert.deepEqual(await see([{ dump: false, createdAt: day(1) }]), []);
+  await assert.rejects(see([{ dump: false, createdAt: new Date(Date.parse(day(20)) - 60_000).toISOString() }]), /ten minutes/);
+  await assert.rejects(see([{ dump: false }]), /no time/);
+  await assert.rejects(see([{ dump: false, createdAt: day(1) }, { dump: false, createdAt: day(1) }]), /same time/);
+  await assert.rejects(backupsToDelete(['ls: error'], { takesDump: true }), /cannot be read/);
 });
 
 // ---- the look at live
 
+const BACKUP_KEY = randomBytes(32).toString('base64');
 function lookAt(changes = {}) {
   const raw = JSON.stringify(example);
   const image = example.env.ARCHIE_SANDBOX_IMAGE_ID;
   const cfg = withReleaseSettings({ mode: 'live', deployment: 'live', region: 'aws-us-west-2', keeper: false, apiKey: 'fake-operator-key', sealKey: randomBytes(32).toString('base64'),
-    backupKey: randomBytes(32).toString('base64'), source: source('b'), env: { ARCHIE_SANDBOX_IMAGE_ID: image, ARCHIE_GATE_PASSED_IMAGE_ID: image }, migrationPolicy: 'backward-compatible', peopleOwner: 'slack:UOWNER' }, raw);
+    backupKey: BACKUP_KEY, source: source('b'), env: { ARCHIE_SANDBOX_IMAGE_ID: image, ARCHIE_GATE_PASSED_IMAGE_ID: image }, migrationPolicy: 'backward-compatible', peopleOwner: 'slack:UOWNER' }, raw);
   const state = { image: 'img-old', source: source('a'), database: 'db-1', data: 'disk-1', backups: 'disk-2', app: 'app-1', configured: true, keyAbsence: 'absent',
     programLogins: 'img-old', namedReads: 'img-old', settingsRevision: cfg.releaseRevision, settingsDigest: cfg.releaseSettings, ...changes.state };
-  const calls = [];
   const app = { status: 'running', imageId: 'img-old', hostname: 'app.fixture.example', command: ['node', 'deploy/release.js', 'start', revision('img-old', 'app')], ...changes.app };
   // Only what the look may use: any other call, a write above all, is not there and fails the test.
   const deployment = {
     async getService() { return app; },
     async getDatabase() { return { connectionString: 'postgres://stand-in' }; },
-    async listOwnBackups(id) { calls.push(['list', id]); return changes.lines ?? []; },
-    async getDisk(slot) { return { async getObject(path) { calls.push([slot, path]); if (changes.copies?.includes(path)) return Buffer.from('{}'); throw Object.assign(new Error('no'), { status: 404 }); } }; },
+    async listOwnBackups() { return changes.root ? listing(changes.root) : []; },
+    async getOwnBackups() { return reads(changes.root); },
+    async getDisk() { return { async getObject(path) { if (changes.copies?.has(path)) return changes.copies.get(path); throw Object.assign(new Error('no'), { status: 404 }); } }; },
   };
   const record = { entries: {}, read: async () => structuredClone(state), write: () => assert.fail('the look wrote the record') };
   const look = () => checkLive({ guard: { deployment }, record, cfg, state }, {
     from: source('a'), commit: 'c'.repeat(40), recordFile: '/private/record.json', now: () => Date.parse(day(20)), checkImage: async () => {},
     fetchHealth: async () => new Response(JSON.stringify({ ok: true }), { headers: { 'x-archie-release': changes.serving ?? revision('img-old', 'app') } }),
     logins: { applied: async () => changes.applied ?? ['001', '002'] }, migrations: async () => ['001', '002', '003'].map((version) => ({ version })) });
-  return { look, calls, app };
+  return { look, cfg };
 }
-const three = [1, 2, 3].flatMap((n) => [`folder ${name(String(n))}`, `marker ${name(String(n))} complete.json ${JSON.stringify({ dump: true, dumpBytes: 5, createdAt: day(n) })}`, `size ${name(String(n))} 5`]);
+/** Three backups on the data disk, of which the two oldest go, and a real sealed copy of each that is asked for. */
+async function disks(t, copied, change = () => {}) {
+  const root = await temporary(t);
+  for (const n of [1, 2, 3]) await backup(root, name(String(n)), { at: day(n) });
+  const copies = new Map();
+  const backups = { async getObject(path) { if (!copies.has(path)) throw Object.assign(new Error('no'), { status: 404 }); return copies.get(path); }, async putObject(path, bytes) { copies.set(path, bytes); } };
+  for (const n of copied) await createMaintenance({ backupKey: BACKUP_KEY }).copyBackup({ from: reads(root), backups, folder: `backups/${name(String(n))}`, release: String(n).repeat(64) });
+  await change({ root, copies });
+  return { root, copies };
+}
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-test('the look at live says what the update will do, and gives its fingerprint, without a write', async () => {
-  const f = lookAt({ lines: three, copies: ['2026-12-01T01-02-03-004Z/complete.json'] });
-  const check = await f.look();
+test('the look at live says what the update will do, and gives its fingerprint, without a write', async (t) => {
+  const check = await lookAt(await disks(t, [1])).look();
   assert.deepEqual([check.pending, check.applied, check.lastApplied, check.uncopied], [['003'], 2, '002', false]);
-  assert.deepEqual(check.deletes, [{ folder: name('1'), dumps: [day(1)], copied: true }, { folder: name('2'), dumps: [day(2)], copied: false }]);
+  assert.deepEqual(check.deletes, [
+    { folder: name('1'), backups: [{ at: day(1), dump: sha(DUMP), vault: null, copied: true, restorable: false }] }, // the launcher did not vouch for it
+    { folder: name('2'), backups: [{ at: day(2), dump: sha(DUMP), vault: null, copied: false, restorable: null }] }]);
   assert.match(check.updateFingerprint, /^[a-f0-9]{64}$/);
   assert.notEqual(check.updateFingerprint, check.copyFingerprint);
 });
 
-test('the look refuses when live is not as recorded, or the update would be refused later', async () => {
+test('a copy counts only when it opens and is the same as the backup', async (t) => {
+  const copy = '2026-12-01T01-02-03-004Z';
+  for (const change of [
+    ({ copies }) => copies.set(`${copy}/complete.json`, Buffer.from('{}')),
+    ({ copies }) => copies.delete(`${copy}/database.dump`),
+    ({ copies }) => copies.get(`${copy}/database.dump`).writeUInt8(1, 30),
+    ({ root }) => writeFile(join(root, 'backups', name('1'), 'database.dump'), 'PGDMQ'),
+  ]) await assert.rejects(disks(t, [1], change).then((one) => lookAt(one).look()), /does not open, or is not the same/);
+  await assert.rejects(disks(t, [1], ({ root }) => writeFile(join(root, 'backups', name('1'), 'database.dump'), 'PGDM')).then((one) => lookAt(one).look()), /not whole/);
+});
+
+test('the look refuses when live is not as recorded, or the update would be refused later', async (t) => {
   for (const [changes, why] of [
     [{ state: { pending: 'app' } }, /not finished/],
     [{ state: { replacementImage: 'img-x' } }, /not finished/],
@@ -121,7 +186,7 @@ test('the look refuses when live is not as recorded, or the update would be refu
     [{ serving: 'f'.repeat(64) }, /not healthy/],
     [{ applied: ['001', '999'] }, /does not know/],
     [{ applied: [] }, /does not know/],
-    [{ lines: three, state: { ownBackups: [{ release: '1'.repeat(64), settled: false }] } }, /copy-backups/],
+    [{ ...await disks(t, []), state: { ownBackups: [{ release: '1'.repeat(64), settled: false }] } }, /copy-backups/],
   ]) await assert.rejects(lookAt(changes).look(), why, JSON.stringify(changes));
 });
 
@@ -135,14 +200,19 @@ test('a changed setting gets a higher revision, and nothing outside the release 
   assert.throws(() => nextSettings(example, ['ARCHIE_SEPARATE_USERS=maybe']), /do not fit/);
 });
 
-const deletes = [{ folder: name('1'), dumps: [day(1)], copied: true }, { folder: name('2'), dumps: [], copied: true }];
-test('a deletion needs two different names, for exactly those folders', () => {
-  const both = `${name('2')},${name('1')}`;
-  assert.equal(signedOff(`Reviewer ${both}\nBuilder 2 ${name('1')},${name('2')}\n`, deletes), true);
-  assert.equal(signedOff(`Reviewer ${both}\nreviewer ${both}\n`, deletes), false);
-  assert.equal(signedOff(`Reviewer ${both}\nBuilder 2 ${name('1')}\n`, deletes), false);
-  assert.equal(signedOff(`Reviewer ${both}\nBuilder 2 ${both},${name('3')}\n`, deletes), false);
-  assert.equal(signedOff('', deletes), false);
+const held = (n, more = {}) => ({ folder: name(String(n)), backups: [{ at: day(n), dump: sha(DUMP), vault: null, copied: true, restorable: true, ...more }] });
+const deletes = [held(1), { folder: name('2'), backups: [] }];
+test('a deletion needs two different names, for exactly this release and these backups', () => {
+  const release = { commit: 'c'.repeat(40), source: source('b') };
+  const code = deletionCode({ ...release, deletes });
+  assert.equal(signedOff(`Reviewer ${code}\nBuilder 2 ${code}\n`, code), true);
+  assert.equal(signedOff(`Reviewer ${code}\nreviewer ${code}\n`, code), false);
+  assert.equal(signedOff(`Reviewer ${code}\nBuilder 2 ${name('1')}\n`, code), false);
+  assert.equal(signedOff('', code), false);
+  assert.equal(deletionCode({ ...release, deletes: [held(1, { copied: false, restorable: null }), deletes[1]] }), code, 'its copy is no other backup');
+  for (const other of [{ deletes: [held(1, { dump: sha('other') }), deletes[1]] }, { deletes: [held(1)] }, { source: source('d') }, { commit: 'd'.repeat(40) }]) {
+    assert.notEqual(deletionCode({ ...release, deletes, ...other }), code);
+  }
 });
 
 const checkOf = (commit, more = {}) => ({ commit, source: source('b'), from: source('a'), liveImage: 'img-old', applied: 2, lastApplied: '002', pending: [], deletes: [], uncopied: false,
@@ -151,7 +221,7 @@ test('the question comes first and alone, and says what is deleted', () => {
   const text = goQuestion({ release: { changes: ['One (#1)'], changed: [], foreign: ['web/x.js'] }, check: checkOf('c'.repeat(40), { pending: ['003'], deletes }) });
   const [question, details] = text.split('\n---\n');
   assert.equal(question, 'OK to update the live archie to today\'s release, with 1 change and 1 database migration? Its start also deletes 2 old backups, which two teammates confirm first.');
-  for (const part of ['- One (#1)', 'Migrations 003', `Deletes ${name('1')}`, 'has a copy on the backups disk', 'web/x.js', '5'.repeat(12)]) assert.ok(details.includes(part), part);
+  for (const part of ['- One (#1)', 'Migrations 003', `Deletes ${name('1')}`, 'was opened and is the same', 'web/x.js', '5'.repeat(12)]) assert.ok(details.includes(part), part);
 });
 
 test('a stop names its reason and never an address or a path of the private files', async (t) => {
@@ -259,22 +329,37 @@ test('prepare does not guess which release is live', async (t) => {
 test('ready refuses when live moved, a copy is missing or a deletion lacks its two sign-offs', async (t) => {
   const f = await daily(t);
   await f.merge('2', 'Second');
-  f.look = { deletes: [{ folder: name('1'), dumps: [day(1)], copied: false }] };
+  f.look = { deletes: [held(1, { copied: false, restorable: null })] };
   await f.prepare();
   const after = await f.file('after-the-go.txt');
-  assert.ok(after.includes(`copy-backups`) && after.indexOf('copy-backups') < after.indexOf('ready'));
+  assert.ok(after.includes('copy-backups') && after.indexOf('copy-backups') < after.indexOf('ready'));
   await assert.rejects(f.daily.ready(f.folder), /no copy yet/);
-  f.look = { deletes: [{ folder: name('1'), dumps: [day(1)], copied: true }] };
+  f.look = { deletes: [held(1)] };
+  const code = deletionCode(JSON.parse(await f.file('check.json')));
+  assert.ok(f.said.at(-1).includes(code));
   await assert.rejects(f.daily.ready(f.folder), /two sign-offs/);
-  await writeFile(join(f.folder, 'deletion-ok'), `Reviewer ${name('1')}\n`);
+  await writeFile(join(f.folder, 'deletion-ok'), `Reviewer ${code}\n`);
   await assert.rejects(f.daily.ready(f.folder), /two sign-offs/);
-  await writeFile(join(f.folder, 'deletion-ok'), `Reviewer ${name('1')}\nBuilder 2 ${name('1')}\n`);
+  await writeFile(join(f.folder, 'deletion-ok'), `Reviewer ${code}\nBuilder 2 ${code}\n`);
   await f.daily.ready(f.folder);
   assert.match(f.said.at(-1), /^READY/);
   f.look = { ...f.look, updateFingerprint: '7'.repeat(64) };
   await assert.rejects(f.daily.ready(f.folder), /Something moved/);
-  f.look = { deletes: [{ folder: name('1'), dumps: [day(1)], copied: true }, { folder: name('2'), dumps: [], copied: true }] };
+  // The same folder with another backup in it: the go is stale, and after a new prepare so are the sign-offs.
+  f.look = { deletes: [held(1, { dump: sha('other') })] };
   await assert.rejects(f.daily.ready(f.folder), /Something moved/);
   await f.prepare();
   assert.match(f.said.at(-1), /ANOTHER ONE THAN LAST TIME/);
+  await assert.rejects(f.daily.ready(f.folder), /two sign-offs/);
+});
+
+test('the release folder is private, no link and outside every checkout', async (t) => {
+  const f = await daily(t);
+  await f.merge('2', 'Second');
+  await mkdir(f.at('open'), { mode: 0o755 });
+  await mkdir(f.at('mine'), { mode: 0o700 });
+  await symlink(f.at('mine'), f.at('linked'));
+  for (const [where, why] of [['open', /private/], ['linked', /folder of your own/], ['wt/runner/out', /outside every checkout/]]) await assert.rejects(f.daily.prepare(f.settings, f.record, f.at(where)), why);
+  assert.deepEqual(await readdir(f.at('mine')), []);
+  assert.ok(!f.ran.some((one) => one.includes('push')));
 });

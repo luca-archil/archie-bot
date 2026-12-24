@@ -10,10 +10,10 @@
 //
 // SETTINGS: the private settings of the last release. FOLDER: this release's own private folder; its settings.json is that file with the new
 // image in it, as private as the first.
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ReleaseStop, describeFailure } from './hosting-reason.js';
@@ -81,7 +81,7 @@ export function goQuestion({ release, check }) {
     '**Database and backups**', '',
     ...list([
       pending.length ? `Migrations ${pending.join(', ')}. archie takes a backup of the database first, and does not migrate without it.` : 'No migration, so archie takes no backup of its own at this start.',
-      ...deletes.map(({ folder, dumps, copied }) => `Deletes ${folder} (${!dumps.length ? 'no database dump in it' : `database dump of ${dumps.join(' and ')}, ${copied ? 'which has a copy on the backups disk' : 'copied to the backups disk first'}`}).`),
+      ...deletes.map(({ folder, backups }) => `Deletes ${folder} (${!backups.length ? 'no database dump in it' : backups.map(({ at, copied, restorable }) => `database dump of ${at}, ${!copied ? 'copied to the backups disk first' : `whose copy on the backups disk was opened and is the same${restorable ? '' : ', but restore does not take that copy: archie\'s start did not vouch for it'}`}`).join('; ')}).`),
       ...(deletes.length ? [] : ['Deletes nothing.']),
     ]), '',
     '**If it fails**', '', '- The release that is live now starts again. Migrations that were applied stay.', '',
@@ -91,19 +91,39 @@ export function goQuestion({ release, check }) {
   ].join('\n');
 }
 
+const inventory = (deletes) => deletes.map(({ folder, backups }) => ({ folder, backups: backups.map(({ at, dump, vault }) => ({ at, dump, vault })) }));
+const uncopied = (deletes) => deletes.some(({ backups }) => backups.some(({ copied }) => !copied));
 /** What `ready` compares: all that the go was given for. Whether a backup has its copy may change, from no to yes. */
-const agreed = ({ deletes, ...check }) => JSON.stringify({ ...check, deletes: deletes.map(({ copied: _, ...one }) => one) });
-/** Two others, by name, for exactly these folders: a line `NAME FOLDER[,FOLDER]` each in the release folder's deletion-ok. */
-export function signedOff(text, deletes) {
-  const folders = deletes.map(({ folder }) => folder).sort().join(',');
-  const names = text.split('\n').map((line) => /^(\S.*?)\s+(\S+)$/.exec(line.trim())).filter((m) => m && m[2].split(',').sort().join(',') === folders);
+const agreed = ({ deletes, ...check }) => JSON.stringify({ ...check, deletes: inventory(deletes) });
+/** What a sign-off is for: this release and these backups, down to their bytes. Any other gives another code, so an old sign-off is worth nothing. */
+export const deletionCode = ({ commit, source, deletes }) => createHash('sha256').update(JSON.stringify([commit, source, inventory(deletes)])).digest('hex').slice(0, 20);
+/** Two different names, each on a line `NAME CODE` in the release folder's deletion-ok. That they are two members who looked, and not the runner, only they can say. */
+export function signedOff(text, code) {
+  const names = text.split('\n').map((line) => /^(\S.*?)\s+(\S+)$/.exec(line.trim())).filter((m) => m?.[2] === code);
   return new Set(names.map(([, name]) => name.toLowerCase())).size >= 2;
 }
 
 export function createDailyRelease({ root = fileURLToPath(new URL('..', import.meta.url)), run = program, fetchImpl = fetch, now = () => new Date(), wait = sleep, say = console.log } = {}) {
   const git = (...args) => run('git', ['-C', root, ...args]);
   const read = async (file) => { try { return await readFile(file, 'utf8'); } catch (error) { if (error?.code === 'ENOENT') return null; throw error; } };
-  const save = async (file, text) => { await writeFile(`${file}.new`, text, { mode: 0o600 }); await rename(`${file}.new`, file); };
+  // A new file that nobody could have put there first: settings.json holds keys.
+  const save = async (file, text) => {
+    const fresh = `${file}.${randomBytes(8).toString('hex')}.new`;
+    try { await writeFile(fresh, text, { mode: 0o600, flag: 'wx' }); await rename(fresh, file); } finally { await rm(fresh, { force: true }); }
+  };
+  /** The release folder: a real one of ours, private, and in no checkout of this repository. */
+  async function privateFolder(where) {
+    await mkdir(resolve(where), { recursive: true, mode: 0o700 });
+    const info = await lstat(resolve(where));
+    const folder = await realpath(where);
+    if (!info.isDirectory() || info.mode & 0o077 || info.uid !== process.getuid()) throw new ReleaseStop('The release folder must be a folder of your own that is private (mode 700)');
+    const checkouts = (await git('worktree', 'list', '--porcelain')).split('\n').filter((line) => line.startsWith('worktree ')).map((line) => line.slice(9));
+    for (const one of checkouts) {
+      const path = relative(await realpath(one).catch(() => one), folder);
+      if (path !== '..' && !path.startsWith('../')) throw new ReleaseStop('The release folder must be outside every checkout');
+    }
+    return folder;
+  }
   const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 
   /** The release branch whose image is live. Its commit says which main is live, and its file which settings. */
@@ -190,15 +210,13 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
   const commands = (folder, { checkout, record }, { deletes, copyFingerprint, updateFingerprint }) => {
     const quoted = (path) => `'${path.replaceAll('\'', '\'\\\'\'')}'`;
     const cli = (action, fingerprint) => `node --use-system-ca deploy/archil-cli.js ${action} ${quoted(join(folder, 'settings.json'))} ${quoted(record)} --confirm ${fingerprint}`;
-    return [`cd ${quoted(checkout)}`, ...(deletes.every(({ copied }) => copied) ? [] : [cli('copy-backups', copyFingerprint)]),
+    return [`cd ${quoted(checkout)}`, ...(uncopied(deletes) ? [cli('copy-backups', copyFingerprint)] : []),
       `node --use-system-ca deploy/daily-release.js ready ${quoted(folder)}`, cli('update', updateFingerprint)].join(' &&\n  ');
   };
 
   return {
     async prepare(settingsFile, recordFile, where, changes = []) {
-      const folder = resolve(where);
-      await mkdir(folder, { recursive: true, mode: 0o700 });
-      if ((await stat(folder)).mode & 0o077) throw new ReleaseStop('The release folder must be private (mode 700)');
+      const folder = await privateFolder(where);
       const before = await read(join(folder, 'release.json'));
       const release = before ? JSON.parse(before) : await build(settingsFile, recordFile, folder, changes);
       if (before && (JSON.stringify(release.asked) !== JSON.stringify(changes) || release.record !== resolve(recordFile))) throw new ReleaseStop('This folder is for a release with other --set values or another record. Use a new folder');
@@ -228,18 +246,19 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
         ...(later ? [`Main has ${plural(later, 'newer change')} that ${later === 1 ? 'is' : 'are'} not in this release.`] : []),
         ...(check.uncopied ? ['An earlier backup has no copy on the backups disk (copy-backups says which).'] : []),
         ...(check.pending.length ? [] : ['No migration is pending, so archie takes no backup at this start: take the daily one yourself.']),
-        ...(check.deletes.length ? [`Two members other than you confirm the deletion of ${check.deletes.map(({ folder: name }) => name).join(', ')}. Write each into ${join(folder, 'deletion-ok')} as: NAME ${check.deletes.map(({ folder: name }) => name).join(',')}`] : []),
+        ...(check.deletes.length ? [`Two members other than you look at the deletion of ${check.deletes.map(({ folder: name }) => name).join(', ')} (check.json has the details) and give you their OK for code ${deletionCode(check)}.`,
+          `Write each into ${join(folder, 'deletion-ok')} as: NAME ${deletionCode(check)}`] : []),
         `After the go, and not before, once: the commands in ${join(folder, 'after-the-go.txt')}`].join('\n'));
     },
 
     async ready(where) {
-      const folder = resolve(where);
+      const folder = await privateFolder(where);
       const release = JSON.parse(await readFile(join(folder, 'release.json'), 'utf8'));
       const prepared = JSON.parse(await readFile(join(folder, 'check.json'), 'utf8'));
       const check = await look(folder, release);
       if (agreed(check) !== agreed(prepared)) throw new ReleaseStop('Something moved since the go was asked for: prepare again and ask again');
-      if (check.deletes.some(({ copied }) => !copied)) throw new ReleaseStop('A backup that this release deletes has no copy yet');
-      if (check.deletes.length && !signedOff(await read(join(folder, 'deletion-ok')) ?? '', check.deletes)) throw new ReleaseStop('The two sign-offs for exactly these deletions are not in deletion-ok');
+      if (uncopied(check.deletes)) throw new ReleaseStop('A backup that this release deletes has no copy yet');
+      if (check.deletes.length && !signedOff(await read(join(folder, 'deletion-ok')) ?? '', deletionCode(check))) throw new ReleaseStop('The two sign-offs for exactly these deletions are not in deletion-ok (NAME, a space, and the code that prepare gave)');
       say(`READY: live is as it was when the go was asked for. Update ${check.updateFingerprint}`);
     },
   };

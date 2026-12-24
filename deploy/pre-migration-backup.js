@@ -135,7 +135,7 @@ export const takenAt = (marker, retry) => Math.max(...[marker, retry].map((m) =>
 export const outdated = (found, keep) => [true, false].flatMap((dump) => found.filter((f) => f.dump === dump).sort((a, b) => b.at - a.at).slice(keep));
 
 /** Drops the outdated backups, folders without a whole marker and leftover staging folders. */
-export async function expire(directory, keep) {
+async function expire(directory, keep) {
   const found = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
