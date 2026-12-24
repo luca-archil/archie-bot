@@ -25,8 +25,8 @@ const SERVICE_ENV = new Set([
 ]);
 /** The size of the machine the service has to itself, in MiB (apps/web/src/avatar.js: without a cgroup limit to read, pictures are taken only when it is named and true). A size in GB or bytes is refused. */
 export const validMachineSize = (value) => /^[1-9]\d{3,5}$/.test(value);
-/** The tool relay (apps/web/src/machines.js): on, a bot's calls to a connected tool wait for its owner's OK. Exactly on or off, and never on with a sandbox image from before it, where bots would have no tools at all. */
-export const relayProblem = (env) => !['on', 'off'].includes(env.ARCHIE_RELAY) || (env.ARCHIE_RELAY === 'on' && IMAGES_WITHOUT_RELAY.includes(env.ARCHIE_SANDBOX_IMAGE_ID));
+/** The tool relay (apps/web/src/machines.js): on, a bot's calls to a connected tool wait for its owner's OK. Between off and on comes clean: nobody has tools, and the worker takes the old keys out of every sandbox. Exactly one of these, and clean or on never with a sandbox image from before the relay, where bots would have no tools at all. */
+export const relayProblem = (env) => !['on', 'clean', 'off'].includes(env.ARCHIE_RELAY) || (env.ARCHIE_RELAY !== 'off' && IMAGES_WITHOUT_RELAY.includes(env.ARCHIE_SANDBOX_IMAGE_ID));
 // Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
 // may already use this archie: the plan shows the list, so approving it is approving who gets tools.
 const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
