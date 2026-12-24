@@ -484,10 +484,15 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   /** The last step of an update: old backups go (release-backups.js). What fails takes nothing back; the next update tries again. */
   async function expireBackups(value) {
     try {
-      const { deleted, problems } = await expireReleaseBackups({ resources, maintenance, backups: await getDisk(value, 'backups'), state: value,
-        liveFolder: preMigrationFolder(revision(value.image, 'app')), now: Date.now(),
-        async forget(names) {
-          value.ownBackups = (value.ownBackups ?? []).filter(({ settled, createdAt }) => !(settled && names.includes(archiveName(createdAt))));
+      const { deleted, problems } = await expireReleaseBackups({ resources, maintenance, state: value, now: Date.now(),
+        from: await resources.getOwnBackups(value.data), backups: await getDisk(value, 'backups'), liveFolder: preMigrationFolder(revision(value.image, 'app')),
+        // Written down before a copy goes, so that copy-backups never calls it lost; the entry itself goes once the copy is seen gone.
+        async marking(names) {
+          value.ownBackups = (value.ownBackups ?? []).map((one) => (one.settled && names.includes(archiveName(one.createdAt)) ? { ...one, expiring: true } : one));
+          await record.write(value);
+        },
+        async reconcile(there) {
+          value.ownBackups = (value.ownBackups ?? []).filter((one) => !one.expiring || there.has(archiveName(one.createdAt))).map(({ expiring: _, ...one }) => one);
           await record.write(value);
         } });
       return { deleted, notDeleted: problems.map(describeFailure) };
@@ -524,7 +529,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
         } catch (error) { failed({ folder }, error); }
       }
       for (const one of expected.filter(({ createdAt }) => !found.has(createdAt))) {
-        try { add({}, await maintenance.checkCopy({ backups, expected: one })); } catch (error) { failed({ takenAt: one.createdAt }, error); }
+        try { add({}, await maintenance.checkCopy({ backups, expected: one })); } catch (error) { if (!(one.expiring && error?.status === 404)) failed({ takenAt: one.createdAt }, error); }
       }
     }
     // Not written down, it is only looked at again next time: no reason to fail what was done.

@@ -72,14 +72,14 @@ test('the newest copy to keep is one that opens and that restore takes; only a c
   assert.equal(await maintenance.newestRestorable({ backups, copies }), copies[2]);
   assert.equal(await maintenance.newestRestorable({ backups, copies: copies.slice(0, 2) }), null);
   assert.equal(await createMaintenance({ backupKey: newKey() }).newestRestorable({ backups, copies }), null);
-  assert.equal(await maintenance.isReleaseCopy({ backups, backup: good.name }), true);
-  assert.equal(await maintenance.isReleaseCopy({ backups, backup: at('13').name }), false, 'no mark');
-  assert.equal(await createMaintenance({ backupKey: newKey() }).isReleaseCopy({ backups, backup: good.name }), false);
+  assert.equal(await maintenance.releaseOf({ backups, backup: good.name }), release);
+  assert.equal(await maintenance.releaseOf({ backups, backup: at('13').name }), null, 'no mark');
+  assert.equal(await createMaintenance({ backupKey: newKey() }).releaseOf({ backups, backup: good.name }), null);
   const mark = `${good.name}/complete.json`;
-  for (const release of [null, 'b'.repeat(64)]) {
+  for (const said of [null, 'b'.repeat(64)]) {
     const changed = memoryDisk(new Map(backups.files));
-    changed.files.set(mark, Buffer.from(JSON.stringify({ ...JSON.parse(backups.files.get(mark)), release })));
-    assert.equal(await maintenance.isReleaseCopy({ backups: changed, backup: good.name }), false);
+    changed.files.set(mark, Buffer.from(JSON.stringify({ ...JSON.parse(backups.files.get(mark)), release: said })));
+    assert.equal(await maintenance.releaseOf({ backups: changed, backup: good.name }), null);
   }
 });
 

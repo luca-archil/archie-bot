@@ -211,10 +211,14 @@ Luca's rule of Dec 24: archie may delete the backups that releases made once the
 sign-offs, and always keeps the newest one. It is the last step of an `update`, after the release is recorded and its own
 backup has its copy. If anything is in `notCopied`, it deletes nothing.
 
-- It first opens the copies on the backups disk, newest first, until it finds one that `restore` takes. That one stays, and
-  only what is older than it is deleted, on either disk. If there is none, nothing is deleted.
-- These stay too: the live release's folder and the newest whole one on the data disk, a backup that an update recorded and
-  that was never seen copied, and a copy that does not prove, under the backup key, that a release made it.
+- It first opens the copies on the backups disk, newest first, until it finds one that a release made and that `restore`
+  takes. That one stays, and only what is older than it is deleted, on either disk. If there is none, nothing is deleted.
+- A folder on the data disk goes only if each backup in it has a sealed copy that is older than 7 days too. Its copy goes after it.
+- These stay: the live release's folder and the newest whole one on the data disk, a backup that an update recorded and that
+  was never seen copied, any folder without a copy (`copy-backups` makes one for the recorded images), what a cut-off start
+  left in `.pending-*`, and a copy that does not prove, under the backup key, that a release made it. What `prepare` goes on naming
+  needs a clean-up with two sign-offs.
+- A folder is moved to a `.pending-*` name right before it is deleted, and put back if it is not the one that was listed.
 - The answer lists `deleted`, by disk, and `notDeleted`, with the reason (`BACKUP_EXPIRE`). The release stays either way and
   the exit code stays 0. The next update tries again, and the next `prepare` names what is still there.
 - Without an update nothing is deleted, so a backup can get older than 7 days when no release comes.

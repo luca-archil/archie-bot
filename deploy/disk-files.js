@@ -14,6 +14,7 @@
 //
 // Those bounds count on the exec VM's clock agreeing with ours. So a write first asks a VM the time, every piece
 // says the time it started, and the write stops if any answer is more than MAX_SKEW_S off: well inside CLOCK_SLACK_S.
+import { asideName } from './release-backups.js';
 import { createHash, randomBytes } from 'node:crypto';
 
 /** Who owns our hosting disks' roots (archil.js makes them so) and so every file written on them. */
@@ -118,31 +119,43 @@ function clockOf(r, { sentAt, now, what }) {
   }
 }
 
-const RELEASE_FOLDER = /^(pre-[a-f0-9]{16}|\.pending-[A-Za-z0-9]{6}|\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)$/;
+const RELEASE_FOLDER = /^(pre-[a-f0-9]{16}|\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)$/;
 /**
- * Deletes these release backups (release-backups.js), in the folder inside or at the disk's root. As the owner, so a folder that archie's
- * programs swap for a link meanwhile leads to nothing that they couldn't delete themselves. The dumps go first: one that was cut off holds none.
+ * Deletes these release backups ({ name, at }: release-backups.js), as the owner, so a folder that archie's programs swap for a link leads to
+ * nothing that they couldn't delete themselves. inside: the folder on the data disk that they are in, where a start can write too. There each
+ * one is first moved aside, and goes only if its newest dump is still the one that was listed; if not, it is put back. The dumps go first, so
+ * one that was cut off holds none.
  */
-export function dropBackupsCommand({ owner, startBy, inside, names }) {
+export function dropBackupsCommand({ owner, startBy, inside, backups }) {
   checkOwner(owner);
   if (inside !== undefined && !FOLDER.test(inside)) throw new TypeError('bad folder');
-  if (!names.length || !names.every((name) => typeof name === 'string' && RELEASE_FOLDER.test(name))) throw new TypeError('bad backup name');
+  if (!backups.length || !backups.every(({ name, at }) => typeof name === 'string' && RELEASE_FOLDER.test(name) && Number.isSafeInteger(at) && at >= 0)) throw new TypeError('bad backup');
+  const remove = (at) => `rm -rf -- '${at}/database.dump' '${at}/vault.json' '${at}/retry' '${at}'`;
+  const notLink = (name) => `if [ -L '${name}' ]; then no 'a backup is a link'; fi`;
+  if (!inside) return asOwner(owner, startBy, [...backups.flatMap(({ name }) => [notLink(name), remove(name)]), 'sync -f . 2>/dev/null || sync']);
   return asOwner(owner, startBy, [
-    ...(inside ? [isFolder(inside, 'the backups folder'), `cd -P '${inside}'`] : []),
-    ...names.flatMap((name) => [`if [ -L '${name}' ]; then no 'a backup is a link'; fi`,
-      `rm -rf -- '${name}/database.dump' '${name}/vault.json' '${name}/retry' '${name}'`]),
+    isFolder(inside, 'the backups folder'), `cd -P '${inside}'`,
+    'newest() { n=; for f in "$1/database.dump" "$1/retry/database.dump"; do if [ -f "$f" ]; then t=$(stat -c %Y "$f"); if [ -z "$n" ] || [ "$t" -gt "$n" ]; then n=$t; fi; fi; done; }',
+    ...backups.flatMap(({ name, at }) => {
+      const aside = asideName(name);
+      return [notLink(name), `if [ -e '${name}' ]; then`,
+        `if [ -e '${aside}' ] || [ -L '${aside}' ]; then no 'a leftover is in the way'; fi`,
+        `mv -T '${name}' '${aside}'`, `newest '${aside}'`,
+        `if [ -L '${aside}' ] || [ "$n" != '${Math.floor(at / 1000)}' ]; then mv -T '${aside}' '${name}'; no 'a backup changed'; fi`,
+        remove(aside), 'fi'];
+    }),
     'sync -f . 2>/dev/null || sync',
   ]);
 }
 
-/** One bounded command, behind the fence like a write. It names what it deletes, so running late or twice does no more harm than once. */
-export async function dropBackups(exec, { owner, fence, inside, names, now = Date.now }) {
+/** One bounded command, behind the fence like a write. It says exactly what it deletes, so running late or twice does no more harm than once. */
+export async function dropBackups(exec, { owner, fence, inside, backups, now = Date.now }) {
   if (typeof fence !== 'function') throw new TypeError('A deletion through exec needs a fence');
   const what = 'deleting old backups';
   const sentAt = now();
   clockOf(await exec(ASK_CLOCK), { sentAt, now, what });
   const startBy = Math.floor(now() / 1000) + START_WITHIN_S;
-  const command = dropBackupsCommand({ owner, startBy, inside, names });
+  const command = dropBackupsCommand({ owner, startBy, inside, backups });
   await fence((startBy + RUN_LIMIT_S + CLOCK_SLACK_S) * 1000);
   const r = await exec(command);
   if (r?.exitCode !== 0) throw new Error(`${what} exited ${r?.exitCode}: ${String(r?.stderr ?? '').slice(0, 300)}`);

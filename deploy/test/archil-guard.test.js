@@ -693,16 +693,16 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
     return { exitCode: 0, stdout: command.startsWith('stat') ? `${rootOwner}\n` : `archie-clock ${Math.floor(Date.now() / 1000)}\n` };
   };
   for (const [slot, id, names] of [['data', copiesId, [old.data]], ['backups', dataId, [old.backups]], ['data', dataId, [old.backups]], ['backups', copiesId, [old.data]],
-    ['data', dataId, ['../keys.json']], ['keeperDisk', dataId, []]]) await assert.rejects(updated.deployment.dropReleaseBackups(slot, id, names), /does not match its creation record/);
+    ['data', dataId, ['../keys.json']], ['data', dataId, ['.pending-aB3dE6']], ['keeperDisk', dataId, []]]) await assert.rejects(updated.deployment.dropReleaseBackups(slot, id, names.map((name) => ({ name, at: 1000 }))), /does not match its creation record/);
   rootOwner = '0:0';
-  await assert.rejects(updated.deployment.dropReleaseBackups('data', dataId, [old.data]), { reason: 'OWNER_DISK_CHECK' });
+  await assert.rejects(updated.deployment.dropReleaseBackups('data', dataId, [{ name: old.data, at: 1000 }]), { reason: 'OWNER_DISK_CHECK' });
   assert.ok(sent.every(([, command]) => !command.includes('rm ')));
   for (const [slot, id, owner, as] of [['data', dataId, '0:10020', '10003:10020'], ['data', dataId, '1000:1000', '1000:1000'], ['backups', copiesId, 'unasked', '1000:1000']]) {
     rootOwner = owner;
-    await updated.deployment.dropReleaseBackups(slot, id, [old[slot]]);
+    await updated.deployment.dropReleaseBackups(slot, id, [{ name: old[slot], at: 1000 }]);
     const [to, command] = sent.at(-1);
     assert.equal(to, id);
-    assert.ok(command.includes(`= '${as}' ]`) && command.includes(`'${old[slot]}/database.dump'`), slot);
+    assert.ok(command.includes(`= '${as}' ]`) && command.includes(`'${old[slot]}'`), slot);
     assert.equal(command.includes("cd -P 'backups'"), slot === 'data');
   }
   run = undefined;
@@ -1431,7 +1431,7 @@ test('copy-backups needs the backup key and both recorded disks, and the plan sa
   for (const missing of ['data', 'backups']) assert.throws(() => hostingPlan({ ...base, state: { ...state, [missing]: undefined } }), /names no data disk and backups disk/);
   assert.match(hostingPlan({ ...base, action: 'update' }).copyBackups, /^once the release is recorded, .*if copying fails the release stays$/);
   assert.equal('copyBackups' in hostingPlan({ ...base, action: 'create' }), false);
-  assert.match(hostingPlan({ ...base, action: 'update' }).expireBackups, /DELETES, on data disk dsk-data and backups disk dsk-backups, .* MORE THAN 7 DAYS AGO, but only those older than/);
+  assert.match(hostingPlan({ ...base, action: 'update' }).expireBackups, /DELETES, on data disk dsk-data and backups disk dsk-backups, .* MORE THAN 7 DAYS AGO, but only those with a sealed copy that says so/);
   for (const action of ['copy-backups', 'create']) assert.equal('expireBackups' in hostingPlan({ ...base, action }), false);
 });
 

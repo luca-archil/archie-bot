@@ -204,22 +204,22 @@ export function createMaintenance({ backupKey, vaultKey }) {
     if (expected.dump !== undefined && !vouched(expected, there)) throw new Error('The copy is not the backup that the start took');
     return { backup, createdAt: expected.createdAt, copied: false, restorable: there.trust === 'captured' };
   }
-  /** The newest of these copies ({ name, at }, newest first) that opens whole and that restore takes, or null. */
+  /** The newest of these copies ({ name, at }, newest first) that a release made, that opens whole and that restore takes, or null. */
   async function newestRestorable({ backups, copies }) {
     for (const copy of copies) {
-      try { if ((await openBackup({ backups, backup: copy.name })).trust === 'captured') return copy; } catch { /* not one to rely on */ }
+      try { if (await releaseOf({ backups, backup: copy.name }) && (await openBackup({ backups, backup: copy.name })).trust === 'captured') return copy; } catch { /* not one to rely on */ }
     }
     return null;
   }
-  /** Whether this copy says, under the backup key, that it is of a release's backup. */
-  async function isReleaseCopy({ backups, backup }) {
+  /** The release whose backup this copy says, under the backup key, that it is, or null. */
+  async function releaseOf({ backups, backup }) {
     try {
       const marker = JSON.parse(Buffer.from(await backups.getObject(`${backup}/complete.json`)));
-      return marker.format === FORMAT && typeof marker.release === 'string' && sameHex(marker.mac, manifestMac(backupKey, backup, marker));
-    } catch { return false; }
+      return marker.format === FORMAT && sameHex(marker.mac, manifestMac(backupKey, backup, marker)) ? marker.release : null;
+    } catch { return null; }
   }
   return {
-    copyBackup, checkCopy, newestRestorable, isReleaseCopy,
+    copyBackup, checkCopy, newestRestorable, releaseOf,
     async backup({ data, backups, databaseUrl }) {
       dumpKey(backupKey); // refuse before taking a dump that couldn't be sealed
       // or one whose vault opens with another key than the settings'

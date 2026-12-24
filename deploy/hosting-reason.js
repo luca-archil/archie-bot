@@ -70,7 +70,7 @@ export const REASONS = Object.freeze([
   'PG_DUMP', // pg_dump did not complete
   'BACKUP_VAULT_CHANGED', // the vault file changed while the dump was taken
   'BACKUP_WRITE', // the sealed dump, vault copy or completion mark could not be written to the backups disk
-  'BACKUP_EXPIRE', // old backups could not be listed or deleted, or no copy that restore takes is there, so nothing was
+  'BACKUP_EXPIRE', // old backups could not be listed or deleted, or no release copy that restore takes is there, so nothing was
   'BACKUP_COPY', // a backup on the data disk is not whole, was replaced while it was read, or its copy on the backups disk is not the same
   'BACKUP_UNVERIFIED', // restore of a copy that the launcher did not vouch for: it may hold anything a program on archie wrote
   'MIGRATE', // the migrations did not complete
