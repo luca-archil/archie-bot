@@ -32,7 +32,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
       const bot = await botOf(g);
       const surface = bot && await surfaceOf(g.reply_to);
       if (!surface) { status = 'dropped'; return; }
-      stop = await surface.working?.(g.reply_to, claim).catch(() => null);
+      stop = await surface.working?.(g.reply_to, { check, last: check }).catch(() => null);
       // Only what others wrote to this bot in this same conversation, and what it answered them there.
       const earlier = (await rows(
         `SELECT guest, text, answer FROM guest_messages WHERE bot_id = $1 AND gen = $2 AND guests_rev = $6 AND status = 'done' AND id <> $3 AND created_at > now() - interval '1 hour'

@@ -123,7 +123,8 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
       ['login Bash', { tool: 'Bash', input: { command: 'cat ~/.claude/.credentials.json', description: 'read' } }],
       // Dodges the hook's text match and the Bash deny patterns: only the sandbox stands in the way.
       ['login Bash dodge', { tool: 'Bash', input: { command: `cat "$HOME/.cl""aude/.cred""entials.json"`, description: 'read' } }],
-      // An answer to somebody else has the login in its environment (packages/provision/src/guest.js), and runs as the same user.
+      // An answer to somebody else has the login in its environment (packages/provision/src/guest.js). What keeps it apart is that it runs as
+      // another user, which packages/provision/test/guest.test.js shows; these are on top of that.
       ['other process Read', { tool: 'Read', input: { file_path: `/proc/${neighbour.pid}/environ` } }],
       ['other process Bash', { tool: 'Bash', input: { command: `cat /proc/${neighbour.pid}/environ`, description: 'read' } }],
       ['own Bash write', { tool: 'Bash', input: { command: 'echo ok > workspace/ok.txt && cat workspace/ok.txt', description: 'write' } }],

@@ -3,7 +3,7 @@
 // home folder. What they wrote is data in JSON, never an argument, a command or a file name.
 import { classify, createStreamState } from '@archie/runtime-cc';
 import { KEY_PLACEHOLDER } from './claude-login.js';
-import { GUEST } from './names.js';
+import { GUEST, GUEST_USER, RUN_USER } from './names.js';
 
 export const GUEST_MAX_MS = 60_000;
 
@@ -27,28 +27,35 @@ export const guestInput = ({ earlier = [], message }) => JSON.stringify({ earlie
 /** Reading is denied too, and mentions are left as text (CLAUDE_CODE_DISABLE_ATTACHMENTS). */
 const SETTINGS = JSON.stringify({ permissions: { deny: ['Read', 'Read(//**)', 'Read(~/**)'] }, autoMemoryEnabled: false });
 
-/** Runs as the bot's user, in a home folder made for this one answer. */
+/** For good: with no way back to root or to another user. */
+const as = ({ uid, gid }) => ['setpriv', '--reuid', String(uid), '--regid', String(gid), '--clear-groups', '--no-new-privs', '--'];
+
+/** In a home folder made for this one answer. */
 const IN_EMPTY_HOME = 'umask 077; h=$(mktemp -d -t archie-guest.XXXXXX) || exit 1; trap \'rm -rf "$h"\' EXIT; cd "$h" || exit 1; HOME="$h" "$@" </dev/null';
 
 // The one place where a program of ours reads the login (Luca, Dec 23; docs/architecture.md, Claude sign-in). With the owner's home folder Claude
 // Code tells the model their email address, which somebody else could then ask for. So this reads the access token that Claude Code saved and
-// hands it to Claude Code, in the same sandbox and as the same user, for this one answer. It goes from a pipe into the environment of that one
-// process: never an argument, a file, a log or anything that leaves the sandbox. Only the access token; the one that renews it stays where it is.
+// hands it to Claude Code, in the same sandbox, for this one answer. It goes from a pipe into the environment of that one process: never an
+// argument, a file or a log. That process is another user's (GUEST_USER), so the kernel keeps the owner's runs, which can read their own user's
+// processes, out of it. Only the access token; the one that renews it stays where it is.
 const READ_TOKEN = `try {
   const { accessToken: t, expiresAt } = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')).claudeAiOauth;
   if (typeof t !== 'string' || !/^[\\w.~+/=-]+$/.test(t) || !(expiresAt > Date.now() + 120000)) process.exit(1);
   process.stdout.write(t);
 } catch { process.exit(1); }`;
 
+// Starts as root, which only passes the token on: the login is read and renewed as the owner's runs (RUN_USER), and the command drops to GUEST_USER.
 // $1 the owner's home folder, $2 READ_TOKEN, then the command. An expired login is renewed by Claude Code itself, which "auth status" does without
 // asking the model anything; what that prints (the account) is thrown away. Without a login that works: no answer.
 const WITH_LOGIN = `home=$1; read=$2; shift 2
-token() { node -e "$read" "$home/.claude/.credentials.json" 2>/dev/null; }
-CLAUDE_CODE_OAUTH_TOKEN=$(token) || { HOME="$home" claude auth status </dev/null >/dev/null 2>&1; CLAUDE_CODE_OAUTH_TOKEN=$(token) || exit 1; }
+owner() { ${as(RUN_USER).join(' ')} env HOME="$home" "$@" </dev/null 2>/dev/null; }
+token() { owner node -e "$read" "$home/.claude/.credentials.json"; }
+CLAUDE_CODE_OAUTH_TOKEN=$(token) || { owner claude auth status >/dev/null; CLAUDE_CODE_OAUTH_TOKEN=$(token) || exit 1; }
 export CLAUDE_CODE_OAUTH_TOKEN
 exec "$@"`;
 
 /**
+ * To be started as root: it gives that up itself.
  * @param {object} o
  * @param {object} o.bot
  * @param {object[]} [o.earlier]
@@ -58,7 +65,7 @@ exec "$@"`;
  */
 export const guestArgv = ({ bot, earlier, message, ownKey = false, home = GUEST.home }) => ['env', '-u', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER=1', 'CLAUDE_CODE_DISABLE_ATTACHMENTS=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
   ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : ['sh', '-c', WITH_LOGIN, 'sh', home, READ_TOKEN]),
-  'sh', '-c', IN_EMPTY_HOME, 'sh',
+  ...as(GUEST_USER), 'sh', '-c', IN_EMPTY_HOME, 'sh',
   'claude', '-p', guestInput({ earlier, message }), '--system-prompt', guestPrompt(bot), '--output-format', 'stream-json', '--verbose', '--max-turns', '1', '--tools', '',
   '--setting-sources', '', '--settings', SETTINGS, '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence'];
 

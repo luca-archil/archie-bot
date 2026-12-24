@@ -37,7 +37,7 @@ const READS = {
     users: ['id', 'claude_signed_in', 'login_expired_at', 'sandbox_id', 'deleting_at', 'time_zone'],
     identities: ['user_id', 'surface', 'workspace_id', 'external_user_id', 'created_at'],
     bots: ['id', 'user_id', 'name', 'job', 'display_name', 'avatar_id', 'avatar_png', 'ready_at', 'created_at', 'deleted_at'],
-    bot_discord_apps: ['bot_id', 'user_id', 'app_id', 'bot_user_id', 'version', 'status', 'sync_profile', 'synced_name', 'synced_avatar', 'guests'],
+    bot_discord_apps: ['bot_id', 'user_id', 'app_id', 'bot_user_id', 'version', 'status', 'sync_profile', 'synced_name', 'synced_avatar', 'guests', 'guests_rev'],
     surface_events: ['dedupe_key', 'answer', 'user_id', 'created_at'],
     threads: ['surface', 'workspace_id', 'channel_id', 'thread_id', 'user_id', 'bot_id', 'session_id'],
     runs: ['id', 'user_id', 'bot_id', 'trigger_id', 'trigger_kind', 'reply_to', 'status', 'created_at', 'finished_at', 'claim_id', 'lease_until', 'wake_state'],
@@ -112,7 +112,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_attach(uuid, uuid, text, text, text, boolean, integer)': ['web'],
   'discord_app_sync_profile(uuid, uuid, boolean)': ['web'],
   'discord_app_guests(uuid, uuid, integer, boolean)': ['web'],
-  'discord_guest_admit(uuid, integer, text, text, jsonb, text)': ['gateway'], // migration 0030: the gateway's one way to guest_messages
+  'discord_guest_admit(uuid, integer, integer, text, text, jsonb, text)': ['gateway'], // migration 0030: the gateway's one way to guest_messages
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],
   'discord_app_synced_avatar(uuid, integer, text)': ['gateway'],

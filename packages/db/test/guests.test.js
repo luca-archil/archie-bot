@@ -19,8 +19,9 @@ async function world({ on = true } = {}) {
   };
   const botId = await bot('scout');
   const gateway = asService(db, 'gateway');
-  const say = async ({ bot: b = botId, gen = 1, guest = 'g1', key = randomUUID(), text = 'hi', to = {} } = {}) =>
-    (await gateway.query('SELECT discord_guest_admit($1, $2, $3, $4, $5, $6) AS ok', [b, gen, key, guest, JSON.stringify(to), text])).rows[0].ok;
+  const revOf = async (b) => (await db.query('SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $1', [b])).rows[0]?.guests_rev ?? 0;
+  const say = async ({ bot: b = botId, gen = 1, guest = 'g1', key = randomUUID(), text = 'hi', to = {}, rev } = {}) =>
+    (await gateway.query('SELECT discord_guest_admit($1, $2, $3, $4, $5, $6, $7) AS ok', [b, gen, rev === undefined ? await revOf(b) : rev, key, guest, JSON.stringify(to), text])).rows[0].ok;
   const kept = async () => (await db.query('SELECT * FROM guest_messages WHERE user_id = $1 ORDER BY created_at', [userId])).rows;
   const done = () => db.query("UPDATE guest_messages SET status = 'done' WHERE user_id = $1", [userId]);
   return { userId, botId, bot, say, kept, done, gateway };
@@ -47,6 +48,7 @@ test('every change of the switch starts a new time, and a message keeps the one 
   assert.deepEqual(await revs(), [1, 1]);
   await flip(false);
   await flip(true);
+  for (const rev of [1, 2, null]) assert.equal(await w.say({ rev }), false, 'let in before it was switched off');
   assert.equal(await w.say(), true);
   assert.deepEqual(await revs(), [3, 1, 3]);
   assert.equal(await flip(false, 2), 0, 'not for another installation than the one that was shown');
@@ -117,7 +119,7 @@ test('the gateway and the web have no right on the messages, and only their own 
     for (const sql of ['SELECT text FROM guest_messages', 'DELETE FROM guest_messages', "UPDATE guest_messages SET text = 'x'"]) await assert.rejects(asService(db, service).query(sql), { code: '42501' }, `${service}: ${sql}`);
   }
   await assert.rejects(w.gateway.query('SELECT discord_app_guests($1, $2, 1, true)', [w.userId, w.botId]), { code: '42501' });
-  await assert.rejects(asService(db, 'web').query("SELECT discord_guest_admit($1, 1, 'k', 'g', '{}', 'x')", [w.botId]), { code: '42501' });
+  await assert.rejects(asService(db, 'web').query("SELECT discord_guest_admit($1, 1, 0, 'k', 'g', '{}', 'x')", [w.botId]), { code: '42501' });
   await assert.rejects(asService(db, 'worker').query("INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text) VALUES ($1, $2, 1, 0, 'k', 'g', '{}', 'x')", [w.userId, w.botId]), { code: '42501' });
   await db.query('DELETE FROM users WHERE id = $1', [w.userId]);
   assert.equal((await w.kept()).length, 0);

@@ -217,13 +217,13 @@ test('others in a server: only with the switch on, never through the router, and
   await m.tick();
   const [{ hear, own: { hears } }] = w.made;
   let k = 0;
-  const say = (more) => hear({ botId: w.bot.id, gen: 1, via: `discord:${w.appId}`, surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', react: { channelId: '555', messageId: '556' }, kind: 'message', text: '/archie delete', externalUserId: 'x1', guest: true, private: false, dedupeKey: `${w.appId}:${k += 1}`, ...more });
+  const say = (more) => hear({ botId: w.bot.id, gen: 1, via: `discord:${w.appId}`, surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', react: { channelId: '555', messageId: '556' }, kind: 'message', text: '/archie delete', externalUserId: 'x1', guest: { rev: 1 }, private: false, dedupeKey: `${w.appId}:${k += 1}`, ...more });
   const kept = async () => (await db.query('SELECT guest, text, reply_to FROM guest_messages WHERE bot_id = $1 ORDER BY created_at', [w.bot.id])).rows;
   const flip = (on) => db.query('UPDATE bot_discord_apps SET guests = $2 WHERE bot_id = $1', [w.bot.id, on]);
   await say();
   assert.deepEqual([await hears('x1'), (await kept()).length], [false, 0], 'off by default');
   await flip(true);
-  assert.deepEqual([await hears('x1'), await hears(`9${n}`)], ['guest', 'owner']);
+  assert.deepEqual([await hears('x1'), await hears(`9${n}`)], [{ rev: 1 }, 'owner']);
   assert.equal(await say(), null);
   await say({ private: true });
   await say({ guest: undefined });
@@ -241,5 +241,10 @@ test('others in a server: only with the switch on, never through the router, and
   await flip(false);
   await say();
   assert.equal((await kept()).length, 1, 'off from the next message on');
+  await flip(true);
+  await say();
+  assert.equal((await kept()).length, 1, 'let in before it was off, and taken in after it is on again: no');
+  await say({ guest: await hears('x1') });
+  assert.equal((await kept()).length, 2);
   assert.deepEqual([routed, w.logged.map(([what]) => what)], [[], ['discord app connected']]);
 });

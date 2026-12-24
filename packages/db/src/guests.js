@@ -51,13 +51,14 @@ CREATE FUNCTION discord_app_guests(p_user uuid, p_bot uuid, p_gen integer, p_on 
   SELECT count(*)::int FROM changed;
 $f$;
 
+-- p_rev: guests_rev when the sender was let in. Switched off since then, and on again too, the message is not taken in.
 -- Takes one message in, or not: then nobody is told why. The owner's row is locked, so messages at the same moment are counted one by one.
-CREATE FUNCTION discord_guest_admit(p_bot uuid, p_gen integer, p_key text, p_guest text, p_to jsonb, p_text text) RETURNS boolean
+CREATE FUNCTION discord_guest_admit(p_bot uuid, p_gen integer, p_rev integer, p_key text, p_guest text, p_to jsonb, p_text text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE owner uuid; rev integer;
+DECLARE owner uuid;
 BEGIN
-  SELECT u.id, a.guests_rev INTO owner, rev FROM bot_discord_apps a JOIN bots b ON b.id = a.bot_id JOIN users u ON u.id = a.user_id
-   WHERE a.bot_id = p_bot AND a.version = p_gen AND a.status = 'ok' AND a.guests AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL
+  SELECT u.id INTO owner FROM bot_discord_apps a JOIN bots b ON b.id = a.bot_id JOIN users u ON u.id = a.user_id
+   WHERE a.bot_id = p_bot AND a.version = p_gen AND a.status = 'ok' AND a.guests AND a.guests_rev = p_rev AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL
      AND u.deleting_at IS NULL AND u.claude_signed_in AND u.login_expired_at IS NULL AND (u.limited_until IS NULL OR u.limited_until <= now())
    FOR NO KEY UPDATE OF u;
   IF NOT FOUND THEN RETURN false; END IF;
@@ -66,7 +67,7 @@ BEGIN
     OR (SELECT count(*) FROM guest_messages WHERE user_id = owner AND created_at > now() - interval '1 day') >= ${L.perOwnerDay}
     OR (SELECT count(*) FROM guest_messages WHERE user_id = owner AND status = 'queued') >= ${L.waiting} THEN RETURN false; END IF;
   INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text)
-    VALUES (owner, p_bot, p_gen, rev, p_key, p_guest, p_to || jsonb_build_object('botId', p_bot, 'userId', owner, 'gen', p_gen), left(p_text, ${L.text}))
+    VALUES (owner, p_bot, p_gen, p_rev, p_key, p_guest, p_to || jsonb_build_object('botId', p_bot, 'userId', owner, 'gen', p_gen), left(p_text, ${L.text}))
     ON CONFLICT (dedupe_key) DO NOTHING;
   RETURN FOUND;
 END

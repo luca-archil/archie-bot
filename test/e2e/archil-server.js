@@ -97,6 +97,8 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
     await script(path.join(bin, 'claude'), process.execPath, CLAUDE, path.join(boxDir(id), 'network.json'), control);
     await writeFile(path.join(bin, 'archie-cc-run'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(RUNNER)} "$@" --claude ${quote(path.join(bin, 'claude'))} --local-folders\n`);
     await chmod(path.join(bin, 'archie-cc-run'), 0o755);
+    // Only one user here: what gives up root (packages/provision/src/guest.js) runs as it is. Its own test uses the real one.
+    await writeFile(path.join(bin, 'setpriv'), '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
     if (existsSync(ARCHIE)) await script(path.join(bin, 'archie'), ARCHIE);
     await saveNetwork(id, network);
   }
@@ -234,7 +236,8 @@ export async function startArchil({ base, commandMs = 120_000, happened = () => 
       for (const p of processes.values()) if (p.handle === handle && p.sandboxId === sandboxId) kill(p);
       return { exitCode: 0 };
     }
-    if (action !== 'start' || user !== 'archie' || !['archie-cc-run', 'env'].includes(cmd[0])) { problems.push(`unknown command: ${argv.slice(1, 6).join(' ')}`); return { exitCode: 127 }; }
+    const asRoot = user === 'root' && cmd[0] === 'env' && cmd.includes('setpriv'); // an answer to somebody else, which drops to other users itself
+    if (action !== 'start' || (user !== 'archie' && !asRoot) || !['archie-cc-run', 'env'].includes(cmd[0])) { problems.push(`unknown command: ${argv.slice(1, 6).join(' ')}`); return { exitCode: 127 }; }
     const { mounts } = fake.sandboxes.get(sandboxId);
     const local = (word) => {
       if (word.startsWith('/mcp/')) return boxDir(sandboxId) + word;

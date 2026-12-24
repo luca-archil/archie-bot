@@ -294,7 +294,7 @@ test('own app in a server: others are heard only as guests, when they mention it
   const fake = await createFakeDiscord({ appId: '321' }).start();
   t.after(() => fake.stop());
   const heard = [];
-  const hears = async (id) => ({ 1: 'owner', 2: 'guest' })[id] ?? false;
+  const hears = async (id) => ({ 1: 'owner', 2: { rev: 3 } })[id] ?? false;
   const d = createDiscord({ ...fake, publicKey: undefined, own: own({ hears }), live: { waitMs: 5, tickMs: 20 } });
   const stop = d.listen(async (m) => { heard.push(m); });
   t.after(() => stop());
@@ -306,7 +306,7 @@ test('own app in a server: others are heard only as guests, when they mention it
   fake.mention('2', 'from a guest');
   fake.mention('1', 'from the owner');
   await until(() => heard.length === 2, 'both');
-  assert.deepEqual(heard.map((m) => [m.externalUserId, m.guest, m.private]), [['2', true, false], ['1', undefined, false]]);
+  assert.deepEqual(heard.map((m) => [m.externalUserId, m.guest, m.private]), [['2', { rev: 3 }, false], ['1', undefined, false]]);
 });
 
 test('own app: what is asked last is asked after the fence and before every request, retries too; and one message is one message', async () => {
@@ -322,4 +322,7 @@ test('own app: what is asked last is asked after the fence and before every requ
   order.length = 0;
   await assert.rejects(d.reply(to, 'x', { last: async () => { throw new Error('switched off'); } }), /switched off/);
   assert.deepEqual(order, ['fence'], 'nothing was sent');
+  order.length = 0;
+  await assert.rejects(d.working(to, { last: async () => { throw new Error('switched off'); } }), /switched off/);
+  assert.deepEqual(order, ['fence'], 'typing neither');
 });

@@ -66,17 +66,18 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     if (forget) await db.query('DELETE FROM live_sessions WHERE id = $1', [sessionId(one.appId, one.version)]).catch(() => {});
   }
   const isOwner = async (row, externalUserId) => (await db.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'discord' AND workspace_id = '' AND external_user_id = $2", [row.user_id, externalUserId])).rows.length > 0;
-  /** Read each time: switched off means from the next message on. */
-  const guestsOn = async (row) => (await db.query("SELECT 1 FROM bot_discord_apps WHERE bot_id = $1 AND version = $2 AND status = 'ok' AND guests", [row.bot_id, row.version])).rows.length > 0;
+  /** Read each time: switched off means from the next message on. Which time it is on for (guests_rev), or null when it is off. */
+  const guestsRev = async (row) => (await db.query("SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $1 AND version = $2 AND status = 'ok' AND guests", [row.bot_id, row.version])).rows[0]?.guests_rev ?? null;
   /**
    * Somebody else, in a server, where the owner lets others talk to this bot. Never reaches the router, so never a command, a run or anything
-   * else of the owner's: the database takes the message in (packages/db/src/guests.js) or doesn't, and nobody is told which.
+   * else of the owner's: the database takes the message in (packages/db/src/guests.js) or doesn't, and nobody is told which. m.guest.rev is from
+   * when they were let in, so a message that was still on its way when the switch went off isn't taken in after it is on again.
    */
   async function hearGuest(row, m) {
-    if (m.guest !== true || m.private || !m.text || !await guestsOn(row)) return;
+    if (!m.guest || m.private || !m.text) return;
     // react says where it was heard: that is how a thread is told from a message, so an answer never leaves a thread that is gone.
     const to = { surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, via: m.via, react: m.react };
-    await db.query('SELECT discord_guest_admit($1, $2, $3, $4, $5, $6)', [row.bot_id, row.version, m.dedupeKey, m.externalUserId, JSON.stringify(to), m.text.slice(0, GUEST_LIMITS.text)]);
+    await db.query('SELECT discord_guest_admit($1, $2, $3, $4, $5, $6, $7)', [row.bot_id, row.version, m.guest.rev, m.dedupeKey, m.externalUserId, JSON.stringify(to), m.text.slice(0, GUEST_LIMITS.text)]);
   }
   /**
    * The owner is heard: in a direct message, or in a server where they mention the bot. Others only in a server, and only when the owner switched
@@ -100,7 +101,11 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
     const mine = () => running.get(row.bot_id) === entry; // a close handler of an older connection must not touch the new one
     const surface = make({
       appId: row.app_id, botToken: token, log, fetch,
-      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: async (externalUserId) => (await isOwner(row, externalUserId) ? 'owner' : await guestsOn(row) && 'guest') },
+      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: async (externalUserId) => {
+        if (await isOwner(row, externalUserId)) return 'owner';
+        const rev = await guestsRev(row);
+        return rev !== null && { rev };
+      } },
       live: { onHopeless: () => { if (mine()) broken(row).catch((err) => log('could not mark it broken', dbError(err))); } },
     });
     surfaces[`discord:${row.app_id}`] = surface;

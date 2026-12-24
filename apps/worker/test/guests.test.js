@@ -10,14 +10,14 @@ let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 let n = 0;
-async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), invited = async () => true, beforeSend = async () => {} } = {}) {
+async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), invited = async () => true, beforeSend = async () => {}, beforeTyping = async () => {} } = {}) {
   n += 1;
   await db.query('DELETE FROM guest_messages');
   const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id');
   const { rows: [{ id: botId }] } = await db.query("INSERT INTO bots (user_id, name, display_name, personality, job, ready_at) VALUES ($1, 'scout', 'Scout', 'dry', 'x', now()) RETURNING id", [userId]);
   await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests) VALUES ($1, $2, $3, $3, 'App', 1, true)", [botId, userId, String(111111111111111111n + BigInt(n))]);
-  const [asked, said, logged] = [[], [], []];
-  const surface = { working: async () => async () => {}, reply: async (to, text, { last, single }) => { assert.ok(single); await beforeSend(); await last(); said.push([to.threadId, text]); } };
+  const [asked, said, logged, typed] = [[], [], [], []];
+  const surface = { working: async (to, { check, last }) => { await check(); await beforeTyping(); await last(); typed.push(to.threadId); return async () => {}; }, reply: async (to, text, { last, single }) => { assert.ok(single); await beforeSend(); await last(); said.push([to.threadId, text]); } };
   const worker = asService(db, 'worker');
   const guests = createGuests({ rows: async (sql, params) => (await worker.query(sql, params)).rows, surfaceOf: async () => surface, invited, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { asked.push(a); return reply(...a); } } });
@@ -25,7 +25,7 @@ async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), i
     VALUES ($1, $2, 1, (SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $2), $3, $4, $5, $6, clock_timestamp() - $7::interval) RETURNING id`, [userId, botId, randomUUID(), guest, JSON.stringify({ channelId, threadId }), text, age])).rows[0].id;
   const go = async () => { const g = await guests.take(); if (g) await guests.answer(g, { id: g.claim_id, signal: new AbortController().signal, check: async () => {} }); return g; };
   const status = async (id) => (await db.query('SELECT status FROM guest_messages WHERE id = $1', [id])).rows[0]?.status;
-  return { userId, botId, guests, asked, said, logged, say, go, status };
+  return { userId, botId, guests, asked, said, logged, typed, say, go, status };
 }
 
 test('one answer, from the bot\'s own texts and what was said in that conversation only', async () => {
@@ -69,10 +69,14 @@ test('switched off before it starts: Claude isn\'t asked. Switched off while it 
   await off();
   await w.go();
   assert.deepEqual([w.asked.length, w.said.length, await w.status(id)], [0, 0, 'dropped']);
+  const typing = await world({ beforeTyping: off });
+  await typing.say('hi');
+  await typing.go();
+  assert.deepEqual([typing.typed, typing.said], [[], []], 'nor is typing shown');
   const late = await world({ reply: async () => { await off(); return { ok: true, reply: 'too late' }; } });
   await late.say('hi');
   await late.go();
-  assert.deepEqual([late.asked.length, late.said.length], [1, 0]);
+  assert.deepEqual([late.asked.length, late.typed.length, late.said.length], [1, 1, 0]);
 });
 
 test('the owner must still be on the list, with the switch on', async () => {

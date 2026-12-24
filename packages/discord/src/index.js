@@ -153,13 +153,14 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     if (![0, 19].includes(m.type) || !m.author?.id || m.author.bot || m.webhook_id) return null;
     const dmed = !m.guild_id;
     if (!dmed && !m.mentions?.some((u) => u.id === self)) return null;
-    // An own app in a server hears its owner, and others only when the owner switched that on ('guest'). Asked first, so that nobody it doesn't hear can make it call Discord.
-    let guest = false;
+    // An own app in a server hears its owner, and others only when the owner switched that on: then hears() gives what the message
+    // carries on as m.guest. Asked first, so that nobody it doesn't hear can make it call Discord.
+    let guest = null;
     if (own && !dmed) {
       try { await own.fence(); } catch { return null; }
       const who = await own.hears?.(m.author.id);
       if (!who) return null;
-      guest = who === 'guest';
+      if (who !== 'owner') guest = who;
     }
     const alone = dmed && await oneToOne(m.channel_id);
     if (own && dmed && !alone) return null; // a group of people is neither a server nor a direct message
@@ -309,7 +310,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     async working(to, o) {
       const { channelId, threadId } = to;
       let where = threadId;
-      const type = repeating((how) => call('POST', `/channels/${id(where)}/typing`, undefined, how), o);
+      const type = repeating((how) => call('POST', `/channels/${id(where)}/typing`, undefined, { ...how, last: o?.last }), o);
       // Inline, threadId is a message, which has no typing: it is shown in the channel.
       try { await type.start(typingMs); } catch (err) {
         if (!err.refused || err.code !== 10003 || !inline(to)) throw err;

@@ -41,13 +41,14 @@ CREATE FUNCTION discord_app_guests(p_user uuid, p_bot uuid, p_gen integer, p_on 
   SELECT count(*)::int FROM changed;
 $f$;
 
+-- p_rev: guests_rev when the sender was let in. Switched off since then, and on again too, the message is not taken in.
 -- Takes one message in, or not: then nobody is told why. The owner's row is locked, so messages at the same moment are counted one by one.
-CREATE FUNCTION discord_guest_admit(p_bot uuid, p_gen integer, p_key text, p_guest text, p_to jsonb, p_text text) RETURNS boolean
+CREATE FUNCTION discord_guest_admit(p_bot uuid, p_gen integer, p_rev integer, p_key text, p_guest text, p_to jsonb, p_text text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE owner uuid; rev integer;
+DECLARE owner uuid;
 BEGIN
-  SELECT u.id, a.guests_rev INTO owner, rev FROM bot_discord_apps a JOIN bots b ON b.id = a.bot_id JOIN users u ON u.id = a.user_id
-   WHERE a.bot_id = p_bot AND a.version = p_gen AND a.status = 'ok' AND a.guests AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL
+  SELECT u.id INTO owner FROM bot_discord_apps a JOIN bots b ON b.id = a.bot_id JOIN users u ON u.id = a.user_id
+   WHERE a.bot_id = p_bot AND a.version = p_gen AND a.status = 'ok' AND a.guests AND a.guests_rev = p_rev AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL
      AND u.deleting_at IS NULL AND u.claude_signed_in AND u.login_expired_at IS NULL AND (u.limited_until IS NULL OR u.limited_until <= now())
    FOR NO KEY UPDATE OF u;
   IF NOT FOUND THEN RETURN false; END IF;
@@ -56,7 +57,7 @@ BEGIN
     OR (SELECT count(*) FROM guest_messages WHERE user_id = owner AND created_at > now() - interval '1 day') >= 100
     OR (SELECT count(*) FROM guest_messages WHERE user_id = owner AND status = 'queued') >= 5 THEN RETURN false; END IF;
   INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text)
-    VALUES (owner, p_bot, p_gen, rev, p_key, p_guest, p_to || jsonb_build_object('botId', p_bot, 'userId', owner, 'gen', p_gen), left(p_text, 2000))
+    VALUES (owner, p_bot, p_gen, p_rev, p_key, p_guest, p_to || jsonb_build_object('botId', p_bot, 'userId', owner, 'gen', p_gen), left(p_text, 2000))
     ON CONFLICT (dedupe_key) DO NOTHING;
   RETURN FOUND;
 END
@@ -88,7 +89,7 @@ BEGIN
   EXECUTE format('GRANT SELECT (id, claude_signed_in, login_expired_at, sandbox_id, deleting_at, time_zone) ON %I.%I TO %I', s, 'users', 'archie_gateway');
   EXECUTE format('GRANT SELECT (user_id, surface, workspace_id, external_user_id, created_at) ON %I.%I TO %I', s, 'identities', 'archie_gateway');
   EXECUTE format('GRANT SELECT (id, user_id, name, job, display_name, avatar_id, avatar_png, ready_at, created_at, deleted_at) ON %I.%I TO %I', s, 'bots', 'archie_gateway');
-  EXECUTE format('GRANT SELECT (bot_id, user_id, app_id, bot_user_id, version, status, sync_profile, synced_name, synced_avatar, guests) ON %I.%I TO %I', s, 'bot_discord_apps', 'archie_gateway');
+  EXECUTE format('GRANT SELECT (bot_id, user_id, app_id, bot_user_id, version, status, sync_profile, synced_name, synced_avatar, guests, guests_rev) ON %I.%I TO %I', s, 'bot_discord_apps', 'archie_gateway');
   EXECUTE format('GRANT SELECT (dedupe_key, answer, user_id, created_at) ON %I.%I TO %I', s, 'surface_events', 'archie_gateway');
   EXECUTE format('GRANT SELECT (surface, workspace_id, channel_id, thread_id, user_id, bot_id, session_id) ON %I.%I TO %I', s, 'threads', 'archie_gateway');
   EXECUTE format('GRANT SELECT (id, user_id, bot_id, trigger_id, trigger_kind, reply_to, status, created_at, finished_at, claim_id, lease_until, wake_state) ON %I.%I TO %I', s, 'runs', 'archie_gateway');
@@ -437,9 +438,9 @@ BEGIN
   EXECUTE format('ALTER FUNCTION %I.discord_app_guests(uuid, uuid, integer, boolean) SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.discord_app_guests(uuid, uuid, integer, boolean) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.discord_app_guests(uuid, uuid, integer, boolean) TO %I', s, 'archie_web');
-  EXECUTE format('ALTER FUNCTION %I.discord_guest_admit(uuid, integer, text, text, jsonb, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
-  EXECUTE format('REVOKE ALL ON FUNCTION %I.discord_guest_admit(uuid, integer, text, text, jsonb, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
-  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.discord_guest_admit(uuid, integer, text, text, jsonb, text) TO %I', s, 'archie_gateway');
+  EXECUTE format('ALTER FUNCTION %I.discord_guest_admit(uuid, integer, integer, text, text, jsonb, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
+  EXECUTE format('REVOKE ALL ON FUNCTION %I.discord_guest_admit(uuid, integer, integer, text, text, jsonb, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.discord_guest_admit(uuid, integer, integer, text, text, jsonb, text) TO %I', s, 'archie_gateway');
   EXECUTE format('ALTER FUNCTION %I.discord_app_mark_broken(uuid, integer) SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.discord_app_mark_broken(uuid, integer) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.discord_app_mark_broken(uuid, integer) TO %I', s, 'archie_gateway');

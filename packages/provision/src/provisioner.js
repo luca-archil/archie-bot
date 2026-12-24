@@ -759,7 +759,7 @@ export function createProvisioner({
       await settleEarlier(user, lease, { botId, claim });
       const s = await wakeOnce(user, lease, claim);
       const handle = randomUUID();
-      const argv = [groupBin, 'start', handle, RUN_USER.name, ...guestArgv({ bot, earlier, message, ownKey })];
+      const argv = [groupBin, 'start', handle, 'root', ...guestArgv({ bot, earlier, message, ownKey })];
       await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: id, leaseId: lease.id });
       let stdout = '';
       let exitCode = null;
