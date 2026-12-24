@@ -2,6 +2,7 @@
 services:
   postgres:
     image: postgres:16
+    restart: unless-stopped   # back after a reboot, once Docker is
     environment:
       POSTGRES_USER: archie
       POSTGRES_PASSWORD: archie

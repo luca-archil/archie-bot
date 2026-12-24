@@ -1,7 +1,7 @@
 # Run your own archie
 
 From a clone to a bot that answers. The easiest way is Discord with archie on your own computer: it needs no public
-address, and you type three things. Slack works too, but needs a public https address and seven.
+address, and there are three keys to paste. Slack works too, but needs a public https address and seven values.
 
 ## What you need
 
@@ -19,9 +19,10 @@ npm ci
 npm run setup
 ```
 
-Setup asks for one thing at a time, says where to find it, and checks it with the service it is for:
+Setup first asks whether you want Discord or Slack. Then it asks for one thing at a time, says where to find it, and checks
+it with the service it is for:
 
-| | You type |
+| | You give it |
 | --- | --- |
 | Discord | bot token, client secret, Archil API key |
 | Slack | archie's address, client ID, client secret, signing secret, bot token, your member ID, Archil API key |
@@ -31,9 +32,9 @@ For Discord you make the application yourself, in the
 setup shows you. For Slack, setup gives you a link that makes the app with everything filled in.
 
 Everything else is looked up or made for you: the ids, who may use archie (you), the database, and the key that saved API keys
-are sealed with. (Setup asks whether the Discord application's owner is you. If not, or if a team owns it, it asks for your user ID.)
+are sealed with. (For Discord, setup asks whether the application's owner is you. If not, or if a team owns it, it asks for your user ID.)
 
-At the end setup asks before it builds **the machine your bots run in** and checks, in your Archil account, that a bot can't
+At the end setup asks for a yes before it builds **the machine your bots run in** and checks, in your Archil account, that a bot can't
 get at what isn't its own. That makes 1 image, 8 disks and 2 sandboxes. The sandboxes are stopped afterwards; the image and
 the disks stay. Until this check has passed, archie answers but runs no bots.
 
@@ -52,6 +53,9 @@ npm start
 ```
 
 This also brings the database up to date. It keeps running until you press Ctrl-C, and bots only answer while it runs.
+
+After a restart of your computer, run `npm start` again. The database comes back by itself once Docker runs. If archie says that
+no database answers, run `npm run db:up` first.
 
 ## 3. Get an answer
 

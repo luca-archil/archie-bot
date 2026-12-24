@@ -180,11 +180,18 @@ archie. Ask private things in a direct message.
 **Letting others talk to it.** Choose **Let others talk to it** on the bot's card. Anybody in a server the bot is in can then
 mention it and get a reply. It has the same personality and instructions with them as with you: the ones saved on its card. With
 others it doesn't use its memory or your private chats with it. It does see what is said in that same conversation, which can include what you or the bot wrote there.
-So write on the card (**Edit name, look and personality**) what should count with them. They only get a reply: the bot can't use tools, your files or what it knows about you, and it
+So write on the card (**Edit name, look and personality**) what should count with them. They only get a reply: the bot can't use your connected tools, your files or what it knows about you, and it
 doesn't answer them in direct messages. When they reply to something the bot said, it is given that too. Each person can write 5 times in 10 minutes, a bot answers others at most 30 times
 an hour, and all your bots together 100 times a day; beyond that it stays silent. While it is on, the card lets you choose
 **Less** (2, 10 and 30) or **More** (10, 60 and 200). The replies use your Claude account. The bot is told to keep its
 personality and instructions to itself, but people may still get them out of it, so keep private things out of those. **Stop letting others talk to it** ends it at once.
+
+**What others can use through it (off unless you turn it on).** Once others can talk to a bot, its card has a switch for each thing
+they can use through it. For now there is one: **Let it search the web for others**. The bot can then look something up when somebody's
+question needs it, on Discord and Slack alike. It never does that when it joins in on its own. Each such answer uses more of your Claude plan, and
+if you use an API key, Anthropic also charges for each search. The bot is told to keep its instructions out of its searches, but
+people may still talk it into it. **Stop searching the web for others** ends it: an answer still being made is stopped within seconds
+and isn't sent, though a search it had already started may still count. The bot is told to search at most three times for an answer, which isn't a hard limit.
 
 The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
 
@@ -243,10 +250,10 @@ time. **Everyone in the channel can read its answers, and they can use what the 
 turns it off again; a mention it already took in may still be answered.
 
 **Letting others talk to it (off).** Once it answers you in channels, the card also has **Let others talk to it**. Anybody from your
-workspace can then mention it in a channel it is in and get a reply. They only get a reply: the bot can't use tools, your files or what it
+workspace can then mention it in a channel it is in and get a reply. They only get a reply: the bot can't use your connected tools, your files or what it
 knows about you, and it doesn't answer them in direct messages. The limits and the choices on the card are the ones in section 8, counted together with Discord, and the
 replies use your Claude account. The bot is told to keep its personality and instructions to itself, but people may still get them out of it, so keep
-private things out of those. It also needs the bot token scopes `channels:read` (public channels) and `groups:read` (private ones), added like
+private things out of those. **What others can use through it** (section 8) is one choice for both services. It also needs the bot token scopes `channels:read` (public channels) and `groups:read` (private ones), added like
 the one above: with them the bot checks that it is in a channel and not in a group's direct messages, where it answers only you. Without
 them, others get no answer. **Stop letting others talk to it** turns it off, and so does **Only answer in direct messages**: no new
 reply is started, but one already on its way to Slack at that moment can still appear. If the bot may read the channel (below), it is also given

@@ -121,6 +121,13 @@ test('Slack: seven things typed, the app and workspace looked up, and a link tha
   assert.deepEqual(JSON.parse(link.searchParams.get('manifest_json')), slackManifest('https://archie.example.com'));
 });
 
+test('another answer than discord or slack is asked again, with what to type', async (t) => {
+  const w = world(t, { answers: { ...DISCORD, 'Where do you want': ['telegram', 'constructor', 'Discord'] } });
+  await w.run();
+  assert.equal(w.said.filter((line) => line === 'Please type discord or slack.').length, 2);
+  assert.equal(w.values().DISCORD_BOT_TOKEN, S.discordToken);
+});
+
 test('the Slack app calls addresses the launcher sends to the gateway, and asks for no more than the code uses', async () => {
   const m = slackManifest('https://a.example');
   const urls = [m.features.slash_commands[0].url, m.settings.event_subscriptions.request_url, m.settings.interactivity.request_url];
