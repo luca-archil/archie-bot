@@ -851,6 +851,60 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   assert.ok(button('Give it its own Slack app'));
 });
 
+test('what a bot does on its own is shown on its card and cancelled after a second press', async () => {
+  const asked = [];
+  const soon = new Date(Date.now() + 3_600_000).toISOString();
+  const row = (id, kind, spec, more) => ({ id, botId: 'b-notes', botName: 'notes', kind, spec, enabled: true, nextRunAt: soon, ...more });
+  let list = [
+    row('s1', 'schedule', { when: 'daily 09:00', prompt: 'Say <b>hi</b>' }),
+    row('t1', 'task', { due: soon, prompt: 'Order cake' }, { enabled: false }),
+    row('t2', 'task', { due: '2026-01-01T09:00:00Z', prompt: 'LONG GONE' }, { enabled: false, nextRunAt: null }),
+    row('w1', 'watch', { url: 'https://example.com/news', intervalMinutes: 15, prompt: '' }),
+  ];
+  let gone = { body: { ok: true } };
+  const page = await open({ state: () => stateOf('Sam'), other: async (path, body) => {
+    if (path === '/api/triggers/list') { if (body.botId) asked.push([path, body]); return { body: { triggers: list } }; }
+    if (path === '/api/triggers/delete') { asked.push([path, body]); return gone; }
+    return {};
+  } });
+  await settle();
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (text) => all(page.$('bots')).find((el) => el.textContent === text || el.ariaLabel === text);
+  const shown = () => textOf(page.$('bots'));
+  page.$('bots').querySelectorAll = (which) => all(page.$('bots')).filter((el) => `.${el.className}` === which);
+  await button('See what it does on its own').onclick();
+  assert.match(shown(), /Repeats: daily 09:00[^]*Next: [^]*Say <b>hi<\/b>[^]*Once: [^]*Paused[^]*Order cake[^]*Watches https:\/\/example\.com\/news, every 15 minutes/);
+  assert.doesNotMatch(shown(), /LONG GONE/, 'a task that has run is over');
+  button('Cancel this: Repeats: daily 09:00').onclick();
+  assert.equal(asked.length, 1, 'nothing yet');
+  button('Keep it').onclick();
+  button('Cancel this: Repeats: daily 09:00').onclick();
+  for (const bad of [{ status: 500, body: { error: 'failed' } }, { body: { error: 'bad_trigger' } }]) {
+    gone = bad;
+    await button('Yes, cancel it').onclick();
+    assert.match(shown(), /daily 09:00[^]*Something went wrong/, 'a failure leaves it there and says so');
+  }
+  gone = { body: { ok: true } };
+  await button('Yes, cancel it').onclick();
+  assert.doesNotMatch(shown(), /daily 09:00|went wrong/);
+  assert.match(shown(), /Watches example\.com/, 'the line at the top follows');
+  gone = { body: { error: 'not_found' } };
+  button('Cancel this: Watches https://example.com/news, every 15 minutes').onclick();
+  await button('Yes, cancel it').onclick();
+  assert.doesNotMatch(shown(), /example\.com/, 'gone already is as good');
+  assert.deepEqual(asked.slice(-2), [['/api/triggers/delete', { id: 's1', kind: 'schedule' }], ['/api/triggers/delete', { id: 'w1', kind: 'watch' }]]);
+
+  // Out of sight, somebody else may sign in.
+  assert.match(shown(), /Order cake/);
+  page.show(false);
+  assert.doesNotMatch(shown(), /Order cake/);
+  list = [];
+  page.show(true);
+  await settle();
+  await button('See what it does on its own').onclick();
+  assert.match(shown(), /Nothing is set up/);
+});
+
 test('what a bot remembers is asked for by its owner, forgotten piece by piece or all after a second press, and gone when the tab is hidden', async () => {
   const asked = [];
   let hold;

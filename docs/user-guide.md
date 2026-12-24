@@ -98,6 +98,9 @@ These are chat commands too. Each one has `list` and `pause|resume|delete`:
 
 A schedule repeats, a task runs once at a set time, and a watch wakes the bot when the page you named changes.
 
+On the web page, press **See what it does on its own** on the bot's card to see everything set up for that bot, when each
+schedule runs next, and **Cancel this** next to one to delete it. Work the bot has already started on goes on.
+
 ## 6. What archie remembers about you
 
 ```
