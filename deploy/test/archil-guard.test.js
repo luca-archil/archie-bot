@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { IMAGES_WITHOUT_RELAY } from '@archie/provision/image';
 import { execFileSync } from 'node:child_process';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -190,6 +191,17 @@ test("hosting settings take the machine's size in MiB only, so a rehearsal can t
   for (const size of ['1000', '8192', '999999']) assert.equal(serviceEnv(parseHostingSettings(settings(size))).ARCHIE_MACHINE_MB, size);
   for (const size of ['', '8', '999', '08192', '8192.0', '8192 ', '8GB', '-8192', '8e3', '8589934592', 8192]) {
     assert.throws(() => parseHostingSettings(settings(size)), /Invalid private hosting settings/, `size ${size}`);
+  }
+});
+
+test('hosting settings take the tool relay as on or off only, and never on with an image from before it', () => {
+  const parse = (env) => parseHostingSettings(JSON.stringify({ ...FIXTURE, env: { ...FIXTURE.env, ...env } }));
+  assert.equal(serviceEnv(parse({ ARCHIE_RELAY: 'off' })).ARCHIE_RELAY, 'off');
+  for (const value of ['', 'ON', 'yes']) assert.throws(() => parse({ ARCHIE_RELAY: value }), /Invalid private hosting settings/, value);
+  for (const image of GATE_PASSED_IMAGE_IDS) {
+    const on = () => parse({ ARCHIE_RELAY: 'on', ARCHIE_SANDBOX_IMAGE_ID: image, ARCHIE_GATE_PASSED_IMAGE_ID: image });
+    if (IMAGES_WITHOUT_RELAY.includes(image)) assert.throws(on, /Invalid private hosting settings/, image);
+    else assert.equal(serviceEnv(on()).ARCHIE_RELAY, 'on', image);
   }
 });
 
@@ -923,7 +935,7 @@ test('separate users: a record keeps the choice it was made with, so neither set
 test('secrets: the update leaves separate users to the release file: off there sends no name, on there sends on', async () => {
   for (const [value, expected] of [['off', undefined], ['on', 'on']]) {
     const file = JSON.stringify({ version: 1, revision: 1, env: { SLACK_APP_ID: 'A0FIXTURE1', SLACK_TEAM_ID: 'T0FIXTURE1', SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '',
-      ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_DB_POOL_MAX: '5', ARCHIE_SEPARATE_USERS: value, ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '' } });
+      ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_DB_POOL_MAX: '5', ARCHIE_SEPARATE_USERS: value, ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '', ARCHIE_RELAY: 'off' } });
     const cfg = withReleaseSettings({ ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'), env: {} }, file);
     const f = fixture(cfg);
     await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
