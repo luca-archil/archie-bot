@@ -181,7 +181,9 @@ Without your mention it reads nothing, unless you let it join in (below). Switch
 
 **Letting it join in on its own (off unless you turn it on).** Choose **Let it join in on its own** on the bot's card, and
 switch on Message Content Intent as above. When people talk in a server channel the bot can see, it takes a look about 20
-seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. Under each such
+seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. It answers
+open questions and joins in when the group is chatting, in its own voice. It is told to stay out of private matters, arguments
+and messages meant for one person. Under each such
 message it says that nobody asked it. It can't use tools, your files or what it knows about you, and archie doesn't save
 what it read. It never answers another bot, never speaks twice in a row, and leaves messages that mention a bot alone.
 Each look uses your Claude plan, also when it then stays quiet: at most one per channel in 3 minutes (10 after it spoke
