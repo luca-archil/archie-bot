@@ -69,6 +69,49 @@ test('own app: with channels switched on it hears its owner where it is mentione
   assert.equal(heard[1].text, 'hello');
 });
 
+test('own app: somebody else it lets in is heard only where they mention it in a channel, and marked', async (t) => {
+  let on = true;
+  const hears = async (id) => (id === 'U7' ? 'owner' : { rev: 4 });
+  const { slack, socket, heard, surface } = await start(t, { own: { hears, channels: async () => on } });
+  const other = (e, more) => slack.event({ type: 'app_mention', channel: 'C1', user: 'U8', ...e }, more);
+  socket.deliver(slack.dmFrom('U8', 'in private'));
+  socket.deliver(slack.event({ type: 'message', channel_type: 'channel', channel: 'C1', user: 'U8', text: 'not to the bot' }));
+  socket.deliver(slack.mention('U8', 'a bot', { bot_id: 'B9' }));
+  socket.deliver(other({ text: 'other company', user_team: 'T2' }));
+  socket.deliver(other({ text: 'shared channel, not said whose', team: undefined }, { is_ext_shared_channel: true }));
+  socket.deliver(slack.mention('U8', 'hello'));
+  socket.deliver(slack.mention('U7', 'and me'));
+  await until(() => heard.length === 2 && socket.pending.size === 0, 'both');
+  assert.deepEqual(heard.map((m) => [m.text, m.externalUserId, m.guest, m.private]).sort(), [['and me', 'U7', undefined, false], ['hello', 'U8', { rev: 4 }, false]]);
+  socket.deliver(other({ text: 'shared channel, one of us', team: 'T1' }, { is_ext_shared_channel: true }));
+  await until(() => heard.length === 3, 'a colleague in a shared channel');
+  on = false;
+  socket.deliver(slack.mention('U8', 'off'));
+  await until(() => socket.pending.size === 0, 'given back');
+  assert.equal(heard.length, 3);
+  await assert.rejects(surface.dm({ externalUserId: 'U8' }, 'hi'), 'and it still opens no direct message with them');
+  assert.equal(slack.messages.length, 0);
+});
+
+test('own app: last is asked before every request, and stops it', async (t) => {
+  let asked = 0;
+  let ok = true;
+  const { slack, surface } = await start(t, { listen: false });
+  slack.statusShown = true;
+  const last = async () => { asked += 1; if (!ok) throw new Error('switched off'); };
+  const to = { channelId: 'C1', threadId: '1.5' };
+  const stop = await surface.working(to, { last });
+  assert.equal(asked, 1);
+  await surface.reply(to, 'hello', { last, single: true });
+  assert.equal(asked, 2);
+  ok = false;
+  await assert.rejects(surface.reply(to, 'too late', { last, single: true }), /switched off/);
+  await assert.rejects(surface.working(to, { last }), /switched off/);
+  await stop();
+  assert.deepEqual(slack.messages.map((m) => m.text), ['hello']);
+  assert.deepEqual(slack.statuses.map((s) => s.status), ['is thinking…', ''], 'and what was shown is still taken away');
+});
+
 test('own app: a switch that could not be read is not off: Slack sends the mention again', async (t) => {
   let n = 0;
   const { slack, socket, heard } = await start(t, { own: { channels: async () => { n += 1; if (n === 1) throw new Error('no database'); return true; } } });

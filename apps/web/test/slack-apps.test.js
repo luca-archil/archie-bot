@@ -101,10 +101,14 @@ test('own Slack app: its owner switches channels on and off from the page they s
   await assert.rejects(apps.permit(randomUUID(), { id, version }, 'channels', true), { code: 'changed' });
   await assert.rejects(apps.permit(userId, { id, version: version - 1 }, 'channels', true), { code: 'changed' });
   await assert.rejects(apps.permit(userId, { id: 'notes', version }, 'channels', true), { code: 'changed' });
-  await assert.rejects(apps.permit(userId, { id, version }, 'guests', true), { code: 'no_such_permission' });
+  for (const odd of ['joins', 'toString']) await assert.rejects(apps.permit(userId, { id, version }, odd, true), { code: 'no_such_permission' });
+  await assert.rejects(apps.permit(userId, { id, version }, 'guests', true), { code: 'changed' }, 'others only where it answers in channels');
   assert.equal((await row()).channels, false);
   await apps.permit(userId, { id, version }, 'channels', true);
-  assert.equal((await row()).channels, true);
+  assert.deepEqual([(await row()).channels, (await row()).guests], [true, false]);
+  await assert.rejects(apps.permit(randomUUID(), { id, version }, 'guests', true), { code: 'changed' });
+  await apps.permit(userId, { id, version }, 'guests', true);
+  assert.equal((await row()).guests, true);
   await apps.permit(userId, { id, version }, 'channels', false);
-  assert.equal((await row()).channels, false);
+  assert.deepEqual([(await row()).channels, (await row()).guests], [false, false]);
 });

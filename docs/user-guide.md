@@ -202,7 +202,7 @@ token again.
 ## 9. Own Slack app for a bot (when your operator has turned it on)
 
 A bot can also have its own Slack app, with its own name and picture. It answers only you: in direct
-messages and, once you allow it, in channels where you mention it. Anybody else who writes to it gets no answer.
+messages and, once you allow it, in channels where you mention it. Anybody else gets no answer, unless you let others talk to it (below).
 
 1. On archie's web page, on the bot's card, choose **Give it its own Slack app**, then **Make the app in Slack**. Slack opens
    with everything filled in. Pick the workspace where you already talk to archie, press **Create**, then **Install to Workspace**.
@@ -222,6 +222,12 @@ messages and, once you allow it, in channels where you mention it. Anybody else 
 Then invite it to a channel (`/invite @itsname`) and mention it there. It answers in a thread, and in that thread too you mention it each
 time. **Everyone in the channel can read its answers, and they can use what the bot knows about you.** **Only answer in direct messages**
 turns it off again; a mention it already took in may still be answered.
+
+**Letting others talk to it (off).** Once it answers you in channels, the card also has **Let others talk to it**. Anybody from your
+workspace can then mention it in a channel it is in and get a reply. They only get a reply: the bot can't use tools, your files or what it
+knows about you, and it doesn't answer them in direct messages. The limits are the ones in section 8, counted together with Discord, and the
+replies use your Claude account. The bot is told to keep its personality and instructions to itself, but people may still get them out of it, so keep
+private things out of those. **Stop letting others talk to it** ends it at once, and so does **Only answer in direct messages**.
 
 **Reading the channel (off).** The bot sees only the messages you write to it. If it should also know what was said before you mention it,
 add the bot token scopes `channels:history` (public channels) and `groups:history` (private ones) on **OAuth & Permissions** and
