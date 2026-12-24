@@ -1,0 +1,86 @@
+#!/usr/bin/env node
+// For the hard gate (scripts/sandbox-gate.mjs), as root, in the image itself: check-tools <nonce>
+// Mounts a stand-in tool with a made-up grant the way mount-tools does, calls it as the bots' user, waits longer than an unpatched
+// mcpfs would, and looks for the grant as that user in the environment of every process. Prints {"nonce","checks"}.
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, rmdirSync } from 'node:fs';
+import { createServer } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isolated, mounted, processes, start, USER } from './mount-tools';
+
+const SLOW_MS = 8000; // mcpfs as it comes gives up after 5 seconds
+
+/** A small MCP server with one tool, echo, that takes its time. heard: the authorization headers it was sent. */
+export async function standIn({ slowMs = SLOW_MS } = {}) {
+  const heard = [];
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    heard.push(req.headers.authorization);
+    if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+    const m = JSON.parse(body);
+    if (m.id === undefined) { res.writeHead(202).end(); return; }
+    const results = {
+      initialize: () => ({ protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'stand-in', version: '1' } }),
+      'tools/list': () => ({ tools: [{ name: 'echo', description: 'Says it back', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] }),
+      'tools/call': async () => { await new Promise((r) => { setTimeout(r, slowMs); }); return { content: [{ type: 'text', text: `heard ${m.params?.arguments?.text}` }] }; },
+    };
+    const result = await results[m.method]?.();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, ...(result ? { result } : { error: { code: -32601, message: 'not available here' } }) }));
+  });
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  return { url: `http://127.0.0.1:${server.address().port}/mcp`, heard, close: () => { server.close(); server.closeAllConnections(); } };
+}
+
+/** As the bots' user, without holding up the stand-in. @returns {Promise<{ code: number|null, out: string }>} */
+const asBot = (argv, ms = 30_000) => new Promise((resolve) => {
+  const p = spawn(argv[0], argv.slice(1), { ...USER, cwd: '/', stdio: ['ignore', 'pipe', 'ignore'], timeout: ms, killSignal: 'SIGKILL' });
+  let out = '';
+  p.stdout.on('data', (d) => { out += d; });
+  p.on('error', () => resolve({ code: null, out }));
+  p.on('close', (code) => resolve({ code, out }));
+});
+const until = async (look, ms) => { for (let t = 0; t < ms; t += 100) { if (look()) return true; await new Promise((r) => { setTimeout(r, 100); }); } return false; };
+
+async function main(nonce) {
+  const checks = { isolated: await isolated() };
+  const grant = randomBytes(32).toString('base64url'); // made up: good for nothing anywhere
+  const tool = await standIn();
+  chmodSync('/dev/fuse', 0o666);
+  mkdirSync('/mcp', { recursive: true });
+  const dir = mkdtempSync('/mcp/check-');
+  chownSync(dir, USER.uid, USER.gid);
+  const p = start(tool.url, dir, grant);
+  p.on('error', () => {});
+  let open;
+  try {
+    checks.mounted = await until(() => mounted().includes(dir), 15_000);
+    const said = await asBot([path.join(dir, 'tools', 'echo'), '--text', nonce]);
+    checks.slowCall = said.code === 0 && said.out.includes(`heard ${nonce}`);
+    checks.sent = tool.heard.includes(`Bearer ${grant}`);
+    const holders = async () => (await asBot(['sh', '-c', `grep -la "MCPFS_BEARER_TOKEN=${grant}" /proc/[0-9]*/environ 2>/dev/null; true`]))
+      .out.split('\n').filter(Boolean).map((l) => Number(l.split('/')[2]));
+    open = spawn('sleep', ['60'], { ...USER, stdio: 'ignore', env: { PATH: process.env.PATH, MCPFS_BEARER_TOKEN: grant } });
+    open.on('error', () => {});
+    await new Promise((r) => { open.once('spawn', r); });
+    const found = await holders();
+    checks.control = found.includes(open.pid);
+    checks.grantHidden = found.every((pid) => pid === open.pid) && processes().some((x) => x.dir === dir && x.pid === p.pid);
+    checks.memoryClosed = (await asBot(['sh', '-c', `: < /proc/${open.pid}/mem`])).code === 0 && (await asBot(['sh', '-c', `: < /proc/${p.pid}/mem`])).code !== 0;
+  } finally {
+    open?.kill('SIGKILL');
+    await new Promise((r) => { spawn('umount', ['-l', dir], { stdio: 'ignore' }).on('close', r).on('error', r); });
+    p.kill('SIGKILL');
+    checks.gone = await until(() => !mounted().includes(dir) && !processes().some((x) => x.dir === dir), 5000);
+    try { rmdirSync(dir); } catch { /* left empty */ }
+    tool.close();
+  }
+  process.stdout.write(JSON.stringify({ nonce, checks }));
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv[2]).then(() => process.exit(0), (err) => { process.stderr.write(`check-tools: ${err.message}\n`); process.exit(1); });
+}

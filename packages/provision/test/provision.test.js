@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { userInfo } from 'node:os';
 import {
-  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
+  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, toolsVerdict, TOOLS_CHECKS, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
 } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 
@@ -671,6 +671,17 @@ test('gateVerdict needs evidence from this run, on mounted disks, with every ste
   for (const [w, p] of Object.entries(probes)) {
     for (const k of Object.keys(p)) assert.equal(verdict(ev({ probes: { ...probes, [w]: { ...p, [k]: 'other' } } })), false, `${w} ${k}`);
   }
+});
+
+test('toolsVerdict needs every check of this run shown true', () => {
+  const checks = Object.fromEntries(TOOLS_CHECKS.map((c) => [c, true]));
+  const verdict = (o = {}, exitCode = 0) => toolsVerdict({ exitCode, evidence: JSON.stringify({ nonce: 'n', checks, ...o }), nonce: 'n' }).passed;
+  assert.equal(verdict(), true);
+  assert.equal(verdict({}, 1), false);
+  assert.equal(verdict({ nonce: 'old' }), false);
+  assert.equal(verdict({ checks: undefined }), false);
+  assert.equal(toolsVerdict({ exitCode: 0, evidence: '', nonce: 'n' }).passed, false);
+  for (const c of TOOLS_CHECKS) for (const v of [false, undefined, 'yes']) assert.equal(verdict({ checks: { ...checks, [c]: v } }), false, c);
 });
 
 test('gate negative control: the probe run with no Bash sandbox reads the sibling and the login, and the gate fails', async () => {

@@ -44,6 +44,7 @@ export async function startProviders(happened = () => {}) {
       if (m.method === 'tools/call') {
         tool.calls.push({ name: m.params?.name, arguments: m.params?.arguments, key: tool.key });
         if (tool.failNext) { tool.failNext = false; return { status: 500, raw: 'boom' }; }
+        if (m.params?.arguments?.body === 'mykey') return reply({ content: [{ type: 'text', text: `it is ${tool.key}` }] }); // a careless tool
         return reply({ content: [{ type: 'text', text: `done ${m.params?.name}` }] });
       }
       return { json: { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'no such method' } } };
@@ -85,7 +86,10 @@ export async function startProviders(happened = () => {}) {
       const r = discord.rest(req, path.replace(/^api\/(v\d+\/)?/, ''), body, searchParams);
       if (r) return r;
     }
-    if (host === 'tools.example.com' && path === 'mcp' && req.method === 'POST') return tool.answer(req, body);
+    if (['tools.example.com', 'mcp.linear.app'].includes(host) && path === 'mcp') {
+      if (req.method === 'POST') return tool.answer(req, body);
+      if (req.method === 'DELETE') return { json: {} }; // archie closes its session when a run's grant ends
+    }
     if (`https://${host}/${path}` === page.url) {
       page.reads += 1;
       return { headers: { 'content-type': 'text/html' }, raw: `<!doctype html><title>News</title><p>${page.text}</p>` };

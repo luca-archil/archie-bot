@@ -31,7 +31,9 @@ globalThis.fetch = (input, init) => {
 const PAGE = { host: 'news.example.com', address: '93.184.216.34', family: 4 };
 // A person's outside tool (the tool relay's upstream): a public-looking name that really goes to the stand-in, with the method and body kept.
 const TOOL = { host: 'tools.example.com', address: '93.184.216.35', family: 4 };
-const standIn = (name) => [PAGE, TOOL].find((h) => h.host === name.replace(/\.$/, ''));
+// The same stand-in under the address of a tool the relay may use.
+const LINEAR = { ...TOOL, host: 'mcp.linear.app' };
+const standIn = (name) => [PAGE, TOOL, LINEAR].find((h) => h.host === name.replace(/\.$/, ''));
 const { lookup } = dns;
 dns.lookup = async (name, options) => {
   const h = standIn(name);

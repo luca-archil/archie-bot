@@ -22,9 +22,17 @@ export function networkWithTools(network, rules = []) {
     allow: [...network.egress.allow, ...rules.map(({ host, headers }) => (headers ? { target: host, transform: { headers } } : host))] } };
 }
 
-/** Names and addresses only: this is a command line inside the sandbox. */
-export const mountArgv = (bots, botId) => [MOUNT_BIN, JSON.stringify({ bot: botId ?? null,
+/**
+ * Names and addresses only: this is a command line inside the sandbox. grants: this bot's tools are at the relay, and
+ * their grants follow on mount-tools' standard input (mountInput), where no other program can read them.
+ */
+export const mountArgv = (bots, botId, { grants = false } = {}) => [MOUNT_BIN, JSON.stringify({ bot: botId ?? null, ...(grants ? { grants: true } : {}),
   bots: Object.fromEntries(Object.entries(bots).map(([id, list]) => [assertId('bot', id), list.map(({ name, url }) => ({ name, url }))])) })];
+
+/** @param {Record<string, string>} grants  tool name -> this run's grant for it */
+export const mountInput = (grants) => `${JSON.stringify(grants)}\n`;
+/** After a run: this bot's mounts, and the programs behind them that held its grants, are taken away. Other bots' stay. */
+export const unmountArgv = (botId) => [MOUNT_BIN, JSON.stringify({ drop: assertId('bot', botId) })];
 
 /** What mount-tools printed: which of the bot's tools couldn't be mounted. Throws unless it finished. */
 export function readMounts(text, exitCode) {

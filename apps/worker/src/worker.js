@@ -56,13 +56,13 @@ const NEW_BOT = {
  * @param {import('@archie/core').CreateStep[]} [o.steps]
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, relayOn = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, grants = null, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
   // With own apps off nothing goes out through one, but the vault stays: deleting an account still deletes its saved tokens.
   const surfaceOf = ownSurfaces({ db, vault: ownApps ? discordVault : null, surfaces, log });
   // With the tool relay on, a run's own time stops while a card waits for the person (provision/clock.js); off, nothing changes.
-  const waited = relayOn ? async (runId) => (await rows('SELECT run_waited_ms($1) AS ms', [runId]))[0]?.ms ?? 0 : undefined; // the same count the relay uses (a function in the database)
+  const waited = grants ? async (runId) => (await rows('SELECT run_waited_ms($1) AS ms', [runId]))[0]?.ms ?? 0 : undefined; // the same count the relay uses (a function in the database)
   const LEASE = `now() + ${Number(leaseMs)} * interval '1 millisecond'`;
   const deleteAccount = createDeleteAccount({
     db, provisioner, vault, discordVault, revokers, log,
@@ -320,7 +320,12 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const context = asked && surface.recent && provisioner.takesContext && run.event?.kind === 'message' && typeof run.event.text === 'string' ? await aside(() => surface.recent(to, claim)) : null;
     const said = reactable ? { ...run.event, text: `${run.event.text}${reactionNote()}` } : run.event;
     let event = typeof context === 'string' && context ? { ...said, context } : said;
-    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, runId: run.id, approvedOnly: true, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, runId: run.id, approvedOnly: true, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+    // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
+    const own = grants && {
+      mint: async (connectionId) => (await grants.mint({ userId: run.user_id, botId: run.bot_id, runId: run.id, connectionId, claimId: claim.id }))?.token ?? null,
+      revoke: () => grants.revokeRun(run.id, claim.id),
+    };
     let out;
     try {
       for (let i = 1; !out; i++) {
@@ -438,8 +443,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     if (Date.now() < sweepAt) return;
     sweepAt = Date.now() + retryMs;
     // Grants of runs that are over, were put back or lost their claim already fail every check; this only marks them.
-    if (relayOn) await rows("UPDATE relay_grants g SET revoked_at = now() WHERE g.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now())").catch(() => {});
-    if (relayOn) await rows("DELETE FROM relay_grants WHERE (expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day')").catch(() => {}); // history goes after a day (grants.sweep does the same)
+    if (grants) await rows("UPDATE relay_grants g SET revoked_at = now() WHERE g.revoked_at IS NULL AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = g.run_id AND r.status = 'running' AND r.claim_id = g.claim_id AND r.lease_until > now())").catch(() => {});
+    if (grants) await rows("DELETE FROM relay_grants WHERE (expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day')").catch(() => {}); // history goes after a day (grants.sweep does the same)
     for (const userId of await provisioner.abandoned()) {
       if (settling.has(userId) || busy.size >= slots) continue;
       settling.add(userId);
