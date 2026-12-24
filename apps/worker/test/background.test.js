@@ -486,19 +486,20 @@ test('tools taken away from somebody who may still use archie: a run that may ho
     let direct = held;
     let began;
     let finish;
-    let aborted = false;
+    let aborted = false; // while it worked: a renewal under way as the run is closed finds no claim, and says stop to a run that is over
+    let answered = false;
     const working = new Promise((r) => { began = r; });
     // Long enough that a stall of the test machine does not end the claim itself (at 80% of it), which would stop the run too.
     const leaseMs = 4000;
     const w = await start(t, { leaseMs, tools: { open: async () => open, direct: async () => direct },
-      run: (o) => new Promise((yes, no) => { finish = yes; o.signal.addEventListener('abort', () => { aborted = true; no(o.signal.reason); }); began(); }) });
+      run: (o) => new Promise((yes, no) => { finish = yes; o.signal.addEventListener('abort', () => { if (!answered) aborted = true; no(o.signal.reason); }); began(); }) });
     const id = await w.queue('tea', { asked: true });
     await w.worker.start();
     await working;
     direct = false; // disconnected as well meanwhile: the sandbox may hold it all the same
     open = false;
     if (held) await until(() => aborted, 'the bot is stopped');
-    else { await pause(leaseMs * 1.5); finish(); }
+    else { await pause(leaseMs * 1.5); answered = true; finish(); }
     await w.over(id);
     const { status, error } = await w.status(id);
     assert.deepEqual([aborted, status, error], held ? [true, 'failed', 'interrupted'] : [false, 'succeeded', null]);
