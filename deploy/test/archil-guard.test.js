@@ -672,12 +672,16 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
   await assert.rejects(updated.deployment.backupLeftAside(copiesId), /does not match its creation record/);
   // Its list of backups: on the two recorded disks only, and an answer that is cut off or odd is none.
   asked = [dataId, releaseBackupsCommand('data')];
-  listing = `pre-${'1'.repeat(16)} 100 5\n.pending-aB3dE6 200 4\nlisted\n`;
-  assert.deepEqual(await updated.deployment.listReleaseBackups('data', dataId), [{ name: `pre-${'1'.repeat(16)}`, at: 100_000, bytes: 5 }, { name: '.pending-aB3dE6', at: 200_000, bytes: 4 }]);
-  for (listing of ['', `pre-${'1'.repeat(16)} 100 5\n`, 'other 1 2\nlisted\n', '2026-12-01T10-20-30-456Z 1 2\nlisted\n']) await assert.rejects(updated.deployment.listReleaseBackups('data', dataId), /did not list its backups/);
+  listing = `pre-${'1'.repeat(16)} whole 100 5\n.pending-aB3dE6 partial 200 4\nlisted\n`;
+  assert.deepEqual(await updated.deployment.listReleaseBackups('data', dataId), [{ name: `pre-${'1'.repeat(16)}`, whole: true, at: 100_000, bytes: 5 }, { name: '.pending-aB3dE6', whole: false, at: 200_000, bytes: 4 }]);
+  for (listing of ['', `pre-${'1'.repeat(16)} whole 100 5\n`, 'other whole 1 2\nlisted\n', '2026-12-01T10-20-30-456Z whole 1 2\nlisted\n']) await assert.rejects(updated.deployment.listReleaseBackups('data', dataId), /did not list its backups/);
   asked = [copiesId, releaseBackupsCommand('backups')];
-  listing = '2026-12-01T10-20-30-456Z 300 6\nlisted\n';
-  assert.deepEqual(await updated.deployment.listReleaseBackups('backups', copiesId), [{ name: '2026-12-01T10-20-30-456Z', at: Date.parse('2026-12-01T10:20:30.456Z'), bytes: 6 }]);
+  for (const day of ['2026-02-30T10-20-30-456Z', '2026-13-01T10-20-30-456Z', '2026-12-01T24-00-00-000Z']) {
+    listing = `${day} whole 300 6\nlisted\n`;
+    await assert.rejects(updated.deployment.listReleaseBackups('backups', copiesId), /did not list its backups/, day);
+  }
+  listing = '2026-12-01T10-20-30-456Z whole 300 6\nlisted\n';
+  assert.deepEqual(await updated.deployment.listReleaseBackups('backups', copiesId), [{ name: '2026-12-01T10-20-30-456Z', whole: true, at: Date.parse('2026-12-01T10:20:30.456Z'), bytes: 6 }]);
   for (const [slot, id] of [['data', copiesId], ['backups', dataId], ['keeperDisk', dataId]]) await assert.rejects(updated.deployment.listReleaseBackups(slot, id), /does not match its creation record/);
   assert.equal(read.length, 7);
   await f.deployment().controller.restore('2026-12-16T12-00-00-000Z');

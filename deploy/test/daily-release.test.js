@@ -49,32 +49,32 @@ test('the backups with a dump are listed with their time and size, by a command 
     await utimes(join(root, path), seconds, seconds);
   };
   const one = `backups/${name('1')}`;
-  await put(`${one}/database.dump`, '12345', 50);
+  await put(`${one}/database.dump`, '12345', 100);
   await put(`${one}/vault.json`, '12', 50);
-  await put(`${one}/complete.json`, '{}', 100);
+  await put(`${one}/complete.json`, '{}', 950);
   await put(`${one}/retry/database.dump`, '123', 900);
   await put(`${one}/retry/complete.json`, '{}', 900);
   await put(`backups/${name('2')}/complete.json`, '{}', 100); // nothing was pending: no dump
   await put('backups/.pending-aB3dE6/database.dump', '1234', 200);
-  await utimes(join(root, 'backups/.pending-aB3dE6'), 200, 200);
-  await put(`backups/${name('3')}\nlisted/database.dump`, '1', 100);
+  for (const odd of [`${name('3')}\nlisted`, `${name('3')}0`, 'pre-abc', '.pending-toolong']) await put(`backups/${odd}/database.dump`, '1', 100);
   await symlink(join(root, one), join(root, 'backups', name('4')));
   await mkdir(join(root, 'backups', name('5')));
   await symlink(join(root, one, 'database.dump'), join(root, 'backups', name('5'), 'database.dump'));
   await put('2026-12-01T10-20-30-456Z/database.dump', '123456', 300);
-  assert.equal(list('data'), `${name('1')} 100 10\n.pending-aB3dE6 200 4\nlisted\n`);
-  assert.equal(list('backups').replace(/ \d+ 6\n/, ' TIME 6\n'), '2026-12-01T10-20-30-456Z TIME 6\nlisted\n');
+  assert.equal(list('data'), `${name('1')} whole 900 10\n.pending-aB3dE6 partial 200 4\nlisted\n`, 'as old as its newest dump');
+  assert.equal(list('backups'), '2026-12-01T10-20-30-456Z partial 300 6\nlisted\n', 'a copy that was cut off has no marker');
 });
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-12-24T10:00:00Z');
-const aged = (one, days) => ({ name: one, at: NOW - days * DAY, bytes: 1_500_000 });
+const aged = (one, days, whole = true) => ({ name: one, whole, at: NOW - days * DAY, bytes: 1_500_000 });
 test('a backup is overdue after 7 days, but never the newest whole one or the live release\'s', () => {
   const overdue = (list, liveFolder) => withAge(list, { now: NOW, liveFolder }).filter((one) => one.overdue).map((one) => one.name);
   assert.deepEqual(overdue([aged(name('3'), 6.9), aged(name('2'), 7.1), aged(name('1'), 30)]), [name('1'), name('2')]);
   assert.deepEqual(overdue([aged(name('2'), 20), aged(name('1'), 30)]), [name('1')], 'the newest stays, however old');
   assert.deepEqual(overdue([aged(name('2'), 20), aged(name('1'), 30)], name('1')), []);
-  assert.deepEqual(overdue([aged('.pending-aB3dE6', 10), aged(name('1'), 30)]), ['.pending-aB3dE6'], 'a cut-off dump does not count as the newest');
+  assert.deepEqual(overdue([aged('.pending-aB3dE6', 10, false), aged(name('2'), 1, false), aged(name('1'), 30)]), ['.pending-aB3dE6'], 'one that is not whole never takes the place of the newest whole one');
+  assert.deepEqual(overdue([aged(name('2'), 10, false), aged(name('1'), 30, false)]), [name('1')]);
   assert.deepEqual(overdue([]), []);
 });
 
@@ -104,7 +104,8 @@ function lookAt(changes = {}) {
     async backupLeftAside(id) { assert.equal(id, 'disk-1'); return changes.aside ?? false; },
     async listReleaseBackups(slot, id) {
       assert.equal(id, { data: 'disk-1', backups: 'disk-2' }[slot]);
-      if (slot === 'backups') throw new Error('no answer');
+      if (slot === 'backups' && !changes.copies) throw new Error('no answer');
+      if (slot === 'backups') return changes.copies;
       return [aged(name('9'), 1), aged(preMigrationFolder(revision('img-old', 'app')), 9), aged(name('8'), 8)];
     },
     async getDisk(slot) {
@@ -130,6 +131,9 @@ test('the look at live says what the update will do, and gives its fingerprint, 
   assert.match(check.updateFingerprint, /^[a-f0-9]{64}$/);
   // A list that could not be read stops no release.
   assert.deepEqual([check.releaseBackups.data.map(({ overdue }) => overdue), check.releaseBackups.backups], [[false, true, false], null]);
+  const copies = [aged('2026-12-16T10-00-00-000Z', 8), aged('2026-12-23T10-00-00-000Z', 1)];
+  assert.deepEqual((await lookAt({ copies }).look()).releaseBackups.backups.map(({ overdue }) => overdue), [true, false]);
+  assert.equal((await lookAt({ copies: [null] }).look()).releaseBackups.backups, null);
 });
 
 test('the look refuses when live is not as recorded, a backup could go, or the update would be refused later', async () => {

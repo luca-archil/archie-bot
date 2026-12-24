@@ -11,12 +11,13 @@ import { createSwitchLogins } from './switch-logins.js';
 export const BACKUP_DAYS = 7;
 
 /**
- * The backups on one disk, oldest first, each with whether a clean-up should remove it: older than BACKUP_DAYS, and neither the newest whole
- * one nor the live release's, whose marker the next release looks for.
+ * The backups on one disk, oldest first, each with whether a clean-up should remove it: every dump in it older than BACKUP_DAYS, and not the
+ * newest whole one (or, with none whole, the newest). liveFolder, on the data disk only: the live release's, whose marker the next release
+ * looks for. A copy of the live release's on the backups disk has no such use, and goes by age like the others.
  */
 export function withAge(backups, { now, liveFolder }) {
   const sorted = backups.toSorted((a, b) => a.at - b.at);
-  const newest = sorted.findLast(({ name }) => !name.startsWith('.pending-'));
+  const newest = sorted.findLast(({ whole }) => whole) ?? sorted.at(-1);
   return sorted.map((one) => ({ ...one, overdue: now - one.at > BACKUP_DAYS * 86_400_000 && one !== newest && one.name !== liveFolder }));
 }
 
@@ -64,8 +65,8 @@ export async function checkLive({ guard, record, cfg, state }, { from, commit, r
   if (marked !== release) throw new ReleaseStop('The live release has no backup marker of its own, so going back to it could delete old backups');
 
   // Only to tell the runner: a list that can't be read stops no release.
-  const list = (slot) => resources.listReleaseBackups(slot, state[slot]).then((found) => withAge(found, { now: now(), liveFolder: preMigrationFolder(release) }), () => null);
-  const [onData, onBackups] = await Promise.all([list('data'), list('backups')]);
+  const list = (slot, liveFolder) => resources.listReleaseBackups(slot, state[slot]).then((found) => withAge(found, { now: now(), liveFolder })).catch(() => null);
+  const [onData, onBackups] = await Promise.all([list('data', preMigrationFolder(release)), list('backups')]);
 
   const update = hostingPlan({ action: 'update', cfg, state, recordFile, revision: commit });
   if (JSON.stringify(update).includes('ONLY IF THE NEW IMAGE')) throw new ReleaseStop('A failed update could leave archie down (see fallback in the plan): this is not a daily release');
