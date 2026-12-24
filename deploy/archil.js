@@ -6,7 +6,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, peopleLaunch, requirePeopleFloor, requirePeopleKept, requirePeopleSettled, requirePeopleStep, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, requireSecretStep, requireSecretsSettled, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { describeFailure, HostingRefusal, refusal } from './hosting-reason.js';
 import { checkImageFloor } from './image-label.js';
-import { checkVaultSealedWith } from './archil-maintenance.js';
+import { archiveName, checkVaultSealedWith } from './archil-maintenance.js';
+import { expireReleaseBackups } from './release-backups.js';
 import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
 import { BACKUP_TIME } from './own-backup.js';
@@ -476,7 +477,26 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     delete value.replacementSource;
     await record.write(value);
     // Last, with the release accepted and recorded: a copy that fails takes nothing back, but the answer says so.
-    return copyOwnBackups(value, [revision(value.image, 'app')]);
+    const copies = await copyOwnBackups(value, [revision(value.image, 'app')]);
+    return copies.notCopied.length ? copies : { ...copies, ...await expireBackups(value) };
+  }
+
+  /** The last step of an update: old backups go (release-backups.js). What fails takes nothing back; the next update tries again. */
+  async function expireBackups(value) {
+    try {
+      const { deleted, problems } = await expireReleaseBackups({ resources, maintenance, state: value, now: Date.now(),
+        from: await resources.getOwnBackups(value.data), backups: await getDisk(value, 'backups'), liveFolder: preMigrationFolder(revision(value.image, 'app')),
+        // Written down before a copy goes, so that copy-backups never calls it lost; the entry itself goes once the copy is seen gone.
+        async marking(names) {
+          value.ownBackups = (value.ownBackups ?? []).map((one) => (one.settled && names.includes(archiveName(one.createdAt)) ? { ...one, expiring: true } : one));
+          await record.write(value);
+        },
+        async reconcile(there) {
+          value.ownBackups = (value.ownBackups ?? []).filter((one) => !one.expiring || there.has(archiveName(one.createdAt))).map(({ expiring: _, ...one }) => one);
+          await record.write(value);
+        } });
+      return { deleted, notDeleted: problems.map(describeFailure) };
+    } catch (error) { return { deleted: { data: [], backups: [] }, notDeleted: [describeFailure(refusal('BACKUP_EXPIRE', error))] }; }
   }
 
   /**
@@ -509,7 +529,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
         } catch (error) { failed({ folder }, error); }
       }
       for (const one of expected.filter(({ createdAt }) => !found.has(createdAt))) {
-        try { add({}, await maintenance.checkCopy({ backups, expected: one })); } catch (error) { failed({ takenAt: one.createdAt }, error); }
+        try { add({}, await maintenance.checkCopy({ backups, expected: one })); } catch (error) { if (!(one.expiring && error?.status === 404)) failed({ takenAt: one.createdAt }, error); }
       }
     }
     // Not written down, it is only looked at again next time: no reason to fail what was done.

@@ -626,18 +626,19 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
   const updateCfg = { ...f.cfg, source: second };
   const updated = createHostingGuard({ archil: { disks: { list: async () => [...f.disks.values()], get: async (id) => f.disks.get(id) } },
     postgres: { list: async () => [...f.databases.values()], get: async (id) => f.databases.get(id) },
-    record: f.record, cfg: updateCfg, imageControl: f.imageControl, diskControl: {
+    fence: { hold: async () => {} }, record: f.record, cfg: updateCfg, imageControl: f.imageControl, diskControl: {
       // The new image's start step left its marker (pre-migration-backup.js); the operator may read only that.
       async readFile(id, key) {
         read.push([id, key]);
         const app = [...f.services.values()].find(({ name }) => name === f.names.app);
         return Buffer.from(JSON.stringify({ release: app.command[3], pending: ['0042'], dump: true, dumpBytes: 4096, vault: true, logins: 'program' }));
       },
-      async exec(id, command) { assert.deepEqual([id, command], asked ?? [dataId, leftAsideCommand()]); return { exitCode: 0, stdout: listing }; },
+      async exec(id, command) { if (run) return run(id, command); assert.deepEqual([id, command], asked ?? [dataId, leftAsideCommand()]); return { exitCode: 0, stdout: listing }; },
     } });
   const read = [];
   let listing;
   let asked;
+  let run;
   const deployment = createArchilDeployment({ ...noDatabase, resources: updated.deployment, record: f.record, region: f.cfg.region,
     checkHealth: async () => true, maintenance: {} });
   await deployment.update({ ...updateCfg, migrationPolicy: 'backward-compatible' });
@@ -683,6 +684,28 @@ test('the guarded rehearsal records every resource and cleanup never mutates a n
   listing = '2026-12-01T10-20-30-456Z whole 300 6\nlisted\n';
   assert.deepEqual(await updated.deployment.listReleaseBackups('backups', copiesId), [{ name: '2026-12-01T10-20-30-456Z', whole: true, at: Date.parse('2026-12-01T10:20:30.456Z'), bytes: 6 }]);
   for (const [slot, id] of [['data', copiesId], ['backups', dataId], ['keeperDisk', dataId]]) await assert.rejects(updated.deployment.listReleaseBackups(slot, id), /does not match its creation record/);
+  // Deleting: the names of that disk's own backups only, as the disk's owner, or as archie's worker once the disk is root's.
+  const old = { data: `pre-${'1'.repeat(16)}`, backups: '2026-12-01T10-20-30-456Z' };
+  const sent = [];
+  let rootOwner = '0:10020';
+  run = async (id, command) => {
+    sent.push([id, command]);
+    return { exitCode: 0, stdout: command.startsWith('stat') ? `${rootOwner}\n` : `archie-clock ${Math.floor(Date.now() / 1000)}\n` };
+  };
+  for (const [slot, id, names] of [['data', copiesId, [old.data]], ['backups', dataId, [old.backups]], ['data', dataId, [old.backups]], ['backups', copiesId, [old.data]],
+    ['data', dataId, ['../keys.json']], ['data', dataId, ['.pending-aB3dE6']], ['keeperDisk', dataId, []]]) await assert.rejects(updated.deployment.dropReleaseBackups(slot, id, names.map((name) => ({ name, at: 1000 }))), /does not match its creation record/);
+  rootOwner = '0:0';
+  await assert.rejects(updated.deployment.dropReleaseBackups('data', dataId, [{ name: old.data, at: 1000 }]), { reason: 'OWNER_DISK_CHECK' });
+  assert.ok(sent.every(([, command]) => !command.includes('rm ')));
+  for (const [slot, id, owner, as] of [['data', dataId, '0:10020', '10003:10020'], ['data', dataId, '1000:1000', '1000:1000'], ['backups', copiesId, 'unasked', '1000:1000']]) {
+    rootOwner = owner;
+    await updated.deployment.dropReleaseBackups(slot, id, [{ name: old[slot], at: 1000 }]);
+    const [to, command] = sent.at(-1);
+    assert.equal(to, id);
+    assert.ok(command.includes(`= '${as}' ]`) && command.includes(`'${old[slot]}'`), slot);
+    assert.equal(command.includes("cd -P 'backups'"), slot === 'data');
+  }
+  run = undefined;
   assert.equal(read.length, 7);
   await f.deployment().controller.restore('2026-12-16T12-00-00-000Z');
 
@@ -1402,12 +1425,14 @@ test('copy-backups needs the backup key and both recorded disks, and the plan sa
   const env = { ARCHIE_VAULT_KEY: randomBytes(32).toString('base64') };
   const base = { action: 'copy-backups', cfg: { ...FIXTURE, env }, state, recordFile: '/private/test.json', revision: 'fixture' };
   const plan = hostingPlan(base);
-  assert.match(plan.copyBackups, /^reads the database backups.* on data disk dsk-data, WHOLE DATABASE DUMPS INCLUDED, .* to backups disk dsk-backups\..*Deletes nothing.*starts nothing/);
+  assert.match(plan.copyBackups, /^reads the database backups.* on data disk dsk-data, WHOLE DATABASE DUMPS INCLUDED, .* to backups disk dsk-backups\..*The copying deletes nothing.*starts nothing/);
   assert.equal(plan.backupSeal, 'ARCHIE_VAULT_KEY (test only)');
   assert.throws(() => hostingPlan({ ...base, cfg: { ...FIXTURE, env: {} } }), (error) => error.reason === 'BACKUP_KEY');
   for (const missing of ['data', 'backups']) assert.throws(() => hostingPlan({ ...base, state: { ...state, [missing]: undefined } }), /names no data disk and backups disk/);
   assert.match(hostingPlan({ ...base, action: 'update' }).copyBackups, /^once the release is recorded, .*if copying fails the release stays$/);
   assert.equal('copyBackups' in hostingPlan({ ...base, action: 'create' }), false);
+  assert.match(hostingPlan({ ...base, action: 'update' }).expireBackups, /DELETES, on data disk dsk-data and backups disk dsk-backups, .* MORE THAN 7 DAYS AGO, but only those with a sealed copy that says so/);
+  for (const action of ['copy-backups', 'create']) assert.equal('expireBackups' in hostingPlan({ ...base, action }), false);
 });
 
 test('live updates and restores need the settings\' own backup key, since ARCHIE_VAULT_KEY is only in the console (pre-live 19)', () => {
