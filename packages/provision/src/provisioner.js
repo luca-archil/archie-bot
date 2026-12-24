@@ -18,7 +18,7 @@ import { runClock, CAP_MS } from './clock.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, mountInput, networkWithTools, opensOnly, readMounts, toolsPath, unmountArgv } from './connections.js';
 import { IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_RELAY } from './image.js';
-import { copiesInstructions, GUEST_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet } from './guest.js';
+import { copiesInstructions, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet } from './guest.js';
 import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
@@ -807,12 +807,12 @@ export function createProvisioner({
 
     /**
      * One answer to somebody who isn't the owner (guest.js), next to the owner's runs and never instead of them: the bot's disk, session and
-     * tools play no part. On record as a launch of that bot, and confirmed over like a run. claim, ready, signal: as for runBot.
+     * tools play no part, only what the owner lets others use (bot.tools). On record as a launch of that bot, and confirmed over like a run. claim, ready, signal: as for runBot.
      * A reply that copies a long part of the bot's instructions is no answer either.
      * chat instead of earlier and message: nobody asked, and the reason is 'quiet' when the bot has nothing to add.
      * @returns {Promise<{ ok: true, reply: string } | { ok: false, reason: string, detail?: string }>}
      */
-    guestReply: (userId, botId, { id, bot, earlier, message, chat, claim, ready, signal, maxMs = GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
+    guestReply: (userId, botId, { id, bot, earlier, message, chat, claim, ready, signal, maxMs = !chat && bot.tools?.length ? GUEST_TOOLS_MAX_MS : GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
       if ((await loadBot(userId, botId)).deleted) throw new Error(`bot ${botId} is gone`);
       const user = await loadUser(userId);
       refuseDeletion(user);

@@ -563,7 +563,7 @@ const PERMISSIONS = [{
   stop: 'Stop letting others talk to it',
   off: ['You can let others in a server talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
     'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.'],
-  on: ['Others in a server can talk to it by mentioning it. They only get a reply: it can’t use tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose below.',
+  on: ['Others in a server can talk to it by mentioning it. They only get a reply: it can’t use your connected tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose below.',
     'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.'],
 }, {
   // Reads the channel's last messages itself, once, and writes one message or none: without tools or memory, like an answer to others.
@@ -715,7 +715,7 @@ function slackAppBox(card, b) {
     button('channels', on, on ? 'Only answer in direct messages' : 'Let it answer you in channels');
     if (on) {
       for (const text of others
-        ? ['Others in a channel can talk to it by mentioning it. They only get a reply: it can’t use tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose below. People from other companies in a shared channel get no answer.',
+        ? ['Others in a channel can talk to it by mentioning it. They only get a reply: it can’t use your connected tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose below. People from other companies in a shared channel get no answer.',
           'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.']
         : ['You can let others in a channel talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
           'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.']) add(box, 'p', 'job', text);
@@ -736,6 +736,28 @@ function slackAppBox(card, b) {
       e.target.disabled = true;
       try { await call('/api/bots/slack-app/remove', { bot: b.name }); await redraw(); } catch (err) { e.target.disabled = false; problem(err.code); }
     };
+  }
+  card.insertBefore(box, card.querySelector('.who'));
+}
+/** What others can use through a bot, each with its own switch: shown once others can talk to it. The names are those of packages/db/src/guest-tools.js. */
+const GUEST_TOOLS = [{
+  name: 'web_search',
+  start: 'Let it search the web for others',
+  stop: 'Stop searching the web for others',
+  off: 'It can’t look anything up for others. You can let it search the web when their question needs it. That would use more of your Claude plan for each answer, and with an API key Anthropic also charges for each search.',
+  on: 'It can search the web when others ask it something. That uses more of your Claude plan for each answer, and with an API key Anthropic also charges for each search.',
+}];
+function guestToolsBox(card, b) {
+  if (!b.discordApp?.permissions?.guests && !(b.slackApp?.permissions?.channels && b.slackApp.permissions.guests)) return;
+  const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
+  const box = Object.assign(document.createElement('div'), { className: 'discord-app' });
+  add(box, 'p', 'job', 'What others can use through it, on Discord and Slack. Each is off until you turn it on.');
+  for (const t of GUEST_TOOLS) {
+    const on = !!b.guestTools?.includes(t.name);
+    add(box, 'p', 'job', on ? t.on : t.off);
+    add(box, 'p', 'job', 'It is told to keep its instructions out of its searches, but people may still talk it into it, so keep private things out of those.');
+    const flip = add(box, 'button', 'quiet small', on ? t.stop : t.start);
+    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/guest-tool', { bot: b.name, tool: t.name, on: !on }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
   }
   card.insertBefore(box, card.querySelector('.who'));
 }
@@ -1071,7 +1093,7 @@ function renderHome() {
     }
     if (!b.ready && machine === 'ready') add(card, 'button', 'small', `Finish ${b.name}`).onclick = () => makeBot(b);
     if (b.ready) add(card, 'button', 'quiet small', 'Edit name, look and personality').onclick = (e) => { e.target.remove(); editBot(card, b); };
-    if (b.ready) { ownWorkBox(card, b); botMemoryBox(card, b); discordAppBox(card, b); slackAppBox(card, b); quietBox(card, b); }
+    if (b.ready) { ownWorkBox(card, b); botMemoryBox(card, b); discordAppBox(card, b); slackAppBox(card, b); guestToolsBox(card, b); quietBox(card, b); }
     add(card, 'div', 'who', '').innerHTML = b.ready ? figure : figures.asleep;
     return card;
   }));

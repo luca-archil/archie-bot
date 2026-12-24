@@ -39,9 +39,28 @@ test('one answer, from the bot\'s own texts and what was said in that conversati
   assert.deepEqual(w.said, [['t2', 'hello you'], ['t1', 'hello you'], ['t1', 'hello you']]);
   const [userId, botId, given] = w.asked.at(-1);
   assert.deepEqual([userId, botId], [w.userId, w.botId]);
-  assert.deepEqual(given.bot, { name: 'scout', displayName: 'Scout', personality: 'dry', greeting: null, job: 'x' });
+  assert.deepEqual(given.bot, { name: 'scout', displayName: 'Scout', personality: 'dry', greeting: null, job: 'x', tools: [] }); // nothing is on by itself
   assert.deepEqual([given.earlier, given.message], [[{ from: 'person 1', text: 'first', answer: 'hello you' }], { from: 'person 2', text: 'second' }]);
   assert.equal(await w.status(id), 'done');
+});
+
+test('what the owner lets others use goes with the question; switched off meanwhile, the answer isn\'t sent', async () => {
+  const set = (tools) => db.query('UPDATE bots SET guest_tools = $1', [tools]);
+  const w = await world();
+  await set(['web_search']);
+  await w.say('weather?');
+  await w.go();
+  assert.deepEqual([w.asked.at(-1)[2].bot.tools, w.said.length], [['web_search'], 1]);
+  const stopped = await world({ reply: async (u, b, { claim }) => { await claim(); await set([]); await assert.rejects(claim(), /switched off/); return { ok: true, reply: 'sunny' }; }, beforeSend: async () => {} });
+  await set(['web_search']);
+  const id = await stopped.say('weather?');
+  await stopped.go();
+  assert.deepEqual([stopped.said, await stopped.status(id)], [[], 'failed']);
+  const added = await world({ reply: async () => { await set(['web_search']); return { ok: true, reply: 'no idea' }; } });
+  await added.say('weather?');
+  await added.go();
+  assert.equal(added.said.length, 1, 'switched on meanwhile changes nothing for this one');
+  await assert.rejects(set(['Bash']), /check/);
 });
 
 test('a reply to what the bot said on its own, or to its owner, comes with that, and never twice', async () => {

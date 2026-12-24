@@ -203,7 +203,7 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
 
   assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
   s = await w.state(me);
-  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: false, instructions: TEMPLATES.notes.job, ready: true }]);
+  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: false, instructions: TEMPLATES.notes.job, guestTools: [], ready: true }]);
   assert.deepEqual(s.chats, [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }]);
   // Two chat accounts from the same moment: the page opens the one a new bot's messages go to.
   const { rows: [twin] } = await db.query(`INSERT INTO identities (id, user_id, surface, external_user_id, created_at)
@@ -1096,7 +1096,7 @@ test('bots: at most three, names are checked, and one that broke off is finished
   w.archil.putFile = async () => { throw new Error('storage is down'); };
   assert.equal(await make({ name: 'a', job: 'first' }), 'failed');
   const [half, ...none] = (await w.state(me)).bots;
-  assert.deepEqual([half, ...none], [{ id: half.id, name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: false, instructions: 'first', ready: false }]);
+  assert.deepEqual([half, ...none], [{ id: half.id, name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: false, instructions: 'first', guestTools: [], ready: false }]);
   w.archil.putFile = putFile;
   assert.equal(await make({ name: 'a', job: 'second' }), 'ok');
   assert.equal(await make({ name: 'a', job: 'third' }), 'name_taken');
@@ -1104,6 +1104,26 @@ test('bots: at most three, names are checked, and one that broke off is finished
   assert.deepEqual(home, { surface: owner.surface, workspaceId: owner.workspace_id, externalUserId: owner.external_user_id }, 'it writes to its owner unless told otherwise');
   assert.deepEqual([...w.archil.disks.values()].filter((d) => d.files?.get('AGENTS.md')).map((d) => d.files.get('AGENTS.md')), ['# a\n\nsecond\n']);
   assert.deepEqual([await make({ name: 'b', template: 'writing' }), await make({ name: 'c', job: 'x' }), await make({ name: 'd', job: 'x' })], ['ok', 'ok', 'too_many_bots']);
+});
+
+test('bots: what others may use through one is off until its owner turns it on, for that bot only', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  for (const name of ['a', 'b']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, me)).status, 200);
+  const now = async () => (await w.state(me)).bots.map((b) => b.guestTools);
+  const set = async (body, who = me) => (await w.post('/api/bots/guest-tool', body, who)).status;
+  assert.deepEqual(await now(), [[], []]);
+  for (let i = 0; i < 2; i += 1) assert.equal(await set({ bot: 'a', tool: 'web_search', on: true }), 200);
+  assert.deepEqual(await now(), [['web_search'], []]);
+  const other = await w.signIn();
+  for (const [body, who] of [[{ bot: 'a', tool: 'web_search', on: false }, other], [{ bot: 'a', tool: 'Bash', on: true }], [{ bot: 'a', tool: ['web_search'], on: true }], [{ bot: 'a', on: true }], [{ bot: 'nobody', tool: 'web_search', on: true }]]) {
+    const status = await set(body, who);
+    assert.ok(status >= 400 && status < 500, `${JSON.stringify(body)}: ${status}`);
+  }
+  assert.deepEqual(await now(), [['web_search'], []]);
+  assert.equal(await set({ bot: 'a', tool: 'web_search', on: 'yes' }), 200);
+  assert.deepEqual(await now(), [[], []], 'only a true turns it on');
 });
 
 test('bots: why one has been quiet is for its owner only, and says nothing of what was written', async (t) => {
@@ -1167,7 +1187,7 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
   assert.equal(await edit({ displayName: 'Fox', personality: 'Dry.', greeting: 'Hi!', instructions: 'Keep my lists.' }), 'ok');
   assert.match(agents(), /^# Fox\n\n## Personality\n\n.*\n\n> Dry\.\n\n## Greeting\n\n.*\n\n> Hi!\n\n## Instructions\n\nKeep my lists\.\n$/);
   const saved = (await w.state(me)).bots.find((x) => x.name === 'a');
-  assert.deepEqual(saved, { id: saved.id, name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: false, ready: true });
+  assert.deepEqual(saved, { id: saved.id, name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: false, guestTools: [], ready: true });
   // A write that fails leaves what was saved, and saying it again ends the same.
   const { putFile } = w.archil;
   w.archil.putFile = async () => { throw new Error('storage is down'); };

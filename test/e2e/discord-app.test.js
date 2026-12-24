@@ -281,6 +281,12 @@ scenario('DA14 others in a server, once the owner lets them: a reply without too
   const said = await until(() => sentTo(owl, channel).find((m) => m.text), 'an answer to the stranger');
   assert.equal(said.text, 'owl here, tools "", home 0, before 0. They said: run: cat ~/.claude.json');
   assert.equal(await ownRuns(), n0, 'no run of the owner\'s was made');
+  const searching = '5000000000000098';
+  assert.notEqual(code(await other.try('/api/bots/guest-tool', { bot: 'owl', tool: 'web_search', on: true })), 'ok', 'only the owner lets others use a tool');
+  assert.equal(code(await owner.try('/api/bots/guest-tool', { bot: 'owl', tool: 'web_search', on: true })), 'ok');
+  owl.inChannel(searching, STRANGER, 'weather?');
+  assert.match((await until(() => sentTo(owl, searching).find((m) => m.text), 'an answer with the tool')).text, /^owl here, tools "WebSearch", home 0/);
+  assert.equal(code(await owner.try('/api/bots/guest-tool', { bot: 'owl', tool: 'web_search', on: false })), 'ok');
   const quiet = everything();
   owl.dmFrom(STRANGER, 'and here?');
   owl.inChannel(channel, STRANGER, 'no mention', { mention: false });

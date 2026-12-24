@@ -709,6 +709,30 @@ test('others may talk to a bot only after the owner presses for it, and the card
   assert.deepEqual(asked[1], ['/api/bots/discord-app/permission', { id: 'b1', version: 7, permission: 'guests', on: false }]);
 });
 
+test('what others can use through a bot has its own switch, shown once they can talk to it', async () => {
+  const bot = { name: 'owl', job: 'x', ready: true, guestTools: [], discordApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { guests: false } } };
+  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [structuredClone(bot)] }); return s; };
+  const asked = [];
+  const open1 = async () => {
+    const page = await open({ state, other: (path, body) => { if (path === '/api/bots/guest-tool') { asked.push(body); bot.guestTools = body.on ? [body.tool] : []; } return {}; } });
+    await settle();
+    return page;
+  };
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (page, text) => all(page.$('bots')).find((el) => el.textContent === text);
+  assert.equal(button(await open1(), 'Let it search the web for others'), undefined, 'nobody else can talk to it');
+  bot.slackApp = { id: 'b1', version: 1, name: 'Owl', status: 'ok', permissions: { channels: false, guests: true } };
+  assert.equal(button(await open1(), 'Let it search the web for others'), undefined, 'nor in Slack while channels are off');
+  bot.discordApp.permissions.guests = true;
+  const page = await open1();
+  assert.match(textOf(page.$('bots')), /can’t look anything up for others/);
+  await button(page, 'Let it search the web for others').onclick();
+  await settle();
+  assert.match(textOf(page.$('bots')), /It can search the web when others ask/);
+  await button(page, 'Stop searching the web for others').onclick();
+  assert.deepEqual(asked, [true, false].map((on) => ({ bot: 'owl', tool: 'web_search', on })));
+});
+
 test('a bot joins in on its own only after the owner presses for it, and the card says what it reads and costs', async () => {
   const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', public: true };
   const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, discordApp: { ...app } }] }); return s; };

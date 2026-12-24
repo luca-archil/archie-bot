@@ -12,6 +12,10 @@ export const setup = {
     await onboarding.editBot(user.id, bot, changes, { claim });
     return { ok: true };
   },
+  'POST /api/bots/guest-tool': async (user, { bot, tool, on }, { onboarding }) => {
+    await onboarding.guestTool(user.id, bot, tool, on === true);
+    return { ok: true };
+  },
   'POST /api/bots/quiet': async (user, { bot }, { onboarding, claim }) => {
     const why = await onboarding.whyQuiet(user.id, bot);
     await claim(); // signed out or no longer invited while it was looked up: it isn't theirs to see any more

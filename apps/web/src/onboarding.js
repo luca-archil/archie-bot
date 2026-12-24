@@ -1,4 +1,4 @@
-import { dbError } from '@archie/db';
+import { dbError, GUEST_TOOLS } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -152,7 +152,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
-      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId]);
+      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId]);
       const rows = botRows.map(({ discordApp, slackApp, ...b }) => ({ ...b, ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
       const { rows: chats } = await db.query('SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id" FROM identities WHERE user_id = $1 ORDER BY created_at, identities.id', [userId]);
       return {
@@ -327,6 +327,14 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       await db.query(`UPDATE bots SET ${sets} WHERE id = $1 AND user_id = $2`, [bot.id, userId, ...entries.map(([, value]) => personaValue(value))]);
       await writeAgents(userId, bot.id, claim);
     }),
+
+    /** What others may use through a bot, while they may talk to it: one of GUEST_TOOLS, on or off. Throws Refused: no_such_bot, no_such_permission. */
+    async guestTool(userId, botName, tool, on) {
+      if (!GUEST_TOOLS.includes(tool)) throw new Refused('no_such_permission');
+      const bot = await ownBot(userId, botName);
+      const { rowCount } = await db.query("UPDATE bots SET guest_tools = array_remove(guest_tools, $3::text) || CASE WHEN $4 THEN ARRAY[$3::text] ELSE '{}' END WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [bot.id, userId, tool, on]);
+      if (!rowCount) throw new Refused('no_such_bot'); // deleted just now
+    },
 
     /** Why a bot has been quiet: times and fixed words (packages/db/src/quiet.js), never what anybody wrote. Throws Refused: no_such_bot. */
     async whyQuiet(userId, botName) {
