@@ -87,7 +87,8 @@ try {
 
   say('that tool and its grant after a pause and a resume:');
   const root = { user: 'root', cwd: '/', timeoutSeconds: 60 };
-  const leave = () => sh(['sh', '-c', 'MCPFS_BEARER_TOKEN="$1" setsid sleep 900 </dev/null >/dev/null 2>&1 &', 'sh', nonce], root);
+  // The command stays a second: what it starts is ended with it if it hasn't its own session yet (gate run 2e3bfe91e9d03368).
+  const leave = () => sh(['sh', '-c', 'MCPFS_BEARER_TOKEN="$1" setsid sleep 900 </dev/null >/dev/null 2>&1 & sleep 1', 'sh', nonce], root);
   await leave();
   await prov.pauseUser(userId);
   await prov.resumeUser(userId);
@@ -101,6 +102,7 @@ try {
     clearing: true, pending: async () => false, settled: async () => {}, forSandbox: async () => ({ relay: true, any: true, rules: [], bots: {}, failed: {}, gone: [], taken: [] }) } });
   let cleaned = true;
   const not = (w) => { cleaned = false; say(`  not passed: ${w}`); }; // said at once: the clean-up itself may throw
+  if (!opensOnly(DEFAULT_NETWORK, await api.getNetwork(sandboxId))) not("the rules without an old tool were not recognized as ours, so refusing them with one shows nothing");
   await api.updateNetwork(sandboxId, withOldTool(DEFAULT_NETWORK, nonce));
   if (opensOnly(DEFAULT_NETWORK, await api.getNetwork(sandboxId))) not("the old tool's rule was not seen before, so not seeing it after shows nothing");
   await leave();
