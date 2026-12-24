@@ -608,6 +608,9 @@ test('opensOnly: nothing opened that isn\'t ours, a header only where ours has o
   const seen = (...allow) => opensOnly(ours, { egress: { default: 'deny', allow } });
   assert.ok(seen() && seen('a.dev') && seen({ target: 'a.dev' }, { target: 'claude.dev', transform: { headers: { authorization: '***' } } }));
   assert.ok(seen({ target: 'a.dev', transform: null }) && seen({ target: 'claude.dev', transform: { headers: { Authorization: null } } }));
+  // What real Archil answered for a sandbox with disks: its own two addresses for them come along, and only as plain names.
+  assert.ok(seen('a.dev', 'mount.*.archil.com', 'data.*.archil.com'));
+  for (const bad of ['*.archil.com', 'mount.us.archil.com', 'control.*.archil.com', { target: 'mount.*.archil.com' }, rule('data.*.archil.com', 'k')]) assert.equal(seen(bad), false, JSON.stringify(bad));
   assert.ok(opensOnly(ours, { egress: { default: 'deny', allow: [], deny: ['10.0.0.0/8'], drain_on_pause: true }, managed: {} }));
   const claude = (more, transform) => ({ target: 'claude.dev', transform: { headers: { authorization: '***' }, ...transform }, ...more });
   for (const bad of [claude({ forward_url: 'https://b.dev' }), claude({}, { body: 'x' }), claude({}, { headers: { authorization: '***', 'x-key': '***' } }), claude({}, { headers: '***' }), claude({ transform: 'x' })]) assert.equal(seen(bad), false, JSON.stringify(bad));

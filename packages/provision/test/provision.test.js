@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { userInfo } from 'node:os';
 import {
-  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, pauseVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
+  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, HOLDING, hasOldTool, withOldTool, pauseVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
 } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 
@@ -692,6 +692,8 @@ test('the look after a pause finds the grants that programs hold, and ends only 
   const look = (nonce) => { const r = spawnSync('sh', ['-c', AFTER_PAUSE, 'sh', nonce], { encoding: 'utf8' }); return { exitCode: r.status, evidence: r.stdout }; };
   const mine = await hold('look-control');
   const other = await hold('look-other');
+  const holding = (grant) => spawnSync('sh', ['-c', HOLDING, 'sh', grant], { encoding: 'utf8' }).stdout;
+  assert.deepEqual([holding('look-control'), holding('look-control'), holding('look-contro')], ['1', '1', '0'], 'counts, and ends none');
   const first = JSON.parse(look('look-control').evidence);
   assert.equal(first.control, 1);
   assert.ok(first.held >= 1);
@@ -699,6 +701,14 @@ test('the look after a pause finds the grants that programs hold, and ends only 
   assert.equal(mine.signalCode, 'SIGKILL');
   assert.equal(other.signalCode, null);
   assert.equal(JSON.parse(look('look-control').evidence).control, 0);
+});
+
+test("hasOldTool needs the made-up tool's rule and its header, whatever the value", () => {
+  const net = { egress: { default: 'deny', allow: ['a.dev'] } };
+  const at = (rule) => hasOldTool({ egress: { default: 'deny', allow: ['a.dev', rule] } });
+  assert.ok(hasOldTool(withOldTool(net, 'n')) && at({ target: 'old-tool.example.com', transform: { headers: { Authorization: '[REDACTED]' } } }));
+  for (const no of ['old-tool.example.com', { target: 'old-tool.example.com' }, { target: 'old-tool.example.com', transform: { headers: { 'x-key': 'n' } } }, { target: 'b.dev', transform: { headers: { authorization: 'n' } } }, null]) assert.equal(at(no), false, JSON.stringify(no));
+  for (const no of [null, {}, net, { egress: { default: 'allow' } }]) assert.equal(hasOldTool(no), false);
 });
 
 test('toolsVerdict needs every check of this run shown true', () => {

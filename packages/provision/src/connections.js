@@ -23,9 +23,15 @@ export function networkWithTools(network, rules = []) {
 }
 
 /**
+ * Archil's own addresses for a sandbox's disks. It adds them by itself, last and as plain names, to the policy of a sandbox with
+ * disks (seen on real Archil, Dec 24 2026). Its docs don't say so.
+ */
+export const DISK_HOSTS = Object.freeze(['mount.*.archil.com', 'data.*.archil.com']);
+
+/**
  * Does the policy Archil says a sandbox has refuse what isn't named, open only what ours does, and add only the headers ours adds
  * there? For showing that a tool's key is gone. Archil may leave the values out, so they are not compared; an answer with
- * anything else in it, or in any other form, is a no.
+ * anything else in it, or in any other form, is a no. DISK_HOSTS are fine as plain names only, never with a header.
  */
 export function opensOnly(ours, seen) {
   const none = (v) => v === null || v === undefined;
@@ -35,7 +41,7 @@ export function opensOnly(ours, seen) {
   const names = (headers) => Object.keys(headers ?? {}).map((h) => h.toLowerCase());
   const known = new Map((ours?.egress?.allow ?? []).map((t) => (typeof t === 'string' ? [t, []] : [t.target, names(t.transform?.headers)])));
   return egress.allow.every((t) => {
-    if (typeof t === 'string') return known.has(t);
+    if (typeof t === 'string') return known.has(t) || DISK_HOSTS.includes(t);
     if (none(t) || !only(t, ['target', 'transform']) || !known.has(t.target)) return false;
     if (none(t.transform)) return true;
     if (!only(t.transform, ['headers'])) return false;

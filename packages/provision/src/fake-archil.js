@@ -8,6 +8,7 @@
 //   - delete only when stopped or failed (409 otherwise); a disk mounted by any sandbox can't be deleted;
 //   - processes run only in a running sandbox (409 otherwise).
 // Every call is recorded in `calls`, so tests can check what was sent (e.g. where the home disk went).
+import { DISK_HOSTS } from './connections.js';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { fileWriteCommand } from './shell.js';
 
@@ -213,7 +214,9 @@ export function createFakeArchil({ onRun = async () => ({ exitCode: 0 }), onTerm
       calls.push(['getNetwork', id]);
       const s = get(id);
       need(s, ['running'], 'read the network of');
-      return structuredClone(s.spec.network ?? null);
+      const seen = structuredClone(s.spec.network ?? null);
+      if (s.spec.mounts?.length && seen?.egress?.allow) seen.egress.allow.push(...DISK_HOSTS); // as Archil does by itself
+      return seen;
     },
     async buildImage({ dockerfile, contextDir }) {
       calls.push(['buildImage', { contextDir }]);

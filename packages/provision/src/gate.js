@@ -58,6 +58,21 @@ export function toolsVerdict({ exitCode, evidence, nonce }) {
 export const OLD_TOOL_HOST = 'old-tool.example.com';
 export const withOldTool = (network, nonce) => ({ ...network, egress: { ...network.egress, allow: [...network.egress.allow, { target: OLD_TOOL_HOST, transform: { headers: { authorization: `Bearer ${nonce}` } } }] } });
 
+/** Does Archil's answer show that made-up tool's rule, with its header? Seen before the clean-up, so that not seeing it after says something. The value may be left out. */
+export const hasOldTool = (seen) => {
+  const { allow } = seen?.egress ?? {};
+  return Array.isArray(allow) && allow.some((t) => t?.target === OLD_TOOL_HOST && Object.keys(t.transform?.headers ?? {}).some((h) => h.toLowerCase() === 'authorization'));
+};
+
+/** Run as root: prints how many programs hold the made-up grant $1, and ends none. */
+export const HOLDING = `
+n=0
+for p in /proc/[0-9]*; do
+  if tr '\\0' '\\n' 2>/dev/null < "$p/environ" | grep -qxF "MCPFS_BEARER_TOKEN=$1"; then n=$((n + 1)); fi
+done
+printf %s "$n"
+`;
+
 /**
  * Run as root after the sandbox was paused and resumed: prints how many programs in it hold a grant, how many mcpfs run, how many
  * tools are mounted, and how many programs couldn't be looked into. The gate leaves one made-up grant in a program of its own before the pause, to show that programs do come back
