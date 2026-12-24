@@ -24,8 +24,8 @@ async function world({ on = true } = {}) {
     (await gateway.query('SELECT discord_join_look($1, $2, $3, $4, $5) AS ok', [b, gen, r === undefined ? await rev(b) : r, place, JSON.stringify(to)])).rows[0].ok;
   const flip = async (enabled, { user = userId, gen = 1 } = {}) => (await asService(db, 'web').query('SELECT discord_app_joins($1, $2, $3, $4) AS n', [user, botId, gen, enabled])).rows[0].n;
   const looks = async () => (await db.query('SELECT * FROM join_looks WHERE user_id = $1 ORDER BY created_at', [userId])).rows;
-  const fill = (count, { bot: b = botId, age = '4 minutes', place = 'old', spoke = false } = {}) => db.query(`INSERT INTO join_looks (user_id, bot_id, gen, joins_rev, place, reply_to, spoke, status, due_at, created_at)
-    SELECT $1, $2, 1, 0, $5, '{}', $6, 'done', now(), now() - $4::interval FROM generate_series(1, $3::int)`, [userId, b, count, age, place, spoke]);
+  const fill = (count, { bot: b = botId, age = '4 minutes', place = 'old', spoke = null } = {}) => db.query(`INSERT INTO join_looks (user_id, bot_id, gen, joins_rev, place, reply_to, spoke_at, status, due_at, created_at)
+    SELECT $1, $2, 1, 0, $5, '{}', now() - $6::interval, 'done', now(), now() - $4::interval FROM generate_series(1, $3::int)`, [userId, b, count, age, place, spoke]);
   return { userId, botId, bot, ask, flip, looks, fill, gateway };
 }
 
@@ -73,8 +73,14 @@ test('the limits: per place, longer after it spoke there, waiting, per bot and h
   assert.equal(got.filter(Boolean).length, 1, 'once for a place, also when asked at the same moment');
   await w.fill(1, { place: 'quiet' });
   assert.equal(await w.ask({ place: 'quiet' }), true, 'it stayed quiet there four minutes ago');
-  await w.fill(1, { place: 'spoke', spoke: true });
-  assert.equal(await w.ask({ place: 'spoke' }), false, 'it spoke there four minutes ago');
+  await w.fill(1, { place: 'spoke', age: '14 minutes', spoke: '9 minutes' });
+  assert.equal(await w.ask({ place: 'spoke' }), false, 'it spoke there nine minutes ago, however long the look waited');
+  await w.fill(1, { place: 'long ago', age: '16 minutes', spoke: '11 minutes' });
+  assert.equal(await w.ask({ place: 'long ago' }), true);
+  const open = await world();
+  await open.fill(1, { place: 'open' });
+  await db.query("UPDATE join_looks SET status = 'running' WHERE user_id = $1", [open.userId]);
+  assert.equal(await open.ask({ place: 'open' }), false, 'a look there is still going on');
   const waiting = await world();
   for (let i = 0; i < JOIN_LIMITS.waiting; i++) assert.equal(await waiting.ask({ place: `w${i}` }), true);
   assert.equal(await waiting.ask({ place: 'more' }), false);

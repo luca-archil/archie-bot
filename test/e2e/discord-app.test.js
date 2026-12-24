@@ -299,7 +299,7 @@ scenario('DA15 joining in on its own, once the owner lets it: one message that s
   const quiet = everything();
   owl.inChannel(channel, STRANGER, 'off by default?', { mention: false });
   await settle();
-  const looks = async () => (await w.db.query('SELECT place, status, spoke FROM join_looks ORDER BY created_at')).rows;
+  const looks = async () => (await w.db.query('SELECT place, status, spoke_at IS NOT NULL AS spoke FROM join_looks ORDER BY created_at')).rows;
   assert.deepEqual([everything(), await looks()], [quiet, []]);
   const { id, version } = (await states(owner, 'owl')).discordApp;
   assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'joins', on: true })), 'ok');

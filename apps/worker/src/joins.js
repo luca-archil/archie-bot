@@ -11,36 +11,36 @@ export const UNASKED = 'Nobody asked me: my owner lets me read along here and jo
 
 /** @param {object} o   as for createGuests */
 export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log }) {
-  /** The bot, only while its owner lets it join in, through the installation that heard the people, and since then without a break. */
+  /** The bot, only while its owner lets it join in (through the installation that heard the people, and since then without a break) and their Claude plan can be used: the same as discord_join_look asks. */
   const botOf = async (j) => (await rows(
     `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job FROM bot_discord_apps a
        JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
-     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND a.joins AND a.joins_rev = $4`, [j.bot_id, j.user_id, j.gen, j.joins_rev]))[0] ?? null;
+     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND a.joins AND a.joins_rev = $4
+       AND u.claude_signed_in AND u.login_expired_at IS NULL AND (u.limited_until IS NULL OR u.limited_until <= now())`, [j.bot_id, j.user_id, j.gen, j.joins_rev]))[0] ?? null;
 
   async function look(j, claim) {
     let status = 'failed';
     let spoke = false;
-    const check = async () => { await claim.check(); if (!await botOf(j)) throw Object.assign(new Error('switched off'), { refused: true }); };
+    const check = async () => { await claim.check(); if (!await botOf(j)) throw Object.assign(new Error('no longer allowed'), { refused: true }); };
     try {
       const bot = await botOf(j);
       const surface = bot && await surfaceOf(j.reply_to);
       const heard = await surface?.listenIn?.(j.reply_to, { check, last: check });
       if (!heard) { status = 'dropped'; return; }
-      await surface.current();
-      const out = await provisioner.guestReply(j.user_id, j.bot_id, { id: j.id, bot, chat: heard.chat, claim: check, signal: claim.signal });
+      const ready = () => surface.current(); // Message Content is still on: asked right before Claude gets the words, and before every try to answer them
+      const out = await provisioner.guestReply(j.user_id, j.bot_id, { id: j.id, bot, chat: heard.chat, claim: check, ready, signal: claim.signal });
       if (!out.ok) {
         if (out.reason === 'quiet') status = 'done';
         else log('did not join in', { id: j.id, reason: out.reason });
         return;
       }
-      await surface.current();
       spoke = true; // from here on it may have been said, so it counts as if it was
-      await surface.reply(heard.to, out.reply.length > MAX_WORDS ? `${out.reply.slice(0, MAX_WORDS - 1).trimEnd()}…` : out.reply, { last: check, small: UNASKED });
+      await surface.reply(heard.to, out.reply.length > MAX_WORDS ? `${out.reply.slice(0, MAX_WORDS - 1).trimEnd()}…` : out.reply, { last: async () => { await ready(); await check(); }, small: UNASKED });
       status = 'done';
     } catch (err) {
       log('did not join in', { id: j.id, ...dbError(err) });
     } finally {
-      await rows("UPDATE join_looks SET status = $3, spoke = $4, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [j.id, claim.id, status, spoke]);
+      await rows("UPDATE join_looks SET status = $3, spoke_at = CASE WHEN $4 THEN now() END, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [j.id, claim.id, status, spoke]);
     }
   }
 

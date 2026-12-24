@@ -242,3 +242,12 @@ test('joining in unasked: its own rules and the channel as JSON, the same call w
   }
   assert.equal(staysQuiet('You need a passport, or a pass.'), false);
 });
+
+test('ready is asked after the sandbox woke, right before the words go in: no by then, and Claude never gets them', async () => {
+  const w = await setup();
+  const order = [];
+  await assert.rejects(w.ask({ chat: [{ from: 'Sam', text: 'hi' }], claim: async () => { order.push('claim'); }, ready: async () => { order.push('ready'); throw new Error('Message Content is off'); } }), /Message Content is off/);
+  assert.equal(w.seen.length, 0);
+  assert.ok(order.length > 2 && order.at(-1) === 'ready', 'after everything that waits');
+  assert.equal((await w.ask()).ok, true, 'and nothing is left behind');
+});

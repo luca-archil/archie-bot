@@ -20,7 +20,7 @@ $f$;
 REVOKE ALL ON FUNCTION joins_reset() FROM PUBLIC;
 CREATE TRIGGER joins_reset BEFORE UPDATE ON bot_discord_apps FOR EACH ROW EXECUTE FUNCTION joins_reset();
 
--- One look at one conversation. place: the channel or thread. spoke: it said something there.
+-- One look at one conversation. place: the channel or thread. spoke_at: when it said something there, or may have.
 CREATE TABLE join_looks (
   id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id      uuid NOT NULL,
@@ -29,7 +29,7 @@ CREATE TABLE join_looks (
   joins_rev    integer NOT NULL,
   place        text NOT NULL,
   reply_to     jsonb NOT NULL,
-  spoke        boolean NOT NULL DEFAULT false,
+  spoke_at     timestamptz,
   status       text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'done', 'failed', 'dropped')),
   claim_id     uuid,
   lease_until  timestamptz,
@@ -60,7 +60,7 @@ BEGIN
    FOR NO KEY UPDATE OF u;
   IF NOT FOUND THEN RETURN false; END IF;
   IF EXISTS (SELECT 1 FROM join_looks WHERE bot_id = p_bot AND place = p_place
-       AND (created_at > now() - interval '${L.placeMinutes} minutes' OR (spoke AND created_at > now() - interval '${L.afterReplyMinutes} minutes')))
+       AND (status IN ('queued', 'running') OR created_at > now() - interval '${L.placeMinutes} minutes' OR spoke_at > now() - interval '${L.afterReplyMinutes} minutes'))
     OR (SELECT count(*) FROM join_looks WHERE bot_id = p_bot AND created_at > now() - interval '1 hour') >= ${L.perBotHour}
     OR (SELECT count(*) FROM join_looks WHERE user_id = owner AND created_at > now() - interval '1 day') >= ${L.perOwnerDay}
     OR (SELECT count(*) FROM join_looks WHERE user_id = owner AND status = 'queued') >= ${L.waiting} THEN RETURN false; END IF;

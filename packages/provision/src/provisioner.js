@@ -745,12 +745,12 @@ export function createProvisioner({
 
     /**
      * One answer to somebody who isn't the owner (guest.js), next to the owner's runs and never instead of them: the bot's disk, session and
-     * tools play no part. On record as a launch of that bot, and confirmed over like a run. claim, signal: as for runBot.
+     * tools play no part. On record as a launch of that bot, and confirmed over like a run. claim, ready, signal: as for runBot.
      * A reply that copies a long part of the bot's instructions is no answer either.
      * chat instead of earlier and message: nobody asked, and the reason is 'quiet' when the bot has nothing to add.
      * @returns {Promise<{ ok: true, reply: string } | { ok: false, reason: string }>}
      */
-    guestReply: (userId, botId, { id, bot, earlier, message, chat, claim, signal, maxMs = GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
+    guestReply: (userId, botId, { id, bot, earlier, message, chat, claim, ready, signal, maxMs = GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
       if ((await loadBot(userId, botId)).deleted) throw new Error(`bot ${botId} is gone`);
       const user = await loadUser(userId);
       refuseDeletion(user);
@@ -775,7 +775,7 @@ export function createProvisioner({
             if (stream === 'stdout' && stdout.length < 1e6) stdout += dec.decode(data, { stream: true });
           }
           ({ exitCode } = await proc.wait());
-        }, { claim, signal: stopped });
+        }, { claim, ready, signal: stopped });
       } catch (err) {
         if (err instanceof NotStarted) {
           await store.removeLaunch(handle);
