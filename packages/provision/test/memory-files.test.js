@@ -1,0 +1,172 @@
+// Runs the real program from memory-files.js on a folder that stands in for a bot's disk.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createFakeArchil } from '../src/fake-archil.js';
+import { createMemoryStore, createProvisioner, UnresolvedRunError } from '../src/index.js';
+import { forgetting, memoryArgv, memoryInput, readMemory } from '../src/memory-files.js';
+
+function disk(t, files = {}) {
+  const top = mkdtempSync(path.join(os.tmpdir(), 'archie-memory-'));
+  t.after(() => rmSync(top, { recursive: true, force: true }));
+  const root = path.join(top, 'bot');
+  mkdirSync(root);
+  const put = (name, text) => { const f = path.join(root, name); mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, text); };
+  for (const [name, text] of Object.entries(files)) put(name, text);
+  const run = (forget) => {
+    const [, , ...node] = memoryArgv(root); // without the user and env
+    const r = spawnSync(process.execPath, node.slice(1), { input: memoryInput(forget), encoding: 'utf8' });
+    if (r.status !== 0) assert.match(r.stderr, /ENOTDIR|ELOOP/); // the only failures these tests are about
+    return readMemory({ stdout: r.stdout, exitCode: r.status });
+  };
+  return { top, root, put, run, has: (name) => existsSync(path.join(root, name)), text: (name) => readFileSync(path.join(root, name), 'utf8') };
+}
+const INDEX = '# Memory\n\n- [Tone](facts/tone.md): short answers\n- pets: has a cat\n- pets-food: buys it on Mondays\n- Lives in Oslo\n';
+const FILES = { 'memory/index.md': INDEX, 'memory/facts/tone.md': 'Likes short answers.', 'memory/facts/pets.md': 'A cat, Miso.', 'memory/facts/pets-food.md': 'Mondays.', 'AGENTS.md': 'job', 'workspace/x.md': 'work' };
+
+test('lists each file with its lines of the index, and the lines about no file by themselves', (t) => {
+  const d = disk(t, FILES);
+  assert.deepEqual(d.run(), {
+    files: [
+      { path: 'facts/pets-food.md', text: 'Mondays.', cut: false, lines: ['- pets-food: buys it on Mondays'] },
+      { path: 'facts/pets.md', text: 'A cat, Miso.', cut: false, lines: ['- pets: has a cat'] },
+      { path: 'facts/tone.md', text: 'Likes short answers.', cut: false, lines: ['- [Tone](facts/tone.md): short answers'] },
+    ],
+    lines: ['# Memory', '- Lives in Oslo'],
+    more: false,
+  });
+  assert.equal(d.text('memory/index.md'), INDEX, 'looking changes nothing');
+  assert.deepEqual(disk(t).run(), { files: [], lines: [], more: false });
+  assert.deepEqual(disk(t).run({ all: true }), { files: [], lines: [], more: false });
+});
+
+test('forgetting a file takes its lines too, and nothing else; again is fine', (t) => {
+  const d = disk(t, FILES);
+  for (let i = 0; i < 2; i++) {
+    const left = d.run({ file: 'facts/pets.md' });
+    assert.deepEqual(left.files.map((f) => f.path), ['facts/pets-food.md', 'facts/tone.md']);
+    assert.equal(d.text('memory/index.md'), INDEX.replace('- pets: has a cat\n', ''));
+  }
+  assert.deepEqual(d.run({ line: '- Lives in Oslo' }).lines, ['# Memory']);
+  assert.equal(d.has('memory/facts/tone.md'), true);
+  assert.deepEqual(readdirSync(path.join(d.root, 'memory')).sort(), ['facts', 'index.md'], 'no half-written index is left');
+  assert.deepEqual(d.run({ file: 'gone/x.md' }).files.length, 2);
+});
+
+test('forgetting everything empties memory/ and leaves the rest of the disk', (t) => {
+  const d = disk(t, { ...FILES, 'memory/a/b/deep.txt': 'x', 'memory/.hidden': 'y' });
+  assert.deepEqual(d.run().files.map((f) => f.path).slice(0, 2), ['.hidden', 'a/b/deep.txt']);
+  assert.deepEqual(d.run({ all: true }), { files: [], lines: [], more: false });
+  assert.deepEqual(readdirSync(path.join(d.root, 'memory')), []);
+  assert.equal(d.text('AGENTS.md') + d.text('workspace/x.md'), 'jobwork');
+});
+
+test('a link the bot made is never followed, read or deleted through', (t) => {
+  const d = disk(t, FILES);
+  const secret = path.join(d.top, 'home');
+  mkdirSync(secret);
+  writeFileSync(path.join(secret, 'login.md'), 'SECRET');
+  symlinkSync(path.join(secret, 'login.md'), path.join(d.root, 'memory/facts/link.md'));
+  symlinkSync(secret, path.join(d.root, 'memory/away'));
+  const seen = d.run();
+  assert.deepEqual(seen.files.filter((f) => f.text === null).map((f) => f.path), ['away', 'facts/link.md']);
+  assert.doesNotMatch(JSON.stringify(seen), /SECRET/);
+  assert.throws(() => d.run({ file: 'away/login.md' }), /exited 1/);
+  d.run({ file: 'facts/link.md' });
+  assert.equal(d.has('memory/facts/link.md'), false);
+  d.run({ all: true });
+  assert.equal(d.has('memory/away'), false);
+  assert.deepEqual(readdirSync(secret), ['login.md']);
+
+  // The index, and memory itself.
+  const e = disk(t, { 'memory/facts/a.md': 'a' });
+  symlinkSync(path.join(secret, 'login.md'), path.join(e.root, 'memory/index.md'));
+  assert.deepEqual(e.run().files.map((f) => [f.path, f.text]), [['facts/a.md', 'a'], ['index.md', null]]);
+  e.run({ file: 'facts/a.md' });
+  const f = disk(t);
+  symlinkSync(secret, path.join(f.root, 'memory'));
+  assert.deepEqual(f.run(), { files: [], lines: [], more: true });
+  assert.throws(() => f.run({ line: 'x' }).files[0].path);
+  assert.throws(() => f.run({ file: 'login.md' }).files[0].path);
+  assert.deepEqual(f.run({ all: true }), { files: [], lines: [], more: false });
+  assert.equal(readFileSync(path.join(secret, 'login.md'), 'utf8'), 'SECRET');
+});
+
+test('strange names, long files, a pipe and an index that is too long are shown as far as they can be', (t) => {
+  const d = disk(t, { 'memory/index.md': `- ${'x'.repeat(3000)}\n`, 'memory/facts/a-(1)+[b].md': 'odd', 'memory/facts/$(touch oops).md': 'shell', 'memory/facts/long.md': 'y'.repeat(9000) });
+  assert.equal(spawnSync('mkfifo', [path.join(d.root, 'memory/pipe')]).status, 0);
+  const { files } = d.run();
+  assert.deepEqual(files.map((f) => [f.path, f.text?.length ?? null, f.cut]), [['facts/$(touch oops).md', 5, false], ['facts/a-(1)+[b].md', 3, false], ['facts/long.md', 4000, true], ['index.md', 3003, false], ['pipe', null, false]]);
+  for (const f of files) d.run(forgetting({ file: f.path }));
+  assert.deepEqual(d.run(), { files: [], lines: [], more: false });
+  for (let i = 0; i < 210; i++) d.put(`memory/facts/${i}.md`, 'z');
+  const many = d.run();
+  assert.deepEqual([many.files.length, many.more], [200, true]);
+  assert.equal(d.run({ all: true }).more, false);
+  assert.equal(statSync(d.root).isDirectory(), true);
+});
+
+test('what to forget is checked before anything is asked of the sandbox', () => {
+  for (const ok of [{ file: 'facts/a.md' }, { line: '- x' }, { all: true }]) assert.deepEqual(forgetting(ok), ok);
+  for (const bad of [undefined, {}, { all: false }, { all: 'yes' }, { file: '' }, { file: '../AGENTS.md' }, { file: 'a/../../x' }, { file: '/etc/passwd' }, { file: 'a//b' }, { file: '.' }, { file: 'a\0b' }, { file: 5 }, { file: 'a/b/c/d/e/f/g' },
+    { line: '' }, { line: 'a\nb' }, { line: 'x'.repeat(2001) }, { line: 'a', all: true }, { file: 'a', line: 'b' }]) assert.equal(forgetting(bad), null, JSON.stringify(bad));
+});
+
+test('an answer of the wrong shape is refused without quoting it, and strange fields are dropped', () => {
+  for (const r of [{ stdout: 'PRIVATE', exitCode: 0 }, { stdout: '{}', exitCode: 0 }, { stdout: '{"files":[],"lines":[]}', exitCode: 1 }, { stdout: 'null', exitCode: 0 }]) {
+    assert.throws(() => readMemory(r), (err) => !/PRIVATE/.test(err.message));
+  }
+  assert.deepEqual(readMemory({ exitCode: 0, stdout: JSON.stringify({ files: [{ path: 'a', text: 5, lines: [1, 'l'], x: 1 }, { path: 1 }, null], lines: ['b', {}], more: 'no' }) }),
+    { files: [{ path: 'a', text: null, cut: false, lines: ['l'] }], lines: ['b'], more: false });
+});
+
+async function world(onRun, settle = { waitMs: 60, retryMs: 10, callMs: 30 }) {
+  const api = createFakeArchil({ onRun });
+  const { imageId } = await api.buildImage({ dockerfile: 'FROM x\n' });
+  const store = createMemoryStore();
+  const [userId, botId] = [randomUUID(), randomUUID()];
+  store.addUser(userId);
+  store.addBot(botId, userId);
+  const prov = createProvisioner({ api, store, imageId, settle });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, botId);
+  return { api, store, prov, userId, botId, runs: () => api.calls.filter((c) => c[0] === 'run') };
+}
+const EMPTY = '{"files":[],"lines":[],"more":0}';
+
+test('botMemory: runs as the bots\' user in the owner\'s sandbox, on record meanwhile, with what is forgotten only on stdin', async () => {
+  let during;
+  const w = await world(async ({ argv }) => { if (argv[1] === 'start') during = await w.store.listLaunches(w.userId); return argv[1] === 'start' ? { stdout: EMPTY } : {}; });
+  assert.deepEqual(await w.prov.botMemory(w.userId, w.botId, { line: 'PRIVATE' }), { files: [], lines: [], more: false });
+  const [[, , argv, opts], end] = w.runs();
+  assert.deepEqual([argv[0], argv[1], ...argv.slice(3, 7)], ['/opt/archie/bin/run-group', 'start', 'archie', 'env', 'node', '-e']);
+  assert.equal(argv.at(-1), `/mnt/archil/bots/${w.botId}`);
+  assert.doesNotMatch(argv.join(' '), /PRIVATE/);
+  assert.match(opts.input, /PRIVATE/);
+  assert.equal(end[2][1], 'end');
+  assert.deepEqual(during.map((l) => [l.botId, l.runId]), [[w.botId, 'memory']]);
+  assert.deepEqual(await w.store.listLaunches(w.userId), []);
+  assert.ok(!w.api.calls.some((c) => c[0] === 'putFile'));
+});
+
+test('botMemory: a lost claim, somebody else\'s bot and one being deleted start nothing; a broken run stays on record', async () => {
+  const w = await world(({ argv }) => (argv[1] === 'start' ? { stdout: EMPTY } : {}));
+  await assert.rejects(w.prov.botMemory(w.userId, w.botId, null, { claim: async () => { throw new Error('signed out'); } }), /signed out/);
+  const other = randomUUID();
+  w.store.addUser(other);
+  await assert.rejects(w.prov.botMemory(other, w.botId));
+  assert.equal(w.runs().length, 0);
+  assert.deepEqual(await w.store.listLaunches(w.userId), []);
+  const { run } = w.api;
+  w.api.run = async () => { throw new Error('socket closed'); };
+  await assert.rejects(w.prov.botMemory(w.userId, w.botId), /socket closed/);
+  assert.equal((await w.store.listLaunches(w.userId)).length, 1);
+  await assert.rejects(w.prov.botMemory(w.userId, w.botId), UnresolvedRunError);
+  w.api.run = run;
+  assert.equal((await w.prov.botMemory(w.userId, w.botId)).more, false);
+  assert.deepEqual(await w.store.listLaunches(w.userId), []);
+});

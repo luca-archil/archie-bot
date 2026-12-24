@@ -5,7 +5,7 @@ import { dbError } from '@archie/db';
 // Hard gate (plan step 4): a real Claude login or key may be used only in a sandbox made from the image that passed the
 // gate. Otherwise signIn, check and setKey are refused. The provisioner checks the user's own sandbox again.
 
-import { MachineLimitError } from '@archie/provision';
+import { MachineLimitError, forgetting } from '@archie/provision';
 import { VaultWriteUncertain } from './vault.js';
 import { randomBytes } from 'node:crypto';
 import { personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
@@ -326,6 +326,19 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       const sets = entries.map(([field], i) => `${PERSONA_FIELDS[field]} = $${i + 3}`).join(', ');
       await db.query(`UPDATE bots SET ${sets} WHERE id = $1 AND user_id = $2`, [bot.id, userId, ...entries.map(([, value]) => personaValue(value))]);
       await writeAgents(userId, bot.id, claim);
+    }),
+
+    /**
+     * What a bot remembers, after forgetting some of it if asked: { file }, { line } or { all: true }. Its texts go to its
+     * owner only, and never into a log. Throws Refused: no_such_bot, bad_field.
+     */
+    botMemory: (userId, botName, asked = null, { claim } = {}) => only(userId, 'memory', async () => {
+      const forget = asked && forgetting(asked);
+      if (asked && !forget) throw new Refused('bad_field');
+      await claim?.();
+      const bot = await ownBot(userId, botName);
+      await needMachine(userId);
+      return provisioner.botMemory(userId, bot.id, forget, { claim });
     }),
 
     /**

@@ -12,7 +12,7 @@ function element() {
     hidden: false, disabled: false, textContent: '', value: '', className: '', children: [], dataset: {}, style: {},
     classList: { toggle() {} },
     append(...kids) { this.children.push(...kids); },
-    appendChild(kid) { this.children.push(kid); return kid; },
+    appendChild(kid) { this.children.push(kid); kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; return kid; },
     replaceChildren(...kids) { this.children = kids; },
     insertBefore(kid) { this.children.push(kid); return kid; }, prepend() {}, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, scrollIntoView() {}, getClientRects: () => [1],
     contains: () => false, querySelector: () => element(), querySelectorAll: () => [],
@@ -813,4 +813,59 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   await settle();
   assert.deepEqual(asked, [['/api/bots/slack-app/link', { bot: 'owl' }], ['/api/bots/slack-app', { bot: 'owl', botToken: 'xoxb-1', appToken: 'xapp-1' }], ['/api/bots/slack-app/remove', { bot: 'owl' }]]);
   assert.ok(button('Give it its own Slack app'));
+});
+
+test('what a bot remembers is asked for by its owner, forgotten piece by piece or all after a second press, and gone when the tab is hidden', async () => {
+  const asked = [];
+  let hold;
+  let now = { files: [{ path: 'facts/cat.md', text: 'Has <b>a cat</b>', cut: false, lines: ['- cat: Miso'] }, { path: 'away', text: null, cut: false, lines: [] }], lines: ['- Lives in Oslo'], more: false };
+  const page = await open({ state: () => stateOf('Sam'), other: async (path, body) => {
+    if (!path.startsWith('/api/bots/memory')) return {};
+    asked.push([path, body]);
+    await hold;
+    return now ? { body: now } : { status: 500, body: { error: 'failed' } };
+  } });
+  await settle();
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const find = (test) => all(page.$('bots')).find(test);
+  const button = (text) => find((el) => el.textContent === text || el.ariaLabel === text);
+  const shown = () => textOf(page.$('bots'));
+  assert.deepEqual(asked, [], 'only when asked: it wakes the machine');
+  await button('See what it remembers').onclick();
+  assert.match(shown(), /What notes remembers[^]*facts\/cat\.md[^]*- cat: Miso[^]*Has <b>a cat<\/b>[^]*isn’t a text file[^]*- Lives in Oslo[^]*earlier conversations and work files can still contain/);
+  now = { files: [], lines: ['- Lives in Oslo'], more: false };
+  await button('Forget: facts/cat.md').onclick();
+  assert.doesNotMatch(shown(), /cat/);
+  await button('Forget: - Lives in Oslo').onclick();
+  button('Forget everything').onclick();
+  assert.match(shown(), /can’t be undone/);
+  assert.equal(asked.length, 3, 'nothing yet');
+  button('Keep it').onclick();
+  button('Forget everything').onclick();
+  now = null;
+  await button('Yes, forget everything').onclick();
+  assert.match(shown(), /Lives in Oslo/, 'a failure leaves what was there');
+  now = { files: [], lines: [], more: false };
+  await button('Yes, forget everything').onclick();
+  assert.match(shown(), /Nothing yet\./);
+  assert.equal(button('Forget everything'), undefined);
+  assert.deepEqual(asked, [['/api/bots/memory', { bot: 'notes' }], ['/api/bots/memory/forget', { bot: 'notes', file: 'facts/cat.md' }], ['/api/bots/memory/forget', { bot: 'notes', line: '- Lives in Oslo' }],
+    ...[1, 2].map(() => ['/api/bots/memory/forget', { bot: 'notes', all: true }])]);
+
+  // Out of sight, somebody else may sign in: what is shown goes, and so does an answer on its way.
+  now = { files: [], lines: ['- PRIVATE'], more: false };
+  button('Close').onclick();
+  await button('See what it remembers').onclick();
+  assert.match(shown(), /PRIVATE/);
+  page.show(false);
+  assert.doesNotMatch(shown(), /PRIVATE/);
+  page.show(true);
+  await settle();
+  let go;
+  hold = new Promise((r) => { go = r; });
+  const late = button('See what it remembers').onclick();
+  page.show(false);
+  go();
+  await late;
+  assert.doesNotMatch(shown(), /PRIVATE/);
 });

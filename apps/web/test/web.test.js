@@ -1140,6 +1140,39 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
   assert.equal((await fetch(`${w.origin}/api/bots/persona`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify({ bot: 'a', displayName: 'x' }) })).status, 401);
 });
 
+test('bots: the owner sees and forgets what a bot remembers; nobody else does, and none of it is logged', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  assert.equal((await w.post('/api/bots/memory', { bot: 'a' }, me)).status, 409, 'no bot yet');
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const inputs = [];
+  const { run } = w.archil;
+  let answer = { files: [{ path: 'facts/x.md', text: 'PRIVATE', cut: false, lines: ['- x'] }], lines: [], more: 0 };
+  w.archil.run = async (id, argv, opts) => {
+    if (argv[1] !== 'start' || !argv.includes('-e')) return run(id, argv, opts);
+    inputs.push(JSON.parse(opts.input).forget);
+    return { output: (async function* () { yield { stream: 'stdout', data: new TextEncoder().encode(JSON.stringify(answer)) }; })(), wait: async () => ({ exitCode: answer ? 0 : 1 }) };
+  };
+  const ask = async (path, body, who = me) => { const r = await w.post(`/api/bots/memory${path}`, body, who); const b = await r.json(); return r.status === 200 ? b : b.error; };
+  assert.deepEqual(await ask('', { bot: 'a', all: true }), { ...answer, more: false }, 'looking never forgets');
+  await ask('/forget', { bot: 'a', file: 'facts/x.md' });
+  await ask('/forget', { bot: 'a', line: '- x' });
+  await ask('/forget', { bot: 'a', all: true });
+  assert.deepEqual(inputs.splice(0), [null, { file: 'facts/x.md' }, { line: '- x' }, { all: true }]);
+  for (const bad of [{}, { file: '../AGENTS.md' }, { all: 1 }]) assert.equal(await ask('/forget', { bot: 'a', ...bad }), 'bad_field');
+  const kim = await w.signIn();
+  await w.machine(kim);
+  for (const path of ['', '/forget']) {
+    assert.equal(await ask(path, { bot: 'a', ...(path && { all: true }) }, kim), 'no_such_bot');
+    assert.equal((await fetch(`${w.origin}/api/bots/memory${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify({ bot: 'a', all: true }) })).status, 401);
+  }
+  assert.deepEqual(inputs, []);
+  answer = null;
+  assert.equal(await ask('', { bot: 'a' }), 'failed');
+  assert.doesNotMatch(logged.join(), /PRIVATE|facts\/x/);
+});
+
 test('bots: a picture is checked, re-made as a 512x512 PNG, served by a random address and gone with the bot', async (t) => {
   const w = await start(t);
   const me = await w.signIn();

@@ -158,6 +158,7 @@ let held = null; // what another tab last said about deleting the account, while
 let unsure = false; // an account deletion was asked for and no answer came back
 let offline = false; // the last look at the server failed
 const unfolded = new Set();
+const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
 
 /** Run one action: its buttons wait, problems are shown, and the page is brought up to date after it. */
 async function act(fn, doing = '') {
@@ -299,6 +300,7 @@ async function lookAtWakes(mine) {
 // Someone else may have signed in to this browser since this tab last asked. So its facts go when another tab signs in or
 // out and when it is out of sight, and come back only with a fresh answer.
 function hideMemory() {
+  for (const close of closeNotes) close();
   if (state) state.memory = null;
   renderMemory(null);
 }
@@ -349,6 +351,7 @@ function forget() {
   working = offline = looking = unsure = false;
   held = null;
   unfolded.clear();
+  closeNotes.clear();
   for (const id of ['key', 'bot-name', 'bot-job', 'tool-name', 'tool-url', 'tool-key', 'delete-words']) $(id).value = '';
   for (const id of ['bot-templates', 'bots', 'terminal', 'delete-chats']) $(id).replaceChildren();
   for (const id of ['doing', 'adding-text', 'claude-text', 'bot-title', 'bot-unfinished', 'bot-tag', 'ready-title', 'ready-text', 'ready-say', 'delete-bots', 'delete-posts', 'delete-claude', 'delete-tools']) $(id).textContent = '';
@@ -728,6 +731,62 @@ function slackAppBox(card, b) {
   }
   card.insertBefore(box, card.querySelector('.who'));
 }
+/** What a bot has written down for itself, looked at only when its owner asks: that wakes the machine. The bot wrote all of it, so it is only ever set as text. */
+function botMemoryBox(card, b) {
+  const add = (to, tag, className, textContent, more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
+  const box = Object.assign(document.createElement('div'), { className: 'bot-memory' });
+  const name = b.displayName || b.name;
+  let looks = 0;
+  const shut = () => { looks++; closeNotes.delete(shut); box.replaceChildren(); add(box, 'button', 'quiet small', 'See what it remembers', { onclick: () => ask('/api/bots/memory', {}) }); };
+  /** Asks the server, with every button here waiting, and shows what the bot remembers now. */
+  async function ask(path, what) {
+    const buttons = [...box.querySelectorAll('button')];
+    for (const button of buttons) button.disabled = true;
+    notice();
+    const mine = ++looks;
+    closeNotes.add(shut);
+    const waiting = add(box, 'p', 'job', 'Looking… This can take a moment if its machine is asleep.', { role: 'status' });
+    try {
+      const now = await call(path, { bot: b.name, ...what });
+      if (mine === looks) draw(now);
+    } catch (err) {
+      if (mine !== looks) return;
+      waiting.remove();
+      for (const button of buttons) button.disabled = false;
+      if (err.code !== 'signed_out') problem(err.code);
+    }
+  }
+  const forget = (what) => ask('/api/bots/memory/forget', what);
+  function draw({ files, lines, more }) {
+    box.replaceChildren();
+    add(box, 'h3', '', `What ${name} remembers`);
+    const some = files.length + lines.length > 0;
+    if (!some && !more) add(box, 'p', 'job', 'Nothing yet.');
+    const list = add(box, 'ul', '', '');
+    const row = (texts, title, what) => {
+      const li = add(list, 'li', '', '');
+      for (const [className, text] of texts) add(li, 'p', className, text);
+      add(li, 'button', 'quiet small', 'Forget', { ariaLabel: `Forget: ${title}`, onclick: () => forget(what) });
+    };
+    for (const f of files) {
+      row([['from', f.path], ...f.lines.map((l) => ['fact', l]), ['fact', f.text === null ? 'This isn’t a text file, so it can’t be shown.' : f.cut ? `${f.text}…` : f.text]], f.path, { file: f.path });
+    }
+    for (const line of lines) row([['fact', line]], line, { line });
+    if (more) add(box, 'p', 'job', 'There is more here than this page can show.');
+    if (some || more) {
+      const all = add(box, 'button', 'quiet small', 'Forget everything', { onclick: () => {
+        all.remove();
+        const sure = add(box, 'p', 'job', `Delete everything ${name} has written down? This can’t be undone. `);
+        add(sure, 'button', 'small', 'Yes, forget everything', { onclick: () => forget({ all: true }) });
+        add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => draw({ files, lines, more }) });
+      } });
+    }
+    add(box, 'p', 'job', 'These are its own notes. Its earlier conversations and work files can still contain something you forget here, and it can write it down again. If it is working right now, it may still use it.');
+    add(box, 'button', 'quiet small', 'Close', { onclick: shut });
+  }
+  shut();
+  card.insertBefore(box, card.querySelector('.who'));
+}
 /** The persona of a bot as a form in its card: what people see (name, avatar) and how it talks (personality, greeting, instructions). */
 function editBot(card, b) {
   const fields = [
@@ -868,7 +927,7 @@ function renderHome() {
     }
     if (!b.ready && machine === 'ready') add(card, 'button', 'small', `Finish ${b.name}`).onclick = () => makeBot(b);
     if (b.ready) add(card, 'button', 'quiet small', 'Edit name, look and personality').onclick = (e) => { e.target.remove(); editBot(card, b); };
-    if (b.ready) { discordAppBox(card, b); slackAppBox(card, b); }
+    if (b.ready) { botMemoryBox(card, b); discordAppBox(card, b); slackAppBox(card, b); }
     add(card, 'div', 'who', '').innerHTML = b.ready ? figure : figures.asleep;
     return card;
   }));

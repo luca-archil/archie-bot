@@ -310,3 +310,21 @@ scenario('E12 deleting a bot removes its persona', { needs }, async () => {
   await until(async () => !(await bot(sam, 'fox')), 'the bot to be gone');
   assert.equal(code(await edit(sam, 'fox', { displayName: 'Back' })), 'no_such_bot');
 });
+
+scenario('E14 the owner sees what a bot remembers on its card and forgets it on its disk', { needs }, async () => {
+  const fs = await import('node:fs/promises');
+  const dir = `${(await w.disks(SAM)).bots.owl}/memory`;
+  await fs.mkdir(`${dir}/facts`, { recursive: true });
+  await fs.writeFile(`${dir}/index.md`, '- cat: Miso\n- Lives in Oslo\n');
+  await fs.writeFile(`${dir}/facts/cat.md`, "Sam's cat is \"Miso\"; $(touch no) `x`\n");
+  const look = (who, more) => who.try(`/api/bots/memory${more ? '/forget' : ''}`, { bot: 'owl', ...more });
+  const seen = await look(sam);
+  same(seen.body, { files: [{ path: 'facts/cat.md', text: "Sam's cat is \"Miso\"; $(touch no) `x`\n", cut: false, lines: ['- cat: Miso'] }], lines: ['- Lives in Oslo'], more: false });
+  assert.equal(code(await look(kim)), 'no_such_bot');
+  assert.equal(code(await look(kim, { all: true })), 'no_such_bot');
+  same((await look(sam, { file: 'facts/cat.md' })).body, { files: [], lines: ['- Lives in Oslo'], more: false });
+  same([await fs.readdir(`${dir}/facts`), await fs.readFile(`${dir}/index.md`, 'utf8')], [[], '- Lives in Oslo\n']);
+  same((await look(sam, { all: true })).body, { files: [], lines: [], more: false });
+  same(await fs.readdir(dir), []);
+  await ask(SAM, 'owl', 'still there?');
+});
