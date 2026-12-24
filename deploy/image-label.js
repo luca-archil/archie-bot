@@ -14,6 +14,9 @@ export const LOGINS_VALUE = 'program-attempt';
 // gateway asks for no more. Own Discord apps' tokens are only ever there with such an image running (archil-plan.js requireDiscordKeyStep).
 export const READS_LABEL = 'org.archie.gateway-reads';
 export const READS_VALUE = 'named-columns';
+// And this: the launcher takes a secrets file (secrets-file.js). Asked for only once one is in use.
+export const SECRETS_LABEL = 'org.archie.secrets-file';
+export const SECRETS_VALUE = 'sealed-1';
 const MANIFESTS = [
   'application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
   'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json',
@@ -52,7 +55,7 @@ export async function readImageSettingsHash(source, options) { return settingsOf
 const settingsOf = ({ [SETTINGS_LABEL]: label }) => (typeof label === 'string' && /^[a-f0-9]{64}$/.test(label) ? label : undefined);
 
 /** Refuse before any write unless the selected image carries exactly the release settings file the plan shows. */
-export async function checkImageSettings(cfg, options) {
+export async function checkImageSettings(cfg, options = {}) {
   if (!cfg.releaseSettings || cfg.healthOnly) return;
   const labels = await readImageLabels(cfg.source, options);
   const label = settingsOf(labels);
@@ -61,12 +64,14 @@ export async function checkImageSettings(cfg, options) {
       ? 'The selected image carries no release settings label (an image from before the release settings file)'
       : 'The selected image carries another release settings file than the plan\'s');
   }
-  requireFloor(labels);
+  requireFloor(labels, options);
 }
 
 /** Refuse unless the image says that it gives each program its own database login, and that its gateway reads by name only. */
-export async function checkImageFloor(source, options) { requireFloor(await readImageLabels(source, options)); }
-function requireFloor(labels) {
+export async function checkImageFloor(source, options = {}) { requireFloor(await readImageLabels(source, options), options); }
+/** secretsFile: whether the service runs with one now. */
+function requireFloor(labels, { secretsFile = false }) {
+  if (secretsFile && labels[SECRETS_LABEL] !== SECRETS_VALUE) throw new HostingRefusal('SECRETS_LABEL', {}, 'The selected image does not know the secrets file that is in use');
   if (labels[LOGINS_LABEL] !== LOGINS_VALUE) throw new HostingRefusal('LOGINS_MISSING', {}, 'The selected image would run its programs on the admin database login');
   if (labels[READS_LABEL] !== READS_VALUE) throw new HostingRefusal('READS_MISSING', {}, 'The selected image does not say that its gateway reads only named tables and columns');
 }

@@ -12,6 +12,7 @@ import { createHostingGuard } from '../archil-guard.js';
 import { verifyHostingCheckout } from '../archil-operator.js';
 import { createImageControl } from '../archil-image-control.js';
 import { withLiveSettings, withReleaseSettings } from '../live-settings.js';
+import { addSecret, fingerprintOf, secretsFileName, secretsKeyOf } from '../secrets-file.js';
 import { HostingRefusal, REASONS, describeFailure } from '../hosting-reason.js';
 import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, RELEASE_1_RETURN, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
 
@@ -93,6 +94,7 @@ function fixture(overrides = {}) {
     async get(id) { return read(disks, id); },
   } };
   const files = new Map(); // what the data disk's files read as: absent means '{}', null means none (404)
+  const top = { owner: '1000:1000' }; // of the data disk's own folder
   const fenced = [];
   const fence = { async hold(untilMs) { fenced.push(untilMs); } };
   const diskControl = {
@@ -108,10 +110,12 @@ function fixture(overrides = {}) {
     },
     async exec(id, command) {
       read(disks, id);
-      assert.ok(fenced.length > 0, 'the fence is raised before a piece leaves');
+      if (command === 'stat -c %u:%g /mnt/archil') return { exitCode: 0, stdout: `${top.owner}\n`, stderr: '' };
       const clock = `archie-clock ${Math.floor(Date.now() / 1000)}\n`;
-      if (command === 'echo "archie-clock $(date +%s)"') return { exitCode: 0, stdout: clock, stderr: '' };
-      assert.match(command, /^now=\$\(date \+%s\); echo "archie-clock \$now"\nif ! \[ "\$now" -le \d+ \] 2>\/dev\/null; then .*\nif \[ "\$\(id -u\):\$\(id -g\)" = '1000:1000' \]/);
+      if (command === 'echo "archie-clock $(date +%s)"') return { exitCode: 0, stdout: clock, stderr: '' }; // writes nothing
+      assert.ok(fenced.length > 0, 'the fence is raised before a piece leaves');
+      assert.match(command, /^now=\$\(date \+%s\); echo "archie-clock \$now"\nif ! \[ "\$now" -le \d+ \] 2>\/dev\/null; then .*\nif \[ "\$\(id -u\):\$\(id -g\)" = '(1000:1000|10003:10020)' \]/);
+      top.wrote = /= '(\d+:\d+)' \]/.exec(command)[1];
       writes.push(['put:disk', id]);
       return { exitCode: 0, stdout: clock, stderr: '' };
     },
@@ -146,7 +150,7 @@ function fixture(overrides = {}) {
   };
 
   return {
-    cfg, names, disks, databases, images, services, writes, record, storage, imageControl, deployment, files,
+    cfg, names, disks, databases, images, services, writes, record, storage, imageControl, deployment, files, top,
     failOn: (write) => { failAt = write; },
     loseImagePoll() { loseImagePoll = true; },
     refuseDiskCreate() { refuseDiskCreate = true; },
@@ -1550,6 +1554,7 @@ test('release-1-return is planned only for the live update it was made for, and 
   for (const more of [{ source: from }, { replacementSource: to }, { keyAbsence: 'absent' }, { keyAbsence: undefined }, { replacementImage: undefined }, { pending: 'app' }, { discordKey: { state: 'started' } }]) {
     assert.throws(() => plan(more), { reason: 'PENDING_OPERATION' }, JSON.stringify(more));
   }
+  assert.throws(() => plan({ secretsFile: 'd'.repeat(64) }), { reason: 'SECRETS_LABEL' }, 'release 1 would run on the values from before');
   assert.throws(() => plan({}, { ...cfg, releaseSettings: undefined }), /Only the live service/);
   assert.throws(() => plan({}, { ...cfg, mode: 'test' }), /Only the live service/);
 });
@@ -1723,4 +1728,88 @@ test('secrets: the vault key rules follow the live vault file: no file offers a 
   assert.deepEqual([refused.status, (await refused.json()).field], [400, 'ARCHIE_VAULT_KEY']);
   assert.equal((await post(key)).status, 200);
   assert.deepEqual(await pending, { ARCHIE_VAULT_KEY: key });
+});
+
+test('the operator writes only a secrets file to the data disk, under the name its content gives it, as a user who may', async () => {
+  const f = fixture();
+  await f.create();
+  const { entries } = await f.record.read();
+  const data = await f.deployment().guard.deployment.getDisk('data', entries.data.id);
+  const file = addSecret(null, secretsKeyOf(randomBytes(32).toString('base64')), 'SLACK_BOT_TOKEN', 'made-up');
+  const name = secretsFileName(fingerprintOf(file));
+  for (const key of ['keys.json', 'discord-keys.json', `x/${name}`, secretsFileName('a'.repeat(64))]) await assert.rejects(data.putObject(key, file), { reason: 'RECORD_MISMATCH' }, key);
+  const values = JSON.parse(file).values;
+  for (const other of ['made-up', '{"version":1,"values":{}}', JSON.stringify({ version: 1, values: { SLACK_BOT_TOKEN: 'made-up' } }), JSON.stringify({ version: 1, values, note: 'made-up' }),
+    JSON.stringify({ version: 1, values: { SLACK_BOT_TOKEN: 'A'.repeat(20_000) } })].map((text) => Buffer.from(text))) {
+    await assert.rejects(data.putObject(secretsFileName(fingerprintOf(other)), other), { reason: 'RECORD_MISMATCH' });
+  }
+  assert.equal(f.top.wrote, undefined);
+  await data.putObject(name, file);
+  assert.equal(f.top.wrote, '1000:1000');
+  f.top.owner = '0:10020'; // once the programs have users of their own
+  await data.putObject(name, file);
+  assert.equal(f.top.wrote, '10003:10020');
+  f.top.owner = '0:0';
+  delete f.top.wrote;
+  await assert.rejects(data.putObject(name, file), { reason: 'OWNER_DISK_CHECK' });
+  assert.equal(f.top.wrote, undefined);
+});
+
+test('the start command takes a secrets file only between the attempt and the launch id, and the full form takes it out', async () => {
+  const live = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'),
+    env: { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, SLACK_APP_ID: 'A0FIXTURE' } };
+  const f = fixture(live);
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  const plain = [...app.command];
+  const [attempt, secrets, launch] = ['c'.repeat(32), `secrets:${'d'.repeat(64)}:${'f'.repeat(32)}`, `no-discord-key:${'e'.repeat(32)}`];
+  const none = `none:${'1'.repeat(32)}`;
+  const { guard } = f.deployment();
+  await f.record.read();
+  for (const parts of [[secrets], [attempt, secrets], [secrets, launch], [attempt, secrets, launch], [attempt, launch]]) {
+    await guard.deployment.updateApp({ command: [...plain, ...parts] });
+    assert.deepEqual(app.command, [...plain, ...parts]);
+  }
+  for (const parts of [[secrets, attempt], [launch, secrets], [secrets, secrets], ['secrets:x'], [`secrets:${'d'.repeat(64)}`], ['secrets:none'], [secrets, 'x'], [attempt, secrets, launch, launch]]) {
+    await assert.rejects(guard.deployment.updateApp({ command: [...plain, ...parts] }), { reason: 'RECORD_MISMATCH' }, parts.join(' '));
+  }
+  app.command = [...plain, attempt, secrets, launch];
+  const typed = { ARCHIL_API_KEY: `key-${'r'.repeat(40)}`, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64'),
+    SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16), SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture' };
+  // It names its own write, and never a file.
+  await assert.rejects(guard.deployment.setAppSecrets(typed, { use: secrets.slice(8) }), { reason: 'RECORD_MISMATCH' });
+  await guard.deployment.setAppSecrets(typed, { use: none });
+  assert.deepEqual(app.command, [...plain, attempt, `secrets:${none}`, launch]);
+  await guard.deployment.setAppSecrets(typed);
+  assert.deepEqual(app.command, [...plain, attempt, launch]);
+});
+
+test('the plan of secret names the one value and binds it; one value is checked by its shape and against the operator\'s own keys', async () => {
+  const { oneSecretProblem } = await import('../archil-plan.js');
+  const sealKey = randomBytes(32).toString('base64');
+  const cfg = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', apiKey: 'o'.repeat(30), sealKey, env: { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, SLACK_APP_ID: 'A0FIXTURE' } };
+  const [file, none] = ['d'.repeat(64), 'none'].map((name) => `${name}:${'f'.repeat(32)}`);
+  const plan = (action, secret, state = {}) => hostingPlan({ action, cfg, state: { configured: true, image: 'img', data: 'disk-1', ...state }, recordFile: '/private/live.json', revision: 'r', secret });
+  const one = plan('secret', 'SLACK_BOT_TOKEN');
+  assert.match(one.secret, /^change SLACK_BOT_TOKEN only: .*disk-1.* no file, as now$/);
+  assert.notEqual(one.fingerprint, plan('secret', 'SLACK_SIGNING_SECRET').fingerprint);
+  assert.match(plan('secret', 'SLACK_BOT_TOKEN', { secretsFile: file }).secret, /the file before it \(d{16}\)$/);
+  assert.match(plan('secret', 'SLACK_BOT_TOKEN', { secretsChange: { to: file } }).unfinishedSecret, /only clear-pending gives it up/);
+  assert.match(plan('secrets-file-off', undefined, { secretsFile: file }).secretsFileOff, /GOES BACK/);
+  assert.match(plan('secrets', undefined, { secretsFile: file }).secretsFile, /as it is NOW/);
+  assert.equal(plan('secrets').secretsFile, undefined);
+  assert.equal(plan('secrets', undefined, { secretsFile: none }).secretsFile, undefined);
+  assert.throws(() => plan('secrets-file-off', undefined, { secretsFile: none }), /No secrets file is in use/);
+  const lost = (to) => plan('clear-pending', undefined, { secretsFile: file, secretsChange: { from: file, to, at: '2026-12-24T00:00:00.000Z' } });
+  assert.match(lost(file).clear, /sent at 2026-12-24T00:00:00\.000Z.*ARCHIL WILL NOT CARRY IT OUT.*file d{16}/);
+  assert.match(lost(none).clear, /the values typed in that form/);
+  assert.notEqual(lost(file).fingerprint, lost(none).fingerprint);
+  assert.throws(() => plan('clear-pending', undefined, { secretsFile: file }), /No pending service marker/);
+  for (const name of [undefined, 'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'DISCORD_BOT_TOKEN']) assert.throws(() => plan('secret', name), /Use secret </);
+  for (const state of [{ configured: false }, { pending: 'app' }, { replacementImage: 'x' }, { discordKey: { state: 'started' } }, { secretsChange: { to: none } }]) assert.throws(() => plan('secret', 'SLACK_BOT_TOKEN', state), { reason: 'PENDING_OPERATION' });
+  assert.throws(() => plan('update', undefined, { secretsChange: { to: file } }), { reason: 'PENDING_OPERATION' });
+  const problem = (name, value) => oneSecretProblem({ [name]: value }, cfg, name);
+  assert.equal(problem('SLACK_BOT_TOKEN', 'xoxb-1234-5678-fixture'), null);
+  assert.equal(problem('ARCHIL_API_KEY', `key-${'r'.repeat(40)}`), null);
+  for (const [name, value] of [['SLACK_BOT_TOKEN', 'xoxp-1234-5678-fixture'], ['SLACK_BOT_TOKEN', undefined], ['ARCHIL_API_KEY', `key-${cfg.apiKey}`], ['SLACK_CLIENT_SECRET', sealKey], ['ARCHIE_VAULT_KEY', randomBytes(32).toString('base64')]]) assert.equal(problem(name, value), name);
 });

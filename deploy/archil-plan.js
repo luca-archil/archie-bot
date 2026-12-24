@@ -3,6 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { validPoolSize } from '@archie/db';
 import { HostingRefusal } from './hosting-reason.js';
+import { FILE_SECRETS, usedFile, vaultKeyBytes } from './secrets-file.js';
+
+export { vaultKeyBytes };
 
 const LIVE_NAMES = Object.freeze({
   data: 'archie-data', backups: 'archie-backups', keeperDisk: 'archie-keeper', database: 'archie-db',
@@ -150,6 +153,7 @@ export function requireRelease1Return(state, source) {
     || state.discordKey !== undefined || state.keylessLaunch !== undefined || state.loginSwitch !== undefined) {
     throw new HostingRefusal('PENDING_OPERATION', {}, 'The record does not hold the one stopped update that this action takes back');
   }
+  if (state.secretsFile) throw new HostingRefusal('SECRETS_LABEL', {}, 'Release 1 does not know the secrets file');
   requireReadsFloor(state);
   if (fallbackLogins(state) !== 'program') throw new HostingRefusal('LOGIN_FLOOR', {}, 'Release 1 is not recorded with a database login per program');
 }
@@ -193,6 +197,35 @@ export function liveSecretProblem(secrets, cfg, asked) {
   const values = Object.values(secrets);
   if (new Set(values).size !== values.length || values.some((v) => v === cfg.sealKey || v === cfg.backupKey)) return 'SECRET_REUSED';
   return null;
+}
+/** The same for the one value of a `secret` step. What the others are is not known here, so it can't be compared with them. */
+export function oneSecretProblem(secrets, cfg, name) {
+  const value = object(secrets) ? secrets[name] : undefined;
+  if (!FILE_SECRETS.includes(name) || typeof value !== 'string' || !SECRET_SHAPES[name].test(value)) return name;
+  if (value.replace(/^key-/, '') === cfg.apiKey.replace(/^key-/, '') || value === cfg.sealKey || value === cfg.backupKey) return name;
+  return null;
+}
+/**
+ * state.secretsFile: what the recorded start command names, a secrets file or none, and in which write (secretsUse).
+ * state.secretsChange: a step that changes it was started and not finished, so the service may run with the one or the other
+ * ({ from, to, at }: null for nothing named).
+ * Refuses what would start archie again as long as that is not known.
+ */
+export function requireSecretsSettled(state) {
+  if (state.secretsChange) throw new HostingRefusal('PENDING_OPERATION', {}, 'A change of the secrets file is not finished: run secret, secrets or secrets-file-off again, or clear-pending');
+}
+/** name: the secret to change, or undefined for secrets-file-off. */
+export function requireSecretStep(state, cfg, name) {
+  if (cfg.healthOnly || !state.configured || state.pending || state.replacementImage || state.loginSwitch || keyHeld(state) || state.discordKey?.state === 'started') {
+    throw new HostingRefusal('PENDING_OPERATION', {}, 'A secret changes only on a configured service with nothing else in progress');
+  }
+  if (name === undefined) {
+    if (!usedFile(state.secretsFile) && !state.secretsChange) throw new Error('No secrets file is in use');
+    return;
+  }
+  if (!FILE_SECRETS.includes(name) || (DISCORD_SECRETS.includes(name) && !discordOn(cfg))) throw new Error(`Use secret <${FILE_SECRETS.join('|')}>`);
+  // The full form may have arrived, and the values in the file would then take the place of newer ones.
+  if (state.secretsChange && !usedFile(state.secretsChange.to)) throw new HostingRefusal('PENDING_OPERATION', {}, 'The service may have no secrets file any more: run secrets or secrets-file-off again');
 }
 /** True when the service's secrets are typed in the Archil console, not carried in these settings: live with bots. */
 export const consoleHeld = (cfg) => cfg.mode === 'live' && !cfg.healthOnly;
@@ -371,12 +404,6 @@ function sealKeyBytes(text) {
   return typeof text === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(text) && Buffer.from(text, 'base64').length === 32;
 }
 
-/** The 32 bytes of ARCHIE_VAULT_KEY, read as the vault reads it (apps/web/src/vault.js), or null if it isn't 32. */
-export function vaultKeyBytes(text) {
-  const raw = typeof text === 'string' ? Buffer.from(text, 'base64') : Buffer.alloc(0);
-  return raw.length === 32 ? raw : null;
-}
-
 /**
  * The key that seals and opens database dumps: backupKey when set. Live holds ARCHIE_VAULT_KEY only in the Archil
  * console, so it needs backupKey; a test rehearsal may still use the ARCHIE_VAULT_KEY from its settings.
@@ -434,8 +461,10 @@ function imageBefore(state, cfg) {
  */
 export const takesSwitchBack = (state) => state.loginSwitch !== undefined && Boolean(state.replacementImage);
 
-export function hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt }) {
-  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return'].includes(action)) throw new Error('Unknown hosting action');
+export function hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt, secret }) {
+  if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return', 'secret', 'secrets-file-off'].includes(action)) throw new Error('Unknown hosting action');
+  if (['secret', 'secrets-file-off'].includes(action)) requireSecretStep(state, cfg, action === 'secret' ? String(secret) : undefined);
+  if (['update', 'release-1-return'].includes(action)) requireSecretsSettled(state);
   if (['secrets', 'discord-key'].includes(action) && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
     throw new Error('Secrets go only to a configured live service with no update in progress');
   }
@@ -463,11 +492,13 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
   const pendingImage = action === 'clear-pending' && !state.pending && state.entries?.replacementImage;
   // Or it finishes ending the logins of a failed first switch, and nothing else.
   const pendingLogins = action === 'clear-pending' && !state.pending && !pendingImage && state.loginSwitch !== undefined;
+  // Or it gives up a change of the secrets file that Archil never answered (archil.js giveUpSecretsChange).
+  const givenUp = action === 'clear-pending' && !state.pending && !pendingImage && !pendingLogins && state.secretsChange;
   // An update that finds a first switch unfinished takes it back (archil.js update).
   const takenBack = action === 'update' && takesSwitchBack(state);
   const ending = state.loginSwitch && `the database logins and sessions of attempt ${state.loginSwitch.attempt} are ended in recorded database ${state.entries?.database?.id ?? state.database}, and a role that blocks its late start is made there`;
-  if (action === 'clear-pending' && !pendingImage && !pendingLogins && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
-  if (action === 'clear-pending' && !pendingImage && !pendingLogins && !(state.install?.slot === state.pending && state.install.sent === false && !state.installSent)) {
+  if (action === 'clear-pending' && !pendingImage && !pendingLogins && !givenUp && !['app', 'keeper'].includes(state.pending)) throw new Error('No pending service marker to clear');
+  if (action === 'clear-pending' && !pendingImage && !pendingLogins && !givenUp && !(state.install?.slot === state.pending && state.install.sent === false && !state.installSent)) {
     throw new Error('The install request may have been sent; its marker cannot be cleared');
   }
   if (action === 'restore' && !/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(backup ?? '')) {
@@ -513,6 +544,18 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
     ...(action === 'discord-key' ? {
       discordKey: `opens own Discord apps on recorded image ${state.image}; ${state.discordKey ? 'this step was started before and is sent again; refused unless the running start proves that it already has a key, or, without one, is the one in isolationPass' : 'refused if the data disk already has a Discord token file, and unless the running start is still the one in isolationPass'}; it is recorded as set only when a new start proves that web and worker have the key, the gateway does not, and its database logins have exactly their rights; once it starts there is NO WAY BACK: a failure or a lost answer is fixed by running it again or by a newer release, never by an older image`,
     } : {}),
+    ...(action === 'secret' ? {
+      secret: `change ${secret} only: typed at one hidden prompt after this plan, sealed so that only archie can open it, and written as a new file on recorded data disk ${state.entries?.data?.id ?? state.data}; then recorded image ${state.image} starts again with that file named in its command, and no environment is sent. If no start says that it uses the file, archie starts again with ${usedFile(state.secretsFile) ? `the file before it (${state.secretsFile.slice(0, 16)})` : 'no file, as now'}`,
+    } : {}),
+    ...(action === 'secret' && state.secretsChange ? {
+      unfinishedSecret: `an earlier secret step stopped before it was known whether file ${usedFile(state.secretsChange.to)?.slice(0, 16)} is used. If the running start uses it, it is kept and this value is added to it; if the service does not name it, this step refuses: that change may still arrive, and only clear-pending gives it up`,
+    } : {}),
+    ...(action === 'secrets-file-off' ? {
+      secretsFileOff: `starts recorded image ${state.image} again without the secrets file ${(usedFile(state.secretsFile) ?? usedFile(state.secretsChange?.to) ?? 'none').slice(0, 16)}: EVERY VALUE CHANGED WITH secret GOES BACK TO THE ONE TYPED BEFORE IT IN THE FULL FORM, which may be revoked by now. Sends no environment; the file stays on the disk`,
+    } : {}),
+    ...(['secrets', 'discord-key', 'discord-key-remove'].includes(action) && usedFile(state.secretsFile) ? {
+      secretsFile: 'the values typed now replace the ones in the secrets file: the service starts without that file, so type each value as it is NOW',
+    } : {}),
     // What the two who approve this plan are asked to look at (Red Team, Dec 22): it is part of the fingerprint they confirm.
     ...(action === 'discord-key' && state.discordKey?.state !== 'set' && state.livePass ? {
       isolationPass: { review: 'BOTH APPROVERS REVIEW THIS PASS. The running start\'s launcher found its three programs apart and without the key, and the database showed their logins with exactly their rights. Any restart makes it worthless: run isolation-check and plan again. A restart in the moment between the last look and Archil\'s handling of the update cannot be seen: the new start then checks its own programs before it uses the key', ...state.livePass },
@@ -535,6 +578,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
     ...(pendingImage ? {
       clear: `drop pending image ${pendingImage.id} (source ${pendingImage.source}) from the record only if the recorded app service runs recorded image ${state.entries.image?.id}; it stays retained, never deleted; ${state.loginSwitch ? `before that, ${ending}, and nothing is dropped unless that is confirmed; no other change` : 'changes nothing'} on Archil`,
     } : pendingLogins ? { clear: `${ending}, and nothing else` }
+      : givenUp ? { clear: `give up the change of the secrets file sent at ${givenUp.at}, which Archil never answered, only if the service still does not show it 15 minutes later; changes nothing on Archil. THIS ASSUMES THAT ARCHIL WILL NOT CARRY IT OUT ANY MORE, which nothing can prove: if it still does, archie starts with ${usedFile(givenUp.to) ? `file ${usedFile(givenUp.to).slice(0, 16)}` : 'the values typed in that form'} in place of anything newer. Ask Archil first if you can` }
       : action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: 'not sent: the guard refused before the request' } : {}),
   };
   // Bind to all settings, including credentials and the exact journal. Only
