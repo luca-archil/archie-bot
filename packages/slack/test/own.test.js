@@ -1,0 +1,229 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createSlack, inspectTokens, OWN_SCOPES, ownAppLink, ownManifest, ownTokenName, packTokens, unpackTokens } from '../src/index.js';
+import { slackAddress } from '../src/live.js';
+import { createFakeSlack } from '../src/fake-slack.js';
+import { createFakeSocket } from '../src/fake-socket.js';
+
+const BOT = '11111111-1111-4111-8111-111111111111';
+const OWNER = '22222222-2222-4222-8222-222222222222';
+const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const until = async (ok, what) => { for (let i = 0; i < 500; i++) { if (await ok()) return; await pause(10); } assert.fail(`never happened: ${what}`); };
+const fenced = () => Object.assign(new Error('over'), { refused: true, fenced: true });
+
+async function start(t, { onIncoming, live, own, listen = true, ...o } = {}) {
+  const slack = createFakeSlack({ appId: 'AOWN', teamId: 'T1', botUserId: 'UOWN', botToken: 'xoxb-own-token', scopes: [...OWN_SCOPES], strangers: true });
+  const socket = await createFakeSocket(slack, { appToken: 'xapp-1-AOWN-1-secret' }).start();
+  const heard = [];
+  const logged = [];
+  const over = [];
+  const state = { fence: null };
+  const surface = createSlack({
+    appId: 'AOWN', teamId: 'T1', botToken: slack.botToken, appToken: socket.appToken, fetch: socket.fetch, log: (...x) => logged.push(x),
+    live: { waitMs: 5, tickMs: 20, trusted: socket.trusted, onHopeless: (why) => over.push(why), ...live },
+    own: { botId: BOT, userId: OWNER, gen: 3, botUserId: 'UOWN', fence: async () => { if (state.fence) throw state.fence; }, hears: async (id) => id === 'U7', ...own }, ...o,
+  });
+  const stop = listen ? surface.listen(onIncoming ?? (async (m) => { heard.push(m); })) : async () => {};
+  t.after(async () => { await stop(); await socket.stop(); });
+  if (listen) await until(() => logged.some(([x]) => x === 'slack connected'), 'connected');
+  return { slack, socket, surface, heard, logged, over, state, stop, texts: () => heard.map((m) => m.text) };
+}
+
+test('own app: hears its owner in direct messages and where it is mentioned, and says which bot it is', async (t) => {
+  const { slack, socket, heard, surface } = await start(t);
+  assert.deepEqual(surface.paths, [], 'no web address');
+  socket.deliver(slack.dmFrom('U8', 'a stranger'));
+  socket.deliver(slack.mention('U8', 'a stranger in a channel'));
+  socket.deliver(slack.dmFrom('U7', 'a bot', { bot_id: 'B9' }));
+  socket.deliver(slack.event({ type: 'app_mention', channel: 'C1', user: 'U7', text: 'other team', team: 'T2' }));
+  socket.deliver(slack.dmFrom('U7', 'hello'));
+  socket.deliver(slack.mention('U7', 'and here', { thread_ts: '1.5' }));
+  await until(() => heard.length === 2, 'two');
+  await until(() => socket.pending.size === 0, 'all given back, those that are ignored too');
+  const [dm, at] = heard;
+  assert.deepEqual([dm.kind, dm.surface, dm.workspaceId, dm.externalUserId, dm.private, dm.text], ['message', 'slack', 'T1', 'U7', true, 'hello']);
+  assert.deepEqual([dm.botId, dm.userId, dm.gen, dm.via], [BOT, OWNER, 3, 'slack:AOWN']);
+  assert.match(dm.dedupeKey, /^slack:AOWN:event:Ev/);
+  assert.deepEqual([at.private, at.text, at.threadId, at.channelId], [false, 'and here', '1.5', 'C1']);
+  assert.equal(slack.messages.length, 0);
+});
+
+test('own app: without hears nobody is heard', async (t) => {
+  const { slack, socket, heard } = await start(t, { own: { hears: undefined } });
+  socket.deliver(slack.dmFrom('U7', 'hello'));
+  await until(() => socket.pending.size === 0, 'given back');
+  assert.equal(heard.length, 0);
+});
+
+test('own app: an event is given back only once it was handled, and comes again after a drop', async (t) => {
+  let away = 2;
+  const got = [];
+  const { slack, socket, logged } = await start(t, { onIncoming: async (m) => { if (away-- > 0) throw new Error('database away'); got.push(m.text); } });
+  socket.deliver(slack.dmFrom('U7', 'one'));
+  socket.deliver(slack.dmFrom('U7', 'two'));
+  await until(() => socket.pending.size === 0, 'both');
+  assert.deepEqual(got, ['one', 'two'], 'in order');
+  socket.cut();
+  socket.deliver(slack.dmFrom('U7', 'while away'));
+  await until(() => got.length === 3 && socket.pending.size === 0, 'sent again');
+  assert.equal(socket.opened, 2);
+  assert.ok(!JSON.stringify(logged).match(/one|two|while away|ticket|xapp|xoxb/), 'the log has no words, address or token');
+});
+
+test('own app: what could not be handled is never given back', async (t) => {
+  const { slack, socket, logged } = await start(t, { live: { waitMs: 1 }, onIncoming: async () => { throw new Error('no'); } });
+  socket.deliver(slack.dmFrom('U7', 'one'));
+  await until(() => logged.some(([x]) => x === 'slack event given up'), 'given up');
+  await pause(20);
+  assert.equal(socket.pending.size, 1);
+});
+
+test('own app: a database that is away is not an installation that is over', async (t) => {
+  const { slack, socket, state, texts, over } = await start(t);
+  state.fence = new Error('connection refused');
+  socket.deliver(slack.dmFrom('U7', 'kept'));
+  await pause(15);
+  assert.equal(socket.pending.size, 1);
+  state.fence = null;
+  await until(() => texts().length === 1, 'heard later');
+  assert.deepEqual(over, []);
+});
+
+test('own app: when Slack asks for a new connection the old one stays until the new one is there', async (t) => {
+  const { slack, socket, texts } = await start(t);
+  socket.tell({ type: 'disconnect', reason: 'refresh_requested' });
+  await until(() => socket.opened === 2 && socket.connections() === 1, 'replaced');
+  socket.deliver(slack.dmFrom('U7', 'after'));
+  await until(() => texts().length === 1, 'heard');
+  await pause(60);
+  assert.equal(socket.opened, 2, 'and only once');
+});
+
+test('own app: a connection that never greets is replaced', async (t) => {
+  const { socket } = await start(t);
+  socket.quiet = true;
+  socket.cut();
+  await until(() => socket.opened >= 3, 'tried again');
+  socket.quiet = false;
+  await until(() => socket.connections() === 1 && socket.opened >= 4, 'connected');
+});
+
+for (const [why, spoil, reason] of [
+  ['the bot token was taken back', (x) => { x.socket.errors['auth.test'] = 'token_revoked'; x.socket.cut(); }, 'token_revoked'],
+  ['the app token was taken back', (x) => { x.socket.errors['apps.connections.open'] = 'invalid_auth'; x.socket.cut(); }, 'invalid_auth'],
+  ['Socket Mode was switched off', (x) => x.socket.tell({ type: 'disconnect', reason: 'link_disabled' }), 'link_disabled'],
+  ['the app was removed', (x) => x.socket.deliver(x.slack.event({ type: 'app_uninstalled' })), 'app_uninstalled'],
+  ['the bot token was revoked', (x) => x.socket.deliver(x.slack.event({ type: 'tokens_revoked', tokens: { bot: ['UOWN'] } })), 'tokens_revoked'],
+  ['it is another app', (x) => { x.socket.helloAs = 'AOTHER'; x.socket.cut(); }, 'wrong_app'],
+  ['the bot was unlinked', (x) => { x.state.fence = fenced(); x.socket.cut(); }, 'fenced'],
+]) test(`own app: it ends for good when ${why}`, async (t) => {
+  const x = await start(t);
+  spoil(x);
+  await until(() => x.over.length, 'told');
+  const { opened } = x.socket;
+  await pause(80);
+  assert.deepEqual(x.over, [reason]);
+  assert.equal(x.socket.opened, opened, 'not tried again');
+  await until(() => x.socket.connections() === 0, 'closed');
+});
+
+test('own app: Slack being away is not the end', async (t) => {
+  const { socket, over } = await start(t);
+  socket.errors['auth.test'] = 'internal_error';
+  socket.cut();
+  await pause(40);
+  delete socket.errors['auth.test'];
+  await until(() => socket.connections() === 1, 'back');
+  assert.deepEqual(over, []);
+});
+
+test('own app: stop() finishes and gives back what is being handled, and leaves the rest to Slack', async (t) => {
+  let go;
+  const got = [];
+  const { slack, socket, stop } = await start(t, { onIncoming: async (m) => { await new Promise((r) => { go = r; }); got.push(m.text); } });
+  socket.deliver(slack.dmFrom('U7', 'now'));
+  const second = socket.deliver(slack.dmFrom('U7', 'next'));
+  await until(() => go, 'started');
+  const stopped = stop();
+  go();
+  await stopped;
+  await until(() => socket.connections() === 0, 'closed');
+  assert.deepEqual(got, ['now']);
+  assert.deepEqual([...socket.pending.keys()], [second]);
+});
+
+test('own app: it speaks as itself with the bot\'s picture, writes to nobody first, and sends nothing once unlinked', async (t) => {
+  const { slack, surface, state } = await start(t, { listen: false });
+  const to = { channelId: 'C1', threadId: '1.5' };
+  await surface.reply({ ...to, as: { name: 'Notes', avatarUrl: 'https://a.example/x.png', icon: 'robot_face' } }, 'hi');
+  await surface.reply({ ...to, as: { name: 'Notes', icon: 'robot_face' } }, 'plain');
+  const posts = slack.calls.filter(([m]) => m === 'chat.postMessage').map(([, b]) => b);
+  assert.deepEqual(posts.map((b) => [b.username, b.icon_url, b.icon_emoji]), [[undefined, 'https://a.example/x.png', undefined], [undefined, undefined, undefined]]);
+  await assert.rejects(surface.dm({ externalUserId: 'U7' }, 'hello'), { refused: true });
+  state.fence = fenced();
+  const before = slack.calls.length;
+  await assert.rejects(surface.reply(to, 'late'), { fenced: true });
+  await assert.rejects(surface.recent({ ...to, externalUserId: 'U7', react: { channelId: 'C1', messageId: '9.9' } }), { fenced: true });
+  assert.equal(slack.calls.length, before);
+});
+
+test('own app: earlier messages say which ones are its own', async (t) => {
+  const { slack, surface } = await start(t, { listen: false });
+  slack.names = { U8: 'Dana' };
+  slack.said.push({ channel: 'C1', ts: '1700000000.000001', user: 'U8', text: 'where?' }, { channel: 'C1', ts: '1700000000.000002', bot_id: 'BOWN', app_id: 'AOWN', subtype: 'bot_message', text: 'there' },
+    { channel: 'C1', ts: '1700000000.000003', bot_id: 'B2', app_id: 'A2', username: 'you', subtype: 'bot_message', text: 'elsewhere' });
+  const said = await surface.recent({ channelId: 'C1', threadId: '1700000000.000009', externalUserId: 'U7', react: { channelId: 'C1', messageId: '1700000000.000009' } });
+  assert.match(said, /\[Dana <@U8>\] where\?\n\[you\] there\n\[a bot: you\] elsewhere/);
+});
+
+test('own app: it must be told exactly whose it is', () => {
+  const own = { botId: BOT, userId: OWNER, gen: 1, botUserId: 'UOWN', fence: async () => {} };
+  const o = { appId: 'AOWN', teamId: 'T1', botToken: 'xoxb-x', own };
+  assert.equal(createSlack(o).name, 'slack');
+  for (const bad of [{ botId: 'x' }, { userId: undefined }, { gen: '1' }, { fence: undefined }, { botUserId: 'x' }]) assert.throws(() => createSlack({ ...o, own: { ...own, ...bad } }), TypeError);
+  assert.throws(() => createSlack({ ...o, signingSecret: 's' }), TypeError);
+  assert.throws(() => createSlack({ ...o, botToken: undefined }), TypeError);
+  assert.throws(() => createSlack(o).listen(async () => {}), TypeError, 'the worker, without the app token, cannot listen');
+});
+
+test('tokens: both must be of one app with everything it needs', async (t) => {
+  const { slack, socket } = await start(t, { listen: false });
+  const both = { botToken: slack.botToken, appToken: socket.appToken };
+  const look = (x = {}) => inspectTokens({ ...both, ...x }, { fetch: socket.fetch, trusted: socket.trusted, timeoutMs: 200 });
+  assert.deepEqual(await look(), { appId: 'AOWN', teamId: 'T1', botUserId: 'UOWN', name: 'Notes' });
+  for (const [x, code] of [[{ botToken: both.appToken }, 'bad_bot_token'], [{ appToken: both.botToken }, 'bad_app_token'], [{ botToken: 'xoxb-another-one' }, 'bad_bot_token'], [{ appToken: 'xapp-another-one' }, 'bad_app_token'], [{ botToken: undefined }, 'bad_bot_token']]) {
+    await assert.rejects(look(x), (err) => err.refused && err.code === code && !/xoxb|xapp/.test(`${err.message}${err.stack}`), code);
+  }
+  socket.helloAs = 'AOTHER';
+  await assert.rejects(look(), { refused: true, code: 'other_app' });
+  socket.quiet = true;
+  await assert.rejects(look(), (err) => !err.refused, 'no answer is not a bad token');
+  slack.scopes = OWN_SCOPES.filter((s) => s !== 'im:history');
+  await assert.rejects(look(), (err) => err.code === 'missing_scope' && err.missing.join() === 'im:history');
+  socket.errors['auth.test'] = 'internal_error';
+  await assert.rejects(look(), (err) => !err.refused);
+});
+
+test('the link opens Slack\'s page for a new app, filled in, with nothing secret or of ours in it', () => {
+  const url = new URL(ownAppLink({ name: ' My  "notes" & <bot> ' }));
+  assert.equal(url.origin + url.pathname, 'https://api.slack.com/apps');
+  assert.equal(url.searchParams.get('new_app'), '1');
+  const m = JSON.parse(url.searchParams.get('manifest_json'));
+  assert.deepEqual(m, ownManifest({ name: 'My "notes" & <bot>' }));
+  assert.deepEqual([m.display_information.name, m.settings.socket_mode_enabled, m.settings.event_subscriptions.request_url, m.oauth_config.scopes.bot], ['My "notes" & <bot>', true, undefined, [...OWN_SCOPES]]);
+  const long = ownManifest({ name: '🐳'.repeat(100) });
+  assert.deepEqual([[...long.display_information.name].length, [...long.features.bot_user.display_name].length], [35, 80]);
+  assert.throws(() => ownManifest({ name: ' ' }), TypeError);
+});
+
+test('only Slack\'s own addresses are connected to', () => {
+  assert.ok(slackAddress('wss://wss-primary.slack.com/link/?ticket=1'));
+  for (const bad of ['ws://wss.slack.com/', 'wss://slack.com.example/', 'wss://evilslack.com/', 'wss://a:b@wss.slack.com/', 'https://wss.slack.com/', '', undefined]) assert.equal(slackAddress(bad), false, String(bad));
+});
+
+test('the two tokens are kept as one secret, under a name of one installation', () => {
+  const both = { botToken: 'xoxb-1', appToken: 'xapp-1' };
+  assert.deepEqual(unpackTokens(packTokens(both)), both);
+  for (const bad of [null, '', 'xoxb-1', '{}', '{"bot":"x"}', 'null']) assert.equal(unpackTokens(bad), null);
+  assert.equal(ownTokenName({ userId: 'u', botId: 'b', appId: 'A1', gen: 2 }), 'slack/u/b/A1/2');
+});

@@ -56,7 +56,7 @@ const NEW_BOT = {
  * @param {import('@archie/core').CreateStep[]} [o.steps]
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, discordVault = null, ownApps = false, profileWrites = false, relayOn = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, relayOn = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
   // With own apps off nothing goes out through one, but the vault stays: deleting an account still deletes its saved tokens.
@@ -490,7 +490,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         await rows('UPDATE bots SET deleted_at = coalesce(deleted_at, now()), avatar_id = NULL, avatar_png = NULL WHERE id = $1 AND user_id = $2', [c.args.botId, c.user_id]);
         const dropped = await rows(`UPDATE runs SET status = 'cancelled', error = 'bot deleted', finished_at = now() WHERE bot_id = $1 AND status = 'queued' RETURNING ${RUN}`, [c.args.botId]);
         for (const run of dropped) await each('afterRun', run, { status: 'cancelled', reason: 'bot deleted' });
-        await discordApps?.disable(c.user_id, c.args.botId); // unlinked now; the web process deletes its token
+        for (const apps of [discordApps, slackApps]) await apps?.disable(c.user_id, c.args.botId); // unlinked now; the web process deletes the tokens
         await provisioner.removeBot(c.user_id, c.args.botId, { claim: claim.check });
         text = `${name} is gone, with its memory and files.`;
       }

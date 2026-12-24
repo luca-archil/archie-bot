@@ -7,20 +7,73 @@ import { dbError } from '@archie/db';
 // one (a live connection, a reply, a profile change) finds out with fence() and stops.
 import { Refused } from './onboarding.js';
 
+/** Which table holds the own apps of a chat service. */
+const TABLES = { discord: 'bot_discord_apps', slack: 'bot_slack_apps' };
+
 /**
- * Asks, at the moment something is sent to Discord for an app (every request and retry, the live connection, every message
+ * Asks, at the moment something is sent for an app (every request and retry, the live connection, every message
  * taken in), whether its generation is still the current one. Nothing is remembered but a "no": that is for good.
  * @returns {() => Promise<void>}   throws a refusal when it is over
  */
-export function appFence(db, { botId, gen }) {
+export function appFence(db, { botId, gen, surface = 'discord' }) {
+  const table = TABLES[surface];
+  if (!table) throw new TypeError(`no own apps on ${surface}`);
   let over = false;
-  const refuse = () => Object.assign(new Error('this Discord app was changed or removed'), { refused: true, fenced: true });
+  const refuse = () => Object.assign(new Error('this app was changed or removed'), { refused: true, fenced: true });
   return async () => {
     if (over) throw refuse();
     // The owner and the bot are read live too: an account that is going, or a bot that is gone, sends nothing, before any job runs.
-    const { rows } = await db.query(`SELECT 1 FROM bot_discord_apps a JOIN users u ON u.id = a.user_id JOIN bots b ON b.id = a.bot_id
+    const { rows } = await db.query(`SELECT 1 FROM ${table} a JOIN users u ON u.id = a.user_id JOIN bots b ON b.id = a.bot_id
       WHERE a.bot_id = $1 AND a.version = $2 AND a.status = 'ok' AND u.deleting_at IS NULL AND b.deleted_at IS NULL`, [botId, gen]);
     if (!rows.length) { over = true; throw refuse(); }
+  };
+}
+
+/**
+ * Saves what an own app signs in with, for either service: on record, then in the vault, then in use, or not at all.
+ * @param {{ db: object, vault: object, sweep: (userId: string) => Promise<void>, log: Function }} o
+ */
+export function createAppSaver({ db, vault, sweep, log }) {
+  /**
+   * reserve: takes a generation and puts the vault name on record; no slot when the owner is going, the bot is not theirs, or it was unlinked.
+   * attach: the one routine call that switches the app on (n: 1), given the generation.
+   */
+  return async function save(userId, secret, { claim, reserve, attach }) {
+    // The database takes a generation of its own for this attempt (never used before, never again), builds the vault name from the owner,
+    // bot, app and that generation, and puts it on record as pending before it is in the vault, so an account deletion or a crash finds
+    // it. No row points at it yet. Nothing comes back when the owner is going, the bot is not theirs, or it was unlinked meanwhile.
+    const { rows: [slot] } = await reserve();
+    if (!slot) throw new Refused('changed');
+    const { gen, ref } = slot;
+    const lose = async (code) => {
+      await db.query('SELECT discord_secret_abandon($1, $2)', [userId, ref]);
+      await sweep(userId).catch((err) => log('own app token sweep failed', dbError(err)));
+      throw new Refused(code);
+    };
+    let done;
+    let lost; // what the claim said, as against a write whose answer never came: that one stays on record as it is
+    const mine = async (tx) => { try { await claim?.(tx); } catch (err) { lost = err; throw err; } };
+    let written;
+    try {
+      // Asked under the vault's lock, and once more in the transaction that switches the app on: whoever is taken off the list or signs
+      // out before that is done gets no app, and what was saved for it is undone below.
+      written = await vault.set(ref, secret, { allowed: async () => { await mine(); return (await db.query('SELECT 1 FROM discord_secrets WHERE ref = $1 AND NOT closed', [ref])).rows.length === 1; } });
+      // One routine call: the secret's row is locked (so a sweep waits, and finds it active), the generation on record is still
+      // the one the database kept with the reservation, the bot was not unlinked since the save began, and the owner and bot still exist; only then is the app row written, this token made
+      // active and the one it replaces retired. Anything else changed, and this save is undone.
+      if (written) {
+        ({ rows: [done] } = await db.transaction(async (tx) => {
+          await mine(tx);
+          return attach(tx, gen);
+        }));
+      }
+    } catch (err) {
+      if (err.code === '23505') return lose('app_taken');
+      if (written || err === lost) await lose('changed').catch(() => {});
+      throw err;
+    }
+    if (!done?.n) return lose('changed');
+    await sweep(userId).catch((err) => log('own app token sweep failed', dbError(err))); // the one this replaced
   };
 }
 
@@ -52,6 +105,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
     for (const { ref } of rows) await vault.delete(ref);
     await db.query('SELECT discord_secrets_finish($1, $2::text[])', [userId ?? null, rows.map((r) => r.ref)]);
   }
+  const save = createAppSaver({ db, vault, sweep, log });
   const botRow = async (userId, name) => {
     const { rows: [bot] } = await db.query('SELECT b.id, coalesce((SELECT c.n FROM discord_unlinks c WHERE c.bot_id = b.id), 0) AS unlinks FROM bots b WHERE b.user_id = $1 AND b.name = $2 AND b.deleted_at IS NULL', [userId, String(name)]);
     if (!bot) throw new Refused('no_such_bot');
@@ -80,41 +134,11 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       }
       if (reserved.appIds?.includes(app.appId) || reserved.botUserIds?.includes(app.botUserId)) throw new Refused('reserved_app');
       await claim?.(); // Discord was waited for
-      // The database takes a generation of its own for this attempt (never used before, never again), builds the vault name from the owner,
-      // bot, app and that generation, and puts it on record as pending before it is in the vault, so an account deletion or a crash finds
-      // it. No row points at it yet. Nothing comes back when the owner is going, the bot is not theirs, or it was unlinked meanwhile.
-      const { rows: [slot] } = await db.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3, $4)', [userId, botId, app.appId, unlinks]);
-      if (!slot) throw new Refused('changed');
-      const { gen, ref } = slot;
-      const lose = async (code) => {
-        await db.query('SELECT discord_secret_abandon($1, $2)', [userId, ref]);
-        await sweep(userId).catch((err) => log('discord token sweep failed', dbError(err)));
-        throw new Refused(code);
-      };
-      let done;
-      let lost; // what the claim said, as against a write whose answer never came: that one stays on record as it is
-      const mine = async (tx) => { try { await claim?.(tx); } catch (err) { lost = err; throw err; } };
-      let written;
-      try {
-        // Asked under the vault's lock, and once more in the transaction that switches the app on: whoever is taken off the list or signs
-        // out before that is done gets no app, and what was saved for it is undone below.
-        written = await vault.set(ref, secret, { allowed: async () => { await mine(); return (await db.query('SELECT 1 FROM discord_secrets WHERE ref = $1 AND NOT closed', [ref])).rows.length === 1; } });
-        // One routine call: the secret's row is locked (so a sweep waits, and finds it active), the generation on record is still
-        // the one the database kept with the reservation, the bot was not unlinked since the save began, and the owner and bot still exist; only then is the app row written, this token made
-        // active and the one it replaces retired. Anything else changed, and this save is undone.
-        if (written) {
-          ({ rows: [done] } = await db.transaction(async (tx) => {
-            await mine(tx);
-            return tx.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7) AS n', [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen]);
-          }));
-        }
-      } catch (err) {
-        if (err.code === '23505') return lose('app_taken');
-        if (written || err === lost) await lose('changed').catch(() => {});
-        throw err;
-      }
-      if (!done?.n) return lose('changed');
-      await sweep(userId).catch((err) => log('discord token sweep failed', dbError(err))); // the one this replaced
+      await save(userId, secret, {
+        claim,
+        reserve: () => db.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3, $4)', [userId, botId, app.appId, unlinks]),
+        attach: (tx, gen) => tx.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7) AS n', [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen]),
+      });
       return { appName: app.name, isPublic: app.isPublic };
     },
     /** Back to the shared archie. Its connection closes at once, and its token is deleted. */

@@ -39,6 +39,15 @@ const PROBLEMS = {
   discord_off: 'Own Discord apps aren’t switched on here yet.',
   app_taken: 'That Discord app is already used by another bot.',
   reserved_app: 'That is archie’s own Discord app. Make a new application for your bot in the developer portal.',
+  slack_bad_bot_token: 'Slack doesn’t accept that bot token. It starts with xoxb- and is on the app’s OAuth & Permissions page once the app is installed. Paste it whole.',
+  slack_bad_app_token: 'Slack doesn’t accept that app-level token. It starts with xapp- and is made on the app’s Basic Information page, with the connections:write scope. Paste it whole.',
+  slack_missing_scope: 'That app is missing some permissions archie needs. Make the app from the link here, or add them and install it again.',
+  slack_other_app: 'Those two tokens are from different Slack apps. Copy both from the same one.',
+  slack_unreachable: 'Couldn’t reach Slack just now. Try again in a minute.',
+  slack_off: 'Own Slack apps aren’t switched on here yet.',
+  slack_app_taken: 'That Slack app is already used by another bot.',
+  slack_reserved_app: 'That is archie’s own Slack app. Make a new one for your bot from the link here.',
+  slack_other_workspace: 'That app is in a Slack workspace where archie doesn’t know you. Install it in the workspace where you already talk to archie.',
   changed: 'Something changed in the meantime. Try again.',
   name_taken: 'You already have a bot with that name.',
   memory_full: 'You have the most facts you can have. Forget one first.',
@@ -611,6 +620,54 @@ function discordAppBox(card, b) {
   }
   card.insertBefore(box, card.querySelector('.who'));
 }
+/** A bot's own Slack app: the person makes it in Slack from a filled-in link and pastes its two tokens here. */
+function slackAppBox(card, b) {
+  const add = (to, tag, className, textContent, more) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
+  const box = Object.assign(document.createElement('div'), { className: 'discord-app' });
+  const a = b.slackApp;
+  const redraw = async () => { delete $('bots').dataset.drawn; await refresh(); };
+  const askTokens = async (button) => {
+    button.disabled = true;
+    let url;
+    try { ({ url } = await call('/api/bots/slack-app/link', { bot: b.name })); } catch (err) { button.disabled = false; return problem(err.code); }
+    const form = Object.assign(document.createElement('form'), { className: 'persona' });
+    if (!a) {
+      const first = add(form, 'p', 'job', '1. ');
+      add(first, 'a', '', 'Make the app in Slack', { href: url, target: '_blank', rel: 'noopener noreferrer' });
+      first.append('. It is filled in already: pick your workspace, press Create, then Install to Workspace.');
+      add(form, 'p', 'job', '2. On its OAuth & Permissions page, copy the Bot User OAuth Token. On Basic Information, under App-Level Tokens, make one with the connections:write scope and copy it.');
+    } else add(form, 'p', 'job', 'Copy the Bot User OAuth Token from the app’s OAuth & Permissions page, and an app-level token with the connections:write scope from Basic Information.');
+    const field = (placeholder) => add(form, 'input', '', '', { type: 'password', autocomplete: 'off', spellcheck: false, required: true, placeholder });
+    const bot = field('Bot token (xoxb-…)');
+    const app = field('App-level token (xapp-…)');
+    const save = add(form, 'button', 'small', 'Save tokens', { type: 'submit' });
+    add(form, 'button', 'quiet small', 'Cancel', { type: 'button', onclick: () => { delete $('bots').dataset.drawn; render(); } });
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      save.disabled = true;
+      try {
+        const done = await call('/api/bots/slack-app', { bot: b.name, botToken: bot.value, appToken: app.value });
+        bot.value = app.value = '';
+        notice(`${b.displayName || b.name} now answers as ${done.appName} on Slack.`, true);
+        await redraw();
+      } catch (err) { save.disabled = false; problem(err.code); }
+    };
+    box.replaceChildren(form);
+    bot.focus();
+  };
+  if (!a) {
+    add(box, 'button', 'quiet small', 'Give it its own Slack app').onclick = (e) => askTokens(e.target);
+  } else {
+    add(box, 'p', 'job', a.status === 'ok' ? `Its own Slack app: ${a.name}.` : `Its own Slack app, ${a.name}, has stopped working: Slack no longer accepts its tokens. You were told by direct message once. Paste new tokens to fix it.`);
+    add(box, 'p', 'job', 'It answers only you: in direct messages, and in a channel it was added to when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.');
+    add(box, 'button', 'quiet small', 'New tokens').onclick = (e) => askTokens(e.target);
+    add(box, 'button', 'quiet small', 'Back to the shared archie').onclick = async (e) => {
+      e.target.disabled = true;
+      try { await call('/api/bots/slack-app/remove', { bot: b.name }); await redraw(); } catch (err) { e.target.disabled = false; problem(err.code); }
+    };
+  }
+  card.insertBefore(box, card.querySelector('.who'));
+}
 /** The persona of a bot as a form in its card: what people see (name, avatar) and how it talks (personality, greeting, instructions). */
 function editBot(card, b) {
   const fields = [
@@ -751,7 +808,7 @@ function renderHome() {
     }
     if (!b.ready && machine === 'ready') add(card, 'button', 'small', `Finish ${b.name}`).onclick = () => makeBot(b);
     if (b.ready) add(card, 'button', 'quiet small', 'Edit name, look and personality').onclick = (e) => { e.target.remove(); editBot(card, b); };
-    if (b.ready) discordAppBox(card, b);
+    if (b.ready) { discordAppBox(card, b); slackAppBox(card, b); }
     add(card, 'div', 'who', '').innerHTML = b.ready ? figure : figures.asleep;
     return card;
   }));

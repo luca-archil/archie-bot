@@ -1,36 +1,49 @@
-// Replies of a bot with its own Discord app go out through that app: its token is read from the vault, and the surface is
-// REST only (it never listens; the gateway does that). Found by the `via` of a place to answer, discord:<app id>, and kept
+// Replies of a bot with its own Discord or Slack app go out through that app: its token is read from the vault, and the surface is
+// REST only (it never listens; the gateway does that). Found by the `via` of a place to answer, <service>:<app id>, and kept
 // until the token changes. A removed or broken app has no surface, and nothing is sent through the shared bot instead.
 import { createDiscord, tokenName } from '@archie/discord';
+import { createSlack, ownTokenName, unpackTokens } from '@archie/slack';
 import { appFence } from '@archie/web';
+
+// Per service: where its apps are, the name of its secret in the vault, and what that secret and the row are to the adapter.
+const KINDS = {
+  discord: { table: 'bot_discord_apps', ref: tokenName, options: (botToken) => ({ botToken }) },
+  slack: { table: 'bot_slack_apps', ref: ownTokenName, options: (secret, row) => { const t = unpackTokens(secret); return t && { botToken: t.botToken, teamId: row.team_id }; } },
+};
 
 /**
  * @param {object} o
  * @param {object} o.db
- * @param {{ get: (name: string) => Promise<string|null> }|null} o.vault   the Discord vault
- * @param {Record<string, object>} o.surfaces   the worker's: the shared ones, and discord:<app id> as they are needed
+ * @param {{ get: (name: string) => Promise<string|null> }|null} o.vault   the vault for own apps
+ * @param {Record<string, object>} o.surfaces   the worker's: the shared ones, and <service>:<app id> as they are needed
  * @param {(event: string, fields?: object) => void} [o.log]
  * @param {typeof createDiscord} [o.make]
+ * @param {typeof createSlack} [o.makeSlack]
  * @returns {(to: { surface: string, via?: string }) => Promise<object|undefined>}   the surface that answers there
  */
-export function ownSurfaces({ db, vault, surfaces, log = () => {}, make = createDiscord, fetch }) {
+export function ownSurfaces({ db, vault, surfaces, log = () => {}, make = createDiscord, makeSlack = createSlack, fetch }) {
   const made = new Map(); // via -> the generation it was made for
+  const makers = { discord: make, slack: makeSlack };
   return async (to) => {
     const via = to?.via;
     if (!via) return surfaces[to?.surface];
+    const service = String(via).split(':')[0];
+    if (!Object.hasOwn(KINDS, service)) return undefined;
+    const kind = KINDS[service];
     // The place to answer names its owner, bot, app and generation: all four must still be the current ones.
     const { rows } = await db.query(
-      `SELECT a.bot_id, a.user_id, a.app_id, a.bot_user_id, a.version FROM bot_discord_apps a JOIN bots b ON b.id = a.bot_id
-       WHERE 'discord:' || a.app_id = $1 AND a.status = 'ok' AND b.deleted_at IS NULL AND a.bot_id::text = $2 AND a.user_id::text = $3 AND a.version = $4`,
+      `SELECT a.* FROM ${kind.table} a JOIN bots b ON b.id = a.bot_id
+       WHERE '${service}:' || a.app_id = $1 AND a.status = 'ok' AND b.deleted_at IS NULL AND a.bot_id::text = $2 AND a.user_id::text = $3 AND a.version = $4`,
       [via, String(to.botId), String(to.userId), Number(to.gen)]);
     const row = rows[0];
     if (!row) { if (made.has(via)) { delete surfaces[via]; made.delete(via); } return undefined; }
     if (surfaces[via] && made.get(via) === row.version) return surfaces[via];
-    const token = await vault?.get(tokenName({ userId: row.user_id, botId: row.bot_id, appId: row.app_id, gen: row.version })).catch(() => null);
-    if (!token) { delete surfaces[via]; made.delete(via); log('no token for a discord app', { bot: row.bot_id }); return undefined; }
-    surfaces[via] = make({
-      appId: row.app_id, botToken: token, log, fetch,
-      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence: appFence(db, { botId: row.bot_id, gen: row.version }) },
+    const secret = await vault?.get(kind.ref({ userId: row.user_id, botId: row.bot_id, appId: row.app_id, gen: row.version })).catch(() => null);
+    const options = secret ? kind.options(secret, row) : null;
+    if (!options) { delete surfaces[via]; made.delete(via); log(`no token for a ${service} app`, { bot: row.bot_id }); return undefined; }
+    surfaces[via] = makers[service]({
+      appId: row.app_id, ...options, log, fetch,
+      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence: appFence(db, { surface: service, botId: row.bot_id, gen: row.version }) },
     });
     made.set(via, row.version);
     return surfaces[via];

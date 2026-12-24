@@ -6,6 +6,7 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { tokenName } from '@archie/discord';
+import { ownTokenName } from '@archie/slack';
 import { FILE, ProjectionUnavailable, createPublisher, openProjection } from '../src/projection.js';
 
 const key = () => randomBytes(32).toString('base64');
@@ -176,4 +177,16 @@ test('a run whose record is gone does not make a new one quietly', async (t) => 
 test('the key must be 32 bytes', () => {
   assert.throws(() => openProjection({ dir: '/x', key: 'short' }), /32 bytes/);
   assert.throws(() => createPublisher({ dir: '/x', key: '', db: {}, vault: {} }), /32 bytes/);
+});
+
+test('the tokens of own Slack apps are in the same copy, under their own names', async (t) => {
+  const discord = { ...row(1), surface: 'discord' };
+  const slack = { ...row(1), surface: 'slack' };
+  const ref = ownTokenName({ userId: 'u1', botId: 'b1', appId: 'a1', gen: 1 });
+  const s = await setup(t, [discord], { [nameOf(discord)]: 'token-d', [ref]: 'token-s' });
+  await s.publisher.publish();
+  await assert.rejects(s.reader.get(ref), ProjectionUnavailable);
+  s.state.rows = [discord, slack];
+  await s.publisher.publish();
+  assert.deepEqual([await s.reader.get(nameOf(discord)), await s.reader.get(ref)], ['token-d', 'token-s']);
 });

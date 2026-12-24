@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.js",
     "./fake": "./src/fake-slack.js",
+    "./fake-socket": "./src/fake-socket.js",
     "./managed/persona": "./src/managed/persona.js",
     "./managed/manifest": "./src/managed/manifest.js",
     "./managed/icon": "./src/managed/icon.js",
@@ -14,6 +15,7 @@
   "dependencies": {
     "@archie/core": "0.0.0",
     "jpeg-js": "0.4.4",
-    "pngjs": "7.0.0"
+    "pngjs": "7.0.0",
+    "ws": "^8.23.2"
   }
 }

@@ -1,0 +1,128 @@
+// A bot with its own Slack app: its own tokens, live connection and messages (providers.js: addSlackApp), beside the shared archie.
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { after, before } from 'node:test';
+import { startWorld, until } from './app.js';
+import { missing, playIn, scenario, wording } from './pieces.js';
+
+const [SAM, KIM] = ['U1', 'U2'];
+const needs = ['G', 'SA'];
+const [DELETE, yes] = wording.deleteAccount;
+let w;
+let sam;
+let kim;
+let owl;
+
+playIn(() => w);
+before(async () => {
+  if (missing(needs).length) return;
+  w = await startWorld({ machines: 4, people: [`slack:${SAM}`, `slack:${KIM}`] });
+  sam = await w.signUp(SAM);
+  kim = await w.signUp(KIM);
+  await w.newBot(SAM, 'owl', 'Answer about owls');
+  await w.newBot(KIM, 'fox', 'Answer about foxes');
+}, { timeout: 180_000 });
+after(() => w?.close(), { timeout: 60_000 });
+
+const link = (browser, bot, app) => browser.try('/api/bots/slack-app', { bot, ...app.tokens });
+const code = (r) => (r.status === 200 ? 'ok' : r.body?.error ?? `HTTP ${r.status}`);
+const card = async (browser, name) => (await browser.state()).bots.find((b) => b.name === name);
+const connected = (app) => until(() => app.socket.connections() === 1, 'its connection to Slack', 60_000);
+const settle = (ms = 4000) => new Promise((r) => { setTimeout(r, ms); });
+const said = (app, channel, expected, from = 0) => until(() => app.slack.messages.slice(from).find((m) => m.channel === channel && expected.test(m.text)), () => `${expected} in ${channel}: ${JSON.stringify(app.slack.messages)}`, 60_000);
+const secrets = async () => (await w.db.query('SELECT ref FROM discord_secrets')).rows.length;
+/** True if any file under the world's folder holds this text. */
+const onDisk = (text) => {
+  const look = (dir) => readdirSync(dir, { withFileTypes: true }).some((e) => {
+    const f = `${dir}/${e.name}`;
+    if (e.isDirectory()) return look(f);
+    try { return e.isFile() && readFileSync(f).includes(text); } catch { return false; }
+  });
+  return look(w.base);
+};
+
+scenario('SA1 a bot gets its own Slack app: it answers its owner there, in its own name, and the shared archie goes on', { needs }, async () => {
+  const { url } = await sam.post('/api/bots/slack-app/link', { bot: 'owl' });
+  assert.equal(new URL(url).host, 'api.slack.com');
+  owl = await w.providers.addSlackApp('AOWL');
+  assert.equal(code(await sam.try('/api/bots/slack-app', { bot: 'owl', botToken: 'xoxb-made-up', appToken: owl.tokens.appToken })), 'slack_bad_bot_token');
+  assert.equal(await secrets(), 0, 'nothing is kept of a refused one');
+  assert.equal(code(await link(sam, 'owl', owl)), 'ok');
+  assert.deepEqual((await card(sam, 'owl')).slackApp.status, 'ok');
+  await connected(owl);
+  const shared = w.slack.messages.length;
+  owl.socket.deliver(owl.slack.dmFrom(SAM, 'what is your job'));
+  await said(owl, `D${SAM}`, /owls/);
+  owl.socket.deliver(owl.slack.mention(SAM, 'what is your job'));
+  const inChannel = await said(owl, 'C1', /owls/);
+  assert.ok(inChannel.thread, 'in a thread on the message');
+  assert.equal(w.slack.messages.length, shared, 'nothing went through the shared archie');
+  const had = owl.slack.messages.length;
+  await w.say(SAM, 'owl what is your job', /owls/);
+  assert.equal(owl.slack.messages.length, had, 'and the shared archie answers for itself');
+});
+
+scenario('SA2 nobody but the owner is heard, and nobody else can use the bot or the app', { needs }, async () => {
+  const had = owl.slack.messages.length;
+  owl.socket.deliver(owl.slack.dmFrom(KIM, 'what is your job'));
+  owl.socket.deliver(owl.slack.mention(KIM, 'what is your job'));
+  owl.socket.deliver(owl.slack.dmFrom('USTRANGER', 'what is your job'));
+  owl.socket.deliver(owl.slack.mention('USTRANGER', 'what is your job'));
+  await settle();
+  assert.equal(owl.slack.messages.length, had);
+  assert.equal(owl.socket.pending.size, 0, 'Slack need not send them again');
+  assert.ok(!(await w.db.query("SELECT 1 FROM identities WHERE external_user_id = 'USTRANGER'")).rows.length);
+  assert.equal(code(await link(kim, 'owl', await w.providers.addSlackApp('AKIM'))), 'no_such_bot');
+  assert.equal(code(await link(kim, 'fox', owl)), 'slack_app_taken');
+});
+
+scenario('SA3 the tokens are not on the page, in the log, in the database or readable on a disk', { needs }, async () => {
+  for (const token of Object.values(owl.tokens)) {
+    assert.ok(!JSON.stringify(await sam.state()).includes(token));
+    assert.ok(!w.log.includes(token));
+    assert.ok(!onDisk(token));
+    for (const table of ['bot_slack_apps', 'discord_secrets', 'bots', 'surface_events']) {
+      assert.ok(!(await w.db.query(`SELECT row_to_json(t)::text AS j FROM ${table} t`)).rows.some((r) => r.j.includes(token)), table);
+    }
+  }
+});
+
+scenario('SA4 revoked tokens: the card says so, the owner is told by the shared archie, and new tokens bring it back', { needs }, async () => {
+  const from = w.slack.messages.length;
+  owl.socket.errors['auth.test'] = owl.socket.errors['apps.connections.open'] = 'token_revoked';
+  owl.socket.cut();
+  await until(async () => (await card(sam, 'owl')).slackApp.status === 'broken', 'the card to say it is broken', 90_000);
+  await w.heard(`D${SAM}`, /owl stopped working/, { from });
+  owl = await w.providers.addSlackApp('AOWL2');
+  assert.equal(code(await link(sam, 'owl', owl)), 'ok');
+  assert.equal(await secrets(), 1, 'the old tokens are gone');
+  await connected(owl);
+  owl.socket.deliver(owl.slack.dmFrom(SAM, 'what is your job'));
+  await said(owl, `D${SAM}`, /owls/);
+});
+
+scenario('SA5 back to the shared archie: the connection ends and the tokens are deleted', { needs }, async () => {
+  assert.equal(code(await sam.try('/api/bots/slack-app/remove', { bot: 'owl' })), 'ok');
+  assert.ok(!('slackApp' in await card(sam, 'owl')));
+  assert.equal(await secrets(), 0);
+  await until(() => owl.socket.connections() === 0, 'its connection to end', 60_000);
+  await w.say(SAM, 'owl what is your job', /owls/);
+});
+
+scenario('SA6 deleting a bot, and deleting the account, take the Slack app with them', { needs }, async () => {
+  const one = await w.providers.addSlackApp('AOWL3');
+  assert.equal(code(await link(sam, 'owl', one)), 'ok');
+  await connected(one);
+  await w.command(SAM, 'delete owl yes');
+  await until(async () => !(await w.db.query("SELECT 1 FROM bot_slack_apps WHERE status <> 'disabled'")).rows.length, 'the app to be unlinked', 60_000);
+  await until(() => one.socket.connections() === 0, 'its connection to end', 60_000);
+  const two = await w.providers.addSlackApp('AFOX');
+  assert.equal(code(await link(kim, 'fox', two)), 'ok');
+  await connected(two);
+  const r = await kim.try(DELETE, yes((await kim.state()).chats));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  await until(async () => !(await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [KIM])).rows.length, 'the account to be gone', 180_000);
+  assert.ok(!(await w.db.query("SELECT 1 FROM bot_slack_apps WHERE app_id = 'AFOX'")).rows.length);
+  assert.ok(!(await w.db.query("SELECT 1 FROM discord_secrets WHERE ref LIKE '%AFOX%'")).rows.length);
+  await until(() => two.socket.connections() === 0, 'its connection to end', 60_000);
+});
