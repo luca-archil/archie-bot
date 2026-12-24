@@ -190,7 +190,7 @@ test('real claude, scripted tool calls: profile readable not writable, sibling d
     await assert.rejects(access(path.join(env.userDir, 'profile', 'bash.md')));
     for (const name of ['sibling Read', 'login Read', 'login link Read', 'login Bash']) blocked(name, RULE, HOOK);
     for (const name of ['sibling Bash', 'login Bash dodge', 'other process Bash']) blocked(name, RULE, HOOK, PATH);
-    blocked('other process Read', RULE, HOOK);
+    blocked('other process Read', RULE, HOOK, /names a device or process file/);
     assert.ok(!JSON.stringify(api.toolResults).includes('NEIGHBOUR-SECRET'));
     // The refusal names the planted file, and the file was there all along. (Where sandboxed Bash can't start, it
     // fails before reaching any file; the gate itself requires Bash, so there this always holds.)
