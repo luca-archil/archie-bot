@@ -112,7 +112,7 @@ test('own Slack app: others are heard in a channel once the owner lets them, and
   const [g, ...more] = await kept();
   assert.equal(more.length, 0);
   assert.deepEqual([g.guest, g.text, g.gen, g.guests_rev], ['UOTHER', 'hello', 1, 1]);
-  assert.deepEqual(g.reply_to, { surface: 'slack', workspaceId: 'T1', channelId: 'C1', threadId: '1.5', via: w.via, botId: w.bot.id, userId: w.user.id, gen: 1 });
+  assert.deepEqual(g.reply_to, { surface: 'slack', workspaceId: 'T1', channelId: 'C1', threadId: '1.5', via: w.via, react: { channelId: 'C1', messageId: w.slack.said.find((m) => m.text.endsWith('hello')).ts }, botId: w.bot.id, userId: w.user.id, gen: 1 });
   assert.deepEqual(w.heard.map((m) => m.text), ['mine'], 'nothing of theirs reaches the router');
   assert.equal(w.dms.length + w.slack.messages.length, 0);
   await switchOn(w, false);
