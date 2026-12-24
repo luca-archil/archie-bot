@@ -34,6 +34,7 @@ export const SECONDS = {
   // npm run test:e2e
   'test/e2e/story.test.js': 197,
   'test/e2e/discord-app.test.js': 105,
+  'test/e2e/slack-app.test.js': 75,
   'test/e2e/delete-account.test.js': 66,
   'test/e2e/persona.test.js': 49,
   'test/e2e/own-apps-off.test.js': 41,

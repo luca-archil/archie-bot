@@ -412,6 +412,21 @@ test('asking for a key without a refresh never signs in again, even when the tok
   assert.ok(w.tool.calls.length > calls);
 });
 
+test('two at once who find the token about to end renew it once, and both get the new one', async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, NOTES, back);
+  await w.signIn();
+  const row = async () => (await w.db.query('SELECT * FROM connections WHERE user_id = $1 AND name = $2', [w.sam.id, NOTES.name])).rows[0];
+  w.time += 46 * 60_000;
+  const [a, b] = [await row(), await row()];
+  const n = w.tool.n;
+  assert.deepEqual(await Promise.all([w.c.key(a), w.c.key(b)]), ['access-2', 'access-2']);
+  assert.equal(w.tool.n, n + 1);
+  assert.equal((await row()).status, 'active');
+  w.time += 46 * 60_000;
+  assert.equal(await w.c.key(await row()), 'access-3', 'and the next time it renews again');
+});
+
 test('taken off or signed out at any point of connecting: nothing is switched on and no key stays; what they had is only replaced by someone who may', async (t) => {
   for (const by of ['open', 'claim']) {
     for (let n = 1; ; n++) {
@@ -450,4 +465,21 @@ test('taken off or signed out at any point of connecting: nothing is switched on
       assert.ok(n < 20);
     }
   }
+});
+
+test('at the relay a sandbox gets its address, never a key or a tool\'s own; only for the tools it is on for, and none without an address', async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, KEYED, back);
+  await w.c.add(w.sam.id, { name: 'linear', url: 'https://mcp.linear.app/mcp', key: 'linear-key-of-sam' }, back);
+  for (const n of ['keyed', 'linear']) await w.c.allow(w.sam.id, n, 'scout', true);
+  const at = (relay) => createConnections({ db: w.db, vault: { get: async () => { throw new Error('a key was read'); } }, open: async () => true, relay }).forSandbox(w.sam.id);
+  const on = await at({ url: 'https://archie.test/relay/v1' });
+  assert.equal(on.relay, true);
+  assert.deepEqual(on.rules, [{ host: 'archie.test', headers: null }]);
+  const linear = (await w.db.query("SELECT id FROM connections WHERE name = 'linear'")).rows[0].id;
+  assert.deepEqual(Object.values(on.bots).flat(), [{ name: 'linear', url: 'https://archie.test/relay/v1', connectionId: linear }]);
+  assert.ok(JSON.stringify(on.failed).includes('keyed'));
+  const none = await at({ url: null });
+  assert.deepEqual([none.rules, Object.values(none.bots).flat()], [[], []]);
+  assert.ok(['keyed', 'linear'].every((n) => JSON.stringify(none.failed).includes(n)));
 });

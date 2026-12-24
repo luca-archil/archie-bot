@@ -283,6 +283,20 @@ A bot can have its own Discord application, which **answers its owner only** unl
 - **One changed secret** (`deploy/secrets-file.js`). Archil only replaces a whole environment and never returns it, so a secret changed later goes into a file on the data disk, sealed with a public key made from ARCHIE_VAULT_KEY: the operator can add a value but open none. The start command names the file's sha256 and the launcher uses exactly that file or does not start, so web and worker, which can write to the disk, can stop a start but not choose a value. What can already read ARCHIE_VAULT_KEY (web and worker) could open the file too.
 - **Backups.** The Discord vault is not in them. After a loss each app is reattached (paste its token again); stale database bindings stay inactive until verified.
 
+### A bot's own Slack app (`bot_slack_apps`, migration 0032)
+
+The same as a bot's own Discord app, and built on it: one row per bot, a generation per save, the same fence before every request and every message taken in, the same vault, secret names on record (`discord_secrets`), sweep, gateway copy and setting (`ARCHIE_OWN_APPS`). It answers its owner only. What is different:
+
+- **Making it.** `POST /api/bots/slack-app/link` gives a link to Slack with the app's manifest filled in (name, scopes, events, Socket Mode). The person installs it and pastes two tokens. They are checked with Slack before anything is kept: both have to be from one app, with the scopes archie needs, in a workspace where the owner is known to archie, and not the shared app's.
+- **One secret.** Both tokens are sealed as one secret, `slack/<user>/<bot>/<app>/<generation>`. The worker uses only the bot token, but it holds the vault's key, so it could read the app token too, as it can the Discord ones: a taken-over worker could listen as the app. Keeping them apart takes a key of its own and isn't done yet.
+- **Socket Mode.** The gateway opens the connection to Slack (`packages/slack/src/live.js`, `apps/gateway/src/own-slack-apps.js`), so an own app needs no public address and no signing secret. An event is given back to Slack only once it is stored or refused.
+- **Rights.** No program writes the table. Saves, unlinks and the broken mark go through routines (`packages/db/src/slack-apps.js`); `slack_unlinks` counts unlinks, so a save that began before one can't finish after it.
+- **Channels only when switched on** (`bot_slack_apps.channels`, migration 0033). The manifest asks for nothing in channels; an owner who wants it adds `app_mentions:read` and `app_mention` in Slack. That alone decides nothing: the gateway drops anything that isn't a direct message until the bot's owner turns the switch on on archie's page, and asks the database at every mention. Another app, another workspace or an unlink turns it off. Still only the owner is heard. Turning it off doesn't take back a mention that was already taken in, but such a run no longer reads the channel, and Claude gets nothing already read: the worker asks the switch too, before each request for earlier messages, after the answer, and right before Claude starts.
+- **Few messages of its own.** Nothing is sent because tokens stopped working: the card says it. The only person the app may open a direct message with is its owner, for a sign-in link they need.
+- **Before every request** the fence, the caller's claim and the fence again are asked, in that order. The last answer has to come within a second, or both are asked again; so what ends in that last second may still let one request out.
+- **Before Claude starts**, the worker asks the fence of an own app (Slack or Discord) once more, so nothing is started for one that was unlinked while the machine woke.
+- **Not there yet.** Others can't be let in, and it doesn't join in on its own.
+
 ## MVP (concrete)
 
 1. **Sign up from Slack or Discord**: install the Slack app to a workspace / add the Discord bot to a server, or DM

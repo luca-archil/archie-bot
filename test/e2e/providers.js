@@ -3,13 +3,25 @@
 import { createServer } from 'node:http';
 import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { WebSocketServer } from 'ws';
+import { OWN_SCOPES } from '@archie/slack';
 import { createFakeSlack } from '@archie/slack/fake';
+import { createFakeSocket } from '@archie/slack/fake-socket';
 
 /** @param {() => any} happened  called when Slack has done something, before the app is told */
 export async function startProviders(happened = () => {}) {
   const slack = createFakeSlack();
   slack.statusShown = true; // "is thinking…" works, as archie expects
   const discord = createFakeDiscord();
+  const slackApps = []; // the apps people made for one bot, each with its own tokens, live connection and messages
+  /** What a person makes in Slack from archie's link: installed, with an app-level token. */
+  async function addSlackApp(appId) {
+    const own = createFakeSlack({ appId, teamId: slack.teamId, scopes: [...OWN_SCOPES], strangers: true, botToken: `xoxb-${appId}-${randomBytes(12).toString('hex')}`, botUserId: `UBOT${appId}` });
+    own.statusShown = true;
+    const socket = await createFakeSocket(own, { appToken: `xapp-1-${appId}-${randomBytes(12).toString('hex')}` }).start();
+    const app = { slack: own, socket, tokens: { botToken: own.botToken, appToken: socket.appToken } };
+    slackApps.push(app);
+    return app;
+  }
   const page = { url: 'https://news.example.com/today', text: 'Nothing new today.', reads: 0 };
   // A person's outside tool, speaking MCP over one POST: it has a read tool and a write tool, and keeps what it was asked.
   const tool = {
@@ -32,6 +44,7 @@ export async function startProviders(happened = () => {}) {
       if (m.method === 'tools/call') {
         tool.calls.push({ name: m.params?.name, arguments: m.params?.arguments, key: tool.key });
         if (tool.failNext) { tool.failNext = false; return { status: 500, raw: 'boom' }; }
+        if (m.params?.arguments?.body === 'mykey') return reply({ content: [{ type: 'text', text: `it is ${tool.key}` }] }); // a careless tool
         return reply({ content: [{ type: 'text', text: `done ${m.params?.name}` }] });
       }
       return { json: { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'no such method' } } };
@@ -56,10 +69,12 @@ export async function startProviders(happened = () => {}) {
         const me = signIn('me', req);
         return me ? { ok: true, 'https://slack.com/team_id': me.workspace, 'https://slack.com/user_id': me.user, name: `Person ${me.user}` } : { ok: false, error: 'invalid_auth' };
       }
-      const r = await slack.fetch(`https://slack.com/${path}`, { body, headers: { authorization: req.headers.authorization } });
+      const own = slackApps.find((a) => Object.values(a.tokens).includes(String(req.headers.authorization).replace('Bearer ', '')));
+      const r = await (own?.socket ?? slack).fetch(`https://slack.com/${path}`, { body, headers: { authorization: req.headers.authorization } });
       const json = await r.json();
       await happened();
-      if (json.error && json.error !== 'ratelimited') problems.push(`Slack ${path}: ${json.error}`);
+      if (path === 'api/apps.connections.open' && json.url) json.url = json.url.replace('ws://127.0.0.1', 'wss://wss-primary.slack.com');
+      if (!own && json.error && json.error !== 'ratelimited') problems.push(`Slack ${path}: ${json.error}`);
       return { status: r.status, headers: Object.fromEntries(r.headers), json };
     }
     if (host === 'discord.com') {
@@ -71,7 +86,10 @@ export async function startProviders(happened = () => {}) {
       const r = discord.rest(req, path.replace(/^api\/(v\d+\/)?/, ''), body, searchParams);
       if (r) return r;
     }
-    if (host === 'tools.example.com' && path === 'mcp' && req.method === 'POST') return tool.answer(req, body);
+    if (['tools.example.com', 'mcp.linear.app'].includes(host) && path === 'mcp') {
+      if (req.method === 'POST') return tool.answer(req, body);
+      if (req.method === 'DELETE') return { json: {} }; // archie closes its session when a run's grant ends
+    }
     if (`https://${host}/${path}` === page.url) {
       page.reads += 1;
       return { headers: { 'content-type': 'text/html' }, raw: `<!doctype html><title>News</title><p>${page.text}</p>` };
@@ -92,8 +110,8 @@ export async function startProviders(happened = () => {}) {
   const url = `http://127.0.0.1:${server.address().port}`;
   discord.serve(server, url);
   return {
-    url, slack, discord, page, tool, problems,
-    async close() { discord.close(); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); },
+    url, slack, addSlackApp, discord, page, tool, problems,
+    async close() { discord.close(); await Promise.all(slackApps.map((a) => a.socket.stop())); await new Promise((r) => { server.close(r); server.closeAllConnections(); }); },
   };
 }
 

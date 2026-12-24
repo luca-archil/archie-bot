@@ -33,6 +33,25 @@ export const setup = {
     await discordApps.permit(user.id, { id, version }, permission, on === true);
     return { ok: true };
   },
+  // The bot's own Slack app: a filled-in link to make it, then its two tokens. Only the app's name comes back.
+  'POST /api/bots/slack-app/link': async (user, { bot }, { slackApps }) => {
+    if (!slackApps) throw new Refused('slack_off');
+    return { ok: true, url: await slackApps.link(user.id, bot) };
+  },
+  'POST /api/bots/slack-app': async (user, { bot, botToken, appToken }, { slackApps, claim }) => {
+    if (!slackApps) throw new Refused('slack_off');
+    return { ok: true, ...await slackApps.set(user.id, bot, { botToken, appToken }, { claim }) };
+  },
+  'POST /api/bots/slack-app/remove': async (user, { bot }, { slackApps }) => {
+    if (!slackApps) throw new Refused('slack_off');
+    await slackApps.remove(user.id, bot);
+    return { ok: true };
+  },
+  'POST /api/bots/slack-app/permission': async (user, { id, version, permission, on }, { slackApps }) => {
+    if (!slackApps) throw new Refused('slack_off');
+    await slackApps.permit(user.id, { id, version }, permission, on === true);
+    return { ok: true };
+  },
   // The picture comes as base64 of the file; what is kept is a 512x512 PNG made from it.
   'POST /api/bots/avatar': async (user, { bot, image }, { onboarding, claim }) => {
     if (typeof image !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) throw new Refused('bad_image');

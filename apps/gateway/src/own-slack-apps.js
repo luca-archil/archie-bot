@@ -1,0 +1,105 @@
+// Bots with their own Slack app: one live connection each (Socket Mode), started and stopped as tokens are added, changed or removed,
+// without restarting the gateway. Like own-apps.js for Discord, with less to do: only the owner is heard, Slack lets nobody set an app's
+// name or picture, and a connection has nothing to resume. Each app's surface is put in `surfaces` under slack:<app id>.
+import { dbError } from '@archie/db';
+import { createSlack, ownTokenName, unpackTokens } from '@archie/slack';
+import { appChannels, appFence } from '@archie/web';
+import { listener } from './server.js';
+
+const WAIT_MS = 5_000; // before an app whose token copy is not there yet is tried again
+const BACKOFF_MS = [5_000, 30_000, 120_000, 600_000]; // before an app that would not start is tried again
+const MAX_APPS = 200; // at most this many connections from one gateway
+
+/**
+ * @param {object} o
+ * @param {object} o.db
+ * @param {{ get: (name: string) => Promise<string|null> }|null} o.vault   the vault for own apps, read only
+ * @param {Record<string, object>} o.surfaces   shared with the router: apps are added and removed here
+ * @param {(incoming: object) => Promise<object>} o.route
+ * @param {(event: string, fields?: object) => void} o.log
+ * @param {typeof createSlack} [o.make]
+ * @returns {{ tick: () => Promise<void>, stop: () => Promise<void> }}   tick: look now; stop: close everything and stop looking
+ */
+export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 15_000, make = createSlack, now = Date.now, fetch, live = {} }) {
+  const running = new Map(); // bot id -> { version, appId, fence, surface, stop }
+  const failed = new Map(); // bot id -> { n, at }: apps that would not start, so they are not tried at every look
+  const hear = listener(route, log);
+  let timer = null;
+  let ticking = null;
+  let closed = false;
+
+  /** Who the owner is in the workspace the app is in. */
+  const ownerThere = async (row) => (await db.query("SELECT external_user_id FROM identities WHERE user_id = $1 AND surface = 'slack' AND workspace_id = $2 ORDER BY created_at", [row.user_id, row.team_id])).rows.map((r) => r.external_user_id);
+  const isOwner = async (row, externalUserId) => (await ownerThere(row)).includes(externalUserId);
+
+  /** A token stopped working. The bot's card on the page says so; nobody is written to. */
+  async function broken(row) {
+    await db.query('SELECT slack_app_mark_broken($1, $2) AS user_id', [row.bot_id, row.version]);
+    log('slack app tokens no longer work', { bot: row.bot_id });
+    if (running.get(row.bot_id)?.version === row.version) await close(row.bot_id);
+  }
+  async function close(botId) {
+    const one = running.get(botId);
+    if (!one) return;
+    running.delete(botId);
+    if (surfaces[`slack:${one.appId}`] === one.surface) delete surfaces[`slack:${one.appId}`];
+    await one.stop().catch(() => {});
+  }
+  /** Only the owner is heard. Anybody else is dropped with no answer at all, and so is anything for an installation that is over. */
+  const gate = (row, entry) => async (m) => {
+    if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
+    try { await entry.fence(); } catch (err) { if (err.fenced) return null; throw err; } // not known: Slack sends it again
+    return await isOwner(row, m.externalUserId) ? hear(m) : null;
+  };
+  async function open(row) {
+    if (running.size >= MAX_APPS) { log('too many slack apps', {}); return; }
+    // A copy that is not there, too old or without this app yet is not "no token": the app is tried again later, never marked broken.
+    const secret = await vault?.get(ownTokenName({ userId: row.user_id, botId: row.bot_id, appId: row.app_id, gen: row.version })).catch((error) => { if (error?.name === 'ProjectionUnavailable') throw error; return null; });
+    const tokens = secret && unpackTokens(secret);
+    if (!tokens) return broken(row);
+    const fence = appFence(db, { surface: 'slack', botId: row.bot_id, gen: row.version });
+    const entry = { version: row.version, appId: row.app_id, fence, stop: async () => {} };
+    running.set(row.bot_id, entry);
+    const surface = make({
+      appId: row.app_id, teamId: row.team_id, ...tokens, log, fetch,
+      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: (externalUserId) => isOwner(row, externalUserId), channels: appChannels(db, { botId: row.bot_id, gen: row.version }) },
+      // A close of an older connection must not touch the new one. Fenced: it was changed or removed here, not by Slack; the next look closes it.
+      live: { ...live, onHopeless: (why) => { if (why !== 'fenced' && running.get(row.bot_id) === entry) broken(row).catch((err) => log('could not mark it broken', dbError(err))); } },
+    });
+    surfaces[`slack:${row.app_id}`] = surface;
+    entry.surface = surface;
+    entry.stop = await surface.listen(gate(row, entry));
+    log('slack app connected', { bot: row.bot_id });
+  }
+
+  async function look() {
+    const { rows } = await db.query(`SELECT a.bot_id, a.user_id, a.app_id, a.team_id, a.bot_user_id, a.version, b.name
+      FROM bot_slack_apps a JOIN bots b ON b.id = a.bot_id WHERE a.status = 'ok' AND b.deleted_at IS NULL`);
+    const current = new Map(rows.map((r) => [r.bot_id, r]));
+    for (const [botId, one] of [...running]) if (current.get(botId)?.version !== one.version) await close(botId);
+    for (const row of current.values()) {
+      if (closed) return;
+      if (running.has(row.bot_id) || (failed.get(row.bot_id)?.at ?? 0) > now()) continue;
+      await open(row).then(() => failed.delete(row.bot_id), async (err) => {
+        // Waiting for the copy of the tokens (web not up yet, a copy out of date) is tried again soon and never counts towards the long waits.
+        const waiting = err?.name === 'ProjectionUnavailable';
+        const n = waiting ? 0 : (failed.get(row.bot_id)?.n ?? 0) + 1;
+        failed.set(row.bot_id, { n, at: now() + (waiting ? WAIT_MS : BACKOFF_MS[Math.min(n - 1, BACKOFF_MS.length - 1)]) });
+        log('could not start a slack app', { bot: row.bot_id, ...dbError(err) });
+        await close(row.bot_id);
+      });
+    }
+  }
+  const tick = () => (ticking ??= look().catch((err) => log('looking for slack apps failed', dbError(err))).finally(() => { ticking = null; }));
+  const loop = () => { timer = setTimeout(async () => { await tick(); if (!closed) loop(); }, pollMs); timer.unref?.(); };
+  loop();
+  return {
+    tick,
+    async stop() {
+      closed = true;
+      clearTimeout(timer);
+      await ticking;
+      await Promise.allSettled([...running.keys()].map((id) => close(id)));
+    },
+  };
+}

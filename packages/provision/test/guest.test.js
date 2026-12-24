@@ -240,6 +240,7 @@ test('joining in unasked: its own rules and the channel as JSON, the same call w
   assert.ok(!JSON.stringify(argv).includes('.claude.json'), 'in no argument');
   assert.deepEqual([after('--tools'), after('--setting-sources'), after('--max-turns')], ['', '', '1']);
   assert.match(after('--system-prompt'), /nobody asked you anything[^]*stay quiet[^]*# You are Scout/);
+  assert.match(after('--system-prompt'), /Join in when somebody asks the room something, or when the group is just chatting[^]*Stay quiet about private matters, in arguments, and when a message is meant for one particular person/);
   for (const reply of ['PASS', ' **PASS**.', 'PASS: they are only chatting', 'Nothing to add here. PASS']) {
     const quiet = await setup({ onRun: async () => ({ stdout: ANSWER.replace(' hi there ', reply) }) });
     assert.deepEqual(await quiet.ask({ chat }), { ok: false, reason: 'quiet' }, reply);

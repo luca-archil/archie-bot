@@ -23,8 +23,18 @@ export const IMAGES_WITHOUT_CONTEXT = Object.freeze([
 ]);
 
 /**
+ * The approved images from before tools could go through the relay: their mount-tools takes no grant, and their mcpfs gives
+ * up on a call after 5 seconds, long before a person can answer. With the relay on, bots on these have no tools. The list
+ * is complete: every image built since can do both.
+ */
+export const IMAGES_WITHOUT_RELAY = Object.freeze([
+  '32513215304fed2f1ea4855605c22db5e168cce81df4c6a467e6a96e7ca9de6c',
+  ...IMAGES_WITHOUT_CONTEXT,
+]);
+
+/**
  * Write the build context into a new temp folder: the runner workspaces (with runtime-cc's tests, which the
- * gate runs and the repro's fake claude uses), a package.json naming them, and bin/ (fake-claude, run-group, mount-tools, archie).
+ * gate runs and the repro's fake claude uses), a package.json naming them, and bin/ (fake-claude, run-group, mount-tools, check-tools, archie).
  * @returns {Promise<string>} the folder; the caller removes it
  */
 export async function writeBuildContext(repoRoot = REPO_ROOT, { runId } = {}) {
@@ -38,7 +48,7 @@ export async function writeBuildContext(repoRoot = REPO_ROOT, { runId } = {}) {
     name: 'archie-sandbox', private: true, type: 'module', engines: root.engines, workspaces: [...RUNNER_WORKSPACES],
   }, null, 2) + '\n');
   await mkdir(path.join(dir, 'bin'));
-  for (const f of ['fake-claude', 'run-group', 'mount-tools', 'archie']) await cp(path.join(repoRoot, SANDBOX, f), path.join(dir, 'bin', f));
+  for (const f of ['fake-claude', 'run-group', 'mount-tools', 'check-tools', 'archie']) await cp(path.join(repoRoot, SANDBOX, f), path.join(dir, 'bin', f));
   if (runId) await writeFile(path.join(dir, 'archie-run'), `${runId}\n`);
   return dir;
 }

@@ -9,6 +9,7 @@
 //                 [--own-api-key PLACEHOLDER]   the user's own API key is added at egress; this stands in for it
 //                 [--tools-dir DIR]    this bot's outside tools, mounted by sandbox/mount-tools
 //                 [--tools-down a,b]   the ones of them that don't work now
+//                 [--tools-ask]        each call to one waits for the person's OK
 //                 [--local-folders]   plain folders instead of mounted disks (local dev only)
 import { parseArgs } from 'node:util';
 import { runClaudeCode } from '../src/index.js';
@@ -27,6 +28,7 @@ const { values } = parseArgs({
     'own-api-key': { type: 'string' },
     'tools-dir': { type: 'string' },
     'tools-down': { type: 'string', default: '' },
+    'tools-ask': { type: 'boolean', default: false },
     'local-folders': { type: 'boolean', default: false },
   },
 });
@@ -43,6 +45,7 @@ try {
     homeDir: values['home-dir'],
     toolsDir: values['tools-dir'] ?? null,
     toolsDown: values['tools-down'].split(',').filter(Boolean),
+    toolsAsk: values['tools-ask'],
     event: JSON.parse(values.event),
     runId: values['run-id'],
     resumeSessionId: values.resume ?? null,

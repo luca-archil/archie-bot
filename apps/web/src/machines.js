@@ -2,10 +2,12 @@
 import { allowList, ownAppsOn } from '@archie/core';
 import { approveHook, createApprovals, createConnections, createGrants, createRelay, IN_DATABASE } from '@archie/connectors';
 import { inspectToken } from '@archie/discord';
+import { inspectTokens } from '@archie/slack';
 import { createArchilApi, createPgLocks, createPgRoom, createPgStore, createProvisioner } from '@archie/provision';
 import { isInvited } from './access.js';
 import { createDiscordApps } from './discord-apps.js';
 import { claudeKeyFrom, createOnboarding } from './onboarding.js';
+import { createSlackApps } from './slack-apps.js';
 import { openVault } from './vault.js';
 
 // Set by the launcher when the programs run as separate users: the group that may read each vault file.
@@ -19,7 +21,13 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   const vault = env.ARCHIE_VAULT_KEY && env.ARCHIE_VAULT_FILE ? openVault({ file: env.ARCHIE_VAULT_FILE, key: env.ARCHIE_VAULT_KEY, group: groupOf(env.ARCHIE_VAULT_GROUP) }) : null;
   const { region, imageId, gatePassedImageId, maxMachines } = config.archil;
   const toolsAllowed = people?.toolsAllowed ?? allowList(config.toolsPeople);
-  const connections = createConnections({ db, vault, open: (user, tx = db) => isInvited(tx, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
+  // With the relay on, tools are reached only through it, by everyone and at once: no key and no tool's address goes to a sandbox. Its address
+  // must be archie's own https one (or this computer, for the tests: a real sandbox's mount-tools takes only https); without that, bots have no
+  // tools at all rather than their keys.
+  const relayOn = env.ARCHIE_RELAY === 'on';
+  const relayUrl = relayOn && /^(https:\/\/|http:\/\/127\.0\.0\.1:)/.test(config.web.origin ?? '') ? new URL('/relay/v1', config.web.origin).href : null;
+  if (relayOn && !relayUrl) log('ARCHIE_RELAY is on without an https address for the web app: connected tools are off');
+  const connections = createConnections({ db, vault, relay: relayOn ? { url: relayUrl } : null, open: (user, tx = db) => isInvited(tx, user, toolsAllowed), reserved: config.web.origin ? [new URL(config.web.origin).hostname] : [], apply: (user) => {
     if (!provisioner) throw new Error('machines are off');
     return provisioner.applyTools(user);
   } });
@@ -28,7 +36,9 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   // Discord tokens have their own key and file. Only the web process writes there; the gateway and worker are given less.
   const discordVault = env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY, group: groupOf(env.ARCHIE_DISCORD_GROUP) }) : null;
   const discordApps = createDiscordApps({ db, vault: discordVault, attach: ownAppsOn(env), inspect: inspectToken, reserved: { appIds: config.discord.appId ? [String(config.discord.appId)] : [] }, log });
-  // The tool relay: a run reaches a tool only through it. Grants are made by the provisioner (a later step); until then nothing passes and the route is off (ARCHIE_RELAY=on, set at the cut-over).
+  // Slack ones are in the same vault, under names of their own.
+  const slackApps = createSlackApps({ db, vault: discordVault, attach: ownAppsOn(env), inspect: inspectTokens, reserved: { appIds: config.slack.appId ? [config.slack.appId] : [] }, sweep: discordApps.sweep, log });
+  // The tool relay: a run reaches a tool only through it. The worker makes the grants, one per run and tool, as it starts the run. Off until the cut-over (ARCHIE_RELAY=on).
   // A grant is only good for someone still on both lists: the people archie serves, and the people who may connect tools.
   const generalAllowed = people?.allowed ?? allowList(config.allowed);
   const eligible = async (user) => await isInvited(db, user, generalAllowed) && await isInvited(db, user, toolsAllowed);
@@ -36,8 +46,8 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   const grants = createGrants({ db, eligible, lists });
   // Nothing is waiting after a restart: what was pending or approved but unused ends, and presses on those cards fail closed.
   const approvals = createApprovals({ db, eligible, lists }); // the last gate before a call is sent asks again
-  const relay = vault && env.ARCHIE_RELAY === 'on' ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), log }) : null;
+  const relay = vault && relayOn ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), log }) : null;
   // Only the process that serves the relay ends what was waiting on it: the worker starting again must not end approvals the web process is still holding.
   if (relay && serves) await approvals.endAll();
-  return { vault, discordVault, provisioner, connections, discordApps, grants, relay, onboarding: createOnboarding({ db, provisioner, vault, log }) };
+  return { vault, discordVault, provisioner, connections, discordApps, slackApps, grants, relay, onboarding: createOnboarding({ db, provisioner, vault, log }) };
 }

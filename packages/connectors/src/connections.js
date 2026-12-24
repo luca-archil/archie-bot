@@ -6,6 +6,8 @@ import { safeFetch } from './safe-fetch.js';
 import { createSignIn } from './sign-in.js';
 
 export const MAX_TOOLS = 8;
+/** The tools a bot may use through the relay so far, by address. The others are off while the relay is on: their keys never go to a sandbox then. */
+export const RELAY_HOSTS = Object.freeze(['mcp.linear.app']);
 const PENDING_MS = 10 * 60_000;
 // A run lasts up to 10 minutes; its token should outlive it.
 const FRESH_MS = 15 * 60_000;
@@ -17,8 +19,10 @@ const FRESH_MS = 15 * 60_000;
  * @param {string[]} [o.reserved]  names no tool may have, next to the built-in ones (archie's own)
  * @param {(userId: string, tx?: { query: Function }) => Promise<boolean>} [o.open]  who may have tools; without it, nobody. tx: asked in that transaction, so the answer holds until it ends
  * @param {(userId: string) => Promise<void>} [o.apply]  put what's connected now into the person's sandbox
+ * @param {{ url: string|null, hosts?: readonly string[] }|null} [o.relay]  archie's own address for tools (the relay; url null: it has none, and no tool works). With it no key and no tool's
+ *   address ever goes to a sandbox: a bot reaches a tool only through that address, with a grant for its run
  */
-export function createConnections({ db, vault, reserved = [], fetch = safeFetch, now = Date.now, apply = async () => {}, open = async () => false }) {
+export function createConnections({ db, vault, reserved = [], fetch = safeFetch, now = Date.now, apply = async () => {}, open = async () => false, relay = null }) {
   const signIn = createSignIn({ fetch, now });
   const pending = new Map(); // state -> a sign-in under way. Lost on a restart: they start again.
 
@@ -103,8 +107,18 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     allowed: async () => { await may?.(); return (await db.query('SELECT 1 FROM connection_secrets WHERE ref = $1 AND NOT closed', [ref])).rows.length > 0; },
   });
 
+  const renewing = new Map(); // secret_ref -> the renewal under way: a sign-in service may take a refresh token only once
   /** A token that lasts the coming run, or null if the person has to sign in again. */
-  async function access(row, refresh = true) {
+  function access(row, refresh = true) {
+    if (!refresh) return stored(row, false);
+    let p = renewing.get(row.secret_ref);
+    if (!p) {
+      p = stored(row, true).finally(() => renewing.delete(row.secret_ref));
+      renewing.set(row.secret_ref, p);
+    }
+    return p;
+  }
+  async function stored(row, refresh) {
     const sealed = await vault?.get(row.secret_ref);
     if (!sealed) return null;
     const secret = JSON.parse(sealed);
@@ -208,17 +222,23 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
      * For the provisioner, while it holds the person's lock: the network rules and what to mount for each bot, with
      * tokens that last a run. Only tools some bot may use.
      * @returns {Promise<{ rules: { host: string, headers: Record<string, string>|null }[], bots: Record<string, { name: string, url: string }[]>,
-     *   failed: Record<string, string[]>, gone: string[], taken: string[][], any: boolean }>}  any: they have tools, used or not. failed: tools of a bot that need the person; gone, taken: for settled()
+     *   failed: Record<string, string[]>, gone: string[], taken: string[][], any: boolean, relay: boolean }>}  relay: the tools are at the relay and need a grant (bots then also has each connectionId). any: they have tools, used or not. failed: tools of a bot that need the person; gone, taken: for settled()
      */
     async forSandbox(userId) {
       const { rows } = await db.query(`SELECT c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.status, c.expires_at, c.taken_off_at::text AS taken,
           array(SELECT b.id::text FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id) AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
-      const out = { any: rows.length > 0, rules: [], bots: {}, failed: {}, gone: rows.filter((r) => r.status === 'revoked').map((r) => r.id), taken: rows.filter((r) => r.taken).map((r) => [r.id, r.taken]) };
+      const out = { any: rows.length > 0, ...(relay ? { relay: true } : {}), rules: [], bots: {}, failed: {}, gone: rows.filter((r) => r.status === 'revoked').map((r) => r.id), taken: rows.filter((r) => r.taken).map((r) => [r.id, r.taken]) };
       if (rows.length && !await open(userId)) return out; // no keys, no tools; what's there is taken away
       for (const r of rows) {
         if (r.status === 'revoked' || !r.bots.length) continue;
         toolUrl(r.url, { reserved }); // once more: the rules decide where a key can go
+        if (relay) { // no key is even read here
+          const ok = relay.url && r.status === 'active' && (relay.hosts ?? RELAY_HOSTS).includes(r.host);
+          for (const b of r.bots) ((ok ? out.bots : out.failed)[b] ??= []).push(ok ? { name: r.name, url: relay.url, connectionId: r.id } : r.name);
+          if (ok && !out.rules.length) out.rules.push({ host: new URL(relay.url).hostname, headers: null });
+          continue;
+        }
         // A key the vault can't give back (damaged entry, wrong key, unreadable file) is that one tool failing for its
         // bots, which then see it as needing the person. It never fails the setup of the person's other tools or bots.
         const token = r.status === 'active' && r.auth !== 'none' ? await access(r).catch((err) => {
