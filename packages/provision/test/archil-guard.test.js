@@ -8,7 +8,7 @@ import { appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createArchilApi, createProvisioner, createMemoryStore, fileWriteCommand, namesFor, GUEST, RUN_USER, DEFAULT_NETWORK } from '../src/index.js';
+import { createArchilApi, createProvisioner, createMemoryStore, fileWriteCommand, namesFor, GUEST, RUN_USER, DEFAULT_NETWORK, opensOnly, withOldTool } from '../src/index.js';
 import { causeOf, fileInArchive, imageSource, inventory, startGuard } from '../scripts/lib/archil-guard.mjs';
 import { claimRun, cleanupRun, compare, loadRun, planNames, startJournal } from '../scripts/shared-account.mjs';
 import { startFakeArchil } from './fake-archil-http.mjs';
@@ -360,6 +360,23 @@ test('guard: the upload carries the headers Archil asked for; a failed one is re
     assert.doesNotMatch(await readFile(b.journalFile, 'utf8') + err.message, /secret/);
     if (answer === 'hang-up') assert.deepEqual(b.journal.entries.filter((e) => e.op === 'error').map((e) => [e.method, e.path]), [['PUT', '/upload']]);
   }
+});
+
+test('guard: the network policy of its own sandbox may be read, and become the production one with or without the made-up tool, nothing else', async (t) => {
+  const w = await world(t);
+  const { id } = await w.api.createDisk({ name: w.names.disks[0] });
+  const s = await w.api.createSandbox({ name: w.names.sandboxes[0], imageId: (await w.image()).imageId, network: DEFAULT_NETWORK, mounts: [{ diskId: id, path: '/x' }] });
+  const key = randomUUID();
+  await w.api.updateNetwork(s.id, withOldTool(DEFAULT_NETWORK, key));
+  assert.equal(opensOnly(DEFAULT_NETWORK, await w.api.getNetwork(s.id)), false);
+  await w.api.updateNetwork(s.id, DEFAULT_NETWORK);
+  assert.ok(opensOnly(DEFAULT_NETWORK, await w.api.getNetwork(s.id)));
+  const n = w.writes().length;
+  const at = `/api/sandboxes/${s.id}/network`;
+  const old = withOldTool(DEFAULT_NETWORK, key);
+  for (const body of [{}, { egress: { default: 'allow' } }, withOldTool(DEFAULT_NETWORK, 'a-real-key'), withOldTool(old, key), { ...old, more: 1 }, { egress: { ...DEFAULT_NETWORK.egress, allow: [...DEFAULT_NETWORK.egress.allow, 'b.dev'] } }]) assert.equal((await raw(w.guard, 'PUT', at, body)).status, 403, JSON.stringify(body));
+  for (const [method, p, body] of [['PUT', `${at}?x=1`, DEFAULT_NETWORK], ['PUT', `/api/sandboxes/${w.theirs.id}/network`, DEFAULT_NETWORK], ['GET', `/api/sandboxes/${w.theirs.id}/network`]]) assert.equal((await raw(w.guard, method, p, body)).status, 403, `${method} ${p}`);
+  assert.deepEqual(w.writes().slice(n), []);
 });
 
 test("guard: the HTTP library the SDK brings in doesn't resend a write that failed", async (t) => {

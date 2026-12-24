@@ -510,7 +510,7 @@ for (const state of ['running', 'paused', 'stopped']) {
     if (state === 'stopped') await w.api.stopSandbox(w.sandbox);
     assert.equal(w.status(), state);
     w.from = w.api.calls.length;
-    assert.deepEqual(await w.prov.clearTools(w.user), { sandbox: 'cleared', unrecorded: 0 });
+    assert.equal(await w.prov.clearTools(w.user), 'cleared');
     assert.deepEqual([w.rules(), w.mounts, w.status()], [[], [], 'stopped']);
     assert.ok(!/key-of-sam|key-two/.test(w.net().replaceAll('claude-key-of-sam', '')), 'no key of a tool');
     assert.ok(w.net().includes('claude-key-of-sam'), "the person's own Claude key stays");
@@ -519,9 +519,51 @@ for (const state of ['running', 'paused', 'stopped']) {
     const { out, start } = await w.go('scout');
     assert.equal(out.result.status, 'succeeded');
     assert.deepEqual([flag(start, '--tools-down'), w.rules(), w.vaultReads], ['linear,notes', [], []], 'the next run works, without tools, and no key was read');
-    assert.deepEqual(await w.prov.clearTools(w.user), { sandbox: 'cleared', unrecorded: 0 }, 'twice does no harm');
+    assert.equal(await w.prov.clearTools(w.user), 'cleared', 'twice does no harm');
   });
+
+  const uses = {
+    'a Claude check': (w) => w.prov.checkClaude(w.user), 'a run': (w) => w.prov.runBot(w.user, w.bot.writer, { event }),
+    'waking it': (w) => w.prov.resumeUser(w.user), 'a sign-in': async (w) => { const x = await w.prov.openLogin(w.user, { cols: 80, rows: 24, onOutput() {} }); await x.close(); await x.done; },
+  };
+  for (const [what, use] of Object.entries(uses)) {
+    test(`before the relay: ${what} that comes before the clean-up first takes the old tools out of a ${state} sandbox`, async (t) => {
+      const w = await leftOver(t);
+      if (state === 'paused') await w.prov.pauseUser(w.user);
+      if (state === 'stopped') await w.api.stopSandbox(w.sandbox);
+      w.from = w.api.calls.length;
+      await use(w);
+      assert.deepEqual([w.rules(), w.mounts], [[], []]);
+      assert.ok(!w.did().includes('resumeSandbox'), 'nothing saved comes back');
+      const calls = w.api.calls.slice(w.from);
+      const shown = calls.findIndex(([op, , a]) => op === 'run' && a[0].endsWith('/mount-tools'));
+      const used = calls.findIndex(([op, , a]) => op === 'openTerminal' || (op === 'run' && a[1] === 'start'));
+      assert.ok(shown > calls.findIndex(([op]) => op === 'updateNetwork') && (used < 0 || shown < used), 'gone before anything of theirs runs');
+      // Known from here on: not started cold again for the next one.
+      await w.prov.pauseUser(w.user);
+      w.from = w.api.calls.length;
+      await use(w);
+      assert.ok(w.did().includes('resumeSandbox') && !w.did().includes('startSandbox'));
+    });
+  }
 }
+
+test('before the relay: what can\'t be shown to be clean is used by nobody, and two at once share one clean-up', async (t) => {
+  const w = await leftOver(t);
+  await w.prov.pauseUser(w.user);
+  const { getNetwork } = w.api;
+  w.api.getNetwork = async () => ({ egress: { default: 'allow', allow: [] } });
+  w.from = w.api.calls.length;
+  await assert.rejects(w.prov.checkClaude(w.user), ToolsNotGoneError);
+  assert.ok((await w.go('scout')).out instanceof Error);
+  assert.ok(!w.api.calls.slice(w.from).some(([op, , a]) => op === 'run' && a[1] === 'start'));
+  w.api.getNetwork = getNetwork;
+  await w.prov.pauseUser(w.user);
+  w.from = w.api.calls.length;
+  await Promise.all(['scout', 'writer'].map((b) => w.prov.runBot(w.user, w.bot[b], { event })));
+  assert.equal(w.did().filter((op) => op === 'startSandbox').length, 1);
+  assert.deepEqual([w.rules(), w.mounts], [[], []]);
+});
 
 test('before the relay: without proof it says so, stops the sandbox all the same, and is never done while tools are direct', async (t) => {
   const w = await leftOver(t);
@@ -538,7 +580,7 @@ test('before the relay: without proof it says so, stops the sandbox all the same
   assert.equal(w.status(), 'stopped');
   w.broken = false;
   const { getNetwork } = w.api;
-  for (const answer of [null, {}, { egress: { allow: [rule('mcp.linear.app', '***')] } }]) {
+  for (const answer of [null, {}, { egress: { allow: [] } }, { egress: { default: 'deny', allow: [rule('mcp.linear.app', '***')] } }]) {
     w.api.getNetwork = async () => answer;
     await assert.rejects(w.prov.clearTools(w.user), ToolsNotGoneError);
     assert.equal(w.status(), 'stopped');
@@ -547,25 +589,31 @@ test('before the relay: without proof it says so, stops the sandbox all the same
   await w.prov.clearTools(w.user);
 });
 
-test('before the relay: a sandbox from an image that isn\'t approved keeps no key at all; one not on record is counted, not touched', async (t) => {
+test('before the relay: a sandbox from an image that isn\'t approved keeps no key at all; one not on record is listed, not touched', async (t) => {
   const w = await leftOver(t);
   const { labels, name } = w.api.sandboxes.get(w.sandbox);
   const other = await w.api.createSandbox({ name: `${name}-old`, labels, mounts: [] });
   const before = JSON.stringify(w.api.sandboxes.get(other.id));
   w.as(w.tools, { approvedImageId: 'f'.repeat(64) });
   w.from = w.api.calls.length;
-  assert.deepEqual(await w.prov.clearTools(w.user), { sandbox: 'cleared', unrecorded: 1 });
+  await w.api.createSandbox({ name: 'another-app', labels: { ...labels, env: 'another' }, mounts: [] });
+  assert.equal(await w.prov.clearTools(w.user), 'cleared');
+  assert.deepEqual((await w.prov.listMachines()).toSorted(), [w.sandbox, other.id].toSorted(), 'all of this deployment, and no other');
   assert.ok(!w.net().includes('key-of-sam') && !w.net().includes('key-two'));
   assert.equal(JSON.stringify(w.api.sandboxes.get(other.id)), before);
 });
 
 test('opensOnly: nothing opened that isn\'t ours, a header only where ours has one, and no answer is a no', () => {
-  const ours = { egress: { allow: ['a.dev', rule('claude.dev', 'k')] } };
-  const seen = (...allow) => opensOnly(ours, { egress: { allow } });
+  const ours = { egress: { default: 'deny', allow: ['a.dev', rule('claude.dev', 'k')] } };
+  const seen = (...allow) => opensOnly(ours, { egress: { default: 'deny', allow } });
   assert.ok(seen() && seen('a.dev') && seen({ target: 'a.dev' }, { target: 'claude.dev', transform: { headers: { authorization: '***' } } }));
-  assert.ok(seen({ target: 'a.dev', transform: null }));
+  assert.ok(seen({ target: 'a.dev', transform: null }) && seen({ target: 'claude.dev', transform: { headers: { Authorization: null } } }));
+  assert.ok(opensOnly(ours, { egress: { default: 'deny', allow: [], deny: ['10.0.0.0/8'], drain_on_pause: true }, managed: {} }));
+  const claude = (more, transform) => ({ target: 'claude.dev', transform: { headers: { authorization: '***' }, ...transform }, ...more });
+  for (const bad of [claude({ forward_url: 'https://b.dev' }), claude({}, { body: 'x' }), claude({}, { headers: { authorization: '***', 'x-key': '***' } }), claude({}, { headers: '***' }), claude({ transform: 'x' })]) assert.equal(seen(bad), false, JSON.stringify(bad));
   for (const bad of ['b.dev', { target: 'b.dev' }, rule('a.dev', 'k'), { target: 'a.dev', other: 1 }, null, 1, {}]) assert.equal(seen(bad), false, JSON.stringify(bad));
-  for (const bad of [null, undefined, {}, { egress: {} }, { egress: { allow: 'a.dev' } }]) assert.equal(opensOnly(ours, bad), false);
+  for (const bad of [null, undefined, {}, { egress: {} }, { egress: { default: 'deny', allow: 'a.dev' } }, { egress: { default: 'deny' } }, { egress: { allow: [] } }, { egress: { default: 'allow', allow: [] } },
+    { egress: { default: 'deny', allow: [], forward_url: 'https://b.dev' } }, { egress: 'deny' }]) assert.equal(opensOnly(ours, bad), false, JSON.stringify(bad));
 });
 
 test('at the relay: after a run, a pause and a resume bring back no mount, key or rule', async (t) => {

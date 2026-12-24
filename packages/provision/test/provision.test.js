@@ -674,12 +674,13 @@ test('gateVerdict needs evidence from this run, on mounted disks, with every ste
 });
 
 test('pauseVerdict needs the program left on purpose, and nothing else', () => {
-  const good = { control: 1, held: 0, programs: 0, mounts: 0 };
-  const verdict = (o = {}, exitCode = 0) => pauseVerdict({ exitCode, evidence: JSON.stringify({ ...good, ...o }) }).passed;
+  const good = { control: 1, held: 0, programs: 0, unread: 0, mounts: 0 };
+  const verdict = (o = {}, exitCode = 0, cold = false) => pauseVerdict({ exitCode, evidence: JSON.stringify({ ...good, ...o }), cold }).passed;
   assert.equal(verdict(), true);
   assert.equal(verdict({}, 1), false);
   assert.equal(pauseVerdict({ exitCode: 0, evidence: '' }).passed, false);
-  for (const bad of [{ control: 0 }, { held: 1 }, { programs: 1 }, { mounts: 1 }, { held: undefined }, { mounts: '0' }]) assert.equal(verdict(bad), false, JSON.stringify(bad));
+  for (const bad of [{ control: 0 }, { held: 1 }, { programs: 1 }, { mounts: 1 }, { unread: 1 }, { unread: undefined }, { held: undefined }, { mounts: '0' }]) assert.equal(verdict(bad), false, JSON.stringify(bad));
+  assert.deepEqual([verdict({ control: 0 }, 0, true), verdict({}, 0, true), verdict({ control: 0, held: 1 }, 0, true)], [true, false, false], 'after a cold start that program is gone too');
 });
 
 test('the look after a pause finds the grants that programs hold, and ends only its own', { skip: process.platform !== 'linux' }, async (t) => {

@@ -23,18 +23,23 @@ export function networkWithTools(network, rules = []) {
 }
 
 /**
- * Does the policy Archil says a sandbox has open only what ours does, and add a header only where ours does? For showing that a
- * tool's key is gone. Archil may leave the values out, so they are not compared; an answer in any other form is a no.
+ * Does the policy Archil says a sandbox has refuse what isn't named, open only what ours does, and add only the headers ours adds
+ * there? For showing that a tool's key is gone. Archil may leave the values out, so they are not compared; an answer with
+ * anything else in it, or in any other form, is a no.
  */
 export function opensOnly(ours, seen) {
-  const allow = seen?.egress?.allow;
-  if (!Array.isArray(allow)) return false;
-  const known = new Map((ours?.egress?.allow ?? []).map((t) => (typeof t === 'string' ? [t, false] : [t.target, !!t.transform])));
-  return allow.every((t) => {
+  const none = (v) => v === null || v === undefined;
+  const only = (o, keys) => typeof o === 'object' && !Array.isArray(o) && Object.keys(o).every((k) => keys.includes(k) || none(o[k]));
+  const egress = seen?.egress;
+  if (none(egress) || !only(egress, ['default', 'allow', 'deny', 'drain_on_pause']) || egress.default !== 'deny' || !Array.isArray(egress.allow)) return false;
+  const names = (headers) => Object.keys(headers ?? {}).map((h) => h.toLowerCase());
+  const known = new Map((ours?.egress?.allow ?? []).map((t) => (typeof t === 'string' ? [t, []] : [t.target, names(t.transform?.headers)])));
+  return egress.allow.every((t) => {
     if (typeof t === 'string') return known.has(t);
-    if (typeof t?.target !== 'string' || !known.has(t.target)) return false;
-    const plain = Object.keys(t).every((k) => k === 'target' || t[k] === null || t[k] === undefined);
-    return plain || known.get(t.target);
+    if (none(t) || !only(t, ['target', 'transform']) || !known.has(t.target)) return false;
+    if (none(t.transform)) return true;
+    if (!only(t.transform, ['headers'])) return false;
+    return none(t.transform.headers) || (typeof t.transform.headers === 'object' && names(t.transform.headers).every((h) => known.get(t.target).includes(h)));
   });
 }
 

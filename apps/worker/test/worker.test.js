@@ -1224,8 +1224,8 @@ test('the clean-up before the relay goes over everyone with a sandbox while mess
   const w = await start(t);
   const sam = await w.person('scout');
   const asked = [];
-  const provisioner = Object.assign(Object.create(w.provisioner), { clearTools: async (user) => { asked.push(user); return { sandbox: 'cleared', unrecorded: 0 }; } });
-  const { rows } = await db.query('SELECT id FROM users WHERE sandbox_id IS NOT NULL ORDER BY id');
+  const provisioner = Object.assign(Object.create(w.provisioner), { clearTools: async (user) => { asked.push(user); }, listMachines: async () => rows.map((r) => r.sandbox_id) });
+  const { rows } = await db.query('SELECT id, sandbox_id FROM users WHERE sandbox_id IS NOT NULL ORDER BY id');
   assert.ok(rows.some((r) => r.id === sam.id));
   const plain = await w.work({ provisioner });
   await w.send(w.fake.dmFrom(sam.who, 'scout hello', { ts: '5.1' }));
@@ -1234,6 +1234,6 @@ test('the clean-up before the relay goes over everyone with a sandbox while mess
   assert.deepEqual(asked, []);
   await plain?.stop?.();
   await w.work({ provisioner, cleanTools: true });
-  await until(() => w.logged.some((l) => l.startsWith('old tool access: gone everywhere')), 'the end of the clean-up');
+  await until(() => w.logged.some((l) => l.startsWith("old tool access: archie's rules, mounts and programs are gone")), 'the end of the clean-up');
   assert.deepEqual(asked, rows.map((r) => r.id));
 });

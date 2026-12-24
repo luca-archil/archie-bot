@@ -7,7 +7,8 @@
 // leaves evidence (src/gate.js) that sandboxed Bash worked and every denial was enforced. No real Claude login:
 // the test talks to a local mock Messages API with a dummy key. Then bin/check-tools shows, with a made-up grant, that a tool
 // mounts and answers slowly, and that the bots' user can't read the grant. Then the sandbox is
-// paused and resumed, and nothing of that tool may come back. The recorded sandbox is stopped afterwards. Storage is retained.
+// paused and resumed, and nothing of that tool may come back. Last, it is paused as direct tools leave one, with a made-up tool's rule
+// and program, and the clean-up before the relay (clearTools) has to take both out. The recorded sandbox is stopped afterwards. Storage is retained.
 //
 // Run by shared-account.mjs, which puts a guard in front of Archil; it refuses to run without one.
 // Exit code 0 = gate passed and its sandbox is inactive.
@@ -15,7 +16,7 @@ import { parseArgs } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import {
-  createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, toolsVerdict, AFTER_PAUSE, pauseVerdict, GUEST, RUN_USER,
+  createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, toolsVerdict, AFTER_PAUSE, pauseVerdict, withOldTool, opensOnly, DEFAULT_NETWORK, GUEST, RUN_USER,
 } from '../src/index.js';
 import { withMountCheck } from './lib/mount-check.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
@@ -86,13 +87,30 @@ try {
 
   say('that tool and its grant after a pause and a resume:');
   const root = { user: 'root', cwd: '/', timeoutSeconds: 60 };
-  await sh(['sh', '-c', 'MCPFS_BEARER_TOKEN="$1" setsid sleep 900 </dev/null >/dev/null 2>&1 &', 'sh', nonce], root);
+  const leave = () => sh(['sh', '-c', 'MCPFS_BEARER_TOKEN="$1" setsid sleep 900 </dev/null >/dev/null 2>&1 &', 'sh', nonce], root);
+  await leave();
   await prov.pauseUser(userId);
   await prov.resumeUser(userId);
   const p = await sh(['sh', '-c', AFTER_PAUSE, 'sh', nonce], root);
   const paused = pauseVerdict({ exitCode: p.exitCode, evidence: p.stdout });
   for (const w of paused.why) say(`  not passed: ${w}`);
-  passed = verdict.passed && tools.passed && paused.passed;
+
+  say('the clean-up before the relay, on a paused sandbox with an old tool in it:');
+  const { sandboxId } = await store.getUser(userId);
+  const clean = createProvisioner({ api, store, imageId, names, labels: { gate: nonce }, tools: {
+    clearing: true, pending: async () => false, settled: async () => {}, forSandbox: async () => ({ relay: true, any: true, rules: [], bots: {}, failed: {}, gone: [], taken: [] }) } });
+  let cleaned = true;
+  const not = (w) => { cleaned = false; say(`  not passed: ${w}`); }; // said at once: the clean-up itself may throw
+  await api.updateNetwork(sandboxId, withOldTool(DEFAULT_NETWORK, nonce));
+  if (opensOnly(DEFAULT_NETWORK, await api.getNetwork(sandboxId))) not("the old tool's rule was not seen before, so not seeing it after shows nothing");
+  await leave();
+  await prov.pauseUser(userId);
+  await clean.clearTools(userId);
+  await prov.resumeUser(userId);
+  if (!opensOnly(DEFAULT_NETWORK, await api.getNetwork(sandboxId))) not("after the clean-up: the old tool's rule was not shown to be gone");
+  const c = await sh(['sh', '-c', AFTER_PAUSE, 'sh', nonce], root);
+  pauseVerdict({ exitCode: c.exitCode, evidence: c.stdout, cold: true }).why.forEach(not);
+  passed = verdict.passed && tools.passed && paused.passed && cleaned;
 } catch (err) {
   say(`GATE ERROR: ${err.message}`);
 } finally {

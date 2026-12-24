@@ -307,7 +307,7 @@ if (!missing(cut).length) {
       if (w.archil.fake.sandboxes.get(box).status === 'running') await w.archil.fake.pauseSandbox(box);
       const from = w.log.length;
       await w.start(undefined, { ARCHIE_RELAY: 'clean' });
-      await until(() => w.log.slice(from).includes('old tool access: gone everywhere'), () => `the clean-up to end:\n${w.log.slice(from)}`);
+      await until(() => w.log.slice(from).includes("old tool access: archie's rules, mounts and programs are gone from every sandbox"), () => `the clean-up to end:\n${w.log.slice(from)}`);
       const rules = await rulesOf(SAM);
       for (const gone of [TOOL.key, LINEAR.key, 'tools.example.com', 'mcp.linear.app']) assert.ok(!rules.includes(gone), gone);
       assert.equal(w.archil.fake.sandboxes.get(box).status, 'stopped');

@@ -296,7 +296,7 @@ test("an id of something that isn't ours, in any id column: refused before any c
     checkClaude: (u) => w.prov.checkClaude(u), tryClaudeKey: (u) => w.prov.tryClaudeKey(u, 'key', async () => true), applyClaudeKey: (u) => w.prov.applyClaudeKey(u), applyTools: (u) => w.prov.applyTools(u), clearTools: (u) => w.cleaning.clearTools(u),
     pauseUser: (u) => w.prov.pauseUser(u), resumeUser: (u) => w.prov.resumeUser(u), deleteUser: (u) => w.prov.deleteUser(u),
   };
-  assert.deepEqual(Object.keys(calls).toSorted(), Object.entries(w.prov).filter(([k, v]) => typeof v === 'function' && !['mountsFor', 'abandoned'].includes(k)).map(([k]) => k).toSorted(),
+  assert.deepEqual(Object.keys(calls).toSorted(), Object.entries(w.prov).filter(([k, v]) => typeof v === 'function' && !['mountsFor', 'abandoned', 'listMachines'].includes(k)).map(([k]) => k).toSorted(),
     'a new operation belongs in this test');
   // These never use that id for anything, so they go on with what is theirs.
   const unused = { 'users.home_disk_id': ['seedProfile', 'writeProfile', 'writeAgents', 'settle', 'pauseUser'], 'users.profile_disk_id': ['writeAgents', 'settle', 'pauseUser'], 'users.sandbox_id': ['seedProfile', 'writeProfile', 'writeAgents', 'settle'], 'bots.disk_id': ['seedProfile', 'writeProfile', 'settle', 'pauseUser'], 'run_launches.sandbox_id': ['writeProfile', 'writeAgents', 'applyTools'] };
