@@ -163,7 +163,7 @@ migrations pending takes no backup, so it lists none.
 - `copy-backups` does the same for every image in the record: use it after an update that failed, and once for the
   backups from before updates copied them. It can be run again at any time: a copy that is there is checked, not written again.
 - Neither deletes anything or writes on the data disk. A copy that is there under the same name but is not the same is reported and left as it is.
-- The operator's computer holds each dump in memory while it copies it, up to 32 MiB; a larger one is listed in `notCopied`.
+- The operator's computer holds each dump in memory while it copies it, up to 32 MiB for the sealed file (the dump itself a few bytes less); a larger one is listed in `notCopied`.
 - The vault file's own entries stay sealed with the vault key inside the copy. The Discord keys file (`discord-keys.json`) is not in any backup.
 - `deploy/test/backup-copy.test.js` proves on every CI run that such a copy restores: it backs up a made-up database, copies it,
   restores the copy into an empty one, compares every row and applies the waiting migrations. A restore of a copy of the live data has
