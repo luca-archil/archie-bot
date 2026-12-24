@@ -120,6 +120,9 @@ scenario('SA2c joining in on its own, once the owner lets it: one message that s
   assert.equal(await flip(kim, true), 'changed', 'only the owner switches it');
   assert.equal(await flip(sam, true), 'ok');
   assert.equal((await card(sam, 'owl')).slackApp.permissions.joins, true);
+  const choose = async (browser, level) => { const { id, version } = (await card(sam, 'owl')).slackApp; return code(await browser.try('/api/bots/slack-app/level', { id, version, permission: 'joins', level })); };
+  assert.deepEqual([await choose(kim, 'chatty'), await choose(sam, 'chatty')], ['changed', 'ok']);
+  assert.deepEqual((await card(sam, 'owl')).slackApp.levels, { guests: 'normal', joins: 'chatty' });
   const n0 = await runs();
   await until(async () => { talk('C20', 'which port is it?'); return (await looks()).length; }, 'a look', 60_000); // the gateway sees the switch at its next look
   talk('C21', 'nice weather');

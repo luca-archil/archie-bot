@@ -557,18 +557,47 @@ const PERMISSIONS = [{
   stop: 'Stop letting others talk to it',
   off: ['You can let others in a server talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
     'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.'],
-  on: ['Others in a server can talk to it by mentioning it. They only get a reply: it can’t use tools, your files or what it knows about you. It does use your Claude plan, up to a limit.',
+  on: ['Others in a server can talk to it by mentioning it. They only get a reply: it can’t use tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose below.',
     'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.'],
 }, {
   // Reads the channel's last messages itself, once, and writes one message or none: without tools or memory, like an answer to others.
   name: 'joins',
   start: 'Let it join in on its own',
   stop: 'Stop letting it join in',
-  off: ['You can let it join in when people talk in a server channel it can see, without being mentioned. A little after somebody writes, Claude would read the channel’s last 20 messages and answer an open question or join the chat in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day.',
+  off: ['You can let it join in when people talk in a server channel it can see, without being mentioned. A little after somebody writes, Claude would read the channel’s last 20 messages and answer an open question or join the chat in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
     'It needs Message Content Intent switched on, on the Bot tab in Discord’s developer portal. With that on it also reads the channel when you mention it. Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.'],
-  on: ['It joins in when people talk in a server channel it can see and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, at most 60 a day.',
+  on: ['It joins in when people talk in a server channel it can see and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, up to the limit you choose below.',
     'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.'],
 }];
+/** How much the bot does of a permission that is on. The numbers are those of packages/db/src/levels.js; a test compares them. */
+const LEVELS = {
+  guests: ['How much others can talk to it', [
+    ['less', 'Less: 2 replies per person in 10 minutes, 10 an hour, 30 a day'],
+    ['normal', 'Normal: 5 replies per person in 10 minutes, 30 an hour, 100 a day'],
+    ['more', 'More: 10 replies per person in 10 minutes, 60 an hour, 200 a day'],
+  ]],
+  joins: ['How chatty it is', [
+    ['quiet', 'Quiet: answers questions and leaves the chatting to others. 6 looks an hour, 30 a day'],
+    ['normal', 'Normal: joins in when it has something to add. 12 looks an hour, 60 a day'],
+    ['chatty', 'Chatty: joins in readily. 30 looks an hour, 120 a day'],
+  ]],
+};
+/** The owner's choice for one permission, on the card of its app. at: the app's route. */
+function levelPicker(box, at, a, permission) {
+  const [title, choices] = LEVELS[permission];
+  const now = a.levels?.[permission] ?? 'normal';
+  const label = Object.assign(document.createElement('label'), { className: 'level', textContent: title });
+  const pick = document.createElement('select');
+  for (const [value, textContent] of choices) pick.append(Object.assign(document.createElement('option'), { value, textContent }));
+  pick.value = now;
+  pick.onchange = async () => {
+    pick.disabled = true;
+    try { await call(`${at}/level`, { id: a.id, version: a.version, permission, level: pick.value }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { pick.disabled = false; pick.value = now; if (err.code === 'changed') await refresh(); problem(err.code); }
+  };
+  label.append(pick);
+  box.append(label);
+  box.append(Object.assign(document.createElement('p'), { className: 'job', textContent: 'The limit per day counts all your bots together, on Discord and Slack.' }));
+}
 /** A bot's own Discord app: the person makes it in Discord's developer portal and pastes its bot token here. */
 function discordAppBox(card, b) {
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
@@ -607,6 +636,7 @@ function discordAppBox(card, b) {
     for (const p of PERMISSIONS) {
       const on = !!a.permissions?.[p.name];
       for (const text of on ? p.on : p.off) add(box, 'p', 'job', text);
+      if (on) levelPicker(box, '/api/bots/discord-app', a, p.name);
       const flip = add(box, 'button', 'quiet small', on ? p.stop : p.start);
       flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/discord-app/permission', { id: a.id, version: a.version, permission: p.name, on: !on }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
     }
@@ -674,18 +704,20 @@ function slackAppBox(card, b) {
     button('channels', on, on ? 'Only answer in direct messages' : 'Let it answer you in channels');
     if (on) {
       for (const text of others
-        ? ['Others in a channel can talk to it by mentioning it. They only get a reply: it can’t use tools, your files or what it knows about you. It does use your Claude plan, up to a limit. People from other companies in a shared channel get no answer.',
+        ? ['Others in a channel can talk to it by mentioning it. They only get a reply: it can’t use tools, your files or what it knows about you. It does use your Claude plan, up to the limit you choose below. People from other companies in a shared channel get no answer.',
           'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.']
         : ['You can let others in a channel talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
           'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.']) add(box, 'p', 'job', text);
       add(box, 'p', 'job', 'For others it also needs the scopes channels:read (public channels) and groups:read (private ones), added in Slack the same way: with them it makes sure it is in a channel and not in a group’s direct messages. Without them only you get an answer.');
+      if (others) levelPicker(box, '/api/bots/slack-app', a, 'guests');
       button('guests', others, others ? 'Stop letting others talk to it' : 'Let others talk to it');
       for (const text of joins
-        ? ['It joins in when people talk in a channel it is in and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, at most 60 a day.',
+        ? ['It joins in when people talk in a channel it is in and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, up to the limit you choose below.',
           'To keep it out of a channel, remove it from that channel in Slack. Keep private things out of its personality, greeting and instructions: people may get them out of it.']
-        : ['You can let it join in when people talk in a channel it is in, without being mentioned. A little after somebody writes, Claude would read the last 20 messages there and answer an open question or join the chat in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day.',
+        : ['You can let it join in when people talk in a channel it is in, without being mentioned. A little after somebody writes, Claude would read the last 20 messages there and answer an open question or join the chat in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
           'Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.']) add(box, 'p', 'job', text);
       add(box, 'p', 'job', 'To join in it needs more from Slack, added the same way: for public channels the bot event message.channels and the scopes channels:history and channels:read, for private ones message.groups, groups:history and groups:read. Slack then sends archie every message in the channels it is in; archie only uses that somebody is talking there. With those scopes it also reads the channel when you mention it.');
+      if (joins) levelPicker(box, '/api/bots/slack-app', a, 'joins');
       button('joins', joins, joins ? 'Stop letting it join in' : 'Let it join in on its own');
     }
     add(box, 'button', 'quiet small', 'New tokens').onclick = (e) => askTokens(e.target);

@@ -33,6 +33,11 @@ export const setup = {
     await discordApps.permit(user.id, { id, version }, permission, on === true);
     return { ok: true };
   },
+  'POST /api/bots/discord-app/level': async (user, { id, version, permission, level }, { discordApps }) => {
+    if (!discordApps) throw new Refused('discord_off');
+    await discordApps.level(user.id, { id, version }, permission, level);
+    return { ok: true };
+  },
   // The bot's own Slack app: a filled-in link to make it, then its two tokens. Only the app's name comes back.
   'POST /api/bots/slack-app/link': async (user, { bot }, { slackApps }) => {
     if (!slackApps) throw new Refused('slack_off');
@@ -50,6 +55,11 @@ export const setup = {
   'POST /api/bots/slack-app/permission': async (user, { id, version, permission, on }, { slackApps }) => {
     if (!slackApps) throw new Refused('slack_off');
     await slackApps.permit(user.id, { id, version }, permission, on === true);
+    return { ok: true };
+  },
+  'POST /api/bots/slack-app/level': async (user, { id, version, permission, level }, { slackApps }) => {
+    if (!slackApps) throw new Refused('slack_off');
+    await slackApps.level(user.id, { id, version }, permission, level);
     return { ok: true };
   },
   // The picture comes as base64 of the file; what is kept is a 512x512 PNG made from it.

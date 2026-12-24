@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { JOIN_LIMITS, migrateUp } from '@archie/db';
+import { JOIN_LEVELS, JOIN_LIMITS, migrateUp } from '@archie/db';
 import { asService, openTestDb } from './helpers.js';
 
 let db;
@@ -160,4 +160,53 @@ test('Slack and Discord count together', async () => {
   await db.query("UPDATE join_looks SET status = 'done' WHERE user_id = $1", [w.userId]);
   await w.fill(JOIN_LIMITS.perBotHour - JOIN_LIMITS.waiting);
   assert.deepEqual([await s.ask({ place: 'C9' }), await w.ask({ place: 'd9' })], [false, false], 'enough for this bot this hour');
+});
+
+test('how chatty: every bot starts at normal, and each level has its own limits, per place, bot and hour, owner and day', async () => {
+  assert.equal((await db.query('SELECT joins_level FROM bot_discord_apps WHERE bot_id = $1', [(await world()).botId])).rows[0].joins_level, 'normal');
+  for (const [level, l] of Object.entries(JOIN_LEVELS)) {
+    const at = async () => {
+      const w = await world();
+      const s = await onSlack(w);
+      for (const what of ['channels', 'joins']) await s.flip(what, true);
+      const web = asService(db, 'web');
+      for (const service of ['discord', 'slack']) assert.equal((await web.query(`SELECT ${service}_app_level($1, $2, 1, 'joins', $3) AS n`, [w.userId, w.botId, level])).rows[0].n, 1);
+      return [w, w.ask, s.ask];
+    };
+    for (const service of [1, 2]) {
+      const place = await at();
+      const [w, ask] = [place[0], place[service]];
+      await w.fill(1, { place: 'p1', age: `${l.placeMinutes * 60 - 20} seconds` });
+      assert.equal(await ask({ place: 'p1' }), false, `${level}: too soon`);
+      await w.fill(1, { place: 'p2', age: `${l.placeMinutes * 60 + 1} seconds` });
+      assert.equal(await ask({ place: 'p2' }), true, `${level}: again`);
+      await w.fill(1, { place: 'p3', age: '59 minutes', spoke: `${l.afterReplyMinutes * 60 - 20} seconds` });
+      assert.equal(await ask({ place: 'p3' }), false, `${level}: it spoke there`);
+      const hour = await at();
+      await hour[0].fill(l.perBotHour - 1);
+      assert.deepEqual([await hour[service]({ place: 'a' }), await hour[service]({ place: 'b' })], [true, false], `${level}: the hour`);
+      const day = await at();
+      await day[0].fill(l.perOwnerDay - 1, { age: '2 hours' });
+      assert.deepEqual([await day[service]({ place: 'a' }), await day[service]({ place: 'b' })], [true, false], `${level}: the day`);
+    }
+  }
+});
+
+test('the choice is the owner\'s, for the installation they saw, and one that exists; it is no switch and starts no new time', async () => {
+  const w = await world({ on: false });
+  const web = asService(db, 'web');
+  const choose = async (level, { user = w.userId, gen = 1, permission = 'joins' } = {}) => (await web.query('SELECT discord_app_level($1, $2, $3, $4, $5) AS n', [user, w.botId, gen, permission, level])).rows[0].n;
+  const row = async () => { const { rows: [a] } = await db.query('SELECT * FROM bot_discord_apps WHERE bot_id = $1', [w.botId]); return [a.joins, a.joins_rev, a.joins_level, a.guests, a.guests_rev, a.guests_level]; };
+  assert.deepEqual([await choose('chatty', { user: (await world()).userId }), await choose('chatty', { gen: 2 }), await choose('chatty', { permission: 'other' })], [0, 0, 0]);
+  await assert.rejects(choose('endless'), { code: '23514' });
+  await assert.rejects(choose('chatty', { permission: 'guests' }), { code: '23514' }, 'the levels of the other one');
+  assert.deepEqual(await row(), [false, 0, 'normal', false, 0, 'normal']);
+  assert.equal(await choose('chatty'), 1);
+  assert.deepEqual(await row(), [false, 0, 'chatty', false, 0, 'normal']);
+  assert.equal(await w.ask(), false, 'still off');
+  await w.flip(true);
+  assert.equal(await choose('quiet'), 1);
+  assert.deepEqual(await row(), [true, 1, 'quiet', false, 0, 'normal']);
+  assert.equal(await w.ask({ rev: 1 }), true);
+  for (const name of ['discord_app_level', 'slack_app_level']) for (const service of ['gateway', 'worker']) await assert.rejects(asService(db, service).query(`SELECT ${name}($1, $2, 1, 'joins', 'chatty')`, [w.userId, w.botId]), { code: '42501' }, `${service}: ${name}`);
 });
