@@ -171,20 +171,17 @@ test('own app: it speaks as itself with the bot\'s picture, opens a direct messa
   assert.equal(slack.calls.length, before);
 });
 
-test('own app: a caller that lost its claim while the fence was asked sends nothing, the first time and when Slack asks to wait', async (t) => {
-  let hold = null;
-  let lost = false;
-  const { slack, surface } = await start(t, { listen: false, own: { fence: async () => { await hold; } } });
-  const check = async () => { if (lost) throw new Error('claim lost'); };
-  let go;
-  hold = new Promise((r) => { go = r; });
-  const sent = surface.reply({ channelId: 'C1', threadId: '1.5' }, 'late', { check });
-  await pause(20);
-  lost = true;
-  go();
-  await assert.rejects(sent, /claim lost/);
-  assert.equal(slack.calls.length, 0);
-});
+for (const [when, held, requests] of [['before the first request', 1, 0], ['before the request Slack asked to repeat', 2, 1]]) {
+  test(`own app: a caller that lost its claim while the fence was asked, ${when}, sends nothing`, async (t) => {
+    let lost = false;
+    let asked = 0;
+    let sent = 0;
+    const { surface } = await start(t, { listen: false, own: { fence: async () => { asked += 1; if (asked === held) { await pause(20); lost = true; } } },
+      fetch: async () => { sent += 1; return new Response('{"ok":false,"error":"ratelimited"}', { status: 429, headers: { 'retry-after': '0' } }); } });
+    await assert.rejects(surface.reply({ channelId: 'C1', threadId: '1.5' }, 'late', { check: async () => { if (lost) throw new Error('claim lost'); } }), /claim lost/);
+    assert.deepEqual([asked, sent], [held, requests]);
+  });
+}
 
 test('own app: earlier messages say which ones are its own', async (t) => {
   const { slack, surface } = await start(t, { listen: false });
