@@ -83,6 +83,7 @@ function caller(botToken, fetch, fence = null) {
  * own: { botId } when this app belongs to one bot alone: it has no commands or interactions, says no name before its words
  *   (the app's own name is the bot's), and what it hears carries botId and via, so the answer goes back through this app.
  *   own.hears(externalUserId) says whether a person may talk to it; in a server it is asked before anything is looked up, and without it nobody there is heard.
+ *   own.joins(place) is asked when people talk in a server without mentioning it: what it gives goes on the 'overheard' event, and nothing means there is none.
  * @param {{ appId: string, publicKey?: string|null, botToken: string, own?: { botId: string }|null, fetch?: typeof globalThis.fetch, now?: () => number,
  *   log?: (event: string, fields?: object) => void, live?: object, typingMs?: number }} o   only the gateway needs the public key
  */
@@ -148,11 +149,18 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     }
     return channels.get(channelId);
   }
+  const place = (m, parent) => (parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: m.id });
+  /** People are talking where the bot is, and not to a bot. Only where: Discord leaves the words out, and nothing here looks for them. */
+  async function overheard(m) {
+    const joins = m.mentions?.some((u) => u.bot) ? null : own?.joins?.(m.channel_id);
+    if (!joins) return null;
+    return { kind: 'overheard', surface: 'discord', workspaceId: '', botId: own.botId, userId: own.userId, gen: own.gen, via, joins, ...place(m, await parentOf(m.channel_id)), react: { channelId: m.channel_id, messageId: m.id } };
+  }
   /** People's own new messages only, to us: no bots (us included), joins or other notices. */
   async function message(m, self) {
     if (![0, 19].includes(m.type) || !m.author?.id || m.author.bot || m.webhook_id) return null;
     const dmed = !m.guild_id;
-    if (!dmed && !m.mentions?.some((u) => u.id === self)) return null;
+    if (!dmed && !m.mentions?.some((u) => u.id === self)) return overheard(m);
     // An own app in a server hears its owner, and others only when the owner switched that on: then hears() gives what the message
     // carries on as m.guest. Asked first, so that nobody it doesn't hear can make it call Discord.
     let guest = null;
@@ -187,6 +195,49 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     await own.fence();
   }
 
+  /** The words of a message as they can be read: names for mentions. */
+  function wordsOf(m) {
+    const people = new Map((m.mentions ?? []).map((u) => [u.id, nameOf(u)]));
+    return String(m.content ?? '').replace(/<@!?(\d{1,20})>/g, (all, who) => (people.get(who) ? `@${people.get(who)}` : all)).trim().slice(0, RECENT.each);
+  }
+
+  /**
+   * The last messages where people are talking, for a bot that may join in on its own. Needs the app's Message Content like recent(), and
+   * isn't kept either. null: nothing to join in on. That is so unless the very last message is a person's, with words, and mentions no
+   * bot: so the bot never answers a bot, never speaks twice in a row, and leaves a question to somebody else alone.
+   * @returns {Promise<{ chat: { from?: string, bot?: string, you?: true, text: string }[], to: object, ready: () => Promise<void> }|null>}
+   *   to: the same place, answering that last message. ready: asked right before Claude gets the words and before every try to answer them. Throws
+   *   when Message Content is off or the app can't read that very place any more, or when a bot has spoken there since.
+   */
+  async function listenIn(to, o) {
+    const where = to.react?.channelId;
+    const inThread = where === to.threadId;
+    if (!where || (!inThread && where !== to.channelId) || !await mayRead(o)) return null;
+    const read = async (how) => {
+      const got = await call('GET', `/channels/${id(where)}/messages?limit=${RECENT.channel}`, undefined, how);
+      return (Array.isArray(got) ? got : []).filter((m) => [0, 19].includes(m?.type) && m.author?.id);
+    };
+    const byPerson = (m) => !!m && !m.author.bot && !m.webhook_id;
+    const all = await read(o);
+    await own.fence();
+    const last = all[0];
+    if (!byPerson(last) || last.mentions?.some((u) => u.bot || u.id === own.botUserId) || !wordsOf(last)) return null;
+    const chat = [];
+    let size = 0;
+    for (const m of all) {
+      const text = wordsOf(m);
+      if (!text) continue;
+      if ((size += text.length) > RECENT.all) break;
+      chat.unshift({ ...(m.author.id === own.botUserId ? { you: true } : { [m.author.bot || m.webhook_id ? 'bot' : 'from']: nameOf(m.author) || 'someone' }), text });
+    }
+    return { chat, to: { ...to, threadId: inThread ? to.threadId : id(last.id), react: { channelId: where, messageId: id(last.id) } },
+      ready: async () => {
+        await current();
+        const since = await read();
+        if (!byPerson(since[0]) || since.slice(0, since.findIndex((m) => m.id === last.id)).some((m) => !byPerson(m))) throw Object.assign(new Error('nothing to join in on any more'), { refused: true });
+      } };
+  }
+
   /**
    * What was said before the owner's mention of an own app in a server: the thread it is in, or else the channel's last
    * messages. Only from there, only now, and not kept: the caller puts it in the bot's prompt as background. Off for each
@@ -207,9 +258,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     for (const m of Array.isArray(got) ? got : []) { // the latest first, until there is no more room
       // Type 21, which begins a thread, carries the message it was made from: that is the channel's, so it is left out.
       if (![0, 19].includes(m?.type) || !m.author?.id || BigInt(m.id) >= BigInt(at)) continue;
-      const people = new Map((m.mentions ?? []).map((u) => [u.id, nameOf(u)]));
-      const text = String(m.content ?? '').replace(/<@!?(\d{1,20})>/g, (all, who) => (people.get(who) ? `@${people.get(who)}` : all)).trim()
-        .slice(0, RECENT.each).split(/\r\n|[\r\n\u2028\u2029]/).join('\n    ');
+      const text = wordsOf(m).split(/\r\n|[\r\n\u2028\u2029]/).join('\n    ');
       if (!text) continue;
       const name = nameOf(m.author);
       const who = m.author.id === own.botUserId ? 'you' : m.author.bot || m.webhook_id ? `a bot${name ? `: ${name}` : ''}` : `${name ? `${name} ` : ''}<@${m.author.id}>${m.author.id === externalUserId ? ', the user' : ''}`;
@@ -233,7 +282,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     appId,
     paths: own ? [] : ['/discord/interactions'],
     via,
-    ...(own ? { recent, current } : {}), // the shared archie reads no channel: it has no switch for each bot
+    ...(own ? { recent, current, listenIn } : {}), // the shared archie reads no channel: it has no switch for each bot
 
     /** Commands and presses. Throws NotFromDiscord unless Discord signed it for our app, recently. */
     async receive({ headers, raw }) {
@@ -319,8 +368,14 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       }
       return async () => { type.stop(); };
     },
-    /** o.single: as much of it as fits in one message, counted as Discord gets it. */
-    reply: (to, text, o) => { const words = own ? text : named(to, text); return sendInThread(to, body(o?.single ? fit(words) : plain(words)), o); },
+    /** o.single: as much of it as fits in one message, counted as Discord gets it. o.small: the same, with this line in small letters under it. */
+    reply: (to, text, o) => {
+      const words = own ? text : named(to, text);
+      if (!o?.small) return sendInThread(to, body(o?.single ? fit(words) : plain(words)), o);
+      const under = `\n-# ${o.small}`;
+      const [whole, less] = [fit(words), fit(words.slice(0, TEXT_OUT / 2 - 1))];
+      return sendInThread(to, body((whole.length + under.length <= TEXT_OUT ? whole : less) + under), o);
+    },
     post: (to, text, o) => send(to.channelId, body(plain(own ? text : named(to, text))), o),
     /** Put an emoji on a message (name: one of REACTIONS). No new setting is needed, but the bot must be allowed to add reactions where it is. */
     async react({ channelId, messageId }, name, o) {

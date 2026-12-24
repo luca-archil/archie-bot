@@ -33,7 +33,7 @@ if (argv[0] === 'auth' && argv[1] === 'login') {
   process.exit(1);
 }
 
-const prompt = flag('-p');
+const prompt = flag('-p')?.startsWith('--') ? readFileSync(0, 'utf8') : flag('-p'); // an answer to somebody else reads what they wrote
 const sessionId = flag('--resume') ?? flag('--session-id') ?? randomUUID();
 const system = flag('--append-system-prompt') ?? '';
 const settings = JSON.parse(flag('--settings') ?? '{}');
@@ -106,6 +106,7 @@ const said = /The user wrote:\n([\s\S]*)$/.exec(prompt)?.[1].split('\n\n(archie:
 async function answer() {
   let m;
   // Somebody who isn't the bot's owner: no tools or folders to use, so it says what it was given.
+  if (flag('--system-prompt') && JSON.parse(prompt).chat) { const { chat } = JSON.parse(prompt); return /\?$/.test(chat.at(-1).text) ? `tools "${flag('--tools')}", home ${readdirSync(HOME).length}, ${chat.length} read, last: ${chat.at(-1).text}` : 'PASS'; }
   if (flag('--system-prompt')) return `${/# You are (.*)/.exec(flag('--system-prompt'))?.[1]} here, tools "${flag('--tools')}", home ${readdirSync(HOME).length}, before ${JSON.parse(prompt).earlier.length}. They said: ${JSON.parse(prompt).message.text}`;
   if (prompt.startsWith('Reply with the single word: ok')) return 'ok';
   if (prompt.includes('\nWoken by a ')) return `${me} woke up: ${prompt.slice(prompt.indexOf('Woken by a '))}`;

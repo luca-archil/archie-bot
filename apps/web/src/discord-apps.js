@@ -27,6 +27,7 @@ export function appFence(db, { botId, gen }) {
 /** What the owner can let a bot do with other people. Each is off until switched on, and has its own routine that checks whose bot it is. */
 const PERMISSIONS = {
   guests: 'SELECT discord_app_guests($1, $2, $3, $4) AS n', // others in a server may talk to it: replies only (packages/provision/src/guest.js)
+  joins: 'SELECT discord_app_joins($1, $2, $3, $4) AS n', // it may join in on a conversation there that nobody asked it into (packages/db/src/joins.js)
 };
 
 /**

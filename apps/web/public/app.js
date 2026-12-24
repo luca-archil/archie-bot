@@ -549,6 +549,15 @@ const PERMISSIONS = [{
     'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.'],
   on: ['Others in a server can talk to it by mentioning it. They only get a reply: it can’t use tools, your files or what it knows about you. It does use your Claude plan, up to a limit.',
     'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.'],
+}, {
+  // Reads the channel's last messages itself, once, and writes one message or none: without tools or memory, like an answer to others.
+  name: 'joins',
+  start: 'Let it join in on its own',
+  stop: 'Stop letting it join in',
+  off: ['You can let it join in when people talk in a server channel it can see, without being mentioned. A little after somebody writes, Claude would read the channel’s last 20 messages and add something useful, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day.',
+    'It needs Message Content Intent switched on, on the Bot tab in Discord’s developer portal. With that on it also reads the channel when you mention it. Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.'],
+  on: ['It joins in when people talk in a server channel it can see and it has something useful to add. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, at most 60 a day.',
+    'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.'],
 }];
 /** A bot's own Discord app: the person makes it in Discord's developer portal and pastes its bot token here. */
 function discordAppBox(card, b) {
@@ -580,10 +589,10 @@ function discordAppBox(card, b) {
     add(box, 'button', 'quiet small', 'Give it its own Discord app').onclick = askToken;
   } else {
     add(box, 'p', 'job', a.status === 'ok' ? `Its own Discord app: ${a.name}.` : `Its own Discord app, ${a.name}, has stopped working: Discord no longer accepts its token. You were told by direct message once. Paste a new token to fix it.`);
-    if (a.public) add(box, 'p', 'job', `Warning: this app is public, so anyone could add it to their server. ${a.permissions?.guests ? 'Others there could talk to your bot too' : 'archie answers only you'}. Turn off Public Bot in the developer portal.`);
+    if (a.public) add(box, 'p', 'job', `Warning: this app is public, so anyone could add it to their server. ${a.permissions?.guests || a.permissions?.joins ? 'Your bot could answer others there too, on your Claude plan' : 'archie answers only you'}. Turn off Public Bot in the developer portal.`);
     if (a.note === 'name_rate_limited') add(box, 'p', 'job', 'Discord only lets an app change its name a few times an hour, so the old name stays for now. It is tried again by itself.');
     if (a.note === 'failed') add(box, 'p', 'job', 'The app’s name or picture couldn’t be set just now. It is tried again by itself.');
-    add(box, 'p', 'job', `${a.permissions?.guests ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.`);
+    add(box, 'p', 'job', `${a.permissions?.guests || a.permissions?.joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a server when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.`);
     add(box, 'p', 'job', 'Permissions. Each is off until you turn it on.');
     for (const p of PERMISSIONS) {
       const on = !!a.permissions?.[p.name];

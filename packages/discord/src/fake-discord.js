@@ -125,12 +125,12 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       if (path === '/gateway/bot') return answer({ url: fake.url, shards: 1 });
       if (path === '/users/@me/channels') return answer({ id: dmOf(body.recipient_id), type: 1 });
       if (path === `/applications/${appId}/commands`) { commands.set(body.name, body); return answer({ id: '1', ...body }); }
-      const past = /^\/channels\/(\d+)\/messages\?before=(\d+)&limit=(\d+)$/.exec(path);
+      const past = /^\/channels\/(\d+)\/messages\?(?:before=(\d+)&)?limit=(\d+)$/.exec(path);
       if (past && init.method === 'GET') {
         if (!channels.has(past[1])) return no(10003, 404);
         const reads = fake.flags & ((1 << 18) | (1 << 19));
         const seenBy = (m) => (reads || m.author.id === self || m.mentions?.some((u) => u.id === self) ? m : { ...m, content: '' });
-        return answer((fake.history.get(past[1]) ?? []).filter((m) => BigInt(m.id) < BigInt(past[2])).slice(-Number(past[3])).reverse().map(seenBy));
+        return answer((fake.history.get(past[1]) ?? []).filter((m) => !past[2] || BigInt(m.id) < BigInt(past[2])).slice(-Number(past[3])).reverse().map(seenBy));
       }
       const typing = /^\/channels\/(\d+)\/typing$/.exec(path);
       if (typing) { if (!channels.has(typing[1])) return no(10003, 404); fake.typing.push({ channel: typing[1], at: Date.now() }); return new Response(null, { status: 204 }); }

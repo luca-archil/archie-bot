@@ -262,4 +262,8 @@ test('letting others talk to a bot: off at first, switched by its owner only, an
   for (const odd of [{}, { id: 'scout', version: 1 }, { ...card, version: '1' }, { ...card, version: 2 ** 40 }]) await assert.rejects(apps.permit(userId, odd, 'guests', true), { code: 'changed' });
   await apps.permit(userId, await shown(), 'guests', true);
   assert.equal(await on(), true);
+  const joins = async () => (await db.query("SELECT joins FROM bot_discord_apps WHERE status <> 'disabled'")).rows[0].joins;
+  assert.equal(await joins(), false, 'each has its own switch');
+  await apps.permit(userId, await shown(), 'joins', true);
+  assert.equal(await joins(), true);
 });

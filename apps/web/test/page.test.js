@@ -704,3 +704,20 @@ test('others may talk to a bot only after the owner presses for it, and the card
   await button('Stop letting others talk to it').onclick();
   assert.deepEqual(asked[1], ['/api/bots/discord-app/permission', { id: 'b1', version: 7, permission: 'guests', on: false }]);
 });
+
+test('a bot joins in on its own only after the owner presses for it, and the card says what it reads and costs', async () => {
+  const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok', public: true };
+  const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, discordApp: { ...app } }] }); return s; };
+  const asked = [];
+  const page = await open({ state, other: (path, body) => { if (path === '/api/bots/discord-app/permission') { asked.push(body); app.permissions = { [body.permission]: body.on }; } return {}; } });
+  await settle();
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const button = (text) => all(page.$('bots')).find((el) => el.textContent === text);
+  assert.match(textOf(page.$('bots')), /would read the channel’s last 20 messages[^]*at most 60 a day[^]*Message Content Intent/);
+  await button('Let it join in on its own').onclick();
+  await settle();
+  assert.match(textOf(page.$('bots')), /Your bot could answer others there too/);
+  assert.ok(button('Let others talk to it'), 'the other switch is still off');
+  await button('Stop letting it join in').onclick();
+  assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', version: 7, permission: 'joins', on })));
+});

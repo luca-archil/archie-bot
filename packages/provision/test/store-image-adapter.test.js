@@ -159,9 +159,11 @@ test('Archil adapter: maps the SDK objects to plain info, treats 404 as missing,
     stop: async () => ({ ...sbx, status: 'stopped' }),
     run: async (cmd, opts) => {
       ran.push({ cmd, opts });
-      return { output: (async function* () {})(), wait: async () => ({ status: 'completed', exitCode: 0 }), kill: async () => {} };
+      return { output: (async function* () {})(), wait: async () => ({ status: 'completed', exitCode: 0 }), kill: async () => { sent.push('kill'); },
+        sendInput: async (x) => { if (x === 'broken') throw new Error('gone'); sent.push(x); }, closeStdin: async () => { sent.push('end'); } };
     },
   };
+  const sent = [];
   const client = {
     disks: {
       create: async (req) => ({ disk: { id: 'dsk-9', name: req.name } }),
@@ -185,6 +187,13 @@ test('Archil adapter: maps the SDK objects to plain info, treats 404 as missing,
   assert.equal(ran[0].cmd, `'archie-cc-run' '--event' '{"text":"it'\\''s"}'`);
   assert.equal(ran[0].opts.user, 'archie');
   assert.equal(ran[0].opts.collectOutput, false);
+  assert.deepEqual(sent, [], 'no input unless there is some');
+  await api.run('sbx-1', ['cat'], { input: 'private' });
+  await new Promise(setImmediate);
+  assert.deepEqual([sent, ran[1].cmd, 'input' in ran[1].opts], [['private', 'end'], "'cat'", false], 'never in the command');
+  await api.run('sbx-1', ['cat'], { input: 'broken' });
+  await new Promise(setImmediate);
+  assert.deepEqual(sent.slice(2), ['kill']);
   await assert.rejects(createArchilApi({ apiKey: '', region: 'aws-us-east-1' }), /ARCHIL_API_KEY is not set/);
   assert.equal('exec' in api, false, 'no serverless exec on a disk');
   assert.equal('listDisks' in api, false, 'no disk listing');
