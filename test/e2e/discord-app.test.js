@@ -265,7 +265,7 @@ scenario('DA8 the token is never shown: not on the page, in the log, on disk or 
   assert.ok(!JSON.stringify(r.body).includes('bad token'), 'a refused token is not echoed back');
 });
 
-scenario('DA13 others in a server, once the owner lets them: a reply without tools or folders, and only there', { needs }, async () => {
+scenario('DA14 others in a server, once the owner lets them: a reply without tools or folders, and only there', { needs }, async () => {
   const channel = '5000000000000099';
   const [had, before2] = [everything(), await runs()];
   owl.inChannel(channel, STRANGER, 'what is your job');
