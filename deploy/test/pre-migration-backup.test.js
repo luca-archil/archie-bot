@@ -190,37 +190,37 @@ test('a failed backup leaves no marker and no staging folder, and says only a co
 test('the backup is bounded: a capture that never ends fails in time and the staging folder goes', async (t) => {
   let aborted = false;
   const f = await fixture(t, { capture: ({ signal }) => new Promise(() => { signal.addEventListener('abort', () => { aborted = true; }); }) });
-  await assert.rejects(f.run({ limits: { connectTimeoutMs: 50, checkTimeoutMs: 50, backupTimeoutMs: 50, keep: 2 } }), { code: 'TIMEOUT' });
+  await assert.rejects(f.run({ limits: { connectTimeoutMs: 50, checkTimeoutMs: 50, backupTimeoutMs: 50 } }), { code: 'TIMEOUT' });
   assert.ok(aborted, 'pg_dump was not told to stop');
   assert.deepEqual(await readdir(f.backups), []);
   const g = await fixture(t);
-  await assert.rejects(g.run({ connect: () => new Promise(() => {}), limits: { connectTimeoutMs: 50, checkTimeoutMs: 50, backupTimeoutMs: 50, keep: 2 } }), { code: 'TIMEOUT' });
+  await assert.rejects(g.run({ connect: () => new Promise(() => {}), limits: { connectTimeoutMs: 50, checkTimeoutMs: 50, backupTimeoutMs: 50 } }), { code: 'TIMEOUT' });
   // ready() waits through the backup's worst case, then the migration's.
   assert.ok(HEALTH_WINDOW_MS >= PRE_MIGRATION_WORST_CASE_MS + MIGRATION_WORST_CASE_MS);
 });
 
-test('only the newest two backups with a dump, and two without, are kept; leftovers are cleared', async (t) => {
+test('no start deletes a backup of another release, or anything else it does not know', async (t) => {
   const f = await fixture(t);
-  await mkdir(join(f.backups, '.pending-old'), { recursive: true });
-  await mkdir(join(f.backups, 'pre-0000000000000000'), { recursive: true }); // no marker: an interrupted move
+  const others = ['.pending-manual_copy', '.pending-old', 'pre-0000000000000000', 'somebody else'];
+  for (const name of others) {
+    await mkdir(join(f.backups, name), { recursive: true });
+    await writeFile(join(f.backups, name, 'database.dump'), name);
+  }
   let now = Date.parse('2026-12-19T06:00:00Z');
-  for (const c of ['1', '2', '3']) await f.run({ release: release(c), clock: () => (now += 1000) });
-  for (const c of ['4', '5', '6']) await preMigrationBackup({ databaseUrl: 'postgres://x', dataPath: f.dataPath, vaultPath: f.vaultPath,
+  for (const c of ['1', '2', '3', '4']) await f.run({ release: release(c), clock: () => (now += 1000) });
+  for (const c of ['5', '6', '7', '8']) await preMigrationBackup({ databaseUrl: 'postgres://x', dataPath: f.dataPath, vaultPath: f.vaultPath,
     release: release(c), clock: () => (now += 1000), log: () => {}, connect: async () => ({ close: async () => {} }),
     appliedVersions: async () => ['0001', '0002', '0003'], listMigrations: async () => MIGRATIONS });
-  assert.deepEqual((await readdir(f.backups)).sort(),
-    ['2', '3', '5', '6'].map((c) => preMigrationFolder(release(c))).sort());
+  assert.deepEqual((await readdir(f.backups)).sort(), [...others, ...['1', '2', '3', '4', '5', '6', '7', '8'].map((c) => preMigrationFolder(release(c)))].sort());
+  for (const name of others) assert.equal(await readFile(join(f.backups, name, 'database.dump'), 'utf8'), name);
+  for (const c of ['1', '2', '3', '4']) assert.ok((await stat(join(f.backups, preMigrationFolder(release(c)), 'database.dump'))).size > 0);
 });
 
-test('a failed tidy-up never fails the start, and the backups folder is made private again', async (t) => {
+test('the backups folder is made private again', async (t) => {
   const f = await fixture(t);
   await mkdir(f.backups, { recursive: true, mode: 0o755 });
   await chmod(f.backups, 0o755);
-  const logged = [];
-  const marker = await f.run({ log: (line) => logged.push(line), tidy: async () => { throw Object.assign(new Error('postgres://pw-secret'), { code: 'EACCES' }); } });
-  assert.equal(marker.dump, true);
-  assert.ok(logged.includes('start: old pre-migration backups not tidied (EACCES)'), logged.join('\n'));
-  assert.ok(!logged.join('\n').includes('pw-secret'));
+  assert.equal((await f.run()).dump, true);
   assert.equal((await stat(f.backups)).mode & 0o777, 0o700);
 });
 

@@ -96,6 +96,9 @@ export class HostingRefusal extends Error {
   }
 }
 
+/** The daily release stops (daily-release.js, daily-check.js). Its message is a sentence of ours, made to be shown: no address, no secret. */
+export class ReleaseStop extends Error {}
+
 /** Keeps the reason of an earlier refusal; otherwise names the step that failed. The message stays the same. */
 export function refusal(reason, error) {
   if (error instanceof HostingRefusal && error.reason !== 'RECORD_MISMATCH') return error;
