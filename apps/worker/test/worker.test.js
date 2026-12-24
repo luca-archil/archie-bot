@@ -294,6 +294,15 @@ test('a suggestion nobody answered loses its text after 7 days, also while bots 
   assert.deepEqual(await left(), [{ status: 'expired', text: null }]);
 });
 
+test('what other people wrote to a bot is deleted after a day, also while bots or own apps are off', async (t) => {
+  const w = await start(t, { approved: false });
+  const { rows: [{ id }] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+  const { rows: [{ id: botId }] } = await db.query("INSERT INTO bots (user_id, name, job) VALUES ($1, 'a', 'b') RETURNING id", [id]);
+  await db.query("INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, answer, status, created_at) VALUES ($1, $2, 1, 1, 'old', 'g', '{}', 'hi', 'hello', 'done', now() - interval '25 hours')", [id, botId]);
+  await w.work();
+  await until(async () => !(await db.query('SELECT 1 FROM guest_messages WHERE user_id = $1', [id])).rows.length, 'it is gone');
+});
+
 test('two quick messages to one bot run one after the other, in order, also with several workers; another bot needn\'t wait', async (t) => {
   let go;
   const held = new Promise((r) => { go = r; });

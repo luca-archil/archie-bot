@@ -29,7 +29,9 @@ async function setup({ max = 2, ...opts } = {}) {
   const row = async (userId) => (await db.query('SELECT * FROM users WHERE id = $1', [userId])).rows[0];
   const changes = () => api.calls.filter(([op]) => !LOOKS.has(op));
   const running = () => [...api.sandboxes.values()].filter((s) => s.status === 'running').length;
-  return { api, prov, bot, row, changes, running, imageId };
+  const keyed = createProvisioner({ api, store: createPgStore(db), locks: createPgLocks(db, { ttlMs: 2000, pollMs: 10, graceMs: 2000 }), room: createPgRoom(db, { max }),
+    imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 200 }, claudeKey: async () => 'their-key' });
+  return { api, prov, keyed, bot, row, changes, running, imageId };
 }
 const full = (byArchil) => (err) => err instanceof MachineLimitError && err.byArchil === byArchil;
 
@@ -287,7 +289,7 @@ test("an id of something that isn't ours, in any id column: refused before any c
   const run = { event: { text: 'hi' } };
   const calls = {
     provisionUser: (u) => w.prov.provisionUser(u), addBot: (u, b, b2) => w.prov.addBot(u, b2), removeBot: (u, b) => w.prov.removeBot(u, b), seedProfile: (u) => w.prov.seedProfile(u, 'index.md', 'x'), writeProfile: (u) => w.prov.writeProfile(u, async () => 'x'), writeAgents: (u, b) => w.prov.writeAgents(u, b, async () => 'x'),
-    runBot: (u, b) => w.prov.runBot(u, b, run), settle: (u) => w.prov.settle(u), openLogin: async (u) => (await w.prov.openLogin(u, { cols: 80, rows: 24, onOutput() {} })).done,
+    runBot: (u, b) => w.prov.runBot(u, b, run), guestReply: (u, b) => w.keyed.guestReply(u, b, { id: 'g', bot: { name: 'x' }, message: { text: 'hi' } }), settle: (u) => w.prov.settle(u), openLogin: async (u) => (await w.prov.openLogin(u, { cols: 80, rows: 24, onOutput() {} })).done,
     checkClaude: (u) => w.prov.checkClaude(u), tryClaudeKey: (u) => w.prov.tryClaudeKey(u, 'key', async () => true), applyClaudeKey: (u) => w.prov.applyClaudeKey(u), applyTools: (u) => w.prov.applyTools(u),
     pauseUser: (u) => w.prov.pauseUser(u), resumeUser: (u) => w.prov.resumeUser(u), deleteUser: (u) => w.prov.deleteUser(u),
   };

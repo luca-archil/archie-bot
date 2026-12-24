@@ -48,10 +48,14 @@ const body = (content, more) => ({ content, allowed_mentions: NO_PINGS, flags: N
 
 /** Calls of Discord's web API as one bot. */
 function caller(botToken, fetch, fence = null) {
-  /** check: called before it is sent again; stops that by throwing. fence: called before every request, retries too. */
-  return async function call(method, path, json, { check } = {}) {
+  /**
+   * check: called before it is sent again; stops that by throwing. fence: called before every request, retries too.
+   * last: as check, but before every request, and after the fence: nothing is waited for between it and the request.
+   */
+  return async function call(method, path, json, { check, last } = {}) {
     for (let tries = 0; ; tries++) {
       await fence?.();
+      await last?.();
       const res = await fetch(API + path, {
         method, redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: { authorization: `Bot ${botToken}`, 'user-agent': 'DiscordBot (archie, 1)', ...(json ? { 'content-type': 'application/json' } : {}) },
@@ -149,10 +153,14 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     if (![0, 19].includes(m.type) || !m.author?.id || m.author.bot || m.webhook_id) return null;
     const dmed = !m.guild_id;
     if (!dmed && !m.mentions?.some((u) => u.id === self)) return null;
-    // An own app in a server hears its owner only. Asked first, so that nobody else there can make it call Discord.
+    // An own app in a server hears its owner, and others only when the owner switched that on: then hears() gives what the message
+    // carries on as m.guest. Asked first, so that nobody it doesn't hear can make it call Discord.
+    let guest = null;
     if (own && !dmed) {
       try { await own.fence(); } catch { return null; }
-      if (!await own.hears?.(m.author.id)) return null;
+      const who = await own.hears?.(m.author.id);
+      if (!who) return null;
+      if (who !== 'owner') guest = who;
     }
     const alone = dmed && await oneToOne(m.channel_id);
     if (own && dmed && !alone) return null; // a group of people is neither a server nor a direct message
@@ -163,7 +171,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     const root = !dmed && !parent && answered?.author?.id === self && typeof answered.message_reference?.message_id === 'string' ? answered.message_reference.message_id : null;
     return {
       kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: alone,
-      ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}),
+      ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}),
       react: { channelId: m.channel_id, messageId: m.id },
       ...(m.message_reference ? { inReply: true } : {}),
       ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: root ?? m.id }),
@@ -302,7 +310,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     async working(to, o) {
       const { channelId, threadId } = to;
       let where = threadId;
-      const type = repeating((how) => call('POST', `/channels/${id(where)}/typing`, undefined, how), o);
+      const type = repeating((how) => call('POST', `/channels/${id(where)}/typing`, undefined, { ...how, last: o?.last }), o);
       // Inline, threadId is a message, which has no typing: it is shown in the channel.
       try { await type.start(typingMs); } catch (err) {
         if (!err.refused || err.code !== 10003 || !inline(to)) throw err;
@@ -311,7 +319,8 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       }
       return async () => { type.stop(); };
     },
-    reply: (to, text, o) => sendInThread(to, body(plain(own ? text : named(to, text))), o),
+    /** o.single: as much of it as fits in one message, counted as Discord gets it. */
+    reply: (to, text, o) => { const words = own ? text : named(to, text); return sendInThread(to, body(o?.single ? fit(words) : plain(words)), o); },
     post: (to, text, o) => send(to.channelId, body(plain(own ? text : named(to, text))), o),
     /** Put an emoji on a message (name: one of REACTIONS). No new setting is needed, but the bot must be allowed to add reactions where it is. */
     async react({ channelId, messageId }, name, o) {

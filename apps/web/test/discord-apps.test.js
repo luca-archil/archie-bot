@@ -237,3 +237,29 @@ test('a token whose write was never answered stays on record, so that a later sw
   await assert.rejects(apps.set(userId, 'scout', TOKEN), /no answer/);
   assert.deepEqual((await db.query('SELECT state, closed FROM discord_secrets')).rows, [{ state: 'pending', closed: false }]);
 });
+
+test('letting others talk to a bot: off at first, switched by its owner only, and off again after an unlink', async (t) => {
+  const { db, userId, apps } = await start(t);
+  const on = async () => (await db.query("SELECT guests FROM bot_discord_apps WHERE status <> 'disabled'")).rows[0]?.guests;
+  await apps.set(userId, 'scout', TOKEN);
+  const shown = async () => (await db.query('SELECT bot_id AS id, version FROM bot_discord_apps')).rows[0];
+  const card = await shown();
+  assert.equal(await on(), false);
+  await apps.permit(userId, card, 'guests', true);
+  assert.equal(await on(), true);
+  const { rows: [{ id: other }] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+  await assert.rejects(apps.permit(other, card, 'guests', false), { code: 'changed' });
+  assert.equal(await on(), true);
+  for (const name of ['other', 'toString', undefined]) await assert.rejects(apps.permit(userId, card, name, true), { code: 'no_such_permission' });
+  await apps.permit(userId, card, 'guests', 'yes');
+  assert.equal(await on(), false, 'only true is on');
+  await apps.permit(userId, card, 'guests', true);
+  await apps.remove(userId, 'scout');
+  await apps.set(userId, 'scout', TOKEN);
+  assert.equal(await on(), false);
+  await assert.rejects(apps.permit(userId, card, 'guests', true), { code: 'changed' }, 'a page from before the app was replaced says nothing about the new one');
+  assert.equal(await on(), false);
+  for (const odd of [{}, { id: 'scout', version: 1 }, { ...card, version: '1' }, { ...card, version: 2 ** 40 }]) await assert.rejects(apps.permit(userId, odd, 'guests', true), { code: 'changed' });
+  await apps.permit(userId, await shown(), 'guests', true);
+  assert.equal(await on(), true);
+});

@@ -289,3 +289,40 @@ test('own app: nothing is read for a direct message or a place that doesn\'t add
   await assert.rejects(late.d.recent(late.at('50')), /fenced/, 'unlinked while Discord answered');
   await assert.rejects(late.d.current(), /fenced/, 'and asked again before Claude is given it');
 });
+
+test('own app in a server: others are heard only as guests, when they mention it; bots, webhooks and people it does not hear are not', async (t) => {
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  const heard = [];
+  const hears = async (id) => ({ 1: 'owner', 2: { rev: 3 } })[id] ?? false;
+  const d = createDiscord({ ...fake, publicKey: undefined, own: own({ hears }), live: { waitMs: 5, tickMs: 20 } });
+  const stop = d.listen(async (m) => { heard.push(m); });
+  t.after(() => stop());
+  await until(fake.connected, 'connected');
+  fake.mention('3', 'nobody');
+  fake.chat('2', 'no mention');
+  fake.mention('2', 'a bot', { author: { id: '2', bot: true } });
+  fake.mention('2', 'a webhook', { webhook_id: '9' });
+  fake.mention('2', 'from a guest');
+  fake.mention('1', 'from the owner');
+  await until(() => heard.length === 2, 'both');
+  assert.deepEqual(heard.map((m) => [m.externalUserId, m.guest, m.private]), [['2', { rev: 3 }, false], ['1', undefined, false]]);
+});
+
+test('own app: what is asked last is asked after the fence and before every request, retries too; and one message is one message', async () => {
+  const order = [];
+  const answers = [[429, { retry_after: 0, global: false }], [404, { code: 10003 }], [200, { id: '9' }]];
+  let sent;
+  const fetch = async (url, init) => { order.push('sent'); sent = JSON.parse(init.body); const [status, json] = answers.shift(); return new Response(JSON.stringify(json), { status }); };
+  const d = createDiscord({ appId: '321', botToken: 'x', fetch, own: own({ fence: async () => { order.push('fence'); } }) });
+  const to = { channelId: '300', threadId: '55', react: { channelId: '300', messageId: '55' } };
+  await d.reply(to, '[a](b) '.repeat(285), { last: async () => { order.push('last'); }, single: true });
+  assert.deepEqual(order, ['fence', 'last', 'sent', 'fence', 'last', 'sent', 'fence', 'last', 'sent']);
+  assert.ok(sent.content.length <= 2000 && sent.content.endsWith('…'), String(sent.content.length));
+  order.length = 0;
+  await assert.rejects(d.reply(to, 'x', { last: async () => { throw new Error('switched off'); } }), /switched off/);
+  assert.deepEqual(order, ['fence'], 'nothing was sent');
+  order.length = 0;
+  await assert.rejects(d.working(to, { last: async () => { throw new Error('switched off'); } }), /switched off/);
+  assert.deepEqual(order, ['fence'], 'typing neither');
+});
