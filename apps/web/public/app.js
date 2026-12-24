@@ -732,6 +732,7 @@ function discordApp(card, b) {
   const askToken = () => {
     const form = Object.assign(document.createElement('form'), { className: 'persona' });
     add(form, 'p', 'job', 'In Discord’s developer portal, make an application, open its Bot tab, and copy the bot token (Reset Token). Then add the bot to your server from the OAuth2 page, with permission to view channels, send messages, send messages in threads, read message history and add reactions. Turn off Public Bot there too, so nobody else can add it. Its name and picture here are then set on that app.');
+    if (!a) add(form, 'p', 'job', `archie then sets the app’s name to “${b.displayName || b.name}” and gives it the bot’s picture in Discord. You can stop that under App settings.`);
     const input = Object.assign(document.createElement('input'), { type: 'password', autocomplete: 'off', spellcheck: false, placeholder: 'Bot token', required: true });
     const save = Object.assign(document.createElement('button'), { type: 'submit', className: 'small', textContent: 'Save token' });
     const cancel = Object.assign(document.createElement('button'), { type: 'button', className: 'quiet small', textContent: 'Cancel', onclick: () => { stale(); render(); } });
@@ -759,7 +760,7 @@ function discordApp(card, b) {
     if (a.note === 'name_rate_limited') add(box, 'p', 'job', 'Discord only lets an app change its name a few times an hour, so the old name stays for now. It is tried again by itself.');
     if (a.note === 'failed') add(box, 'p', 'job', 'The app’s name or picture couldn’t be set just now. It is tried again by itself.');
     const settings = appSettings(box, b, 'Discord');
-    // Changing the app's profile is the owner's choice: it changes the app's name and picture in Discord, for everyone who sees it.
+    // On for a newly connected app; the owner can stop it. It changes the app's name and picture in Discord, for everyone who sees it.
     const sync = add(settings, 'button', 'quiet small', a.sync ? 'Stop setting its name and picture' : `Set the app’s name to “${b.displayName || b.name}”${b.avatar ? ' and its picture' : ''} in Discord`);
     sync.onclick = async () => { sync.disabled = true; try { await call('/api/bots/discord-app/sync', { bot: b.name, on: !a.sync }); stale(); await refresh(); } catch (err) { sync.disabled = false; problem(err.code); } };
     if (a.status === 'ok') add(settings, 'button', 'quiet small', 'New token').onclick = askToken;

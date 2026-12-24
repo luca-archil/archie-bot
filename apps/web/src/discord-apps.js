@@ -158,7 +158,13 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       await save(userId, secret, {
         claim,
         reserve: () => db.query('SELECT gen, ref FROM discord_secret_reserve($1, $2, $3, $4)', [userId, botId, app.appId, unlinks]),
-        attach: (tx, gen) => tx.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7) AS n', [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen]),
+        attach: async (tx, gen) => {
+          const { rows: [had] } = await tx.query("SELECT 1 FROM bot_discord_apps WHERE bot_id = $1 AND user_id = $2 AND app_id = $3 AND status <> 'disabled'", [botId, userId, app.appId]);
+          const done = await tx.query('SELECT discord_app_attach($1, $2, $3, $4, $5, $6, $7) AS n', [botId, userId, app.appId, app.botUserId, app.name, app.isPublic, gen]);
+          // A newly connected app gets the bot's name and picture until its owner stops that. A new token for the same app keeps what they chose.
+          if (done.rows[0].n && !had) await tx.query('SELECT discord_app_sync_profile($1, $2, true)', [userId, botId]);
+          return done;
+        },
       });
       return { appName: app.name, isPublic: app.isPublic };
     },
