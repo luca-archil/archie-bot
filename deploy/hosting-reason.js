@@ -71,6 +71,7 @@ export const REASONS = Object.freeze([
   'BACKUP_VAULT_CHANGED', // the vault file changed while the dump was taken
   'BACKUP_WRITE', // the sealed dump, vault copy or completion mark could not be written to the backups disk
   'BACKUP_COPY', // a backup on the data disk is not whole, was replaced while it was read, or its copy on the backups disk is not the same
+  'BACKUP_UNVERIFIED', // restore of a copy that the launcher did not vouch for: it may hold anything a program on archie wrote
   'MIGRATE', // the migrations did not complete
   // Where an update stopped before it rolled back (release 157db070 failed as UNCODED).
   'UPDATE_APP', // Archil refused or did not finish switching the app to the new image

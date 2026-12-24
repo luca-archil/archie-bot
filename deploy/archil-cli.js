@@ -66,6 +66,9 @@ async function main([command, settingsFile, recordFile, ...rest]) {
     },
   });
   if (result) console.log(JSON.stringify(result, null, 2));
+  if ([...(result?.copied ?? []), ...(result?.alreadyThere ?? [])].some(({ restorable }) => !restorable)) {
+    console.error('A copy with "restorable": false was not vouched for by the start that took it. It is kept, but restore refuses it.');
+  }
   if (result?.notCopied?.length) {
     console.error(`${action === 'update' ? 'The release is live and recorded, but its' : 'A'} database backup has no copy on the backups disk yet. Run copy-backups.`);
     process.exitCode = 1;

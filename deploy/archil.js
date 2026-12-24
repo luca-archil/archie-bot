@@ -9,8 +9,9 @@ import { checkImageFloor } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
+import { BACKUP_TIME } from './own-backup.js';
 import { BACKUPS_FOLDER, preMigrationFailedKey, preMigrationFolder, preMigrationMarkerKey } from './pre-migration-backup.js';
-import { HEALTH_WINDOW_MS, readIsolation, readSecretsState } from './health-check.js';
+import { HEALTH_WINDOW_MS, readIsolation, readOwnBackup, readSecretsState } from './health-check.js';
 import { addSecret, fingerprintOf, secretsFileName, secretsUse, usedFile } from './secrets-file.js';
 import { FACTS_PATTERN } from './pg-tls-facts.js';
 import { createSwitchLogins } from './switch-logins.js';
@@ -59,6 +60,14 @@ export function checkPreMigrationMarker(bytes, release, settings) {
   return marker;
 }
 
+const KEPT_EXPECTATIONS = 4;
+/** The recorded backups with the ones of the update just accepted: the marker's, and the one the launcher vouches for (digests; own-backup.js). */
+export function expectedBackups({ ownBackups = [] }, release, marker, taken) {
+  const now = [...(taken ? [{ release, ...taken }] : []),
+    ...(marker.dump === true && marker.createdAt !== taken?.createdAt ? [{ release, createdAt: BACKUP_TIME.test(marker.createdAt) ? marker.createdAt : null }] : [])];
+  return [...ownBackups.filter((old) => !now.some(({ createdAt }) => old.release === release && old.createdAt === createdAt)), ...now].slice(-KEPT_EXPECTATIONS);
+}
+
 const safeTime = (at) => typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(at) ? at : null;
 const revision = (id, phase) => createHash('sha256').update(id).update(':').update(phase).digest('hex');
 // attempt: only for the image of a first switch to a database login per program, for as long as that image is the recorded one.
@@ -91,7 +100,7 @@ const imageRef = (source) => {
 const readsDatabase = (origin) => fetch(`${origin}/avatar/${randomBytes(16).toString('hex')}.png`, { redirect: 'error', signal: AbortSignal.timeout(10_000) }).then((res) => res.body?.cancel(), () => {});
 
 export function createArchilDeployment({ resources, record, maintenance, checkHealth, region, checkFloor = checkImageFloor, logins = createSwitchLogins(), wakeWeb = readsDatabase, hold = async () => {},
-  readPass = readIsolation, readSecrets = readSecretsState, keyWait = { windowMs: HEALTH_WINDOW_MS, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), now: () => performance.now() } }) {
+  readPass = readIsolation, readSecrets = readSecretsState, readBackup = readOwnBackup, keyWait = { windowMs: HEALTH_WINDOW_MS, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), now: () => performance.now() } }) {
   async function state() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
@@ -400,6 +409,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     // Each step names itself, so a rollback says where the update stopped; the step code is all the CLI prints.
     let step = 'UPDATE_APP';
     let failure;
+    let accepted;
     try {
       if (app.imageId !== value.replacementImage || app.command?.join(' ') !== start.join(' ')) await resources.updateApp({ imageId: value.replacementImage, command: start });
       step = 'READY_TIMEOUT';
@@ -415,7 +425,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       step = 'MARKER_MISSING';
       const marker = await data.getObject(preMigrationMarkerKey(revision(value.replacementImage, 'app')));
       step = 'MARKER_INVALID';
-      checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'), releaseRevision === undefined ? undefined : releaseSettings);
+      accepted = checkPreMigrationMarker(marker, revision(value.replacementImage, 'app'), releaseRevision === undefined ? undefined : releaseSettings);
       step = 'LOGINS_MISSING';
       if (!saysProgramLogins(marker)) throw new Error('The image does not give each program its own database login');
       let confirmed;
@@ -436,6 +446,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       failure = new HostingRefusal(step, { cause: error }, 'Update failed and the old image was restored');
     }
     if (failure) return fallBack(value, origin, failure, { unreachable: rehearseFailure === 'cleanup-unreachable' });
+    // Which backups the copy below must find, and the launcher's word on the one its start took. In the record, for a later copy-backups too.
+    const ownBackups = expectedBackups(value, revision(value.replacementImage, 'app'), accepted, await readBackup(origin, revision(value.replacementImage, 'app'), { sleep: keyWait.sleep }).catch(() => undefined));
+    if (ownBackups.length) value.ownBackups = ownBackups;
     value.source = pinned;
     value.image = value.replacementImage;
     value.programLogins = value.image;
@@ -456,14 +469,15 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     delete value.replacementSource;
     await record.write(value);
     // Last, with the release accepted and recorded: a copy that fails takes nothing back, but the answer says so.
-    return copyOwnBackups(value, [value.image]);
+    return copyOwnBackups(value, [revision(value.image, 'app')]);
   }
 
   /**
    * Copies the backups that the starts of these images took of the database, from the data disk to the backups disk, sealed. Deletes
-   * nothing and writes nothing on the data disk. One that fails does not keep the others from being copied.
+   * nothing and writes nothing on the data disk. One that fails does not keep the others from being copied. One that an update recorded and
+   * that is neither on the data disk nor, whole, on the backups disk counts as not copied: it is lost, not "nothing to back up".
    */
-  async function copyOwnBackups(value, images) {
+  async function copyOwnBackups(value, releases) {
     const result = { copied: [], alreadyThere: [], notCopied: [] };
     const failed = (where, error) => result.notCopied.push({ ...where, reason: describeFailure(refusal('BACKUP_COPY', error)) });
     let from;
@@ -472,12 +486,21 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       from = await resources.getOwnBackups(value.data);
       backups = await getDisk(value, 'backups');
     } catch (error) { failed({}, error); return result; }
-    for (const release of new Set(images.map((id) => revision(id, 'app')))) {
+    for (const release of new Set(releases)) {
+      const expected = (value.ownBackups ?? []).filter((one) => one.release === release);
+      const found = new Set();
+      const add = (where, { copied, backup, createdAt, restorable }) => {
+        found.add(createdAt);
+        result[copied ? 'copied' : 'alreadyThere'].push({ ...where, backup, restorable });
+      };
       for (const folder of ['', '/retry'].map((part) => `${BACKUPS_FOLDER}/${preMigrationFolder(release)}${part}`)) {
         try {
-          const copy = await maintenance.copyBackup({ from, backups, folder, release });
-          if (copy) result[copy.copied ? 'copied' : 'alreadyThere'].push({ folder, backup: copy.backup });
+          const copy = await maintenance.copyBackup({ from, backups, folder, release, expected });
+          if (copy) add({ folder }, copy);
         } catch (error) { failed({ folder }, error); }
+      }
+      for (const one of expected.filter(({ createdAt }) => !found.has(createdAt))) {
+        try { add({}, await maintenance.checkCopy({ backups, expected: one })); } catch (error) { failed({ takenAt: one.createdAt }, error); }
       }
     }
     return result;
@@ -487,7 +510,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   async function copyBackups() {
     const value = await state();
     await resources.preflight({ checkNames: false });
-    return copyOwnBackups(value, resources.recordedImages().map(({ id }) => id));
+    return copyOwnBackups(value, [...resources.recordedImages().map(({ id }) => revision(id, 'app')), ...(value.ownBackups ?? []).map(({ release }) => release)]);
   }
 
   /**

@@ -3,7 +3,7 @@
 import { FACTS_PATTERN } from '../pg-tls-facts.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,6 +62,25 @@ test('pending migrations: the dump, the vault and the marker land on the data di
   assert.deepEqual(await f.run({ appliedVersions: async () => ['0001', '0002', '0003'] }), marker);
   assert.deepEqual(f.calls, ['connect', 'close']);
   assert.deepEqual((await readdir(folder)).sort(), ['complete.json', 'database.dump', 'vault.json']);
+});
+
+test('a start says what it backed up by digests of what it wrote, not of what is on the disk, and says so when it took nothing', async (t) => {
+  const f = await fixture(t);
+  const said = [];
+  const digest = (text) => createHash('sha256').update(text).digest('hex');
+  const marker = await f.run({ taken: (what) => said.push(what), sync: async () => {}, move: async (from, to) => {
+    await writeFile(join(from, 'database.dump'), 'PGDMP-planted!').catch(() => {}); // another program on the disk, meanwhile
+    await rename(from, to);
+  } });
+  assert.deepEqual(said, [{ createdAt: marker.createdAt, dump: digest('PGDMP-stand-in'), vault: digest('{"k":"sealed"}') }]);
+  await f.run({ taken: (what) => said.push(what), appliedVersions: async () => ['0001', '0002', '0003'] });
+  assert.equal(said[1], null, 'nothing pending: the marker on the disk is not this start\'s');
+  const without = await fixture(t, { vault: null });
+  await without.run({ taken: (what) => said.push(what) });
+  assert.equal(said[2].vault, null);
+  await without.run({ taken: (what) => said.push(what), release: release('b'), appliedVersions: async () => [] });
+  assert.equal(said[3], null, 'a new database');
+  await assert.rejects(f.run({ release: release('c'), taken: () => assert.fail('nothing was taken'), capture: async ({ output }) => { output().on('error', () => {}).destroy(new Error('disk full')); throw new Error('disk full'); } }), /disk full/);
 });
 
 const writes = (text) => async ({ readVault, output }) => {

@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { USERS } from './isolate.js';
+import { sayTaken } from './own-backup.js';
 
 export const PROGRAMS = Object.freeze(['gateway', 'web', 'worker']);
 const HEX = /^[a-f0-9]{32}$/;
@@ -39,12 +40,14 @@ export function notApart({ pids, given, self = process.pid, read = (pid) => read
 /** Names the three logins of one startup without saying them: the operator finds the same three in the database (live-rights.js). */
 export const loginsDigest = (startup, logins) => createHash('sha256').update(JSON.stringify([startup, PROGRAMS.map((name) => logins[name])])).digest('hex');
 
-/** The pass as headers of the launcher's own health answer. nonce: the asker's, so that no stored answer can pass for this one. */
-export function passHeaders(pass, { settings, nonce } = {}) {
+/** The pass as headers of the launcher's own health answer. nonce: the asker's, so that no stored answer can pass for this one.
+ * backup: what this start's backup step handed over (own-backup.js). Said only with the pass: without programs apart, one could speak for the launcher. */
+export function passHeaders(pass, { settings, nonce, backup } = {}) {
   if (!pass) return {};
   return {
     'cache-control': 'no-store', 'x-archie-isolation': 'proven', 'x-archie-startup': pass.startup, 'x-archie-logins': pass.logins,
     'x-archie-discord-key': pass.discordKey ? 'web-worker' : 'absent',
     ...(/^[a-f0-9]{64}$/.test(settings ?? '') ? { 'x-archie-settings': settings } : {}), ...(HEX.test(nonce ?? '') ? { 'x-archie-nonce': nonce } : {}),
+    ...(backup !== undefined && HEX.test(nonce ?? '') ? { 'x-archie-backup': sayTaken(backup) } : {}),
   };
 }

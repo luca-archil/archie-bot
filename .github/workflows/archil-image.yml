@@ -208,7 +208,16 @@ jobs:
             grep -qE "$line" <<<"$lines" || fail "separate users: the day log is missing: $line" app
           done
           sudo jq -e '.dump == true and .dumpBytes > 0' "$disk/backups/pre-${release:0:16}/complete.json" >/dev/null || fail 'separate users: no whole backup' app
-          echo 'ok: separate users, backup and migration lines in the day log'
+          # The launcher says the digests of that very backup, for the operator's copy of it (deploy/own-backup.js).
+          own=$disk/backups/pre-${release:0:16}; address=$(docker port app 8080/tcp); said=
+          want="$(sudo jq -r .createdAt "$own/complete.json") $(sudo sha256sum "$own/database.dump" | cut -d' ' -f1) $(if sudo test -e "$own/vault.json"; then sudo sha256sum "$own/vault.json" | cut -d' ' -f1; else echo none; fi)"
+          for attempt in {1..15}; do
+            said=$(curl -fsS --max-time 5 -H "x-archie-nonce: $(openssl rand -hex 16)" -D - -o /dev/null "http://$address/healthz" | tr -d '\r' | sed -n 's/^x-archie-backup: //Ip')
+            [ -z "$said" ] || break
+            sleep 1
+          done
+          [ "$said" = "$want" ] || fail "separate users: the launcher says of its backup: ${said:-nothing}, not $want" app
+          echo 'ok: separate users, backup and migration lines in the day log, and the launcher vouches for the backup'
       - name: Each program on its own database login, with and without separate users
         # On one disk and database: separate users off, on, off again. The server asks for passwords (SCRAM) and logs every statement.
         # Last, what a failed first release goes back to: the image of release 1 (f7470b7), by digest, on the database this image migrated.

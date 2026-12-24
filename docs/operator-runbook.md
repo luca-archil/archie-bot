@@ -148,15 +148,23 @@ How an update protects data, and what it does not:
 
 Once an update is accepted and recorded, it copies the backup that the new image's start took (the main one and the one in
 `retry/`) from the data disk to the backups disk, sealed with the backup key. It then reads the copy back, opens it and compares it with the
-original. The answer lists `copied`, `alreadyThere` and `notCopied`, with the name `restore` takes. A release with no
+original. Both files are sealed on the operator's computer, whatever is in them. The answer lists `copied`, `alreadyThere` and `notCopied`, with the name `restore` takes. A release with no
 migrations pending takes no backup, so it lists none.
 
-- **Anything in `notCopied`** (exit code 1; the reason is given, `BACKUP_COPY` or `BACKUP_WRITE` for instance): the release is live and recorded, but this backup is only on the data disk. Run `copy-backups`.
+- **Anything in `notCopied`** (exit code 1; the reason is given, `BACKUP_COPY` or `BACKUP_WRITE` for instance): the release is live and recorded, but this backup has no good copy. Run `copy-backups`. An entry with `takenAt` and no
+  folder is a backup that the update recorded and that is no longer on the data disk either: say so, it is lost.
+- **Exit code 1 from `update` is therefore not always a failed rollout.** When the answer with these three lists was printed, the
+  release was accepted and only its copy is incomplete: don't roll back or run the update again. A failed rollout prints a reason and no lists. If in
+  doubt, compare the recorded image with the serving revision.
+- **`restorable`**: archie's programs can write the data disk, and restoring runs what a dump says. So the launcher
+  tells the operator the digests of the backup its own start took, `update` records them, and only a copy with those very bytes is one that
+  `restore` takes. A copy with `restorable: false` (from before this, from an update that failed, or from a start whose word was not heard) is kept, sealed, but
+  `restore` refuses it with `BACKUP_UNVERIFIED` before it makes anything. Getting data out of one needs an isolated place that holds no keys; there is no command for it.
 - `copy-backups` does the same for every image in the record: use it after an update that failed, and once for the
   backups from before updates copied them. It can be run again at any time: a copy that is there is checked, not written again.
 - Neither deletes anything or writes on the data disk. A copy that is there under the same name but is not the same is reported and left as it is.
 - The operator's computer holds each dump in memory while it copies it, up to 32 MiB; a larger one is listed in `notCopied`.
-- The vault file is copied as it is, sealed with the vault key. The Discord keys file (`discord-keys.json`) is not in any backup.
+- The vault file's own entries stay sealed with the vault key inside the copy. The Discord keys file (`discord-keys.json`) is not in any backup.
 - `deploy/test/backup-copy.test.js` proves on every CI run that such a copy restores: it backs up a made-up database, copies it,
   restores the copy into an empty one, compares every row and applies the waiting migrations. A restore of a copy of the live data has
   **not** been practised by this; that is a `restore` with its own sign-offs.

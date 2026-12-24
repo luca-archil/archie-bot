@@ -1,7 +1,7 @@
 // The backups the service takes of itself, copied off its disk (archil-maintenance.js copyBackup), and the proof that such a copy restores:
 // a made-up database, the service's own backup step, the sealed copy, and a restore of it into an empty database. Nothing here is real data.
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -33,6 +33,10 @@ const readsOf = (path) => ({
 const DUMP = Buffer.from('PGDMP made-up dump');
 const CREATED = '2026-12-23T06:54:31.061Z';
 const NAME = '2026-12-23T06-54-31-061Z';
+const VAULT = Buffer.from('{"k":"sealed"}');
+const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+/** What the update recorded from the launcher of the start that took it. */
+const expected = [{ release, createdAt: CREATED, dump: digest(DUMP), vault: digest(VAULT) }];
 function ownBackup({ marker = {}, dump = DUMP, vault = Buffer.from('{"k":"sealed"}'), at = folder } = {}) {
   return memoryDisk(new Map([
     [`${at}/complete.json`, JSON.stringify({ release, pending: ['0042'], dump: true, dumpBytes: DUMP.length, vault: true, createdAt: CREATED, ...marker })],
@@ -44,11 +48,11 @@ test('a backup is copied sealed, under the time it was taken, with its completio
   const { copyBackup, checkBackup } = createMaintenance({ backupKey: newKey() });
   for (const at of [folder, `${folder}/retry`]) {
     const [from, backups] = [ownBackup({ at }), memoryDisk()];
-    assert.deepEqual(await copyBackup({ from, backups, folder: at, release }), { backup: NAME, copied: true });
+    assert.deepEqual(await copyBackup({ from, backups, folder: at, release, expected }), { backup: NAME, createdAt: CREATED, copied: true, restorable: true });
     assert.deepEqual(backups.writes, [`${NAME}/database.dump`, `${NAME}/vault.json`, `${NAME}/complete.json`]);
-    assert.equal(backups.files.get(`${NAME}/database.dump`).includes('made-up'), false, 'the dump leaves sealed');
+    for (const [name, text] of [['database.dump', 'made-up'], ['vault.json', 'sealed']]) assert.equal(backups.files.get(`${NAME}/${name}`).includes(text), false, `${name} leaves sealed`);
     assert.deepEqual(await checkBackup({ backups, backup: NAME }), { dump: DUMP, vault: Buffer.from('{"k":"sealed"}') });
-    assert.deepEqual(await copyBackup({ from, backups, folder: at, release }), { backup: NAME, copied: false });
+    assert.deepEqual(await copyBackup({ from, backups, folder: at, release, expected }), { backup: NAME, createdAt: CREATED, copied: false, restorable: true });
     assert.equal(backups.writes.length, 3);
     assert.deepEqual(from.writes, []);
   }
@@ -96,7 +100,7 @@ test('a copy that is already there and is not the same is reported and left alon
   const backupKey = newKey();
   const { copyBackup } = createMaintenance({ backupKey });
   const backups = memoryDisk();
-  await copyBackup({ from: ownBackup(), backups, folder, release });
+  await copyBackup({ from: ownBackup(), backups, folder, release, expected });
   const whole = new Map(backups.files);
   const other = Buffer.from(DUMP).fill('y', 6);
   await assert.rejects(copyBackup({ from: ownBackup({ dump: other }), backups, folder, release }), /not the same/);
@@ -110,7 +114,50 @@ test('a copy that is already there and is not the same is reported and left alon
   lossy.putObject = (key, value) => put(key, key.endsWith('database.dump') ? value.subarray(0, -1) : value);
   await assert.rejects(copyBackup({ from: ownBackup(), backups: lossy, folder, release }));
   backups.files.delete(`${NAME}/complete.json`);
-  assert.deepEqual(await copyBackup({ from: ownBackup(), backups, folder, release }), { backup: NAME, copied: true });
+  assert.deepEqual(await copyBackup({ from: ownBackup(), backups, folder, release, expected }), { backup: NAME, createdAt: CREATED, copied: true, restorable: true });
+});
+
+test('without the launcher\'s word a copy is kept but restore refuses it; bytes other than the vouched ones are not copied at all', async () => {
+  const { copyBackup, checkBackup, checkCopy, restore } = createMaintenance({ backupKey: newKey() });
+  for (const word of [undefined, [], [{ release, createdAt: CREATED }], [{ ...expected[0], createdAt: '2026-12-23T07:00:00.000Z' }]]) {
+    const backups = memoryDisk();
+    assert.equal((await copyBackup({ from: ownBackup(), backups, folder, release, expected: word })).restorable, false);
+    await assert.rejects(checkBackup({ backups, backup: NAME }), { reason: 'BACKUP_UNVERIFIED' });
+    const data = memoryDisk();
+    await assert.rejects(restore({ data, backups, databaseUrl: 'postgres://nobody@127.0.0.1:1/none', backup: NAME }), { reason: 'BACKUP_UNVERIFIED' });
+    assert.deepEqual(data.writes, []);
+    // Nor does relabelling it help: the label is in the seal of the manifest and of both files.
+    const marker = JSON.parse(backups.files.get(`${NAME}/complete.json`));
+    const seal = marker.keyCheck;
+    for (const change of [{ trust: 'captured' }, { vaultSha256: null }, { release: 'b'.repeat(64) }, { mac: seal }, { format: undefined, vault: true, dump: 'aes-256-gcm-v1' }]) {
+      backups.files.set(`${NAME}/complete.json`, Buffer.from(JSON.stringify({ ...marker, ...change })));
+      await assert.rejects(checkBackup({ backups, backup: NAME }), (error) => error.reason !== 'BACKUP_UNVERIFIED');
+    }
+  }
+  const same = (bytes) => Buffer.from(bytes).fill('y', 6);
+  for (const change of [{ dump: same(DUMP) }, { vault: Buffer.from('{"k":"other"}') }, { vault: null, marker: { vault: false } }]) {
+    const backups = memoryDisk();
+    await assert.rejects(copyBackup({ from: ownBackup(change), backups, folder, release, expected }), /not the backup that the start took/);
+    assert.deepEqual(backups.writes, []);
+  }
+  // Once the service has tidied the original away, the copy answers for it, if it is the vouched one.
+  const backups = memoryDisk();
+  await assert.rejects(checkCopy({ backups, expected: expected[0] }), /not found/);
+  await copyBackup({ from: ownBackup(), backups, folder, release, expected });
+  assert.deepEqual(await checkCopy({ backups, expected: expected[0] }), { backup: NAME, createdAt: CREATED, copied: false, restorable: true });
+  await assert.rejects(checkCopy({ backups, expected: { ...expected[0], dump: 'c'.repeat(64) } }), /not the backup/);
+});
+
+test('a vault file that is not sealed leaves the operator sealed all the same, and the two files cannot trade places', async () => {
+  const { copyBackup, checkBackup } = createMaintenance({ backupKey: newKey() }); // as live: no vault key here
+  const vault = Buffer.from('{"made-up/anthropic":"a value in the clear"}');
+  const backups = memoryDisk();
+  await copyBackup({ from: ownBackup({ vault }), backups, folder, release, expected: [{ ...expected[0], vault: digest(vault) }] });
+  for (const [key, bytes] of backups.files) for (const text of ['clear', 'made-up']) assert.equal(bytes.includes(text), false, key);
+  assert.deepEqual((await checkBackup({ backups, backup: NAME })).vault, vault);
+  const [dump, sealed] = ['database.dump', 'vault.json'].map((name) => backups.files.get(`${NAME}/${name}`));
+  backups.files.set(`${NAME}/database.dump`, sealed).set(`${NAME}/vault.json`, dump);
+  await assert.rejects(checkBackup({ backups, backup: NAME }));
 });
 
 /** Every row of every table and every counter, as text. */
@@ -169,7 +216,8 @@ test('the off-disk copy of a real backup restores into an empty database, row fo
   for (const name of ['users', 'identities', 'bots', 'connections', 'triggers', 'runs', 'usage_events', 'schema_migrations']) assert.ok(taken.tables[name].length > 0, `control: rows in ${name}`);
 
   // The service's own step, as a new release's start runs it.
-  const marker = await preMigrationBackup({ databaseUrl: source, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, log: () => {} });
+  let word;
+  const marker = await preMigrationBackup({ databaseUrl: source, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, taken: (what) => { word = what; }, log: () => {} });
   assert.deepEqual([marker.dump, marker.vault, marker.pending], [true, true, all.slice(-2).map(({ version }) => version)]);
   // What happens to the database and the vault afterwards is not in the backup.
   await within(source, (db) => db.exec("DELETE FROM usage_events; UPDATE users SET display_name = 'changed later'"));
@@ -178,7 +226,11 @@ test('the off-disk copy of a real backup restores into an empty database, row fo
   const backupKey = newKey();
   const operator = createMaintenance({ backupKey });
   const backups = memoryDisk();
-  const { backup } = await operator.copyBackup({ from: readsOf(dataPath), backups, folder, release });
+  const { backup, restorable } = await operator.copyBackup({ from: readsOf(dataPath), backups, folder, release, expected: [{ release, ...word }] });
+  assert.equal(restorable, true);
+  // The same files with nobody's word on them make a copy that is refused below, before the database is touched.
+  const unverified = memoryDisk();
+  await operator.copyBackup({ from: readsOf(dataPath), backups: unverified, folder, release });
   // The data disk is gone: only the copy is left.
   await rm(dataPath, { recursive: true });
 
@@ -190,6 +242,7 @@ test('the off-disk copy of a real backup restores into an empty database, row fo
   sealed[sealed.length >> 1] ^= 1;
   damaged.files.set(`${backup}/database.dump`, sealed);
   await assert.rejects(operator.restore({ data: restoredDisk, backups: damaged, databaseUrl: target, backup }));
+  await assert.rejects(operator.restore({ data: restoredDisk, backups: unverified, databaseUrl: target, backup }), { reason: 'BACKUP_UNVERIFIED' });
   await assert.rejects(createMaintenance({ backupKey: newKey() }).restore({ data: restoredDisk, backups, databaseUrl: target, backup }), /different backup key/);
   assert.deepEqual(await within(target, contents), { tables: {}, counters: [] });
   assert.deepEqual(restoredDisk.writes, []);

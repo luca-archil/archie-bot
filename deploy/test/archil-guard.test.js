@@ -161,7 +161,7 @@ function fixture(overrides = {}) {
 }
 
 // The registry and the database side of a first switch, which have their own tests (image-label.test.js, switch-logins.test.js).
-const noDatabase = { wakeWeb: async () => {}, checkFloor: async () => {}, logins: { inspect: async () => ({}), confirm: async () => {}, end: async () => ({ ended: 0 }) } };
+const noDatabase = { readBackup: async () => undefined, wakeWeb: async () => {}, checkFloor: async () => {}, logins: { inspect: async () => ({}), confirm: async () => {}, end: async () => ({ ended: 0 }) } };
 
 test('the isolation probe switch is accepted on a test rehearsal only, with its one value', () => {
   const ok = { ...FIXTURE, env: { ARCHIE_PROBE: 'isolation' } };
