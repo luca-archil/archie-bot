@@ -14,6 +14,7 @@ import { deploymentRecord } from './archil.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { createExecFence } from './exec-fence.js';
 import { checkImageSettings } from './image-label.js';
+import { usedFile } from './secrets-file.js';
 
 function flock(fd) {
   return new Promise((resolve, reject) => {
@@ -79,7 +80,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
     }
     // The selected image must carry exactly the release file the plan shows, read from the registry by digest, before any write.
     // Only an update that takes an unfinished first switch back starts no selected image, and must work without the registry.
-    if (['create', 'discord-key-remove'].includes(action) || (action === 'update' && !takesSwitchBack(state))) await checkImage(cfg, { secretsFile: action !== 'discord-key-remove' && state.secretsFile !== undefined });
+    if (['create', 'discord-key-remove'].includes(action) || (action === 'update' && !takesSwitchBack(state))) await checkImage(cfg, { secretsFile: action !== 'discord-key-remove' && usedFile(state.secretsFile) !== undefined });
     const archil = new Archil({
       region: cfg.region, apiKey: cfg.apiKey, timeout: 30,
       baseUrl: 'https://control.green.us-west-2.aws.prod.archil.com',

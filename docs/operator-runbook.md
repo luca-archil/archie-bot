@@ -78,26 +78,31 @@ SLACK_CLIENT_SECRET or SLACK_BOT_TOKEN, and with Discord on also DISCORD_BOT_TOK
 ARCHIE_VAULT_KEY (it opens the file) and ARCHIE_DISCORD_KEY are not among them. Plan it, then run it with its fingerprint.
 
 The new value is sealed with a public key made from archie's own ARCHIE_VAULT_KEY and written to a new file on the data
-disk. Then archie restarts on the same image, with the file's sha256 in its start command. The values typed at first stay
-in the environment; archie uses the file's value in place of the old one, or does not start. The record keeps the
-sha256, never a value, and every later release carries it. Older files stay on the disk; nothing deletes them.
+disk. Then archie restarts on the same image, with the file's sha256 and a number of this one restart in its start command.
+The values typed at first stay in the environment; archie uses the file's value in place of the old one, or does not start.
+The record keeps the sha256, never a value, and every later release carries it. Older files stay on the disk; nothing deletes
+them.
 
 - **It checks that archie starts, not that the value is right.** A well-formed but wrong Slack token or signing secret can
   pass. Try archie in chat afterwards, and run `secret` again if it does not answer.
 - SECRET_RETURNED: no start used the new file in time, and archie runs as before. Run it again with the right value.
 - SECRET_UNCLEAR: Archil did not answer, and the service does not show the change. It may still arrive, so nothing else is
-  sent, not even a way back. Run `secret` again 15 minutes later (or sooner: it goes on at once if the change has arrived).
-  Until then the full form, `secrets-file-off` and updates are refused too.
+  sent, not even a way back. Run the same step again: it goes on at once if the change has arrived. If it has not, every secret
+  step and updates stay refused, however long it takes. Ask Archil whether the request can still be carried out.
+- `clear-pending`, 15 minutes later at the earliest, gives such a change up. NOTHING PROVES THAT IT WON'T STILL ARRIVE, and it
+  would replace newer values: that is the decision its plan asks for. If it does arrive, secret steps refuse with
+  PENDING_OPERATION; the next release puts the recorded file back, but not values from a full form that came late: type that form again.
 - READY_TIMEOUT: archie did not become healthy, with the new file nor the one before. `secret` needs a running archie; if
   it stays down, use `secrets-file-off` or the full form. Updates are refused until one of the three has finished.
 - After a step that stopped, `secret` first settles which file archie uses and adds the new value to that one. If the
-  earlier value never arrived, type it again.
+  earlier value was given up, type it again.
 - Nobody else may change the service, here or in Archil's console, while one of these steps runs: Archil can't refuse the later write.
 - SECRETS_FILE: the running start is from before this feature, or the file in use is gone from the disk or was changed.
   If it is the file, use the full `secrets` form.
 - SECRETS_LABEL: the image is from before this feature and would run on the old values. Choose a newer one, or first use
   the full `secrets` form.
-- The full `secrets` form sends everything again and leaves the file; it is finished when a new start says that it uses none. Type today's values in it, the changed ones too.
+- The full `secrets` form sends everything again and leaves the file; it is finished when the start of that very form says that
+  it runs. Type today's values in it, the changed ones too.
 - `secrets-file-off` leaves the file without typing anything: archie GOES BACK to the values typed at the last full form.
 - After a `restore` to a new disk, or with a new ARCHIE_VAULT_KEY, use the full form: the file does not carry over.
 

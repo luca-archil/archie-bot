@@ -1,7 +1,6 @@
 // Node opens its debugger on SIGUSR1, and through it any program of the same user could read this process's memory, the admin login
 // included. A listener of our own replaces that; it is set before anything else runs.
 process.on('SIGUSR1', () => {});
-import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 // Identifies the running process independently of the provider's service metadata.
 // ARCHIE_RELEASE_PREP is only ever set by this file, for the one step that runs as the worker's user (see below).
@@ -10,9 +9,9 @@ const args = prep ? process.env.ARCHIE_RELEASE_PREP.split(' ') : process.argv.sl
 // no-discord-key:<launch id>, last, on an app: the operator's image step (archil.js update). This process must have no ARCHIE_DISCORD_KEY.
 const keyless = !prep && args[0] === 'start' ? /^no-discord-key:([a-f0-9]{32})$/.exec(args.at(-1))?.[1] : undefined;
 if (keyless) args.pop();
-// secrets:<sha256>, before that one, on an app: the file with the secrets that were changed one at a time (secrets-file.js).
-const secretsFile = !prep && args[0] === 'start' ? /^secrets:([a-f0-9]{64})$/.exec(args.at(-1))?.[1] : undefined;
-if (secretsFile) args.pop();
+// secrets:<sha256 or none>:<write id>, before that one, on an app: the file with the secrets that were changed one at a time (secrets-file.js).
+const secretsUse = !prep && args[0] === 'start' ? /^secrets:((?:[a-f0-9]{64}|none):[a-f0-9]{32})$/.exec(args.at(-1))?.[1] : undefined;
+if (secretsUse) args.pop();
 const [entry, release, attempt, ...others] = args;
 // attempt: the operator's id of a first switch to a login per program (switch-logins.js); a start outside one has none.
 if (!/^[a-f0-9]{64}$/.test(release ?? '') || !['start', 'keeper'].includes(entry) || others.length
@@ -42,11 +41,11 @@ if (!prep && entry === 'start') {
 // file as root. Without exactly the file that the command names, nothing starts: the values before it may be revoked.
 let secretsKey;
 if (!prep && entry === 'start') {
-  const { readSecrets, secretsKeyOf } = await import('./secrets-file.js');
+  const { readSecrets, secretsKeyOf, usedFile } = await import('./secrets-file.js');
   secretsKey = secretsKeyOf(process.env.ARCHIE_VAULT_KEY);
-  if (secretsFile) {
+  if (usedFile(secretsUse)) {
     const { dirname } = await import('node:path');
-    try { Object.assign(process.env, await readSecrets({ folder: dirname(process.env.ARCHIE_VAULT_FILE ?? ''), fingerprint: secretsFile, vaultKey: process.env.ARCHIE_VAULT_KEY })); } catch {
+    try { Object.assign(process.env, await readSecrets({ folder: dirname(process.env.ARCHIE_VAULT_FILE ?? ''), fingerprint: usedFile(secretsUse), vaultKey: process.env.ARCHIE_VAULT_KEY })); } catch {
       throw await stoppedEarly('SECRETS_FILE');
     }
   }
@@ -106,7 +105,6 @@ if (entry === 'start') {
   let start;
   let passHeaders;
   let secretsHeaders;
-  let secretsStart;
   let logins;
   log(`start: release ${release.slice(0, 16)} starting`);
   try {
@@ -203,7 +201,6 @@ if (entry === 'start') {
     ({ start } = await import('./start.js'));
     ({ passHeaders } = await import('./isolation-pass.js'));
     ({ secretsHeaders } = await import('./secrets-file.js'));
-    secretsStart = randomBytes(16).toString('hex');
   } catch (error) {
     // Anything else that stops a start before the service runs: a module that will not load, a missing setting.
     if (!said.has(error)) log(`start: stopped before serving (${/^[A-Z][A-Z0-9_]{1,40}$/.test(String(error?.code)) ? error.code : 'ERROR'})`);
@@ -218,7 +215,7 @@ if (entry === 'start') {
     // This process checked the key above, and its answer is its own: no program is asked, and none can write it.
     const nonce = req.headers['x-archie-nonce'];
     const pass = passHeaders(service.isolation(), { settings: process.env.ARCHIE_RELEASE_SETTINGS, nonce });
-    for (const [name, value] of Object.entries({ ...pass, ...secretsHeaders({ key: secretsKey, file: secretsFile, start: secretsStart, nonce }), ...sayings() })) res.setHeader(name, value);
+    for (const [name, value] of Object.entries({ ...pass, ...secretsHeaders({ key: secretsKey, use: secretsUse, nonce }), ...sayings() })) res.setHeader(name, value);
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, service.stop);
   process.exitCode = await service.done;

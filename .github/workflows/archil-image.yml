@@ -273,7 +273,7 @@ jobs:
                   const path = `/mnt/archil/${s.secretsFileName(sha)}`;
                   writeFileSync(path, bytes, { mode: 0o600 }); chownSync(path, 10003, 10020); console.log(sha);
                 })')
-              changed=("secrets:$file")
+              file=$file:$(openssl rand -hex 16); changed=("secrets:$file")
             fi
             docker run -d --name app --network "$network" -e DATABASE_URL -e ARCHIE_VAULT_KEY "${key[@]}" -e ARCHIE_SETTINGS=env -e ARCHIE_SEPARATE_USERS=$users -e ARCHIE_OWN_APPS=$apps \
               -e SLACK_APP_ID=A0TEST -e SLACK_TEAM_ID=T0TEST -e SLACK_SIGNING_SECRET=made-up -e SLACK_BOT_TOKEN=made-up -e ARCHIE_RELEASE_SETTINGS=$settings \

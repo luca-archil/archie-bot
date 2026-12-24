@@ -1762,19 +1762,25 @@ test('the start command takes a secrets file only between the attempt and the la
   await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
   const app = [...f.services.values()].find(({ name }) => name === f.names.app);
   const plain = [...app.command];
-  const [attempt, secrets, launch] = ['c'.repeat(32), `secrets:${'d'.repeat(64)}`, `no-discord-key:${'e'.repeat(32)}`];
+  const [attempt, secrets, launch] = ['c'.repeat(32), `secrets:${'d'.repeat(64)}:${'f'.repeat(32)}`, `no-discord-key:${'e'.repeat(32)}`];
+  const none = `none:${'1'.repeat(32)}`;
   const { guard } = f.deployment();
   await f.record.read();
   for (const parts of [[secrets], [attempt, secrets], [secrets, launch], [attempt, secrets, launch], [attempt, launch]]) {
     await guard.deployment.updateApp({ command: [...plain, ...parts] });
     assert.deepEqual(app.command, [...plain, ...parts]);
   }
-  for (const parts of [[secrets, attempt], [launch, secrets], [secrets, secrets], ['secrets:x'], [secrets, 'x'], [attempt, secrets, launch, launch]]) {
+  for (const parts of [[secrets, attempt], [launch, secrets], [secrets, secrets], ['secrets:x'], [`secrets:${'d'.repeat(64)}`], ['secrets:none'], [secrets, 'x'], [attempt, secrets, launch, launch]]) {
     await assert.rejects(guard.deployment.updateApp({ command: [...plain, ...parts] }), { reason: 'RECORD_MISMATCH' }, parts.join(' '));
   }
   app.command = [...plain, attempt, secrets, launch];
-  await guard.deployment.setAppSecrets({ ARCHIL_API_KEY: `key-${'r'.repeat(40)}`, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64'),
-    SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16), SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture' });
+  const typed = { ARCHIL_API_KEY: `key-${'r'.repeat(40)}`, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64'),
+    SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16), SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture' };
+  // It names its own write, and never a file.
+  await assert.rejects(guard.deployment.setAppSecrets(typed, { use: secrets.slice(8) }), { reason: 'RECORD_MISMATCH' });
+  await guard.deployment.setAppSecrets(typed, { use: none });
+  assert.deepEqual(app.command, [...plain, attempt, `secrets:${none}`, launch]);
+  await guard.deployment.setAppSecrets(typed);
   assert.deepEqual(app.command, [...plain, attempt, launch]);
 });
 
@@ -1782,18 +1788,25 @@ test('the plan of secret names the one value and binds it; one value is checked 
   const { oneSecretProblem } = await import('../archil-plan.js');
   const sealKey = randomBytes(32).toString('base64');
   const cfg = { ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', apiKey: 'o'.repeat(30), sealKey, env: { ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, SLACK_APP_ID: 'A0FIXTURE' } };
-  const file = 'd'.repeat(64);
+  const [file, none] = ['d'.repeat(64), 'none'].map((name) => `${name}:${'f'.repeat(32)}`);
   const plan = (action, secret, state = {}) => hostingPlan({ action, cfg, state: { configured: true, image: 'img', data: 'disk-1', ...state }, recordFile: '/private/live.json', revision: 'r', secret });
   const one = plan('secret', 'SLACK_BOT_TOKEN');
   assert.match(one.secret, /^change SLACK_BOT_TOKEN only: .*disk-1.* no file, as now$/);
   assert.notEqual(one.fingerprint, plan('secret', 'SLACK_SIGNING_SECRET').fingerprint);
   assert.match(plan('secret', 'SLACK_BOT_TOKEN', { secretsFile: file }).secret, /the file before it \(d{16}\)$/);
-  assert.match(plan('secret', 'SLACK_BOT_TOKEN', { secretsChange: { to: file } }).unfinishedSecret, /typed again/);
+  assert.match(plan('secret', 'SLACK_BOT_TOKEN', { secretsChange: { to: file } }).unfinishedSecret, /only clear-pending gives it up/);
   assert.match(plan('secrets-file-off', undefined, { secretsFile: file }).secretsFileOff, /GOES BACK/);
   assert.match(plan('secrets', undefined, { secretsFile: file }).secretsFile, /as it is NOW/);
   assert.equal(plan('secrets').secretsFile, undefined);
+  assert.equal(plan('secrets', undefined, { secretsFile: none }).secretsFile, undefined);
+  assert.throws(() => plan('secrets-file-off', undefined, { secretsFile: none }), /No secrets file is in use/);
+  const lost = (to) => plan('clear-pending', undefined, { secretsFile: file, secretsChange: { from: file, to, at: '2026-12-24T00:00:00.000Z' } });
+  assert.match(lost(file).clear, /sent at 2026-12-24T00:00:00\.000Z.*ARCHIL WILL NOT CARRY IT OUT.*file d{16}/);
+  assert.match(lost(none).clear, /the values typed in that form/);
+  assert.notEqual(lost(file).fingerprint, lost(none).fingerprint);
+  assert.throws(() => plan('clear-pending', undefined, { secretsFile: file }), /No pending service marker/);
   for (const name of [undefined, 'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'DISCORD_BOT_TOKEN']) assert.throws(() => plan('secret', name), /Use secret </);
-  for (const state of [{ configured: false }, { pending: 'app' }, { replacementImage: 'x' }, { discordKey: { state: 'started' } }, { secretsChange: { to: null } }]) assert.throws(() => plan('secret', 'SLACK_BOT_TOKEN', state), { reason: 'PENDING_OPERATION' });
+  for (const state of [{ configured: false }, { pending: 'app' }, { replacementImage: 'x' }, { discordKey: { state: 'started' } }, { secretsChange: { to: none } }]) assert.throws(() => plan('secret', 'SLACK_BOT_TOKEN', state), { reason: 'PENDING_OPERATION' });
   assert.throws(() => plan('update', undefined, { secretsChange: { to: file } }), { reason: 'PENDING_OPERATION' });
   const problem = (name, value) => oneSecretProblem({ [name]: value }, cfg, name);
   assert.equal(problem('SLACK_BOT_TOKEN', 'xoxb-1234-5678-fixture'), null);

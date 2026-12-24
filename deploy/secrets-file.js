@@ -32,9 +32,17 @@ const valueKey = (shared, sender, receiver, name) => Buffer.from(hkdfSync('sha25
 
 export const isSecretsKey = (text) => typeof text === 'string' && /^[A-Za-z0-9_-]{43}$/.test(text);
 /** The launcher's own word on it in its health answer, only for an asker's number (isolation-pass.js), so that no stored answer can pass for it. */
-/** start: a number of this one start, so that the start before, of the same image and file, can't pass for it. */
-export const secretsHeaders = ({ key, file, start, nonce }) => (key && /^[a-f0-9]{32}$/.test(nonce ?? '')
-  ? { 'cache-control': 'no-store', 'x-archie-nonce': nonce, 'x-archie-secrets-key': key, 'x-archie-secrets-file': file ?? 'none', 'x-archie-secrets-start': start } : {});
+/** use: what its start command names (secretsUse), so that the start of another write, of the same image and file, can't pass for it. */
+export const secretsHeaders = ({ key, use, nonce }) => (key && /^[a-f0-9]{32}$/.test(nonce ?? '')
+  ? { 'cache-control': 'no-store', 'x-archie-nonce': nonce, 'x-archie-secrets-key': key, 'x-archie-secrets-file': use ?? 'none' } : {});
+/**
+ * How a start command names a file (undefined: none), with a number of the one write that sends it: a service that has it got exactly that
+ * write, and a start that says it was started by that write.
+ */
+export const secretsUse = (fingerprint) => `${fingerprint ?? 'none'}:${randomBytes(16).toString('hex')}`;
+export const isSecretsUse = (use) => typeof use === 'string' && /^(?:[a-f0-9]{64}|none):[a-f0-9]{32}$/.test(use);
+/** The sha256 of the file it names, or undefined for none. */
+export const usedFile = (use) => /^([a-f0-9]{64}):/.exec(use ?? '')?.[1];
 export const fingerprintOf = (bytes) => createHash('sha256').update(bytes).digest('hex');
 /** Each file has a name of its own, so the one before stays for the way back. */
 export const secretsFileName = (fingerprint) => `secrets-${fingerprint.slice(0, 32)}.json`;

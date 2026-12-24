@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { MIGRATION_WORST_CASE_MS } from './migrate-on-start.js';
 import { PRE_MIGRATION_WORST_CASE_MS } from './pre-migration-backup.js';
 import { LOGIN_WORST_CASE_MS } from './runtime-logins.js';
-import { isSecretsKey } from './secrets-file.js';
+import { isSecretsKey, isSecretsUse } from './secrets-file.js';
 
 export const HEALTH_MARGIN_MS = 90_000;
 // The pre-migration backup runs first and the programs' database logins are made last, each inside its own bound.
@@ -49,16 +49,16 @@ export async function readIsolation(origin, build, { settings, fetchHealth = fet
 }
 
 /**
- * What the launcher that serves now says of its secrets file (secrets-file.js): { key, file }, the public key to seal a value with and the
- * sha256 of the file it uses (undefined: none). Undefined unless it is a healthy answer of this release to the number made up here.
+ * What the launcher that serves now says of its secrets file (secrets-file.js): { key, use }, the public key to seal a value with and
+ * what its start command names (undefined: nothing). Undefined unless it is a healthy answer of this release to the number made up here.
  */
 export async function readSecretsState(origin, build, { fetchHealth = fetch, nonce = randomBytes(16).toString('hex') } = {}) {
   try {
     const response = await fetchHealth(`${origin}/healthz`, { redirect: 'error', cache: 'no-store', headers: { 'cache-control': 'no-cache', 'x-archie-nonce': nonce }, signal: AbortSignal.timeout(10_000) });
     const said = (name) => response.headers.get(`x-archie-${name}`);
-    const [key, file, start] = [said('secrets-key'), said('secrets-file'), said('secrets-start')];
+    const [key, use] = [said('secrets-key'), said('secrets-file')];
     if (!response.ok || (await response.json()).ok !== true || said('nonce') !== nonce || said('release') !== build
-      || !isSecretsKey(key) || !/^([a-f0-9]{64}|none)$/.test(file ?? '') || !/^[a-f0-9]{32}$/.test(start ?? '')) return undefined;
-    return { key, start, file: file === 'none' ? undefined : file };
+      || !isSecretsKey(key) || !(use === 'none' || isSecretsUse(use))) return undefined;
+    return { key, use: use === 'none' ? undefined : use };
   } catch { return undefined; }
 }

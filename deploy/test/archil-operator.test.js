@@ -121,12 +121,12 @@ test('isolation-check needs no confirmed plan, and does not start over an operat
 
 test('the operator asks the image whether it knows the secrets file as soon as one is in use', async (t) => {
   const f = await live(t);
-  for (const secretsFile of [undefined, 'd'.repeat(64)]) {
+  for (const secretsFile of [undefined, `none:${'f'.repeat(32)}`, `${'d'.repeat(64)}:${'f'.repeat(32)}`]) {
     await f.seal(secretsFile ? { secretsFile } : {});
     let asked;
     const { error } = await f.update({ checkImage: async (cfg, options) => { asked = options; throw new Error('stop here'); } });
     assert.equal(error.message, 'stop here');
-    assert.deepEqual(asked, { secretsFile: secretsFile !== undefined });
+    assert.deepEqual(asked, { secretsFile: Boolean(secretsFile?.startsWith('d')) });
   }
   assert.equal(f.operated(), 0);
 });

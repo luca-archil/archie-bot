@@ -10,7 +10,7 @@ import { psqlEnv } from '../pg-tools.js';
 import { HostingRefusal, describeFailure, describeFallback } from '../hosting-reason.js';
 import { holdForCapture } from '../rehearsal-hold.js';
 import { PRE_LOADER_HOST_IMAGES, RELEASE_1_RETURN } from '../archil-plan.js';
-import { fingerprintOf, openSecrets, secretsFileName, secretsKeyOf } from '../secrets-file.js';
+import { fingerprintOf, openSecrets, secretsFileName, secretsKeyOf, usedFile } from '../secrets-file.js';
 
 const image = (digit) => `ghcr.io/example/archie@sha256:${digit.repeat(64)}`;
 
@@ -118,7 +118,7 @@ async function fixture(t) {
       if (lose === 'late') secrets.arrives = send; else send();
       if (lose) throw new Error('lost answer');
     },
-    async setAppSecrets(_, { discordKey: withKey, keyless, lastLook }) {
+    async setAppSecrets(_, { discordKey: withKey, keyless, use, lastLook }) {
       if (keyless) {
         const kept = await record.read();
         secretsSent.push({ keyless, recorded: [kept.replacementLaunch, kept.keyAbsence] });
@@ -133,8 +133,10 @@ async function fixture(t) {
       secretsSent.push({ discordKey: withKey, recorded: (await record.read()).discordKey?.state });
       if (loseSecrets) { loseSecrets = false; throw new Error('lost answer'); }
       const app = services.get('svc-archie'); // as archil-guard.js: with the key, not as an image step that refuses it, and never with a secrets file
-      secrets.restart(() => { app.command = app.command.filter((part) => !part.startsWith('secrets:')); });
-      if (withKey) app.command = app.command.filter((part) => !part.startsWith('no-discord-key:'));
+      secrets.restart(() => {
+        const keyless = withKey ? [] : app.command.filter((part) => part.startsWith('no-discord-key:'));
+        app.command = [...app.command.filter((part) => !/^(no-discord-key|secrets):/.test(part)), ...(use ? [`secrets:${use}`] : []), ...keyless];
+      });
       if (withKey && !pass.noRestart) { pass.next = { starts: pass.starts + 1, key: 'web-worker' }; pass.slow ||= 1; }
     },
     async getDisk(slot, id) {
@@ -198,12 +200,12 @@ async function fixture(t) {
   const pass = { applied: Array.from({ length: 26 }, (_, i) => String(i + 1).padStart(4, '0')), starts: 1, key: 'absent', stored: false, reads: 0, slow: 0, waits: 0 };
   const startupOf = (n) => String(n % 10).repeat(32);
   const holds = [];
-  // secrets-file.js, as the launcher says it: the file the running start uses. A start that finds a value unusable never serves.
-  const secrets = { vaultKey: Buffer.alloc(32, 9).toString('base64'), knows: true, broken: () => false, late: 0, lag: 0, start: 1 };
+  // secrets-file.js, as the launcher says it: what the running start's command names. A start that finds a value unusable never serves.
+  const secrets = { vaultKey: Buffer.alloc(32, 9).toString('base64'), knows: true, broken: () => false, late: 0, lag: 0 };
   const secretsOf = (service) => service.command.find((part) => part.startsWith('secrets:'))?.slice(8);
-  const startsNow = () => ({ file: secretsOf(services.get('svc-archie')), start: String(secrets.start).padStart(32, '0') });
+  const startsNow = () => ({ use: secretsOf(services.get('svc-archie')) });
   // Every update is a new start; for as many answers as `late` says, the start before is still the one that is heard.
-  secrets.restart = (change) => { Object.assign(secrets, { old: startsNow(), lag: secrets.late, late: 0 }); change(); secrets.start++; };
+  secrets.restart = (change) => { Object.assign(secrets, { old: startsNow(), lag: secrets.late, late: 0 }); change(); };
   let refuseWrite;
   const makeBare = () => createArchilDeployment({
     readPass: async (origin, build, { settings }) => {
@@ -235,7 +237,7 @@ async function fixture(t) {
       const service = [...services.values()].find(({ hostname }) => `https://${hostname}` === origin);
       const serving = staleRelease && origin === 'https://archie.example.com' ? staleRelease : service.command[3];
       checks.push({ expectedRelease, serving });
-      if (secrets.broken(secretsOf(service))) return false;
+      if (secrets.broken(usedFile(secretsOf(service)), secretsOf(service))) return false;
       // An image step's start that finds the key only leaves its line in the day log (release.js); it migrates and serves nothing.
       const launch = /^no-discord-key:(.+)$/.exec(service.command.at(-1))?.[1];
       const day = `logs/${new Date().toISOString().slice(0, 10)}.log`;
@@ -1548,6 +1550,10 @@ test('release-1-return can be run again after a refused switch, an unhealthy sta
   assert.equal((await f.record.read()).keyAbsence, undefined);
 });
 
+// A start command or a record's word on the file, without the number of the write.
+const numberless = (command) => command.map((part) => part.replace(/^(secrets:[^:]+):[a-f0-9]{32}$/, '$1'));
+const fileIn = (use) => (use ? use.replace(/:[a-f0-9]{32}$/, '') : use);
+
 test('secret changes one value: a new sealed file and a restart that names it, with no environment and nothing of it in the record', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false, env: { ARCHIL_REGION: 'aws-us-west-2' } });
@@ -1559,28 +1565,28 @@ test('secret changes one value: a new sealed file and a restart that names it, w
   const opened = (fingerprint) => openSecrets(f.markers.get(secretsFileName(fingerprint)), fingerprint, f.secrets.vaultKey);
 
   const first = (await change('SLACK_SIGNING_SECRET', 'made-up-one')).secretsFile;
-  assert.deepEqual(app.command, [...plain, `secrets:${first}`]);
+  assert.deepEqual(numberless(app.command), [...plain, `secrets:${first}`]);
   const { secretsFile: second, set } = await change('ARCHIL_API_KEY', 'made-up-two');
   assert.deepEqual(set, ['ARCHIL_API_KEY']);
-  assert.deepEqual(app.command, [...plain, `secrets:${second}`]);
+  assert.deepEqual(numberless(app.command), [...plain, `secrets:${second}`]);
   assert.deepEqual(opened(second), { SLACK_SIGNING_SECRET: 'made-up-one', ARCHIL_API_KEY: 'made-up-two' });
   assert.ok(f.markers.has(secretsFileName(first)), 'the file before stays');
   assert.deepEqual(f.updates.slice(sent).map((update) => Object.keys(update)), [['command'], ['command']]);
   assert.deepEqual(app.env, env);
   const record = await f.record.read();
-  assert.deepEqual([record.secretsFile, record.secretsChange], [second, undefined]);
+  assert.deepEqual([fileIn(record.secretsFile), record.secretsChange], [second, undefined]);
   assert.doesNotMatch(await readFile(f.path, 'utf8'), /made-up/);
 
   // A release carries it, asks the image whether it knows it, and a failed one goes back with it.
   await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' });
   assert.equal(f.secrets.asked, true);
   assert.equal(app.imageId, image('b'));
-  assert.ok(app.command.includes(`secrets:${second}`));
+  assert.ok(numberless(app.command).includes(`secrets:${second}`));
   f.stale('0'.repeat(64));
   f.healthy(image('b'));
   await assert.rejects(f.make().update({ source: image('c'), migrationPolicy: 'backward-compatible' }));
   assert.equal(app.imageId, image('b'));
-  assert.ok(app.command.includes(`secrets:${second}`));
+  assert.ok(numberless(app.command).includes(`secrets:${second}`));
   await assert.rejects(change('ARCHIL_API_KEY', 'x'), { reason: 'PENDING_OPERATION' }, 'not while an update is unfinished');
 });
 
@@ -1592,7 +1598,7 @@ test('secret: when no start uses the new file, archie starts again as before; wh
   const change = (name, value) => f.make().setSecret(name, async () => value, { cfg: {} });
   f.secrets.broken = (file) => file !== undefined;
   await assert.rejects(change('SLACK_BOT_TOKEN', 'bad'), { reason: 'SECRET_RETURNED' });
-  assert.deepEqual(app.command, plain, 'with no file, as before');
+  assert.deepEqual(numberless(app.command), [...plain, 'secrets:none'], 'with no file, as before');
   f.secrets.broken = () => false;
   f.secrets.late = 2; // the start before, of the same image, still answers
   const waits = f.pass.waits;
@@ -1600,22 +1606,22 @@ test('secret: when no start uses the new file, archie starts again as before; wh
   assert.equal(f.pass.waits - waits, 10_000, 'it waited for the start that uses the file');
   f.secrets.broken = (file) => file !== good;
   await assert.rejects(change('SLACK_BOT_TOKEN', 'bad'), { reason: 'SECRET_RETURNED' });
-  assert.deepEqual(app.command, [...plain, `secrets:${good}`]);
+  assert.deepEqual(numberless(app.command), [...plain, `secrets:${good}`]);
   let record = await f.record.read();
-  assert.deepEqual([record.secretsFile, record.secretsChange], [good, undefined]);
+  assert.deepEqual([fileIn(record.secretsFile), record.secretsChange], [good, undefined]);
 
   f.secrets.broken = () => true;
   await assert.rejects(change('SLACK_BOT_TOKEN', 'bad'), { reason: 'READY_TIMEOUT' });
   record = await f.record.read();
-  assert.equal(record.secretsFile, good);
-  assert.match(record.secretsChange.to, /^[a-f0-9]{64}$/);
+  assert.equal(fileIn(record.secretsFile), good);
+  assert.equal(fileIn(record.secretsChange.to), good);
   const sent = f.updates.length;
   await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' }), { reason: 'PENDING_OPERATION' });
   assert.equal(f.updates.length, sent);
   f.secrets.broken = () => false;
   const { secretsFile: last } = await change('SLACK_BOT_TOKEN', 'better');
   record = await f.record.read();
-  assert.deepEqual([record.secretsFile, record.secretsChange], [last, undefined]);
+  assert.deepEqual([fileIn(record.secretsFile), record.secretsChange], [last, undefined]);
 });
 
 test('secret refuses before it asks for the value: an image that does not know the file, another service command, a file that was changed on the disk', async (t) => {
@@ -1650,26 +1656,37 @@ test('the full form and secrets-file-off both leave the file, and a form whose a
   const app = f.services.get('svc-archie');
   const plain = [...app.command];
   const change = (value) => f.make().setSecret('SLACK_BOT_TOKEN', async () => value, { cfg: {} });
-  const left = async () => { const { secretsFile, secretsChange } = await f.record.read(); return [secretsFile, secretsChange, app.command]; };
+  const left = async () => { const { secretsFile, secretsChange } = await f.record.read(); return [fileIn(secretsFile), secretsChange, numberless(app.command)]; };
   const full = () => f.make().setSecrets({ ARCHIE_VAULT_KEY: f.secrets.vaultKey }, {});
   await change('one');
   assert.equal((await f.make().setSecret(undefined, undefined, { cfg: {} })).secretsFile, 'none');
-  assert.deepEqual(await left(), [undefined, undefined, plain]);
+  assert.deepEqual(await left(), ['none', undefined, [...plain, 'secrets:none']]);
+  await assert.rejects(f.make().setSecret(undefined, undefined, { cfg: {} }), /No secrets file is in use/);
   await change('two');
   await full();
-  assert.deepEqual(await left(), [undefined, undefined, plain]);
+  assert.deepEqual(await left(), ['none', undefined, [...plain, 'secrets:none']]);
   const { secretsFile } = await change('three');
   f.loseSecrets();
   await assert.rejects(full(), /lost answer/);
   const lost = (await left())[1];
-  assert.deepEqual([(await left())[0], lost.from, lost.to], [secretsFile, secretsFile, null]);
+  assert.deepEqual([(await left())[0], fileIn(lost.from), fileIn(lost.to)], [secretsFile, secretsFile, 'none']);
   await assert.rejects(full(), { reason: 'SECRET_UNCLEAR' }, 'it may still arrive');
   await assert.rejects(change('four'), { reason: 'PENDING_OPERATION' });
   await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' }), { reason: 'PENDING_OPERATION' });
-  await f.longAgo();
+  await f.longAgo(60 * 24);
+  await assert.rejects(full(), { reason: 'SECRET_UNCLEAR' }, 'no time that passes says that it will not');
+  await f.make().clearPending();
   await full();
-  assert.deepEqual(await left(), [undefined, undefined, plain]);
+  assert.deepEqual(await left(), ['none', undefined, [...plain, 'secrets:none']]);
   assert.equal(fingerprintOf(f.markers.get(secretsFileName(secretsFile))), secretsFile, 'no file is deleted');
+  // The next release leaves the word on no file behind; a failed one goes back with it.
+  f.stale('0'.repeat(64));
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' }));
+  assert.deepEqual(numberless(app.command), [...plain, 'secrets:none']);
+  f.stale(undefined);
+  await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' });
+  assert.equal(f.secrets.asked, false);
+  assert.deepEqual([app.command.length, (await left())[0]], [plain.length, undefined]);
 });
 
 test('secret: a write that Archil never answered stays open, nothing is sent back over it, and it is settled by what the service shows', async (t) => {
@@ -1683,14 +1700,14 @@ test('secret: a write that Archil never answered stays open, nothing is sent bac
   // The answer is lost, but the change is there and a start uses it.
   f.secrets.lose = ['arrived'];
   const { secretsFile: first } = await change('SLACK_BOT_TOKEN', 'one');
-  assert.deepEqual(app.command, [...plain, `secrets:${first}`]);
+  assert.deepEqual(numberless(app.command), [...plain, `secrets:${first}`]);
 
   // It is not there: no way back is sent, and it arrives later.
   let sent = f.updates.length;
   f.secrets.lose = ['late'];
   await assert.rejects(change('SLACK_SIGNING_SECRET', 'two'), { reason: 'SECRET_UNCLEAR' });
   let record = await f.record.read();
-  assert.deepEqual([f.updates.length, record.secretsFile, record.secretsChange.from], [sent, first, first]);
+  assert.deepEqual([f.updates.length, fileIn(record.secretsFile), fileIn(record.secretsChange.from)], [sent, first, first]);
   const second = record.secretsChange.to;
   await assert.rejects(f.make().setSecret('SLACK_BOT_TOKEN', () => assert.fail('it asked'), { cfg: {} }), { reason: 'SECRET_UNCLEAR' });
   await assert.rejects(f.make().setSecret(undefined, undefined, { cfg: {} }), { reason: 'SECRET_UNCLEAR' });
@@ -1700,17 +1717,21 @@ test('secret: a write that Archil never answered stays open, nothing is sent bac
   f.failWrites((value) => value.secretsFile && value.secretsFile !== second && !value.secretsChange); // and its last record write is lost
   await assert.rejects(change('ARCHIL_API_KEY', 'three'), /record write/);
   f.failWrites(undefined);
-  const third = (await f.record.read()).secretsChange.to;
+  const third = fileIn((await f.record.read()).secretsChange.to);
   assert.deepEqual(opened(third), { SLACK_BOT_TOKEN: 'one', SLACK_SIGNING_SECRET: 'two', ARCHIL_API_KEY: 'three' });
   const { secretsFile: fourth } = await change('SLACK_CLIENT_SECRET', 'four');
   assert.deepEqual(opened(fourth), { ...opened(third), SLACK_CLIENT_SECRET: 'four' });
 
-  // One that never arrives holds everything for 15 minutes, and no longer.
+  // One that does not arrive holds everything until somebody gives it up, which nobody can in the first 15 minutes.
   f.secrets.lose = ['late'];
   await assert.rejects(change('SLACK_BOT_TOKEN', 'five'), { reason: 'SECRET_UNCLEAR' });
   await f.longAgo(14);
+  await assert.rejects(f.make().clearPending(), { reason: 'PENDING_SLOT' });
+  await f.longAgo(60 * 24);
   await assert.rejects(change('SLACK_BOT_TOKEN', 'six'), { reason: 'SECRET_UNCLEAR' });
-  await f.longAgo();
+  sent = f.updates.length;
+  const { cleared } = await f.make().clearPending();
+  assert.deepEqual([cleared.requestSent, fileIn(cleared.secretsChange.from), f.updates.length], ['unknown', fourth, sent]);
   const { secretsFile: last } = await change('SLACK_BOT_TOKEN', 'six');
   assert.equal(opened(last).SLACK_BOT_TOKEN, 'six');
 
@@ -1719,18 +1740,18 @@ test('secret: a write that Archil never answered stays open, nothing is sent bac
   f.secrets.lose = [undefined, 'late'];
   await assert.rejects(change('SLACK_BOT_TOKEN', 'bad'), { reason: 'SECRET_UNCLEAR' });
   record = await f.record.read();
-  assert.deepEqual([record.secretsFile, record.secretsChange.to], [last, last]);
-  assert.notEqual(record.secretsChange.from, last);
+  assert.deepEqual([fileIn(record.secretsFile), fileIn(record.secretsChange.to)], [last, last]);
+  assert.notEqual(record.secretsChange.to, record.secretsFile, 'the way back is a write of its own');
+  assert.notEqual(fileIn(record.secretsChange.from), last);
 });
 
 test('secret: the way back is finished only by a start of its own, not by the one that ran before the change', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false, env: { ARCHIL_REGION: 'aws-us-west-2' } });
-  f.secrets.broken = (file) => { if (file === undefined) f.secrets.stuck?.(); return file !== undefined; };
-  const running = String(f.secrets.start).padStart(32, '0');
-  f.secrets.stuck = () => { f.secrets.old = { file: undefined, start: running }; f.secrets.lag = Infinity; };
+  // The one from before still answers, and it uses no file either.
+  f.secrets.broken = (file, use) => { if (use && !file) Object.assign(f.secrets, { old: { use: undefined }, lag: Infinity }); return file !== undefined; };
   await assert.rejects(f.make().setSecret('SLACK_BOT_TOKEN', async () => 'bad', { cfg: {} }), { reason: 'READY_TIMEOUT' });
-  assert.equal((await f.record.read()).secretsChange.to, null);
+  assert.equal(fileIn((await f.record.read()).secretsChange.to), 'none');
 });
 
 test('secret sends nothing to a service that changed while it was read, and the record is as before', async (t) => {
@@ -1751,10 +1772,10 @@ test('secret sends nothing to a service that changed while it was read, and the 
   const sent = f.updates.length;
   await assert.rejects(change(), { reason: 'PENDING_OPERATION' });
   assert.equal(f.updates.length, sent + 1);
-  assert.match((await f.record.read()).secretsChange.to, /^[a-f0-9]{64}$/);
+  assert.match(fileIn((await f.record.read()).secretsChange.to), /^[a-f0-9]{64}$/);
 });
 
-test('the full form is finished only when a new start says that it uses no file', async (t) => {
+test('the full form is finished only by a start of its own, not by one of the form before it', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false, env: { ARCHIL_REGION: 'aws-us-west-2' } });
   const { secretsFile } = await f.make().setSecret('SLACK_BOT_TOKEN', async () => 'one', { cfg: {} });
@@ -1762,15 +1783,57 @@ test('the full form is finished only when a new start says that it uses no file'
   f.secrets.late = Infinity;
   await assert.rejects(full(), { reason: 'READY_TIMEOUT' });
   const { secretsFile: kept, secretsChange } = await f.record.read();
-  assert.deepEqual([kept, secretsChange.from, secretsChange.to], [secretsFile, secretsFile, null]);
-  // Sent again: the start of the first form, without a file as well, does not finish the second.
+  assert.deepEqual([fileIn(kept), fileIn(secretsChange.from), fileIn(secretsChange.to)], [secretsFile, secretsFile, 'none']);
+  // Sent again: the first form's start answers only now, when the second is there, and does not finish it.
   f.secrets.lag = 0;
   f.secrets.late = Infinity;
   await assert.rejects(full(), { reason: 'READY_TIMEOUT' });
+  const { secretsChange: again } = await f.record.read();
+  assert.deepEqual([again.from, f.secrets.old.use], [secretsChange.to, secretsChange.to]);
+  assert.notEqual(again.to, again.from);
+  // Its answer is lost, and it is not there: the form before it, also without a file, does not pass for it.
   f.secrets.lag = 0;
+  f.loseSecrets();
+  await assert.rejects(full(), /lost answer/);
+  await assert.rejects(full(), { reason: 'SECRET_UNCLEAR' });
+  await f.longAgo();
+  await f.make().clearPending();
+  assert.equal((await f.record.read()).secretsFile, again.to);
+  await f.make().setSecret('SLACK_BOT_TOKEN', async () => 'two', { cfg: {} });
   await full();
   const record = await f.record.read();
-  assert.deepEqual([record.secretsFile, record.secretsChange], [undefined, undefined]);
+  assert.deepEqual([fileIn(record.secretsFile), record.secretsChange], ['none', undefined]);
+});
+
+test('a change that was given up and still arrives is seen: every secret step refuses, and the next release puts the recorded file back', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, env: { ARCHIL_REGION: 'aws-us-west-2' } });
+  const app = f.services.get('svc-archie');
+  const change = (value) => f.make().setSecret('SLACK_BOT_TOKEN', async () => value, { cfg: {} });
+  await change('one');
+  f.secrets.lose = ['late'];
+  await assert.rejects(change('two'), { reason: 'SECRET_UNCLEAR' });
+  await f.longAgo();
+  await f.make().clearPending();
+  const { secretsFile } = await change('three');
+  f.secrets.arrives();
+  assert.ok(!numberless(app.command).includes(`secrets:${secretsFile}`));
+  await assert.rejects(change('four'), { reason: 'PENDING_OPERATION' });
+  await assert.rejects(f.make().setSecrets({ ARCHIE_VAULT_KEY: f.secrets.vaultKey }, {}), { reason: 'PENDING_OPERATION' });
+  await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' });
+  assert.ok(numberless(app.command).includes(`secrets:${secretsFile}`));
+  await change('four');
+});
+
+test('clear-pending gives up no change that the service shows', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, env: { ARCHIL_REGION: 'aws-us-west-2' } });
+  f.failWrites((value) => value.secretsFile && !value.secretsChange);
+  await assert.rejects(f.make().setSecret('SLACK_BOT_TOKEN', async () => 'one', { cfg: {} }), /record write/);
+  f.failWrites(undefined);
+  await f.longAgo();
+  await assert.rejects(f.make().clearPending(), { reason: 'PENDING_SLOT' });
+  assert.ok((await f.record.read()).secretsChange);
 });
 
 test('the Discord key goes in with a secrets file in use, also when the answer is lost, and nothing is held when nothing was sent', async (t) => {
@@ -1780,22 +1843,23 @@ test('the Discord key goes in with a secrets file in use, also when the answer i
   f.pass.duringPreparation = () => { delete f.pass.duringPreparation; f.pass.starts++; }; // another start: refused right before it is sent
   await assert.rejects(enter(), { reason: 'ISOLATION_PASS' });
   let record = await f.record.read();
-  assert.deepEqual([record.secretsFile, record.secretsChange, f.secretsSent.length], [secretsFile, undefined, 0]);
+  assert.deepEqual([fileIn(record.secretsFile), record.secretsChange, f.secretsSent.length], [secretsFile, undefined, 0]);
   await check();
   f.loseSecrets();
   await assert.rejects(enter(), /lost answer/);
   await check();
   await assert.rejects(enter(), { reason: 'SECRET_UNCLEAR' });
   await f.longAgo();
+  await f.make().clearPending();
   assert.equal((await enter()).discordKey, 'set');
   record = await f.record.read();
-  assert.deepEqual([record.secretsFile, record.secretsChange], [undefined, undefined]);
+  assert.deepEqual([fileIn(record.secretsFile), record.secretsChange], ['none', undefined]);
 });
 
 test('secret counts only what a start says about its own file: a new start with another file is waited out, and is no base for a change', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false, env: { ARCHIL_REGION: 'aws-us-west-2' } });
-  const other = { file: undefined, start: 'f'.repeat(32) };
+  const other = { use: undefined };
   f.secrets.broken = (file) => { if (file) { f.secrets.old = other; f.secrets.lag = 2; } return false; };
   const waits = f.pass.waits;
   await f.make().setSecret('SLACK_BOT_TOKEN', async () => 'one', { cfg: {} });

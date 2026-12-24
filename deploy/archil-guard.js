@@ -3,7 +3,7 @@ import { CONSOLE_SECRETS, consoleHeld, hostingNames, keyless, liveSecretProblem,
 import { HostingRefusal, refusal } from './hosting-reason.js';
 import { DISK_OWNER, writeDiskFile } from './disk-files.js';
 import { GROUPS, USERS } from './isolate.js';
-import { fingerprintOf, isSecretsFile, secretsFileName } from './secrets-file.js';
+import { fingerprintOf, isSecretsFile, isSecretsUse, secretsFileName, usedFile } from './secrets-file.js';
 
 const DISKS = ['data', 'backups', 'keeperDisk', 'restoreDisk'];
 const DATABASES = ['database', 'restoreDatabase'];
@@ -17,7 +17,7 @@ const DATA_READS = [/^backups\/pre-[a-f0-9]{16}\/(complete|failed)\.json$/, /^lo
 const isAttempt = (value) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const isKeyless = (value) => typeof value === 'string' && /^no-discord-key:[a-f0-9]{32}$/.test(value);
 // Between the two: the secrets file (secrets-file.js).
-const isSecrets = (value) => typeof value === 'string' && /^secrets:[a-f0-9]{64}$/.test(value);
+const isSecrets = (value) => typeof value === 'string' && value.startsWith('secrets:') && isSecretsUse(value.slice(8));
 const inOrder = (parts, kinds) => parts.every((part) => { while (kinds.length && !kinds[0](part)) kinds.shift(); return kinds.shift() !== undefined; });
 const launchCommand = (command, entry) => Array.isArray(command)
   && (command.length === 4 || (entry === 'start' && inOrder(command.slice(4), [isAttempt, isSecrets, isKeyless])))
@@ -245,7 +245,8 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
   // image and command: right either way, and nothing else changes.
   // discordKey: whether ARCHIE_DISCORD_KEY must be among them (archil.js says, from the record); otherwise it is refused by name.
   // lastLook: called when everything for the update has been read, right before it is sent; throwing sends nothing.
-  async function setAppSecrets(secrets, { discordKey = false, keyless: launch, lastLook } = {}) {
+  async function setAppSecrets(secrets, { discordKey = false, keyless: launch, use, lastLook } = {}) {
+    required(use === undefined || (isSecretsUse(use) && usedFile(use) === undefined));
     required(launch === undefined || (!discordKey && isKeyless(`no-discord-key:${launch}`)));
     required(consoleHeld(cfg) && liveSecretProblem(secrets, cfg, { discordKey }) === null, 'SECRETS');
     const parent = await disk('data');
@@ -265,9 +266,9 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     // Archil's answer to a refused update may echo the request, secrets included: only its status and code go on.
     // With the Discord key the image must not be started as one that refuses it.
     // keyless: a new launch id for one that refuses it (archil.js removeDiscordKey).
-    // Never with a secrets file: its values would take the place of the ones typed now.
-    const kept = app.command.filter((part) => !isSecrets(part));
-    const command = discordKey || launch ? [...kept.filter((part) => !isKeyless(part)), ...(launch ? [`no-discord-key:${launch}`] : [])] : kept;
+    // Never with a secrets file: its values would take the place of the ones typed now. use: no file, with the number of this write.
+    const keyless = launch ? [`no-discord-key:${launch}`] : discordKey ? [] : app.command.filter(isKeyless);
+    const command = [...app.command.filter((part) => !isSecrets(part) && !isKeyless(part)), ...(use ? [`secrets:${use}`] : []), ...keyless];
     await lastLook?.();
     try {
       await parent.services.update(app.id, { imageId: app.imageId, command, env });

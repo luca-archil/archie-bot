@@ -100,14 +100,14 @@ test('a start\'s own word on its programs counts only in a fresh, healthy answer
 });
 
 test('the secrets key is taken only from a healthy answer of this release to this very question', async () => {
-  const [key, file, nonce] = ['A'.repeat(43), 'c'.repeat(64), 'b'.repeat(32)];
-  const good = { 'x-archie-release': 'build-1', 'x-archie-nonce': nonce, 'x-archie-secrets-key': key, 'x-archie-secrets-file': file, 'x-archie-secrets-start': 'e'.repeat(32) };
+  const [key, use, nonce] = ['A'.repeat(43), `${'c'.repeat(64)}:${'e'.repeat(32)}`, 'b'.repeat(32)];
+  const good = { 'x-archie-release': 'build-1', 'x-archie-nonce': nonce, 'x-archie-secrets-key': key, 'x-archie-secrets-file': use };
   const ask = (change = {}, status = 200) => readSecretsState('https://app.example', 'build-1', { nonce, fetchHealth: async (url, { headers }) => {
     assert.deepEqual([url, headers['x-archie-nonce']], ['https://app.example/healthz', nonce]);
     return new Response(JSON.stringify({ ok: true }), { status, headers: Object.fromEntries(Object.entries({ ...good, ...change }).filter(([, value]) => value)) });
   } });
-  assert.deepEqual(await ask(), { key, start: 'e'.repeat(32), file });
-  assert.deepEqual(await ask({ 'x-archie-secrets-file': 'none' }), { key, start: 'e'.repeat(32), file: undefined });
-  for (const change of [{ 'x-archie-release': 'build-2' }, { 'x-archie-nonce': 'd'.repeat(32) }, { 'x-archie-secrets-key': 'short' }, { 'x-archie-secrets-key': undefined }, { 'x-archie-secrets-file': undefined }, { 'x-archie-secrets-start': undefined }]) assert.equal(await ask(change), undefined);
+  assert.deepEqual(await ask(), { key, use });
+  assert.deepEqual(await ask({ 'x-archie-secrets-file': 'none' }), { key, use: undefined });
+  for (const change of [{ 'x-archie-release': 'build-2' }, { 'x-archie-nonce': 'd'.repeat(32) }, { 'x-archie-secrets-key': 'short' }, { 'x-archie-secrets-key': undefined }, { 'x-archie-secrets-file': undefined }, { 'x-archie-secrets-file': 'c'.repeat(64) }, { 'x-archie-secrets-file': `x:${'e'.repeat(32)}` }]) assert.equal(await ask(change), undefined);
   assert.equal(await ask({}, 503), undefined);
 });
