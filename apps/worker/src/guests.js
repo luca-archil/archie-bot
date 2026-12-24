@@ -1,5 +1,5 @@
 // Other people talking to a bot in a Discord server or a Slack channel, when its owner lets them (packages/db/src/guests.js takes their messages in). A lane of its own:
-// no run, no thread, no session, no steps and none of the owner's notices. Each message gets one answer made without tools
+// no run, no thread, no session, no steps and none of the owner's notices. Each message gets one answer made without tools, but those the owner lets others use (bots.guest_tools)
 // (provisioner.guestReply), or nothing: whatever goes wrong, nobody else is told about the owner's sign-in, plan or machine.
 import { randomUUID } from 'node:crypto';
 import { dbError, whyOf } from '@archie/db';
@@ -23,21 +23,25 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
   const botOf = async (g) => {
     const [table, on] = SWITCH[g.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
     return (await rows(
-    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job FROM ${table} a
+    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job, b.guest_tools AS tools, b.guest_tools_rev AS "toolsRev" FROM ${table} a
        JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
      WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND ${on} AND a.guests_rev = $4`, [g.bot_id, g.user_id, g.gen, g.guests_rev]))[0] ?? null;
   };
+
+  /** Is it still to be answered? One that was given a tool isn't once the owner turned a tool off, also when it is on again. Asked while Claude works too (wanted), which ends that. */
+  const still = async (g) => { const now = await botOf(g); return !!now && (g.toolsRev === undefined || g.toolsRev === now.toolsRev); };
 
   async function answer(g, claim) {
     let status = 'failed';
     let said = null;
     let why = null; // a word for the owner's page (packages/db/src/quiet.js)
     let stop = null;
-    const check = async () => { await claim.check(); if (!await botOf(g)) throw Object.assign(new Error('switched off'), { refused: true }); };
+    const check = async () => { await claim.check(); if (!await still(g)) throw Object.assign(new Error('switched off'), { refused: true }); };
     try {
-      const bot = await botOf(g);
-      const surface = bot && await surfaceOf(g.reply_to);
+      const { toolsRev, ...bot } = await botOf(g) ?? {};
+      const surface = bot.name && await surfaceOf(g.reply_to);
       if (!surface) { status = 'dropped'; return; }
+      if (bot.tools.length) g.toolsRev = toolsRev;
       stop = await surface.working?.(g.reply_to, { check, last: check }).catch(() => null);
       // Only what others wrote to this bot in this same conversation, and what it answered them there.
       const earlier = (await rows(
@@ -75,7 +79,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
   let sweptAt = 0;
   return {
     answer,
-    wanted: async (g) => await invited(g.user_id) && !!await botOf(g),
+    wanted: async (g) => await invited(g.user_id) && await still(g),
     /** One at a time for each owner (a unique index sees to it across workers). */
     async take() {
       return (await rows(
