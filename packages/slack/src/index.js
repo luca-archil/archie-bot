@@ -439,7 +439,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
           address: async () => { await installed(); return socketAddress(appToken, fetch); },
           async handle(body) {
             const type = body?.type === 'event_callback' && body.api_app_id === appId && body.team_id === teamId ? body.event?.type : null;
-            if (type === 'app_uninstalled' || (type === 'tokens_revoked' && body.event.tokens?.bot?.length)) throw hopeless(type);
+            // Slack is asked whether that is so: it sends this again until it is given back, and by then the owner may have installed the app again and saved its new tokens.
+            if (type === 'app_uninstalled' || (type === 'tokens_revoked' && body.event.tokens?.bot?.length)) return installed();
             const m = await event(body);
             if (m) await onIncoming(m);
           },

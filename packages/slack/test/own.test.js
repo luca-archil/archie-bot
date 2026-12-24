@@ -208,8 +208,8 @@ for (const [why, spoil, reason] of [
   ['the bot token was taken back', (x) => { x.socket.errors['auth.test'] = 'token_revoked'; x.socket.cut(); }, 'token_revoked'],
   ['the app token was taken back', (x) => { x.socket.errors['apps.connections.open'] = 'invalid_auth'; x.socket.cut(); }, 'invalid_auth'],
   ['Socket Mode was switched off', (x) => x.socket.tell({ type: 'disconnect', reason: 'link_disabled' }), 'link_disabled'],
-  ['the app was removed', (x) => x.socket.deliver(x.slack.event({ type: 'app_uninstalled' })), 'app_uninstalled'],
-  ['the bot token was revoked', (x) => x.socket.deliver(x.slack.event({ type: 'tokens_revoked', tokens: { bot: ['UOWN'] } })), 'tokens_revoked'],
+  ['the app was removed', (x) => { x.socket.errors['auth.test'] = 'account_inactive'; x.socket.deliver(x.slack.event({ type: 'app_uninstalled' })); }, 'account_inactive'],
+  ['the bot token was revoked', (x) => { x.socket.errors['auth.test'] = 'token_revoked'; x.socket.deliver(x.slack.event({ type: 'tokens_revoked', tokens: { bot: ['UOWN'] } })); }, 'token_revoked'],
   ['it is another app', (x) => { x.socket.helloAs = 'AOTHER'; x.socket.cut(); }, 'wrong_app'],
   ['the bot was unlinked', (x) => { x.state.fence = fenced(); x.socket.cut(); }, 'fenced'],
 ]) test(`own app: it ends for good when ${why}`, async (t) => {
@@ -221,6 +221,28 @@ for (const [why, spoil, reason] of [
   assert.deepEqual(x.over, [reason]);
   assert.equal(x.socket.opened, opened, 'not tried again');
   await until(() => x.socket.connections() === 0, 'closed');
+});
+
+test('own app: news of an earlier installation that comes late does not end the one that works', async (t) => {
+  const { slack, socket, texts, over } = await start(t);
+  // The app was removed and installed again: Slack sends what was never given back to the new connection.
+  socket.deliver(slack.event({ type: 'app_uninstalled' }));
+  socket.deliver(slack.event({ type: 'tokens_revoked', tokens: { bot: ['UOWN'] } }));
+  socket.deliver(slack.dmFrom('U7', 'still there?'));
+  await until(() => texts().length === 1 && socket.pending.size === 0, 'heard, and all given back');
+  assert.deepEqual(over, []);
+  assert.equal(socket.connections(), 1);
+});
+
+test('own app: while Slack will not say whether it was removed, it is neither over nor given back', async (t) => {
+  const { slack, socket, over } = await start(t);
+  socket.errors['auth.test'] = 'internal_error';
+  socket.deliver(slack.event({ type: 'app_uninstalled' }));
+  await pause(15);
+  assert.deepEqual([over, socket.pending.size], [[], 1]);
+  socket.errors['auth.test'] = 'account_inactive';
+  await until(() => over.length, 'told');
+  assert.deepEqual(over, ['account_inactive']);
 });
 
 test('own app: Slack being away is not the end', async (t) => {
