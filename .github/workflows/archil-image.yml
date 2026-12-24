@@ -283,13 +283,14 @@ jobs:
             for attempt in {1..45}; do curl -fsS --max-time 2 "http://$address/healthz" >/dev/null 2>&1 && { healthy=yes; break; }; sleep 1; done
             [ $healthy = yes ] || fail "did not start with separate users $users"
             # The operator can't read the environment: the answer that shows an image step healthy must name its launch and say there is no key.
-            # With separate users it also says that this start's programs are apart (deploy/isolation-pass.js), and repeats the asker's number.
+            # With separate users it also says that this start's programs are apart (deploy/isolation-pass.js). Every start repeats the asker's
+            # number, for what it says of its secrets file (deploy/secrets-file.js).
             nonce=$(openssl rand -hex 16)
             heard=$(curl -fsS --max-time 5 -H "x-archie-nonce: $nonce" -D - -o /dev/null "http://$address/healthz" | tr -d '\r' | tr 'A-Z' 'a-z')
             header() { sed -n "s/^x-archie-$1: //p" <<<"$heard"; }
             says="$(header launch)/$(header discord-key)/$(header isolation)/$(header nonce)/$(header settings)"
             if [ $users = on ]; then want="$([ $discord = present ] && echo /web-worker || echo "$launch/absent")/proven/$nonce/$settings"
-            else want="$([ $discord = present ] && echo / || echo "$launch/absent")///"; fi
+            else want="$([ $discord = present ] && echo / || echo "$launch/absent")//$nonce/"; fi
             [ "$says" = "$want" ] || fail "the health answer says $says, not $want"
             [ "$(header secrets-file)" = "${file:-none}" ] || fail "the start says that it uses secrets file $(header secrets-file)"
             # The server's side: three logins, all in use, no session of the admin's, and none left of the launch before.
