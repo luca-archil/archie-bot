@@ -175,9 +175,10 @@ export async function retireLaunchLogins({ adminUrl, generation, log = console.l
  * The release's step, after the migrations and before any program: puts the role layout back, makes and verifies this launch's
  * logins, and only then ends those of earlier launches. If it throws, nothing may serve. A launch that died half way leaves
  * candidates; the lock means none can belong to a launch still at work, so the next one clears them first and they never add up.
+ * first: work that no program may start without, under the same lock and limits (people-start.js); if it fails, no login is made.
  * attempt: the operator's id of a first switch. Its logins carry it, and once the operator has fenced it no start makes any.
  */
-export async function loginsOnStart({ adminUrl, attempt, limits = LOGIN_LIMITS, sleep = delay, log = console.log, verifyLogins = verify, before = async () => {} }) {
+export async function loginsOnStart({ adminUrl, attempt, limits = LOGIN_LIMITS, sleep = delay, log = console.log, verifyLogins = verify, before = async () => {}, first = async () => {} }) {
   if (attempt !== undefined && !isAttempt(attempt)) throw refuse('LOGIN_ATTEMPT', 'not a switch attempt');
   let failure;
   for (let n = 1; n <= limits.attempts; n++) {
@@ -190,6 +191,7 @@ export async function loginsOnStart({ adminUrl, attempt, limits = LOGIN_LIMITS, 
       const urls = await asAdmin(adminUrl, async (db) => {
         await before(db); // the operator's probe of a late start (switch-logins.js): on this connection, under the lock, before any change
         await checkFence(db, attempt);
+        await first(db);
         await retire(db, (await recorded(db)).filter((l) => l.state === 'candidate'), log);
         await applyRuntimeLayout(db);
         const made = await create(db, adminUrl, generation, attempt);
@@ -205,7 +207,7 @@ export async function loginsOnStart({ adminUrl, attempt, limits = LOGIN_LIMITS, 
       }, limits);
       return checkLogins(urls, adminUrl);
     } catch (error) {
-      if (error?.code === 'LOGIN_FENCED') throw error; // final: another try finds the same
+      if (['LOGIN_FENCED', 'PEOPLE_LAUNCH', 'PEOPLE_OWNER'].includes(error?.code)) throw error; // final: another try finds the same
       failure = error;
     }
   }

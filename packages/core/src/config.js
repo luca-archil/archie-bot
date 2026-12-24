@@ -38,6 +38,9 @@ export function loadConfig(env = process.env) {
     watchPeople: str('ARCHIE_WATCH_PEOPLE') === 'all' ? null : people(str('ARCHIE_WATCH_PEOPLE'), 'ARCHIE_WATCH_PEOPLE'),
     // Who of them may connect their own tools. No 'all': a tool that repeats the key it was sent shows it to the bot.
     toolsPeople: people(str('ARCHIE_TOOLS_PEOPLE'), 'ARCHIE_TOOLS_PEOPLE'),
+    // Set by the launcher (deploy/release.js) when who may use archie is in the database: then the lists above count for nothing,
+    // but for ARCHIE_WATCH_PEOPLE, which can only leave people out.
+    peopleInDatabase: inDatabase(str('ARCHIE_PEOPLE_LIST')),
     // Whether saved facts are written to people's profile disks, and suggestion cards sent. Off unless 'on': the write
     // still trusts the machine's clock (pre-live row 17), so it stays off until that check lands.
     profileWrites: onOff('ARCHIE_PROFILE_WRITES', str('ARCHIE_PROFILE_WRITES')),
@@ -79,6 +82,12 @@ function effort(value) {
   return value;
 }
 
+function inDatabase(value) {
+  if (value === null) return false;
+  if (value === 'database') return true;
+  throw new Error('ARCHIE_PEOPLE_LIST must be database, or not set');
+}
+
 const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
 function people(value, name = 'ARCHIE_ALLOWED_PEOPLE') {
   const list = (value ?? '').split(/[\s,]+/).filter(Boolean);
@@ -96,6 +105,18 @@ function people(value, name = 'ARCHIE_ALLOWED_PEOPLE') {
 export function allowList(list = []) {
   const set = new Set(list);
   return ({ surface, externalUserId }) => set.has(`${surface}:${externalUserId}`);
+}
+
+/**
+ * The three questions a program asks. With people (createPeople() in packages/db) the answers come from the database, without it from the settings.
+ * @param {{ allowed: readonly string[], toolsPeople: readonly string[], watchPeople: readonly string[]|null }} config
+ * @param {{ allowed: Function, toolsAllowed: Function }|null} people
+ */
+export function accessChecks(config, people = null) {
+  const watch = config.watchPeople && allowList(config.watchPeople);
+  if (!people) return { allowed: allowList(config.allowed), toolsAllowed: allowList(config.toolsPeople), watchAllowed: watch ?? allowList(config.allowed) };
+  const { allowed, toolsAllowed } = people;
+  return { allowed, toolsAllowed, watchAllowed: watch ? async (who, tx) => watch(who) && await allowed(who, tx) : allowed };
 }
 
 /** The first of these people who fits `at` and passes the check, asked one by one. */
@@ -122,6 +143,6 @@ function missingInputs(config) {
   if (!config.slack.clientId) out.push('SLACK_CLIENT_ID');
   if (!config.discord.appId) out.push('DISCORD_APP_ID');
   if (!config.discord.publicKey) out.push('DISCORD_PUBLIC_KEY');
-  if (!config.allowed.length) out.push('ARCHIE_ALLOWED_PEOPLE');
+  if (!config.allowed.length && !config.peopleInDatabase) out.push('ARCHIE_ALLOWED_PEOPLE');
   return out;
 }

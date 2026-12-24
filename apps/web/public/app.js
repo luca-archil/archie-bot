@@ -377,7 +377,8 @@ const stopped = (code) => welcome(PROBLEMS[code] ?? PROBLEMS.failed, WELCOME_TIT
 async function changePeople() {
   const { id, action, person, tools, held, owner, list } = await call('/api/people');
   const named = (p) => `${p.person}${p.tools ? ' (may connect tools)' : ''}`;
-  const [title, text, yes] = action === 'allow' ? ['Let them in?', `${person} may use archie${tools ? ', and may connect their own tools' : ', but may not connect tools'}.`, 'Allow']
+  const loses = !tools && list.some((p) => p.person === person && p.tools);
+  const [title, text, yes] = action === 'allow' ? [loses ? 'Take their tools away?' : 'Let them in?', `${person} may use archie${tools ? ', and may connect their own tools' : ', but may not connect tools'}.${loses ? ' If one of their bots is working on something now, it is stopped, usually within seconds.' : ''}`, loses ? 'Take away' : 'Allow']
     : action === 'remove' ? ['Take them off?', `${person} may no longer use archie. Their bots stop, and nothing more is sent to them.`, 'Remove']
       : held ? ['Is this list right?', 'archie was restored from a backup, so only you get in until you confirm who else may. Somebody you took off since that backup can be on it again.', 'Yes, let them in']
         : ['Who may use archie', '', null];

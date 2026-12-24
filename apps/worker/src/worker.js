@@ -21,7 +21,7 @@ import { quotaReset } from './steps/limits.js';
 
 /** This attempt isn't ours any more: do nothing about it, and tell nobody. */
 class ClaimLost extends Error {}
-/** Whoever it is for was taken off the list meanwhile. Handled like a lost claim: what runs is stopped, and nothing more goes out. */
+/** Whoever it is for was taken off the list meanwhile, or may not have the tools it holds. Handled like a lost claim: what runs is stopped, and nothing more goes out. */
 class NotInvited extends ClaimLost {}
 /** A step no longer wants this run to start. */
 /** Where the earlier messages came from is not the bot's any more, so the run starts again without them. */
@@ -52,13 +52,14 @@ const NEW_BOT = {
  * @param {ReturnType<import('@archie/web').createOnboarding>} o.onboarding
  * @param {Record<string, import('@archie/core').Surface>} o.surfaces
  * @param {string} o.origin
+ * @param {{ open(userId: string): Promise<boolean>, direct(userId: string): Promise<boolean> }|null} [o.tools]  the connected tools: who may have them, and whether a sandbox holds them itself
  * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.allowed]   allowList() in packages/core; without it, nobody
  * @param {(who: { surface: string, externalUserId: string }) => boolean} [o.watchAllowed]
  * @param {import('@archie/core').CreateStep[]} [o.steps]
  * @param {boolean} [o.cleanTools]  take what direct tools left behind out of every sandbox (clean-tools.js)
  * @param {(event: string, fields?: Record<string, string>) => void} [o.log]
  */
-export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, grants = null, cleanTools = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
+export function createWorker({ db, provisioner, onboarding, surfaces, origin, vault, revokers, discordApps = null, slackApps = null, discordVault = null, ownApps = false, profileWrites = false, grants = null, tools = null, cleanTools = false, allowed = () => false, watchAllowed = allowed, steps: makers = STEPS, log = () => {}, slots = 10, pollMs = 1000, leaseMs = 60_000, editMs = 1500, retryMs = 30_000, roomMs = 15_000 }) {
   const rows = async (sql, params) => (await db.query(sql, params)).rows;
   /** Where an answer goes out: the shared surface, or a bot's own Discord app (`to.via`). */
   // With own apps off nothing goes out through one, but the vault stays: deleting an account still deletes its saved tokens.
@@ -75,6 +76,16 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
    * Another account of theirs that may is not enough. A channel, or a run from before the account was kept, has none: then any of theirs.
    */
   const hears = async (run) => await isInvited(db, run.user_id, allowed) && (!run.to?.externalUserId || await allowed(run.to));
+  /**
+   * Is what this run was given still its person's to use? A tool that is in the sandbox itself is asked for nowhere else while the run goes on, so
+   * when the person may not have tools any more, the run ends. Once seen with such a tool it counts as having it: the sandbox may still hold it.
+   */
+  const keepsTools = async (run) => {
+    if (!tools) return true;
+    const open = await tools.open(run.user_id);
+    if (open) run.tooled ||= await tools.direct(run.user_id);
+    return open || !run.tooled;
+  };
   /** Something said when the claim is given back already: only while `may` says yes, asked again before every try. */
   const sayWhile = async (may, send) => { if (await may()) await send({ check: async () => { if (!await may()) throw new NotInvited(); } }); };
   const sayTo = (run, send) => sayWhile(() => hears(run), send);
@@ -539,7 +550,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
 
   function start(table, job, from, work) {
     // Settling what a lost run left behind, and deleting an account, go on for somebody taken off the list too.
-    const wanted = work === doRun ? () => hears(job) : work === doChore && job.kind !== 'delete_user' ? () => askerInvited(job) : work === guests.answer ? () => guests.wanted(job) : work === joins.look ? () => joins.wanted(job) : undefined;
+    const wanted = work === doRun ? async () => await hears(job) && await keepsTools(job) : work === doChore && job.kind !== 'delete_user' ? () => askerInvited(job) : work === guests.answer ? () => guests.wanted(job) : work === joins.look ? () => joins.wanted(job) : undefined;
     const p = claimed(table, job, from, (claim) => work(job, claim), wanted)
       .catch((err) => log(err instanceof NotInvited ? `${table} stopped: not invited` : err instanceof ClaimLost ? `${table} claim lost` : `${table} job broke`, { id: job.id, ...dbError(err) })) // its claim runs out, and it is dealt with then
       .finally(() => { busy.delete(p); if (running) wake(0); });

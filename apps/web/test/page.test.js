@@ -676,6 +676,9 @@ test('the owner sees the change and the list after signing in for it, and it cou
     await page.$('connect').onclick();
     assert.match(page.$('welcome-text').textContent, /saved. Only you get in until you confirm the list/);
   }
+  const less = await open({ hash: '#people', people: async () => ({ body: { id: 'p1', action: 'allow', person: 'slack:UANN', tools: false, held: false, owner: 'slack:UOWNER', list: LIST } }) });
+  assert.deepEqual([less.$('welcome-title').textContent, less.$('connect').textContent], ['Take their tools away?', 'Take away']);
+  assert.match(less.$('welcome-text').textContent, /slack:UANN may use archie, but may not connect tools\. If one of their bots is working on something now, it is stopped/);
   const over = await open({ hash: '#people', people: async () => ({ status: 409, body: { error: 'link_expired' } }) });
   assert.match(over.$('welcome-text').textContent, /expired or was already used/);
   const id = '0b7c2f7e-1111-4222-8333-444455556666';

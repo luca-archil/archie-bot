@@ -14,7 +14,7 @@ const strict = process.argv.includes('--strict');
 // A new file has to be listed below to be played; which machine gets it then follows by itself.
 let shard;
 try { shard = parseShard(process.env.E2E_SHARD, 'E2E_SHARD'); } catch (err) { console.error(`e2e: ${err.message}`); process.exit(1); }
-const all = ['story.test.js', 'delete-account.test.js', 'reactions.test.js', 'guards.test.js', 'sign-in-link.test.js']
+const all = ['story.test.js', 'delete-account.test.js', 'reactions.test.js', 'guards.test.js', 'people.test.js', 'sign-in-link.test.js']
   // Personas are played once the persona code is here: until then, with --strict, their WAITING would fail every run on main.
   .concat(missing(['P']).length ? [] : ['persona.test.js'])
   .concat(missing(['DA']).length ? [] : ['discord-app.test.js', 'own-apps-off.test.js'])

@@ -181,7 +181,9 @@ export function createPeople(db) {
  * database and its disk, or a restore could bring them back too.
  * - first: the lists of the settings, only with the one-time permission to begin. Without it a database that has no policy is held, empty.
  * - another generation than the one confirmed: held, so only the owner gets in until they have confirmed the list.
- * - another owner or generation: nothing proposed before counts any more.
+ * - another owner, workspace or app in the same generation: refused, nothing is changed. It may be a start sent for the owner before that
+ *   arrives late, and nothing here could tell. After a restore the owner may be another.
+ * - another generation: nothing proposed before counts any more.
  * @param {{ transaction: Function }} db
  * @param {{ owner: string, workspaceId?: string, app: string, generation: string, first?: { people: readonly string[], tools: readonly string[] } | null }} o
  * @returns {Promise<{ held: boolean }>}
@@ -204,13 +206,14 @@ export async function startPeople(db, { owner, workspaceId = '', app, generation
     }
     const moved = now.generation !== generation;
     const other = now.owner !== owner || now.owner_workspace !== workspaceId || now.owner_app !== app;
-    if (!moved && !other) return { held: now.held };
+    if (!moved && other) throw Object.assign(new Error('The list of people has another owner, workspace or app'), { code: 'PEOPLE_OWNER' });
+    if (!moved) return { held: now.held };
     await tx.query('DELETE FROM people_proposals');
     // The new owner is not also somebody on the list, and the one before stays only if they are on it.
     await tx.query('DELETE FROM people WHERE person = $1', [owner]);
-    const { rows: [next] } = await tx.query(`UPDATE people_policy SET revision = revision + 1, generation = $1, held = held OR $2, owner = $3, owner_workspace = $4, owner_app = $5
-      RETURNING revision, held`, [generation, moved, owner, workspaceId, app]);
-    await log(next.revision, moved ? 'hold' : 'owner');
+    const { rows: [next] } = await tx.query(`UPDATE people_policy SET revision = revision + 1, generation = $1, held = true, owner = $2, owner_workspace = $3, owner_app = $4
+      RETURNING revision, held`, [generation, owner, workspaceId, app]);
+    await log(next.revision, 'hold');
     return { held: next.held };
   });
 }

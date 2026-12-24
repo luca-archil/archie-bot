@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { IMAGES_WITHOUT_RELAY } from '@archie/provision/image';
 import { execFileSync } from 'node:child_process';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -14,7 +15,7 @@ import { createImageControl } from '../archil-image-control.js';
 import { withLiveSettings, withReleaseSettings } from '../live-settings.js';
 import { addSecret, fingerprintOf, secretsFileName, secretsKeyOf } from '../secrets-file.js';
 import { HostingRefusal, REASONS, describeFailure } from '../hosting-reason.js';
-import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, RELEASE_1_RETURN, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, serviceEnv } from '../archil-plan.js';
+import { CONSOLE_SECRETS, GATE_PASSED_IMAGE_ID, GATE_PASSED_IMAGE_IDS, PRE_LOADER_HOST_IMAGES, RELEASE_1_RETURN, authenticatedRecord, confirmHostingPlan, hostingNames, hostingPlan, parseHostingSettings, peopleGeneration, peopleLaunch, serviceEnv } from '../archil-plan.js';
 
 const FIXTURE = {
   mode: 'test', deployment: 'rehearsal24', region: 'aws-us-west-2', keeper: true,
@@ -23,6 +24,7 @@ const FIXTURE = {
   registryAuth: { username: 'fixture', password: 'fake-pull-token' },
   env: {}, migrationPolicy: 'backward-compatible',
 };
+const PEOPLE_ON = { owner: 'slack:UOWNER', workspace: 'T0000TEAM', app: 'A00000APP' };
 const CREATED = '2026-12-16T00:00:00.000Z';
 const notFound = () => Object.assign(new Error('not found'), { status: 404 });
 
@@ -197,6 +199,17 @@ test("hosting settings take the machine's size in MiB only, so a rehearsal can t
   }
 });
 
+test('hosting settings take the tool relay as on or off only, and never on with an image from before it', () => {
+  const parse = (env) => parseHostingSettings(JSON.stringify({ ...FIXTURE, env: { ...FIXTURE.env, ...env } }));
+  assert.equal(serviceEnv(parse({ ARCHIE_RELAY: 'off' })).ARCHIE_RELAY, 'off');
+  for (const value of ['', 'ON', 'yes']) assert.throws(() => parse({ ARCHIE_RELAY: value }), /Invalid private hosting settings/, value);
+  for (const image of GATE_PASSED_IMAGE_IDS) {
+    const on = () => parse({ ARCHIE_RELAY: 'on', ARCHIE_SANDBOX_IMAGE_ID: image, ARCHIE_GATE_PASSED_IMAGE_ID: image });
+    if (IMAGES_WITHOUT_RELAY.includes(image)) assert.throws(on, /Invalid private hosting settings/, image);
+    else assert.equal(serviceEnv(on()).ARCHIE_RELAY, 'on', image);
+  }
+});
+
 test('the settings and plan keep operator and runtime credentials separate and redact invalid input', async () => {
   assert.deepEqual(parseHostingSettings(JSON.stringify(FIXTURE)), FIXTURE);
   const prefixed = { ...FIXTURE, apiKey: `key-${FIXTURE.apiKey}`, runtimeApiKey: `key-${FIXTURE.runtimeApiKey}` };
@@ -253,6 +266,101 @@ test('an update plan names the image a failed update goes back to and which data
   plan({ programLogins: 'img-recorded', namedReads: 'img-recorded' }, separate);
   assert.throws(() => plan({ programLogins: 'img-recorded', namedReads: 'img-other' }), { reason: 'READS_FLOOR' });
   assert.equal(hostingPlan({ action: 'create', cfg, state: {}, recordFile: '/private/live.json', revision: 'fixture' }).fallback, undefined);
+});
+
+test('the list of people: its own signed step, and what every plan says of it', () => {
+  const env = { SLACK_TEAM_ID: 'T0000TEAM', SLACK_APP_ID: 'A00000APP', DISCORD_APP_ID: '1'.repeat(18) };
+  const settings = (peopleOwner) => parseHostingSettings(JSON.stringify({ ...FIXTURE, peopleOwner }));
+  for (const wrong of ['', 'UOWNER', 'slack:', 'slack:uowner', 'slack:UOWNER slack:UANN', 'slack:UOWNER:T0000TEAM', 'discord:12', 7, null, ['slack:UOWNER']]) assert.throws(() => settings(wrong), /Invalid/, String(wrong));
+  const base = { configured: true, image: 'img-recorded', source: FIXTURE.source, programLogins: 'img-recorded', namedReads: 'img-recorded', data: 'dsk-1', database: 'db-1' };
+  const backupKey = randomBytes(32).toString('base64');
+  const cfgOf = (peopleOwner, more) => ({ ...settings(peopleOwner), env, backupKey, ...more });
+  const plan = (peopleOwner, state = {}, action = 'people', more = {}) => hostingPlan({ action, cfg: cfgOf(peopleOwner, more), state: { ...base, ...state }, recordFile: '/private/test.json', revision: 'fixture' });
+  const first = plan('slack:UOWNER');
+  assert.match(first.peopleList, /img-recorded .*no longer from the environment\. Only slack:UOWNER in workspace T0000TEAM, through app A00000APP, can change the list\. NO WAY BACK, and THE OWNER CANNOT BE CHANGED/);
+  assert.match(plan('discord:12345').peopleList, /Only discord:12345, through app 1{18}, can/);
+  assert.notEqual(first.fingerprint, plan('slack:UOTHER').fingerprint);
+  const on = { peopleList: { ...PEOPLE_ON, image: 'img-recorded' } };
+  assert.match(plan('slack:UOWNER', on).peopleList, /the same list of people\. Only slack:UOWNER in workspace /);
+  for (const other of ['slack:UOTHER', 'discord:12345']) assert.throws(() => plan(other, on), { reason: 'PEOPLE_OWNER' });
+  // Refused while anything else is open, or for another release than the accepted one.
+  for (const open of [{ configured: undefined }, { pending: 'app' }, { replacementImage: 'i2' }, { loginSwitch: {} }, { discordKey: { state: 'started' } }]) assert.throws(() => plan('slack:UOWNER', open), { reason: 'PENDING_OPERATION' }, JSON.stringify(open));
+  plan('slack:UOWNER', { discordKey: { state: 'set' } });
+  // While its own start may still arrive, only the action itself and giving it up can be planned.
+  const change = { from: null, to: `none:${'e'.repeat(32)}`, at: '2026-12-23T00:00:00.000Z' };
+  const unseen = { ...on, secretsChange: { ...change, people: true } };
+  assert.match(plan('slack:UOWNER', unseen).peopleList, /^SENDS NOTHING: only looks whether the start sent at 2026-12-23T/);
+  assert.match(plan('slack:UOWNER', unseen, 'clear-pending').clear, /^give up the start that switches the list of people on, sent at 2026-12-23T.* image img-recorded and no secrets file in place/);
+  assert.throws(() => plan('slack:UOWNER', { ...on, secretsChange: change }), { reason: 'PENDING_OPERATION' });
+  for (const action of ['update', 'secret', 'secrets-file-off', 'secrets', 'discord-key']) {
+    assert.throws(() => hostingPlan({ action, cfg: { ...cfgOf('slack:UOWNER'), mode: 'live' }, state: { ...base, ...unseen }, recordFile: '/private/test.json', revision: 'fixture', secret: 'SLACK_BOT_TOKEN' }), /run people again, or clear-pending/, action);
+  }
+  assert.throws(() => plan('slack:UOWNER', { keyAbsence: 'unknown' }), { reason: 'DISCORD_KEY_UNKNOWN' });
+  assert.throws(() => plan('slack:UOWNER', { source: `ghcr.io/example/archie@sha256:${'9'.repeat(64)}` }), { reason: 'RECORD_MISMATCH' });
+  assert.throws(() => plan('slack:UOWNER', { settingsDigest: 'f'.repeat(64) }), { reason: 'RELEASE_SETTINGS_CHANGED' });
+  assert.throws(() => plan('slack:UOWNER', { programLogins: undefined }), { reason: 'LOGIN_FLOOR' });
+  assert.throws(() => plan('slack:UOWNER', { namedReads: 'img-other' }), { reason: 'READS_FLOOR' });
+  assert.throws(() => plan('slack:UOWNER', { peopleList: { ...PEOPLE_ON, image: 'img-other' } }), { reason: 'PEOPLE_FLOOR' });
+  assert.throws(() => plan(undefined), { reason: 'PEOPLE_OWNER' });
+  assert.throws(() => plan('slack:UOWNER', {}, 'people', { env: {} }), { reason: 'PEOPLE_OWNER' });
+  // An update says whether the list is on, and takes no other owner.
+  for (const field of ['peopleList', 'peopleGeneration']) assert.equal(field in plan(undefined, {}, 'update'), false);
+  assert.match(plan('slack:UOWNER', {}, 'update').peopleList, /^STAYS OFF/);
+  assert.match(plan('slack:UOWNER', on, 'update').peopleList, /^stays on, and only slack:UOWNER/);
+  for (const other of [undefined, 'slack:UOTHER']) assert.throws(() => plan(other, on, 'update'), { reason: 'PEOPLE_OWNER' });
+  assert.throws(() => plan('slack:UOWNER', { peopleList: { ...PEOPLE_ON, image: 'img-other' } }, 'update'), { reason: 'PEOPLE_FLOOR' });
+  // The same disk and database are the same restore, whatever image runs; a backup brought back into others is another one.
+  assert.match(first.peopleGeneration, /^[a-f0-9]{64}$/);
+  assert.equal(plan('slack:UOWNER', on, 'update').peopleGeneration, first.peopleGeneration);
+  const cfg = settings('slack:UOWNER');
+  const all = [base, { ...base, data: 'dsk-2' }, { ...base, database: 'db-2' }].map((state) => peopleGeneration(state, cfg));
+  all.push(peopleGeneration(base, { ...cfg, deployment: 'another1' }));
+  assert.equal(new Set(all).size, 4);
+  for (const slot of ['data', 'database']) assert.throws(() => peopleGeneration({ ...base, [slot]: undefined }, cfg), { reason: 'RECORD_MISMATCH' });
+});
+
+test('the guard sends no start that says other than the sealed record about the list of people, on any path', async () => {
+  const live = discordLive({ DISCORD_APP_ID: DISCORD.appId, DISCORD_PUBLIC_KEY: DISCORD.publicKey, ARCHIE_SEPARATE_USERS: 'on', ARCHIE_OWN_APPS: 'on' });
+  const f = fixture(live);
+  await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
+  const { deployment } = f.deployment().guard;
+  const app = [...f.services.values()].find(({ name }) => name === f.names.app);
+  const [plain, attempt, keyless] = [app.command, 'a'.repeat(32), `no-discord-key:${'b'.repeat(32)}`];
+  const start = (...more) => deployment.updateApp({ imageId: app.imageId, command: [...plain, ...more] });
+  const secrets = {
+    ARCHIL_API_KEY: `key-${'r'.repeat(40)}`, ARCHIE_VAULT_KEY: randomBytes(32).toString('base64'), SLACK_SIGNING_SECRET: 'a1'.repeat(16), SLACK_CLIENT_SECRET: 'b2'.repeat(16),
+    SLACK_BOT_TOKEN: 'xoxb-1234-5678-fixture', DISCORD_BOT_TOKEN: DISCORD.botToken, DISCORD_CLIENT_SECRET: DISCORD.clientSecret,
+  };
+  assert.equal(f.record.peopleLaunch, undefined);
+  // The first start of a service has none either: nothing is recorded yet.
+  const fresh = fixture();
+  const first = fresh.deployment();
+  const said0 = `people:${'a'.repeat(64)}:slack:UOWNER:T0000TEAM:A00000APP`;
+  const resources = { ...first.guard.deployment, installService: (slot, options) => first.guard.deployment.installService(slot, { ...options, command: [...options.command, said0] }) };
+  const controller = createArchilDeployment({ ...noDatabase, resources, record: fresh.record, region: fresh.cfg.region, checkHealth: async () => true, maintenance: {} });
+  await assert.rejects(controller.create({ ...fresh.cfg, env: { ARCHIL_API_KEY: fresh.cfg.runtimeApiKey, ARCHIE_SETTINGS: 'env' } }), { reason: 'PEOPLE_LAUNCH' });
+  assert.equal(fresh.services.size, 0);
+  const value = await f.record.read();
+  const listed = { ...value, peopleList: { ...PEOPLE_ON, image: value.image } };
+  const said = peopleLaunch(listed);
+  await assert.rejects(start(said), { reason: 'PEOPLE_LAUNCH' }, 'not recorded yet');
+  await f.record.write(listed);
+  assert.equal(f.record.peopleLaunch, said);
+  const other = peopleLaunch({ ...listed, database: 'another' });
+  for (const more of [[], [attempt, keyless], [other], [said.replace('UOWNER', 'UOTHER')]]) await assert.rejects(start(...more), { reason: 'PEOPLE_LAUNCH' }, more.join(' '));
+  for (const more of [[said, attempt], [keyless, said], [said, said], [`${said}:x`], [`${said} `]]) await assert.rejects(start(...more), { reason: 'RECORD_MISMATCH' }, more.join(' '));
+  // The app still runs the start from before: a secrets update would send that again.
+  await assert.rejects(deployment.setAppSecrets(secrets), { reason: 'PEOPLE_LAUNCH' });
+  assert.deepEqual(app.command, plain);
+  const file = `secrets:${'d'.repeat(64)}:${'f'.repeat(32)}`;
+  await assert.rejects(start(attempt, file, said, keyless), { reason: 'RECORD_MISMATCH' }, 'the secrets file comes after the list');
+  await start(attempt, said, file, keyless);
+  assert.deepEqual(app.command, [...plain, attempt, said, file, keyless]);
+  await start(attempt, said, keyless);
+  await deployment.setAppSecrets({ ...secrets, ARCHIE_DISCORD_KEY: randomBytes(32).toString('base64') }, { discordKey: true });
+  assert.deepEqual(app.command, [...plain, attempt, said], 'the Discord key step keeps it');
+  await f.record.write({ ...listed, peopleList: { ...listed.peopleList, app: 'x:y' } });
+  await assert.rejects(start(said), { reason: 'RECORD_MISMATCH' }, 'a record that is not whole starts nothing');
 });
 
 test('a first switch\'s plan: the way back, a rehearsed failure and an unfinished attempt are all shown and bound', () => {
@@ -927,7 +1035,7 @@ test('separate users: a record keeps the choice it was made with, so neither set
 test('secrets: the update leaves separate users to the release file: off there sends no name, on there sends on', async () => {
   for (const [value, expected] of [['off', undefined], ['on', 'on']]) {
     const file = JSON.stringify({ version: 1, revision: 1, env: { SLACK_APP_ID: 'A0FIXTURE1', SLACK_TEAM_ID: 'T0FIXTURE1', SLACK_CLIENT_ID: '1234567890.1234567890', DISCORD_APP_ID: '', DISCORD_PUBLIC_KEY: '',
-      ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_DB_POOL_MAX: '5', ARCHIE_SEPARATE_USERS: value, ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '' } });
+      ARCHIE_SANDBOX_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_GATE_PASSED_IMAGE_ID: GATE_PASSED_IMAGE_ID, ARCHIE_DB_POOL_MAX: '5', ARCHIE_SEPARATE_USERS: value, ARCHIE_OWN_APPS: 'off', ARCHIE_MACHINE_MB: '', ARCHIE_RELAY: 'off' } });
     const cfg = withReleaseSettings({ ...without(FIXTURE, 'runtimeApiKey'), mode: 'live', deployment: 'live', sealKey: randomBytes(32).toString('base64'), env: {} }, file);
     const f = fixture(cfg);
     await f.deployment().controller.create({ ...f.cfg, env: serviceEnv(f.cfg) });
@@ -1554,6 +1662,7 @@ test('release-1-return is planned only for the live update it was made for, and 
   for (const more of [{ source: from }, { replacementSource: to }, { keyAbsence: 'absent' }, { keyAbsence: undefined }, { replacementImage: undefined }, { pending: 'app' }, { discordKey: { state: 'started' } }]) {
     assert.throws(() => plan(more), { reason: 'PENDING_OPERATION' }, JSON.stringify(more));
   }
+  for (const image of ['i1', 'i2']) assert.throws(() => plan({ peopleList: { image, owner: 'slack:UOWNER' } }), { reason: 'PEOPLE_FLOOR' }, 'release 1 goes by the environment');
   assert.throws(() => plan({ secretsFile: 'd'.repeat(64) }), { reason: 'SECRETS_LABEL' }, 'release 1 would run on the values from before');
   assert.throws(() => plan({}, { ...cfg, releaseSettings: undefined }), /Only the live service/);
   assert.throws(() => plan({}, { ...cfg, mode: 'test' }), /Only the live service/);

@@ -12,6 +12,10 @@ export const REASONS = Object.freeze([
   'IMAGE_LABEL', // the registry could not give the image's release settings label
   'LOGIN_FLOOR', // the image to go back to is not the one recorded with a database login per program, or a first switch asks for more than that
   'READS_FLOOR', // the image to go back to is not the one recorded as reading the gateway's tables by name
+  'PEOPLE_FLOOR', // the image to go back to is not the one recorded as going by the list of people in the database
+  'PEOPLE_MISSING', // the selected image does not say that it goes by the list of people in the database
+  'PEOPLE_LAUNCH', // a start whose command does not say what the record says about the list of people
+  'PEOPLE_OWNER', // the settings don't name the owner, workspace and app that the list of people is recorded with, or name none that is whole; a recorded list keeps its owner
   'READS_MISSING', // the selected image does not say that its gateway reads only named tables and columns
   'LOGINS_MISSING', // the selected or started image does not give each program its own database login
   'DISCORD_KEY_PRESENT', // the new image found ARCHIE_DISCORD_KEY in its environment and stopped before it did anything. An older image that would take the key is not started: discord-key-remove comes next
@@ -55,6 +59,7 @@ export const REASONS = Object.freeze([
   'SECRETS_FILE', // the running start does not take a secrets file, or the file it uses is missing from the data disk or changed there. Nothing was started
   'SECRETS_LABEL', // a secrets file is in use, and the image does not say that it knows one: it would run on older values
   'SECRET_RETURNED', // no start used the new secrets file in time, so archie was started again as it was before
+  'PEOPLE_UNCLEAR', // the same as SECRET_UNCLEAR, for the start that switches the list of people on
   'SECRET_UNCLEAR', // it is not known whether Archil has a change of the secrets file, so nothing else is sent until the service shows it or clear-pending gives it up
   'BACKUP_KEY', // update or restore without a valid backup key (backupKey, or a test's ARCHIE_VAULT_KEY) to seal or open the database dump
   // The update's backup and migrate steps, each on its own, so a failure says where it stopped (04984d99).
