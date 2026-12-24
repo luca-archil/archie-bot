@@ -53,7 +53,7 @@ async function open(answers, browser = new Set()) {
   return { $, document, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
 }
 const stateOf = (name) => ({ body: {
-  machine: 'ready', chats: [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }], claude: { auth: 'login', signedIn: true, checkedAt: null }, bots: [{ name: 'notes', job: 'x', ready: true }], maxBots: 3, signInOpen: true, ownKeyOpen: false, templates: [{ id: 'notes', title: 'Notes', job: 'x' }],
+  machine: 'ready', chats: [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }], claude: { auth: 'login', signedIn: true, checkedAt: null }, bots: [{ id: 'b-notes', name: 'notes', job: 'x', ready: true }], maxBots: 3, signInOpen: true, ownKeyOpen: false, templates: [{ id: 'notes', title: 'Notes', job: 'x' }],
   memory: { facts: [{ id: '1', text: `${name} is tall`, bot: 'notes' }], suggestions: [{ id: '2', text: `${name} is loud`, bot: 'notes' }] },
 } });
 const signedOut = { status: 401, body: { error: 'signed_out' } };
@@ -849,8 +849,8 @@ test('what a bot remembers is asked for by its owner, forgotten piece by piece o
   await button('Yes, forget everything').onclick();
   assert.match(shown(), /Nothing yet\./);
   assert.equal(button('Forget everything'), undefined);
-  assert.deepEqual(asked, [['/api/bots/memory', { bot: 'notes' }], ['/api/bots/memory/forget', { bot: 'notes', file: 'facts/cat.md' }], ['/api/bots/memory/forget', { bot: 'notes', line: '- Lives in Oslo' }],
-    ...[1, 2].map(() => ['/api/bots/memory/forget', { bot: 'notes', all: true }])]);
+  assert.deepEqual(asked, [['/api/bots/memory', { id: 'b-notes' }], ['/api/bots/memory/forget', { id: 'b-notes', file: 'facts/cat.md' }], ['/api/bots/memory/forget', { id: 'b-notes', line: '- Lives in Oslo' }],
+    ...[1, 2].map(() => ['/api/bots/memory/forget', { id: 'b-notes', all: true }])]);
 
   // Out of sight, somebody else may sign in: what is shown goes, and so does an answer on its way.
   now = { files: [], lines: ['- PRIVATE'], more: false };

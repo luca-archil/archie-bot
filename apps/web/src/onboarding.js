@@ -152,7 +152,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
-      const { rows: botRows } = await db.query(`SELECT name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId]);
+      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId]);
       const rows = botRows.map(({ discordApp, slackApp, ...b }) => ({ ...b, ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
       const { rows: chats } = await db.query('SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id" FROM identities WHERE user_id = $1 ORDER BY created_at, identities.id', [userId]);
       return {
@@ -332,13 +332,17 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
      * What a bot remembers, after forgetting some of it if asked: { file }, { line } or { all: true }. Its texts go to its
      * owner only, and never into a log. Throws Refused: no_such_bot, bad_field.
      */
-    botMemory: (userId, botName, asked = null, { claim } = {}) => only(userId, 'memory', async () => {
+    botMemory: (userId, botId, asked = null, { claim } = {}) => only(userId, 'memory', async () => {
       const forget = asked && forgetting(asked);
       if (asked && !forget) throw new Refused('bad_field');
       await claim?.();
-      const bot = await ownBot(userId, botName);
+      // By its id alone, never its name: a card left over from another account, or from a bot since replaced, is then about no bot.
+      const bot = typeof botId === 'string' && await one('SELECT id FROM bots WHERE user_id = $1 AND id::text = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL', [userId, botId]);
+      if (!bot) throw new Refused('no_such_bot');
       await needMachine(userId);
-      return provisioner.botMemory(userId, bot.id, forget, { claim });
+      const now = await provisioner.botMemory(userId, bot.id, forget, { claim });
+      await claim?.(); // that can take a minute: nothing is shown to a session that ended meanwhile. What it had begun to forget stays forgotten.
+      return now;
     }),
 
     /**

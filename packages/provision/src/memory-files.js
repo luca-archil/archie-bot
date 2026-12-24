@@ -10,7 +10,9 @@ const LIMITS = Object.freeze({ files: 200, text: 4000, index: 64 * 1024, line: 2
  *
  * The bot wrote these files, and may be running meanwhile, so no name on the disk is trusted to stay what it was. Each
  * folder is opened by itself without following a link, and what is in it is reached through that open folder. A link
- * planted anywhere is therefore never followed: it can be listed and deleted, but not what it points to.
+ * planted anywhere is therefore never followed: it can be listed and deleted, but not what it points to. This keeps out
+ * accidents and other disks, not the bot itself: it is the same user on the same disk, so it can copy or move its own work
+ * files into memory/ (or link them there), and those are then shown to its owner, or deleted for them, like any other note.
  *
  * forget: null (only look), { file }, { line } or { all: true }. Always answers with what is there afterwards.
  */

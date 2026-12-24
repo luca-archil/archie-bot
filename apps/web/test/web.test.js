@@ -203,7 +203,7 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
 
   assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
   s = await w.state(me);
-  assert.deepEqual(s.bots, [{ name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: false, instructions: TEMPLATES.notes.job, ready: true }]);
+  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: false, instructions: TEMPLATES.notes.job, ready: true }]);
   assert.deepEqual(s.chats, [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }]);
   // Two chat accounts from the same moment: the page opens the one a new bot's messages go to.
   const { rows: [twin] } = await db.query(`INSERT INTO identities (id, user_id, surface, external_user_id, created_at)
@@ -1092,7 +1092,8 @@ test('bots: at most three, names are checked, and one that broke off is finished
   const { putFile } = w.archil;
   w.archil.putFile = async () => { throw new Error('storage is down'); };
   assert.equal(await make({ name: 'a', job: 'first' }), 'failed');
-  assert.deepEqual((await w.state(me)).bots, [{ name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: false, instructions: 'first', ready: false }]);
+  const [half, ...none] = (await w.state(me)).bots;
+  assert.deepEqual([half, ...none], [{ id: half.id, name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: false, instructions: 'first', ready: false }]);
   w.archil.putFile = putFile;
   assert.equal(await make({ name: 'a', job: 'second' }), 'ok');
   assert.equal(await make({ name: 'a', job: 'third' }), 'name_taken');
@@ -1123,7 +1124,8 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
   assert.equal(agents(), '# a\n\nKeep lists.\n', 'nothing was written for what was refused');
   assert.equal(await edit({ displayName: 'Fox', personality: 'Dry.', greeting: 'Hi!', instructions: 'Keep my lists.' }), 'ok');
   assert.match(agents(), /^# Fox\n\n## Personality\n\n.*\n\n> Dry\.\n\n## Greeting\n\n.*\n\n> Hi!\n\n## Instructions\n\nKeep my lists\.\n$/);
-  assert.deepEqual((await w.state(me)).bots.find((x) => x.name === 'a'), { name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: false, ready: true });
+  const saved = (await w.state(me)).bots.find((x) => x.name === 'a');
+  assert.deepEqual(saved, { id: saved.id, name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: false, ready: true });
   // A write that fails leaves what was saved, and saying it again ends the same.
   const { putFile } = w.archil;
   w.archil.putFile = async () => { throw new Error('storage is down'); };
@@ -1143,33 +1145,52 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
 test('bots: the owner sees and forgets what a bot remembers; nobody else does, and none of it is logged', async (t) => {
   const w = await start(t);
   const me = await w.signIn();
-  assert.equal((await w.post('/api/bots/memory', { bot: 'a' }, me)).status, 409, 'no bot yet');
   await w.machine(me);
   assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const idOf = async (who) => (await w.state(who)).bots.find((b) => b.name === 'a')?.id;
+  const id = await idOf(me);
   const inputs = [];
   const { run } = w.archil;
+  let during = null;
   let answer = { files: [{ path: 'facts/x.md', text: 'PRIVATE', cut: false, lines: ['- x'] }], lines: [], more: 0 };
   w.archil.run = async (id, argv, opts) => {
     if (argv[1] !== 'start' || !argv.includes('-e')) return run(id, argv, opts);
     inputs.push(JSON.parse(opts.input).forget);
-    return { output: (async function* () { yield { stream: 'stdout', data: new TextEncoder().encode(JSON.stringify(answer)) }; })(), wait: async () => ({ exitCode: answer ? 0 : 1 }) };
+    return { output: (async function* () { yield { stream: 'stdout', data: new TextEncoder().encode(JSON.stringify(answer)) }; })(), wait: async () => { await during?.(); return { exitCode: answer ? 0 : 1 }; } };
   };
   const ask = async (path, body, who = me) => { const r = await w.post(`/api/bots/memory${path}`, body, who); const b = await r.json(); return r.status === 200 ? b : b.error; };
-  assert.deepEqual(await ask('', { bot: 'a', all: true }), { ...answer, more: false }, 'looking never forgets');
-  await ask('/forget', { bot: 'a', file: 'facts/x.md' });
-  await ask('/forget', { bot: 'a', line: '- x' });
-  await ask('/forget', { bot: 'a', all: true });
+  assert.deepEqual(await ask('', { id, all: true }), { ...answer, more: false }, 'looking never forgets');
+  await ask('/forget', { id, file: 'facts/x.md' });
+  await ask('/forget', { id, line: '- x' });
+  await ask('/forget', { id, all: true });
   assert.deepEqual(inputs.splice(0), [null, { file: 'facts/x.md' }, { line: '- x' }, { all: true }]);
-  for (const bad of [{}, { file: '../AGENTS.md' }, { all: 1 }]) assert.equal(await ask('/forget', { bot: 'a', ...bad }), 'bad_field');
+  for (const bad of [{}, { file: '../AGENTS.md' }, { all: 1 }]) assert.equal(await ask('/forget', { id, ...bad }), 'bad_field');
   const kim = await w.signIn();
   await w.machine(kim);
   for (const path of ['', '/forget']) {
-    assert.equal(await ask(path, { bot: 'a', ...(path && { all: true }) }, kim), 'no_such_bot');
-    assert.equal((await fetch(`${w.origin}/api/bots/memory${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify({ bot: 'a', all: true }) })).status, 401);
+    assert.equal(await ask(path, { id, ...(path && { all: true }) }, kim), 'no_such_bot');
+    assert.equal((await fetch(`${w.origin}/api/bots/memory${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify({ id, all: true }) })).status, 401);
   }
+  // A card of one account under the session of another that has a bot of that name; and a bot that was deleted and made again.
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Mine.' }, kim)).status, 200);
+  assert.notEqual(await idOf(kim), id);
+  assert.equal(await ask('/forget', { id, all: true }, kim), 'no_such_bot');
+  for (const none of ['a', undefined, 5, [id]]) assert.equal(await ask('/forget', { id: none, all: true }), 'no_such_bot', 'only by its id');
   assert.deepEqual(inputs, []);
+  // Signed out while the sandbox is at it: no notes in the answer.
+  const other = await w.signIn();
+  await w.machine(other);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Mine.' }, other)).status, 200);
+  const theirs = await idOf(other);
+  for (const path of ['', '/forget']) {
+    const who = path ? me : other;
+    during = async () => { assert.equal((await w.post('/api/logout', {}, who)).status, 200); };
+    assert.equal(await ask(path, { id: path ? id : theirs, ...(path && { all: true }) }, who), 'signed_out');
+  }
+  during = null;
+  assert.deepEqual(inputs.splice(0), [null, { all: true }]);
   answer = null;
-  assert.equal(await ask('', { bot: 'a' }), 'failed');
+  assert.equal(await ask('', { id: await idOf(kim) }, kim), 'failed');
   assert.doesNotMatch(logged.join(), /PRIVATE|facts\/x/);
 });
 

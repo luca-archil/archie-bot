@@ -317,7 +317,8 @@ scenario('E14 the owner sees what a bot remembers on its card and forgets it on 
   await fs.mkdir(`${dir}/facts`, { recursive: true });
   await fs.writeFile(`${dir}/index.md`, '- cat: Miso\n- Lives in Oslo\n');
   await fs.writeFile(`${dir}/facts/cat.md`, "Sam's cat is \"Miso\"; $(touch no) `x`\n");
-  const look = (who, more) => who.try(`/api/bots/memory${more ? '/forget' : ''}`, { bot: 'owl', ...more });
+  const { id } = await bot(sam, 'owl');
+  const look = (who, more) => who.try(`/api/bots/memory${more ? '/forget' : ''}`, { id, ...more });
   const seen = await look(sam);
   same(seen.body, { files: [{ path: 'facts/cat.md', text: "Sam's cat is \"Miso\"; $(touch no) `x`\n", cut: false, lines: ['- cat: Miso'] }], lines: ['- Lives in Oslo'], more: false });
   assert.equal(code(await look(kim)), 'no_such_bot');

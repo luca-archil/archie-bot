@@ -63,8 +63,8 @@ export const setup = {
     return { ok: true };
   },
   // What the bot has written down for itself. Forgetting takes a file, a line of its index or all, and answers with what is left.
-  'POST /api/bots/memory': async (user, { bot }, { onboarding, claim }) => onboarding.botMemory(user.id, bot, null, { claim }),
-  'POST /api/bots/memory/forget': async (user, { bot, file, line, all }, { onboarding, claim }) => onboarding.botMemory(user.id, bot, { file, line, all }, { claim }),
+  'POST /api/bots/memory': async (user, { id }, { onboarding, claim }) => onboarding.botMemory(user.id, id, null, { claim }),
+  'POST /api/bots/memory/forget': async (user, { id, file, line, all }, { onboarding, claim }) => onboarding.botMemory(user.id, id, { file, line, all }, { claim }),
   // The picture comes as base64 of the file; what is kept is a 512x512 PNG made from it.
   'POST /api/bots/avatar': async (user, { bot, image }, { onboarding, claim }) => {
     if (typeof image !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) throw new Refused('bad_image');

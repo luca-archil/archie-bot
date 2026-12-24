@@ -747,7 +747,7 @@ function botMemoryBox(card, b) {
     closeNotes.add(shut);
     const waiting = add(box, 'p', 'job', 'Looking… This can take a moment if its machine is asleep.', { role: 'status' });
     try {
-      const now = await call(path, { bot: b.name, ...what });
+      const now = await call(path, { id: b.id, ...what });
       if (mine === looks) draw(now);
     } catch (err) {
       if (mine !== looks) return;
