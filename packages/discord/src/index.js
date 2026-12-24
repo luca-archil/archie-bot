@@ -17,6 +17,7 @@ const INTENTS = (1 << 0) | (1 << 9) | (1 << 12); // servers, messages there, dir
 const NO_EMBEDS = 1 << 2; // also: Discord doesn't open the links in it, which may work only once
 const ONLY_THEM = 1 << 6;
 const NO_PINGS = { parse: [] };
+const SMALL = /\n-# [^\n]*$/; // the line reply() puts under a message (o.small)
 const REFUSALS = [400, 401, 403, 404, 405]; // the answers of Discord itself that mean nothing was done
 const LONGEST_WAIT_S = 30;
 const IN_THREAD = [10, 11, 12]; // kinds of channel that are a thread
@@ -177,9 +178,11 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     // one of them (Discord shows the message they answer) goes on in the same conversation.
     const answered = m.referenced_message;
     const root = !dmed && !parent && answered?.author?.id === self && typeof answered.message_reference?.message_id === 'string' ? answered.message_reference.message_id : null;
+    // Somebody else has no session with the bot, so what they reply to goes along, when the bot said it: it may have joined in on its own.
+    const said = guest && answered?.author?.id === self ? ownWords(answered) : '';
     return {
       kind: 'message', dedupeKey: own ? `${via}:message:${m.id}` : `discord:message:${m.id}`, surface: 'discord', workspaceId: '', externalUserId: m.author.id, private: alone,
-      ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}),
+      ...(own ? { botId: own.botId, userId: own.userId, gen: own.gen, via } : {}), ...(guest ? { guest } : {}), ...(said ? { answered: said } : {}),
       react: { channelId: m.channel_id, messageId: m.id },
       ...(m.message_reference ? { inReply: true } : {}),
       ...(dmed ? { channelId: m.channel_id, threadId: m.channel_id } : parent ? { channelId: parent, threadId: m.channel_id } : { channelId: m.channel_id, threadId: root ?? m.id }),
@@ -195,10 +198,12 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     await own.fence();
   }
 
+  /** What this app said in a message, without the line under it, which Claude would copy. */
+  const ownWords = (m) => String(m.content ?? '').replace(SMALL, '').trim();
   /** The words of a message as they can be read: names for mentions. */
   function wordsOf(m) {
     const people = new Map((m.mentions ?? []).map((u) => [u.id, nameOf(u)]));
-    return String(m.content ?? '').replace(/<@!?(\d{1,20})>/g, (all, who) => (people.get(who) ? `@${people.get(who)}` : all)).trim().slice(0, RECENT.each);
+    return (m.author?.id === own?.botUserId ? ownWords(m) : String(m.content ?? '')).replace(/<@!?(\d{1,20})>/g, (all, who) => (people.get(who) ? `@${people.get(who)}` : all)).trim().slice(0, RECENT.each);
   }
 
   /**

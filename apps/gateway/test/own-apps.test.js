@@ -231,6 +231,9 @@ test('others in a server: only with the switch on, never through the router, and
   await say({ text: '' });
   assert.deepEqual(await kept(), [{ guest: 'x1', text: '/archie delete', reply_to: { surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', react: { channelId: '555', messageId: '556' }, via: `discord:${w.appId}`, botId: w.bot.id, userId: w.user.id, gen: 1 } }]);
   await db.query('DELETE FROM guest_messages');
+  await say({ answered: 'Try the blue one.' });
+  assert.equal((await kept())[0].reply_to.answered, 'Try the blue one.', 'what they reply to goes along');
+  await db.query('DELETE FROM guest_messages');
   await say({ threadId: '557', react: { channelId: '557', messageId: '558' } });
   // Kept as heard, so the real sender knows it for a thread: when that is gone, nothing is said in the channel around it.
   const fake = await createFakeDiscord({ appId: '321' }).start();

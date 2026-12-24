@@ -21,8 +21,8 @@ async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), i
   const worker = asService(db, 'worker');
   const guests = createGuests({ rows: async (sql, params) => (await worker.query(sql, params)).rows, surfaceOf: async () => surface, invited, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { asked.push(a); return reply(...a); } } });
-  const say = async (text, { guest = 'g1', threadId = 't1', channelId = 'c1', age = '0 seconds' } = {}) => (await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, created_at)
-    VALUES ($1, $2, 1, (SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $2), $3, $4, $5, $6, clock_timestamp() - $7::interval) RETURNING id`, [userId, botId, randomUUID(), guest, JSON.stringify({ channelId, threadId }), text, age])).rows[0].id;
+  const say = async (text, { guest = 'g1', threadId = 't1', channelId = 'c1', age = '0 seconds', answered } = {}) => (await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, created_at)
+    VALUES ($1, $2, 1, (SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $2), $3, $4, $5, $6, clock_timestamp() - $7::interval) RETURNING id`, [userId, botId, randomUUID(), guest, JSON.stringify({ channelId, threadId, answered }), text, age])).rows[0].id;
   const go = async () => { const g = await guests.take(); if (g) await guests.answer(g, { id: g.claim_id, signal: new AbortController().signal, check: async () => {} }); return g; };
   const status = async (id) => (await db.query('SELECT status FROM guest_messages WHERE id = $1', [id])).rows[0]?.status;
   return { userId, botId, guests, asked, said, logged, typed, say, go, status };
@@ -42,6 +42,16 @@ test('one answer, from the bot\'s own texts and what was said in that conversati
   assert.deepEqual(given.bot, { name: 'scout', displayName: 'Scout', personality: 'dry', greeting: null, job: 'x' });
   assert.deepEqual([given.earlier, given.message], [[{ from: 'person 1', text: 'first', answer: 'hello you' }], { from: 'person 2', text: 'second' }]);
   assert.equal(await w.status(id), 'done');
+});
+
+test('a reply to what the bot said on its own, or to its owner, comes with that, and never twice', async () => {
+  const w = await world();
+  await w.say('why?', { answered: 'Try the blue one.' });
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ answer: 'Try the blue one.' }]);
+  await w.say('sure?', { answered: 'hello you' });
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'why?', answer: 'hello you' }], 'it is there already');
 });
 
 test('a long answer is one message', async () => {
