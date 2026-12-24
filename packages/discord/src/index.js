@@ -205,17 +205,23 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
    * The last messages where people are talking, for a bot that may join in on its own. Needs the app's Message Content like recent(), and
    * isn't kept either. null: nothing to join in on. That is so unless the very last message is a person's, with words, and mentions no
    * bot: so the bot never answers a bot, never speaks twice in a row, and leaves a question to somebody else alone.
-   * @returns {Promise<{ chat: { from?: string, bot?: string, you?: true, text: string }[], to: object }|null>}   to: the same place, answering that last message
+   * @returns {Promise<{ chat: { from?: string, bot?: string, you?: true, text: string }[], to: object, ready: () => Promise<void> }|null>}
+   *   to: the same place, answering that last message. ready: asked right before Claude gets the words and before every try to answer them. Throws
+   *   when Message Content is off or the app can't read that very place any more, or when a bot has spoken there since.
    */
   async function listenIn(to, o) {
     const where = to.react?.channelId;
     const inThread = where === to.threadId;
     if (!where || (!inThread && where !== to.channelId) || !await mayRead(o)) return null;
-    const got = await call('GET', `/channels/${id(where)}/messages?limit=${RECENT.channel}`, undefined, o);
+    const read = async (how) => {
+      const got = await call('GET', `/channels/${id(where)}/messages?limit=${RECENT.channel}`, undefined, how);
+      return (Array.isArray(got) ? got : []).filter((m) => [0, 19].includes(m?.type) && m.author?.id);
+    };
+    const byPerson = (m) => !!m && !m.author.bot && !m.webhook_id;
+    const all = await read(o);
     await own.fence();
-    const all = (Array.isArray(got) ? got : []).filter((m) => [0, 19].includes(m?.type) && m.author?.id);
     const last = all[0];
-    if (!last || last.author.bot || last.webhook_id || last.mentions?.some((u) => u.bot || u.id === own.botUserId) || !wordsOf(last)) return null;
+    if (!byPerson(last) || last.mentions?.some((u) => u.bot || u.id === own.botUserId) || !wordsOf(last)) return null;
     const chat = [];
     let size = 0;
     for (const m of all) {
@@ -224,7 +230,12 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       if ((size += text.length) > RECENT.all) break;
       chat.unshift({ ...(m.author.id === own.botUserId ? { you: true } : { [m.author.bot || m.webhook_id ? 'bot' : 'from']: nameOf(m.author) || 'someone' }), text });
     }
-    return { chat, to: { ...to, threadId: inThread ? to.threadId : id(last.id), react: { channelId: where, messageId: id(last.id) } } };
+    return { chat, to: { ...to, threadId: inThread ? to.threadId : id(last.id), react: { channelId: where, messageId: id(last.id) } },
+      ready: async () => {
+        await current();
+        const since = await read();
+        if (!byPerson(since[0]) || since.slice(0, since.findIndex((m) => m.id === last.id)).some((m) => !byPerson(m))) throw Object.assign(new Error('nothing to join in on any more'), { refused: true });
+      } };
   }
 
   /**

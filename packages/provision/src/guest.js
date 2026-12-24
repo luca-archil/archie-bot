@@ -33,7 +33,7 @@ export function guestPrompt({ name, displayName, personality, greeting, job }, r
   return `${rules}\n\n# You are ${displayName || name}${part('Personality', personality)}${part('Greeting', greeting)}${part('What your owner made you for', job)}\n`;
 }
 
-/** Without a single @: Claude Code puts a file named as @path in what it is given into the request, even with no tools. JSON says the same with \u0040. */
+/** chat: a conversation nobody asked the bot into, instead of the other two. Without a single @: Claude Code puts a file named as @path in what it is given into the request, even with no tools. JSON says the same with \u0040. */
 export const guestInput = ({ earlier = [], message, chat }) => JSON.stringify(chat ? { chat } : { earlier, message }).replaceAll('@', '\\u0040');
 
 /** Reading is denied too, and mentions are left as text (CLAUDE_CODE_DISABLE_ATTACHMENTS). */
@@ -43,7 +43,7 @@ const SETTINGS = JSON.stringify({ permissions: { deny: ['Read', 'Read(//**)', 'R
 const as = ({ uid, gid }) => ['setpriv', '--reuid', String(uid), '--regid', String(gid), '--clear-groups', '--no-new-privs', '--'];
 
 /** In a home folder made for this one answer. */
-const IN_EMPTY_HOME = 'umask 077; h=$(mktemp -d -t archie-guest.XXXXXX) || exit 1; trap \'rm -rf "$h"\' EXIT; cd "$h" || exit 1; HOME="$h" "$@" </dev/null';
+const IN_EMPTY_HOME = 'umask 077; h=$(mktemp -d -t archie-guest.XXXXXX) || exit 1; trap \'rm -rf "$h"\' EXIT; cd "$h" || exit 1; HOME="$h" "$@"';
 
 // The one place where a program of ours reads the login (Luca, Dec 23; docs/architecture.md, Claude sign-in). With the owner's home folder Claude
 // Code tells the model their email address, which somebody else could then ask for. So this reads the access token that Claude Code saved and
@@ -67,19 +67,18 @@ export CLAUDE_CODE_OAUTH_TOKEN
 exec "$@"`;
 
 /**
- * To be started as root: it gives that up itself.
+ * To be started as root: it gives that up itself. It reads guestInput() from its standard input: what people wrote is in no argument, which
+ * the owner's runs in the same sandbox could see.
  * @param {object} o
  * @param {object} o.bot
- * @param {object[]} [o.earlier]
- * @param {object} o.message
- * @param {object[]} [o.chat]   instead of those two: a conversation nobody asked the bot into, to join in on or not
+ * @param {boolean} [o.joining]   nobody asked the bot: it may join in or not
  * @param {boolean} [o.ownKey]   the owner uses an API key, which Archil adds on the way out; otherwise their Claude sign-in
  * @param {string} [o.home]      the owner's home folder
  */
-export const guestArgv = ({ bot, earlier, message, chat, ownKey = false, home = GUEST.home }) => ['env', '-u', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER=1', 'CLAUDE_CODE_DISABLE_ATTACHMENTS=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
+export const guestArgv = ({ bot, joining = false, ownKey = false, home = GUEST.home }) => ['env', '-u', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER=1', 'CLAUDE_CODE_DISABLE_ATTACHMENTS=1', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1',
   ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : ['sh', '-c', WITH_LOGIN, 'sh', home, READ_TOKEN]),
   ...as(GUEST_USER), 'sh', '-c', IN_EMPTY_HOME, 'sh',
-  'claude', '-p', guestInput({ earlier, message, chat }), '--system-prompt', guestPrompt(bot, chat ? JOIN_RULES : RULES), '--output-format', 'stream-json', '--verbose', '--max-turns', '1', '--tools', '',
+  'claude', '-p', '--system-prompt', guestPrompt(bot, joining ? JOIN_RULES : RULES), '--output-format', 'stream-json', '--verbose', '--max-turns', '1', '--tools', '',
   '--setting-sources', '', '--settings', SETTINGS, '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence'];
 
 /** Only an answer Claude finished counts. Anything else is a reason for the log; what Claude Code said is never passed on. */

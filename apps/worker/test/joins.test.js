@@ -12,7 +12,7 @@ before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 let n = 0;
 const CHAT = [{ from: 'Sam', text: 'secret words' }];
-async function world({ reply = async () => ({ ok: true, reply: 'try port 8080' }), heard = async (to) => ({ chat: CHAT, to: { ...to, threadId: 'last' } }), current = async () => {}, beforeSend = async () => {}, invited = async () => true } = {}) {
+async function world({ reply = async () => ({ ok: true, reply: 'try port 8080' }), heard = async (to) => ({ chat: CHAT, to: { ...to, threadId: 'last' } }), still = async () => {}, beforeSend = async () => {}, invited = async () => true } = {}) {
   n += 1;
   await db.query('DELETE FROM join_looks');
   await db.query('DELETE FROM guest_messages');
@@ -20,7 +20,7 @@ async function world({ reply = async () => ({ ok: true, reply: 'try port 8080' }
   const { rows: [{ id: botId }] } = await db.query("INSERT INTO bots (user_id, name, display_name, job, ready_at) VALUES ($1, 'scout', 'Scout', 'x', now()) RETURNING id", [userId]);
   await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, joins) VALUES ($1, $2, $3, $3, 'App', 1, true)", [botId, userId, String(111111111111111111n + BigInt(n))]);
   const [asked, said, logged] = [[], [], []];
-  let surface = { listenIn: async (to, { last }) => { await last(); return heard(to); }, current, reply: async (to, text, { last, small }) => { await beforeSend(); await last(); said.push([to.threadId, text, small]); } };
+  let surface = { listenIn: async (to, { last }) => { await last(); const h = await heard(to); return h && { ...h, ready: still }; }, reply: async (to, text, { last, small }) => { await beforeSend(); await last(); said.push([to.threadId, text, small]); } };
   const worker = asService(db, 'worker');
   const joins = createJoins({ rows: async (sql, params) => (await worker.query(sql, params)).rows, surfaceOf: async () => surface, invited, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { await a[2].ready(); asked.push(a); return reply(...a); } } });
@@ -51,7 +51,7 @@ test('quiet when it has nothing to add, when there is nothing to join in on, and
     [{ heard: async () => { throw new Error('no access'); } }, 'failed', 0],
     [{ reply: async () => ({ ok: false, reason: 'login_expired' }) }, 'failed', 1],
     [{ reply: async () => { throw new Error('no room'); } }, 'failed', 1],
-    [{ current: async () => { throw new Error('Message Content is off'); } }, 'failed', 0],
+    [{ still: async () => { throw new Error('Message Content is off'); } }, 'failed', 0],
   ]) {
     const w = await world(o);
     const id = await w.due();
@@ -93,6 +93,15 @@ test('signed out or at the plan limit since it was let in: Claude is not asked, 
     await waking.due();
     await waking.go();
     assert.deepEqual(waking.said, [], change);
+  }
+});
+
+test('switched off, signed out or at the limit while Discord is asked a last time: Claude is not given the words', async () => {
+  for (const sql of ['UPDATE bot_discord_apps SET joins = false', 'UPDATE users SET claude_signed_in = false', "UPDATE users SET limited_until = now() + interval '1 hour'"]) {
+    const w = await world({ still: () => db.query(sql) });
+    const id = await w.due();
+    await w.go();
+    assert.deepEqual([w.asked.length, w.said.length, await w.row(id)], [0, 0, ['failed', false]], sql);
   }
 });
 

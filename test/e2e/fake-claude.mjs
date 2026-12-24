@@ -33,7 +33,7 @@ if (argv[0] === 'auth' && argv[1] === 'login') {
   process.exit(1);
 }
 
-const prompt = flag('-p');
+const prompt = flag('-p')?.startsWith('--') ? readFileSync(0, 'utf8') : flag('-p'); // an answer to somebody else reads what they wrote
 const sessionId = flag('--resume') ?? flag('--session-id') ?? randomUUID();
 const system = flag('--append-system-prompt') ?? '';
 const settings = JSON.parse(flag('--settings') ?? '{}');

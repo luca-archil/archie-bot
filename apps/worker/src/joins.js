@@ -27,7 +27,8 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log 
       const surface = bot && await surfaceOf(j.reply_to);
       const heard = await surface?.listenIn?.(j.reply_to, { check, last: check });
       if (!heard) { status = 'dropped'; return; }
-      const ready = () => surface.current(); // Message Content is still on: asked right before Claude gets the words, and before every try to answer them
+      // Right before Claude gets the words, and before every try to answer them: may the app still read them there? The owner's switch is asked last.
+      const ready = async () => { await heard.ready(); await check(); };
       const out = await provisioner.guestReply(j.user_id, j.bot_id, { id: j.id, bot, chat: heard.chat, claim: check, ready, signal: claim.signal });
       if (!out.ok) {
         if (out.reason === 'quiet') status = 'done';
@@ -35,7 +36,7 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log 
         return;
       }
       spoke = true; // from here on it may have been said, so it counts as if it was
-      await surface.reply(heard.to, out.reply.length > MAX_WORDS ? `${out.reply.slice(0, MAX_WORDS - 1).trimEnd()}…` : out.reply, { last: async () => { await ready(); await check(); }, small: UNASKED });
+      await surface.reply(heard.to, out.reply.length > MAX_WORDS ? `${out.reply.slice(0, MAX_WORDS - 1).trimEnd()}…` : out.reply, { last: ready, small: UNASKED });
       status = 'done';
     } catch (err) {
       log('did not join in', { id: j.id, ...dbError(err) });

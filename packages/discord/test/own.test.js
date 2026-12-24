@@ -362,6 +362,23 @@ test('own app: listening in gives the last messages when a person spoke last, wi
   const got = await d.listenIn(place);
   assert.deepEqual(got.chat, [{ from: 'user2', text: 'which port?' }, { you: true, text: 'my answer' }, { bot: 'Hook', text: 'beep' }, { from: 'user2', text: 'thanks @kim, and the @host?' }]);
   assert.deepEqual([got.to.channelId, got.to.threadId, got.to.react], ['300', '60', { channelId: '300', messageId: '60' }], 'it answers what was said last');
+  await got.ready();
+  fake.history.set('300', [...chat, said(61, '4', 'one more')]);
+  await got.ready();
+  for (const m of [said(62, '9', 'beep', { author: { id: '9', bot: true } }), said(62, '200', 'mine', { author: { id: '200', bot: true } })]) {
+    fake.history.set('300', [...chat, m, said(63, '4', 'ok')]);
+    await assert.rejects(got.ready(), /nothing to join in on/, 'a bot has spoken since');
+  }
+  fake.history.set('300', []);
+  await assert.rejects(got.ready(), { refused: true }, 'Discord gives an empty list to an app that may not read the history');
+  fake.history.set('300', chat);
+  fake.channels.delete('300');
+  await assert.rejects(got.ready(), { refused: true }, 'no access to that channel any more');
+  fake.channels.set('300', { id: '300', type: 0 });
+  await got.ready();
+  fake.flags = 0;
+  await assert.rejects(got.ready(), /Message Content is off/);
+  fake.flags = 1 << 19;
   const last = async (m) => { fake.history.set('300', [...chat, m]); return d.listenIn(place); };
   assert.equal(await last(said(61, '200', 'mine', { author: { id: '200', bot: true } })), null, 'never twice in a row');
   assert.equal(await last(said(61, '9', 'beep', { author: { id: '9', bot: true } })), null, 'never a bot');

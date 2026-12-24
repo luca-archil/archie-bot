@@ -18,7 +18,7 @@ import { runClock, CAP_MS } from './clock.js';
 import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, networkWithTools, readMounts, toolsPath } from './connections.js';
 import { IMAGES_WITHOUT_CONTEXT } from './image.js';
-import { copiesInstructions, GUEST_MAX_MS, guestArgv, readGuest, staysQuiet } from './guest.js';
+import { copiesInstructions, GUEST_MAX_MS, guestArgv, guestInput, readGuest, staysQuiet } from './guest.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
 export class OwnershipError extends Error {}
@@ -760,7 +760,7 @@ export function createProvisioner({
       await settleEarlier(user, lease, { botId, claim });
       const s = await wakeOnce(user, lease, claim);
       const handle = randomUUID();
-      const argv = [groupBin, 'start', handle, 'root', ...guestArgv({ bot, earlier, message, chat, ownKey })];
+      const argv = [groupBin, 'start', handle, 'root', ...guestArgv({ bot, joining: !!chat, ownKey })];
       await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: id, leaseId: lease.id });
       let stdout = '';
       let exitCode = null;
@@ -768,7 +768,7 @@ export function createProvisioner({
       const stopped = AbortSignal.any([lease.signal, AbortSignal.timeout(maxMs), ...(signal ? [signal] : [])]);
       try {
         await whileHeld(lease, async () => {
-          const proc = await api.run(s.id, argv, { user: 'root', cwd: '/', timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S });
+          const proc = await api.run(s.id, argv, { user: 'root', cwd: '/', timeoutSeconds: Math.ceil(maxMs / 1000) + RESULT_GRACE_S, input: guestInput({ earlier, message, chat }) });
           const dec = new TextDecoder();
           for await (const { stream, data } of proc.output) {
             if (stopped.aborted) return;
