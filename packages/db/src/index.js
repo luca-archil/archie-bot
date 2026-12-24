@@ -8,6 +8,7 @@ export { RUNTIME_ROLES, RUNTIME_RIGHTS, RUNTIME_WRITES, RUNTIME_ROUTINES, requir
 export { guestsSql, slackGuestsSql, GUEST_LIMITS } from './guests.js';
 export { joinsSql, slackJoinsSql, JOIN_LIMITS } from './joins.js';
 export { GUEST_TOOLS, GUEST_TOOL_HOSTS, guestLinearSql } from './guest-tools.js';
+export { talkSql, TALK_LIMITS } from './talk.js';
 export { quietSql, whyOf, WHY } from './quiet.js';
 export { levelsSql, LEVELS, JOIN_LEVELS, GUEST_LEVELS } from './levels.js';
 export { slackAppTablesSql, slackAppRoutinesSql, slackChannelsSql } from './slack-apps.js';

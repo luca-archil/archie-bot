@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { migrateUp } from '@archie/db';
 import { createGuests } from '../src/guests.js';
+import { createTalk } from '../src/talk.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -19,7 +20,7 @@ async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), i
   const [asked, said, logged, typed] = [[], [], [], []];
   const surface = { ...(saidThere && { saidThere }), working: async (to, { check, last }) => { await check(); await beforeTyping(); await last(); typed.push(to.threadId); return async () => {}; }, reply: async (to, text, { last, single }) => { assert.ok(single); await beforeSend(); await last(); said.push([to.threadId, text]); } };
   const worker = asService(db, 'worker');
-  const guests = createGuests({ rows: async (sql, params) => (await worker.query(sql, params)).rows, surfaceOf: async () => surface, invited, grants, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
+  const guests = createGuests({ rows: async (sql, params) => (await worker.query(sql, params)).rows, talk: createTalk({ rows: async (sql, params) => (await worker.query(sql, params)).rows }), surfaceOf: async () => surface, invited, grants, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { asked.push(a); return reply(...a); } } });
   const say = async (text, { guest = 'g1', threadId = 't1', channelId = 'c1', age = '0 seconds', answered } = {}) => (await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, created_at)
     VALUES ($1, $2, 1, (SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $2), $3, $4, $5, $6, clock_timestamp() - $7::interval) RETURNING id`, [userId, botId, randomUUID(), guest, JSON.stringify({ channelId, threadId, answered }), text, age])).rows[0].id;

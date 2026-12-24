@@ -1,10 +1,11 @@
 // A bot with its own app joining in on a conversation nobody asked it into, when its owner lets it (packages/db/src/joins.js says when it may take
-// a look). Like an answer to somebody else (guests.js): no run, thread, session, tools or memory, and silence whatever goes wrong. The channel is
-// read once, right before Claude is asked. Nothing of it is kept or logged, and neither is what the bot said.
+// a look). Like an answer to somebody else (guests.js): no run, thread, session or tools, and silence whatever goes wrong. The channel is
+// read once, right before Claude is asked. Nothing of it is kept or logged. What the bot said is kept for that channel (talk.js), and what was said with it there goes along.
 import { randomUUID } from 'node:crypto';
 import { split } from '@archie/core';
 import { dbError, whyOf } from '@archie/db';
 import { UNASKED } from '@archie/discord';
+import { channelOf, keep, RECALL, threadOf } from './talk.js';
 
 const MAX_WORDS = 1800; // one message
 /** Where the owner's switch is, by the service the people were heard in. */
@@ -14,7 +15,7 @@ const STALE = "interval '5 minutes'"; // the conversation has moved on
 export { UNASKED };
 
 /** @param {object} o   as for createGuests */
-export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log }) {
+export function createJoins({ rows, provisioner, surfaceOf, invited, talk, LEASE, log }) {
   /** The bot, only while its owner lets it join in (through the installation that heard the people, and since then without a break) and their Claude plan can be used: the same as discord_join_look and slack_join_look ask. */
   const botOf = async (j) => {
     const [table, on] = SWITCH[j.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
@@ -28,6 +29,7 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log 
   async function look(j, claim) {
     let status = 'failed';
     let spoke = false;
+    let said = null;
     let why = null; // a word for the owner's page (packages/db/src/quiet.js)
     const check = async () => { await claim.check(); if (!await botOf(j)) throw Object.assign(new Error('no longer allowed'), { refused: true }); };
     try {
@@ -41,7 +43,10 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log 
         try { await heard.ready(); } catch (err) { if (err.refused) { spoke = false; why = 'unread'; } throw err; }
         try { await check(); } catch (err) { if (err.refused) spoke = false; throw err; }
       };
-      const out = await provisioner.guestReply(j.user_id, j.bot_id, { id: j.id, bot, chat: heard.chat, claim: check, ready, signal: claim.signal });
+      const lately = await talk.recall({ botId: j.bot_id, place: channelOf(j.reply_to) }, RECALL.others);
+      const people = [...new Set(lately.filter((e) => e.said).map((e) => e.who))];
+      const remembered = lately.map((e) => ({ at: e.at.toISOString().slice(0, 16), ...(e.said && { from: `person ${people.indexOf(e.who) + 1}`, text: e.said }), answer: e.answer }));
+      const out = await provisioner.guestReply(j.user_id, j.bot_id, { id: j.id, bot, ...(remembered.length && { remembered }), chat: heard.chat, claim: check, ready, signal: claim.signal });
       if (!out.ok) {
         why = whyOf(out.reason);
         if (out.reason === 'quiet') status = 'done';
@@ -49,12 +54,16 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log 
         return;
       }
       spoke = true; // from here on it may have been said, so it counts as if it was
-      await surface.reply(heard.to, out.reply.length > MAX_WORDS ? `${split(out.reply, MAX_WORDS - 1)[0]}…` : out.reply, { last: ready, small: UNASKED });
+      const text = out.reply.length > MAX_WORDS ? `${split(out.reply, MAX_WORDS - 1)[0]}…` : out.reply;
+      await surface.reply(heard.to, text, { last: ready, small: UNASKED });
+      said = text;
       status = 'done';
     } catch (err) {
       log('did not join in', { id: j.id, ...dbError(err) });
     } finally {
-      await rows("UPDATE join_looks SET status = $3, spoke_at = CASE WHEN $4 THEN now() END, why = $5, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [j.id, claim.id, status, spoke, why]);
+      await rows(`WITH done AS (UPDATE join_looks SET status = $3, spoke_at = CASE WHEN $4 THEN now() END, why = $5, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING user_id, bot_id)
+        INSERT INTO talk (user_id, bot_id, place, thread, answer) SELECT user_id, bot_id, $6, $7, $8 FROM done WHERE $8::text IS NOT NULL AND $6::text IS NOT NULL`,
+      [j.id, claim.id, status, spoke, why, channelOf(j.reply_to), threadOf(j.reply_to), keep(said)]);
     }
   }
 

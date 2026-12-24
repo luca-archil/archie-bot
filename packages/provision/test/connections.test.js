@@ -708,6 +708,8 @@ test('Linear for somebody else\'s question: a grant on standard input only, the 
   const earlier = [{ from: 'person 1', text: 'ABC-1?', answer: 'from Linear', private: true }, { answer: 'also from Linear', private: true }, { from: 'person 2', text: 'hi', answer: 'hello' }];
   const given = async (tools, more) => JSON.parse((await ask('scout', tools, { earlier, ...more })).input.split('\n').at(-1)).earlier;
   assert.deepEqual(await given(['web_search']), [{ from: 'person 1', text: 'ABC-1?' }, { from: 'person 2', text: 'hi', answer: 'hello' }], 'one that can search is not given what came from Linear');
+  const older = async (tools) => JSON.parse((await ask('scout', tools, { remembered: earlier })).input.split('\n').at(-1)).remembered;
+  assert.deepEqual([await older(['web_search']), await older([])], [[{ from: 'person 1', text: 'ABC-1?' }, { from: 'person 2', text: 'hi', answer: 'hello' }], earlier.map(({ private: _, ...e }) => e)], 'nor is it from what was said there lately');
   assert.deepEqual(await given([]), earlier.map(({ private: _, ...e }) => e));
   assert.equal(w.minted.length, minted);
   const none = await ask('scout', ['linear'], { grants: { mint: async () => null, revoke: async () => {}, waited: async () => 0 } });

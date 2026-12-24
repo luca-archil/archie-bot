@@ -3,6 +3,7 @@
 // (provisioner.guestReply), or nothing: whatever goes wrong, nobody else is told about the owner's sign-in, plan or machine.
 import { randomUUID } from 'node:crypto';
 import { dbError, GUEST_TOOL_HOSTS, whyOf } from '@archie/db';
+import { channelOf, keep, RECALL, threadOf } from './talk.js';
 
 const MAX_ANSWER = 1800; // one message
 const EARLIER = 4; // earlier messages of the same conversation that go with a new one, with their answers
@@ -20,9 +21,10 @@ const ASKED = 'EXISTS (SELECT 1 FROM tool_approvals t WHERE t.guest_id = guest_m
  * @param {(to: object) => Promise<object|undefined>} o.surfaceOf   own-surfaces.js
  * @param {(userId: string) => Promise<boolean>} o.invited   may the owner still use archie?
  * @param {ReturnType<typeof import('@archie/connectors').createGrants>|null} [o.grants]   for a tool of the owner's own (linear), which others only reach through the relay. null: it is off, and so are those
+ * @param {ReturnType<typeof import('./talk.js').createTalk>} o.talk   what was said in that channel lately
  * @param {string} o.LEASE   until when a claim taken now holds, in SQL
  */
-export function createGuests({ rows, provisioner, surfaceOf, invited, grants = null, LEASE, log }) {
+export function createGuests({ rows, provisioner, surfaceOf, invited, talk, grants = null, LEASE, log }) {
   /** The bot, only while its owner lets others talk to it, through the installation the message came in by, and since then without a break. */
   const botOf = async (g) => {
     const [table, on] = SWITCH[g.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
@@ -57,17 +59,20 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, grants = n
       const heard = (text) => earlier.some((e) => e.answer?.trim() === text);
       const words = await surface.saidThere?.(g.reply_to, heard, { check }).catch((err) => { log('could not read what the bot said in a thread', { id: g.id, ...dbError(err) }); });
       if (words) g.reply_to.answered = words;
-      const people = [...new Set([...earlier.map((e) => e.guest), g.guest])];
+      // And from before that, or beside it in the same channel: whoever talked to the bot there, its owner too. Never anything from anywhere else.
+      const lately = (await talk.recall({ botId: g.bot_id, place: channelOf(g.reply_to) }, RECALL.others)).filter((e) => !earlier.some((x) => x.guest === e.who && keep(x.text) === e.said && keep(x.answer) === e.answer));
+      const people = [...new Set([...lately.filter((e) => e.said).map((e) => e.who), ...earlier.map((e) => e.guest), g.guest])];
       const who = (id) => `person ${people.indexOf(id) + 1}`;
+      const remembered = lately.map((e) => ({ at: e.at.toISOString().slice(0, 16), ...(e.said && { from: who(e.who), text: e.said }), answer: e.answer, ...(e.tools && { private: true }) }));
       const before = earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer, ...(e.private && { private: true }) }));
       // They reply to something the bot said when it joined in, or to its owner: that isn't in this table, and everybody there can read it.
       const { answered } = g.reply_to;
-      if (answered && !earlier.some((e) => e.answer?.trim() === answered)) {
+      if (answered && !earlier.some((e) => e.answer?.trim() === answered) && !lately.some((e) => e.answer.trim() === keep(answered).trim())) {
         const [linear] = bot.tools.includes('web_search') ? await rows(`SELECT 1 FROM guest_messages WHERE bot_id = $1 AND btrim(answer) = $2 AND ${ASKED}`, [g.bot_id, answered.trim()]) : [];
         before.push({ answer: answered, ...(linear && { private: true }) });
       }
       const out = await provisioner.guestReply(g.user_id, g.bot_id, {
-        id: g.id, bot, earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
+        id: g.id, bot, ...(remembered.length && { remembered }), earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
         ...(grants && { grants: {
           mint: async (connectionId) => (await grants.mintForGuest({ userId: g.user_id, botId: g.bot_id, guestId: g.id, connectionId, claimId: claim.id, rev: toolsRev }))?.token ?? null,
           revoke: () => grants.revokeGuest(g.id, claim.id),
@@ -85,7 +90,10 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, grants = n
       log('message from somebody else not answered', { id: g.id, ...dbError(err) });
     } finally {
       await stop?.().catch(() => {});
-      await rows("UPDATE guest_messages SET status = $3, answer = $4, why = $5, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [g.id, claim.id, status, said, why]);
+      await rows(`WITH done AS (UPDATE guest_messages SET status = $3, answer = $4, why = $5, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING id, user_id, bot_id, guest)
+        INSERT INTO talk (user_id, bot_id, place, thread, who, said, answer, tools)
+          SELECT user_id, bot_id, $6, $7, guest, $8, $9, EXISTS (SELECT 1 FROM tool_approvals t WHERE t.guest_id = done.id) FROM done WHERE $9::text IS NOT NULL AND $6::text IS NOT NULL`,
+      [g.id, claim.id, status, said, why, channelOf(g.reply_to), threadOf(g.reply_to), keep(g.text), keep(said)]);
     }
   }
 
