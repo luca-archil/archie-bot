@@ -7,7 +7,17 @@ People using archie: [docs/user-guide.md](docs/user-guide.md). People running it
 
 Status: chat in Slack and Discord, sign-in, provisioning, tool connections, shared memory and schedules are in the code (`apps/gateway`, `apps/worker`, `apps/web`, `packages/*`). `archie-cc-run` runs one bot event through Claude Code on the user's own login ([runtime-cc/README.md](runtime-cc/README.md)). The step-2 runtime ([runtime/README.md](runtime/README.md)) is frozen. Which features are switched on in the hosted service depends on its release; see the operator runbook.
 
-## Run it
+## Run your own
+
+```sh
+npm ci
+npm run setup    # asks for what it needs, and writes .env
+npm start
+```
+
+[docs/setup.md](docs/setup.md) goes through it, from a clone to a bot that answers.
+
+## Develop
 
 Node 22.13 or later (`.nvmrc`). Vault writes and the vault tests use the util-linux `flock` command. The vault and
 its adjacent lock file must be on the same filesystem shared by the web and worker processes.
@@ -31,10 +41,8 @@ npm run dev:worker
 npm run dev:web         # http://localhost:8081 (apps/web/README.md)
 ```
 
-`npm start` (`deploy/start.js`) runs gateway, worker and web together behind one port, for hosts that give a service one
-address and one start command. The Archil disk service uses this launcher with Archil's Postgres app. For local use, run
-`npm ci`, configure Postgres and the settings in `.env.example`, then run `npm run migrate` and `npm start`. The launcher uses
-environment variables supplied by its caller.
+`npm start` applies the migrations, then runs gateway, worker and web together behind one port (`deploy/start.js`), for a
+computer or host with one address and one start command. The Archil disk service runs `deploy/release.js` instead.
 
 The `npm run` scripts load `.env` if it exists (Node's `--env-file-if-exists`); variables already exported in
 your shell win over it. Running a file with plain `node` doesn't read `.env`: export the variables instead.
@@ -85,6 +93,6 @@ Slack one's profile is a separate step through the web page's add-account flow, 
 
 ## Settings left empty
 
-The Archil region and the Slack and Discord application ids are empty in `.env.example`; the Archil key is not in the file at all (it comes from Spindle Keys), and the database address defaults to a local Postgres.
-Services start without them, and `/healthz` lists which are missing (names only, never values). Keys are
-never read from files in deployed environments: they're injected at egress.
+`.env.example` lists every setting with the secrets and ids empty; the database address defaults to a local Postgres.
+Services start without them, and `/healthz` lists which are missing (names only, never values). In the hosted service
+secrets come from its private settings, not from a file in the repo.

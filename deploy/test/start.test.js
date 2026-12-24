@@ -269,3 +269,12 @@ test('a program stuck before readiness makes the launcher exit after its cold-st
   assert.equal(await s.done, 1);
   assert.ok(s.lines.some((line) => line.includes('startup did not become healthy')));
 });
+
+test('ARCHIE_HOST keeps the launcher to this computer; without it, it listens on every address', async (t) => {
+  for (const [env, address] of [[{ ARCHIE_HOST: '127.0.0.1' }, '127.0.0.1'], [{}, '0.0.0.0']]) {
+    const service = start({ env: { PATH: process.env.PATH, PORT: '0', ...env }, apps: {}, log() {} });
+    t.after(() => service.stop());
+    if (!service.server.listening) await new Promise((resolve) => { service.server.once('listening', resolve); });
+    assert.equal(service.server.address().address, address);
+  }
+});

@@ -22,7 +22,9 @@
     "apps/web"
   ],
   "scripts": {
-    "start": "node deploy/start.js",
+    "setup": "node deploy/setup.js",
+    "prestart": "node --env-file-if-exists=.env packages/db/bin/migrate.js up",
+    "start": "node --env-file-if-exists=.env deploy/start.js",
     "test": "node test/run.js",
     "test:e2e": "node test/e2e/run.js",
     "lint": "eslint .",
