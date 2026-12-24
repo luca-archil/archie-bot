@@ -415,6 +415,7 @@ test('own app: people talking in a channel are told on only when joins() says so
   say('a group of people', { channel_type: 'mpim', channel: 'G2' });
   await idle();
   assert.equal(places.length, 1, 'nobody is asked about those');
+  socket.deliver(slack.event({ type: 'message', channel_type: 'channel', channel: 'C9', user: 'U8', text: 'shared' }, { is_ext_shared_channel: true }));
   say('secret words', { ts: '5.1' });
   say('in a thread', { ts: '5.3', thread_ts: '5.2' });
   say('private', { channel_type: 'group', ts: '5.4' });
@@ -464,6 +465,12 @@ test('own app: joining in on a thread reads that thread, and stays in it', async
   await surface.reply(heard.to, 'me', { last: heard.ready, small: 'x' });
   assert.equal(slack.messages[0].thread, root.ts);
   assert.equal(await surface.listenIn(at(reply)), null, 'never twice in a row');
+  const again = await surface.listenIn(at(say('and when?', { thread_ts: root.ts })));
+  slack.threadEnd = { response_metadata: { next_cursor: 'more' } };
+  assert.equal(await surface.listenIn(at(reply)), null, 'there is more of it, whatever has_more says');
+  await assert.rejects(again.ready(), /nothing to join in on/, 'also in the last check');
+  slack.threadEnd = { response_metadata: { next_cursor: '' } };
+  await again.ready();
   for (let i = 0; i < 1000; i++) say('more', { thread_ts: root.ts });
   assert.equal(await surface.listenIn(at(reply)), null, 'too long to be read to its end');
 });
@@ -503,6 +510,17 @@ test('own app: a bot spoke, the message is gone, or the channel may no longer be
   h = await now();
   slack.said.pop();
   await no(h);
+  const early = say('withdrawn later');
+  h = await now();
+  for (let i = 0; i < 30; i++) say('people go on');
+  await h.ready();
+  slack.said.splice(slack.said.indexOf(early), 1);
+  await no(h);
+  for (const which of [1, 2]) { // the last thing said, and the one before it
+    h = await now();
+    slack.said.splice(-which, 1, { ...slack.said.at(-which), text: `changed ${which}` });
+    await no(h);
+  }
   h = await now();
   slack.rooms.C1 = { is_ext_shared: true };
   await no(h);

@@ -299,7 +299,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
    * never speaks twice in a row, and leaves a question to somebody else alone.
    * @returns {Promise<{ chat: { from?: string, bot?: string, you?: true, text: string }[], to: object, ready: () => Promise<void> }|null>}
    *   to: the same place, in the thread of that last message. ready: asked right before Claude gets the words and before every try to answer them.
-   *   Throws when channels are switched off or the app can't read that very place any more, or when a bot has spoken there since.
+   *   Throws when channels are switched off or the app can't read that very place any more, when a bot has spoken there since, or when any of the words
+   *   were changed or deleted since.
    */
   async function listenIn(to, o) {
     const { channelId, threadId } = to;
@@ -307,12 +308,12 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (!at || to.react.channelId !== channelId || !/^[CG][A-Z0-9]+$/.test(channelId ?? '')) return null;
     const inThread = threadId !== at;
     /** The latest first. A thread too long to be read to its end has none. */
-    const read = async (how) => {
+    const read = async (how, limit = RECENT) => {
       if (!await guestPlace(channelId, null, false, reading(how))) return [];
-      const got = inThread ? await call('conversations.replies', { channel: channelId, ts: threadId, limit: 1000 }, reading(how)) : await call('conversations.history', { channel: channelId, limit: RECENT }, reading(how));
+      const got = inThread ? await call('conversations.replies', { channel: channelId, ts: threadId, limit: 1000 }, reading(how)) : await call('conversations.history', { channel: channelId, limit }, reading(how));
       await own.fence();
       await mayRead();
-      if (inThread && got.has_more) return [];
+      if (inThread && (got.has_more || got.response_metadata?.next_cursor)) return [];
       const said = (got.messages ?? []).filter((m) => typeof m?.ts === 'string' && (!m.subtype || ['bot_message', 'file_share', 'thread_broadcast'].includes(m.subtype)));
       return inThread ? said.reverse() : said;
     };
@@ -331,18 +332,21 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     const called = (id) => { const u = people.get(id); return nameOf(u?.profile?.display_name || u?.profile?.real_name || u?.real_name || u?.name); };
     const wordsOf = (m) => unescape(String(m.text ?? '').replace(/<@([A-Z0-9]+)(\|[^>]*)?>/g, (it, id) => (called(id) ? `@${called(id)}` : it))).trim().slice(0, RECENT_EACH);
     const chat = [];
+    const used = [];
     let size = 0;
     for (const m of all) {
       const text = wordsOf(m);
       if (!text) continue;
       if ((size += text.length) > RECENT_ALL) break;
+      used.push(m);
       chat.unshift({ ...(mine(m) ? { you: true } : byPerson(m) ? { from: called(m.user) || 'someone' } : { bot: nameOf(m.username || m.bot_profile?.name) || 'someone' }), text });
     }
     return { chat, to: { ...to, threadId: last.thread_ts ?? last.ts, react: { channelId, messageId: last.ts } },
       ready: async () => {
-        const since = await read();
+        const since = await read(undefined, 100); // more than before, so that new messages don't push out those it was given
         const i = since.findIndex((m) => m.ts === last.ts);
-        if (i < 0 || since.slice(0, i + 1).some(over)) throw Object.assign(new Error('nothing to join in on any more'), { refused: true });
+        const texts = new Map(since.map((m) => [m.ts, m.text]));
+        if (i < 0 || since.slice(0, i + 1).some(over) || used.some((m) => texts.get(m.ts) !== m.text)) throw Object.assign(new Error('nothing to join in on any more'), { refused: true });
       } };
   }
 
@@ -350,8 +354,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
    * People talking in a channel without mentioning the bot. Slack sends their words too: nothing of them is used or passed on, only where it is.
    * Asks nobody anything, because this is every message in every channel the app is in.
    */
-  function overheard(e) {
-    if (!own?.joins || !['channel', 'group'].includes(e.channel_type) || String(e.text ?? '').includes(`<@${own.botUserId}`)) return null;
+  function overheard(e, shared) {
+    if (!own?.joins || shared || !['channel', 'group'].includes(e.channel_type) || String(e.text ?? '').includes(`<@${own.botUserId}`)) return null;
     const threadId = e.thread_ts ?? e.ts;
     const place = threadId === e.ts ? e.channel : `${e.channel}:${threadId}`; // a thread is a conversation of its own
     const joins = own.joins(place);
@@ -368,7 +372,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (!['message', 'app_mention'].includes(e.type) || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
     // Someone from another company in a shared channel isn't a member of this workspace.
     if (!inside(e)) return null;
-    if (!dm && e.type === 'message') return overheard(e);
+    if (!dm && e.type === 'message') return overheard(e, body.is_ext_shared_channel === true); // shared with another company: never read, so not a look to count
     let guest = null;
     if (own) {
       // Its owner, and others only when hears() lets them in. Asked first, so that nobody it doesn't hear can make it call Slack.

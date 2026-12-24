@@ -38,6 +38,8 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     rooms: {},
     /** People's display names, for users.info: { U7: 'Dana' }; anyone else has none. */
     names: {},
+    /** More for the answer of conversations.replies, like a cursor. */
+    threadEnd: {},
     /** Other bots' user ids, for users.info. */
     bots: [],
     event(event, more) {
@@ -83,7 +85,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
         }
         const thread = slack.said.filter((m) => m.channel === body.channel && (m.ts === body.ts || m.thread_ts === body.ts) && before(m)).sort((a, b) => (a.ts < b.ts ? -1 : 1));
         if (!thread.length) return answer({ ok: false, error: 'thread_not_found' });
-        return answer({ ok: true, messages: thread.slice(0, limit), has_more: thread.length > limit });
+        return answer({ ok: true, messages: thread.slice(0, limit), has_more: thread.length > limit, ...slack.threadEnd });
       }
       if (method === 'conversations.info') {
         const needed = body.channel?.startsWith('G') ? 'groups:read' : 'channels:read';
