@@ -32,6 +32,7 @@ export const RECENT = 20;
 const THREAD_MAX = 50;
 const RECENT_EACH = 1500;
 const RECENT_ALL = 12_000;
+const ONCE_MS = 5000; // for a read somebody's answer waits for but doesn't need
 /** A conversation id: C for channels, G for private ones and group DMs, D for direct messages. */
 const FENCE_SLOW_MS = 1000;
 const CONVERSATION = /^[CDG][A-Z0-9]+$/;
@@ -119,8 +120,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (check) throw Object.assign(new Error('Slack: could not make sure in time that this may still be sent'), { refused: true });
   }
 
-  /** check: called before it is sent again; stops that by throwing. last: before every request, right after the fence; nothing is waited for between it and the request. */
-  async function call(method, body, { check, last } = {}) {
+  /** once: an optional read. It gets that many milliseconds, and isn't tried again when Slack has had too many requests. check: called before it is sent again; stops that by throwing. last: before every request, right after the fence; nothing is waited for between it and the request. */
+  async function call(method, body, { check, last, once } = {}) {
     if (!botToken) throw new Error('no Slack bot token');
     if (started && method !== 'auth.test') { await started; await check?.(); } // the startup check, and its log line, come first; then the caller's claim is looked at again before the first request
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
@@ -129,12 +130,12 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       if (own) await mayStill(check);
       await last?.();
       const res = await fetch(`https://slack.com/api/${method}`, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(once ?? 15_000),
         headers: { authorization: `Bearer ${botToken}`, 'content-type': FORM.has(method) ? 'application/x-www-form-urlencoded' : 'application/json; charset=utf-8' },
         body: FORM.has(method) ? new URLSearchParams(body).toString() : JSON.stringify(body),
       });
       // Only "too many requests" is tried again: after any other failure the message may be there already.
-      if (res.status === 429 && tries < 3) {
+      if (res.status === 429 && tries < 3 && !once) {
         const s = Number(res.headers.get('retry-after'));
         await new Promise((r) => { setTimeout(r, Math.min(Number.isFinite(s) && s >= 0 ? s : 1, 30) * 1000); });
         await check?.();
@@ -270,22 +271,24 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   }
 
   /**
-   * The last thing this app itself said in a thread, for an answer to somebody who isn't its owner and may be asking about it. Slack sends nothing of
+   * The last thing this app itself said in a thread before the message in react, for an answer to somebody who isn't its owner and may be asking about it. Slack sends nothing of
    * the thread along with a mention. Only the app's own words are used, nobody else's.
    * @param {(text: string) => boolean} known   those the caller has already: passed over
    * @returns {Promise<string|null>} null: nothing, a thread too long to be read to its end, or an app that may not read there
    */
-  async function saidThere({ channelId, threadId }, known, o) {
-    if (!own || !threadId || !/^[CG][A-Z0-9]+$/.test(channelId ?? '')) return null;
+  async function saidThere({ channelId, threadId, react }, known, o) {
+    const at = react?.messageId;
+    if (!own || !at || react.channelId !== channelId || !threadId || threadId === at || !/^[CG][A-Z0-9]+$/.test(channelId ?? '')) return null;
     let got;
-    try { got = await call('conversations.replies', { channel: channelId, ts: threadId, limit: 1000 }, reading(o)); } catch (err) {
+    try { got = await call('conversations.replies', { channel: channelId, ts: threadId, latest: at, inclusive: false, limit: 1000 }, { ...reading(o), once: ONCE_MS }); } catch (err) {
       if (err.needed) return null; // reading is the owner's choice (channels:history, groups:history)
       throw err;
     }
     await own.fence();
     await mayRead();
     if (got.has_more || got.response_metadata?.next_cursor) return null;
-    const said = (got.messages ?? []).filter(mine).map((m) => unescape(textOf(m).replace(/<([^<>|]+)\|([^<>]+)>/g, '$2')).trim()); // a link as it was written
+    const said = (got.messages ?? []).filter((m) => mine(m) && typeof m.ts === 'string' && m.ts < at)
+      .map((m) => unescape(textOf(m).replace(/<((?:https?:|mailto:)[^<>|]+)(?:\|([^<>]+))?>/g, (_, url, label) => label ?? url)).trim()); // links as they were written
     return said.findLast((text) => text && !known(text))?.slice(0, RECENT_EACH) ?? null;
   }
 

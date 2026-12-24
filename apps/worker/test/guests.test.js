@@ -59,10 +59,19 @@ test('in a Slack thread, what the bot said there on its own or to its owner come
   await w.say('why?');
   await w.go();
   assert.deepEqual([asked, w.asked.at(-1)[2].earlier], [[['c1', 't1']], [{ answer: 'Try the blue one.' }]]);
-  thread.push('*hello* you');
+  thread.push('hello you');
   await w.say('sure?', { guest: 'g2' });
   await w.go();
   assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'why?', answer: 'hello you' }, { answer: 'Try the blue one.' }], 'its answer to somebody else is there already');
+});
+
+test('what differs only in a sign is not the same thing said', async () => {
+  const w = await world({ reply: async () => ({ ok: true, reply: 'Use 1.' }), saidThere: async (to, known) => ['Use -1.', 'Use 1.'].findLast((x) => !known(x)) ?? null });
+  await w.say('which?');
+  await w.go();
+  await w.say('sure?');
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier.at(-1), { answer: 'Use -1.' });
 });
 
 test('a thread that could not be read: answered as before', async () => {
