@@ -1,7 +1,7 @@
 // A bot's own Discord app: its events say which bot and app they are for, it adds no name to what it says, and its token can be checked and its profile set.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDiscord, inspectToken } from '../src/index.js';
+import { createDiscord, inspectToken, UNASKED } from '../src/index.js';
 import { createFakeDiscord } from '../src/fake-discord.js';
 
 const BOT = '0d0f0f0f-0000-4000-8000-000000000001';
@@ -119,13 +119,13 @@ test('own app in a server: somebody else who replies to what the bot said brings
   const stop = d.listen(async (m) => { heard.push(m); });
   t.after(() => stop());
   await until(fake.connected, 'connected');
-  await d.reply({ channelId: '300', threadId: '77' }, 'Try the blue one.', { small: 'Nobody asked me.' });
+  await d.reply({ channelId: '300', threadId: '77' }, 'Try [the blue one](https://x.example).\n-# It costs $20.', { small: UNASKED });
   const said = fake.messages.at(-1);
   assert.match(said.text, /-# Nobody asked me/);
   const to = (author, content) => ({ type: 19, message_reference: { message_id: said.id }, referenced_message: { id: said.id, content, author: { id: author }, message_reference: { message_id: '77' } } });
   fake.mention('2', 'why?', to(fake.self, said.text));
   await until(() => heard.length === 1, 'the reply');
-  assert.deepEqual([heard[0].threadId, heard[0].answered], ['77', 'Try the blue one.']);
+  assert.deepEqual([heard[0].threadId, heard[0].answered], ['77', 'Try [the blue one](https://x.example).\n-# It costs $20.'], 'its own small print stays');
   fake.mention('2', 'and this?', to('5', 'words of somebody else'));
   fake.mention('1', 'the owner', to(fake.self, said.text));
   await until(() => heard.length === 3, 'the others');
@@ -378,10 +378,10 @@ test('own app: people talking without mentioning it is only a place, only when t
 test('own app: listening in gives the last messages when a person spoke last, with Message Content on', async () => {
   const { fake, d, at } = reader();
   const place = at('50');
-  const chat = [said(10, '2', 'which port?'), said(11, '200', 'my answer\n-# Nobody asked me.', { author: { id: '200', bot: true } }), said(12, '9', 'beep', { author: { id: '9', username: 'Hook', bot: true } }), said(13, '3', ''), said(60, '2', 'thanks <@3>, and the @host?', { mentions: [{ id: '3', username: 'kim' }] })];
+  const chat = [said(10, '2', 'which port?'), said(11, '200', `my answer\n-# It costs $20.\n-# ${UNASKED}`, { author: { id: '200', bot: true } }), said(12, '9', 'beep', { author: { id: '9', username: 'Hook', bot: true } }), said(13, '3', ''), said(60, '2', 'thanks <@3>, and the @host?', { mentions: [{ id: '3', username: 'kim' }] })];
   fake.history.set('300', chat);
   const got = await d.listenIn(place);
-  assert.deepEqual(got.chat, [{ from: 'user2', text: 'which port?' }, { you: true, text: 'my answer' }, { bot: 'Hook', text: 'beep' }, { from: 'user2', text: 'thanks @kim, and the @host?' }]);
+  assert.deepEqual(got.chat, [{ from: 'user2', text: 'which port?' }, { you: true, text: 'my answer\n-# It costs $20.' }, { bot: 'Hook', text: 'beep' }, { from: 'user2', text: 'thanks @kim, and the @host?' }]);
   assert.deepEqual([got.to.channelId, got.to.threadId, got.to.react], ['300', '60', { channelId: '300', messageId: '60' }], 'it answers what was said last');
   await got.ready();
   fake.history.set('300', [...chat, said(61, '4', 'one more')]);

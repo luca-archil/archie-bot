@@ -52,6 +52,9 @@ test('a reply to what the bot said on its own, or to its owner, comes with that,
   await w.say('sure?', { answered: 'hello you' });
   await w.go();
   assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'why?', answer: 'hello you' }], 'it is there already');
+  await w.say('why not?', { answered: '-hello you' });
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier.at(-1), { answer: '-hello you' }, 'almost the same is not the same');
 });
 
 test('a long answer is one message', async () => {

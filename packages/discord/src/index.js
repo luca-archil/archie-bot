@@ -17,7 +17,8 @@ const INTENTS = (1 << 0) | (1 << 9) | (1 << 12); // servers, messages there, dir
 const NO_EMBEDS = 1 << 2; // also: Discord doesn't open the links in it, which may work only once
 const ONLY_THEM = 1 << 6;
 const NO_PINGS = { parse: [] };
-const SMALL = /\n-# [^\n]*$/; // the line reply() puts under a message (o.small)
+/** The line in small letters under what a bot says unasked (o.small of reply). Here, because this has to know it again. */
+export const UNASKED = 'Nobody asked me: my owner lets me read along here and join in. They can turn that off.';
 const REFUSALS = [400, 401, 403, 404, 405]; // the answers of Discord itself that mean nothing was done
 const LONGEST_WAIT_S = 30;
 const IN_THREAD = [10, 11, 12]; // kinds of channel that are a thread
@@ -198,8 +199,11 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     await own.fence();
   }
 
-  /** What this app said in a message, without the line under it, which Claude would copy. */
-  const ownWords = (m) => String(m.content ?? '').replace(SMALL, '').trim();
+  /** What this app said in a message, as it was before reply(): without that line under it, which Claude would copy, and with links as they were (plain). */
+  const ownWords = (m) => {
+    const [text, under] = [String(m.content ?? '').trim(), `\n-# ${UNASKED}`];
+    return (text.endsWith(under) ? text.slice(0, -under.length) : text).replaceAll(']\\(', '](').trim();
+  };
   /** The words of a message as they can be read: names for mentions. */
   function wordsOf(m) {
     const people = new Map((m.mentions ?? []).map((u) => [u.id, nameOf(u)]));

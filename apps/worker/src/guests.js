@@ -10,8 +10,6 @@ const EARLIER = 4; // earlier messages of the same conversation that go with a n
 const SWITCH = { discord: ['bot_discord_apps', 'a.guests'], slack: ['bot_slack_apps', 'a.channels AND a.guests'] };
 const STALE = "interval '5 minutes'"; // nobody waits for longer in a channel
 
-const letters = (text) => String(text ?? '').replace(/[^\p{L}\p{N}]/gu, ''); // Discord may show an answer with other marks than it was kept with
-
 /**
  * @param {object} o
  * @param {(sql: string, params?: unknown[]) => Promise<object[]>} o.rows
@@ -50,7 +48,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
       const before = earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer }));
       // They reply to something the bot said when it joined in, or to its owner: that isn't in this table, and everybody there can read it.
       const { answered } = g.reply_to;
-      if (answered && !earlier.some((e) => letters(e.answer) === letters(answered))) before.push({ answer: answered });
+      if (answered && !earlier.some((e) => e.answer?.trim() === answered)) before.push({ answer: answered });
       const out = await provisioner.guestReply(g.user_id, g.bot_id, {
         id: g.id, bot, earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
       });
