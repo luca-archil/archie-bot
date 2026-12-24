@@ -61,7 +61,7 @@ export const REASONS = Object.freeze([
   'SECRET_RETURNED', // no start used the new secrets file in time, so archie was started again as it was before
   'PEOPLE_UNCLEAR', // the same as SECRET_UNCLEAR, for the start that switches the list of people on
   'SECRET_UNCLEAR', // it is not known whether Archil has a change of the secrets file, so nothing else is sent until the service shows it or clear-pending gives it up
-  'BACKUP_KEY', // update or restore without a valid backup key (backupKey, or a test's ARCHIE_VAULT_KEY) to seal or open the database dump
+  'BACKUP_KEY', // update, restore or copy-backups without a valid backup key (backupKey, or a test's ARCHIE_VAULT_KEY) to seal or open the database dump
   // The update's backup and migrate steps, each on its own, so a failure says where it stopped (04984d99).
   'DB_CONNECT', // the operator's machine could not open a database connection
   'BACKUP_VAULT_READ', // the vault file could not be read from the data disk, or opens with another key than the settings'
@@ -70,6 +70,7 @@ export const REASONS = Object.freeze([
   'PG_DUMP', // pg_dump did not complete
   'BACKUP_VAULT_CHANGED', // the vault file changed while the dump was taken
   'BACKUP_WRITE', // the sealed dump, vault copy or completion mark could not be written to the backups disk
+  'BACKUP_COPY', // a backup on the data disk is not whole, was replaced while it was read, or its copy on the backups disk is not the same
   'MIGRATE', // the migrations did not complete
   // Where an update stopped before it rolled back (release 157db070 failed as UNCODED).
   'UPDATE_APP', // Archil refused or did not finish switching the app to the new image

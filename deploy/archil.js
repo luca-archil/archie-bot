@@ -4,12 +4,12 @@ import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, peopleLaunch, requirePeopleFloor, requirePeopleKept, requirePeopleSettled, requirePeopleStep, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, requireSecretStep, requireSecretsSettled, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
-import { HostingRefusal } from './hosting-reason.js';
+import { describeFailure, HostingRefusal, refusal } from './hosting-reason.js';
 import { checkImageFloor } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
-import { preMigrationFailedKey, preMigrationMarkerKey } from './pre-migration-backup.js';
+import { BACKUPS_FOLDER, preMigrationFailedKey, preMigrationFolder, preMigrationMarkerKey } from './pre-migration-backup.js';
 import { HEALTH_WINDOW_MS, readIsolation, readSecretsState } from './health-check.js';
 import { addSecret, fingerprintOf, secretsFileName, secretsUse, usedFile } from './secrets-file.js';
 import { FACTS_PATTERN } from './pg-tls-facts.js';
@@ -163,8 +163,8 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       // The mode's marker from the first start, before the final environment arrives (a rehearsal's image may have a release file).
       ...(env.ARCHIE_SETTINGS === 'env' ? { ARCHIE_SETTINGS: 'env' } : {}),
     };
-    // No ARCHIE_BACKUP_DIR: without a second-disk mount the service has no independent place for archives, so the
-    // only backup is the operator's, written to the backups disk through the object API, which restore reads.
+    // No ARCHIE_BACKUP_DIR: without a second-disk mount the service has no independent place for archives, so it
+    // keeps its backups on its own disk, and the operator copies them to the backups disk (copyBackups), which restore reads.
     // No database connection from here: the service migrates its own database when it starts (deploy/release.js).
     const service = { imageId: value.image, port: 8080, authMode: 'public', stopSignal: 'SIGTERM', stopTimeoutSeconds: 30 };
     await allocate(value, 'app', async () => (await resources.installService('app', {
@@ -396,7 +396,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const launch = { attempt, people: peopleLaunch(value), secrets: carriedSecrets(value), keyless: wantsNoKey ? value.replacementLaunch : undefined };
     const start = command('start', revision(value.replacementImage, 'app'), launch);
     // The new image backs up and migrates its own database when it starts (pre-migration-backup.js, migrate-on-start.js). Here we
-    // only read the backup's marker on the data disk, never the dump. The operator's own connection is for a first switch's logins only.
+    // only read the backup's marker on the data disk; its copy comes after the release is recorded. The operator's own connection is for a first switch's logins only.
     // Each step names itself, so a rollback says where the update stopped; the step code is all the CLI prints.
     let step = 'UPDATE_APP';
     let failure;
@@ -455,6 +455,39 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     delete value.replacementImage;
     delete value.replacementSource;
     await record.write(value);
+    // Last, with the release accepted and recorded: a copy that fails takes nothing back, but the answer says so.
+    return copyOwnBackups(value, [value.image]);
+  }
+
+  /**
+   * Copies the backups that the starts of these images took of the database, from the data disk to the backups disk, sealed. Deletes
+   * nothing and writes nothing on the data disk. One that fails does not keep the others from being copied.
+   */
+  async function copyOwnBackups(value, images) {
+    const result = { copied: [], alreadyThere: [], notCopied: [] };
+    const failed = (where, error) => result.notCopied.push({ ...where, reason: describeFailure(refusal('BACKUP_COPY', error)) });
+    let from;
+    let backups;
+    try {
+      from = await resources.getOwnBackups(value.data);
+      backups = await getDisk(value, 'backups');
+    } catch (error) { failed({}, error); return result; }
+    for (const release of new Set(images.map((id) => revision(id, 'app')))) {
+      for (const folder of ['', '/retry'].map((part) => `${BACKUPS_FOLDER}/${preMigrationFolder(release)}${part}`)) {
+        try {
+          const copy = await maintenance.copyBackup({ from, backups, folder, release });
+          if (copy) result[copy.copied ? 'copied' : 'alreadyThere'].push({ folder, backup: copy.backup });
+        } catch (error) { failed({ folder }, error); }
+      }
+    }
+    return result;
+  }
+
+  /** The same for every image in the record: also after an update that failed, or for backups from before updates copied them. */
+  async function copyBackups() {
+    const value = await state();
+    await resources.preflight({ checkNames: false });
+    return copyOwnBackups(value, resources.recordedImages().map(({ id }) => id));
   }
 
   /**
@@ -1094,5 +1127,5 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { image: image.id, release, marker, failed, logs };
   }
 
-  return { create, update, status, restore, clearPending, adoptPending, setSecrets, setSecret, checkIsolation, removeDiscordKey, returnToRelease1, switchPeople, readVault, readDiscordVault, diagnose };
+  return { create, update, status, restore, copyBackups, clearPending, adoptPending, setSecrets, setSecret, checkIsolation, removeDiscordKey, returnToRelease1, switchPeople, readVault, readDiscordVault, diagnose };
 }

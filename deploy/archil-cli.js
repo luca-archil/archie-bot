@@ -12,7 +12,7 @@ async function main([command, settingsFile, recordFile, ...rest]) {
   const action = planOnly ? rest.shift() : command;
   // isolation-check changes nothing but the record (archil.js checkIsolation).
   const readOnly = ['status', 'diagnose', 'isolation-check'].includes(action);
-  if (!['create', 'update', 'status', 'diagnose', 'isolation-check', 'restore', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return', 'secret', 'secrets-file-off', 'people'].includes(action) || !settingsFile
+  if (!['create', 'update', 'status', 'diagnose', 'isolation-check', 'restore', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return', 'secret', 'secrets-file-off', 'people', 'copy-backups'].includes(action) || !settingsFile
       || !recordFile || (planOnly && readOnly)) throw new Error('Invalid deployment command');
   const backup = action === 'restore' ? rest.shift() : undefined;
   // release-1-return <time>: Archil's time of the stopped update's write, as its watcher saw it. The plan's fingerprint binds it.
@@ -59,12 +59,17 @@ async function main([command, settingsFile, recordFile, ...rest]) {
       if (action === 'isolation-check') return deployment.checkIsolation({ releaseSettings: cfg.releaseSettings });
       if (action === 'release-1-return') return deployment.returnToRelease1({ source: cfg.source, releaseSettings: cfg.releaseSettings, writtenAt });
       if (action === 'people') return deployment.switchPeople(cfg);
+      if (action === 'copy-backups') return deployment.copyBackups();
       if (action === 'clear-pending') return deployment.clearPending();
       if (action === 'adopt') return deployment.adoptPending();
       return deployment[action](action === 'restore' ? backup : deploymentOptions(cfg));
     },
   });
   if (result) console.log(JSON.stringify(result, null, 2));
+  if (result?.notCopied?.length) {
+    console.error(`${action === 'update' ? 'The release is live and recorded, but its' : 'A'} database backup has no copy on the backups disk yet. Run copy-backups.`);
+    process.exitCode = 1;
+  }
 }
 
 main(process.argv.slice(2)).catch((error) => {

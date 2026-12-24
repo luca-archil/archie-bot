@@ -27,9 +27,9 @@ record files. Where a value is a secret, it is written `<like-this>`.
 Run from a clean checkout of the commit you are releasing. `SETTINGS` and `RECORD` are your own files:
 
 Actions: `create`, `update`, `clear-pending`, `adopt`, `secrets` and `restore`, plus `secret` and `secrets-file-off`
-([One secret at a time](#one-secret-at-a-time)), and `discord-key`, `discord-key-remove`
+([One secret at a time](#one-secret-at-a-time)), `copy-backups` ([below](#backups-off-the-data-disk)), and `discord-key`, `discord-key-remove`
 and `release-1-return` (all under [Release settings](#release-settings-deploylive-settingsjson), with `isolation-check`). In the examples below, replace `ACTION` with
-exactly one of `create`, `update`, `clear-pending` or `adopt`; never type the choices together.
+exactly one of `create`, `update`, `clear-pending`, `adopt` or `copy-backups`; never type the choices together.
 
 ```sh
 # offline plan (reads nothing from Archil; takes the local record lock)
@@ -136,13 +136,30 @@ How an update protects data, and what it does not:
 - Archil's Postgres accepts only direct TLS, so every database tool (`pg_dump`, `psql`, `pg_restore`) is started with
   direct TLS for a database on another machine. An operator's own `pg_dump` or `psql` must be version 17 or newer: an
   older one cannot do direct TLS and fails to connect. It never falls back to plain text.
-- That pre-migration copy lives on the data disk. It is **not** the same as a completed backup archive, which is the
-  only thing `restore` accepts.
+- That pre-migration copy lives on the data disk. `restore` does not read it there: it reads the sealed copy that
+  `update` puts on the backups disk ([Backups off the data disk](#backups-off-the-data-disk)).
 - If the new start fails, the controller **tries** to put the old image and command back. That attempt, or its health
   check, can fail too. **Check the serving revision and health before you say it recovered.**
 - Putting the old image back does **not** reverse database migrations. `restore` does not undo them on the running
   database either: it restores a completed backup into a **separate recorded disk and database**, leaves the active
   database alone, and does not switch the app to it.
+
+### Backups off the data disk
+
+Once an update is accepted and recorded, it copies the backup that the new image's start took (the main one and the one in
+`retry/`) from the data disk to the backups disk, sealed with the backup key. It then reads the copy back, opens it and compares it with the
+original. The answer lists `copied`, `alreadyThere` and `notCopied`, with the name `restore` takes. A release with no
+migrations pending takes no backup, so it lists none.
+
+- **Anything in `notCopied`** (exit code 1; the reason is given, `BACKUP_COPY` or `BACKUP_WRITE` for instance): the release is live and recorded, but this backup is only on the data disk. Run `copy-backups`.
+- `copy-backups` does the same for every image in the record: use it after an update that failed, and once for the
+  backups from before updates copied them. It can be run again at any time: a copy that is there is checked, not written again.
+- Neither deletes anything or writes on the data disk. A copy that is there under the same name but is not the same is reported and left as it is.
+- The operator's computer holds each dump in memory while it copies it, up to 32 MiB; a larger one is listed in `notCopied`.
+- The vault file is copied as it is, sealed with the vault key. The Discord keys file (`discord-keys.json`) is not in any backup.
+- `deploy/test/backup-copy.test.js` proves on every CI run that such a copy restores: it backs up a made-up database, copies it,
+  restores the copy into an empty one, compares every row and applies the waiting migrations. A restore of a copy of the live data has
+  **not** been practised by this; that is a `restore` with its own sign-offs.
 
 Release branches (`release/<name>`, one level only: `release/a/b` runs no CI and publishes nothing) are cut only from a live commit plus merged PRs, by cherry-pick. They run the same CI as main and publish the same tested image; nothing else is added to them. A push runs the workflow files of the pushed commit, not of main, so every release branch must carry the current workflow files (cherry-pick the commit that last changed them).
 

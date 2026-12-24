@@ -82,7 +82,8 @@ async function optionalObject(disk, key) {
   try { return await disk.getObject(key); }
   catch (error) { if (error.status === 404) return null; throw error; }
 }
-const archiveName = () => new Date().toISOString().replace(/[:.]/g, '-');
+const archiveName = (at = new Date().toISOString()) => at.replace(/[:.]/g, '-');
+const DUMP_START = Buffer.from('PGDMP'); // what pg_dump's custom format begins with
 
 /**
  * @param {{ backupKey?: string|null, vaultKey?: string }} o  backupKey seals the dump (backupKeyOf). vaultKey: the
@@ -105,7 +106,45 @@ export function createMaintenance({ backupKey, vaultKey }) {
     const dump = openDump(backupKey, backup, await backups.getObject(`${backup}/database.dump`));
     return { vault, dump };
   }
+  /** complete.json goes last: without it a backup is not one, and is written again. */
+  async function writeSealed(backups, name, { dump, vault }) {
+    await backups.putObject(`${name}/database.dump`, sealDump(backupKey, name, dump));
+    if (vault) await backups.putObject(`${name}/vault.json`, vault);
+    await backups.putObject(`${name}/complete.json`, Buffer.from(JSON.stringify({ vault: !!vault, dump: SEALED, keyCheck: keyCheck(backupKey, name) })));
+  }
+  /**
+   * Copies one backup that the service took of itself (pre-migration-backup.js) from the data disk to the backups disk, sealed, in the
+   * form restore reads. Its name is the time it was taken, so another run finds the copy, checks it and writes nothing. The data disk is only read.
+   * from: reads those backups only. Returns null when the folder holds no backup, or its start had nothing to back up.
+   */
+  async function copyBackup({ from, backups, folder, release }) {
+    dumpKey(backupKey); // refuse before reading a dump that couldn't be sealed
+    const seen = await optionalObject(from, `${folder}/complete.json`);
+    if (!seen) return null;
+    const marker = JSON.parse(Buffer.from(seen).toString('utf8'));
+    if (marker?.release !== release) throw new Error('This backup is another release\'s');
+    if (marker.dump === false) return null;
+    if (marker.dump !== true || typeof marker.vault !== 'boolean' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(marker.createdAt)) throw new Error('Invalid pre-migration marker');
+    const dump = Buffer.from(await from.getObject(`${folder}/database.dump`));
+    const vault = marker.vault ? Buffer.from(await from.getObject(`${folder}/vault.json`)) : null;
+    // A start may put a newer backup in the same folder meanwhile: these files must be the ones of the marker that was read.
+    const after = await optionalObject(from, `${folder}/complete.json`);
+    if (!after || !Buffer.from(after).equals(Buffer.from(seen))) throw new Error('The backup was replaced while it was read');
+    if (dump.length !== marker.dumpBytes || !dump.subarray(0, DUMP_START.length).equals(DUMP_START)) throw new Error('The dump is not whole');
+    if (vault) JSON.parse(vault.toString('utf8'));
+    checkVault(vault);
+    const name = archiveName(marker.createdAt);
+    const sameThere = async () => {
+      const there = await checkBackup({ backups, backup: name });
+      if (!there.dump.equals(dump) || !(vault ? there.vault && Buffer.from(there.vault).equals(vault) : there.vault === null)) throw new Error('The copy is not the same as the backup');
+    };
+    const exists = await optionalObject(backups, `${name}/complete.json`) !== null;
+    if (!exists) await step('BACKUP_WRITE', () => writeSealed(backups, name, { dump, vault }));
+    await sameThere(); // read back and opened; one that was there and is not the same is left as it is
+    return { backup: name, copied: !exists };
+  }
   return {
+    copyBackup,
     async backup({ data, backups, databaseUrl }) {
       dumpKey(backupKey); // refuse before taking a dump that couldn't be sealed
       // or one whose vault opens with another key than the settings'
@@ -119,11 +158,7 @@ export function createMaintenance({ backupKey, vaultKey }) {
           databaseUrl, readVault: async () => { const v = await optionalObject(data, 'keys.json'); checkVault(v); return v; },
           output: () => createWriteStream(dump, { mode: 0o600, flags: 'wx' }),
         });
-        await step('BACKUP_WRITE', async () => {
-          await backups.putObject(`${name}/database.dump`, sealDump(backupKey, name, await readFile(dump)));
-          if (vault) await backups.putObject(`${name}/vault.json`, vault);
-          await backups.putObject(`${name}/complete.json`, Buffer.from(JSON.stringify({ vault: !!vault, dump: SEALED, keyCheck: keyCheck(backupKey, name) })));
-        });
+        await step('BACKUP_WRITE', async () => writeSealed(backups, name, { dump: await readFile(dump), vault }));
       } finally { await rm(folder, { recursive: true, force: true }); }
     },
     async migrate(databaseUrl) {
