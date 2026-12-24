@@ -122,22 +122,19 @@ raises the file's revision.
 It makes the release branch from main with the live release settings, waits until `test`, `e2e`, `image` and `publish`
 have passed on that commit, takes the image's digest from the registry, and writes `settings.json` with only the image
 changed (it holds keys: keep the folder private). Then it reads live: that the recorded image runs and is healthy, which
-migrations are pending, which old backups the new start will delete, whether the copy of each opens and is the same, and
-the fingerprint of the update. It refuses when a failed update could leave archie down, and when the start would delete
-something that is not a whole backup, or finds what an earlier start left half done: that needs a clean-up of its own,
-with its two sign-offs.
+migrations are pending, and the fingerprint of the update. It refuses when a failed update could leave archie down, and
+when a start that was cut off left a backup aside, which the next start could delete.
+
+A release deletes no backup of an earlier release: they all stay in `backups/` on the data disk, and so does what a start
+that was cut off left in `.pending-*`. Clearing them out is a step of its own, with two sign-offs from members other than
+the runner. Look at the disk's free space now and then.
 
 1. Read `go-question.md`. Add what the command cannot know: what is off until somebody switches it on, and what was never
    tried on live. Send it to Luca with `spindle need --file`.
-2. If old backups go, two members other than you look at them and each give you their own OK for the code that `prepare`
-   shows. Write each into `deletion-ok` in the folder, one line per member: the name, a space, and the code. The command
-   can't know who really agreed: never write a name without that member's own message. The code is for this release and
-   these exact backups; if it changes, ask both again. Luca's go does not replace these two.
-3. If no migration is pending, archie takes no backup at its start: take the daily database backup yourself.
-4. After the go, run what is in `after-the-go.txt`, once and as a whole: the update itself does not look at the deletions,
-   so never run it without `ready` right before it. `ready` reads everything again right before the update and stops
-   if live, the plan or the list of deletions is not what the go was for, or a sign-off or a copy is missing.
-5. If only the update's last step fails and it says that the release is live, run `copy-backups`; don't go back to the
+2. If no migration is pending, archie takes no backup at its start: take the daily database backup yourself.
+3. After the go, run what is in `after-the-go.txt`, once and as a whole. `ready` reads everything again right before the
+   update and stops if live or the plan is not what the go was for.
+4. If only the update's last step fails and it says that the release is live, run `copy-backups`; don't go back to the
    old image. Then do step 7 of the release check below.
 
 The release's checkout is next to yours, named after the branch. Remove it with `git worktree remove` once a later

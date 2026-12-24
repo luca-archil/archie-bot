@@ -15,31 +15,11 @@ const BACKUP_MEMBER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\/(database\.d
 const DATA_READS = [/^backups\/pre-[a-f0-9]{16}\/(complete|failed)\.json$/, /^logs\/\d{4}-\d{2}-\d{2}\.log$/];
 // The backups the service takes of itself (pre-migration-backup.js), whole. Only through getOwnBackups, which can't write.
 const OWN_BACKUP = /^backups\/pre-[a-f0-9]{16}\/(retry\/)?(complete\.json|database\.dump|vault\.json)$/;
-// What is in the data disk's backups folder, for the release check (daily-check.js): names only. A fixed command that opens no file and
-// follows no link; what the files hold is read with getOwnBackups, which refuses links. A name is printed only when it is one archie makes.
-export const listBackupsCommand = (root = '/mnt/archil') => `cd -P ${root} || exit 3
-if [ -L backups ]; then exit 4; fi
-[ -d backups ] || { echo listed; exit 0; }
-cd -P backups || exit 3
-for n in * .[!.]*; do
-  if [ ! -e "$n" ] && [ ! -L "$n" ]; then continue; fi
-  case "$n" in *[!A-Za-z0-9.-]*) echo other; continue;; pre-*|.pending-*|.replaced-*) ;; *) echo other; continue;; esac
-  if [ -L "$n" ] || [ ! -d "$n" ]; then echo "notfolder $n"; continue; fi
-  echo "folder $n"
-  for r in "" retry/; do
-    if [ -n "$r" ] && { [ -L "$n/retry" ] || [ ! -d "$n/retry" ]; }; then continue; fi
-    for q in "$n/$r"* "$n/$r".[!.]*; do
-      if [ ! -e "$q" ] && [ ! -L "$q" ]; then continue; fi
-      e=\${q#"$n/$r"}
-      if [ -L "$q" ]; then e=unknown; fi
-      case "$r$e" in
-        retry) [ -d "$q" ] || e=unknown;;
-        complete.json|failed.json|database.dump|vault.json|retry/complete.json|retry/database.dump|retry/vault.json) [ -f "$q" ] || e=unknown;;
-        *) e=unknown;;
-      esac
-      echo "has $n $r$e"
-    done
-  done
+// Whether a start that was cut off left an older backup aside, for the release check (daily-check.js). A fixed command that opens no file
+// and prints no name.
+export const leftAsideCommand = (root = '/mnt/archil') => `cd -P ${root} || exit 3
+for p in backups/.replaced-* backups/pre-*/.replaced-*; do
+  if [ -e "$p" ] || [ -L "$p" ]; then echo aside; fi
 done
 echo listed`;
 // After the release, on an app only: the attempt of a first switch to a database login per program (switch-logins.js), then whose list of
@@ -399,13 +379,13 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
         },
       };
     },
-    /** The lines of listBackupsCommand on the data disk. Reads only. */
-    async listOwnBackups(id) {
+    /** Whether the data disk has a backup that a cut-off start left aside. Reads only. */
+    async backupLeftAside(id) {
       required((await disk('data')).id === id);
-      const { exitCode, stdout } = await diskControl.exec(id, listBackupsCommand());
+      const { exitCode, stdout } = await diskControl.exec(id, leftAsideCommand());
       const lines = stdout.split('\n').filter(Boolean);
-      if (exitCode !== 0 || lines.pop() !== 'listed') throw new Error('The data disk did not list its backups');
-      return lines;
+      if (exitCode !== 0 || lines.pop() !== 'listed' || lines.some((line) => line !== 'aside')) throw new Error('The data disk did not list its backups');
+      return lines.length > 0;
     },
     async getDatabase(slot, id) {
       const item = await database(slot);

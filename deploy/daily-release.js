@@ -2,11 +2,10 @@
 //
 //   prepare  SETTINGS RECORD FOLDER [--set NAME=VALUE]   everything up to the go: the release branch from main, its tests and image, the
 //            read-only look at live, what goes out, and the question to Luca. Run again after a stop, it goes on where it was.
-//   ready    FOLDER                                      after the go, right before the update: looks again, and refuses if anything moved
-//            or a deletion lacks its two sign-offs.
+//   ready    FOLDER                                      after the go, right before the update: looks again, and refuses if anything moved.
 //
 // NOTHING HERE CHANGES LIVE, with or without a go: the only thing it sends anywhere is the new release branch. The update stays archil-cli.js
-// with the fingerprint, and deletions stay with the two who confirm them.
+// with the fingerprint. A release deletes nothing either: a clean-up of old backups is a step of its own, with two sign-offs.
 //
 // SETTINGS: the private settings of the last release. FOLDER: this release's own private folder; its settings.json is that file with the new
 // image in it, as private as the first.
@@ -69,20 +68,19 @@ const titled = (value) => (value === null ? 'not there' : value === '' ? 'empty'
 /** What Luca is asked: the question on its own first, then what they need to answer it (a `spindle need` file). */
 export function goQuestion({ release, check }) {
   const { changes, changed, foreign } = release;
-  const { deletes, pending } = check;
+  const { pending } = check;
   const parts = [plural(changes.length, 'change'), ...(changed.length ? [plural(changed.length, 'changed setting')] : []),
     ...(pending.length ? [plural(pending.length, 'database migration')] : [])];
   const list = (items) => items.map((item) => `- ${item}`);
   return [
-    `OK to update the live archie to today's release, with ${parts.join(' and ')}?${deletes.length ? ` Its start also deletes ${plural(deletes.length, 'old backup')}, which two teammates confirm first.` : ''}`,
+    `OK to update the live archie to today's release, with ${parts.join(' and ')}?`,
     '---', '',
     '**What goes out**', '', ...(changes.length ? list(changes) : ['- No change in the code']), '',
     '**Settings**', '', ...(changed.length ? list(changed.map(({ name, from, to }) => `${name}: from ${titled(from)} to ${titled(to)}`)) : ['- No change']), '',
     '**Database and backups**', '',
     ...list([
       pending.length ? `Migrations ${pending.join(', ')}. archie takes a backup of the database first, and does not migrate without it.` : 'No migration, so archie takes no backup of its own at this start.',
-      ...deletes.map(({ folder, backups }) => `Deletes ${folder} (${!backups.length ? 'no database dump in it' : backups.map(({ at, copied, restorable }) => `database dump of ${at}, ${!copied ? 'copied to the backups disk first' : `whose copy on the backups disk was opened and is the same${restorable ? '' : ', but restore does not take that copy: archie\'s start did not vouch for it'}`}`).join('; ')}).`),
-      ...(deletes.length ? [] : ['Deletes nothing.']),
+      'Deletes no backup of an earlier release. Only an earlier try of this same release can be replaced by a newer backup.',
     ]), '',
     '**If it fails**', '', '- The release that is live now starts again. Migrations that were applied stay.', '',
     ...(foreign.length ? ['**Not in main**', '', `- Live also has changes of its own to ${foreign.join(', ')}. This release is built from main and drops them.`, ''] : []),
@@ -91,17 +89,8 @@ export function goQuestion({ release, check }) {
   ].join('\n');
 }
 
-const inventory = (deletes) => deletes.map(({ folder, backups }) => ({ folder, backups: backups.map(({ at, dump, vault }) => ({ at, dump, vault })) }));
-const uncopied = (deletes) => deletes.some(({ backups }) => backups.some(({ copied }) => !copied));
-/** What `ready` compares: all that the go was given for. Whether a backup has its copy may change, from no to yes. */
-const agreed = ({ deletes, ...check }) => JSON.stringify({ ...check, deletes: inventory(deletes) });
-/** What a sign-off is for: this release and these backups, down to their bytes. Any other gives another code, so an old sign-off is worth nothing. */
-export const deletionCode = ({ commit, source, deletes }) => createHash('sha256').update(JSON.stringify([commit, source, inventory(deletes)])).digest('hex').slice(0, 20);
-/** Two different names, each on a line `NAME CODE` in the release folder's deletion-ok. That they are two members who looked, and not the runner, only they can say. */
-export function signedOff(text, code) {
-  const names = text.split('\n').map((line) => /^(\S.*?)\s+(\S+)$/.exec(line.trim())).filter((m) => m?.[2] === code);
-  return new Set(names.map(([, name]) => name.toLowerCase())).size >= 2;
-}
+// What the go is for. Copying an earlier backup meanwhile is no reason to ask again.
+const agreed = (check) => JSON.stringify({ ...check, uncopied: undefined });
 
 export function createDailyRelease({ root = fileURLToPath(new URL('..', import.meta.url)), run = program, fetchImpl = fetch, now = () => new Date(), wait = sleep, say = console.log } = {}) {
   const git = (...args) => run('git', ['-C', root, ...args]);
@@ -162,6 +151,8 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
     const foreign = (await git('diff', '--name-only', base, live)).split('\n').filter((file) => file && file !== SETTINGS_PATH);
     const branch = await freeBranch();
     const checkout = join(dirname(await realpath(root)), branch.replace('/', '-'));
+    // The release folder gets the private settings: never inside the checkout that is about to be made, nor around it.
+    if (await lstat(checkout).catch((error) => { if (error.code === 'ENOENT') return null; throw error; }) !== null) throw new ReleaseStop(`${checkout} is there already: use another release folder, or remove it`);
     await git('worktree', 'add', '--quiet', '-b', branch, checkout, main);
     const there = (...args) => run('git', ['-C', checkout, ...args]);
     // Byte for byte the live file when nothing changed: the same revision must be the same file (archil.js update).
@@ -207,11 +198,10 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
     return JSON.parse(out.split('\n').at(-1));
   }
 
-  const commands = (folder, { checkout, record }, { deletes, copyFingerprint, updateFingerprint }) => {
+  const commands = (folder, { checkout, record }, { updateFingerprint }) => {
     const quoted = (path) => `'${path.replaceAll('\'', '\'\\\'\'')}'`;
-    const cli = (action, fingerprint) => `node --use-system-ca deploy/archil-cli.js ${action} ${quoted(join(folder, 'settings.json'))} ${quoted(record)} --confirm ${fingerprint}`;
-    return [`cd ${quoted(checkout)}`, ...(uncopied(deletes) ? [cli('copy-backups', copyFingerprint)] : []),
-      `node --use-system-ca deploy/daily-release.js ready ${quoted(folder)}`, cli('update', updateFingerprint)].join(' &&\n  ');
+    return [`cd ${quoted(checkout)}`, `node --use-system-ca deploy/daily-release.js ready ${quoted(folder)}`,
+      `node --use-system-ca deploy/archil-cli.js update ${quoted(join(folder, 'settings.json'))} ${quoted(record)} --confirm ${updateFingerprint}`].join(' &&\n  ');
   };
 
   return {
@@ -230,6 +220,7 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
       // Everything in the private settings stays as it was; only the image is another.
       const settings = JSON.parse(await readFile(settingsFile, 'utf8'));
       if (settings.source !== release.from) throw new ReleaseStop('The settings changed since this release was started. Use a new folder');
+      await privateFolder(folder); // still outside every checkout, now that there is one more
       await save(join(folder, 'settings.json'), json({ ...settings, source }));
       const check = await look(folder, release);
       const earlier = await read(join(folder, 'check.json'));
@@ -241,13 +232,11 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
       await git('fetch', '--quiet', 'origin');
       const later = Number(await git('rev-list', '--count', '--first-parent', `${release.main}..origin/main`));
       say(['', `READY TO ASK. Nothing on live has changed. The question is in ${join(folder, 'go-question.md')}`,
-        ...(other ? ['IT IS ANOTHER ONE THAN LAST TIME: a go or a sign-off given for the earlier one does not count.'] : []),
+        ...(other ? ['IT IS ANOTHER ONE THAN LAST TIME: a go given for the earlier one does not count.'] : []),
         'Add to it what this cannot know: what is off until somebody switches it on, and what was never tried on live.',
         ...(later ? [`Main has ${plural(later, 'newer change')} that ${later === 1 ? 'is' : 'are'} not in this release.`] : []),
         ...(check.uncopied ? ['An earlier backup has no copy on the backups disk (copy-backups says which).'] : []),
         ...(check.pending.length ? [] : ['No migration is pending, so archie takes no backup at this start: take the daily one yourself.']),
-        ...(check.deletes.length ? [`Two members other than you look at the deletion of ${check.deletes.map(({ folder: name }) => name).join(', ')} (check.json has the details) and give you their OK for code ${deletionCode(check)}.`,
-          `Write each into ${join(folder, 'deletion-ok')} as: NAME ${deletionCode(check)}`] : []),
         `After the go, and not before, once: the commands in ${join(folder, 'after-the-go.txt')}`].join('\n'));
     },
 
@@ -257,8 +246,6 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
       const prepared = JSON.parse(await readFile(join(folder, 'check.json'), 'utf8'));
       const check = await look(folder, release);
       if (agreed(check) !== agreed(prepared)) throw new ReleaseStop('Something moved since the go was asked for: prepare again and ask again');
-      if (uncopied(check.deletes)) throw new ReleaseStop('A backup that this release deletes has no copy yet');
-      if (check.deletes.length && !signedOff(await read(join(folder, 'deletion-ok')) ?? '', deletionCode(check))) throw new ReleaseStop('The two sign-offs for exactly these deletions are not in deletion-ok (NAME, a space, and the code that prepare gave)');
       say(`READY: live is as it was when the go was asked for. Update ${check.updateFingerprint}`);
     },
   };
