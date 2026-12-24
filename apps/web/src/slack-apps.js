@@ -2,7 +2,7 @@
 // secret in the same vault as the Discord ones, saved and deleted the same way (discord-apps.js). Nothing here returns or logs one.
 import { dbError } from '@archie/db';
 import { OWN_SCOPES, ownAppLink, packTokens } from '@archie/slack';
-import { createAppSaver, isInstallation } from './discord-apps.js';
+import { chooseLevel, createAppSaver, isInstallation } from './discord-apps.js';
 import { Refused } from './onboarding.js';
 
 const CODES = ['bad_bot_token', 'bad_app_token', 'missing_scope', 'other_app'];
@@ -71,6 +71,7 @@ export function createSlackApps({ db, vault, attach = true, inspect, reserved = 
       const { rows: [{ n }] } = await db.query(PERMISSIONS[permission], [userId, id, version, on === true]);
       if (!n) throw new Refused('changed');
     },
+    level: (userId, card, permission, level) => chooseLevel(db, 'slack_app_level', userId, card, permission, level),
     /** Back to the shared archie. Its connection closes at once, and its tokens are deleted. */
     async remove(userId, botName) {
       await db.query('SELECT slack_bot_unlink($1, $2)', [userId, (await botRow(userId, botName)).id]);

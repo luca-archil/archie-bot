@@ -304,6 +304,8 @@ scenario('DA15 joining in on its own, once the owner lets it: one message that s
   const { id, version } = (await states(owner, 'owl')).discordApp;
   assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'joins', on: true })), 'ok');
   assert.equal((await states(owner, 'owl')).discordApp.permissions.joins, true);
+  assert.equal(code(await owner.try('/api/bots/discord-app/level', { id, version, permission: 'joins', level: 'chatty' })), 'ok');
+  assert.deepEqual((await states(owner, 'owl')).discordApp.levels, { guests: 'normal', joins: 'chatty' });
   const n0 = (await w.db.query('SELECT count(*)::int AS n FROM runs')).rows[0].n;
   await until(async () => { // the gateway sees the switch at its next look
     owl.inChannel(channel, STRANGER, 'which port is it?', { mention: false });

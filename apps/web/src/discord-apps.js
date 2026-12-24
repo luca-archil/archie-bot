@@ -1,4 +1,4 @@
-import { dbError } from '@archie/db';
+import { dbError, LEVELS } from '@archie/db';
 // A bot's own Discord app: its owner makes the app in Discord's developer portal and pastes its bot token here. The token
 // is sealed in its own vault (ARCHIE_DISCORD_KEY, not the connector vault) under a name made from owner, bot, app and
 // generation. Only this process writes there. Nothing here returns the token, and nothing logs it.
@@ -92,6 +92,19 @@ const PERMISSIONS = {
 };
 
 /**
+ * How much the bot does of a permission: one of LEVELS (packages/db/src/levels.js), whether that permission is on or not. For the installation
+ * the owner's page showed, as permit().
+ * @param {string} routine   discord_app_level or slack_app_level
+ */
+export async function chooseLevel(db, routine, userId, { id, version }, permission, level) {
+  if (!Object.hasOwn(LEVELS, permission)) throw new Refused('no_such_permission');
+  if (typeof level !== 'string' || !Object.hasOwn(LEVELS[permission], level)) throw new Refused('no_such_level');
+  if (!isInstallation(id, version)) throw new Refused('changed');
+  const { rows: [{ n }] } = await db.query(`SELECT ${routine}($1, $2, $3, $4, $5) AS n`, [userId, id, version, permission, level]);
+  if (!n) throw new Refused('changed');
+}
+
+/**
  * @param {object} o
  * @param {object} o.db
  * @param {{ set: Function, delete: Function, get: Function }|null} o.vault   the Discord vault; null: not available here
@@ -170,5 +183,6 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       const { rows: [{ n }] } = await db.query(PERMISSIONS[permission], [userId, id, version, on === true]);
       if (!n) throw new Refused('changed');
     },
+    level: (userId, card, permission, level) => chooseLevel(db, 'discord_app_level', userId, card, permission, level),
   };
 }

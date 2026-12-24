@@ -266,4 +266,14 @@ test('letting others talk to a bot: off at first, switched by its owner only, an
   assert.equal(await joins(), false, 'each has its own switch');
   await apps.permit(userId, await shown(), 'joins', true);
   assert.equal(await joins(), true);
+  const levels = async () => { const { rows: [a] } = await db.query("SELECT joins, joins_level, guests_level FROM bot_discord_apps WHERE status <> 'disabled'"); return Object.values(a); };
+  const now = await shown();
+  await apps.level(userId, now, 'joins', 'chatty');
+  await apps.level(userId, now, 'guests', 'less');
+  assert.deepEqual(await levels(), [true, 'chatty', 'less']);
+  await assert.rejects(apps.level(other, now, 'joins', 'quiet'), { code: 'changed' });
+  await assert.rejects(apps.level(userId, card, 'joins', 'quiet'), { code: 'changed' }, 'an older page');
+  await assert.rejects(apps.level(userId, now, 'sync', 'quiet'), { code: 'no_such_permission' });
+  for (const odd of ['more', 'toString', undefined, ['quiet']]) await assert.rejects(apps.level(userId, now, 'joins', odd), { code: 'no_such_level' });
+  assert.deepEqual(await levels(), [true, 'chatty', 'less']);
 });
