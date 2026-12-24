@@ -78,12 +78,16 @@ test('a backup is overdue after 7 days, but never the newest whole one or the li
   assert.deepEqual(overdue([]), []);
 });
 
-test('the runner is told what there is, and by name what a clean-up would remove', () => {
+test('the runner is told what there is, and by name what is too old, but not what to delete', () => {
   const lines = backupLines({ data: withAge([aged(name('1'), 30), aged(name('2'), 1)], { now: NOW }), backups: null }).join('\n');
   assert.match(lines, /live's data disk: 2, 3\.0 MB, the oldest from 2026-11-24\./);
-  assert.match(lines, new RegExp(`WARNING: 1 of them is older than 7 days.*two sign-offs.*\\n  ${name('1')} \\(2026-11-24, 1\\.5 MB\\)`));
+  assert.match(lines, new RegExp(`WARNING: 1 of them is older than 7 days.*\\n  ${name('1')} \\(2026-11-24, 1\\.5 MB\\)\\n.*two sign-offs, make sure that the newest one it takes stays`));
   assert.ok(!lines.includes(name('2')));
   assert.match(lines, /backups disk could not be listed/);
+  // The older copy may be the only one that restore takes, and the newer one refused: the list can't tell, so it says so and advises nothing.
+  const copies = backupLines({ data: [], backups: withAge([aged('2026-12-10T10-00-00-000Z', 14), aged('2026-12-11T10-00-00-000Z', 13)], { now: NOW }) }).join('\n');
+  assert.match(copies, /2026-12-10T10-00-00-000Z .*\nThis list can't tell which backups restore takes\./);
+  assert.doesNotMatch(copies, /would remove|should remove/);
   assert.deepEqual(backupLines({ data: [], backups: [] }), ['Release backups on live\'s data disk: 0.', 'Release backups on the backups disk: 0.']);
 });
 

@@ -11,7 +11,7 @@ import { createSwitchLogins } from './switch-logins.js';
 export const BACKUP_DAYS = 7;
 
 /**
- * The backups on one disk, oldest first, each with whether a clean-up should remove it: every dump in it older than BACKUP_DAYS, and not the
+ * The backups on one disk, oldest first, each with whether to warn that it is too old: every dump in it older than BACKUP_DAYS, and not the
  * newest whole one (or, with none whole, the newest). liveFolder, on the data disk only: the live release's, whose marker the next release
  * looks for. A copy of the live release's on the backups disk has no such use, and goes by age like the others.
  */

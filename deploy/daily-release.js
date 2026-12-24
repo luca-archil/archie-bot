@@ -90,7 +90,10 @@ export function goQuestion({ release, check }) {
 }
 
 const megabytes = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-/** For the runner: the backups that releases made, and by name the ones a clean-up should remove. prepare itself removes none. */
+/**
+ * For the runner: the backups that releases made, and by name the ones that are too old. It is no list to delete by: names, times and sizes
+ * don't tell which backup restore takes (archil-maintenance.js, trust). prepare itself removes none.
+ */
 export function backupLines(releaseBackups) {
   const lines = [];
   for (const [slot, disk] of [['data', 'live\'s data disk'], ['backups', 'the backups disk']]) {
@@ -100,8 +103,9 @@ export function backupLines(releaseBackups) {
     lines.push(`Release backups on ${disk}: ${found.length}${found.length ? `, ${megabytes(found.reduce((sum, { bytes }) => sum + bytes, 0))}, the oldest from ${day(found[0])}` : ''}.`);
     const overdue = found.filter((one) => one.overdue);
     if (overdue.length) {
-      lines.push(`WARNING: ${overdue.length} of them ${overdue.length === 1 ? 'is' : 'are'} older than 7 days, and we tell people that backups are gone by then. A clean-up, with its two sign-offs, would remove:`,
-        ...overdue.map((one) => `  ${one.name} (${day(one)}, ${megabytes(one.bytes)})`));
+      lines.push(`WARNING: ${overdue.length} of them ${overdue.length === 1 ? 'is' : 'are'} older than 7 days, and we tell people that backups are gone by then:`,
+        ...overdue.map((one) => `  ${one.name} (${day(one)}, ${megabytes(one.bytes)})`),
+        'This list can\'t tell which backups restore takes. Before a clean-up, with its two sign-offs, make sure that the newest one it takes stays.');
     }
   }
   return lines;

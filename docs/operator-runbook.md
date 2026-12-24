@@ -130,7 +130,9 @@ that was cut off left in `.pending-*`. Clearing them out is a step of its own, w
 the runner. `prepare` lists the backups that releases made, on the data disk and their copies on the backups disk, and names
 the ones older than 7 days: that is how long we tell people who delete their account that backups stay. It never names the
 newest whole one on a disk, nor the live release's folder on the data disk; its copy on the backups disk goes by age like the
-others. A folder counts as old once its newest dump is. It only lists: it opens and deletes nothing. Archil's disks have no size limit on
+others. A folder counts as old once its newest dump is. The names are no list to delete by: a newer copy can be one that
+`restore` refuses (`BACKUP_UNVERIFIED`), and the list can't tell. Before a clean-up, make sure that the newest copy that
+`restore` takes stays. `prepare` only lists: it opens and deletes nothing. Archil's disks have no size limit on
 a paid plan, so free space is not what to watch.
 
 1. Read `go-question.md`. Add what the command cannot know: what is off until somebody switches it on, and what was never
