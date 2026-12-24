@@ -105,8 +105,14 @@ const CHATS = {
   discord: { title: 'Discord', url: () => 'https://discord.com/channels/@me' },
 };
 const notice = (text, good = false) => { $('notice').textContent = text ?? ''; $('notice').classList.toggle('good', good); show('notice', !!text); };
-// It stays in sight over the cards, so what the keyboard moves to stops below it, however long it is.
-new window.ResizeObserver(() => { document.documentElement.style.scrollPaddingTop = `${$('notice').offsetHeight + 24}px`; }).observe($('notice'));
+// It stays in sight over the cards, so what the keyboard moves to stops below it, however long it is. What the keyboard is
+// already on moves out from under it when it comes up; somewhere else on the page, nothing scrolls.
+new window.ResizeObserver(() => {
+  document.documentElement.style.scrollPaddingTop = `${$('notice').offsetHeight + 24}px`;
+  const over = $('notice').getBoundingClientRect();
+  const on = document.activeElement?.closest('.bot') && document.activeElement.getBoundingClientRect();
+  if (on && over.height && on.top < over.bottom && on.bottom > over.top) document.activeElement.scrollIntoView({ block: 'nearest' });
+}).observe($('notice'));
 const problem = (code) => notice(PROBLEMS[code] ?? PROBLEMS.failed);
 const draw = (id, svg) => { if ($(id).dataset.drawn !== svg) { $(id).innerHTML = svg; $(id).dataset.drawn = svg; } };
 const look = (index) => figures.bots[index % figures.bots.length];

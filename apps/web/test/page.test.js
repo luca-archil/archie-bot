@@ -15,7 +15,7 @@ function element() {
     appendChild(kid) { this.children.push(kid); kid.remove = () => { this.children = this.children.filter((k) => k !== kid); }; return kid; },
     replaceChildren(...kids) { this.children = kids; },
     insertBefore(kid, next) { const at = this.children.indexOf(next); this.children.splice(at < 0 ? this.children.length : at, 0, kid); return kid; }, prepend() {}, before() {}, get lastChild() { return this.children.at(-1); }, get firstChild() { return this.children[0]; }, setAttribute() {}, removeAttribute() {}, focus() {}, scrollIntoView() {}, getClientRects: () => [1],
-    contains: () => false, querySelector: () => element(), querySelectorAll: () => [],
+    contains: () => false, closest: () => null, getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0 }), querySelector: () => element(), querySelectorAll: () => [],
   };
 }
 const textOf = (el) => typeof el === 'string' ? el : [el.textContent, ...el.children.map(textOf)].join(' ');
@@ -757,6 +757,15 @@ test('what the keyboard moves to stops below the message, however long that is',
     page.$('notice').offsetHeight = height;
     page.$('notice').resized();
     assert.equal(page.document.documentElement.style.scrollPaddingTop, `${height + 24}px`);
+  }
+  let moved = 0;
+  const button = page.document.activeElement;
+  Object.assign(button, { closest: () => ({}), scrollIntoView: () => { moved++; } });
+  page.$('notice').getBoundingClientRect = () => ({ top: 12, bottom: 74, height: 62 });
+  for (const [top, times] of [[17, 1], [300, 1], [-500, 1]]) { // under the message, below it, scrolled away
+    button.getBoundingClientRect = () => ({ top, bottom: top + 44, height: 44 });
+    page.$('notice').resized();
+    assert.equal(moved, times, `button at ${top}`);
   }
 });
 
