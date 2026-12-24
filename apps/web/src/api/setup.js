@@ -47,6 +47,11 @@ export const setup = {
     await slackApps.remove(user.id, bot);
     return { ok: true };
   },
+  'POST /api/bots/slack-app/permission': async (user, { id, version, permission, on }, { slackApps }) => {
+    if (!slackApps) throw new Refused('slack_off');
+    await slackApps.permit(user.id, { id, version }, permission, on === true);
+    return { ok: true };
+  },
   // The picture comes as base64 of the file; what is kept is a 512x512 PNG made from it.
   'POST /api/bots/avatar': async (user, { bot, image }, { onboarding, claim }) => {
     if (typeof image !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) throw new Refused('bad_image');

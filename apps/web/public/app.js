@@ -659,7 +659,13 @@ function slackAppBox(card, b) {
     add(box, 'button', 'quiet small', 'Give it its own Slack app').onclick = (e) => askTokens(e.target);
   } else {
     add(box, 'p', 'job', a.status === 'ok' ? `Its own Slack app: ${a.name}.` : `Its own Slack app, ${a.name}, has stopped working: Slack no longer accepts its tokens. Paste new tokens to fix it.`);
-    add(box, 'p', 'job', 'It answers only you, and only in direct messages.');
+    const on = !!a.permissions?.channels;
+    add(box, 'p', 'job', on
+      ? 'It answers only you: in direct messages, and in a channel when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.'
+      : 'It answers only you, and only in direct messages. You can let it also answer you in channels when you mention it there. Everyone in the channel could then read its answers, and they can use what it knows about you.');
+    if (on) add(box, 'p', 'job', 'Invite it to a channel first. If it doesn’t answer there, its app in Slack may lack the app_mentions:read scope or the app_mention event.');
+    const flip = add(box, 'button', 'quiet small', on ? 'Only answer in direct messages' : 'Let it answer you in channels');
+    flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/slack-app/permission', { id: a.id, version: a.version, permission: 'channels', on: !on }); await redraw(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
     add(box, 'button', 'quiet small', 'New tokens').onclick = (e) => askTokens(e.target);
     add(box, 'button', 'quiet small', 'Back to the shared archie').onclick = async (e) => {
       e.target.disabled = true;

@@ -730,7 +730,8 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
     if (!path.startsWith('/api/bots/slack-app')) return {};
     asked.push([path, body]);
     if (path.endsWith('/link')) return { body: { url: 'https://api.slack.com/apps?new_app=1' } };
-    app = path.endsWith('/remove') ? null : { name: 'Owl', status: 'ok' };
+    if (path.endsWith('/permission')) { app.permissions = { [body.permission]: body.on }; return {}; }
+    app = path.endsWith('/remove') ? null : { id: 'b1', version: 7, name: 'Owl', status: 'ok', permissions: { channels: false } };
     return { body: { appName: 'Owl' } };
   } });
   await settle();
@@ -747,6 +748,14 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   await settle();
   assert.deepEqual([bot.value, token.value], ['', '']);
   assert.match(textOf(page.$('bots')), /Its own Slack app: Owl\./);
+  assert.match(textOf(page.$('bots')), /only in direct messages[^]*Everyone in the channel could then read its answers/);
+  await button('Let it answer you in channels').onclick();
+  await settle();
+  assert.match(textOf(page.$('bots')), /in a channel when you mention it\. Everyone in that channel can read its answers/);
+  await button('Only answer in direct messages').onclick();
+  await settle();
+  assert.ok(button('Let it answer you in channels'));
+  assert.deepEqual(asked.splice(2, 2), [true, false].map((on) => ['/api/bots/slack-app/permission', { id: 'b1', version: 7, permission: 'channels', on }]));
   const back = button('Back to the shared archie');
   await back.onclick({ target: back });
   await settle();

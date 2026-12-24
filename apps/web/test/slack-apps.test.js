@@ -1,4 +1,5 @@
 // A bot's own Slack app: its two tokens are checked with Slack, sealed as one secret in the vault for own apps, and never shown.
+import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { migrateUp } from '@archie/db';
@@ -91,4 +92,19 @@ test('own Slack app: the link holds the bot\'s shown name and no secret; switche
   const off = await start(t, { attach: false });
   await assert.rejects(off.apps.set(off.userId, 'notes', TOKENS), { code: 'slack_off' });
   await assert.rejects(off.apps.link(off.userId, 'notes'), { code: 'slack_off' });
+});
+
+test('own Slack app: its owner switches channels on and off from the page they see, and nobody else', async (t) => {
+  const { userId, apps, row } = await start(t);
+  await apps.set(userId, 'notes', TOKENS);
+  const { bot_id: id, version } = await row();
+  await assert.rejects(apps.permit(randomUUID(), { id, version }, 'channels', true), { code: 'changed' });
+  await assert.rejects(apps.permit(userId, { id, version: version - 1 }, 'channels', true), { code: 'changed' });
+  await assert.rejects(apps.permit(userId, { id: 'notes', version }, 'channels', true), { code: 'changed' });
+  await assert.rejects(apps.permit(userId, { id, version }, 'guests', true), { code: 'no_such_permission' });
+  assert.equal((await row()).channels, false);
+  await apps.permit(userId, { id, version }, 'channels', true);
+  assert.equal((await row()).channels, true);
+  await apps.permit(userId, { id, version }, 'channels', false);
+  assert.equal((await row()).channels, false);
 });

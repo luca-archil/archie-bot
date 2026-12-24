@@ -55,7 +55,12 @@ scenario('SA1 a bot gets its own Slack app: it answers its owner there, in its o
   await said(owl, `D${SAM}`, /owls/);
   owl.socket.deliver(owl.slack.mention(SAM, 'what is your job'));
   await settle();
-  assert.ok(!owl.slack.messages.some((m) => m.channel === 'C1'), 'direct messages only: a mention in a channel gets nothing');
+  assert.ok(!owl.slack.messages.some((m) => m.channel === 'C1'), 'a mention in a channel gets nothing until its owner allows it');
+  const { id, version } = (await card(sam, 'owl')).slackApp;
+  assert.equal(code(await kim.try('/api/bots/slack-app/permission', { id, version, permission: 'channels', on: true })), 'changed', 'only the owner switches it');
+  assert.equal(code(await sam.try('/api/bots/slack-app/permission', { id, version, permission: 'channels', on: true })), 'ok');
+  owl.socket.deliver(owl.slack.mention(SAM, 'what is your job'));
+  assert.ok((await said(owl, 'C1', /owls/)).thread, 'in a thread on the message');
   assert.equal(w.slack.messages.length, shared, 'nothing went through the shared archie');
   const had = owl.slack.messages.length;
   await w.say(SAM, 'owl what is your job', /owls/);

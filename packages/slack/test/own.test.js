@@ -31,7 +31,7 @@ async function start(t, { onIncoming, live, own, listen = true, ...o } = {}) {
   return { slack, socket, surface, heard, logged, over, state, stop, texts: () => heard.map((m) => m.text) };
 }
 
-test('own app: hears its owner in direct messages only, whatever Slack sends it, and says which bot it is', async (t) => {
+test('own app: hears its owner in direct messages only unless channels are switched on, whatever Slack sends it, and says which bot it is', async (t) => {
   const { slack, socket, heard, surface } = await start(t);
   assert.deepEqual(surface.paths, [], 'no web address');
   socket.deliver(slack.dmFrom('U8', 'a stranger'));
@@ -48,6 +48,33 @@ test('own app: hears its owner in direct messages only, whatever Slack sends it,
   assert.deepEqual([dm.botId, dm.userId, dm.gen, dm.via], [BOT, OWNER, 3, 'slack:AOWN']);
   assert.match(dm.dedupeKey, /^slack:AOWN:event:Ev/);
   assert.equal(slack.messages.length, 0);
+});
+
+test('own app: with channels switched on it hears its owner where it is mentioned, and nobody else; switched off, nothing more', async (t) => {
+  let on = true;
+  let asked = 0;
+  const { slack, socket, heard } = await start(t, { own: { channels: async () => { asked += 1; return on; } } });
+  socket.deliver(slack.mention('U8', 'a stranger'));
+  socket.deliver(slack.event({ type: 'app_mention', channel: 'C1', user: 'U7', text: 'other team', team: 'T2' }));
+  socket.deliver(slack.event({ type: 'message', channel_type: 'channel', channel: 'C1', user: 'U7', text: 'not to the bot' }));
+  socket.deliver(slack.mention('U7', 'and here', { thread_ts: '1.5' }));
+  await until(() => heard.length === 1 && socket.pending.size === 0, 'the mention');
+  const [at] = heard;
+  assert.deepEqual([at.private, at.text, at.threadId, at.channelId, at.externalUserId], [false, 'and here', '1.5', 'C1', 'U7']);
+  assert.equal(asked, 1, 'a stranger never gets as far as the switch');
+  on = false;
+  socket.deliver(slack.mention('U7', 'once more'));
+  socket.deliver(slack.dmFrom('U7', 'hello'));
+  await until(() => heard.length === 2 && socket.pending.size === 0, 'the direct message');
+  assert.equal(heard[1].text, 'hello');
+});
+
+test('own app: a switch that could not be read is not off: Slack sends the mention again', async (t) => {
+  let n = 0;
+  const { slack, socket, heard } = await start(t, { own: { channels: async () => { n += 1; if (n === 1) throw new Error('no database'); return true; } } });
+  socket.deliver(slack.mention('U7', 'hello'));
+  await until(() => heard.length === 1 && socket.pending.size === 0, 'sent again and heard');
+  assert.equal(n, 2);
 });
 
 test('own app: without hears nobody is heard', async (t) => {
@@ -253,15 +280,16 @@ test('the link opens Slack\'s page for a new app, filled in, with nothing secret
   assert.equal(url.searchParams.get('new_app'), '1');
   const m = JSON.parse(url.searchParams.get('manifest_json'));
   assert.deepEqual(m, ownManifest({ name: 'My "notes" & <bot>' }));
-  assert.deepEqual([m.display_information.name, m.settings.socket_mode_enabled, m.settings.event_subscriptions.request_url, m.oauth_config.scopes.bot], ['My "notes" & <bot>', true, undefined, [...OWN_SCOPES]]);
+  assert.deepEqual([m.display_information.name, m.settings.socket_mode_enabled, m.settings.event_subscriptions.request_url, m.oauth_config.scopes.bot], ['My "notes" & <bot>', true, undefined, [...OWN_SCOPES, 'app_mentions:read']]);
   const long = ownManifest({ name: '🐳'.repeat(100) });
   assert.deepEqual([[...long.display_information.name].length, [...long.features.bot_user.display_name].length], [35, 80]);
   assert.throws(() => ownManifest({ name: ' ' }), TypeError);
 });
 
-test('the app asks for nothing in channels', () => {
+test('the app may be told of its mentions, and asks for nothing else in channels; one without that is good too', () => {
   const a = ownManifest({ name: 'x' });
-  assert.ok(![...a.oauth_config.scopes.bot, ...a.settings.event_subscriptions.bot_events].some((s) => /mention|channels|groups/.test(s)));
+  assert.deepEqual([...a.oauth_config.scopes.bot, ...a.settings.event_subscriptions.bot_events].filter((s) => /mention|channels|groups|mpim/.test(s)), ['app_mentions:read', 'app_mention']);
+  assert.ok(!OWN_SCOPES.includes('app_mentions:read'), 'not missed when the tokens are checked');
 });
 
 test('only Slack\'s own addresses are connected to', () => {

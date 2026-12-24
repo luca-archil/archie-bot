@@ -2,7 +2,7 @@
 // secret in the same vault as the Discord ones, saved and deleted the same way (discord-apps.js). Nothing here returns or logs one.
 import { dbError } from '@archie/db';
 import { OWN_SCOPES, ownAppLink, packTokens } from '@archie/slack';
-import { createAppSaver } from './discord-apps.js';
+import { createAppSaver, isInstallation } from './discord-apps.js';
 import { Refused } from './onboarding.js';
 
 const CODES = ['bad_bot_token', 'bad_app_token', 'missing_scope', 'other_app'];
@@ -56,6 +56,13 @@ export function createSlackApps({ db, vault, attach = true, inspect, reserved = 
         });
       } catch (err) { throw err.code === 'app_taken' ? new Refused('slack_app_taken') : err; }
       return { appName: name };
+    },
+    /** The owner switches answering in channels on or off, for the installation their page showed (as permit() of discord-apps.js). */
+    async permit(userId, { id, version }, permission, on) {
+      if (permission !== 'channels') throw new Refused('no_such_permission');
+      if (!isInstallation(id, version)) throw new Refused('changed');
+      const { rows: [{ n }] } = await db.query('SELECT slack_app_channels($1, $2, $3, $4) AS n', [userId, id, version, on === true]);
+      if (!n) throw new Refused('changed');
     },
     /** Back to the shared archie. Its connection closes at once, and its tokens are deleted. */
     async remove(userId, botName) {

@@ -271,7 +271,6 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (body?.type !== 'event_callback' || body.api_app_id !== appId || body.team_id !== teamId || !e || !body.event_id) return null;
     // People's own new messages only: no bots (us included), edits, joins or other changes.
     const dm = e.type === 'message' && e.channel_type === 'im';
-    if (own && !dm) return null; // direct messages only, whatever the app was given in Slack; channels are not switched on
     if ((!dm && e.type !== 'app_mention') || e.bot_id || (e.subtype && e.subtype !== 'file_share') || !e.user || !e.channel || !e.ts) return null;
     // Someone from another company in a shared channel isn't a member of this workspace.
     if ([e.user_team, e.source_team, e.team].some((t) => t && t !== teamId)) return null;
@@ -279,6 +278,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       // Its owner only. Asked first, so that nobody else can make it call Slack.
       try { await own.fence(); } catch (err) { if (err.fenced) return null; throw err; } // not knowing isn't over: it is tried again
       if (![true, 'owner'].includes(await own.hears?.(e.user))) return null;
+      // In a channel only once its owner switched that on in archie: what the app was given in Slack decides nothing.
+      if (!dm && await own.channels?.() !== true) return null;
     }
     const self = own?.botUserId ?? (body.authorizations ?? []).find((a) => a?.is_bot)?.user_id;
     const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');

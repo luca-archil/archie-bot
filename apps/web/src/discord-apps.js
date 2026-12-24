@@ -77,6 +77,9 @@ export function createAppSaver({ db, vault, sweep, log }) {
   };
 }
 
+/** Could this name an installation: a bot's id and a generation? */
+export const isInstallation = (id, version) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) && Number.isInteger(version) && version >= 0 && version <= 2 ** 31 - 1;
+
 /** What the owner can let a bot do with other people. Each is off until switched on, and has its own routine that checks whose bot it is. */
 const PERMISSIONS = {
   guests: 'SELECT discord_app_guests($1, $2, $3, $4) AS n', // others in a server may talk to it: replies only (packages/provision/src/guest.js)
@@ -158,7 +161,7 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
      */
     async permit(userId, { id, version }, permission, on) {
       if (!Object.hasOwn(PERMISSIONS, permission)) throw new Refused('no_such_permission');
-      if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || !Number.isInteger(version) || version < 0 || version > 2 ** 31 - 1) throw new Refused('changed');
+      if (!isInstallation(id, version)) throw new Refused('changed');
       const { rows: [{ n }] } = await db.query(PERMISSIONS[permission], [userId, id, version, on === true]);
       if (!n) throw new Refused('changed');
     },
