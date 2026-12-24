@@ -70,11 +70,25 @@ test('forgetting a file never takes a line that is, or may be, about another', (
   assert.equal(d.has('memory/new/topic.md'), true);
 });
 
+test('a line that fits two files in different ways goes with neither', (t) => {
+  const index = ['- old/topic.md, see also cat.md', '- cat.md and old/topic.md', '- dog: like cat.md', '- facts/dog.md: barks', '- Dog food on Mondays', '- old/topic.md', '- cat.md: Miso'];
+  const d = disk(t, { 'memory/index.md': index.join('\n'), 'memory/old/topic.md': '1', 'memory/facts/cat.md': '2', 'memory/facts/dog.md': '3' });
+  const seen = d.run();
+  assert.deepEqual(Object.fromEntries(seen.files.map((f) => [f.path, f.lines])), { 'facts/cat.md': [index[6]], 'facts/dog.md': [index[3]], 'old/topic.md': [index[5]] });
+  assert.deepEqual(seen.lines, [index[0], index[1], index[2], index[4]]);
+  d.run({ file: 'old/topic.md' });
+  assert.deepEqual(d.text('memory/index.md').split('\n'), index.toSpliced(5, 1), 'only its own line');
+  d.run({ file: 'facts/cat.md' });
+  assert.deepEqual(d.text('memory/index.md').split('\n'), [index[2], index[3], index[4]], 'what named only the two goes with the last of them; what may be about the dog stays');
+});
+
 test('a full index with many files still gives a whole answer', (t) => {
   const long = Array.from({ length: 30 }, (_, i) => `- a ${i} ${'\u0001'.repeat(1900)}`);
   const d = disk(t, { 'memory/index.md': long.join('\n') });
   for (let i = 0; i < 200; i++) d.put(`memory/${i}/a.md`, '\u0001'.repeat(4000));
+  const from = Date.now();
   const r = d.run();
+  assert.ok(Date.now() - from < 10_000, 'long lines take no long time');
   assert.deepEqual([r.files.length, r.lines.length], [200, 30]);
   assert.ok(JSON.stringify(r).length < 8e6);
 });

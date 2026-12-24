@@ -54,30 +54,28 @@ function program(fs, root, forget, max) {
     });
   };
   /**
-   * Which file each line of the index is about: Map(line -> path). By the file's path, else its name alone, else (for a file
-   * no line names) a line that starts with its name without .md. A line that fits several files is about none of them: it
-   * is shown by itself, so that forgetting one file never takes what the index says about another.
+   * Which file each line of the index is about: Map(line -> path). It fits a file by the file's path, by its name alone, or
+   * by starting with its name without .md (which counts only for a file no line names). A line that fits any second file,
+   * in whatever way, is about none of them: it is shown by itself, so that forgetting one file never takes what the index
+   * says about another.
    */
   const about = (lines, paths) => {
     const plain = (t) => t.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-    const naming = (t) => new RegExp(`(?:^|[^\\p{L}\\p{N}_./-])(?:\\./|(?:\\S*/)?memory/)?${plain(t)}(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}])`, 'u');
+    const naming = (t) => new RegExp(`(?:(?<![\\p{L}\\p{N}_./-])|(?<=(?<![\\p{L}\\p{N}_./-])\\./)|(?<=(?<![\\p{L}\\p{N}_.-])memory/))${plain(t)}(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}])`, 'u');
     const starting = (t) => new RegExp(`^\\s*(?:[-*+]\\s+)?[\`*_[("']*${plain(t)}(?![\\p{L}\\p{N}_-])`, 'iu');
-    const fits = [new Map(), new Map(), new Map()]; // line -> the files it fits, for each of the three ways
+    const one = new Map(); // null: fits several
+    const claim = (line, path, sure) => { one.set(line, one.has(line) && one.get(line)?.path !== path ? null : { path, sure: sure || !!one.get(line)?.sure }); };
     for (const path of paths) {
       const base = path.split('/').at(-1);
-      const by = (way, t, re) => {
-        const found = lines.filter((l) => l.toLowerCase().includes(t.toLowerCase()) && re.test(l));
-        for (const l of found) fits[way].set(l, (fits[way].get(l) ?? new Set()).add(path));
-        return found.length > 0;
-      };
-      const named = [by(0, path, naming(path)), by(1, base, naming(base))].includes(true);
       const stem = base.replace(/\.md$/, '');
-      if (!named && stem) by(2, stem, starting(stem));
+      const near = lines.filter((l) => l.toLowerCase().includes(stem.toLowerCase()));
+      const names = [naming(path), naming(base)];
+      const named = near.filter((l) => names.some((re) => re.test(l)));
+      for (const l of named) claim(l, path, true);
+      if (stem) for (const l of near.filter((x) => starting(stem).test(x))) claim(l, path, !named.length);
     }
-    const one = new Map();
-    for (const line of new Set(lines)) {
-      const files = fits.map((m) => m.get(line)).find(Boolean);
-      if (files?.size === 1) one.set(line, [...files][0]);
+    for (const [line, file] of one) {
+      if (file?.sure) one.set(line, file.path); else one.delete(line);
     }
     return one;
   };
