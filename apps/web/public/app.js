@@ -120,7 +120,7 @@ async function call(path, body, signal) {
   const ended = () => { if (mine !== session) throw Object.assign(new Error(), { code: 'signed_out' }); };
   let res;
   try {
-    res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : { signal });
+    res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal } : { signal });
   } catch {
     ended();
     throw Object.assign(new Error(), { code: 'failed' });
@@ -598,11 +598,16 @@ function levelPicker(box, at, a, permission) {
   pick.value = now;
   pick.onchange = async () => {
     pick.disabled = true;
-    try { await call(`${at}/level`, { id: a.id, version: a.version, permission, level: pick.value }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { pick.disabled = false; pick.value = now; if (err.code === 'changed') await refresh(); problem(err.code); }
+    try { await call(`${at}/level`, { id: a.id, version: a.version, permission, level: pick.value }, AbortSignal.timeout(ANSWER_MS)); delete $('bots').dataset.drawn; await refresh(); } catch (err) {
+      pick.disabled = false;
+      pick.value = now;
+      if (['changed', 'failed'].includes(err.code) && await refresh() === 'signed_out') return; // without an answer it may be saved all the same
+      problem(err.code);
+    }
   };
   label.append(pick);
   box.append(label);
-  box.append(Object.assign(document.createElement('p'), { className: 'job', textContent: 'The limit per day counts all your bots together, on Discord and Slack.' }));
+  box.append(Object.assign(document.createElement('p'), { className: 'job', textContent: 'Its limit per hour counts Discord and Slack together. The limit per day counts all your bots together, on both.' }));
 }
 /** A bot's own Discord app: the person makes it in Discord's developer portal and pastes its bot token here. */
 function discordAppBox(card, b) {
@@ -847,7 +852,7 @@ function ownWorkBox(card, b) {
       const li = add(rows, 'li', '', '');
       add(li, 'p', 'from', what);
       if (!t.enabled) add(li, 'p', 'job', 'Paused');
-      else if (t.kind === 'schedule') add(li, 'p', 'job', `Next: ${at(t.nextRunAt)}`);
+      else if (t.kind === 'schedule' && t.nextRunAt) add(li, 'p', 'job', `Next: ${at(t.nextRunAt)}`);
       if (spec.prompt) add(li, 'p', 'fact', spec.prompt);
       const first = add(li, 'button', 'quiet small', 'Cancel this', { ariaLabel: `Cancel this: ${what}`, onclick: () => {
         first.remove();
@@ -1044,6 +1049,7 @@ function renderHome() {
   const wakesShown = () => { [...$('bots').querySelectorAll('.wakes')].forEach((p, i) => { p.textContent = bots[i].ready ? wakeText(bots[i].name) : 'Not finished yet'; }); return 'paper'; };
   if ($('bots').dataset.drawn === now) return wakesShown(); // keeps the place of someone who is reading or tabbing
   $('bots').dataset.drawn = now;
+  hideNotes(); // the cards they are on go
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));
   $('bots').replaceChildren(...bots.map((b, i) => {
     const { figure, colour } = look(i);

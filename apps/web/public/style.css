@@ -161,6 +161,7 @@ form .row, #key-form button { margin-top: 24px; }
   .bot h2 { font-size: 36px; align-self: end; }
   .bot .wakes { font-size: 18px; margin: 8px 0 12px; }
   .bot .job, .bot .small { grid-column: 1 / -1; justify-self: start; }
+  .bot .discord-app, .bot .persona { grid-column: 1 / -1; }
   .bot .who { grid-column: 2; grid-row: 1 / 3; width: 92px; max-width: none; margin: 0; padding: 0; }
 }
 .bot .persona { width: 100%; max-width: 34em; margin-top: 14px; }
