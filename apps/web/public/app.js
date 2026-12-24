@@ -1704,7 +1704,12 @@ $('bot-form').onsubmit = (e) => {
   act(async () => {
     await call('/api/bots', bot);
     // The bot is made. Without its picture it still has its figure, and the picture can be set again in its settings.
-    if (picture?.picked()) try { await call('/api/bots/avatar', { bot: bot.name, ...picture.choice() }); } catch { /* as above */ }
+    if (picture?.picked()) {
+      try { await call('/api/bots/avatar', { bot: bot.name, ...picture.choice() }); } catch (err) {
+        if (err.code === 'signed_out') throw err;
+        notice(`${bot.name} is made, but its picture wasn’t saved. Pick it again in its settings.`);
+      }
+    }
     made = bot;
     want = 'ready';
     finishing = null;

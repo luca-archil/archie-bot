@@ -919,6 +919,7 @@ test('the starting point fills in a new bot, and its picture is sent after it is
   assert.equal(asked[0], 'made');
   assert.deepEqual(asked.find(([path]) => path === '/api/bots/avatar')[1], { bot: 'chef', figure: 'cat', background: 'sun' });
   assert.match(page.$('ready-title').textContent, /chef/, 'a picture that fails doesn’t undo the bot');
+  assert.equal(page.$('notice').textContent, 'chef is made, but its picture wasn’t saved. Pick it again in its settings.');
 });
 
 test('a card says why its bot has been quiet, when its owner asks', async () => {
