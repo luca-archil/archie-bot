@@ -19,6 +19,7 @@ import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, mountInput, networkWithTools, opensOnly, readMounts, toolsPath, unmountArgv } from './connections.js';
 import { IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_RELAY } from './image.js';
 import { copiesInstructions, GUEST_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet } from './guest.js';
+import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
 
 export class OwnershipError extends Error {}
@@ -49,6 +50,8 @@ export const DEFAULT_SANDBOX = Object.freeze({
 });
 
 const RESULT_GRACE_S = 60;
+/** Looking at a bot's memory is over in a moment; this is for a disk that hangs. */
+const MEMORY_MAX_S = 60;
 /** Sandbox states with no processes: it can be started or deleted. */
 const DOWN = new Set(['stopped', 'failed', 'exited']);
 const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/; // as in runtime-cc
@@ -858,6 +861,44 @@ export function createProvisioner({
       const out = readGuest({ stdout, exitCode });
       if (chat && out.ok && staysQuiet(out.reply)) return { ok: false, reason: 'quiet' };
       return out.ok && copiesInstructions(out.reply, bot) ? { ok: false, reason: 'copies_instructions' } : out;
+    }),
+
+    /**
+     * What a bot remembers (see memory-files.js), after forgetting some of it if `forget` says so. Wakes the sandbox. The
+     * bot may be running: this neither waits for it nor stops it. claim: as for addBot.
+     * @param {ReturnType<typeof import('./memory-files.js').forgetting>} [forget]
+     */
+    botMemory: (userId, botId, forget = null, { claim } = {}) => locks.run(userId, async (lease) => {
+      await claim?.();
+      const user = await loadUser(userId);
+      refuseDeletion(user);
+      const bot = await loadBot(userId, botId);
+      if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk to look at`);
+      await settleEarlier(user, lease, { botId, claim });
+      const s = await wakeOnce(user, lease, claim);
+      const handle = randomUUID();
+      await store.addLaunch({ handle, userId, botId, sandboxId: s.id, runId: 'memory', leaseId: lease.id });
+      let stdout = '';
+      let exitCode = null;
+      let failure = null;
+      try {
+        await whileHeld(lease, async () => {
+          const proc = await api.run(s.id, [groupBin, 'start', handle, ...memoryArgv(names.botPath(botId))], { user: 'root', cwd: '/', timeoutSeconds: MEMORY_MAX_S, input: memoryInput(forget) });
+          const dec = new TextDecoder();
+          for await (const { stream, data } of proc.output) if (stream === 'stdout' && stdout.length < 8e6) stdout += dec.decode(data, { stream: true });
+          ({ exitCode } = await proc.wait());
+        }, { claim, signal: AbortSignal.any([lease.signal, AbortSignal.timeout(MEMORY_MAX_S * 1000)]) });
+      } catch (err) {
+        if (err instanceof NotStarted) {
+          await store.removeLaunch(handle);
+          throw err.cause;
+        }
+        failure = err;
+      }
+      // Not confirmed over: it stays on record, and is ended before anything else of this bot starts.
+      if (await confirmEnded(s.id, handle)) await store.removeLaunch(handle).catch(() => {});
+      if (failure) throw failure;
+      return readMemory({ stdout, exitCode });
     }),
 
     /**
