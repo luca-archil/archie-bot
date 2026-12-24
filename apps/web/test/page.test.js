@@ -763,6 +763,13 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   await settle();
   assert.ok(button('Let others talk to it'));
   assert.deepEqual(asked.splice(3, 2), [true, false].map((on) => ['/api/bots/slack-app/permission', { id: 'b1', version: 7, permission: 'guests', on }]));
+  assert.match(textOf(page.$('bots')), /It answers only you[^]*You can let it join in[^]*Only turn this on where people are fine[^]*message\.channels and the scopes channels:history and channels:read/);
+  await button('Let it join in on its own').onclick();
+  await settle();
+  assert.match(textOf(page.$('bots')), /It works for you[^]*It joins in when people talk[^]*it wasn’t asked/);
+  await button('Stop letting it join in').onclick();
+  await settle();
+  assert.deepEqual(asked.splice(3, 2), [true, false].map((on) => ['/api/bots/slack-app/permission', { id: 'b1', version: 7, permission: 'joins', on }]));
   await button('Only answer in direct messages').onclick();
   await settle();
   assert.ok(button('Let it answer you in channels'));

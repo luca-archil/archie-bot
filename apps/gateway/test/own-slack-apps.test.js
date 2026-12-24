@@ -121,6 +121,39 @@ test('own Slack app: others are heard in a channel once the owner lets them, and
   assert.equal((await kept()).length, 1, 'off with channels, and not on again with them');
 });
 
+test('own Slack app: people talking are looked in on once the owner lets it join in, and none of their words are kept', async (t) => {
+  const w = await world(t);
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]);
+  await switchOn(w, true);
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  const say = async (text, more) => { w.socket.deliver(w.slack.event({ type: 'message', channel_type: 'channel', channel: 'C1', user: 'UOTHER', text, ...more })); await until(() => !w.socket.pending.size, 'given back'); };
+  const looks = async () => (await db.query('SELECT place, gen, joins_rev, reply_to FROM join_looks WHERE bot_id = $1 ORDER BY created_at, place', [w.bot.id])).rows;
+  const joins = async (on) => assert.equal((await asService(db, 'web').query('SELECT slack_app_joins($1, $2, 1, $3) AS n', [w.user.id, w.bot.id, on])).rows[0].n, 1);
+  await say('off at first');
+  await joins(true);
+  await w.m.tick();
+  await say('secret words', { ts: '5.1' });
+  await until(async () => (await looks()).length === 1, 'a look');
+  await say('and more', { ts: '5.2' });
+  await say('in a thread', { ts: '5.4', thread_ts: '5.3' });
+  await say('mine', { user: w.me });
+  await until(async () => (await looks()).length === 2, 'one for each place');
+  const [one, two] = await looks();
+  assert.deepEqual(one, { place: 'C1', gen: 1, joins_rev: 1, reply_to: { surface: 'slack', workspaceId: 'T1', channelId: 'C1', threadId: '5.1', via: w.via, react: { channelId: 'C1', messageId: '5.1' }, botId: w.bot.id, userId: w.user.id, gen: 1 } });
+  assert.deepEqual([two.place, two.reply_to.threadId], ['C1:5.3', '5.3']);
+  assert.ok(!/secret words|in a thread/.test(JSON.stringify([await looks(), w.logged])));
+  assert.deepEqual([w.heard, w.slack.messages, w.dms, w.logged.filter(([what]) => /could not/.test(what))], [[], [], [], []], 'not a message to the router');
+  await joins(false); // the gateway has not looked again: the database says no
+  w.now += 60_000;
+  await say('elsewhere', { channel: 'C2' });
+  await joins(true);
+  await switchOn(w, false);
+  await w.m.tick();
+  await say('elsewhere', { channel: 'C3' });
+  assert.equal((await looks()).length, 2, 'off, and off with channels');
+});
+
 test('own Slack app: let in as somebody else, a message never reaches the router, also when its sender has just become the owner', async (t) => {
   const w = await world(t);
   await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]);

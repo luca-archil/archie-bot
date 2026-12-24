@@ -38,6 +38,8 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     rooms: {},
     /** People's display names, for users.info: { U7: 'Dana' }; anyone else has none. */
     names: {},
+    /** Other bots' user ids, for users.info. */
+    bots: [],
     event(event, more) {
       const e = { ts: ts(), team: teamId, ...event };
       // A person's message in a channel is there to be read back, as in Slack.
@@ -77,11 +79,11 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
         const limit = Number(body.limit) || 100;
         if (method === 'conversations.history') {
           const top = slack.said.filter((m) => m.channel === body.channel && (!m.thread_ts || m.thread_ts === m.ts) && before(m)).sort((a, b) => (a.ts < b.ts ? 1 : -1));
-          return answer({ ok: true, messages: top.slice(0, limit) });
+          return answer({ ok: true, messages: top.slice(0, limit).map((m) => { const by = slack.said.filter((r) => r.channel === m.channel && r.thread_ts === m.ts && r.ts !== m.ts).map((r) => r.user); return by.length ? { ...m, thread_ts: m.ts, reply_users: [...new Set(by)] } : m; }) });
         }
         const thread = slack.said.filter((m) => m.channel === body.channel && (m.ts === body.ts || m.thread_ts === body.ts) && before(m)).sort((a, b) => (a.ts < b.ts ? -1 : 1));
         if (!thread.length) return answer({ ok: false, error: 'thread_not_found' });
-        return answer({ ok: true, messages: thread.slice(0, limit) });
+        return answer({ ok: true, messages: thread.slice(0, limit), has_more: thread.length > limit });
       }
       if (method === 'conversations.info') {
         const needed = body.channel?.startsWith('G') ? 'groups:read' : 'channels:read';
@@ -91,7 +93,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
       if (method === 'users.info') {
         if (!slack.scopes.includes('users:read')) return answer({ ok: false, error: 'missing_scope', needed: 'users:read', provided: slack.scopes.join(',') });
         const name = slack.names[body.user];
-        return answer({ ok: true, user: { id: body.user, name: name?.toLowerCase() ?? '', profile: name ? { display_name: name, real_name: name } : {} } });
+        return answer({ ok: true, user: { id: body.user, is_bot: body.user === botUserId || slack.bots.includes(body.user), name: name?.toLowerCase() ?? '', profile: name ? { display_name: name, real_name: name } : {} } });
       }
       if (method === 'conversations.open') return answer({ ok: true, channel: { id: `D${body.users}` } });
       if (method === 'chat.postMessage' || method === 'chat.postEphemeral') {
@@ -100,7 +102,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
         }
         const m = { channel: body.channel, ts: ts(), thread: body.thread_ts ?? null, text: body.text, edits: [], ...(body.user ? { only: body.user } : {}), ...(body.blocks ? { blocks: body.blocks } : {}), ...(body.username ? { from: body.username, icon: body.icon_emoji, iconUrl: body.icon_url, icon_url: body.icon_url } : {}) };
         messages.push(m);
-        if (method === 'chat.postMessage' && !m.channel.startsWith('D')) slack.said.push({ channel: m.channel, ts: m.ts, ...(m.thread ? { thread_ts: m.thread } : {}), bot_id: 'BARCHIE', username: m.from ?? 'archie', text: m.text });
+        if (method === 'chat.postMessage' && !m.channel.startsWith('D')) slack.said.push({ channel: m.channel, ts: m.ts, ...(m.thread ? { thread_ts: m.thread } : {}), user: botUserId, app_id: appId, bot_id: 'BARCHIE', username: m.from ?? 'archie', text: m.text });
         return answer({ ok: true, ts: m.ts });
       }
       if (method === 'reactions.add') {

@@ -397,3 +397,123 @@ test('the two tokens are kept as one secret, under a name of one installation', 
   for (const bad of [null, '', 'xoxb-1', '{}', '{"bot":"x"}', 'null']) assert.equal(unpackTokens(bad), null);
   assert.equal(ownTokenName({ userId: 'u', botId: 'b', appId: 'A1', gen: 2 }), 'slack/u/b/A1/2');
 });
+
+test('own app: people talking in a channel are told on only when joins() says so, with none of their words, once for each place', async (t) => {
+  const places = [];
+  let on = null;
+  const { slack, socket, heard, logged } = await start(t, { own: { channels: async () => true, joins: (place) => { places.push(place); return on; } } });
+  const say = (text, more) => socket.deliver(slack.event({ type: 'message', channel_type: 'channel', channel: 'C1', user: 'U8', text, ...more }));
+  const idle = () => until(() => socket.pending.size === 0, 'given back');
+  say('switched off');
+  await idle();
+  assert.deepEqual([heard, places], [[], ['C1']]);
+  on = { rev: 2 };
+  say('a bot', { bot_id: 'B9' });
+  say('an edit', { subtype: 'message_changed' });
+  say('other company', { user_team: 'T2' });
+  say('<@UOWN> is a mention, which comes by itself');
+  say('a group of people', { channel_type: 'mpim', channel: 'G2' });
+  await idle();
+  assert.equal(places.length, 1, 'nobody is asked about those');
+  say('secret words', { ts: '5.1' });
+  say('in a thread', { ts: '5.3', thread_ts: '5.2' });
+  say('private', { channel_type: 'group', ts: '5.4' });
+  await until(() => heard.length === 3, 'three');
+  assert.deepEqual(heard[0], { kind: 'overheard', surface: 'slack', workspaceId: 'T1', botId: BOT, userId: OWNER, gen: 3, via: 'slack:AOWN', joins: on, place: 'C1', channelId: 'C1', threadId: '5.1', react: { channelId: 'C1', messageId: '5.1' } });
+  assert.deepEqual([heard[1].place, heard[1].threadId, heard[1].react.messageId], ['C1:5.2', '5.2', '5.3']);
+  assert.ok(!/secret words/.test(JSON.stringify([heard, logged])));
+  assert.deepEqual(slack.calls.filter(([m]) => m !== 'auth.test'), [], 'and Slack is asked nothing');
+});
+
+/** An own app that may read, and somebody talking in C1. */
+async function listening(t, own) {
+  const w = await start(t, { listen: false, own: { channels: async () => true, ...own } });
+  w.slack.scopes.push('channels:history', 'channels:read');
+  Object.assign(w.slack.names, { U7: 'Dana', U8: 'Sam', U9: 'Kim' });
+  const say = (text, more = {}) => { const m = { channel: 'C1', ts: w.slack.ts(), user: 'U8', text, ...more }; w.slack.said.push(m); return m; };
+  const at = (m, threadId = m.thread_ts ?? m.ts) => ({ surface: 'slack', channelId: m.channel, threadId, react: { channelId: m.channel, messageId: m.ts } });
+  return { ...w, say, at };
+}
+
+test('own app: joining in reads the channel once, answers in the thread of the last thing said, and says who is who', async (t) => {
+  const { slack, surface, say, at } = await listening(t);
+  const first = say('which <@U9> &amp; port?');
+  say('mine', { user: 'UOWN', bot_id: 'B1', app_id: 'AOWN' });
+  say('build done', { user: undefined, bot_id: 'B2', username: 'CI', subtype: 'bot_message' });
+  say('Dana joined', { user: 'U7', subtype: 'channel_join' });
+  const last = say('ask <@U9>', { user: 'U7' });
+  const heard = await surface.listenIn(at(first));
+  assert.deepEqual(heard.chat, [{ from: 'Sam', text: 'which @Kim & port?' }, { you: true, text: 'mine' }, { bot: 'CI', text: 'build done' }, { from: 'Dana', text: 'ask @Kim' }]);
+  assert.deepEqual([heard.to.threadId, heard.to.react.messageId], [last.ts, last.ts]);
+  await heard.ready();
+  await surface.reply(heard.to, 'try <8080>', { last: heard.ready, small: 'Nobody asked me.' });
+  const [m] = slack.messages;
+  assert.deepEqual([m.channel, m.thread, m.text], ['C1', last.ts, 'try &lt;8080&gt;\nNobody asked me.']);
+  assert.deepEqual(m.blocks, [{ type: 'section', text: { type: 'mrkdwn', text: 'try &lt;8080&gt;' } }, { type: 'context', elements: [{ type: 'mrkdwn', text: 'Nobody asked me.' }] }]);
+  assert.equal(await surface.listenIn(at(first)), null, 'it already answered that');
+  await assert.rejects(heard.ready(), /nothing to join in on/, 'nor is it said twice');
+});
+
+test('own app: joining in on a thread reads that thread, and stays in it', async (t) => {
+  const { slack, surface, say, at } = await listening(t);
+  const root = say('the plan');
+  say('elsewhere');
+  const reply = say('and who does it?', { thread_ts: root.ts, user: 'U7' });
+  const heard = await surface.listenIn(at(reply));
+  assert.deepEqual([heard.chat.map((m) => m.text), heard.to.threadId], [['the plan', 'and who does it?'], root.ts]);
+  await surface.reply(heard.to, 'me', { last: heard.ready, small: 'x' });
+  assert.equal(slack.messages[0].thread, root.ts);
+  assert.equal(await surface.listenIn(at(reply)), null, 'never twice in a row');
+  for (let i = 0; i < 1000; i++) say('more', { thread_ts: root.ts });
+  assert.equal(await surface.listenIn(at(reply)), null, 'too long to be read to its end');
+});
+
+test('own app: nothing to join in on after a bot, a mention of one, no words, somebody from elsewhere, or where it is not a channel of this workspace alone', async (t) => {
+  const { slack, surface, say, at } = await listening(t);
+  slack.bots.push('U66');
+  for (const more of [{ user: undefined, bot_id: 'B2' }, { user: 'UOWN', bot_id: 'B1' }, { text: 'hey <@UOWN>' }, { text: 'hey <@U66>' }, { text: ' ' }, { team: 'T2' }]) {
+    const m = say('hello', more);
+    assert.equal(await surface.listenIn(at(m)), null, JSON.stringify(more));
+  }
+  const m = say('hello');
+  for (const room of [{ is_mpim: true }, { is_ext_shared: true }, { is_pending_ext_shared: true }, { is_channel: false }]) {
+    slack.rooms.C1 = room;
+    slack.calls.length = 0;
+    assert.equal(await surface.listenIn(at(m)), null, JSON.stringify(room));
+    assert.ok(!slack.calls.some(([x]) => x === 'conversations.history'), 'and it is not read');
+  }
+  slack.rooms = {};
+  assert.equal(await surface.listenIn({ channelId: 'D7', threadId: '1', react: { channelId: 'D7', messageId: '1' } }), null, 'a direct message');
+  assert.ok(await surface.listenIn(at(m)));
+  const asks = say('is <@U9> here?');
+  slack.scopes.splice(slack.scopes.indexOf('users:read'), 1);
+  assert.equal(await surface.listenIn(at(asks)), null, 'who may be a bot is left alone');
+});
+
+test('own app: a bot spoke, the message is gone, or the channel may no longer be read since: it isn\'t said', async (t) => {
+  let on = true;
+  const { slack, surface, say, at, state } = await listening(t, { channels: async () => on });
+  const now = async () => { const m = say('hello?'); return surface.listenIn(at(m)); };
+  const no = async (h) => { await assert.rejects(surface.reply(h.to, 'late', { last: h.ready, small: 'x' })); };
+  let h = await now();
+  say('a person is fine');
+  await h.ready();
+  say('a bot', { user: undefined, bot_id: 'B2' });
+  await no(h);
+  h = await now();
+  slack.said.pop();
+  await no(h);
+  h = await now();
+  slack.rooms.C1 = { is_ext_shared: true };
+  await no(h);
+  slack.rooms = {};
+  h = await now();
+  on = false;
+  await no(h);
+  await assert.rejects(surface.listenIn(h.to), /switched off/);
+  on = true;
+  h = await now();
+  state.fence = fenced();
+  await no(h);
+  assert.equal(slack.messages.length, 0);
+});

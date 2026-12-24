@@ -5,18 +5,23 @@ import { randomUUID } from 'node:crypto';
 import { dbError } from '@archie/db';
 
 const MAX_WORDS = 1800; // one message
+/** Where the owner's switch is, by the service the people were heard in. */
+const SWITCH = { discord: ['bot_discord_apps', 'a.joins'], slack: ['bot_slack_apps', 'a.channels AND a.joins'] };
 const STALE = "interval '5 minutes'"; // the conversation has moved on
 /** Under everything it says unasked, so that people know it reads along and whose doing it is. */
 export const UNASKED = 'Nobody asked me: my owner lets me read along here and join in. They can turn that off.';
 
 /** @param {object} o   as for createGuests */
 export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log }) {
-  /** The bot, only while its owner lets it join in (through the installation that heard the people, and since then without a break) and their Claude plan can be used: the same as discord_join_look asks. */
-  const botOf = async (j) => (await rows(
-    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job FROM bot_discord_apps a
+  /** The bot, only while its owner lets it join in (through the installation that heard the people, and since then without a break) and their Claude plan can be used: the same as discord_join_look and slack_join_look ask. */
+  const botOf = async (j) => {
+    const [table, on] = SWITCH[j.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
+    return (await rows(
+    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job FROM ${table} a
        JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
-     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND a.joins AND a.joins_rev = $4
+     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND ${on} AND a.joins_rev = $4
        AND u.claude_signed_in AND u.login_expired_at IS NULL AND (u.limited_until IS NULL OR u.limited_until <= now())`, [j.bot_id, j.user_id, j.gen, j.joins_rev]))[0] ?? null;
+  };
 
   async function look(j, claim) {
     let status = 'failed';

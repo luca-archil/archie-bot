@@ -11,6 +11,7 @@ const CODES = ['bad_bot_token', 'bad_app_token', 'missing_scope', 'other_app'];
 const PERMISSIONS = {
   channels: 'SELECT slack_app_channels($1, $2, $3, $4) AS n', // it answers the owner there too
   guests: 'SELECT slack_app_guests($1, $2, $3, $4) AS n', // and others, with replies only (packages/db/src/guests.js); needs channels
+  joins: 'SELECT slack_app_joins($1, $2, $3, $4) AS n', // and it joins in on its own there (packages/db/src/joins.js); needs channels
 };
 
 /**
