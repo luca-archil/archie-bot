@@ -227,7 +227,10 @@ turns it off again; a mention it already took in may still be answered.
 workspace can then mention it in a channel it is in and get a reply. They only get a reply: the bot can't use tools, your files or what it
 knows about you, and it doesn't answer them in direct messages. The limits are the ones in section 8, counted together with Discord, and the
 replies use your Claude account. The bot is told to keep its personality and instructions to itself, but people may still get them out of it, so keep
-private things out of those. **Stop letting others talk to it** ends it at once, and so does **Only answer in direct messages**.
+private things out of those. It also needs the bot token scopes `channels:read` (public channels) and `groups:read` (private ones), added like
+the one above: with them the bot checks that it is in a channel and not in a group's direct messages, where it answers only you. Without
+them, others get no answer. **Stop letting others talk to it** turns it off, and so does **Only answer in direct messages**: no new
+reply is started, but one already on its way to Slack at that moment can still appear.
 
 **Reading the channel (off).** The bot sees only the messages you write to it. If it should also know what was said before you mention it,
 add the bot token scopes `channels:history` (public channels) and `groups:history` (private ones) on **OAuth & Permissions** and

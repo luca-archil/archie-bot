@@ -61,7 +61,10 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
   const gate = (row, entry) => async (m) => {
     if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
     try { await entry.fence(); } catch (err) { if (err.fenced) return null; throw err; } // not known: Slack sends it again
-    if (await isOwner(row, m.externalUserId)) return hear(m);
+    // Let in as somebody else, it is never heard as the owner, and the other way round: who they are may have changed in between.
+    const owner = await isOwner(row, m.externalUserId);
+    if (owner !== !m.guest) return null;
+    if (owner) return hear(m);
     await hearGuest(row, m); // not taken in because the database is away: Slack sends it again
     return null;
   };

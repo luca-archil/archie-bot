@@ -755,7 +755,7 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   assert.match(textOf(page.$('bots')), /It answers only you[^]*people may still get them out of it, so take private things out/);
   await button('Let others talk to it').onclick();
   await settle();
-  assert.match(textOf(page.$('bots')), /It works for you[^]*They only get a reply/);
+  assert.match(textOf(page.$('bots')), /It works for you[^]*They only get a reply[^]*channels:read \(public channels\) and groups:read/);
   await button('Stop letting others talk to it').onclick();
   await settle();
   assert.ok(button('Let others talk to it'));

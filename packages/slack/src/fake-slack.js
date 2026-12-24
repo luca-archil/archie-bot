@@ -34,6 +34,8 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     reactions: [], // { channel, ts, name }
     /** What people said in channels, for conversations.history and .replies: { channel, ts, thread_ts?, user?, bot_id?, username?, subtype?, text }. */
     said: [],
+    /** What conversations.info says of a channel besides the usual: { C2: { is_mpim: true } }. */
+    rooms: {},
     /** People's display names, for users.info: { U7: 'Dana' }; anyone else has none. */
     names: {},
     event(event, more) {
@@ -80,6 +82,11 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
         const thread = slack.said.filter((m) => m.channel === body.channel && (m.ts === body.ts || m.thread_ts === body.ts) && before(m)).sort((a, b) => (a.ts < b.ts ? -1 : 1));
         if (!thread.length) return answer({ ok: false, error: 'thread_not_found' });
         return answer({ ok: true, messages: thread.slice(0, limit) });
+      }
+      if (method === 'conversations.info') {
+        const needed = body.channel?.startsWith('G') ? 'groups:read' : 'channels:read';
+        if (!slack.scopes.includes(needed)) return answer({ ok: false, error: 'missing_scope', needed, provided: slack.scopes.join(',') });
+        return answer({ ok: true, channel: { id: body.channel, is_channel: true, is_group: false, is_im: false, is_mpim: false, is_ext_shared: false, is_pending_ext_shared: false, ...slack.rooms[body.channel] } });
       }
       if (method === 'users.info') {
         if (!slack.scopes.includes('users:read')) return answer({ ok: false, error: 'missing_scope', needed: 'users:read', provided: slack.scopes.join(',') });

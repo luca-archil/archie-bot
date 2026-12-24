@@ -676,6 +676,7 @@ function slackAppBox(card, b) {
           'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so keep private things out of those.']
         : ['You can let others in a channel talk to it by mentioning it. They would only get a reply, without tools, your files or what it knows about you. It would use your Claude plan, up to a limit.',
           'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.']) add(box, 'p', 'job', text);
+      add(box, 'p', 'job', 'For others it also needs the scopes channels:read (public channels) and groups:read (private ones), added in Slack the same way: with them it makes sure it is in a channel and not in a group’s direct messages. Without them only you get an answer.');
       button('guests', others, others ? 'Stop letting others talk to it' : 'Let others talk to it');
     }
     add(box, 'button', 'quiet small', 'New tokens').onclick = (e) => askTokens(e.target);

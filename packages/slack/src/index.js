@@ -24,9 +24,9 @@ const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /** The Slack methods archie uses: none that joins a channel or lists them. */
-const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.replies', 'users.info']);
+const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.info']);
 /** Slack takes these as a form only, not JSON. */
-const FORM = new Set(['conversations.history', 'conversations.replies', 'users.info']);
+const FORM = new Set(['conversations.history', 'conversations.info', 'conversations.replies', 'users.info']);
 /** How many channel messages a mentioned bot is shown; in a thread, at most THREAD_MAX of the latest. */
 export const RECENT = 20;
 const THREAD_MAX = 50;
@@ -273,6 +273,23 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     await mayRead();
   }
 
+  let toldInfo = false;
+  /**
+   * May somebody who isn't the owner be heard there? Only in a public or private channel, never in a group's direct messages: a mention doesn't say
+   * which it is and the id doesn't either, so Slack is asked each time. In a channel shared with another company, only if Slack also says the sender
+   * is of this workspace. What Slack won't say is a no; what couldn't be asked throws, and Slack sends the mention again.
+   */
+  async function guestPlace(channelId, theirTeam, shared) {
+    let c;
+    try { ({ channel: c } = await call('conversations.info', { channel: channelId })); } catch (err) {
+      if (!err.refused) throw err;
+      if (err.needed && !toldInfo) { toldInfo = true; log?.('slack install', { others: 'no', needed: err.needed }); } // the scope's name, nothing else
+      return false;
+    }
+    if (c?.id !== channelId || c.is_im !== false || c.is_mpim !== false || !(c.is_channel === true || c.is_group === true)) return false;
+    return theirTeam === teamId || (!shared && c.is_ext_shared === false && c.is_pending_ext_shared !== true);
+  }
+
   /** What a person said, as archie knows it; null: nothing to do. */
   async function event(body) {
     const e = body?.event;
@@ -289,12 +306,12 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       const who = await own.hears?.(e.user);
       if (!who) return null;
       if (![true, 'owner'].includes(who)) {
-        // Somebody else: never in a direct message, and in a channel shared with another company only if Slack says they are of this workspace.
-        if (dm || (body.is_ext_shared_channel && ![e.user_team, e.team].includes(teamId))) return null;
+        if (dm) return null; // somebody else: only in a channel (guestPlace)
         guest = who;
       }
       // In a channel only once its owner switched that on in archie: what the app was given in Slack decides nothing.
       if (!dm && await own.channels?.() !== true) return null;
+      if (guest && !await guestPlace(e.channel, e.user_team, body.is_ext_shared_channel === true)) return null; // e.team is where it happened, not whose they are
     }
     const self = own?.botUserId ?? (body.authorizations ?? []).find((a) => a?.is_bot)?.user_id;
     const said = String(e.text ?? '').replace(self ? new RegExp(`^\\s*<@${String(self).replace(/\W/g, '')}(\\|[^>]*)?>[\\s,:]*`) : /^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, dm && !self ? '$&' : '');
