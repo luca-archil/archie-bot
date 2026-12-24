@@ -13,7 +13,7 @@ function world(people, clear = async () => {}) {
     retryMs: 0, going: () => w.going, log: (event, fields) => w.logged.push(fields ? [event, fields] : [event]),
     rows: async (sql, params) => {
       if (params) return w.running.has(params[0]) ? [{}] : [];
-      return sql.includes('machine_slots') ? Array(w.unanswered).fill({}) : people.map((id) => ({ id, sandbox: `box-${id}` }));
+      return sql.includes('machine_slots') ? Array.from({ length: w.unanswered }, (_, i) => ({ user_id: `u${i}` })) : people.map((id) => ({ id, sandbox: `box-${id}` }));
     },
     provisioner: {
       clearTools: async (id, { claim }) => { await claim(); w.asked.push(id); const was = await clear(id, w); return was === undefined ? `box-${id}` : was; },
@@ -66,6 +66,10 @@ test('a request for a sandbox that was never answered, one made meanwhile, or no
   const w = world(people);
   w.unanswered = 1;
   assert.deepEqual(await w.pass(), [counts({ cleared: '1', unanswered: '1' })]);
+  w.listing = async () => { w.unanswered = 0; w.listing = null; };
+  assert.deepEqual(await w.pass(), [counts({ cleared: '1', unanswered: '1' })], 'its hour ended while the list was read');
+  w.listing = async () => { w.unanswered = 1; w.listing = null; };
+  assert.deepEqual(await w.pass(), [counts({ cleared: '1', unanswered: '1' })], 'asked for while the list was read');
   w.unanswered = 0;
   w.listing = async () => { people.push('b'); w.listing = null; };
   assert.deepEqual(await w.pass(), [counts({ cleared: '1', left: '1', running: '0', no_room: '0', other: '0', new: '1' })]);

@@ -35,10 +35,12 @@ export function createCleanTools({ rows, provisioner, log, retryMs, going }) {
           else why[err instanceof MachineLimitError ? 'no_room' : 'other'] += 1;
         }
       }
-      // In this order: one that is made meanwhile is in the last answer, or its request in the one before.
+      // Asked for, and never clearly answered. After an hour it would be in Archil's list (provisioner.js, UNHEARD_MS). Looked at on both
+      // sides of the list: one whose hour ends meanwhile may be missing from it, and one may be asked for meanwhile.
+      const waiting = async () => (await rows("SELECT user_id FROM machine_slots WHERE create_sent_at > clock_timestamp() - interval '1 hour'")).map((r) => r.user_id);
+      const before = await waiting();
       const there = await provisioner.listMachines();
-      // Sent, and never clearly answered. After an hour it would be in Archil's list (provisioner.js, UNHEARD_MS).
-      const unanswered = (await rows("SELECT 1 FROM machine_slots WHERE create_sent_at > clock_timestamp() - interval '1 hour'")).length;
+      const unanswered = new Set([...before, ...await waiting()]).size;
       const known = new Set((await recorded()).map((r) => r.sandbox));
       if (!going()) return;
       // Where the list and what we saw of that sandbox disagree, neither shows anything: it is gone over again.
