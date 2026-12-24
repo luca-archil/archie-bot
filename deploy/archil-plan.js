@@ -35,11 +35,12 @@ export function toolsPeopleProblem(env) {
   const allowed = new Set(peopleOf(env.ARCHIE_ALLOWED_PEOPLE).filter((p) => PERSON.test(p)));
   return !tools.every((p) => PERSON.test(p) && allowed.has(p)) || new Set(tools).size !== tools.length;
 }
-// The sandbox images that passed the hard gate. The first is the newest (gate run 876f8088a99a32ed, on main c7e64c7;
-// notes/plan/gate-c7e64c7-876f.md); the older ones (gate run d0e4e7847a3fe671 and security run 2) stay so that settings
-// for a rollback are still accepted. Bots run on one of these only, and both image variables must be the same one;
-// another image needs a new gate run and a reviewed line here.
+// The sandbox images that passed the hard gate. The first is the newest (gate run 67ecd746a417b3d9, on main a05eb2f;
+// notes/plan/gate-a05eb2f-67ec.md), the first that can take the tool relay; the older ones (gate runs 876f8088a99a32ed and
+// d0e4e7847a3fe671, security run 2) stay so that settings for a rollback are still accepted. Bots run on one of these only,
+// and both image variables must be the same one; another image needs a new gate run and a reviewed line here.
 export const GATE_PASSED_IMAGE_IDS = Object.freeze([
+  'f474786ffe30048b7fb4a3002ab035a213e6a9dfa85becb85c058b7d52c91b5a',
   '32513215304fed2f1ea4855605c22db5e168cce81df4c6a467e6a96e7ca9de6c',
   '521871a2339c050c85b6fc95cd1bdc3105fafa11d2a990c8cd485d5ee06c9f3d',
   '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109',
