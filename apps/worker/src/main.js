@@ -39,8 +39,8 @@ if (db && scopedLogins) await requireRuntimeLogin(db, 'worker', runtimeLogin).ca
 });
 const people = config.peopleInDatabase ? createPeople(db) : null;
 may = accessChecks(config, people);
-const { provisioner, onboarding, vault, discordVault, discordApps, slackApps, grants } = await createMachines({ config, env, db, log, people });
-const worker = createWorker({ ownApps: ownAppsOn(env), grants: env.ARCHIE_RELAY === 'on' ? grants : null, db, log, onboarding, vault, discordVault: discordVault && { get: (n) => discordVault.get(n), delete: (n) => discordVault.delete(n) }, discordApps, slackApps, provisioner, surfaces, profileWrites: config.profileWrites, allowed: may.allowed, watchAllowed: may.watchAllowed, origin: config.web.origin ?? `http://localhost:${config.web.port}` });
+const { provisioner, onboarding, connections, vault, discordVault, discordApps, slackApps, grants } = await createMachines({ config, env, db, log, people });
+const worker = createWorker({ ownApps: ownAppsOn(env), grants: env.ARCHIE_RELAY === 'on' ? grants : null, tools: connections, db, log, onboarding, vault, discordVault: discordVault && { get: (n) => discordVault.get(n), delete: (n) => discordVault.delete(n) }, discordApps, slackApps, provisioner, surfaces, profileWrites: config.profileWrites, allowed: may.allowed, watchAllowed: may.watchAllowed, origin: config.web.origin ?? `http://localhost:${config.web.port}` });
 if (!surfaces.slack) log('Slack is off: set SLACK_APP_ID, SLACK_TEAM_ID and SLACK_BOT_TOKEN');
 if (!surfaces.discord) log('Discord is off: set DISCORD_APP_ID and DISCORD_BOT_TOKEN');
 if (!config.profileWrites) log('Profile writes are off: saved facts stay on record and no suggestion cards are sent (ARCHIE_PROFILE_WRITES=on turns them on)');

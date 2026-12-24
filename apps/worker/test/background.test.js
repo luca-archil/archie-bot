@@ -24,7 +24,7 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /** For rows whose order matters: PGlite's clock only counts milliseconds, and the queue goes by it. Postgres has microseconds. */
 const inserted = async (sql, params) => { await pause(2); return (await one(sql, params)).id; };
 
-async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10 } = {}) {
+async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, result = {}, run, home, sending, create, roomMs = 10, tools } = {}) {
   await db.query("UPDATE runs SET status = 'cancelled' WHERE status IN ('queued', 'running')");
   await db.query("UPDATE chores SET status = 'failed' WHERE status IN ('queued', 'running')");
   // An earlier test's wakes stay due. A watch left behind would make this worker's due picker fetch a real page,
@@ -51,7 +51,7 @@ async function start(t, { leaseMs = 2000, steps = [], allowed = () => true, resu
     [user, JSON.stringify(home === undefined ? { surface: 'discord', workspaceId: '', externalUserId: who } : home)])).id;
   const logged = [];
   const noFetch = withoutRealFetch(steps);
-  const worker = createWorker({ roomMs, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps: noFetch.makers, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs, editMs: 1, retryMs: 20 });
+  const worker = createWorker({ roomMs, tools, db, provisioner, onboarding: { createBot: async () => { await create?.(); did.push('create'); } }, surfaces: { discord }, origin: 'https://a.example', allowed, steps: noFetch.makers, log: (e, f) => logged.push(`${e} ${JSON.stringify(f ?? {})}`), pollMs: 10, leaseMs, editMs: 1, retryMs: 20 });
   t.after(async () => { await worker.stop({ graceMs: 500 }); noFetch.check(); });
   // These tests assert queue order. Distinct timestamps keep it independent of UUID tie-breaking.
   let queuedAt = Date.now();
@@ -476,6 +476,32 @@ test('somebody taken off the list while their bot works: it is stopped, nothing 
     assert.equal((await w.status(id)).error, 'interrupted');
     assert.equal(w.posted.length, said, 'not told either');
     assert.ok(w.logged.some((l) => l.startsWith('runs stopped: not invited')), w.logged.join());
+    await w.worker.stop();
+  }
+});
+
+test('tools taken away from somebody who may still use archie: a run that may hold one is stopped and they hear of it, one without goes on', async (t) => {
+  for (const held of [true, false]) {
+    let open = true;
+    let direct = held;
+    let began;
+    let finish;
+    let aborted = false;
+    const working = new Promise((r) => { began = r; });
+    const w = await start(t, { leaseMs: 400, tools: { open: async () => open, direct: async () => direct },
+      run: (o) => new Promise((yes, no) => { finish = yes; o.signal.addEventListener('abort', () => { aborted = true; no(o.signal.reason); }); began(); }) });
+    const id = await w.queue('tea', { asked: true });
+    await w.worker.start();
+    await working;
+    direct = false; // disconnected as well meanwhile: the sandbox may hold it all the same
+    open = false;
+    if (held) await until(() => aborted, 'the bot is stopped');
+    else { await pause(600); finish(); }
+    await w.over(id);
+    const { status, error } = await w.status(id);
+    assert.deepEqual([aborted, status, error], held ? [true, 'failed', 'interrupted'] : [false, 'succeeded', null]);
+    assert.equal(w.posted.some((p) => p.text.includes('did tea')), !held);
+    if (held) await until(() => w.posted.length > 1, 'they are told it stopped');
     await w.worker.stop();
   }
 });

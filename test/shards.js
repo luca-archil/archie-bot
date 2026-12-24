@@ -36,6 +36,7 @@ export const SECONDS = {
   'test/e2e/discord-app.test.js': 105,
   'test/e2e/slack-app.test.js': 75,
   'test/e2e/delete-account.test.js': 66,
+  'test/e2e/people.test.js': 73,
   'test/e2e/persona.test.js': 49,
   'test/e2e/own-apps-off.test.js': 41,
   'test/e2e/relay.test.js': 36,
