@@ -36,8 +36,8 @@ async function open(answers, browser = new Set()) {
   const on = {};
   const kept = new Map(Object.entries(answers.kept ?? {}));
   const sessionStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v); }, removeItem: (k) => { kept.delete(k); } };
-  const document = { hidden: false, getElementById: $, createElement: element, querySelectorAll: () => [], addEventListener: (name, fn) => { on[name] = fn; }, body: element(), activeElement: element() };
-  const window = { addEventListener() {}, scrollTo() {} };
+  const document = { hidden: false, getElementById: $, createElement: element, querySelectorAll: () => [], addEventListener: (name, fn) => { on[name] = fn; }, body: element(), documentElement: element(), activeElement: element() };
+  const window = { addEventListener() {}, scrollTo() {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } } };
   const figures = { bots: [{ figure: '', colour: 'sun' }], machine: '', asleep: '', oops: '' };
   class BroadcastChannel {
     constructor() { browser.add(this); }
@@ -724,6 +724,16 @@ test('a bot joins in on its own only after the owner presses for it, and the car
   assert.ok(button('Let others talk to it'), 'the other switch is still off');
   await button('Stop letting it join in').onclick();
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', version: 7, permission: 'joins', on })));
+});
+
+test('what the keyboard moves to stops below the message, however long that is', async () => {
+  const page = await open({ state: () => stateOf('Sam') });
+  await settle();
+  for (const height of [62, 240, 0]) {
+    page.$('notice').offsetHeight = height;
+    page.$('notice').resized();
+    assert.equal(page.document.documentElement.style.scrollPaddingTop, `${height + 24}px`);
+  }
 });
 
 test('the form for a bot’s name and personality opens where its button was, not under the rest of the card', async () => {

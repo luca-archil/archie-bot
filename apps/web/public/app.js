@@ -105,6 +105,8 @@ const CHATS = {
   discord: { title: 'Discord', url: () => 'https://discord.com/channels/@me' },
 };
 const notice = (text, good = false) => { $('notice').textContent = text ?? ''; $('notice').classList.toggle('good', good); show('notice', !!text); };
+// It stays in sight over the cards, so what the keyboard moves to stops below it, however long it is.
+new window.ResizeObserver(() => { document.documentElement.style.scrollPaddingTop = `${$('notice').offsetHeight + 24}px`; }).observe($('notice'));
 const problem = (code) => notice(PROBLEMS[code] ?? PROBLEMS.failed);
 const draw = (id, svg) => { if ($(id).dataset.drawn !== svg) { $(id).innerHTML = svg; $(id).dataset.drawn = svg; } };
 const look = (index) => figures.bots[index % figures.bots.length];
