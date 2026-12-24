@@ -240,6 +240,9 @@ test('the release folder is private, no link and outside every checkout', async 
   await symlink(f.at('mine'), f.at('linked'));
   for (const [where, why] of [['open', /private/], ['linked', /folder of your own/], ['wt/runner/out', /outside every checkout/]]) await assert.rejects(f.daily.prepare(f.settings, f.record, f.at(where)), why);
   assert.deepEqual(await readdir(f.at('mine')), []);
+  const odd = f.at('wt/two\nlines');
+  f.git(f.runner, 'worktree', 'add', '--quiet', '--detach', odd);
+  await assert.rejects(f.daily.prepare(f.settings, f.record, join(odd, 'out')), /outside every checkout/);
   // Others could put another folder in its place, however private it is itself.
   await mkdir(f.at('shared/mine'), { recursive: true, mode: 0o700 });
   await chmod(f.at('shared'), 0o777);
@@ -274,10 +277,22 @@ test('the look, which gets the keys, runs only from the checkout as it was made,
   f.git(checkout, 'commit', '--quiet', '-am', 'Another');
   await assert.rejects(f.daily.ready(f.folder), /not as it was made/);
   f.git(checkout, 'reset', '--quiet', '--hard', 'HEAD^');
-  await chmod(checkout, 0o777);
-  await assert.rejects(f.daily.ready(f.folder), /Other users can change/);
-  assert.equal(looks(), before);
+  for (const mode of [0o777, 0o1777]) {
+    await chmod(checkout, mode);
+    await assert.rejects(f.daily.ready(f.folder), /Other users can change/);
+  }
   await chmod(checkout, 0o755);
+  // The same checkout, reached through a link in a folder that others can write to.
+  const release = await f.file('release.json');
+  await symlink(f.at('wt'), f.at('shared-link'));
+  await writeFile(join(f.folder, 'release.json'), release.replace(f.at('wt/'), f.at('shared-link/')));
+  const ran = f.ran.length;
+  await assert.rejects(f.daily.ready(f.folder), /goes through a link/);
+  assert.ok(!f.ran.slice(ran).some((args) => args.some((arg) => arg.includes('shared-link'))), 'nothing ran through it');
+  await assert.rejects(f.prepare(), /goes through a link/);
+  assert.ok(!f.ran.slice(ran).some(([file]) => file === 'npm'));
+  await writeFile(join(f.folder, 'release.json'), release);
+  assert.equal(looks(), before);
   await f.daily.ready(f.folder);
 });
 

@@ -100,11 +100,13 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
     const fresh = `${file}.${randomBytes(8).toString('hex')}.new`;
     try { await writeFile(fresh, text, { mode: 0o600, flag: 'wx' }); await rename(fresh, file); } finally { await rm(fresh, { force: true }); }
   };
-  /** Whoever can write in a folder above can put another one in this place. A sticky one (like the system's temporary folder) lets nobody. */
+  /** Whoever can write in a folder above can put another one in this place. A sticky one above (like the system's temporary folder) lets nobody. */
   async function onlyOurs(path) {
+    // The path itself must be the real one: a link on the way could sit in a folder that this does not look at.
+    if (await realpath(path) !== path) throw new ReleaseStop(`${path} goes through a link: prepare again in a new folder`);
     for (let at = path; ; at = dirname(at)) {
       const { mode, uid } = await lstat(at);
-      if (![0, process.getuid()].includes(uid) || (mode & 0o022 && !(mode & 0o1000))) throw new ReleaseStop(`Other users can change ${at}: use a place that only you can write to`);
+      if (![0, process.getuid()].includes(uid) || (mode & 0o022 && !(mode & 0o1000 && at !== path))) throw new ReleaseStop(`Other users can change ${at}: use a place that only you can write to`);
       if (at === dirname(at)) return;
     }
   }
@@ -115,7 +117,7 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
     const folder = await realpath(where);
     if (!info.isDirectory() || info.mode & 0o077 || info.uid !== process.getuid()) throw new ReleaseStop('The release folder must be a folder of your own that is private (mode 700)');
     await onlyOurs(folder);
-    const checkouts = (await git('worktree', 'list', '--porcelain')).split('\n').filter((line) => line.startsWith('worktree ')).map((line) => line.slice(9));
+    const checkouts = (await git('worktree', 'list', '--porcelain', '-z')).split('\0').filter((line) => line.startsWith('worktree ')).map((line) => line.slice(9));
     for (const one of checkouts) {
       const path = relative(await realpath(one).catch(() => one), folder);
       if (path !== '..' && !path.startsWith('../')) throw new ReleaseStop('The release folder must be outside every checkout');
@@ -161,6 +163,7 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
     const checkout = join(dirname(await realpath(root)), branch.replace('/', '-'));
     // The release folder gets the private settings: never inside the checkout that is about to be made, nor around it.
     if (await lstat(checkout).catch((error) => { if (error.code === 'ENOENT') return null; throw error; }) !== null) throw new ReleaseStop(`${checkout} is there already: use another release folder, or remove it`);
+    await onlyOurs(await realpath(root)); // the new checkout goes next to it
     await git('worktree', 'add', '--quiet', '-b', branch, checkout, main);
     const there = (...args) => run('git', ['-C', checkout, ...args]);
     // Byte for byte the live file when nothing changed: the same revision must be the same file (archil.js update).
@@ -192,6 +195,7 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
 
   // Always anew from the lockfile, and without any package's scripts (none needs one): nothing of theirs runs beside the private files.
   async function install(checkout) {
+    await onlyOurs(checkout);
     for (let left = 3; ; left--) {
       try { await run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: checkout, env: withoutKeys(process.env) }); return; } catch (error) { if (left <= 1) throw error; }
     }
@@ -200,7 +204,7 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
   // Run by the release's own code, from its own checkout: that is what the update will be, and the plan names its commit.
   // It gets the operator's keys, so it must still be exactly the commit that was tested.
   async function look(folder, { checkout, commit }) {
-    await onlyOurs(await realpath(checkout));
+    await onlyOurs(checkout);
     if (await git('-C', checkout, 'rev-parse', 'HEAD') !== commit || await git('-C', checkout, 'status', '--porcelain') !== '') throw new ReleaseStop('The release\'s checkout is not as it was made');
     let out;
     try { out = await run(process.execPath, ['--use-system-ca', join(checkout, 'deploy/daily-release.js'), 'check', folder], { cwd: checkout }); } catch (error) {
