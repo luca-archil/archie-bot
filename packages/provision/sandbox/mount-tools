@@ -61,8 +61,8 @@ const serving = (dir) => processes().filter((p) => p.dir === dir).map((p) => p.p
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Start the mcpfs of one tool. */
-export function start(url, dir, grant, { command = 'mcpfs-fusefs', user = USER } = {}) {
-  return spawn(command, ['mount', url, dir], { ...user, cwd: '/', detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: '/tmp', ...(grant ? { MCPFS_BEARER_TOKEN: grant } : {}) } });
+export function start(url, dir, grant, { command = 'mcpfs-fusefs', args = ['mount', url, dir], user = USER } = {}) {
+  return spawn(command, args, { ...user, cwd: '/', detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: '/tmp', ...(grant ? { MCPFS_BEARER_TOKEN: grant } : {}) } });
 }
 
 /**

@@ -496,16 +496,15 @@ test('before any grant is given out, a made-up one shows whether it would be out
   try {
     const user = { uid: process.getuid(), gid: process.getgid() };
     const command = `${dir}/tool`;
-    copyFileSync('/usr/bin/yes', command); // a real program (a script would have to be readable) that goes on whatever it is asked
+    copyFileSync('/bin/sh', command); // a real program (a script would have to be readable), and a whole one: some systems' yes and sleep are one program that goes by its name
+    const args = ['-c', 'while :; do :; done'];
     chmodSync(command, 0o111);
-    assert.equal(await isolated({ command, user }), true, 'may be run, not read');
+    assert.equal(await isolated({ command, args, user }), true, 'may be run, not read');
     chmodSync(command, 0o755);
-    assert.equal(await isolated({ command, user }), false, 'readable: open');
-    assert.equal(await isolated({ command: `${dir}/none`, user }), false, 'not there');
-    const short = `${dir}/short`;
-    copyFileSync('/bin/true', short);
-    chmodSync(short, 0o111);
-    assert.equal(await isolated({ command: short, user }), false, 'over at once: nothing was shown');
+    assert.equal(await isolated({ command, args, user }), false, 'readable: open');
+    assert.equal(await isolated({ command: `${dir}/none`, args, user }), false, 'not there');
+    chmodSync(command, 0o111);
+    assert.equal(await isolated({ command, args: ['-c', 'exit'], user }), false, 'over at once: nothing was shown');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
