@@ -728,6 +728,71 @@ function slackAppBox(card, b) {
   }
   card.insertBefore(box, card.querySelector('.who'));
 }
+const SERVICE = { discord: 'Discord', slack: 'Slack' };
+/** What came of a look at a conversation (joins) or of a message from somebody else (guests), by the words of packages/db/src/quiet.js. */
+const CAME_OF_IT = {
+  joins: {
+    spoke: 'Joined in.', silent: 'Looked and chose to say nothing.', unread: 'Found nothing to answer. The talk had moved on, or it isn’t allowed to read there.',
+    dropped: 'Skipped a look: it took too long to get to it, or something was switched off or signed out meanwhile.', failed: 'Tried to look, but something went wrong.',
+  },
+  guests: { spoke: 'Answered somebody.', dropped: 'Skipped somebody’s message: it took too long to get to it, or something was switched off meanwhile.', failed: 'Tried to answer somebody, but something went wrong.' },
+  either: {
+    usage_limit: 'Said nothing: your Claude plan was at its limit.', signed_out: 'Said nothing: your Claude sign-in didn’t work.', busy: 'Said nothing: Claude was too busy.',
+    held_back: 'Said nothing: its answer repeated its own instructions, so it was held back.',
+  },
+};
+/** Why a bot is quiet now, as sentences. at: writes a time. */
+function quietNow({ claude, apps, reached, lookedAt }, at) {
+  const now = [];
+  if (!claude.signedIn) now.push(claude.expiredAt ? `Your Claude sign-in expired on ${at(claude.expiredAt)}. It can’t answer until you sign in again.` : 'You aren’t signed in to Claude, so it can’t answer.');
+  if (claude.limitedUntil) now.push(`Your Claude plan is at its usage limit until about ${at(claude.limitedUntil)}.`);
+  for (const a of apps) if (!a.works) now.push(`Its own ${SERVICE[a.service]} app has stopped working, so it hears nothing there.`);
+  for (const r of reached) {
+    const where = SERVICE[r.service];
+    now.push({
+      hour: r.lane === 'joins' ? `On ${where} it has used up its looks for this hour. It can look again after ${at(r.until)}.` : `On ${where} it has used up its replies to others for this hour. It can answer them again after ${at(r.until)}.`,
+      day: r.lane === 'joins' ? `On ${where} your bots have used up their looks for the day. The next one is possible after ${at(r.until)}.` : `On ${where} your bots have used up their replies to others for the day. The next one is possible after ${at(r.until)}.`,
+      spoke: `It joined in on ${where} a little while ago, and leaves that channel alone until ${at(r.until)}.`,
+      person: `Somebody on ${where} has used up their replies for now. They can get one again after ${at(r.until)}.`,
+    }[r.span]);
+  }
+  if (!apps.some((a) => a.works && a.joins)) now.push('Joining in on its own is off, so it only speaks when somebody writes to it.');
+  else if (!lookedAt) now.push('It hasn’t looked at a conversation in the last day: nobody wrote where it can read along, or the chat service doesn’t let it read there.');
+  return now.length ? now : ['Nothing is holding it back right now.'];
+}
+/** Why a bot has been quiet, looked up when its owner asks. */
+function quietBox(card, b) {
+  const add = (to, tag, className, textContent, more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
+  const box = Object.assign(document.createElement('div'), { className: 'why-quiet' });
+  const at = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  let problem;
+  const sayHere = () => { problem = add(box, 'p', 'problem', '', { role: 'alert' }); };
+  const shut = () => { box.replaceChildren(); const open = add(box, 'button', 'quiet small', 'Why has it been quiet?', { onclick: ask }); sayHere(); return open; };
+  async function ask(e) {
+    e.target.disabled = true;
+    problem.textContent = '';
+    try {
+      const why = await call('/api/bots/quiet', { bot: b.name });
+      box.replaceChildren();
+      const title = add(box, 'h3', '', 'Right now', { tabIndex: -1 });
+      for (const text of quietNow(why, at)) add(box, 'p', 'job', text);
+      if (why.last.length) {
+        add(box, 'h3', '', 'In the last day');
+        const list = add(box, 'ul', '', '');
+        for (const l of why.last) add(list, 'li', '', `${at(l.at)}: ${CAME_OF_IT[l.lane][l.what] ?? CAME_OF_IT.either[l.what] ?? CAME_OF_IT[l.lane].failed}`);
+      }
+      add(box, 'button', 'quiet small', 'Look again', { onclick: ask });
+      add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
+      sayHere();
+      title.focus({ preventScroll: true }); // the button that had the focus is gone
+    } catch (err) {
+      e.target.disabled = false;
+      if (err.code !== 'signed_out') problem.textContent = PROBLEMS[err.code] ?? PROBLEMS.failed;
+    }
+  }
+  shut();
+  card.insertBefore(box, card.querySelector('.who'));
+}
 /** The persona of a bot as a form in its card: what people see (name, avatar) and how it talks (personality, greeting, instructions). */
 function editBot(card, b) {
   const fields = [
@@ -869,6 +934,7 @@ function renderHome() {
     if (!b.ready && machine === 'ready') add(card, 'button', 'small', `Finish ${b.name}`).onclick = () => makeBot(b);
     if (b.ready) add(card, 'button', 'quiet small', 'Edit name, look and personality').onclick = (e) => { e.target.remove(); editBot(card, b); };
     if (b.ready) { discordAppBox(card, b); slackAppBox(card, b); }
+    if (b.ready) quietBox(card, b);
     add(card, 'div', 'who', '').innerHTML = b.ready ? figure : figures.asleep;
     return card;
   }));

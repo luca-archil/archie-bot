@@ -328,6 +328,14 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       await writeAgents(userId, bot.id, claim);
     }),
 
+    /** Why a bot has been quiet: times and fixed words (packages/db/src/quiet.js), never what anybody wrote. Throws Refused: no_such_bot. */
+    async whyQuiet(userId, botName) {
+      const bot = await ownBot(userId, botName);
+      const why = (await one('SELECT bot_quiet($1, $2) AS why', [userId, bot.id])).why;
+      if (!why) throw new Refused('no_such_bot'); // deleted just now
+      return why;
+    },
+
     /**
      * Give a bot a picture: the uploaded bytes (a PNG or JPEG) are checked and re-made as a 512x512 PNG, and kept under a new
      * random id, so the old address stops working. Throws Refused: no_such_bot, bad_image, image_too_big.

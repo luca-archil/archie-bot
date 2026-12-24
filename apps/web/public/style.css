@@ -167,5 +167,10 @@ form .row, #key-form button { margin-top: 24px; }
 .bot .persona label { display: block; margin-bottom: 12px; font-weight: 700; }
 .bot .persona input, .bot .persona textarea { width: 100%; box-sizing: border-box; font: inherit; font-weight: 400; margin-top: 4px; }
 .bot .persona button { margin-right: 10px; }
+.bot .why-quiet { grid-column: 1 / -1; width: 100%; max-width: 34em; margin-top: 10px; }
+.bot .why-quiet h3 { font-size: 18px; margin: 14px 0 6px; }
+.bot .why-quiet ul { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
+.bot .why-quiet .problem:empty { display: none; }
+.bot .why-quiet button { margin: 4px 10px 4px 0; }
 .bot .level { display: block; max-width: 34em; margin: 8px 0; font-weight: 700; }
 .bot .level select { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; padding: 8px; font: inherit; font-weight: 400; color: inherit; background: var(--field); border: 2.5px solid var(--ink); border-radius: 12px; }

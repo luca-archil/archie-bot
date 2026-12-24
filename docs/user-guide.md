@@ -185,6 +185,11 @@ it stays in the bot's own conversation with Claude. The bot is told it is backgr
 be swayed by what it reads, and it works with your tools, so leave this off for a bot in a server with people you don't trust.
 Without your mention it reads nothing, unless you let it join in (below). Switch the intent off again and it stops at once.
 
+**Why has it been quiet?** The button with that name on a bot's card shows what holds it back right now: your Claude sign-in or
+plan, a limit it reached and until when, or that joining in is off. Below that are the last ten times in the past day that it
+looked at a conversation or somebody else wrote to it, and what came of each: it spoke, chose to say nothing, or something went
+wrong. It shows times and reasons only, never what anybody wrote, where or who. Your own messages to it aren't in the list.
+
 **Letting it join in on its own (off unless you turn it on).** Choose **Let it join in on its own** on the bot's card, and
 switch on Message Content Intent as above. When people talk in a server channel the bot can see, it takes a look about 20
 seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. It answers

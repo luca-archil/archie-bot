@@ -1,7 +1,7 @@
 // The page's own script, with a stand-in for the browser: whose facts it shows when sessions end and change.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GUEST_LEVELS, JOIN_LEVELS } from '@archie/db';
+import { GUEST_LEVELS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
 
 const script = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*$/gm, '');
@@ -724,6 +724,42 @@ test('a bot joins in on its own only after the owner presses for it, and the car
   assert.ok(button('Let others talk to it'), 'the other switch is still off');
   await button('Stop letting it join in').onclick();
   assert.deepEqual(asked, [true, false].map((on) => ({ id: 'b1', version: 7, permission: 'joins', on })));
+});
+
+test('a card says why its bot has been quiet, when its owner asks', async () => {
+  const state = () => { const s = stateOf('Sam'); s.body.bots = [{ name: 'owl', job: 'x', ready: true }]; return s; };
+  const calm = { claude: { signedIn: true, expiredAt: null, limitedUntil: null }, apps: [{ service: 'discord', works: true, joins: true, guests: true }], reached: [], lookedAt: null, last: [] };
+  let answer = { body: calm };
+  const asked = [];
+  const page = await open({ state, other: (path, body) => { if (path !== '/api/bots/quiet') return {}; asked.push(body); return answer; } });
+  await settle();
+  const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
+  const press = async (text) => { const b = all(page.$('bots')).find((el) => el.textContent === text); await b.onclick({ target: b }); };
+  const shown = () => textOf(page.$('bots'));
+  answer = { status: 500, body: { error: 'failed' } };
+  await press('Why has it been quiet?');
+  const said = () => all(page.$('bots')).filter((el) => el.role === 'alert' && el.textContent).length;
+  assert.equal(said(), 1, 'what went wrong is said on the card');
+  answer = { body: calm };
+  await press('Why has it been quiet?');
+  assert.match(shown(), /hasn’t looked at a conversation in the last day/);
+  assert.equal(said(), 0);
+  const until = '2026-12-24T10:00:00+00:00';
+  answer = { body: { claude: { signedIn: false, expiredAt: until, limitedUntil: until }, apps: [{ service: 'discord', works: true, joins: true, guests: true }, { service: 'slack', works: false, joins: false, guests: false }],
+    reached: [['joins', 'hour'], ['joins', 'day'], ['joins', 'spoke'], ['guests', 'hour'], ['guests', 'day'], ['guests', 'person']].map(([lane, span]) => ({ service: 'discord', lane, span, until })),
+    last: [...['spoke', 'silent', 'failed', 'dropped', ...WHY].map((what) => ({ at: until, lane: 'joins', what })), ...['spoke', 'failed', 'dropped', ...WHY.filter((w) => w !== 'unread')].map((what) => ({ at: until, lane: 'guests', what }))] } };
+  answer.body.lookedAt = until;
+  await press('Look again');
+  assert.doesNotMatch(shown(), /hasn’t looked/);
+  for (const text of [/sign-in expired on/, /usage limit until about/, /own Slack app has stopped working/, /looks for this hour/, /looks for the day/, /leaves that channel alone until/, /replies to others for this hour/, /replies to others for the day/, /Somebody on Discord/,
+    /chose to say nothing/, /Joined in\./, /plan was at its limit/, /repeated its own instructions/, /Answered somebody/]) assert.match(shown(), text);
+  assert.doesNotMatch(shown(), /undefined|Invalid/);
+  answer = { body: { ...calm, apps: [] } };
+  await press('Look again');
+  assert.match(shown(), /Joining in on its own is off/);
+  await press('Close');
+  assert.doesNotMatch(shown(), /Joining in on its own is off/);
+  assert.deepEqual(asked, Array(4).fill({ bot: 'owl' }));
 });
 
 test('how chatty a bot is and how much others can talk to it are chosen on the card, only while that is on', async () => {

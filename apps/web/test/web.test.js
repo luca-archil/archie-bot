@@ -1102,6 +1102,27 @@ test('bots: at most three, names are checked, and one that broke off is finished
   assert.deepEqual([await make({ name: 'b', template: 'writing' }), await make({ name: 'c', job: 'x' }), await make({ name: 'd', job: 'x' })], ['ok', 'ok', 'too_many_bots']);
 });
 
+test('bots: why one has been quiet is for its owner only, and says nothing of what was written', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  const { rows: [bot] } = await db.query("SELECT id, user_id FROM bots WHERE name = 'a' AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1");
+  await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, status, why)
+    VALUES ($1, $2, 1, 0, 'quiet-test', 'secret person', '{"channelId":"secret place"}', 'secret words', 'failed', 'usage_limit')`, [bot.user_id, bot.id]);
+  const r = await w.post('/api/bots/quiet', { bot: 'a' }, me);
+  assert.equal(r.status, 200);
+  const text = await r.text();
+  assert.doesNotMatch(text, /secret/);
+  assert.deepEqual(JSON.parse(text).last.map((l) => [l.lane, l.what]), [['guests', 'usage_limit']]);
+  const other = await w.signIn();
+  for (const [who, name] of [[other, 'a'], [me, 'nobody'], [me, undefined], [me, { a: 1 }]]) {
+    const refused = await w.post('/api/bots/quiet', { bot: name }, who);
+    assert.ok(refused.status >= 400 && refused.status < 500, String(refused.status));
+    assert.equal((await refused.json()).error, 'no_such_bot');
+  }
+});
+
 test('bots: the page changes a persona, checks every field, and rewrites AGENTS.md from what is saved', async (t) => {
   const w = await start(t);
   const me = await w.signIn();

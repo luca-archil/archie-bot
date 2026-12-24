@@ -12,6 +12,7 @@ export const setup = {
     await onboarding.editBot(user.id, bot, changes, { claim });
     return { ok: true };
   },
+  'POST /api/bots/quiet': async (user, { bot }, { onboarding }) => onboarding.whyQuiet(user.id, bot),
   // The bot's own Discord app: the token of an app its owner made in the developer portal. Only the app's name comes back.
   'POST /api/bots/discord-app': async (user, { bot, token }, { discordApps, claim }) => {
     if (!discordApps) throw new Refused('discord_off');

@@ -30,7 +30,8 @@ async function world({ reply = async () => ({ ok: true, reply: 'try port 8080' }
     VALUES ($1, $2, 1, (SELECT joins_rev FROM bot_discord_apps WHERE bot_id = $2), $3, $4, now() + $5::interval, clock_timestamp() - $6::interval) RETURNING id`, [userId, botId, place, JSON.stringify(to), wait, age])).rows[0].id;
   const go = async () => { const j = await joins.take(); if (j) await joins.look(j, { id: j.claim_id, signal: new AbortController().signal, check: async () => {} }); return j; };
   const row = async (id) => { const { rows: [r] } = await db.query('SELECT status, spoke_at IS NOT NULL AS spoke FROM join_looks WHERE id = $1', [id]); return r && [r.status, r.spoke]; };
-  return { userId, botId, joins, asked, said, logged, due, go, row, real: (s) => { surface = s; } };
+  const why = async () => (await asService(db, 'web').query('SELECT bot_quiet($1, $2) AS q', [userId, botId])).rows[0].q.last.map((l) => l.what);
+  return { userId, botId, joins, asked, said, logged, due, go, row, why, real: (s) => { surface = s; } };
 }
 
 test('one message that says nobody asked, answering the last thing said; Claude gets the bot\'s own texts and the channel only', async () => {
@@ -47,18 +48,21 @@ test('one message that says nobody asked, answering the last thing said; Claude 
 });
 
 test('quiet when it has nothing to add, when there is nothing to join in on, and whatever goes wrong', async () => {
-  for (const [o, status, asked] of [
-    [{ reply: async () => ({ ok: false, reason: 'quiet' }) }, 'done', 1],
-    [{ heard: async () => null }, 'dropped', 0],
-    [{ heard: async () => { throw new Error('no access'); } }, 'failed', 0],
-    [{ reply: async () => ({ ok: false, reason: 'login_expired', detail: 'exit 1' }) }, 'failed', 1],
-    [{ reply: async () => { throw new Error('no room'); } }, 'failed', 1],
-    [{ still: async () => { throw new Error('Message Content is off'); } }, 'failed', 0],
+  for (const [o, status, asked, why] of [
+    [{ reply: async () => ({ ok: false, reason: 'quiet' }) }, 'done', 1, 'silent'],
+    [{ heard: async () => null }, 'dropped', 0, 'unread'],
+    [{ heard: async () => { throw new Error('no access'); } }, 'failed', 0, 'failed'],
+    [{ reply: async () => ({ ok: false, reason: 'login_expired', detail: 'exit 1' }) }, 'failed', 1, 'signed_out'],
+    [{ reply: async () => ({ ok: false, reason: 'usage_limit' }) }, 'failed', 1, 'usage_limit'],
+    [{ reply: async () => ({ ok: false, reason: 'copies_instructions' }) }, 'failed', 1, 'held_back'],
+    [{ reply: async () => { throw new Error('no room'); } }, 'failed', 1, 'failed'],
+    [{ still: async () => { throw new Error('Message Content is off'); } }, 'failed', 0, 'failed'],
   ]) {
     const w = await world(o);
     const id = await w.due();
     await w.go();
     assert.deepEqual([w.said, w.asked.length, await w.row(id)], [[], asked, [status, false]], String(Object.values(o)[0]));
+    assert.deepEqual(await w.why(), [why], 'what its owner is told');
     if (String(o.reply).includes('login_expired')) assert.deepEqual(w.logged.at(-1), ['did not join in', { id, reason: 'login_expired', detail: 'exit 1' }]);
   }
 });
