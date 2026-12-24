@@ -10,14 +10,14 @@ let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 let n = 0;
-async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), invited = async () => true, beforeSend = async () => {}, beforeTyping = async () => {} } = {}) {
+async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), invited = async () => true, beforeSend = async () => {}, beforeTyping = async () => {}, saidThere } = {}) {
   n += 1;
   await db.query('DELETE FROM guest_messages');
   const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id');
   const { rows: [{ id: botId }] } = await db.query("INSERT INTO bots (user_id, name, display_name, personality, job, ready_at) VALUES ($1, 'scout', 'Scout', 'dry', 'x', now()) RETURNING id", [userId]);
   await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests) VALUES ($1, $2, $3, $3, 'App', 1, true)", [botId, userId, String(111111111111111111n + BigInt(n))]);
   const [asked, said, logged, typed] = [[], [], [], []];
-  const surface = { working: async (to, { check, last }) => { await check(); await beforeTyping(); await last(); typed.push(to.threadId); return async () => {}; }, reply: async (to, text, { last, single }) => { assert.ok(single); await beforeSend(); await last(); said.push([to.threadId, text]); } };
+  const surface = { ...(saidThere && { saidThere }), working: async (to, { check, last }) => { await check(); await beforeTyping(); await last(); typed.push(to.threadId); return async () => {}; }, reply: async (to, text, { last, single }) => { assert.ok(single); await beforeSend(); await last(); said.push([to.threadId, text]); } };
   const worker = asService(db, 'worker');
   const guests = createGuests({ rows: async (sql, params) => (await worker.query(sql, params)).rows, surfaceOf: async () => surface, invited, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { asked.push(a); return reply(...a); } } });
@@ -50,6 +50,26 @@ test('a long answer is one message', async () => {
   await w.go();
   assert.equal(w.said.length, 1);
   assert.equal(w.said[0][1].length, 1800);
+});
+
+test('in a Slack thread, what the bot said there on its own or to its owner comes with a question about it', async () => {
+  const thread = ['Try the blue one.'];
+  const asked = [];
+  const w = await world({ saidThere: async (to, known, { check }) => { await check(); asked.push([to.channelId, to.threadId]); return thread.findLast((x) => !known(x)) ?? null; } });
+  await w.say('why?');
+  await w.go();
+  assert.deepEqual([asked, w.asked.at(-1)[2].earlier], [[['c1', 't1']], [{ answer: 'Try the blue one.' }]]);
+  thread.push('*hello* you');
+  await w.say('sure?', { guest: 'g2' });
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'why?', answer: 'hello you' }, { answer: 'Try the blue one.' }], 'its answer to somebody else is there already');
+});
+
+test('a thread that could not be read: answered as before', async () => {
+  const w = await world({ saidThere: async () => { throw new Error('Slack is away'); } });
+  await w.say('why?');
+  await w.go();
+  assert.deepEqual([w.asked.at(-1)[2].earlier, w.said], [[], [['t1', 'hello you']]]);
 });
 
 test('whatever goes wrong, nothing is said there', async () => {

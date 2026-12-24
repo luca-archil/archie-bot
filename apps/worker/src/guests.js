@@ -10,6 +10,8 @@ const EARLIER = 4; // earlier messages of the same conversation that go with a n
 const SWITCH = { discord: ['bot_discord_apps', 'a.guests'], slack: ['bot_slack_apps', 'a.channels AND a.guests'] };
 const STALE = "interval '5 minutes'"; // nobody waits for longer in a channel
 
+const letters = (text) => String(text ?? '').replace(/[^\p{L}\p{N}]/gu, ''); // Discord may show an answer with other marks than it was kept with
+
 /**
  * @param {object} o
  * @param {(sql: string, params?: unknown[]) => Promise<object[]>} o.rows
@@ -43,10 +45,18 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
         `SELECT guest, text, answer FROM guest_messages WHERE bot_id = $1 AND gen = $2 AND guests_rev = $6 AND status = 'done' AND id <> $3 AND created_at > now() - interval '1 hour'
            AND reply_to->>'channelId' = $4 AND reply_to->>'threadId' = $5 AND reply_to->>'via' IS NOT DISTINCT FROM $7 ORDER BY created_at DESC LIMIT ${EARLIER}`,
         [g.bot_id, g.gen, g.id, g.reply_to.channelId, g.reply_to.threadId, g.guests_rev, g.reply_to.via ?? null])).reverse();
+      // Slack sends nothing of the thread with a message, so what the bot said there is looked up. Without it they still get an answer.
+      const heard = (text) => earlier.some((e) => letters(e.answer) === letters(text));
+      const words = await surface.saidThere?.(g.reply_to, heard, { check }).catch((err) => { log('could not read what the bot said in a thread', { id: g.id, ...dbError(err) }); });
+      if (words) g.reply_to.answered = words;
       const people = [...new Set([...earlier.map((e) => e.guest), g.guest])];
       const who = (id) => `person ${people.indexOf(id) + 1}`;
+      const before = earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer }));
+      // They reply to something the bot said when it joined in, or to its owner: that isn't in this table, and everybody there can read it.
+      const { answered } = g.reply_to;
+      if (answered && !earlier.some((e) => letters(e.answer) === letters(answered))) before.push({ answer: answered });
       const out = await provisioner.guestReply(g.user_id, g.bot_id, {
-        id: g.id, bot, earlier: earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer })), message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
+        id: g.id, bot, earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
       });
       await stop?.();
       stop = null;

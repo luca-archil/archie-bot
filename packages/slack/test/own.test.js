@@ -451,8 +451,42 @@ test('own app: joining in reads the channel once, answers in the thread of the l
   const [m] = slack.messages;
   assert.deepEqual([m.channel, m.thread, m.text], ['C1', last.ts, 'try &lt;8080&gt;\nNobody asked me.']);
   assert.deepEqual(m.blocks, [{ type: 'section', text: { type: 'mrkdwn', text: 'try &lt;8080&gt;' } }, { type: 'context', elements: [{ type: 'mrkdwn', text: 'Nobody asked me.' }] }]);
+  const next = say('why?', { thread_ts: last.ts });
+  assert.deepEqual((await surface.listenIn(at(next))).chat.map((x) => x.text), ['ask <@U9>', 'try <8080>', 'why?'], 'its own line under it is not shown to it');
+  assert.ok(!(await surface.recent({ ...at(next), externalUserId: 'U7' })).includes('Nobody asked me'));
+  slack.said.pop();
   assert.equal(await surface.listenIn(at(first)), null, 'it already answered that');
   await assert.rejects(heard.ready(), /nothing to join in on/, 'nor is it said twice');
+});
+
+test('own app: the last thing it said in a thread, of its own words only, and never without leave to read', async (t) => {
+  let on = true;
+  const { slack, surface, say, at, state } = await listening(t, { channels: async () => on });
+  const root = say('which port?');
+  const to = at(root);
+  const none = () => false;
+  assert.equal(await surface.saidThere(to, none), null, 'it said nothing');
+  await surface.reply(to, 'try <8080>\nor see x.dev', { small: 'Nobody asked me.' });
+  slack.said.at(-1).text = slack.said.at(-1).text.replace('x.dev', '<http://x.dev|x.dev>'); // as Slack gives it back
+  say('no, 9090', { thread_ts: root.ts });
+  say('9091', { thread_ts: root.ts, user: undefined, bot_id: 'B2' });
+  assert.equal(await surface.saidThere(to, none), 'try <8080>\nor see x.dev');
+  await surface.reply(to, 'because', {});
+  assert.equal(await surface.saidThere(to, none), 'because');
+  assert.equal(await surface.saidThere(to, (text) => text === 'because'), 'try <8080>\nor see x.dev', 'what is known is passed over');
+  slack.threadEnd = { response_metadata: { next_cursor: 'more' } };
+  assert.equal(await surface.saidThere(to, none), null, 'the last of it is not there');
+  slack.threadEnd = {};
+  on = false;
+  slack.calls.length = 0;
+  await assert.rejects(surface.saidThere(to, none), /switched off/);
+  assert.deepEqual(slack.calls, []);
+  on = true;
+  state.fence = fenced();
+  await assert.rejects(surface.saidThere(to, none), /over/);
+  state.fence = null;
+  slack.scopes.splice(slack.scopes.indexOf('channels:history'), 1);
+  assert.equal(await surface.saidThere(to, none), null, 'the owner did not let it read');
 });
 
 test('own app: joining in on a thread reads that thread, and stays in it', async (t) => {
