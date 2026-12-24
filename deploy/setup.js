@@ -331,7 +331,8 @@ async function withSettings({ flags, service: wantedService, own, envFile, env, 
     service = ['discord', 'slack'].find((s) => value(`${s.toUpperCase()}_BOT_TOKEN`));
     while (!service) {
       const said = (await io.ask('Where do you want to talk to archie? Discord needs no public address. [discord/slack] ')).toLowerCase() || 'discord';
-      service = said in NEEDS ? said : undefined;
+      service = Object.hasOwn(NEEDS, said) ? said : undefined;
+      if (!service) io.say('Please type discord or slack.');
     }
   }
   if (service) await { discord, slack }[service]();

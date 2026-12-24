@@ -19,7 +19,7 @@ npm start
 
 ## Develop
 
-Node 22.13 or later (`.nvmrc`). Vault writes and the vault tests use the util-linux `flock` command. The vault and
+Node 22.19 or later (`.nvmrc`). Vault writes and the vault tests use the util-linux `flock` command. The vault and
 its adjacent lock file must be on the same filesystem shared by the web and worker processes.
 
 ```sh

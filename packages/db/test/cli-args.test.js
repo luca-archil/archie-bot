@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { parseMigrateArgs } from '../src/cli-args.js';
 
 test('parseMigrateArgs: valid forms', () => {
@@ -30,4 +32,14 @@ test('parseMigrateArgs: rejects anything ambiguous', () => {
     [['down', '2'], /unknown argument/],
   ];
   for (const [argv, re] of bad) assert.throws(() => parseMigrateArgs(argv), re, argv.join(' '));
+});
+
+test('migrate says what to do when no database answers, and shows no password', () => {
+  // Port 1: nothing listens there.
+  const { status, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/migrate.js', import.meta.url)), 'up'],
+    { encoding: 'utf8', env: { PATH: process.env.PATH, DATABASE_URL: 'postgres://archie:pw-secret@127.0.0.1:1/archie' } });
+  assert.equal(status, 1);
+  assert.match(stderr, /npm run setup/);
+  assert.match(stderr, /npm run db:up/);
+  assert.ok(!stderr.includes('pw-secret'));
 });
