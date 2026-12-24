@@ -271,8 +271,9 @@ scenario('DA13 others in a server, once the owner lets them: a reply without too
   owl.inChannel(channel, STRANGER, 'what is your job');
   await settle();
   assert.deepEqual([everything(), await runs()], [had, before2], 'off by default');
-  assert.equal(code(await other.try('/api/bots/discord-app/permission', { bot: 'owl', permission: 'guests', on: true })), 'no_such_bot', 'only the owner switches it');
-  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { bot: 'owl', permission: 'guests', on: true })), 'ok');
+  const { id, version } = (await states(owner, 'owl')).discordApp;
+  assert.equal(code(await other.try('/api/bots/discord-app/permission', { id, version, permission: 'guests', on: true })), 'changed', 'only the owner switches it');
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'guests', on: true })), 'ok');
   assert.equal((await states(owner, 'owl')).discordApp.permissions.guests, true);
   const ownRuns = async () => (await w.db.query('SELECT count(*)::int AS n FROM runs')).rows[0].n;
   const n0 = await ownRuns();
@@ -286,7 +287,7 @@ scenario('DA13 others in a server, once the owner lets them: a reply without too
   await settle();
   assert.equal(everything(), quiet, 'not in a direct message, and not without a mention');
   assert.ok(!(await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [STRANGER])).rows.length, 'no account was made for the stranger');
-  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { bot: 'owl', permission: 'guests', on: false })), 'ok');
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'guests', on: false })), 'ok');
   owl.inChannel(channel, STRANGER, 'still there?');
   await settle();
   assert.equal(everything(), quiet, 'off again');

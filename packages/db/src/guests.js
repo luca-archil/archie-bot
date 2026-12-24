@@ -9,10 +9,12 @@ export const GUEST_LIMITS = Object.freeze({ perPerson: 5, perPersonMinutes: 10, 
 export function guestsSql() {
   const L = GUEST_LIMITS;
   return `-- The owner's switch. Off unless they turn it on, and off again with another app or an unlink, whichever routine does that.
-ALTER TABLE bot_discord_apps ADD COLUMN guests boolean NOT NULL DEFAULT false;
+-- guests_rev counts every change of it: a message belongs to the time the switch was on when it came in, and off and on again doesn't bring it back.
+ALTER TABLE bot_discord_apps ADD COLUMN guests boolean NOT NULL DEFAULT false, ADD COLUMN guests_rev integer NOT NULL DEFAULT 0;
 CREATE FUNCTION guests_reset() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
 BEGIN
   IF NEW.app_id <> OLD.app_id OR NEW.status = 'disabled' OR OLD.status = 'disabled' THEN NEW.guests := false; END IF;
+  NEW.guests_rev := OLD.guests_rev + (NEW.guests <> OLD.guests)::int;
   RETURN NEW;
 END
 $f$;
@@ -24,6 +26,7 @@ CREATE TABLE guest_messages (
   user_id      uuid NOT NULL,
   bot_id       uuid NOT NULL,
   gen          integer NOT NULL,
+  guests_rev   integer NOT NULL,
   dedupe_key   text NOT NULL UNIQUE,
   guest        text NOT NULL,
   reply_to     jsonb NOT NULL,
@@ -40,19 +43,20 @@ CREATE INDEX guest_messages_user_idx ON guest_messages (user_id, created_at);
 -- One at a time for each owner: others never take more of their Claude or machine than that.
 CREATE UNIQUE INDEX guest_messages_one_running_idx ON guest_messages (user_id) WHERE status = 'running';
 
-CREATE FUNCTION discord_app_guests(p_user uuid, p_bot uuid, p_on boolean) RETURNS integer LANGUAGE sql SECURITY DEFINER AS $f$
+-- p_gen: the installation the owner was looking at. Another one has replaced it, and nothing changes.
+CREATE FUNCTION discord_app_guests(p_user uuid, p_bot uuid, p_gen integer, p_on boolean) RETURNS integer LANGUAGE sql SECURITY DEFINER AS $f$
   WITH changed AS (
     UPDATE bot_discord_apps SET guests = p_on, updated_at = now()
-     WHERE bot_id = p_bot AND user_id = p_user AND status <> 'disabled' RETURNING 1)
+     WHERE bot_id = p_bot AND user_id = p_user AND version = p_gen AND status <> 'disabled' RETURNING 1)
   SELECT count(*)::int FROM changed;
 $f$;
 
 -- Takes one message in, or not: then nobody is told why. The owner's row is locked, so messages at the same moment are counted one by one.
 CREATE FUNCTION discord_guest_admit(p_bot uuid, p_gen integer, p_key text, p_guest text, p_to jsonb, p_text text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER AS $f$
-DECLARE owner uuid;
+DECLARE owner uuid; rev integer;
 BEGIN
-  SELECT u.id INTO owner FROM bot_discord_apps a JOIN bots b ON b.id = a.bot_id JOIN users u ON u.id = a.user_id
+  SELECT u.id, a.guests_rev INTO owner, rev FROM bot_discord_apps a JOIN bots b ON b.id = a.bot_id JOIN users u ON u.id = a.user_id
    WHERE a.bot_id = p_bot AND a.version = p_gen AND a.status = 'ok' AND a.guests AND b.deleted_at IS NULL AND b.ready_at IS NOT NULL
      AND u.deleting_at IS NULL AND u.claude_signed_in AND u.login_expired_at IS NULL AND (u.limited_until IS NULL OR u.limited_until <= now())
    FOR NO KEY UPDATE OF u;
@@ -61,8 +65,8 @@ BEGIN
     OR (SELECT count(*) FROM guest_messages WHERE bot_id = p_bot AND created_at > now() - interval '1 hour') >= ${L.perBotHour}
     OR (SELECT count(*) FROM guest_messages WHERE user_id = owner AND created_at > now() - interval '1 day') >= ${L.perOwnerDay}
     OR (SELECT count(*) FROM guest_messages WHERE user_id = owner AND status = 'queued') >= ${L.waiting} THEN RETURN false; END IF;
-  INSERT INTO guest_messages (user_id, bot_id, gen, dedupe_key, guest, reply_to, text)
-    VALUES (owner, p_bot, p_gen, p_key, p_guest, p_to || jsonb_build_object('botId', p_bot, 'userId', owner, 'gen', p_gen), left(p_text, ${L.text}))
+  INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text)
+    VALUES (owner, p_bot, p_gen, rev, p_key, p_guest, p_to || jsonb_build_object('botId', p_bot, 'userId', owner, 'gen', p_gen), left(p_text, ${L.text}))
     ON CONFLICT (dedupe_key) DO NOTHING;
   RETURN FOUND;
 END

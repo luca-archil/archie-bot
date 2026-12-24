@@ -39,7 +39,7 @@ test('the migrations leave exactly the routines and the layout that runtime.js b
     const migratedTo = await routines(db);
     assert.equal(Object.keys(migratedTo).length, Object.keys(RUNTIME_ROUTINES).filter((name) => name !== 'users_deletion_names()').length, 'the trigger routine is with the guards');
     const rebuild = async (sql) => { await db.exec(`DROP FUNCTION ${Object.keys(await routines(db)).join(', ')}`); await db.exec(sql); return routines(db); };
-    assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${toolApprovalPressSql()}\n${peopleSql().slice(peopleSql().indexOf('CREATE FUNCTION'))}\n${guestsSql().slice(guestsSql().indexOf('CREATE FUNCTION discord_app_guests'))}\n${runtimeLayoutSql()}`), migratedTo);
+    assert.deepEqual(await rebuild(`${runtimeRoutinesSql()}\n${toolApprovalPressSql()}\n${peopleSql().slice(peopleSql().indexOf('CREATE FUNCTION'))}\n${guestsSql().slice(guestsSql().indexOf('-- p_gen: the installation'))}\n${runtimeLayoutSql()}`), migratedTo);
     const migratedRights = await rights(db);
     await migrateDown(db, { steps: 1 });
     const [at29, rights29] = [await routines(db), await rights(db)];

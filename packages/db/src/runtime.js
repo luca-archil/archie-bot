@@ -111,7 +111,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_secrets_finish(uuid, text[])': ['web'],
   'discord_app_attach(uuid, uuid, text, text, text, boolean, integer)': ['web'],
   'discord_app_sync_profile(uuid, uuid, boolean)': ['web'],
-  'discord_app_guests(uuid, uuid, boolean)': ['web'],
+  'discord_app_guests(uuid, uuid, integer, boolean)': ['web'],
   'discord_guest_admit(uuid, integer, text, text, jsonb, text)': ['gateway'], // migration 0030: the gateway's one way to guest_messages
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],

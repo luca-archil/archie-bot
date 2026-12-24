@@ -48,10 +48,14 @@ const body = (content, more) => ({ content, allowed_mentions: NO_PINGS, flags: N
 
 /** Calls of Discord's web API as one bot. */
 function caller(botToken, fetch, fence = null) {
-  /** check: called before it is sent again; stops that by throwing. fence: called before every request, retries too. */
-  return async function call(method, path, json, { check } = {}) {
+  /**
+   * check: called before it is sent again; stops that by throwing. fence: called before every request, retries too.
+   * last: as check, but before every request, and after the fence: nothing is waited for between it and the request.
+   */
+  return async function call(method, path, json, { check, last } = {}) {
     for (let tries = 0; ; tries++) {
       await fence?.();
+      await last?.();
       const res = await fetch(API + path, {
         method, redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: { authorization: `Bot ${botToken}`, 'user-agent': 'DiscordBot (archie, 1)', ...(json ? { 'content-type': 'application/json' } : {}) },
@@ -314,7 +318,8 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
       }
       return async () => { type.stop(); };
     },
-    reply: (to, text, o) => sendInThread(to, body(plain(own ? text : named(to, text))), o),
+    /** o.single: as much of it as fits in one message, counted as Discord gets it. */
+    reply: (to, text, o) => { const words = own ? text : named(to, text); return sendInThread(to, body(o?.single ? fit(words) : plain(words)), o); },
     post: (to, text, o) => send(to.channelId, body(plain(own ? text : named(to, text))), o),
     /** Put an emoji on a message (name: one of REACTIONS). No new setting is needed, but the bot must be allowed to add reactions where it is. */
     async react({ channelId, messageId }, name, o) {

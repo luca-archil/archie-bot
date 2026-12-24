@@ -308,3 +308,18 @@ test('own app in a server: others are heard only as guests, when they mention it
   await until(() => heard.length === 2, 'both');
   assert.deepEqual(heard.map((m) => [m.externalUserId, m.guest, m.private]), [['2', true, false], ['1', undefined, false]]);
 });
+
+test('own app: what is asked last is asked after the fence and before every request, retries too; and one message is one message', async () => {
+  const order = [];
+  const answers = [[429, { retry_after: 0, global: false }], [404, { code: 10003 }], [200, { id: '9' }]];
+  let sent;
+  const fetch = async (url, init) => { order.push('sent'); sent = JSON.parse(init.body); const [status, json] = answers.shift(); return new Response(JSON.stringify(json), { status }); };
+  const d = createDiscord({ appId: '321', botToken: 'x', fetch, own: own({ fence: async () => { order.push('fence'); } }) });
+  const to = { channelId: '300', threadId: '55', react: { channelId: '300', messageId: '55' } };
+  await d.reply(to, '[a](b) '.repeat(285), { last: async () => { order.push('last'); }, single: true });
+  assert.deepEqual(order, ['fence', 'last', 'sent', 'fence', 'last', 'sent', 'fence', 'last', 'sent']);
+  assert.ok(sent.content.length <= 2000 && sent.content.endsWith('…'), String(sent.content.length));
+  order.length = 0;
+  await assert.rejects(d.reply(to, 'x', { last: async () => { throw new Error('switched off'); } }), /switched off/);
+  assert.deepEqual(order, ['fence'], 'nothing was sent');
+});

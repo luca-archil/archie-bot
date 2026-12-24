@@ -589,7 +589,7 @@ function discordAppBox(card, b) {
       const on = !!a.permissions?.[p.name];
       for (const text of on ? p.on : p.off) add(box, 'p', 'job', text);
       const flip = add(box, 'button', 'quiet small', on ? p.stop : p.start);
-      flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/discord-app/permission', { bot: b.name, permission: p.name, on: !on }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
+      flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/discord-app/permission', { id: a.id, version: a.version, permission: p.name, on: !on }); delete $('bots').dataset.drawn; await refresh(); } catch (err) { flip.disabled = false; if (err.code === 'changed') await refresh(); problem(err.code); } };
     }
     // Changing the app's profile is the owner's choice: it changes the app's name and picture in Discord, for everyone who sees it.
     const sync = add(box, 'button', 'quiet small', a.sync ? 'Stop setting its name and picture' : `Set the app’s name to “${b.displayName || b.name}”${b.avatar ? ' and its picture' : ''} in Discord`);

@@ -74,7 +74,8 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
    */
   async function hearGuest(row, m) {
     if (m.guest !== true || m.private || !m.text || !await guestsOn(row)) return;
-    const to = { surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, via: m.via };
+    // react says where it was heard: that is how a thread is told from a message, so an answer never leaves a thread that is gone.
+    const to = { surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, via: m.via, react: m.react };
     await db.query('SELECT discord_guest_admit($1, $2, $3, $4, $5, $6)', [row.bot_id, row.version, m.dedupeKey, m.externalUserId, JSON.stringify(to), m.text.slice(0, GUEST_LIMITS.text)]);
   }
   /**

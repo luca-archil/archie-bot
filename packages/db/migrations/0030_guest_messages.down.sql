@@ -1,8 +1,8 @@
-DROP FUNCTION discord_guest_admit(uuid, integer, text, text, jsonb, text), discord_app_guests(uuid, uuid, boolean);
+DROP FUNCTION discord_guest_admit(uuid, integer, text, text, jsonb, text), discord_app_guests(uuid, uuid, integer, boolean);
 DROP TABLE guest_messages;
 DROP TRIGGER guests_reset ON bot_discord_apps;
 DROP FUNCTION guests_reset();
-ALTER TABLE bot_discord_apps DROP COLUMN guests;
+ALTER TABLE bot_discord_apps DROP COLUMN guests, DROP COLUMN guests_rev;
 
 -- Back to the layout of the migration before, word for word.
 DO $layout$

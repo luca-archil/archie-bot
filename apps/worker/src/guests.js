@@ -17,16 +17,17 @@ const STALE = "interval '5 minutes'"; // nobody waits for longer in a channel
  * @param {string} o.LEASE   until when a claim taken now holds, in SQL
  */
 export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log }) {
-  /** The bot, only while its owner lets others talk to it, through the installation the message came in by. */
+  /** The bot, only while its owner lets others talk to it, through the installation the message came in by, and since then without a break. */
   const botOf = async (g) => (await rows(
     `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job FROM bot_discord_apps a
        JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
-     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND a.guests`, [g.bot_id, g.user_id, g.gen]))[0] ?? null;
+     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND a.guests AND a.guests_rev = $4`, [g.bot_id, g.user_id, g.gen, g.guests_rev]))[0] ?? null;
 
   async function answer(g, claim) {
     let status = 'failed';
     let said = null;
     let stop = null;
+    const check = async () => { await claim.check(); if (!await botOf(g)) throw Object.assign(new Error('switched off'), { refused: true }); };
     try {
       const bot = await botOf(g);
       const surface = bot && await surfaceOf(g.reply_to);
@@ -34,21 +35,19 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
       stop = await surface.working?.(g.reply_to, claim).catch(() => null);
       // Only what others wrote to this bot in this same conversation, and what it answered them there.
       const earlier = (await rows(
-        `SELECT guest, text, answer FROM guest_messages WHERE bot_id = $1 AND gen = $2 AND status = 'done' AND id <> $3 AND created_at > now() - interval '1 hour'
+        `SELECT guest, text, answer FROM guest_messages WHERE bot_id = $1 AND gen = $2 AND guests_rev = $6 AND status = 'done' AND id <> $3 AND created_at > now() - interval '1 hour'
            AND reply_to->>'channelId' = $4 AND reply_to->>'threadId' = $5 ORDER BY created_at DESC LIMIT ${EARLIER}`,
-        [g.bot_id, g.gen, g.id, g.reply_to.channelId, g.reply_to.threadId])).reverse();
+        [g.bot_id, g.gen, g.id, g.reply_to.channelId, g.reply_to.threadId, g.guests_rev])).reverse();
       const people = [...new Set([...earlier.map((e) => e.guest), g.guest])];
       const who = (id) => `person ${people.indexOf(id) + 1}`;
       const out = await provisioner.guestReply(g.user_id, g.bot_id, {
-        id: g.id, bot, earlier: earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer })), message: { from: who(g.guest), text: g.text }, claim: claim.check, signal: claim.signal,
+        id: g.id, bot, earlier: earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer })), message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
       });
       await stop?.();
       stop = null;
       if (!out.ok) { log('no answer for somebody else', { id: g.id, reason: out.reason }); return; }
       const text = out.reply.length > MAX_ANSWER ? `${out.reply.slice(0, MAX_ANSWER - 1).trimEnd()}…` : out.reply;
-      const check = async () => { await claim.check(); if (!await botOf(g)) throw Object.assign(new Error('switched off'), { refused: true }); };
-      await check();
-      await surface.reply(g.reply_to, text, { check });
+      await surface.reply(g.reply_to, text, { last: check, single: true });
       said = text;
       status = 'done';
     } catch (err) {
@@ -69,7 +68,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
         `UPDATE guest_messages SET status = 'running', claim_id = $1, lease_until = ${LEASE} WHERE id = (
            SELECT g.id FROM guest_messages g WHERE g.status = 'queued' AND NOT EXISTS (SELECT 1 FROM guest_messages o WHERE o.user_id = g.user_id AND o.status = 'running')
            ORDER BY g.created_at, g.id LIMIT 1 FOR UPDATE SKIP LOCKED)
-         RETURNING id, user_id, bot_id, gen, guest, reply_to, text, claim_id`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; }))[0] ?? null;
+         RETURNING id, user_id, bot_id, gen, guests_rev, guest, reply_to, text, claim_id`, [randomUUID()]).catch((err) => { if (err.code === '23505') return []; throw err; }))[0] ?? null;
     },
     /** What waited too long or lost its worker gets no answer. What the sandbox may still run is on record there, and is ended before anything else of that bot. */
     async tidy() {

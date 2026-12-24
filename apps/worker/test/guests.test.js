@@ -10,19 +10,19 @@ let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 let n = 0;
-async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), invited = async () => true } = {}) {
+async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), invited = async () => true, beforeSend = async () => {} } = {}) {
   n += 1;
   await db.query('DELETE FROM guest_messages');
   const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id');
   const { rows: [{ id: botId }] } = await db.query("INSERT INTO bots (user_id, name, display_name, personality, job, ready_at) VALUES ($1, 'scout', 'Scout', 'dry', 'x', now()) RETURNING id", [userId]);
   await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests) VALUES ($1, $2, $3, $3, 'App', 1, true)", [botId, userId, String(111111111111111111n + BigInt(n))]);
   const [asked, said, logged] = [[], [], []];
-  const surface = { working: async () => async () => {}, reply: async (to, text, { check }) => { await check(); said.push([to.threadId, text]); } };
+  const surface = { working: async () => async () => {}, reply: async (to, text, { last, single }) => { assert.ok(single); await beforeSend(); await last(); said.push([to.threadId, text]); } };
   const worker = asService(db, 'worker');
   const guests = createGuests({ rows: async (sql, params) => (await worker.query(sql, params)).rows, surfaceOf: async () => surface, invited, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { asked.push(a); return reply(...a); } } });
-  const say = async (text, { guest = 'g1', threadId = 't1', channelId = 'c1', age = '0 seconds' } = {}) => (await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, dedupe_key, guest, reply_to, text, created_at)
-    VALUES ($1, $2, 1, $3, $4, $5, $6, clock_timestamp() - $7::interval) RETURNING id`, [userId, botId, randomUUID(), guest, JSON.stringify({ channelId, threadId }), text, age])).rows[0].id;
+  const say = async (text, { guest = 'g1', threadId = 't1', channelId = 'c1', age = '0 seconds' } = {}) => (await db.query(`INSERT INTO guest_messages (user_id, bot_id, gen, guests_rev, dedupe_key, guest, reply_to, text, created_at)
+    VALUES ($1, $2, 1, (SELECT guests_rev FROM bot_discord_apps WHERE bot_id = $2), $3, $4, $5, $6, clock_timestamp() - $7::interval) RETURNING id`, [userId, botId, randomUUID(), guest, JSON.stringify({ channelId, threadId }), text, age])).rows[0].id;
   const go = async () => { const g = await guests.take(); if (g) await guests.answer(g, { id: g.claim_id, signal: new AbortController().signal, check: async () => {} }); return g; };
   const status = async (id) => (await db.query('SELECT status FROM guest_messages WHERE id = $1', [id])).rows[0]?.status;
   return { userId, botId, guests, asked, said, logged, say, go, status };
@@ -97,4 +97,32 @@ test('one at a time for each owner; what waited too long or lost its worker gets
   await w.guests.tidy();
   assert.deepEqual([await w.status(a), await w.status(b), await w.status(stale), await w.status(old)], ['dropped', 'queued', 'dropped', undefined]);
   assert.equal((await w.guests.take()).id, b);
+});
+
+test('off and on again: what came in before is over, wherever it had got to, and is no part of a later conversation', async () => {
+  const again = async () => { await db.query('UPDATE bot_discord_apps SET guests = false'); await db.query('UPDATE bot_discord_apps SET guests = true'); };
+  const waiting = await world();
+  const id = await waiting.say('waiting');
+  await again();
+  await waiting.go();
+  assert.deepEqual([waiting.asked.length, waiting.said.length, await waiting.status(id)], [0, 0, 'dropped']);
+  const thinking = await world({ reply: async () => { await again(); return { ok: true, reply: 'too late' }; } });
+  await thinking.say('hi');
+  await thinking.go();
+  assert.deepEqual([thinking.asked.length, thinking.said.length], [1, 0]);
+  const sending = await world({ beforeSend: again });
+  await sending.say('hi');
+  await sending.go();
+  assert.deepEqual([sending.asked.length, sending.said.length], [1, 0], 'switched while Discord was being called');
+  const stopped = await world({ reply: async (u, b, { claim }) => { await claim(); await again(); await assert.rejects(claim(), /switched off/); return { ok: false, reason: 'stopped' }; } });
+  await stopped.say('hi');
+  await stopped.go();
+  assert.equal(stopped.logged.at(-1)[1].reason, 'stopped', 'the run itself is told');
+  const later = await world();
+  await later.say('before');
+  await later.go();
+  await again();
+  await later.say('after');
+  await later.go();
+  assert.deepEqual([later.said.length, later.asked.at(-1)[2].earlier], [2, []]);
 });

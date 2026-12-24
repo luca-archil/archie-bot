@@ -688,7 +688,7 @@ test('the owner sees the change and the list after signing in for it, and it cou
 });
 
 test('others may talk to a bot only after the owner presses for it, and the card says what they get and can find out', async () => {
-  const app = { name: 'Owl app', status: 'ok' };
+  const app = { id: 'b1', version: 7, name: 'Owl app', status: 'ok' };
   const state = () => { const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [{ name: 'owl', job: 'x', ready: true, discordApp: { ...app } }] }); return s; };
   const asked = [];
   const page = await open({ state, other: (path, body) => { if (path === '/api/bots/discord-app/permission') { asked.push([path, body]); app.permissions = { [body.permission]: body.on }; } return {}; } });
@@ -699,8 +699,8 @@ test('others may talk to a bot only after the owner presses for it, and the card
   assert.match(textOf(page.$('bots')), /people may still get them out of it, so take private things out/);
   await button('Let others talk to it').onclick();
   await settle();
-  assert.deepEqual(asked, [['/api/bots/discord-app/permission', { bot: 'owl', permission: 'guests', on: true }]]);
+  assert.deepEqual(asked, [['/api/bots/discord-app/permission', { id: 'b1', version: 7, permission: 'guests', on: true }]]);
   assert.match(textOf(page.$('bots')), /They only get a reply/);
   await button('Stop letting others talk to it').onclick();
-  assert.deepEqual(asked[1], ['/api/bots/discord-app/permission', { bot: 'owl', permission: 'guests', on: false }]);
+  assert.deepEqual(asked[1], ['/api/bots/discord-app/permission', { id: 'b1', version: 7, permission: 'guests', on: false }]);
 });

@@ -3,7 +3,8 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import { migrateUp } from '@archie/db';
-import { tokenName } from '@archie/discord';
+import { createDiscord, tokenName } from '@archie/discord';
+import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
 import { manageOwnApps } from '../src/own-apps.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
@@ -216,7 +217,7 @@ test('others in a server: only with the switch on, never through the router, and
   await m.tick();
   const [{ hear, own: { hears } }] = w.made;
   let k = 0;
-  const say = (more) => hear({ botId: w.bot.id, gen: 1, via: `discord:${w.appId}`, surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', kind: 'message', text: '/archie delete', externalUserId: 'x1', guest: true, private: false, dedupeKey: `${w.appId}:${k += 1}`, ...more });
+  const say = (more) => hear({ botId: w.bot.id, gen: 1, via: `discord:${w.appId}`, surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', react: { channelId: '555', messageId: '556' }, kind: 'message', text: '/archie delete', externalUserId: 'x1', guest: true, private: false, dedupeKey: `${w.appId}:${k += 1}`, ...more });
   const kept = async () => (await db.query('SELECT guest, text, reply_to FROM guest_messages WHERE bot_id = $1 ORDER BY created_at', [w.bot.id])).rows;
   const flip = (on) => db.query('UPDATE bot_discord_apps SET guests = $2 WHERE bot_id = $1', [w.bot.id, on]);
   await say();
@@ -228,7 +229,15 @@ test('others in a server: only with the switch on, never through the router, and
   await say({ guest: undefined });
   await say({ gen: 0 });
   await say({ text: '' });
-  assert.deepEqual(await kept(), [{ guest: 'x1', text: '/archie delete', reply_to: { surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', via: `discord:${w.appId}`, botId: w.bot.id, userId: w.user.id, gen: 1 } }]);
+  assert.deepEqual(await kept(), [{ guest: 'x1', text: '/archie delete', reply_to: { surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', react: { channelId: '555', messageId: '556' }, via: `discord:${w.appId}`, botId: w.bot.id, userId: w.user.id, gen: 1 } }]);
+  await db.query('DELETE FROM guest_messages');
+  await say({ threadId: '557', react: { channelId: '557', messageId: '558' } });
+  // Kept as heard, so the real sender knows it for a thread: when that is gone, nothing is said in the channel around it.
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  const sender = createDiscord({ ...fake, publicKey: undefined, own: { botId: w.bot.id, userId: w.user.id, gen: 1, botUserId: '9', fence: async () => {} } });
+  await assert.rejects(sender.reply((await kept())[0].reply_to, 'from the thread'), (err) => err.code === 10003);
+  assert.deepEqual(fake.messages, []);
   await flip(false);
   await say();
   assert.equal((await kept()).length, 1, 'off from the next message on');

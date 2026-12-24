@@ -554,8 +554,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       }
     }
     // Other people's messages last, and never into the last free place: owners come first.
+    await guests.tidy(); // whatever is switched off: what others wrote is kept for a day only
     if (botsOn && ownApps) {
-      await guests.tidy();
       while (running && busy.size < slots - 1) {
         const from = Date.now();
         const job = await guests.take();
