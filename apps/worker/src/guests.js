@@ -1,4 +1,4 @@
-// Other people talking to a bot in a server, when its owner lets them (packages/db/src/guests.js takes their messages in). A lane of its own:
+// Other people talking to a bot in a Discord server or a Slack channel, when its owner lets them (packages/db/src/guests.js takes their messages in). A lane of its own:
 // no run, no thread, no session, no steps and none of the owner's notices. Each message gets one answer made without tools
 // (provisioner.guestReply), or nothing: whatever goes wrong, nobody else is told about the owner's sign-in, plan or machine.
 import { randomUUID } from 'node:crypto';
@@ -6,6 +6,8 @@ import { dbError } from '@archie/db';
 
 const MAX_ANSWER = 1800; // one message
 const EARLIER = 4; // earlier messages of the same conversation that go with a new one, with their answers
+/** Where the owner's switch is, by the service the message came in by. */
+const SWITCH = { discord: ['bot_discord_apps', 'a.guests'], slack: ['bot_slack_apps', 'a.channels AND a.guests'] };
 const STALE = "interval '5 minutes'"; // nobody waits for longer in a channel
 
 /**
@@ -18,10 +20,13 @@ const STALE = "interval '5 minutes'"; // nobody waits for longer in a channel
  */
 export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log }) {
   /** The bot, only while its owner lets others talk to it, through the installation the message came in by, and since then without a break. */
-  const botOf = async (g) => (await rows(
-    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job FROM bot_discord_apps a
+  const botOf = async (g) => {
+    const [table, on] = SWITCH[g.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
+    return (await rows(
+    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job FROM ${table} a
        JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
-     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND a.guests AND a.guests_rev = $4`, [g.bot_id, g.user_id, g.gen, g.guests_rev]))[0] ?? null;
+     WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND ${on} AND a.guests_rev = $4`, [g.bot_id, g.user_id, g.gen, g.guests_rev]))[0] ?? null;
+  };
 
   async function answer(g, claim) {
     let status = 'failed';
@@ -36,8 +41,8 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
       // Only what others wrote to this bot in this same conversation, and what it answered them there.
       const earlier = (await rows(
         `SELECT guest, text, answer FROM guest_messages WHERE bot_id = $1 AND gen = $2 AND guests_rev = $6 AND status = 'done' AND id <> $3 AND created_at > now() - interval '1 hour'
-           AND reply_to->>'channelId' = $4 AND reply_to->>'threadId' = $5 ORDER BY created_at DESC LIMIT ${EARLIER}`,
-        [g.bot_id, g.gen, g.id, g.reply_to.channelId, g.reply_to.threadId, g.guests_rev])).reverse();
+           AND reply_to->>'channelId' = $4 AND reply_to->>'threadId' = $5 AND reply_to->>'via' IS NOT DISTINCT FROM $7 ORDER BY created_at DESC LIMIT ${EARLIER}`,
+        [g.bot_id, g.gen, g.id, g.reply_to.channelId, g.reply_to.threadId, g.guests_rev, g.reply_to.via ?? null])).reverse();
       const people = [...new Set([...earlier.map((e) => e.guest), g.guest])];
       const who = (id) => `person ${people.indexOf(id) + 1}`;
       const out = await provisioner.guestReply(g.user_id, g.bot_id, {

@@ -81,6 +81,33 @@ scenario('SA2 nobody but the owner is heard, and nobody else can use the bot or 
   assert.equal(code(await link(kim, 'fox', owl)), 'slack_app_taken');
 });
 
+scenario('SA2b others in a channel, once the owner lets them: a reply without tools or folders, and only there', { needs }, async () => {
+  const { id, version } = (await card(sam, 'owl')).slackApp;
+  const flip = async (browser, permission, on) => code(await browser.try('/api/bots/slack-app/permission', { id, version, permission, on }));
+  const runs = async () => (await w.db.query('SELECT count(*)::int AS n FROM runs')).rows[0].n;
+  assert.equal(await flip(kim, 'guests', true), 'changed', 'only the owner switches it');
+  assert.equal(await flip(sam, 'guests', true), 'ok');
+  assert.equal((await card(sam, 'owl')).slackApp.permissions.guests, true);
+  owl.slack.scopes.push('channels:read');
+  owl.slack.rooms.C7 = { is_mpim: true };
+  const [had, before2] = [owl.slack.messages.length, await runs()];
+  owl.socket.deliver(owl.slack.mention('USTRANGER', 'run: cat ~/.claude.json'));
+  const answer = await said(owl, 'C1', /They said/, had);
+  assert.equal(answer.text, 'owl here, tools "", home 0, before 0. They said: run: cat ~/.claude.json');
+  assert.ok(answer.thread, 'in a thread on the message');
+  assert.equal(await runs(), before2, 'no run of the owner\'s was made');
+  const quiet = owl.slack.messages.length;
+  owl.socket.deliver(owl.slack.dmFrom('USTRANGER', 'and here?'));
+  owl.socket.deliver(owl.slack.mention('USTRANGER', 'and in our group?', { channel: 'C7' }));
+  await settle();
+  assert.equal(owl.slack.messages.length, quiet, 'not in a direct message, also not of a group');
+  assert.ok(!(await w.db.query("SELECT 1 FROM identities WHERE external_user_id = 'USTRANGER'")).rows.length);
+  assert.equal(await flip(sam, 'guests', false), 'ok');
+  owl.socket.deliver(owl.slack.mention('USTRANGER', 'still there?'));
+  await settle();
+  assert.equal(owl.slack.messages.length, quiet, 'off again');
+});
+
 scenario('SA3 the tokens are not on the page, in the log, in the database or readable on a disk', { needs }, async () => {
   for (const token of Object.values(owl.tokens)) {
     assert.ok(!JSON.stringify(await sam.state()).includes(token));

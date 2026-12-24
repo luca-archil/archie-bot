@@ -1,7 +1,7 @@
 // Bots with their own Slack app: one live connection each (Socket Mode), started and stopped as tokens are added, changed or removed,
-// without restarting the gateway. Like own-apps.js for Discord, with less to do: only the owner is heard, Slack lets nobody set an app's
+// without restarting the gateway. Like own-apps.js for Discord, with less to do: Slack lets nobody set an app's
 // name or picture, and a connection has nothing to resume. Each app's surface is put in `surfaces` under slack:<app id>.
-import { dbError } from '@archie/db';
+import { dbError, GUEST_LIMITS } from '@archie/db';
 import { createSlack, ownTokenName, unpackTokens } from '@archie/slack';
 import { appChannels, appFence } from '@archie/web';
 import { listener } from './server.js';
@@ -32,6 +32,18 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
   const ownerThere = async (row) => (await db.query("SELECT external_user_id FROM identities WHERE user_id = $1 AND surface = 'slack' AND workspace_id = $2 ORDER BY created_at", [row.user_id, row.team_id])).rows.map((r) => r.external_user_id);
   const isOwner = async (row, externalUserId) => (await ownerThere(row)).includes(externalUserId);
 
+  /** Read each time: switched off means from the next message on. Which time it is on for, or null when it is off (as in own-apps.js). */
+  const guestsRev = async (row) => (await db.query("SELECT guests_rev FROM bot_slack_apps WHERE bot_id = $1 AND version = $2 AND status = 'ok' AND channels AND guests", [row.bot_id, row.version])).rows[0]?.guests_rev ?? null;
+  /**
+   * Somebody else, where they mentioned the bot in a channel and its owner lets others talk to it. As in own-apps.js: it never reaches the router,
+   * the database takes it in (packages/db/src/guests.js) or doesn't, and nobody is told which.
+   */
+  async function hearGuest(row, m) {
+    if (!m.guest || m.private || !m.text) return;
+    const to = { surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, via: m.via };
+    await db.query('SELECT slack_guest_admit($1, $2, $3, $4, $5, $6, $7)', [row.bot_id, row.version, m.guest.rev, m.dedupeKey, m.externalUserId, JSON.stringify(to), m.text.slice(0, GUEST_LIMITS.text)]);
+  }
+
   /** A token stopped working. The bot's card on the page says so; nobody is written to. */
   async function broken(row) {
     await db.query('SELECT slack_app_mark_broken($1, $2) AS user_id', [row.bot_id, row.version]);
@@ -45,11 +57,16 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
     if (surfaces[`slack:${one.appId}`] === one.surface) delete surfaces[`slack:${one.appId}`];
     await one.stop().catch(() => {});
   }
-  /** Only the owner is heard. Anybody else is dropped with no answer at all, and so is anything for an installation that is over. */
+  /** The owner is heard, and others where the owner allows it. Anybody else is dropped with no answer at all, and so is anything for an installation that is over. */
   const gate = (row, entry) => async (m) => {
     if (running.get(row.bot_id) !== entry || m.gen !== row.version || m.botId !== row.bot_id) return null;
     try { await entry.fence(); } catch (err) { if (err.fenced) return null; throw err; } // not known: Slack sends it again
-    return await isOwner(row, m.externalUserId) ? hear(m) : null;
+    // Let in as somebody else, it is never heard as the owner, and the other way round: who they are may have changed in between.
+    const owner = await isOwner(row, m.externalUserId);
+    if (owner !== !m.guest) return null;
+    if (owner) return hear(m);
+    await hearGuest(row, m); // not taken in because the database is away: Slack sends it again
+    return null;
   };
   async function open(row) {
     if (running.size >= MAX_APPS) { log('too many slack apps', {}); return; }
@@ -62,7 +79,11 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 1
     running.set(row.bot_id, entry);
     const surface = make({
       appId: row.app_id, teamId: row.team_id, ...tokens, log, fetch,
-      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: (externalUserId) => isOwner(row, externalUserId), channels: appChannels(db, { botId: row.bot_id, gen: row.version }) },
+      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence, hears: async (externalUserId) => {
+        if (await isOwner(row, externalUserId)) return 'owner';
+        const rev = await guestsRev(row);
+        return rev !== null && { rev };
+      }, channels: appChannels(db, { botId: row.bot_id, gen: row.version }) },
       // A close of an older connection must not touch the new one. Fenced: it was changed or removed here, not by Slack; the next look closes it.
       live: { ...live, onHopeless: (why) => { if (why !== 'fenced' && running.get(row.bot_id) === entry) broken(row).catch((err) => log('could not mark it broken', dbError(err))); } },
     });

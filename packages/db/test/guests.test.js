@@ -124,3 +124,60 @@ test('the gateway and the web have no right on the messages, and only their own 
   await db.query('DELETE FROM users WHERE id = $1', [w.userId]);
   assert.equal((await w.kept()).length, 0);
 });
+
+/** The same owner's bot with a Slack app too. */
+async function onSlack(w) {
+  n += 1;
+  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, 'T1', 'UBOT', 'App', 1)", [w.botId, w.userId, `A${n}`]);
+  const web = asService(db, 'web');
+  const app = async () => (await db.query('SELECT * FROM bot_slack_apps WHERE bot_id = $1', [w.botId])).rows[0];
+  return {
+    app,
+    flip: async (what, on, { user = w.userId, gen = 1 } = {}) => (await web.query(`SELECT slack_app_${what}($1, $2, $3, $4) AS n`, [user, w.botId, gen, on])).rows[0].n,
+    say: async ({ gen = 1, guest = 'U9', rev } = {}) => (await w.gateway.query('SELECT slack_guest_admit($1, $2, $3, $4, $5, $6, $7) AS ok', [w.botId, gen, rev ?? (await app()).guests_rev, randomUUID(), guest, JSON.stringify({ via: 'slack:A' }), 'hi'])).rows[0].ok,
+  };
+}
+
+test('Slack: off unless the owner switched it on, and only while the bot answers in channels at all', async () => {
+  const w = await world({ on: false });
+  const s = await onSlack(w);
+  const state = async () => { const a = await s.app(); return [a.channels, a.guests, a.guests_rev]; };
+  assert.equal(await s.say(), false);
+  assert.equal(await s.flip('guests', true), 0, 'not without channels');
+  await s.flip('channels', true);
+  assert.equal(await s.say(), false, 'channels alone let nobody else in');
+  const other = await world();
+  assert.equal(await s.flip('guests', true, { user: other.userId }), 0);
+  assert.equal(await s.flip('guests', true, { gen: 2 }), 0);
+  assert.equal(await s.flip('guests', true), 1);
+  assert.deepEqual(await state(), [true, true, 1]);
+  assert.equal(await s.say(), true);
+  assert.equal(await s.say({ gen: 2 }), false);
+  assert.equal(await w.say(), false, 'the switch of its Discord app is another one');
+  await s.flip('channels', false);
+  assert.deepEqual(await state(), [false, false, 2]);
+  await s.flip('channels', true);
+  assert.deepEqual(await state(), [true, false, 2], 'channels on again doesn\'t let others in again');
+  await s.flip('guests', true);
+  assert.equal(await s.say({ rev: 1 }), false, 'let in before it was switched off');
+  await db.query("UPDATE bot_slack_apps SET app_id = app_id || 'X' WHERE bot_id = $1", [w.botId]);
+  assert.deepEqual(await state(), [false, false, 4], 'another app');
+  await s.flip('channels', true);
+  await s.flip('guests', true);
+  await db.query('SELECT slack_bot_unlink($1, $2)', [w.userId, w.botId]);
+  assert.deepEqual((await state()).slice(0, 2), [false, false], 'unlinked');
+  for (const as of ['gateway', 'worker']) await assert.rejects(asService(db, as).query('SELECT slack_app_guests($1, $2, 1, true)', [w.userId, w.botId]), { code: '42501' });
+  for (const as of ['web', 'worker']) await assert.rejects(asService(db, as).query("SELECT slack_guest_admit($1, 1, 1, 'k', 'U9', '{}', 'hi')", [w.botId]), { code: '42501' });
+});
+
+test('Slack and Discord count together', async () => {
+  const w = await world();
+  const s = await onSlack(w);
+  await s.flip('channels', true);
+  await s.flip('guests', true);
+  for (let i = 0; i < GUEST_LIMITS.waiting; i++) assert.equal(await (i % 2 ? s.say({ guest: `U${i}` }) : w.say({ guest: `g${i}` })), true);
+  assert.deepEqual([await s.say(), await w.say({ guest: 'g9' })], [false, false], 'enough are waiting');
+  await db.query("UPDATE guest_messages SET status = 'done' WHERE user_id = $1", [w.userId]);
+  for (let i = GUEST_LIMITS.waiting; i < GUEST_LIMITS.perBotHour; i++) { assert.equal(await s.say({ guest: `V${i}` }), true); await w.done(); }
+  assert.deepEqual([await s.say(), await w.say({ guest: 'g9' })], [false, false], 'enough for this bot this hour');
+});
