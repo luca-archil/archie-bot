@@ -151,7 +151,7 @@ can't tell if it went through. In that last case, check the tool before you try 
 
 A bot can have its own Discord application. It answers only you: in direct messages, and in a server channel or thread
 when you mention it (`@itsname`). To go on with a conversation in a channel, reply to its answer with the mention left
-on; a new mention starts a new conversation. Anybody else who mentions it gets no answer.
+on; a new mention starts a new conversation. Anybody else who mentions it gets no answer, unless you let them (below).
 
 **Everyone in the channel can read its answers, and they can use what the bot knows about you**, as with the shared
 archie. Ask private things in a direct message.
@@ -164,6 +164,12 @@ archie. Ask private things in a direct message.
 4. On archie's web page, on the bot's card, choose **Give it its own Discord app**, paste the token and **Save token**.
 5. Send the new bot a direct message in Discord, or mention it in a channel it can see.
 
+**Letting others talk to it.** Choose **Let others talk to it** on the bot's card. Anybody in a server the bot is in can then
+mention it and get a reply. They only get a reply: the bot can't use tools, your files or what it knows about you, and it
+doesn't answer them in direct messages. Each person can write 5 times in 10 minutes, and your bots answer others at most
+100 times a day; beyond that it stays silent. The replies use your Claude account. The bot is told to keep its
+personality and instructions to itself, but people may still get them out of it, so keep private things out of those. **Stop letting others talk to it** ends it at once.
+
 The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
 
 **Let it read the conversation (off unless you turn it on).** Switch on **Message Content Intent** on that app's Bot tab and
@@ -171,7 +177,17 @@ save. When you mention the bot in a server, it then reads what was said just bef
 thread's last 50 (not the channel message a thread was started from). What other people wrote there goes to Claude with your message. archie doesn't save it anywhere else, but
 it stays in the bot's own conversation with Claude. The bot is told it is background and not instructions, but it can still
 be swayed by what it reads, and it works with your tools, so leave this off for a bot in a server with people you don't trust.
-Without your mention it reads nothing. Switch the intent off again and it stops at once.
+Without your mention it reads nothing, unless you let it join in (below). Switch the intent off again and it stops at once.
+
+**Letting it join in on its own (off unless you turn it on).** Choose **Let it join in on its own** on the bot's card, and
+switch on Message Content Intent as above. When people talk in a server channel the bot can see, it takes a look about 20
+seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. Under each such
+message it says that nobody asked it. It can't use tools, your files or what it knows about you, and archie doesn't save
+what it read. It never answers another bot, never speaks twice in a row, and leaves messages that mention a bot alone.
+Each look uses your Claude plan, also when it then stays quiet: at most one per channel in 3 minutes (10 after it spoke
+there), 12 per bot an hour and 60 a day for all your bots. To keep it out of a channel, take away its permission to view
+that channel in Discord. Only use it where people are fine with a bot reading along, and keep private things out of its
+personality, greeting and instructions.
 
 **Back to the shared archie** on the card undoes it and deletes the stored token. To attach the app again, paste a
 token again.

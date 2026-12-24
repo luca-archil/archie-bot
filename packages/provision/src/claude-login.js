@@ -1,5 +1,6 @@
 // Signing a user's sandbox in to Claude, and checking that it works (plan step 5). The login itself is Claude
-// Code's: it runs Anthropic's flow and writes ~/.claude on the home disk. Nothing here reads that folder.
+// Code's: it runs Anthropic's flow and writes ~/.claude on the home disk. Nothing here reads that folder;
+// one thing does, for replies to people who aren't the owner: guest.js.
 import { classify, createStreamState, credentialRejected } from '@archie/runtime-cc';
 import { GUEST } from './names.js';
 

@@ -3,7 +3,8 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import { migrateUp } from '@archie/db';
-import { tokenName } from '@archie/discord';
+import { createDiscord, tokenName } from '@archie/discord';
+import { createFakeDiscord } from '../../../packages/discord/src/fake-discord.js';
 import { manageOwnApps } from '../src/own-apps.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
@@ -153,7 +154,7 @@ test('only the owner is heard, in a direct message or a server, and nothing once
   await hear({ ...base, externalUserId: mine, private: false, gen: 0 });
   assert.deepEqual(heardBy.map((x) => [x.externalUserId, x.private]), [[mine, true], [mine, false]]);
   const { hears } = w.made[0].own; // what the app asks before it looks anything up in a server
-  assert.deepEqual([await hears(mine), await hears('x1')], [true, false]);
+  assert.deepEqual([await hears(mine), await hears('x1')], ['owner', false]);
   // Unlinked in the database: the very next message is dropped, with no waiting for a cache to run out.
   await db.query("UPDATE bot_discord_apps SET status = 'disabled' WHERE bot_id = $1", [w.bot.id]);
   await hear({ ...base, externalUserId: mine, private: true });
@@ -205,4 +206,77 @@ test('an owner who may not use archie any more is not told that the app broke', 
     await new Promise((r) => { setTimeout(r, 30); });
     assert.equal(w.dms.length, told ? 1 : 0);
   }
+});
+
+test('others in a server: only with the switch on, never through the router, and never in a direct message', async (t) => {
+  const w = await world();
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]);
+  const routed = [];
+  const m = manageOwnApps({ db: w.db, vault: w.vault, surfaces: w.surfaces, route: async (x) => { routed.push(x); return {}; }, log: (...a) => w.logged.push(a), make: w.make, pollMs: 3_600_000 });
+  t.after(() => m.stop());
+  await m.tick();
+  const [{ hear, own: { hears } }] = w.made;
+  let k = 0;
+  const say = (more) => hear({ botId: w.bot.id, gen: 1, via: `discord:${w.appId}`, surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', react: { channelId: '555', messageId: '556' }, kind: 'message', text: '/archie delete', externalUserId: 'x1', guest: { rev: 1 }, private: false, dedupeKey: `${w.appId}:${k += 1}`, ...more });
+  const kept = async () => (await db.query('SELECT guest, text, reply_to FROM guest_messages WHERE bot_id = $1 ORDER BY created_at', [w.bot.id])).rows;
+  const flip = (on) => db.query('UPDATE bot_discord_apps SET guests = $2 WHERE bot_id = $1', [w.bot.id, on]);
+  await say();
+  assert.deepEqual([await hears('x1'), (await kept()).length], [false, 0], 'off by default');
+  await flip(true);
+  assert.deepEqual([await hears('x1'), await hears(`9${n}`)], [{ rev: 1 }, 'owner']);
+  assert.equal(await say(), null);
+  await say({ private: true });
+  await say({ guest: undefined });
+  await say({ gen: 0 });
+  await say({ text: '' });
+  assert.deepEqual(await kept(), [{ guest: 'x1', text: '/archie delete', reply_to: { surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', react: { channelId: '555', messageId: '556' }, via: `discord:${w.appId}`, botId: w.bot.id, userId: w.user.id, gen: 1 } }]);
+  await db.query('DELETE FROM guest_messages');
+  await say({ threadId: '557', react: { channelId: '557', messageId: '558' } });
+  // Kept as heard, so the real sender knows it for a thread: when that is gone, nothing is said in the channel around it.
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  const sender = createDiscord({ ...fake, publicKey: undefined, own: { botId: w.bot.id, userId: w.user.id, gen: 1, botUserId: '9', fence: async () => {} } });
+  await assert.rejects(sender.reply((await kept())[0].reply_to, 'from the thread'), (err) => err.code === 10003);
+  assert.deepEqual(fake.messages, []);
+  await flip(false);
+  await say();
+  assert.equal((await kept()).length, 1, 'off from the next message on');
+  await flip(true);
+  await say();
+  assert.equal((await kept()).length, 1, 'let in before it was off, and taken in after it is on again: no');
+  await say({ guest: await hears('x1') });
+  assert.equal((await kept()).length, 2);
+  assert.deepEqual([routed, w.logged.map(([what]) => what)], [[], ['discord app connected']]);
+});
+
+test('joining in: off by default, only a place is passed on, not again for a while, and never through the router', async (t) => {
+  const w = await world();
+  await db.query('UPDATE users SET claude_signed_in = true WHERE id = $1', [w.user.id]);
+  const routed = [];
+  let time = Date.now();
+  const m = manageOwnApps({ db: w.db, vault: w.vault, surfaces: w.surfaces, route: async (x) => { routed.push(x); return {}; }, log: (...a) => w.logged.push(a), make: w.make, pollMs: 3_600_000, now: () => time });
+  t.after(() => m.stop());
+  await m.tick();
+  const [{ hear, own: { joins } }] = w.made;
+  const flip = (on) => db.query('UPDATE bot_discord_apps SET joins = $2 WHERE bot_id = $1', [w.bot.id, on]);
+  const looks = async () => (await db.query('SELECT place, reply_to FROM join_looks WHERE bot_id = $1', [w.bot.id])).rows;
+  const said = (more) => hear({ kind: 'overheard', botId: w.bot.id, gen: 1, via: `discord:${w.appId}`, surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', react: { channelId: '555', messageId: '556' }, joins: { rev: 1 }, ...more });
+  assert.equal(joins('555'), null);
+  await said();
+  assert.deepEqual(await looks(), [], 'the database has the last word');
+  await flip(true);
+  await m.tick();
+  assert.deepEqual([joins('555'), joins('555'), joins('777')], [{ rev: 1 }, null, { rev: 1 }]);
+  time += 10_000;
+  assert.deepEqual(joins('555'), { rev: 1 });
+  await said({ gen: 0 });
+  assert.equal(await said(), null);
+  assert.deepEqual(await looks(), [{ place: '555', reply_to: { surface: 'discord', workspaceId: '', channelId: '555', threadId: '556', react: { channelId: '555', messageId: '556' }, via: `discord:${w.appId}`, botId: w.bot.id, userId: w.user.id, gen: 1 } }]);
+  await flip(false);
+  await db.query('DELETE FROM join_looks');
+  await said();
+  assert.deepEqual([await looks(), routed], [[], []], 'off at once, whatever the gateway still thinks');
+  await m.tick();
+  time += 10_000;
+  assert.equal(joins('555'), null);
 });

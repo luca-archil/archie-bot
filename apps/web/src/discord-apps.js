@@ -24,6 +24,12 @@ export function appFence(db, { botId, gen }) {
   };
 }
 
+/** What the owner can let a bot do with other people. Each is off until switched on, and has its own routine that checks whose bot it is. */
+const PERMISSIONS = {
+  guests: 'SELECT discord_app_guests($1, $2, $3, $4) AS n', // others in a server may talk to it: replies only (packages/provision/src/guest.js)
+  joins: 'SELECT discord_app_joins($1, $2, $3, $4) AS n', // it may join in on a conversation there that nobody asked it into (packages/db/src/joins.js)
+};
+
 /**
  * @param {object} o
  * @param {object} o.db
@@ -121,6 +127,16 @@ export function createDiscordApps({ db, vault, attach = true, inspect, reserved 
       const botId = await botOf(userId, botName);
       const { rows: [{ n }] } = await db.query('SELECT discord_app_sync_profile($1, $2, $3) AS n', [userId, botId, !!on]);
       if (!n) throw new Refused('no_such_bot');
+    },
+    /**
+     * The owner switches one of the bot's permissions on or off, for the installation their page showed: botId and version, not the bot's name,
+     * so a page from before the app was replaced says nothing about the new one.
+     */
+    async permit(userId, { id, version }, permission, on) {
+      if (!Object.hasOwn(PERMISSIONS, permission)) throw new Refused('no_such_permission');
+      if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || !Number.isInteger(version) || version < 0 || version > 2 ** 31 - 1) throw new Refused('changed');
+      const { rows: [{ n }] } = await db.query(PERMISSIONS[permission], [userId, id, version, on === true]);
+      if (!n) throw new Refused('changed');
     },
   };
 }

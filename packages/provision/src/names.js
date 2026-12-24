@@ -11,6 +11,9 @@ export const GUEST = Object.freeze({
 /** The unprivileged account `archie-cc-run` runs as inside the sandbox (created by sandbox/Dockerfile). */
 export const RUN_USER = Object.freeze({ name: 'archie', uid: 1001, gid: 1001 });
 
+/** Debian's `nobody`, for an answer to somebody who isn't the owner: it can't open the owner's disks, and no run can look into its processes. */
+export const GUEST_USER = Object.freeze({ uid: 65534, gid: 65534 });
+
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PREFIX_RE = /^[a-z][a-z0-9-]{0,14}$/;
 

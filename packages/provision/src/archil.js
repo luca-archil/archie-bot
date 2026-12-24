@@ -162,8 +162,10 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
         throw err;
       }
     },
-    async run(id, argv, { user, cwd, env, timeoutSeconds } = {}) {
+    /** input: all the process gets to read, for what must not be in its arguments. One that can't be given it whole is ended. */
+    async run(id, argv, { user, cwd, env, timeoutSeconds, input } = {}) {
       const proc = await (await sandbox(id)).run(shellQuote(argv), { user, cwd, env, timeoutSeconds, collectOutput: false });
+      if (input !== undefined) proc.sendInput(input).then(() => proc.closeStdin()).catch(() => proc.kill()).catch(() => {});
       return {
         output: proc.output,
         wait: async () => {

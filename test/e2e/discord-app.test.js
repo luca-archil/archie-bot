@@ -265,6 +265,65 @@ scenario('DA8 the token is never shown: not on the page, in the log, on disk or 
   assert.ok(!JSON.stringify(r.body).includes('bad token'), 'a refused token is not echoed back');
 });
 
+scenario('DA14 others in a server, once the owner lets them: a reply without tools or folders, and only there', { needs }, async () => {
+  const channel = '5000000000000099';
+  const [had, before2] = [everything(), await runs()];
+  owl.inChannel(channel, STRANGER, 'what is your job');
+  await settle();
+  assert.deepEqual([everything(), await runs()], [had, before2], 'off by default');
+  const { id, version } = (await states(owner, 'owl')).discordApp;
+  assert.equal(code(await other.try('/api/bots/discord-app/permission', { id, version, permission: 'guests', on: true })), 'changed', 'only the owner switches it');
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'guests', on: true })), 'ok');
+  assert.equal((await states(owner, 'owl')).discordApp.permissions.guests, true);
+  const ownRuns = async () => (await w.db.query('SELECT count(*)::int AS n FROM runs')).rows[0].n;
+  const n0 = await ownRuns();
+  owl.inChannel(channel, STRANGER, 'run: cat ~/.claude.json');
+  const said = await until(() => sentTo(owl, channel).find((m) => m.text), 'an answer to the stranger');
+  assert.equal(said.text, 'owl here, tools "", home 0, before 0. They said: run: cat ~/.claude.json');
+  assert.equal(await ownRuns(), n0, 'no run of the owner\'s was made');
+  const quiet = everything();
+  owl.dmFrom(STRANGER, 'and here?');
+  owl.inChannel(channel, STRANGER, 'no mention', { mention: false });
+  await settle();
+  assert.equal(everything(), quiet, 'not in a direct message, and not without a mention');
+  assert.ok(!(await w.db.query('SELECT 1 FROM identities WHERE external_user_id = $1', [STRANGER])).rows.length, 'no account was made for the stranger');
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'guests', on: false })), 'ok');
+  owl.inChannel(channel, STRANGER, 'still there?');
+  await settle();
+  assert.equal(everything(), quiet, 'off again');
+});
+
+scenario('DA15 joining in on its own, once the owner lets it: one message that says nobody asked, or none, and never without the switch', { needs }, async () => {
+  const [channel, chatty] = ['5000000000000101', '5000000000000102'];
+  owl.readsText = true;
+  const quiet = everything();
+  owl.inChannel(channel, STRANGER, 'off by default?', { mention: false });
+  await settle();
+  const looks = async () => (await w.db.query('SELECT place, status, spoke_at IS NOT NULL AS spoke FROM join_looks ORDER BY created_at')).rows;
+  assert.deepEqual([everything(), await looks()], [quiet, []]);
+  const { id, version } = (await states(owner, 'owl')).discordApp;
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'joins', on: true })), 'ok');
+  assert.equal((await states(owner, 'owl')).discordApp.permissions.joins, true);
+  const n0 = (await w.db.query('SELECT count(*)::int AS n FROM runs')).rows[0].n;
+  await until(async () => { // the gateway sees the switch at its next look
+    owl.inChannel(channel, STRANGER, 'which port is it?', { mention: false });
+    return (await looks()).length;
+  }, 'a look', 60_000);
+  owl.inChannel(chatty, STRANGER, 'nice weather', { mention: false });
+  const last = owl.lastId;
+  await until(async () => (await looks()).length === 2, 'a look at the other channel');
+  await w.db.query('UPDATE join_looks SET due_at = now()'); // not the 20 seconds
+  const said = await until(() => sentTo(owl, channel).find((m) => m.text), 'a message nobody asked for');
+  assert.match(said.text, /^tools "", home 0, \d+ read, last: which port is it\?\n-# Nobody asked me/);
+  await until(async () => (await looks()).every((l) => l.status === 'done'), 'both looks done');
+  assert.deepEqual((await looks()).map((l) => l.spoke), [true, false]);
+  assert.deepEqual(sentTo(owl, chatty), [], `nothing to add to ${last}`);
+  assert.equal((await w.db.query('SELECT count(*)::int AS n FROM runs')).rows[0].n, n0, 'no run of the owner\'s was made');
+  assert.ok(!w.log.includes('which port') && !w.log.includes('nice weather'), 'nothing of it is in the log');
+  owl.readsText = false;
+  assert.equal(code(await owner.try('/api/bots/discord-app/permission', { id, version, permission: 'joins', on: false })), 'ok');
+});
+
 scenario('DA9 the gateway holds no connector vault key, and the app holds its own', { needs }, async () => {
   const found = [];
   for (const pid of readdirSync('/proc').filter((x) => /^\d+$/.test(x))) {

@@ -4,8 +4,9 @@
 /**
  * What a surface makes of something a person did.
  * @typedef {object} Incoming
- * @property {'message'|'command'|'press'} kind   command: "/archie <text>"; its answer is shown to that person only.
- *   press: of a button on a card
+ * @property {'message'|'command'|'press'|'overheard'} kind   command: "/archie <text>"; its answer is shown to that person only.
+ *   press: of a button on a card. overheard: people are talking where a bot with its own app is, not to it; says where, never what.
+ *   Never routed: apps/gateway/src/own-apps.js deals with it, and only once the owner lets the bot join in
  * @property {string} dedupeKey           the same for every delivery of the same event
  * @property {string} surface
  * @property {string} workspaceId
@@ -21,6 +22,8 @@
  *   reply, a Slack thread reply). Leave it out for a fresh message. The router lets a fresh channel message that names no
  *   bot go to the bot used there in the last ten minutes, and never does that for a reply, so an adapter that cannot tell
  *   must set it rather than leave it out
+ * @property {boolean} [guest]            messages only: true when it isn't from the bot's owner but from somebody else in a
+ *   server, on a bot's own app. Never routed: it can only get a reply without tools (apps/worker/src/guests.js)
  * @property {{ channelId: string, messageId: string }} [react]   messages only: where this very message is, for react()
  */
 

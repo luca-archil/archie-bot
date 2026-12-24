@@ -289,3 +289,120 @@ test('own app: nothing is read for a direct message or a place that doesn\'t add
   await assert.rejects(late.d.recent(late.at('50')), /fenced/, 'unlinked while Discord answered');
   await assert.rejects(late.d.current(), /fenced/, 'and asked again before Claude is given it');
 });
+
+test('own app in a server: others are heard only as guests, when they mention it; bots, webhooks and people it does not hear are not', async (t) => {
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  const heard = [];
+  const hears = async (id) => ({ 1: 'owner', 2: { rev: 3 } })[id] ?? false;
+  const d = createDiscord({ ...fake, publicKey: undefined, own: own({ hears }), live: { waitMs: 5, tickMs: 20 } });
+  const stop = d.listen(async (m) => { heard.push(m); });
+  t.after(() => stop());
+  await until(fake.connected, 'connected');
+  fake.mention('3', 'nobody');
+  fake.chat('2', 'no mention');
+  fake.mention('2', 'a bot', { author: { id: '2', bot: true } });
+  fake.mention('2', 'a webhook', { webhook_id: '9' });
+  fake.mention('2', 'from a guest');
+  fake.mention('1', 'from the owner');
+  await until(() => heard.length === 2, 'both');
+  assert.deepEqual(heard.map((m) => [m.externalUserId, m.guest, m.private]), [['2', { rev: 3 }, false], ['1', undefined, false]]);
+});
+
+test('own app: what is asked last is asked after the fence and before every request, retries too; and one message is one message', async () => {
+  const order = [];
+  const answers = [[429, { retry_after: 0, global: false }], [404, { code: 10003 }], [200, { id: '9' }]];
+  let sent;
+  const fetch = async (url, init) => { order.push('sent'); sent = JSON.parse(init.body); const [status, json] = answers.shift(); return new Response(JSON.stringify(json), { status }); };
+  const d = createDiscord({ appId: '321', botToken: 'x', fetch, own: own({ fence: async () => { order.push('fence'); } }) });
+  const to = { channelId: '300', threadId: '55', react: { channelId: '300', messageId: '55' } };
+  await d.reply(to, '[a](b) '.repeat(285), { last: async () => { order.push('last'); }, single: true });
+  assert.deepEqual(order, ['fence', 'last', 'sent', 'fence', 'last', 'sent', 'fence', 'last', 'sent']);
+  assert.ok(sent.content.length <= 2000 && sent.content.endsWith('…'), String(sent.content.length));
+  order.length = 0;
+  await assert.rejects(d.reply(to, 'x', { last: async () => { throw new Error('switched off'); } }), /switched off/);
+  assert.deepEqual(order, ['fence'], 'nothing was sent');
+  order.length = 0;
+  await assert.rejects(d.working(to, { last: async () => { throw new Error('switched off'); } }), /switched off/);
+  assert.deepEqual(order, ['fence'], 'typing neither');
+});
+
+test('own app: people talking without mentioning it is only a place, only when the owner lets it join in, and never a bot or words to one', async (t) => {
+  const fake = await createFakeDiscord({ appId: '321' }).start();
+  t.after(() => fake.stop());
+  fake.channels.set('301', { id: '301', type: 11, parent_id: '300' });
+  const heard = [];
+  const asked = [];
+  let on = false;
+  const d = createDiscord({ ...fake, publicKey: undefined, own: own({ hears: async () => 'owner', joins: (place) => { asked.push(place); return on && { rev: 2 }; } }), live: { waitMs: 5, tickMs: 20 } });
+  const stop = d.listen(async (m) => { heard.push(m); });
+  t.after(() => stop());
+  await until(fake.connected, 'connected');
+  fake.chat('2', 'off');
+  await until(() => asked.length === 1, 'asked');
+  on = true;
+  fake.chat('2', 'a bot', { author: { id: '2', bot: true } });
+  fake.chat('2', 'a webhook', { webhook_id: '9' });
+  fake.chat('2', 'to another bot', { mentions: [{ id: '55', bot: true }] });
+  fake.chat('2', 'joined', { type: 7 });
+  const m = fake.chat('2', 'secret words');
+  fake.chat('1', 'in a thread', { channel_id: '301' });
+  await until(() => heard.length === 2, 'both');
+  assert.deepEqual(asked, ['300', '300', '301']);
+  assert.deepEqual(heard[0], { kind: 'overheard', surface: 'discord', workspaceId: '', botId: BOT, userId: OWNER, gen: 1, via: 'discord:321', joins: { rev: 2 }, channelId: '300', threadId: m.id, react: { channelId: '300', messageId: m.id } });
+  assert.deepEqual([heard[1].channelId, heard[1].threadId], ['300', '301']);
+  assert.ok([...fake.sessions.values()].every((s) => !(s.intents & (1 << 15))), 'nor does it ask Discord for the words');
+});
+
+test('own app: listening in gives the last messages when a person spoke last, with Message Content on', async () => {
+  const { fake, d, at } = reader();
+  const place = at('50');
+  const chat = [said(10, '2', 'which port?'), said(11, '200', 'my answer', { author: { id: '200', bot: true } }), said(12, '9', 'beep', { author: { id: '9', username: 'Hook', bot: true } }), said(13, '3', ''), said(60, '2', 'thanks <@3>, and the @host?', { mentions: [{ id: '3', username: 'kim' }] })];
+  fake.history.set('300', chat);
+  const got = await d.listenIn(place);
+  assert.deepEqual(got.chat, [{ from: 'user2', text: 'which port?' }, { you: true, text: 'my answer' }, { bot: 'Hook', text: 'beep' }, { from: 'user2', text: 'thanks @kim, and the @host?' }]);
+  assert.deepEqual([got.to.channelId, got.to.threadId, got.to.react], ['300', '60', { channelId: '300', messageId: '60' }], 'it answers what was said last');
+  await got.ready();
+  fake.history.set('300', [...chat, said(61, '4', 'one more')]);
+  await got.ready();
+  for (const m of [said(62, '9', 'beep', { author: { id: '9', bot: true } }), said(62, '200', 'mine', { author: { id: '200', bot: true } })]) {
+    fake.history.set('300', [...chat, m, said(63, '4', 'ok')]);
+    await assert.rejects(got.ready(), /nothing to join in on/, 'a bot has spoken since');
+  }
+  fake.history.set('300', []);
+  await assert.rejects(got.ready(), { refused: true }, 'Discord gives an empty list to an app that may not read the history');
+  fake.history.set('300', chat);
+  fake.channels.delete('300');
+  await assert.rejects(got.ready(), { refused: true }, 'no access to that channel any more');
+  fake.channels.set('300', { id: '300', type: 0 });
+  await got.ready();
+  fake.flags = 0;
+  await assert.rejects(got.ready(), /Message Content is off/);
+  fake.flags = 1 << 19;
+  const last = async (m) => { fake.history.set('300', [...chat, m]); return d.listenIn(place); };
+  assert.equal(await last(said(61, '200', 'mine', { author: { id: '200', bot: true } })), null, 'never twice in a row');
+  assert.equal(await last(said(61, '9', 'beep', { author: { id: '9', bot: true } })), null, 'never a bot');
+  assert.equal(await last(said(61, '9', 'beep', { webhook_id: '9' })), null);
+  assert.equal(await last(said(61, '2', 'hey <@200>', { mentions: [{ id: '200' }] })), null, 'a mention is answered as one');
+  assert.equal(await last(said(61, '2', 'hey <@9>', { mentions: [{ id: '9', bot: true }] })), null, 'nor a question to another bot');
+  assert.equal(await last(said(61, '2', '')), null, 'only a picture');
+  assert.ok(await last({ ...said(61, '2', ''), type: 7 }), 'a notice is not a message');
+  fake.history.set('301', [said(70, '2', 'here')]);
+  fake.channels.set('301', { id: '301', type: 11, parent_id: '300' });
+  assert.equal((await d.listenIn(at('50', { threadId: '301', react: { channelId: '301', messageId: '50' } }))).to.threadId, '301', 'a thread stays the thread');
+  assert.equal(await d.listenIn(at('50', { react: { channelId: '999', messageId: '50' } })), null);
+  fake.flags = 0;
+  fake.calls.length = 0;
+  assert.equal(await d.listenIn(place), null);
+  assert.ok(!fake.calls.some(([, path]) => path.includes('/messages')), 'nothing is read with Message Content off');
+});
+
+test('own app: a line in small letters under a reply always fits, and pings nobody', async () => {
+  const { fake, d, at } = reader();
+  for (const text of ['hi @everyone', 'x'.repeat(3000), '](' .repeat(900)]) {
+    await d.reply(at('50'), text, { small: 'Nobody asked me.' });
+    const m = fake.messages.at(-1);
+    assert.ok(m.text.length <= 2000 && m.text.endsWith('\n-# Nobody asked me.'), text.slice(0, 5));
+    assert.deepEqual(m.pings, { parse: [] });
+  }
+});
