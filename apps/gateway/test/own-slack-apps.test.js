@@ -1,5 +1,5 @@
 // Bots with their own Slack app, with the real adapter on a fake Slack: connections follow the table, only the owner is heard, and tokens
-// that stopped working are marked and told once.
+// that stopped working are marked.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { migrateUp } from '@archie/db';
@@ -8,13 +8,14 @@ import { createFakeSlack } from '@archie/slack/fake';
 import { createFakeSocket } from '@archie/slack/fake-socket';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 import { manageOwnSlackApps } from '../src/own-slack-apps.js';
+import { createRouter } from '../src/router.js';
 
 let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 const until = async (ok, what) => { for (let i = 0; i < 300; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail(`never: ${what}`); };
 let n = 0;
-async function world(t) {
+async function world(t, { routed = false } = {}) {
   n += 1;
   await db.query('DELETE FROM bot_slack_apps');
   const slack = createFakeSlack({ appId: `AOWN${n}`, teamId: 'T1' });
@@ -33,9 +34,9 @@ async function world(t) {
     return k === ownTokenName({ userId: user.id, botId: bot.id, appId: slack.appId, gen: w.gen }) ? packTokens({ botToken: slack.botToken, appToken: socket.appToken }) : null;
   } };
   w.now = Date.now();
-  w.m = manageOwnSlackApps({ db: asService(db, 'gateway'), vault: w.vault, surfaces: w.surfaces, route: async (m) => { w.heard.push(m); return {}; }, log: (...a) => w.logged.push(a),
-    pollMs: 3_600_000, allowed: () => true, now: () => w.now, fetch: socket.fetch, live: { trusted: socket.trusted, waitMs: 5 } });
-  w.status = async () => (await db.query('SELECT status, told FROM bot_slack_apps WHERE bot_id = $1', [bot.id])).rows[0];
+  w.m = manageOwnSlackApps({ db: asService(db, 'gateway'), vault: w.vault, surfaces: w.surfaces, route: routed ? createRouter({ db, surfaces: w.surfaces, allowed: () => true, botsOn: true, origin: 'https://archie.example', log: () => {} }) : async (m) => { w.heard.push(m); return {}; }, log: (...a) => w.logged.push(a),
+    pollMs: 3_600_000, now: () => w.now, fetch: socket.fetch, live: { trusted: socket.trusted, waitMs: 5 } });
+  w.status = async () => (await db.query('SELECT status FROM bot_slack_apps WHERE bot_id = $1', [bot.id])).rows[0];
   t.after(async () => { await w.m.stop(); await socket.stop(); });
   return w;
 }
@@ -60,6 +61,19 @@ test('own Slack app: connected once, hears only its owner, and closes when it is
   assert.equal(w.dms.length, 0);
 });
 
+test('own Slack app: an owner who has to sign in gets the link in their own messages with that bot, from a message there or in a channel', async (t) => {
+  const w = await world(t, { routed: true });
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  const links = () => w.slack.messages.filter((m) => /https:\/\/archie\.example\//.test(m.text));
+  w.socket.deliver(w.slack.dmFrom(w.me, 'hello'));
+  await until(() => links().length === 1, 'the first link');
+  w.socket.deliver(w.slack.mention(w.me, 'hello'));
+  await until(() => links().length === 2, 'the second link');
+  assert.ok(links().every((m) => m.channel.startsWith('D')), 'never in the channel');
+  assert.equal(w.dms.length, 0, 'not through the shared archie');
+});
+
 test('own Slack app: new tokens replace the connection', async (t) => {
   const w = await world(t);
   await w.m.tick();
@@ -73,16 +87,13 @@ test('own Slack app: new tokens replace the connection', async (t) => {
   assert.equal((await w.status()).status, 'ok');
 });
 
-test('own Slack app: tokens Slack refuses are marked and the owner is told once', async (t) => {
+test('own Slack app: tokens Slack refuses are marked, and nobody is written to', async (t) => {
   const w = await world(t);
   w.socket.errors['auth.test'] = 'token_revoked';
   await w.m.tick();
-  await until(() => w.dms.length, 'told');
-  assert.deepEqual(await w.status(), { status: 'broken', told: true });
-  assert.deepEqual(w.dms.map(([team, id]) => [team, id]), [['T1', w.me]]);
-  assert.match(w.dms[0][2], /Slack app of your bot notes stopped working/);
+  await until(async () => (await w.status()).status === 'broken', 'broken');
   await w.m.tick();
-  assert.equal(w.dms.length, 1);
+  assert.deepEqual([w.dms.length, w.slack.messages.length], [0, 0]);
   assert.equal(w.surfaces[w.via], undefined);
 });
 

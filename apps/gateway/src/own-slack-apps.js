@@ -10,8 +10,6 @@ const WAIT_MS = 5_000; // before an app whose token copy is not there yet is tri
 const BACKOFF_MS = [5_000, 30_000, 120_000, 600_000]; // before an app that would not start is tried again
 const MAX_APPS = 200; // at most this many connections from one gateway
 
-const BROKEN_TEXT = (name) => `The Slack app of your bot ${name} stopped working: Slack no longer accepts its tokens. Open the bot's page on archie web and paste new ones. Until then it can't hear you.`;
-
 /**
  * @param {object} o
  * @param {object} o.db
@@ -19,11 +17,10 @@ const BROKEN_TEXT = (name) => `The Slack app of your bot ${name} stopped working
  * @param {Record<string, object>} o.surfaces   shared with the router: apps are added and removed here
  * @param {(incoming: object) => Promise<object>} o.route
  * @param {(event: string, fields?: object) => void} o.log
- * @param {(who: object) => Promise<boolean>|boolean} [o.allowed]
  * @param {typeof createSlack} [o.make]
  * @returns {{ tick: () => Promise<void>, stop: () => Promise<void> }}   tick: look now; stop: close everything and stop looking
  */
-export function manageOwnSlackApps({ db, vault, surfaces, route, log, allowed = () => false, pollMs = 15_000, make = createSlack, now = Date.now, fetch, live = {} }) {
+export function manageOwnSlackApps({ db, vault, surfaces, route, log, pollMs = 15_000, make = createSlack, now = Date.now, fetch, live = {} }) {
   const running = new Map(); // bot id -> { version, appId, fence, surface, stop }
   const failed = new Map(); // bot id -> { n, at }: apps that would not start, so they are not tried at every look
   const hear = listener(route, log);
@@ -35,22 +32,11 @@ export function manageOwnSlackApps({ db, vault, surfaces, route, log, allowed = 
   const ownerThere = async (row) => (await db.query("SELECT external_user_id FROM identities WHERE user_id = $1 AND surface = 'slack' AND workspace_id = $2 ORDER BY created_at", [row.user_id, row.team_id])).rows.map((r) => r.external_user_id);
   const isOwner = async (row, externalUserId) => (await ownerThere(row)).includes(externalUserId);
 
-  async function tellOwner(row) {
-    const [who] = await ownerThere(row);
-    if (!who || !surfaces.slack) return;
-    const to = { surface: 'slack', workspaceId: row.team_id, externalUserId: who };
-    const check = async () => { if (!await allowed(to)) throw new Error('not invited'); };
-    await check();
-    await surfaces.slack.dm(to, BROKEN_TEXT(row.name), { check });
-  }
-  /** A token stopped working. Said on the page, and once by direct message from the shared archie. */
+  /** A token stopped working. The bot's card on the page says so; nobody is written to. */
   async function broken(row) {
-    const { rows } = await db.query('SELECT slack_app_mark_broken($1, $2) AS user_id', [row.bot_id, row.version]);
+    await db.query('SELECT slack_app_mark_broken($1, $2) AS user_id', [row.bot_id, row.version]);
     log('slack app tokens no longer work', { bot: row.bot_id });
     if (running.get(row.bot_id)?.version === row.version) await close(row.bot_id);
-    if (!rows.length) return;
-    const told = await db.query('SELECT slack_app_mark_told($1, $2) AS user_id', [row.bot_id, row.version]);
-    if (told.rows.length) await tellOwner(row).catch((err) => log('could not tell the owner', dbError(err)));
   }
   async function close(botId) {
     const one = running.get(botId);

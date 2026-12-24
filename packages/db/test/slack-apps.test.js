@@ -76,11 +76,10 @@ test('own Slack app: only the owner\'s bot, only a workspace they are linked in,
   assert.equal(await app(other), undefined);
 });
 
-test('own Slack app: broken and told count once, and only for the installation that is there', async (t) => {
+test('own Slack app: broken counts once, and only for the installation that is there', async (t) => {
   const { db, me, reserve, attach } = await start(t);
   const { gen } = await reserve(me);
   await attach(me, gen);
   const call = async (name, g) => (await db.query(`SELECT * FROM ${name}($1, $2)`, [me.bot, g])).rows.length;
   assert.deepEqual([await call('slack_app_mark_broken', gen - 1), await call('slack_app_mark_broken', gen), await call('slack_app_mark_broken', gen)], [0, 1, 0]);
-  assert.deepEqual([await call('slack_app_mark_told', gen), await call('slack_app_mark_told', gen)], [1, 0]);
 });

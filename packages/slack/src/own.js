@@ -2,12 +2,17 @@
 // in Slack; archie never holds anything that could make or change one.
 import { greeting, hopeless } from './live.js';
 
-/** All an own app asks for. The two history ones are for what was said before a mention in a channel it was added to. */
-export const OWN_SCOPES = Object.freeze(['app_mentions:read', 'channels:history', 'chat:write', 'chat:write.customize', 'groups:history', 'im:history', 'im:write', 'reactions:write', 'users:read']);
-export const OWN_EVENTS = Object.freeze(['app_mention', 'app_uninstalled', 'message.im', 'tokens_revoked']);
+/**
+ * All an own app needs: it is for direct messages. Hearing a mention in a channel is CHANNELS, only when its owner asks for that. channels:history and groups:history are left out on purpose: they are the switch for reading what others said
+ * before a mention, off until the bot's owner adds them to the app in Slack.
+ */
+export const OWN_SCOPES = Object.freeze(['chat:write', 'chat:write.customize', 'im:history', 'im:write', 'reactions:write', 'users:read']);
+export const OWN_EVENTS = Object.freeze(['app_uninstalled', 'message.im', 'tokens_revoked']);
+
+const CHANNELS = Object.freeze({ scope: 'app_mentions:read', event: 'app_mention' });
 
 /** The app as Slack is asked to make it. It hears through a connection archie opens (Socket Mode), so it holds no address. */
-export function ownManifest({ name }) {
+export function ownManifest({ name, channels = false }) {
   const shown = String(name ?? '').replace(/\s+/g, ' ').trim();
   if (!shown) throw new TypeError('an app needs a name');
   const cut = (n) => [...shown].slice(0, n).join('').trim();
@@ -17,9 +22,9 @@ export function ownManifest({ name }) {
       app_home: { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false },
       bot_user: { display_name: cut(80), always_online: true },
     },
-    oauth_config: { scopes: { bot: [...OWN_SCOPES] } },
+    oauth_config: { scopes: { bot: [...OWN_SCOPES, ...(channels ? [CHANNELS.scope] : [])] } },
     settings: {
-      event_subscriptions: { bot_events: [...OWN_EVENTS] },
+      event_subscriptions: { bot_events: [...OWN_EVENTS, ...(channels ? [CHANNELS.event] : [])] },
       interactivity: { is_enabled: false },
       org_deploy_enabled: false,
       socket_mode_enabled: true,

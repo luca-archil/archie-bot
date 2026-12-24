@@ -36,7 +36,7 @@ export const setup = {
   // The bot's own Slack app: a filled-in link to make it, then its two tokens. Only the app's name comes back.
   'POST /api/bots/slack-app/link': async (user, { bot }, { slackApps }) => {
     if (!slackApps) throw new Refused('slack_off');
-    return { ok: true, url: await slackApps.link(user.id, bot) };
+    return { ok: true, ...await slackApps.link(user.id, bot) };
   },
   'POST /api/bots/slack-app': async (user, { bot, botToken, appToken }, { slackApps, claim }) => {
     if (!slackApps) throw new Refused('slack_off');

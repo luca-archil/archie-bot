@@ -41,8 +41,8 @@ const CONVERSATION = /^[CDG][A-Z0-9]+$/;
  * message with are those on ARCHIE_ALLOWED_PEOPLE.
  * @param {{ appId: string, teamId: string, allowed: readonly string[]|((who: { surface: string, externalUserId: string }) => boolean|Promise<boolean>), signingSecret?: string, botToken?: string, fetch?: typeof globalThis.fetch, now?: () => number }} o
  *   own: { botId, userId, gen, botUserId, fence, hears } when this app belongs to one bot alone. It has no commands, buttons or web address: it
- *   hears through listen(), which needs appToken. It says no name before its words (the app's own name is the bot's), it never writes to anyone
- *   first, and what it hears carries botId and via, so the answer goes back through this app. fence() is asked before every request; hears(externalUserId) says
+ *   hears through listen(), which needs appToken. It says no name before its words (the app's own name is the bot's), the only one it may open
+ *   a direct message with is its owner, and what it hears carries botId and via, so the answer goes back through this app. fence() is asked before every request; hears(externalUserId) says
  *   whether a person may talk to it, and without it nobody is heard.
  *   allowed: config.allowed, like ['slack:U0123ABC'], or a function like allowList() gives, asked each time; the gateway needs both secrets, the worker only the token
  */
@@ -50,7 +50,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   if (!appId || !teamId) throw new TypeError('Slack needs the app id and the workspace id');
   if (own) {
     if (signingSecret || !botToken || !/^[0-9a-f-]{36}$/.test(own.botId ?? '') || !/^[0-9a-f-]{36}$/.test(own.userId ?? '') || !Number.isInteger(own.gen) || typeof own.fence !== 'function' || !/^[UW][A-Z0-9]+$/.test(own.botUserId ?? '')) throw new TypeError('an app of one bot needs its bot, owner, generation, bot user, fence and token');
-    allowed = []; // it starts no direct message
+    allowed = async (who) => [true, 'owner'].includes(await own.hears?.(who.externalUserId)); // its owner only: a sign-in link after something they asked
   }
   const via = own ? `slack:${appId}` : null;
   if (!Array.isArray(allowed) && typeof allowed !== 'function') throw new TypeError('Slack needs the list of allowed people');
@@ -108,7 +108,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (!METHODS.has(method)) throw Object.assign(new Error(`Slack: archie does not call ${method}`), { refused: true });
     if (!['conversations.open', 'auth.test', 'users.info'].includes(method) && !CONVERSATION.test(body.channel ?? body.channel_id ?? '')) throw Object.assign(new Error('Slack: not a conversation id'), { refused: true });
     for (let tries = 0; ; tries++) {
-      await own?.fence();
+      if (own) { await own.fence(); await check?.(); } // the caller's claim last: it may have gone while the fence was asked
       const res = await fetch(`https://slack.com/api/${method}`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: { authorization: `Bearer ${botToken}`, 'content-type': FORM.has(method) ? 'application/x-www-form-urlencoded' : 'application/json; charset=utf-8' },
@@ -243,6 +243,12 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     ].join('\n');
   }
 
+  /** Right before Claude is given what recent() read: throws if the app was unlinked, or may not read that channel any more. */
+  async function current({ channelId }, o) {
+    await call('conversations.history', { channel: channelId, limit: 1 }, o);
+    await own.fence();
+  }
+
   /** What a person said, as archie knows it; null: nothing to do. */
   async function event(body) {
     const e = body?.event;
@@ -276,6 +282,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   return {
     name: 'slack',
     recent,
+    ...(own ? { current, fence: own.fence } : {}),
     appId,
     paths: own ? [] : ['/slack/events', '/slack/commands', '/slack/interactions'],
 

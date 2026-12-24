@@ -287,9 +287,12 @@ A bot can have its own Discord application, which **answers its owner only** unl
 The same as a bot's own Discord app, and built on it: one row per bot, a generation per save, the same fence before every request and every message taken in, the same vault, secret names on record (`discord_secrets`), sweep, gateway copy and setting (`ARCHIE_OWN_APPS`). It answers its owner only. What is different:
 
 - **Making it.** `POST /api/bots/slack-app/link` gives a link to Slack with the app's manifest filled in (name, scopes, events, Socket Mode). The person installs it and pastes two tokens. They are checked with Slack before anything is kept: both have to be from one app, with the scopes archie needs, in a workspace where the owner is known to archie, and not the shared app's.
-- **One secret.** Both tokens are sealed as one secret, `slack/<user>/<bot>/<app>/<generation>`. The worker takes only the bot token out of it.
+- **One secret.** Both tokens are sealed as one secret, `slack/<user>/<bot>/<app>/<generation>`. The worker uses only the bot token, but it holds the vault's key, so it could read the app token too, as it can the Discord ones: a taken-over worker could listen as the app. Keeping them apart takes a key of its own and isn't done yet.
 - **Socket Mode.** The gateway opens the connection to Slack (`packages/slack/src/live.js`, `apps/gateway/src/own-slack-apps.js`), so an own app needs no public address and no signing secret. An event is given back to Slack only once it is stored or refused.
 - **Rights.** No program writes the table. Saves, unlinks and the broken mark go through routines (`packages/db/src/slack-apps.js`); `slack_unlinks` counts unlinks, so a save that began before one can't finish after it.
+- **Direct messages only, unless asked.** The page gives two links: the plain app asks for no channel permission at all; the other adds `app_mentions:read` and the `app_mention` event. Nothing is ever sent because tokens stopped working: the card says it. The only person the app may open a direct message with is its owner, for a sign-in link they need.
+- **Earlier messages** are off. The switch for each bot is the app's own `channels:history` and `groups:history` scopes: the manifest doesn't ask for them, and the owner adds them in Slack. Without them Slack refuses the read and the bot answers from the mention alone. With them it works as for a Discord app, and the read is tried again right before the bot starts.
+- **Before Claude starts**, the worker asks the fence of an own app (Slack or Discord) once more, so nothing is started for one that was unlinked while the machine woke.
 - **Not there yet.** Others can't be let in, and it doesn't join in on its own.
 
 ## MVP (concrete)

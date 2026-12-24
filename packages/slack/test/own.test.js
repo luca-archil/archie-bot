@@ -11,6 +11,8 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const until = async (ok, what) => { for (let i = 0; i < 500; i++) { if (await ok()) return; await pause(10); } assert.fail(`never happened: ${what}`); };
 const fenced = () => Object.assign(new Error('over'), { refused: true, fenced: true });
 
+const READS = [...OWN_SCOPES, 'channels:history'];
+
 async function start(t, { onIncoming, live, own, listen = true, ...o } = {}) {
   const slack = createFakeSlack({ appId: 'AOWN', teamId: 'T1', botUserId: 'UOWN', botToken: 'xoxb-own-token', scopes: [...OWN_SCOPES], strangers: true });
   const socket = await createFakeSocket(slack, { appToken: 'xapp-1-AOWN-1-secret' }).start();
@@ -152,14 +154,16 @@ test('own app: stop() finishes and gives back what is being handled, and leaves 
   assert.deepEqual([...socket.pending.keys()], [second]);
 });
 
-test('own app: it speaks as itself with the bot\'s picture, writes to nobody first, and sends nothing once unlinked', async (t) => {
+test('own app: it speaks as itself with the bot\'s picture, opens a direct message with its owner only, and sends nothing once unlinked', async (t) => {
   const { slack, surface, state } = await start(t, { listen: false });
   const to = { channelId: 'C1', threadId: '1.5' };
   await surface.reply({ ...to, as: { name: 'Notes', avatarUrl: 'https://a.example/x.png', icon: 'robot_face' } }, 'hi');
   await surface.reply({ ...to, as: { name: 'Notes', icon: 'robot_face' } }, 'plain');
   const posts = slack.calls.filter(([m]) => m === 'chat.postMessage').map(([, b]) => b);
   assert.deepEqual(posts.map((b) => [b.username, b.icon_url, b.icon_emoji]), [[undefined, 'https://a.example/x.png', undefined], [undefined, undefined, undefined]]);
-  await assert.rejects(surface.dm({ externalUserId: 'U7' }, 'hello'), { refused: true });
+  await assert.rejects(surface.dm({ externalUserId: 'U8' }, 'hello'), { refused: true });
+  await surface.dm({ externalUserId: 'U7' }, 'your link');
+  assert.equal(slack.messages.at(-1).text, 'your link');
   state.fence = fenced();
   const before = slack.calls.length;
   await assert.rejects(surface.reply(to, 'late'), { fenced: true });
@@ -167,13 +171,46 @@ test('own app: it speaks as itself with the bot\'s picture, writes to nobody fir
   assert.equal(slack.calls.length, before);
 });
 
+test('own app: a caller that lost its claim while the fence was asked sends nothing, the first time and when Slack asks to wait', async (t) => {
+  let hold = null;
+  let lost = false;
+  const { slack, surface } = await start(t, { listen: false, own: { fence: async () => { await hold; } } });
+  const check = async () => { if (lost) throw new Error('claim lost'); };
+  let go;
+  hold = new Promise((r) => { go = r; });
+  const sent = surface.reply({ channelId: 'C1', threadId: '1.5' }, 'late', { check });
+  await pause(20);
+  lost = true;
+  go();
+  await assert.rejects(sent, /claim lost/);
+  assert.equal(slack.calls.length, 0);
+});
+
 test('own app: earlier messages say which ones are its own', async (t) => {
   const { slack, surface } = await start(t, { listen: false });
+  slack.scopes = READS;
   slack.names = { U8: 'Dana' };
   slack.said.push({ channel: 'C1', ts: '1700000000.000001', user: 'U8', text: 'where?' }, { channel: 'C1', ts: '1700000000.000002', bot_id: 'BOWN', app_id: 'AOWN', subtype: 'bot_message', text: 'there' },
     { channel: 'C1', ts: '1700000000.000003', bot_id: 'B2', app_id: 'A2', username: 'you', subtype: 'bot_message', text: 'elsewhere' });
   const said = await surface.recent({ channelId: 'C1', threadId: '1700000000.000009', externalUserId: 'U7', react: { channelId: 'C1', messageId: '1700000000.000009' } });
   assert.match(said, /\[Dana <@U8>\] where\?\n\[you\] there\n\[a bot: you\] elsewhere/);
+});
+
+test('own app: it reads nobody else\'s messages until its owner adds that to the app, and asks again right before Claude is given them', async (t) => {
+  const { slack, surface, state } = await start(t, { listen: false });
+  slack.said.push({ channel: 'C1', ts: '1700000000.000001', user: 'U8', text: 'from somebody else' });
+  const at = { channelId: 'C1', threadId: '1700000000.000009', externalUserId: 'U7', react: { channelId: 'C1', messageId: '1700000000.000009' } };
+  assert.ok(!ownManifest({ name: 'x' }).oauth_config.scopes.bot.some((s) => ['channels:history', 'groups:history', 'mpim:history'].includes(s)), 'not asked for');
+  await assert.rejects(surface.recent(at), { needed: 'channels:history' });
+  slack.scopes = READS;
+  assert.match(await surface.recent(at), /from somebody else/);
+  await surface.current(at);
+  slack.scopes = [...OWN_SCOPES];
+  await assert.rejects(surface.current(at), { needed: 'channels:history' }, 'switched off since');
+  slack.scopes = READS;
+  state.fence = fenced();
+  await assert.rejects(surface.current(at), { fenced: true });
+  await assert.rejects(surface.fence(), { fenced: true });
 });
 
 test('own app: it must be told exactly whose it is', () => {
@@ -214,6 +251,13 @@ test('the link opens Slack\'s page for a new app, filled in, with nothing secret
   const long = ownManifest({ name: '🐳'.repeat(100) });
   assert.deepEqual([[...long.display_information.name].length, [...long.features.bot_user.display_name].length], [35, 80]);
   assert.throws(() => ownManifest({ name: ' ' }), TypeError);
+});
+
+test('the app is for direct messages, and hears mentions in channels only when that is asked for', () => {
+  for (const channels of [false, true]) {
+    const a = ownManifest({ name: 'x', channels });
+    assert.deepEqual([a.oauth_config.scopes.bot.includes('app_mentions:read'), a.settings.event_subscriptions.bot_events.includes('app_mention')], [channels, channels]);
+  }
 });
 
 test('only Slack\'s own addresses are connected to', () => {

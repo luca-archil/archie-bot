@@ -25,10 +25,11 @@ export function createSlackApps({ db, vault, attach = true, inspect, reserved = 
   };
   const open = () => { if (!vault || !attach) throw new Refused('slack_off'); };
   return {
-    /** Slack's page for a new app, filled in for this bot. */
+    /** Slack's page for a new app, filled in for this bot: one for direct messages only, and one that also hears its mentions in channels. */
     async link(userId, botName) {
       open();
-      return ownAppLink({ name: (await botRow(userId, botName)).shown });
+      const name = (await botRow(userId, botName)).shown;
+      return { url: ownAppLink({ name }), channelsUrl: ownAppLink({ name, channels: true }) };
     },
     /** Give a bot its own app, or new tokens for it. @returns {Promise<{ appName: string }>} */
     async set(userId, botName, { botToken, appToken }, { claim } = {}) {

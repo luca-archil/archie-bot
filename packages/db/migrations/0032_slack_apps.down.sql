@@ -20,7 +20,7 @@ BEGIN
 END
 $f$;
 
-DROP FUNCTION slack_bot_unlink(uuid, uuid), slack_apps_drop(uuid, uuid), slack_secret_reserve(uuid, uuid, text, integer), slack_app_attach(uuid, uuid, text, text, text, text, integer), slack_app_mark_broken(uuid, integer), slack_app_mark_told(uuid, integer);
+DROP FUNCTION slack_bot_unlink(uuid, uuid), slack_apps_drop(uuid, uuid), slack_secret_reserve(uuid, uuid, text, integer), slack_app_attach(uuid, uuid, text, text, text, text, integer), slack_app_mark_broken(uuid, integer);
 DROP TABLE bot_slack_apps, slack_unlinks;
 
 -- Back to the layout of the migration before, word for word.

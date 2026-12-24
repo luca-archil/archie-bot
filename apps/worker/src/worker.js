@@ -137,10 +137,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   };
   async function sendLink(run, why, claim) {
     const l = await signInLink(run.user_id, run.to);
-    if (!l) return;
+    if (!l) return false;
     const check = async () => { await claim.check(); if (!await allowed(l.to)) throw new NotInvited(); };
     await check();
     await (await surfaceOf(run.to)).dm(l.to, `${why}\n${l.url}\nIt works once, for 15 minutes, and only for you.`, { check });
+    return true;
   }
 
   /** What is needed of a run. `to`: where its answer goes. A run nobody asked for has no reply_to, so to the bot's home. */
@@ -306,8 +307,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const ready = async () => {
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
-      // Waking the machine takes a while: an app unlinked or switched off meanwhile gives Claude nothing of what it read.
-      if (event.context && surface.current) await surface.current().catch(() => { throw new ContextOver(); });
+      // Waking the machine takes a while. A bot's own app that was unlinked or changed meanwhile: Claude isn't started for it at all.
+      if (asked) await surface.fence?.();
+      // One that may not read there any more: Claude gets nothing of what it read.
+      if (event.context && surface.current) await surface.current(to).catch(() => { throw new ContextOver(); });
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
@@ -363,9 +366,9 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       }
       const why = err instanceof ImageNotApprovedError ? 'old_machine' : err.code === 'key_pending' ? 'key_pending' : 'failed';
       const link = ['old_machine', 'key_pending'].includes(why);
-      await tell(link ? "I can't work right now. I've sent you a direct message about it." : SAY[why]);
       if (link) await claim.check();
-      if (link) await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', dbError(e)); });
+      const sent = link && await sendLink(run, SAY[why], claim).catch((e) => { if (e instanceof ClaimLost) throw e; log('link not sent', dbError(e)); return false; });
+      await tell(!link ? SAY[why] : `I can't work right now. ${sent ? "I've sent you a direct message about it." : 'Open archie\'s page to see what your machine needs.'}`); // said only when it was sent
       await end(run, claim, { status: 'failed', reason: why });
       return;
     }

@@ -54,6 +54,8 @@ test('the surface of slack:<app> gets the bot token and the workspace, never the
   assert.deepEqual([made[0].appId, made[0].teamId, made[0].botToken, made[0].own.botUserId], ['A8', 'T1', 'bot-one', 'UB']);
   assert.ok(!JSON.stringify(made[0]).includes('app-one'));
   await made[0].own.fence();
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', 'UME')", [user.id]);
+  assert.deepEqual([await made[0].own.hears('UME'), await made[0].own.hears('UOTHER')], [true, false], 'who it may send a link to');
   assert.equal(await find({ ...at, via: 'discord:A8' }), undefined, 'not by the other service');
   assert.equal(await find({ ...at, via: 'toString:A8' }), undefined);
   await db.query('SELECT slack_bot_unlink($1, $2)', [user.id, bot.id]);

@@ -1,5 +1,4 @@
 -- status: ok; broken: Slack no longer takes a token; disabled: unlinked, its tokens are deleted next and then the row.
--- told: the owner was told once that it stopped working.
 CREATE TABLE bot_slack_apps (
   bot_id      uuid PRIMARY KEY REFERENCES bots (id) ON DELETE CASCADE,
   user_id     uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -9,7 +8,6 @@ CREATE TABLE bot_slack_apps (
   app_name    text NOT NULL CHECK (char_length(app_name) BETWEEN 1 AND 100),
   status      text NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'broken', 'disabled')),
   version     integer NOT NULL,
-  told        boolean NOT NULL DEFAULT false,
   updated_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX bot_slack_apps_user_idx ON bot_slack_apps (user_id);
@@ -71,7 +69,7 @@ BEGIN
   IF NOT FOUND THEN RETURN 0; END IF;
   PERFORM 1 FROM slack_unlinks c WHERE c.bot_id = p_bot AND c.n = began FOR SHARE;
   IF NOT FOUND THEN RETURN 0; END IF;
-  PERFORM 1 FROM bots b JOIN users u ON u.id = b.user_id WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND u.deleting_at IS NULL FOR SHARE OF u;
+  PERFORM 1 FROM bots b JOIN users u ON u.id = b.user_id WHERE b.id = p_bot AND b.user_id = p_user AND b.deleted_at IS NULL AND u.deleting_at IS NULL FOR SHARE OF u, b;
   IF NOT FOUND THEN RETURN 0; END IF;
   PERFORM 1 FROM identities i WHERE i.user_id = p_user AND i.surface = 'slack' AND i.workspace_id = p_team;
   IF NOT FOUND THEN RETURN 0; END IF;
@@ -80,7 +78,7 @@ BEGIN
       VALUES (p_bot, p_user, p_app_id, p_team, p_bot_user_id, p_name, p_gen) ON CONFLICT (bot_id) DO NOTHING;
   ELSE
     SELECT 'slack/' || a.user_id || '/' || a.bot_id || '/' || a.app_id || '/' || a.version INTO old_ref FROM bot_slack_apps a WHERE a.bot_id = p_bot AND a.user_id = p_user AND a.version = seen;
-    UPDATE bot_slack_apps SET app_id = p_app_id, team_id = p_team, bot_user_id = p_bot_user_id, app_name = p_name, status = 'ok', told = false, version = p_gen, updated_at = now()
+    UPDATE bot_slack_apps SET app_id = p_app_id, team_id = p_team, bot_user_id = p_bot_user_id, app_name = p_name, status = 'ok', version = p_gen, updated_at = now()
      WHERE bot_id = p_bot AND user_id = p_user AND version = seen AND p_gen > seen;
   END IF;
   GET DIAGNOSTICS n = ROW_COUNT;
@@ -94,10 +92,6 @@ $f$;
 
 CREATE FUNCTION slack_app_mark_broken(p_bot uuid, p_gen integer) RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER AS $f$
   UPDATE bot_slack_apps SET status = 'broken', updated_at = now() WHERE bot_id = p_bot AND version = p_gen AND status = 'ok' RETURNING user_id;
-$f$;
-
-CREATE FUNCTION slack_app_mark_told(p_bot uuid, p_gen integer) RETURNS SETOF uuid LANGUAGE sql SECURITY DEFINER AS $f$
-  UPDATE bot_slack_apps SET told = true WHERE bot_id = p_bot AND version = p_gen AND NOT told RETURNING user_id;
 $f$;
 
 -- As before, and a name that a linked Slack app points at is not a leftover either.
@@ -543,9 +537,6 @@ BEGIN
   EXECUTE format('ALTER FUNCTION %I.slack_app_mark_broken(uuid, integer) SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.slack_app_mark_broken(uuid, integer) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.slack_app_mark_broken(uuid, integer) TO %I', s, 'archie_gateway');
-  EXECUTE format('ALTER FUNCTION %I.slack_app_mark_told(uuid, integer) SET search_path = pg_catalog, %I, pg_temp', s, s);
-  EXECUTE format('REVOKE ALL ON FUNCTION %I.slack_app_mark_told(uuid, integer) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
-  EXECUTE format('GRANT EXECUTE ON FUNCTION %I.slack_app_mark_told(uuid, integer) TO %I', s, 'archie_gateway');
   EXECUTE format('ALTER FUNCTION %I.tool_approval_press(uuid, uuid, boolean, text, text, text, text, text) SET search_path = pg_catalog, %I, pg_temp', s, s);
   EXECUTE format('REVOKE ALL ON FUNCTION %I.tool_approval_press(uuid, uuid, boolean, text, text, text, text, text) FROM PUBLIC, %I, %I, %I', s, 'archie_gateway', 'archie_web', 'archie_worker');
   EXECUTE format('GRANT EXECUTE ON FUNCTION %I.tool_approval_press(uuid, uuid, boolean, text, text, text, text, text) TO %I', s, 'archie_gateway');

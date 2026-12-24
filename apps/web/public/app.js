@@ -629,12 +629,15 @@ function slackAppBox(card, b) {
   const askTokens = async (button) => {
     button.disabled = true;
     let url;
-    try { ({ url } = await call('/api/bots/slack-app/link', { bot: b.name })); } catch (err) { button.disabled = false; return problem(err.code); }
+    let channelsUrl;
+    try { ({ url, channelsUrl } = await call('/api/bots/slack-app/link', { bot: b.name })); } catch (err) { button.disabled = false; return problem(err.code); }
     const form = Object.assign(document.createElement('form'), { className: 'persona' });
     if (!a) {
       const first = add(form, 'p', 'job', '1. ');
       add(first, 'a', '', 'Make the app in Slack', { href: url, target: '_blank', rel: 'noopener noreferrer' });
-      first.append('. It is filled in already: pick your workspace, press Create, then Install to Workspace.');
+      first.append('. It is filled in already: pick your workspace, press Create, then Install to Workspace. This one is for direct messages only. If you also want to mention it in channels, ');
+      add(first, 'a', '', 'make one that can', { href: channelsUrl, target: '_blank', rel: 'noopener noreferrer' });
+      first.append(' instead.');
       add(form, 'p', 'job', '2. On its OAuth & Permissions page, copy the Bot User OAuth Token. On Basic Information, under App-Level Tokens, make one with the connections:write scope and copy it.');
     } else add(form, 'p', 'job', 'Copy the Bot User OAuth Token from the app’s OAuth & Permissions page, and an app-level token with the connections:write scope from Basic Information.');
     const field = (placeholder) => add(form, 'input', '', '', { type: 'password', autocomplete: 'off', spellcheck: false, required: true, placeholder });
@@ -658,8 +661,8 @@ function slackAppBox(card, b) {
   if (!a) {
     add(box, 'button', 'quiet small', 'Give it its own Slack app').onclick = (e) => askTokens(e.target);
   } else {
-    add(box, 'p', 'job', a.status === 'ok' ? `Its own Slack app: ${a.name}.` : `Its own Slack app, ${a.name}, has stopped working: Slack no longer accepts its tokens. You were told by direct message once. Paste new tokens to fix it.`);
-    add(box, 'p', 'job', 'It answers only you: in direct messages, and in a channel it was added to when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you.');
+    add(box, 'p', 'job', a.status === 'ok' ? `Its own Slack app: ${a.name}.` : `Its own Slack app, ${a.name}, has stopped working: Slack no longer accepts its tokens. Paste new tokens to fix it.`);
+    add(box, 'p', 'job', 'It answers only you: in direct messages and, if you made it for channels too, in a channel it was added to when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you. It sees only your own messages, unless you let the app read channels in Slack (the user guide says how).');
     add(box, 'button', 'quiet small', 'New tokens').onclick = (e) => askTokens(e.target);
     add(box, 'button', 'quiet small', 'Back to the shared archie').onclick = async (e) => {
       e.target.disabled = true;

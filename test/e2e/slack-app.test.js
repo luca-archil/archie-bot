@@ -87,12 +87,12 @@ scenario('SA3 the tokens are not on the page, in the log, in the database or rea
   }
 });
 
-scenario('SA4 revoked tokens: the card says so, the owner is told by the shared archie, and new tokens bring it back', { needs }, async () => {
+scenario('SA4 revoked tokens: the card says so, nobody is written to, and new tokens bring it back', { needs }, async () => {
   const from = w.slack.messages.length;
   owl.socket.errors['auth.test'] = owl.socket.errors['apps.connections.open'] = 'token_revoked';
   owl.socket.cut();
   await until(async () => (await card(sam, 'owl')).slackApp.status === 'broken', 'the card to say it is broken', 90_000);
-  await w.heard(`D${SAM}`, /owl stopped working/, { from });
+  assert.equal(w.slack.messages.length, from, 'the page says it, not a message');
   owl = await w.providers.addSlackApp('AOWL2');
   assert.equal(code(await link(sam, 'owl', owl)), 'ok');
   assert.equal(await secrets(), 1, 'the old tokens are gone');

@@ -43,7 +43,8 @@ export function ownSurfaces({ db, vault, surfaces, log = () => {}, make = create
     if (!options) { delete surfaces[via]; made.delete(via); log(`no token for a ${service} app`, { bot: row.bot_id }); return undefined; }
     surfaces[via] = makers[service]({
       appId: row.app_id, ...options, log, fetch,
-      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence: appFence(db, { surface: service, botId: row.bot_id, gen: row.version }) },
+      own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence: appFence(db, { surface: service, botId: row.bot_id, gen: row.version }),
+        ...(service === 'slack' ? { hears: async (id) => (await db.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'slack' AND workspace_id = $2 AND external_user_id = $3", [row.user_id, row.team_id, id])).rows.length > 0 } : {}) },
     });
     made.set(via, row.version);
     return surfaces[via];
