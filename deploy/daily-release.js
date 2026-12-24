@@ -32,7 +32,7 @@ function program(file, args, { cwd, env = process.env } = {}) {
     });
   });
 }
-// Installing packages runs their scripts: not with the operator's keys in the environment.
+// npm needs none of the operator's keys.
 const withoutKeys = (env) => Object.fromEntries(Object.entries(env).filter(([name]) => !/KEY|TOKEN|SECRET|PASSWORD|DATABASE_URL/i.test(name)));
 
 /** The digest of the image built from a commit, or null when there is none. The registry's bytes are hashed here, not its word taken. */
@@ -100,12 +100,21 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
     const fresh = `${file}.${randomBytes(8).toString('hex')}.new`;
     try { await writeFile(fresh, text, { mode: 0o600, flag: 'wx' }); await rename(fresh, file); } finally { await rm(fresh, { force: true }); }
   };
+  /** Whoever can write in a folder above can put another one in this place. A sticky one (like the system's temporary folder) lets nobody. */
+  async function onlyOurs(path) {
+    for (let at = path; ; at = dirname(at)) {
+      const { mode, uid } = await lstat(at);
+      if (![0, process.getuid()].includes(uid) || (mode & 0o022 && !(mode & 0o1000))) throw new ReleaseStop(`Other users can change ${at}: use a place that only you can write to`);
+      if (at === dirname(at)) return;
+    }
+  }
   /** The release folder: a real one of ours, private, and in no checkout of this repository. */
   async function privateFolder(where) {
     await mkdir(resolve(where), { recursive: true, mode: 0o700 });
     const info = await lstat(resolve(where));
     const folder = await realpath(where);
     if (!info.isDirectory() || info.mode & 0o077 || info.uid !== process.getuid()) throw new ReleaseStop('The release folder must be a folder of your own that is private (mode 700)');
+    await onlyOurs(folder);
     const checkouts = (await git('worktree', 'list', '--porcelain')).split('\n').filter((line) => line.startsWith('worktree ')).map((line) => line.slice(9));
     for (const one of checkouts) {
       const path = relative(await realpath(one).catch(() => one), folder);
@@ -135,8 +144,7 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
   }
 
   /** Makes the branch and its checkout: main as it is now, and one commit with the release settings. Sends nothing yet. */
-  async function build(settingsFile, recordFile, folder, changes) {
-    const from = JSON.parse(await readFile(settingsFile, 'utf8')).source;
+  async function build(from, recordFile, folder, changes) {
     const repository = SOURCE.exec(from)?.[1];
     if (!repository) throw new ReleaseStop('The settings name no archie image');
     await git('fetch', '--quiet', 'origin');
@@ -182,15 +190,18 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
     }
   }
 
+  // Always anew from the lockfile, and without any package's scripts (none needs one): nothing of theirs runs beside the private files.
   async function install(checkout) {
-    if (await read(join(checkout, 'node_modules/.package-lock.json')) !== null) return;
     for (let left = 3; ; left--) {
-      try { await run('npm', ['ci', '--no-audit', '--no-fund'], { cwd: checkout, env: withoutKeys(process.env) }); return; } catch (error) { if (left <= 1) throw error; }
+      try { await run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: checkout, env: withoutKeys(process.env) }); return; } catch (error) { if (left <= 1) throw error; }
     }
   }
 
   // Run by the release's own code, from its own checkout: that is what the update will be, and the plan names its commit.
-  async function look(folder, { checkout }) {
+  // It gets the operator's keys, so it must still be exactly the commit that was tested.
+  async function look(folder, { checkout, commit }) {
+    await onlyOurs(await realpath(checkout));
+    if (await git('-C', checkout, 'rev-parse', 'HEAD') !== commit || await git('-C', checkout, 'status', '--porcelain') !== '') throw new ReleaseStop('The release\'s checkout is not as it was made');
     let out;
     try { out = await run(process.execPath, ['--use-system-ca', join(checkout, 'deploy/daily-release.js'), 'check', folder], { cwd: checkout }); } catch (error) {
       throw new ReleaseStop(/^REFUSED (.*)$/m.exec(error.stdout ?? '')?.[1] ?? 'The look at live did not finish', { cause: error });
@@ -207,9 +218,11 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
   return {
     async prepare(settingsFile, recordFile, where, changes = []) {
       const folder = await privateFolder(where);
+      const settings = JSON.parse(await readFile(settingsFile, 'utf8')); // read once: what is copied is what was looked at
       const before = await read(join(folder, 'release.json'));
-      const release = before ? JSON.parse(before) : await build(settingsFile, recordFile, folder, changes);
+      const release = before ? JSON.parse(before) : await build(settings.source, recordFile, folder, changes);
       if (before && (JSON.stringify(release.asked) !== JSON.stringify(changes) || release.record !== resolve(recordFile))) throw new ReleaseStop('This folder is for a release with other --set values or another record. Use a new folder');
+      if (settings.source !== release.from) throw new ReleaseStop('The settings changed since this release was started. Use a new folder');
       say(`Release ${release.branch}, commit ${release.commit.slice(0, 12)}`);
       await git('push', '--quiet', 'origin', `${release.commit}:refs/heads/${release.branch}`);
       say('Waiting for its tests and image (about 10 minutes) and installing its packages');
@@ -218,8 +231,6 @@ export function createDailyRelease({ root = fileURLToPath(new URL('..', import.m
       if (!source) throw new ReleaseStop('The checks passed, but the registry has no image of the release commit');
 
       // Everything in the private settings stays as it was; only the image is another.
-      const settings = JSON.parse(await readFile(settingsFile, 'utf8'));
-      if (settings.source !== release.from) throw new ReleaseStop('The settings changed since this release was started. Use a new folder');
       await privateFolder(folder); // still outside every checkout, now that there is one more
       await save(join(folder, 'settings.json'), json({ ...settings, source }));
       const check = await look(folder, release);

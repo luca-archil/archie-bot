@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -240,6 +240,11 @@ test('the release folder is private, no link and outside every checkout', async 
   await symlink(f.at('mine'), f.at('linked'));
   for (const [where, why] of [['open', /private/], ['linked', /folder of your own/], ['wt/runner/out', /outside every checkout/]]) await assert.rejects(f.daily.prepare(f.settings, f.record, f.at(where)), why);
   assert.deepEqual(await readdir(f.at('mine')), []);
+  // Others could put another folder in its place, however private it is itself.
+  await mkdir(f.at('shared/mine'), { recursive: true, mode: 0o700 });
+  await chmod(f.at('shared'), 0o777);
+  await assert.rejects(f.daily.prepare(f.settings, f.record, f.at('shared/mine')), /Other users can change .*shared:/);
+  assert.deepEqual(await readdir(f.at('shared/mine')), []);
   // The folder that the release's own checkout would get, or one inside it: Git would take an empty one.
   await f.prepare();
   const { checkout, branch } = JSON.parse(await f.file('release.json'));
@@ -253,4 +258,30 @@ test('the release folder is private, no link and outside every checkout', async 
     await rm(checkout, { recursive: true });
   }
   assert.ok(!f.ran.some((one) => one.includes('push')));
+});
+
+test('the look, which gets the keys, runs only from the checkout as it was made, and npm runs no package\'s scripts', async (t) => {
+  const f = await daily(t);
+  await f.merge('2', 'Second');
+  await f.prepare();
+  const installs = f.ran.filter(([file]) => file === 'npm');
+  assert.ok(installs.length && installs.every((args) => args.includes('--ignore-scripts')));
+  const { checkout } = JSON.parse(await f.file('release.json'));
+  const looks = () => f.ran.filter(([file]) => file === process.execPath).length;
+  const before = looks();
+  await writeFile(join(checkout, 'a'), 'changed');
+  await assert.rejects(f.daily.ready(f.folder), /not as it was made/);
+  f.git(checkout, 'commit', '--quiet', '-am', 'Another');
+  await assert.rejects(f.daily.ready(f.folder), /not as it was made/);
+  f.git(checkout, 'reset', '--quiet', '--hard', 'HEAD^');
+  await chmod(checkout, 0o777);
+  await assert.rejects(f.daily.ready(f.folder), /Other users can change/);
+  assert.equal(looks(), before);
+  await chmod(checkout, 0o755);
+  await f.daily.ready(f.folder);
+});
+
+test('no package of ours needs an install script, which the release skips', async () => {
+  const { packages } = JSON.parse(await readFile(new URL('../../package-lock.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(packages).filter((name) => packages[name].hasInstallScript), []);
 });
