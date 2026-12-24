@@ -12,6 +12,7 @@
     "ARCHIE_DB_POOL_MAX": "10",
     "ARCHIE_SEPARATE_USERS": "off",
     "ARCHIE_OWN_APPS": "off",
-    "ARCHIE_MACHINE_MB": ""
+    "ARCHIE_MACHINE_MB": "",
+    "ARCHIE_RELAY": "off"
   }
 }

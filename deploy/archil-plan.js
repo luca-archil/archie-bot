@@ -2,6 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { validPoolSize } from '@archie/db';
+import { IMAGES_WITHOUT_RELAY } from '@archie/provision/image';
 import { HostingRefusal } from './hosting-reason.js';
 import { FILE_SECRETS, usedFile, vaultKeyBytes } from './secrets-file.js';
 
@@ -14,15 +15,17 @@ const LIVE_NAMES = Object.freeze({
 // The plain settings a release file carries (deploy/live-settings.js): never secrets, never people lists.
 export const SETTING_NAMES = Object.freeze([
   'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SEPARATE_USERS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB',
+  'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SEPARATE_USERS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB', 'ARCHIE_RELAY',
 ]);
 const SERVICE_ENV = new Set([
   'ARCHIE_VAULT_KEY', 'ARCHIE_DISCORD_KEY', 'ARCHIE_ALLOWED_PEOPLE', 'SLACK_APP_ID', 'SLACK_TEAM_ID', 'SLACK_CLIENT_ID',
   'SLACK_SIGNING_SECRET', 'SLACK_CLIENT_SECRET', 'SLACK_BOT_TOKEN', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY',
-  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SETTINGS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB',
+  'DISCORD_CLIENT_SECRET', 'DISCORD_BOT_TOKEN', 'ARCHIE_SANDBOX_IMAGE_ID', 'ARCHIE_GATE_PASSED_IMAGE_ID', 'ARCHIE_TOOLS_PEOPLE', 'ARCHIE_PROBE', 'ARCHIE_DB_POOL_MAX', 'ARCHIE_SETTINGS', 'ARCHIE_OWN_APPS', 'ARCHIE_MACHINE_MB', 'ARCHIE_RELAY',
 ]);
 /** The size of the machine the service has to itself, in MiB (apps/web/src/avatar.js: without a cgroup limit to read, pictures are taken only when it is named and true). A size in GB or bytes is refused. */
 export const validMachineSize = (value) => /^[1-9]\d{3,5}$/.test(value);
+/** The tool relay (apps/web/src/machines.js): on, a bot's calls to a connected tool wait for its owner's OK. Exactly on or off, and never on with a sandbox image from before it, where bots would have no tools at all. */
+export const relayProblem = (env) => !['on', 'off'].includes(env.ARCHIE_RELAY) || (env.ARCHIE_RELAY === 'on' && IMAGES_WITHOUT_RELAY.includes(env.ARCHIE_SANDBOX_IMAGE_ID));
 // Who may connect their own tools (packages/core config.js). Set only through these settings, and only to people who
 // may already use this archie: the plan shows the list, so approving it is approving who gets tools.
 const PERSON = /^(slack:[UW][A-Z0-9]{1,30}|discord:[0-9]{5,20})$/;
@@ -35,11 +38,12 @@ export function toolsPeopleProblem(env) {
   const allowed = new Set(peopleOf(env.ARCHIE_ALLOWED_PEOPLE).filter((p) => PERSON.test(p)));
   return !tools.every((p) => PERSON.test(p) && allowed.has(p)) || new Set(tools).size !== tools.length;
 }
-// The sandbox images that passed the hard gate. The first is the newest (gate run 876f8088a99a32ed, on main c7e64c7;
-// notes/plan/gate-c7e64c7-876f.md); the older ones (gate run d0e4e7847a3fe671 and security run 2) stay so that settings
-// for a rollback are still accepted. Bots run on one of these only, and both image variables must be the same one;
-// another image needs a new gate run and a reviewed line here.
+// The sandbox images that passed the hard gate. The first is the newest (gate run 67ecd746a417b3d9, on main a05eb2f;
+// notes/plan/gate-a05eb2f-67ec.md), the first that can take the tool relay; the older ones (gate runs 876f8088a99a32ed and
+// d0e4e7847a3fe671, security run 2) stay so that settings for a rollback are still accepted. Bots run on one of these only,
+// and both image variables must be the same one; another image needs a new gate run and a reviewed line here.
 export const GATE_PASSED_IMAGE_IDS = Object.freeze([
+  'f474786ffe30048b7fb4a3002ab035a213e6a9dfa85becb85c058b7d52c91b5a',
   '32513215304fed2f1ea4855605c22db5e168cce81df4c6a467e6a96e7ca9de6c',
   '521871a2339c050c85b6fc95cd1bdc3105fafa11d2a990c8cd485d5ee06c9f3d',
   '1881511b117a5fe67ca7e72ba9be856dbb9d5082c13de241466c151994cd6109',
@@ -269,6 +273,7 @@ export function parseHostingSettings(raw) {
         || (cfg.env?.ARCHIE_PROBE !== undefined && (cfg.mode !== 'test' || !['isolation', 'slack-coloc'].includes(cfg.env.ARCHIE_PROBE) || cfg.healthOnly))
         || (cfg.env.ARCHIE_DB_POOL_MAX !== undefined && !validPoolSize(cfg.env.ARCHIE_DB_POOL_MAX))
         || (cfg.env.ARCHIE_MACHINE_MB !== undefined && !validMachineSize(cfg.env.ARCHIE_MACHINE_MB))
+        || (cfg.env.ARCHIE_RELAY !== undefined && relayProblem(cfg.env))
         // ARCHIE_SETTINGS=env tells a test rehearsal to take its settings from the environment, not the image's file: never live.
         || (cfg.env?.ARCHIE_SETTINGS !== undefined && (cfg.mode !== 'test' || cfg.env.ARCHIE_SETTINGS !== 'env'))
         || toolsPeopleProblem(cfg.env) || discordSettingsProblem(cfg.env)
