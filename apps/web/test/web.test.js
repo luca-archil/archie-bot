@@ -651,11 +651,13 @@ test('hard gate: a machine made from another image is refused until it is replac
   // must not hear that the machine is old with nothing going on, because it would stop looking.
   const { query } = db;
   let looked;
+  let held = 0;
   const looking = new Promise((r) => { looked = r; });
   db.query = async (sql, ...a) => {
     if (/^UPDATE users SET sandbox/.test(sql)) await looking; // the machine isn't recorded before the page's look has read the old one
     const r = await query.call(db, sql, ...a);
-    if (!/^SELECT name, job/.test(sql)) return r;
+    if (!/^SELECT id, name, job/.test(sql)) return r;
+    held++;
     looked();
     const made = "SELECT 1 FROM users WHERE sandbox_id IS NOT NULL AND sandbox_image_id <> 'an-older-image'";
     for (let i = 0; i < 200 && !(await query.call(db, made)).rows.length; i++) await new Promise((done) => { setTimeout(done, 10); });
@@ -665,6 +667,7 @@ test('hard gate: a machine made from another image is refused until it is replac
   try {
     assert.equal((await w.post('/api/provision', {}, me)).status, 200);
     assert.equal((await w.state(me)).machine, 'starting');
+    assert.equal(held, 1, 'the look above was the one held back');
   } finally { looked(); db.query = query; }
   assert.equal((await w.state(me)).machine, 'ready');
   const [now] = w.archil.sandboxes.values();
