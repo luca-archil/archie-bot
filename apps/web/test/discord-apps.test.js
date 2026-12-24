@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { migrateUp } from '@archie/db';
-import { openTestDb } from '../../../packages/db/test/helpers.js';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 import { appFence, createDiscordApps } from '../src/discord-apps.js';
 
 const TOKEN = 'MTA.fake.token-value';
@@ -17,7 +17,7 @@ async function start(t, { reserved } = {}) {
   const sealed = new Map();
   const vault = { get: async (k) => sealed.get(k) ?? null, set: async (k, v, { allowed }) => { if (!await allowed()) return false; sealed.set(k, v); return true; }, delete: async (k) => { sealed.delete(k); } };
   const logged = [];
-  const apps = createDiscordApps({ db, vault, log: (...a) => logged.push(a), reserved,
+  const apps = createDiscordApps({ db: asService(db, 'web'), vault, log: (...a) => logged.push(a), reserved, // with the rights the web service has
     inspect: async (token) => { if (token !== TOKEN) throw Object.assign(new Error('no'), { refused: true }); return { appId: APP, botUserId: '222222222222222222', name: 'Scout app', isPublic: true }; } });
   const botId = async (name) => (await db.query('SELECT id FROM bots WHERE name = $1', [name])).rows[0].id;
   return { db, userId, sealed, apps, logged, botId, vault };
