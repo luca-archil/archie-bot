@@ -16,6 +16,8 @@ import { connect, migrateUp, startPeople } from '@archie/db';
 import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
 import { Refused } from '../src/onboarding.js';
+import { drawnAvatar } from '../src/drawn.js';
+import { avatars, backgrounds } from '../public/figures.js';
 import { VaultWriteUncertain } from '../src/vault.js';
 import { accountPlace, addAccount, closeSession, dropOffer, offerAccount, offeredAccount, openSession, redeemLink } from '../src/access.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
@@ -1351,6 +1353,31 @@ test('bots: a picture is checked, re-made as a 512x512 PNG, served by a random a
   await db.query('UPDATE bots SET deleted_at = now() WHERE avatar_id = $1', [next]);
   const gone = await fetch(`${w.origin}/avatar/${next}.png`);
   assert.deepEqual([gone.status, await gone.text()], [404, await unknown.text()], 'the same answer as one that never was');
+});
+
+test('bots: a picture picked from archie’s own drawings is made here, and is known by its address', async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  assert.equal((await w.post('/api/bots', { name: 'a', job: 'Keep lists.' }, me)).status, 200);
+  assert.equal('avatarId' in (await w.state(me)).bots[0], false);
+  const pick = async (figure, background, who = me) => { const r = await w.post('/api/bots/avatar', { bot: 'a', figure, background }, who); return r.status === 200 ? 'ok' : (await r.json()).error; };
+  for (const [figure, background] of [['../server', 'sky'], ['toString', 'sky'], ['cat', '__proto__']]) assert.equal(await pick(figure, background), 'bad_image');
+  assert.equal(await pick('cat', 'sky'), 'ok');
+  const { avatarId } = (await w.state(me)).bots[0];
+  const got = PNG.sync.read(Buffer.from(await (await fetch(`${w.origin}/avatar/${avatarId}.png`)).arrayBuffer()));
+  assert.deepEqual([got.width, got.height, ...got.data.subarray(0, 4)], [512, 512, ...Buffer.from(backgrounds.sky[1].slice(1), 'hex'), 255], 'its corner is the colour behind it');
+  assert.equal(await pick('cat', 'sky', await w.signIn()), 'no_such_bot');
+});
+
+test('every drawing a person can pick has its picture file', () => {
+  for (const figure of Object.keys(avatars)) {
+    for (const background of Object.keys(backgrounds)) {
+      const { width, height, data } = PNG.sync.read(drawnAvatar(figure, background));
+      assert.deepEqual([width, height], [512, 512], figure);
+      assert.ok(data.some((v, i) => v !== data[i % 4]), `${figure} is not empty`);
+    }
+  }
 });
 
 test('bots: one person can send only so many pictures in a while', async (t) => {

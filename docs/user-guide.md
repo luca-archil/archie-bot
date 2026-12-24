@@ -75,7 +75,9 @@ archie tells you it may have done only part of the work and does not repeat it. 
 - **instructions** can't be empty.
 
 archie says it is changing the bot and messages you when it is done. The bot reads the change from its next run. You can
-also edit these on the bot's card on the web page, which also takes a picture.
+also change these on the web page: press **Settings** on the bot's card. **Look and personality** has ready-made personalities,
+greetings and jobs to pick from, or you write your own. There you also give the bot a picture: one of archie's own drawings, on a
+background you choose, or a file of yours.
 
 ## 4. Reactions
 
@@ -98,7 +100,7 @@ These are chat commands too. Each one has `list` and `pause|resume|delete`:
 
 A schedule repeats, a task runs once at a set time, and a watch wakes the bot when the page you named changes.
 
-On the web page, press **See what it does on its own** on the bot's card to see everything set up for that bot, when each
+On the web page, press **Settings** on the bot's card, open **Activity** and press **See what it does on its own** to see everything set up for that bot, when each
 schedule runs next, and **Cancel this** next to one to delete it. Work the bot has already started on goes on.
 
 ## 6. What archie remembers about you
@@ -113,8 +115,8 @@ pending and are not part of the shared profile until you save them. `/archie for
 bot that is already starting or working can still use it, and a bot's own notes or earlier conversations can still
 contain it.
 
-**A bot's own notes.** Each bot also writes down things for itself. On the web page, press **See what it remembers** on
-the bot's card to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
+**A bot's own notes.** Each bot also writes down things for itself. On the web page, press **Settings** on
+the bot's card, open **Memory** and press **See what it remembers** to read them, and **Forget** next to one to delete it, or **Forget everything**. This wakes the bot's
 machine if it is asleep. The bot's earlier conversations and work files can still contain what you deleted, and it can
 write it down again.
 
@@ -174,20 +176,20 @@ archie. Ask private things in a direct message.
 2. On the **Bot** tab, choose **Reset Token** and copy it. Paste it only into archie's web page, never into a chat.
 3. From the **OAuth2** URL Generator (scope `bot`; permissions View Channels, Send Messages,
    Send Messages in Threads, Read Message History and Add Reactions), add the bot to your server. Turn off **Public Bot**, so nobody else can add it.
-4. On archie's web page, on the bot's card, choose **Give it its own Discord app**, paste the token and **Save token**.
+4. On archie's web page, open **Connections**, then **Bots on Discord and Slack**. Under the bot's name choose **Give it its own Discord app**, paste the token and **Save token**.
 5. Send the new bot a direct message in Discord, or mention it in a channel it can see.
 
-**Letting others talk to it.** Choose **Let others talk to it** on the bot's card. Anybody in a server the bot is in can then
-mention it and get a reply. It has the same personality and instructions with them as with you: the ones saved on its card. With
+**Letting others talk to it.** Press **Settings** on the bot's card, open **Discord** and choose **Let others talk to it**. Anybody in a server the bot is in can then
+mention it and get a reply. It has the same personality and instructions with them as with you: the ones saved in its settings. With
 others it doesn't use its memory or your private chats with it. It does see what is said in that same conversation, which can include what you or the bot wrote there.
-So write on the card (**Edit name, look and personality**) what should count with them. They only get a reply: the bot can't use your connected tools (unless you turn one on for others, see below), your files or what it knows about you, and it
+So write under **Look and personality** what should count with them. They only get a reply: the bot can't use your connected tools (unless you turn one on for others, see below), your files or what it knows about you, and it
 doesn't answer them in direct messages. When they reply to something the bot said, it is given that too. Each person can write 5 times in 10 minutes, a bot answers others at most 30 times
-an hour, and all your bots together 100 times a day; beyond that it stays silent. While it is on, the card lets you choose
+an hour, and all your bots together 100 times a day; beyond that it stays silent. While it is on, you can choose there
 **Less** (2, 10 and 30) or **More** (10, 60 and 200). The replies use your Claude account. The bot is told to keep its
 personality and instructions to itself, but people may still get them out of it, so keep private things out of those. **Stop letting others talk to it** ends it at once.
 
-**What others can use through it (off unless you turn it on).** Once others can talk to a bot, its card has a switch for each thing
-they can use through it. The first is **Let it search the web for others**. The bot can then look something up when somebody's
+**What others can use through it (off unless you turn it on).** Once others can talk to a bot, its settings have a switch for each thing
+they can use through it. They are under **What others can use**. The first is **Let it search the web for others**. The bot can then look something up when somebody's
 question needs it, on Discord and Slack alike. It never does that when it joins in on its own. Each such answer uses more of your Claude plan, and
 if you use an API key, Anthropic also charges for each search. The bot is told to keep its instructions out of its searches, but
 people may still talk it into it. **Stop searching the web for others** ends it: an answer still being made is stopped within seconds
@@ -209,12 +211,12 @@ it stays in the bot's own conversation with Claude. The bot is told it is backgr
 be swayed by what it reads, and it works with your tools, so leave this off for a bot in a server with people you don't trust.
 Without your mention it reads nothing, unless you let it join in (below). Switch the intent off again and it stops at once.
 
-**Why has it been quiet?** The button with that name on a bot's card shows what holds it back right now: your Claude sign-in or
+**Why has it been quiet?** The button with that name, under **Activity** in a bot's settings, shows what holds it back right now: your Claude sign-in or
 plan, a limit it reached and until when, or that joining in is off. Below that are the last ten times in the past day that it
 looked at a conversation or somebody else wrote to it, and what came of each: it spoke, chose to say nothing, or something went
 wrong. It shows times and reasons only, never what anybody wrote, where or who. Your own messages to it aren't in the list.
 
-**Letting it join in on its own (off unless you turn it on).** Choose **Let it join in on its own** on the bot's card, and
+**Letting it join in on its own (off unless you turn it on).** In the bot's settings, open **Discord**, choose **Let it join in on its own**, and
 switch on Message Content Intent as above. When people talk in a server channel the bot can see, it takes a look about 20
 seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. It answers
 open questions and joins in when the group is chatting, in its own voice. It is told to stay out of private matters, arguments
@@ -222,14 +224,14 @@ and messages meant for one person. Under each such
 message it says that nobody asked it. It can't use tools, your files or what it knows about you, and archie doesn't save
 what it read. It never answers another bot, never speaks twice in a row, and leaves messages that mention a bot alone.
 Each look uses your Claude plan, also when it then stays quiet: at most one per channel in 3 minutes (10 after it spoke
-there), 12 per bot an hour and 60 a day for all your bots. While it is on, **How chatty it is** on the card changes that.
+there), 12 per bot an hour and 60 a day for all your bots. While it is on, **How chatty it is** changes that.
 **Quiet** mostly answers questions and leaves the chatting to others: one look per channel in 10 minutes (30 after it spoke),
 6 an hour, 30 a day. **Chatty** joins in readily: one in a minute (3 after it spoke), 30 an hour, 120 a day, so it uses more
 of your plan. If your bots have different settings, each stops when all of them together reach its own limit for the day. To keep it out of a channel, take away its permission to view
 that channel in Discord. Only use it where people are fine with a bot reading along, and keep private things out of its
 personality, greeting and instructions.
 
-**Back to the shared archie** on the card undoes it and deletes the stored token. To attach the app again, paste a
+**Back to the shared archie**, under **Connections**, **Bots on Discord and Slack** and then the bot's **App settings**, undoes it and deletes the stored token. To attach the app again, paste a
 token again.
 
 ## 9. Own Slack app for a bot (when your operator has turned it on)
@@ -237,28 +239,28 @@ token again.
 A bot can also have its own Slack app, with its own name and picture. It answers only you: in direct
 messages and, once you allow it, in channels where you mention it. Anybody else gets no answer, unless you let others talk to it or let it join in (below).
 
-1. On archie's web page, on the bot's card, choose **Give it its own Slack app**, then **Make the app in Slack**. Slack opens
+1. On archie's web page, open **Connections**, then **Bots on Discord and Slack**. Under the bot's name choose **Give it its own Slack app**, then **Make the app in Slack**. Slack opens
    with everything filled in. Pick the workspace where you already talk to archie, press **Create**, then **Install to Workspace**.
 2. In the app's settings, on **OAuth & Permissions**, copy the **Bot User OAuth Token** (it starts with `xoxb-`).
 3. On **Basic Information**, under **App-Level Tokens**, generate one with the scope `connections:write` and copy it
    (`xapp-`).
-4. Paste both on the bot's card, never into a chat, and press **Save tokens**.
+4. Paste both on that page, never into a chat, and press **Save tokens**.
 5. If you like, give the app a picture under **Basic Information**, **Display Information**. Slack doesn't let archie set it.
 6. Send the bot a direct message in Slack.
 
 **Channels (off until you turn it on).** It takes two steps, one on archie's page and one in Slack:
 
-1. On the bot's card, choose **Let it answer you in channels**.
+1. Press **Settings** on the bot's card, open **Slack** and choose **Let it answer you in channels**.
 2. Open the app in Slack. Under **OAuth & Permissions** add the bot token scope `app_mentions:read`, and under **Event Subscriptions** the
-   bot event `app_mention`. Reinstall the app. If Slack gives you a new bot token, choose **New tokens** on the card and paste both again.
+   bot event `app_mention`. Reinstall the app. If Slack gives you a new bot token, choose **New tokens** (under **Connections**, in the bot's **App settings**) and paste both again.
 
 Then invite it to a channel (`/invite @itsname`) and mention it there. It answers in a thread, and in that thread too you mention it each
 time. **Everyone in the channel can read its answers, and they can use what the bot knows about you.** **Only answer in direct messages**
 turns it off again; a mention it already took in may still be answered.
 
-**Letting others talk to it (off).** Once it answers you in channels, the card also has **Let others talk to it**. Anybody from your
+**Letting others talk to it (off).** Once it answers you in channels, the same page also has **Let others talk to it**. Anybody from your
 workspace can then mention it in a channel it is in and get a reply. They only get a reply: the bot can't use your connected tools (unless you turn one on for others, see below), your files or what it
-knows about you, and it doesn't answer them in direct messages. The limits and the choices on the card are the ones in section 8, counted together with Discord, and the
+knows about you, and it doesn't answer them in direct messages. The limits and the choices are the ones in section 8, counted together with Discord, and the
 replies use your Claude account. The bot is told to keep its personality and instructions to itself, but people may still get them out of it, so keep
 private things out of those. **What others can use through it** (section 8) is one choice for both services. It also needs the bot token scopes `channels:read` (public channels) and `groups:read` (private ones), added like
 the one above: with them the bot checks that it is in a channel and not in a group's direct messages, where it answers only you. Without
@@ -266,7 +268,7 @@ them, others get no answer. **Stop letting others talk to it** turns it off, and
 reply is started, but one already on its way to Slack at that moment can still appear. If the bot may read the channel (below), it is also given
 the last thing it said itself in that thread, so somebody can ask about it.
 
-**Letting it join in on its own (off).** Once it answers you in channels, the card also has **Let it join in on its own**. When people talk in
+**Letting it join in on its own (off).** Once it answers you in channels, the same page also has **Let it join in on its own**. When people talk in
 a channel the bot is in, it takes a look about 20 seconds later: Claude reads the last 20 messages of the channel or thread and either adds
 one message, in a thread, or stays quiet. It works as in section 8, with the same limits and **How chatty it is** choice, counted together with Discord, and each look uses your
 Claude plan. Under each such message it says that nobody asked it. It can't use tools, your files or what it knows about you, and it stays
@@ -282,10 +284,10 @@ reinstall the app; paste both tokens again if Slack gives you a new bot token. T
 the channel's last messages, whoever wrote them, and hands them to Claude with your message. They become part of that conversation
 with the bot. This counts for every channel the bot is in, so then
 invite it only where you trust the people: what they write can influence the bot. Remove the scopes to
-turn it off; it also stops at once when you turn channels off on the bot's card.
+turn it off; it also stops at once when you turn channels off in the bot's settings.
 
 A free Slack workspace allows 10 apps. If the bot stops answering, look at its card: it says so when Slack no
-longer accepts the tokens. Choose **New tokens** there and paste new ones. **Back to the shared archie** undoes it and deletes the stored tokens. The app itself stays in Slack until
+longer accepts the tokens. Choose **New tokens** under **Connections** and paste new ones. **Back to the shared archie**, under **App settings** there, undoes it and deletes the stored tokens. The app itself stays in Slack until
 you delete it there.
 
 ## Staying safe
