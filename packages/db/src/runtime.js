@@ -119,6 +119,7 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'discord_app_joins(uuid, uuid, integer, boolean)': ['web'],
   'discord_join_look(uuid, integer, integer, text, jsonb)': ['gateway'], // migration 0031: and to join_looks
   'discord_app_level(uuid, uuid, integer, text, text)': ['web'], // migration 0036
+  'bot_quiet(uuid, uuid)': ['web'], // migration 0037: all the page can see of join_looks and guest_messages
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],
   'discord_app_synced_avatar(uuid, integer, text)': ['gateway'],

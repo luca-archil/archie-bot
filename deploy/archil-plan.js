@@ -175,7 +175,7 @@ export const discordSettingsProblem = (env) => {
   if (names.every((name) => env[name] === undefined)) return false;
   return !names.every((name) => typeof env[name] === 'string' && DISCORD_SETTINGS[name].test(env[name]));
 };
-const SECRET_SHAPES = {
+export const SECRET_SHAPES = {
   DISCORD_BOT_TOKEN: /^[A-Za-z0-9_-]{20,40}\.[A-Za-z0-9_-]{4,10}\.[A-Za-z0-9_-]{25,100}$/,
   DISCORD_CLIENT_SECRET: /^[A-Za-z0-9_-]{24,64}$/,
   ARCHIL_API_KEY: /^(key-)?[A-Za-z0-9_-]{20,200}$/,

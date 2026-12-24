@@ -104,7 +104,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
         }
         const m = { channel: body.channel, ts: ts(), thread: body.thread_ts ?? null, text: body.text, edits: [], ...(body.user ? { only: body.user } : {}), ...(body.blocks ? { blocks: body.blocks } : {}), ...(body.username ? { from: body.username, icon: body.icon_emoji, iconUrl: body.icon_url, icon_url: body.icon_url } : {}) };
         messages.push(m);
-        if (method === 'chat.postMessage' && !m.channel.startsWith('D')) slack.said.push({ channel: m.channel, ts: m.ts, ...(m.thread ? { thread_ts: m.thread } : {}), user: botUserId, app_id: appId, bot_id: 'BARCHIE', username: m.from ?? 'archie', text: m.text });
+        if (method === 'chat.postMessage' && !m.channel.startsWith('D')) slack.said.push({ channel: m.channel, ts: m.ts, ...(m.thread ? { thread_ts: m.thread } : {}), user: botUserId, app_id: appId, bot_id: 'BARCHIE', username: m.from ?? 'archie', text: m.text, ...(m.blocks ? { blocks: m.blocks } : {}) });
         return answer({ ok: true, ts: m.ts });
       }
       if (method === 'reactions.add') {

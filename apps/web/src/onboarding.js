@@ -328,6 +328,14 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, roomM
       await writeAgents(userId, bot.id, claim);
     }),
 
+    /** Why a bot has been quiet: times and fixed words (packages/db/src/quiet.js), never what anybody wrote. Throws Refused: no_such_bot. */
+    async whyQuiet(userId, botName) {
+      const bot = await ownBot(userId, botName);
+      const why = (await one('SELECT bot_quiet($1, $2) AS why', [userId, bot.id])).why;
+      if (!why) throw new Refused('no_such_bot'); // deleted just now
+      return why;
+    },
+
     /**
      * What a bot remembers, after forgetting some of it if asked: { file }, { line } or { all: true }. Its texts go to its
      * owner only, and never into a log. Throws Refused: no_such_bot, bad_field.

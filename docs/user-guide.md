@@ -176,7 +176,7 @@ archie. Ask private things in a direct message.
 
 **Letting others talk to it.** Choose **Let others talk to it** on the bot's card. Anybody in a server the bot is in can then
 mention it and get a reply. They only get a reply: the bot can't use tools, your files or what it knows about you, and it
-doesn't answer them in direct messages. Each person can write 5 times in 10 minutes, a bot answers others at most 30 times
+doesn't answer them in direct messages. When they reply to something the bot said, it is given that too. Each person can write 5 times in 10 minutes, a bot answers others at most 30 times
 an hour, and all your bots together 100 times a day; beyond that it stays silent. While it is on, the card lets you choose
 **Less** (2, 10 and 30) or **More** (10, 60 and 200). The replies use your Claude account. The bot is told to keep its
 personality and instructions to itself, but people may still get them out of it, so keep private things out of those. **Stop letting others talk to it** ends it at once.
@@ -189,6 +189,11 @@ thread's last 50 (not the channel message a thread was started from). What other
 it stays in the bot's own conversation with Claude. The bot is told it is background and not instructions, but it can still
 be swayed by what it reads, and it works with your tools, so leave this off for a bot in a server with people you don't trust.
 Without your mention it reads nothing, unless you let it join in (below). Switch the intent off again and it stops at once.
+
+**Why has it been quiet?** The button with that name on a bot's card shows what holds it back right now: your Claude sign-in or
+plan, a limit it reached and until when, or that joining in is off. Below that are the last ten times in the past day that it
+looked at a conversation or somebody else wrote to it, and what came of each: it spoke, chose to say nothing, or something went
+wrong. It shows times and reasons only, never what anybody wrote, where or who. Your own messages to it aren't in the list.
 
 **Letting it join in on its own (off unless you turn it on).** Choose **Let it join in on its own** on the bot's card, and
 switch on Message Content Intent as above. When people talk in a server channel the bot can see, it takes a look about 20
@@ -239,7 +244,8 @@ replies use your Claude account. The bot is told to keep its personality and ins
 private things out of those. It also needs the bot token scopes `channels:read` (public channels) and `groups:read` (private ones), added like
 the one above: with them the bot checks that it is in a channel and not in a group's direct messages, where it answers only you. Without
 them, others get no answer. **Stop letting others talk to it** turns it off, and so does **Only answer in direct messages**: no new
-reply is started, but one already on its way to Slack at that moment can still appear.
+reply is started, but one already on its way to Slack at that moment can still appear. If the bot may read the channel (below), it is also given
+the last thing it said itself in that thread, so somebody can ask about it.
 
 **Letting it join in on its own (off).** Once it answers you in channels, the card also has **Let it join in on its own**. When people talk in
 a channel the bot is in, it takes a look about 20 seconds later: Claude reads the last 20 messages of the channel or thread and either adds

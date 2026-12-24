@@ -31,7 +31,7 @@ import { sandboxIsInactive, stopRehearsalSandbox } from './lib/stop-rehearsal-sa
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
-const TARGETS = { 'aws-us-west-2': 'https://control.green.us-west-2.aws.prod.archil.com' };
+export const TARGETS = { 'aws-us-west-2': 'https://control.green.us-west-2.aws.prod.archil.com' };
 
 /** The exact names a plan may create. */
 export function planNames(plan) {

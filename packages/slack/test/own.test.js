@@ -208,8 +208,8 @@ for (const [why, spoil, reason] of [
   ['the bot token was taken back', (x) => { x.socket.errors['auth.test'] = 'token_revoked'; x.socket.cut(); }, 'token_revoked'],
   ['the app token was taken back', (x) => { x.socket.errors['apps.connections.open'] = 'invalid_auth'; x.socket.cut(); }, 'invalid_auth'],
   ['Socket Mode was switched off', (x) => x.socket.tell({ type: 'disconnect', reason: 'link_disabled' }), 'link_disabled'],
-  ['the app was removed', (x) => x.socket.deliver(x.slack.event({ type: 'app_uninstalled' })), 'app_uninstalled'],
-  ['the bot token was revoked', (x) => x.socket.deliver(x.slack.event({ type: 'tokens_revoked', tokens: { bot: ['UOWN'] } })), 'tokens_revoked'],
+  ['the app was removed', (x) => { x.socket.errors['auth.test'] = 'account_inactive'; x.socket.deliver(x.slack.event({ type: 'app_uninstalled' })); }, 'account_inactive'],
+  ['the bot token was revoked', (x) => { x.socket.errors['auth.test'] = 'token_revoked'; x.socket.deliver(x.slack.event({ type: 'tokens_revoked', tokens: { bot: ['UOWN'] } })); }, 'token_revoked'],
   ['it is another app', (x) => { x.socket.helloAs = 'AOTHER'; x.socket.cut(); }, 'wrong_app'],
   ['the bot was unlinked', (x) => { x.state.fence = fenced(); x.socket.cut(); }, 'fenced'],
 ]) test(`own app: it ends for good when ${why}`, async (t) => {
@@ -221,6 +221,28 @@ for (const [why, spoil, reason] of [
   assert.deepEqual(x.over, [reason]);
   assert.equal(x.socket.opened, opened, 'not tried again');
   await until(() => x.socket.connections() === 0, 'closed');
+});
+
+test('own app: news of an earlier installation that comes late does not end the one that works', async (t) => {
+  const { slack, socket, texts, over } = await start(t);
+  // The app was removed and installed again: Slack sends what was never given back to the new connection.
+  socket.deliver(slack.event({ type: 'app_uninstalled' }));
+  socket.deliver(slack.event({ type: 'tokens_revoked', tokens: { bot: ['UOWN'] } }));
+  socket.deliver(slack.dmFrom('U7', 'still there?'));
+  await until(() => texts().length === 1 && socket.pending.size === 0, 'heard, and all given back');
+  assert.deepEqual(over, []);
+  assert.equal(socket.connections(), 1);
+});
+
+test('own app: while Slack will not say whether it was removed, it is neither over nor given back', async (t) => {
+  const { slack, socket, over } = await start(t);
+  socket.errors['auth.test'] = 'internal_error';
+  socket.deliver(slack.event({ type: 'app_uninstalled' }));
+  await pause(15);
+  assert.deepEqual([over, socket.pending.size], [[], 1]);
+  socket.errors['auth.test'] = 'account_inactive';
+  await until(() => over.length, 'told');
+  assert.deepEqual(over, ['account_inactive']);
 });
 
 test('own app: Slack being away is not the end', async (t) => {
@@ -451,8 +473,52 @@ test('own app: joining in reads the channel once, answers in the thread of the l
   const [m] = slack.messages;
   assert.deepEqual([m.channel, m.thread, m.text], ['C1', last.ts, 'try &lt;8080&gt;\nNobody asked me.']);
   assert.deepEqual(m.blocks, [{ type: 'section', text: { type: 'mrkdwn', text: 'try &lt;8080&gt;' } }, { type: 'context', elements: [{ type: 'mrkdwn', text: 'Nobody asked me.' }] }]);
+  const next = say('why?', { thread_ts: last.ts });
+  assert.deepEqual((await surface.listenIn(at(next))).chat.map((x) => x.text), ['ask <@U9>', 'try <8080>', 'why?'], 'its own line under it is not shown to it');
+  assert.ok(!(await surface.recent({ ...at(next), externalUserId: 'U7' })).includes('Nobody asked me'));
+  slack.said.pop();
   assert.equal(await surface.listenIn(at(first)), null, 'it already answered that');
   await assert.rejects(heard.ready(), /nothing to join in on/, 'nor is it said twice');
+});
+
+test('own app: the last thing it said in a thread, of its own words only, and never without leave to read', async (t) => {
+  let on = true;
+  const { slack, surface, say, at, state } = await listening(t, { channels: async () => on });
+  const root = say('which port?');
+  const to = at(root);
+  const ask = () => at(say('why?', { thread_ts: root.ts }));
+  const none = () => false;
+  assert.equal(await surface.saidThere(ask(), none), null, 'it said nothing');
+  await surface.reply(to, 'try <8080>\nor see x.dev or https://y.dev', { small: 'Nobody asked me.' });
+  slack.said.at(-1).text = slack.said.at(-1).text.replace('x.dev', '<http://x.dev|x.dev>').replace('https://y.dev', '<https://y.dev>'); // as Slack gives it back
+  say('no, 9090', { thread_ts: root.ts });
+  say('9091', { thread_ts: root.ts, user: undefined, bot_id: 'B2' });
+  const first = ask();
+  assert.equal(await surface.saidThere(first, none), 'try <8080>\nor see x.dev or https://y.dev');
+  await surface.reply(to, 'because', {});
+  assert.equal(await surface.saidThere(first, none), 'try <8080>\nor see x.dev or https://y.dev', 'not what it said after the question');
+  const q = ask();
+  assert.equal(await surface.saidThere(q, none), 'because');
+  assert.equal(await surface.saidThere(q, (text) => text === 'because'), 'try <8080>\nor see x.dev or https://y.dev', 'what is known is passed over');
+  slack.calls.length = 0;
+  assert.equal(await surface.saidThere(to, none), null, 'a message that starts a thread has nothing before it');
+  assert.deepEqual(slack.calls, []);
+  slack.slowDown(1);
+  await assert.rejects(surface.saidThere(q, none), /ratelimited|429/);
+  assert.equal(slack.calls.length, 1, 'an answer waits for no second try');
+  slack.threadEnd = { response_metadata: { next_cursor: 'more' } };
+  assert.equal(await surface.saidThere(q, none), null, 'the last of it is not there');
+  slack.threadEnd = {};
+  on = false;
+  slack.calls.length = 0;
+  await assert.rejects(surface.saidThere(q, none), /switched off/);
+  assert.deepEqual(slack.calls, []);
+  on = true;
+  state.fence = fenced();
+  await assert.rejects(surface.saidThere(q, none), /over/);
+  state.fence = null;
+  slack.scopes.splice(slack.scopes.indexOf('channels:history'), 1);
+  assert.equal(await surface.saidThere(q, none), null, 'the owner did not let it read');
 });
 
 test('own app: joining in on a thread reads that thread, and stays in it', async (t) => {
