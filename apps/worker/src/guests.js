@@ -50,7 +50,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
       });
       await stop?.();
       stop = null;
-      if (!out.ok) { log('no answer for somebody else', { id: g.id, reason: out.reason }); return; }
+      if (!out.ok) { log('no answer for somebody else', { id: g.id, reason: out.reason, ...(out.detail && { detail: out.detail }) }); return; }
       const text = out.reply.length > MAX_ANSWER ? `${out.reply.slice(0, MAX_ANSWER - 1).trimEnd()}…` : out.reply;
       await surface.reply(g.reply_to, text, { last: check, single: true });
       said = text;

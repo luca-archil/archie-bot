@@ -49,7 +49,7 @@ test('quiet when it has nothing to add, when there is nothing to join in on, and
     [{ reply: async () => ({ ok: false, reason: 'quiet' }) }, 'done', 1],
     [{ heard: async () => null }, 'dropped', 0],
     [{ heard: async () => { throw new Error('no access'); } }, 'failed', 0],
-    [{ reply: async () => ({ ok: false, reason: 'login_expired' }) }, 'failed', 1],
+    [{ reply: async () => ({ ok: false, reason: 'login_expired', detail: 'exit 1' }) }, 'failed', 1],
     [{ reply: async () => { throw new Error('no room'); } }, 'failed', 1],
     [{ still: async () => { throw new Error('Message Content is off'); } }, 'failed', 0],
   ]) {
@@ -57,6 +57,7 @@ test('quiet when it has nothing to add, when there is nothing to join in on, and
     const id = await w.due();
     await w.go();
     assert.deepEqual([w.said, w.asked.length, await w.row(id)], [[], asked, [status, false]], String(Object.values(o)[0]));
+    if (String(o.reply).includes('login_expired')) assert.deepEqual(w.logged.at(-1), ['did not join in', { id, reason: 'login_expired', detail: 'exit 1' }]);
   }
 });
 

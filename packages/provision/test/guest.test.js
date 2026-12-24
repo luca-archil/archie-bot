@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -9,15 +10,15 @@ import path from 'node:path';
 import { createMemoryStore, createProvisioner } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 import { RUN_USER } from '../src/names.js';
-import { copiesInstructions, guestArgv, guestInput, guestPrompt, readGuest, staysQuiet } from '../src/guest.js';
+import { copiesInstructions, guestArgv, guestInput, guestPrompt, readGuest, renewArgv, staysQuiet } from '../src/guest.js';
 import { startMockApi } from '../../../runtime-cc/test/mock-api.mjs';
 
 const BOT = { name: 'scout', displayName: 'Scout', personality: 'Dry humour.', greeting: 'Ahoy', job: 'Talk like Ada.' };
 const ANSWER = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: ' hi there ', session_id: randomUUID(), usage: {} })}\n`;
 
-async function setup({ claudeKey = async () => 'their-key', onRun = async () => ({ stdout: ANSWER }) } = {}) {
-  const [seen, given] = [[], []];
-  const api = createFakeArchil({ onRun: async (x) => { if (!x.argv.includes('--system-prompt')) return {}; seen.push(x.argv); given.push(x.opts.input); return onRun(x); } });
+async function setup({ claudeKey = async () => 'their-key', onRun = async () => ({ stdout: ANSWER }), onRenew = async () => ({}) } = {}) {
+  const [seen, given, renewed] = [[], [], []];
+  const api = createFakeArchil({ onRun: async (x) => { if (x.argv.some((a) => a.includes('claude -p /cost'))) { renewed.push(x); return onRenew(x); } if (!x.argv.includes('--system-prompt')) return {}; seen.push(x.argv); given.push(x.opts.input); return onRun(x); } });
   const store = createMemoryStore();
   const [userId, botId] = [randomUUID(), randomUUID()];
   store.addUser(userId);
@@ -26,7 +27,7 @@ async function setup({ claudeKey = async () => 'their-key', onRun = async () => 
   const prov = createProvisioner({ api, store, imageId, approvedImageId: imageId, settle: { waitMs: 40, retryMs: 5, callMs: 20 }, claudeKey });
   await prov.provisionUser(userId);
   const ask = (more) => prov.guestReply(userId, botId, { id: randomUUID(), bot: BOT, message: { from: 'person 1', text: 'hello' }, ...more });
-  return { prov, store, seen, given, ask, userId, botId };
+  return { prov, store, seen, given, renewed, ask, userId, botId };
 }
 
 test('the prompt: fixed rules first, then only what the owner wrote about the bot', () => {
@@ -70,13 +71,28 @@ test('with a Claude sign-in the call says where the login is, and never what it 
   const w = await setup({ claudeKey: async () => null });
   assert.deepEqual(await w.ask(), { ok: true, reply: 'hi there' });
   assert.ok(w.seen[0].includes('/mnt/archil/home') && !w.seen[0].some((a) => a.startsWith('ANTHROPIC_API_KEY')));
+  assert.deepEqual([w.renewed.length, w.renewed[0].opts.input], [1, undefined], 'renewed first, without what they wrote');
+  const own = await setup();
+  await own.ask();
+  assert.equal(own.renewed.length, 0, 'nothing to renew with a key');
+});
+
+test('what was read in the channel is handed over only if it still may be once the sign-in is renewed', async () => {
+  let allowed = true;
+  const w = await setup({ claudeKey: async () => null, onRenew: async () => { allowed = false; return {}; } });
+  const ready = async () => { if (!allowed) throw new Error('Message Content is off'); };
+  await assert.rejects(w.ask({ chat: [{ from: 'Sam', text: 'hi' }], message: undefined, ready }), /Message Content is off/);
+  assert.deepEqual([w.renewed.length, w.seen.length], [1, 0], 'Claude was never started');
+  const gone = await setup({ claudeKey: async () => null, onRenew: async () => ({ exitCode: 91 }) });
+  assert.deepEqual([await gone.ask(), gone.seen.length], [{ ok: false, reason: 'login_not_renewed' }, 0]);
+  assert.deepEqual(await w.store.listLaunches?.(w.userId) ?? [], []);
 });
 
 /** Only one user here, so what changes users runs as it is; "kept out of" below uses the real one. */
 const oneUser = (bin) => writeFile(path.join(bin, 'setpriv'), '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n', { mode: 0o755 });
 
 /** Runs the command of a guest answer here, with a home folder that holds `login` and a `claude` that notes what it was called with. */
-async function withLogin(login, renewed) {
+async function withLogin(login, renewed, { onTry = 1 } = {}) {
   const base = await mkdtemp(path.join(tmpdir(), 'guest-login-'));
   try {
     const [home, bin, notes] = ['home', 'bin', 'notes'].map((d) => path.join(base, d));
@@ -88,10 +104,14 @@ async function withLogin(login, renewed) {
     await writeFile(path.join(bin, 'claude'), `#!${process.execPath}
 const fs = require('fs');
 fs.appendFileSync(${JSON.stringify(notes)}, JSON.stringify({ home: process.env.HOME, token: process.env.CLAUDE_CODE_OAUTH_TOKEN, argv: process.argv.slice(2, 4) }) + '\\n');
-if (process.argv[2] === 'auth') { console.log('owner@example.com'); ${renewed ? `fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(JSON.stringify({ claudeAiOauth: renewed }))});` : ''} } else process.stdout.write(${JSON.stringify(ANSWER)});
+const tries = fs.readFileSync(${JSON.stringify(notes)}, 'utf8').trim().split('\\n').length;
+if (process.argv[3] === '/cost') { console.log('owner@example.com'); ${renewed ? `if (tries >= ${onTry}) fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(JSON.stringify({ claudeAiOauth: renewed }))});` : ''} } else process.stdout.write(${JSON.stringify(ANSWER)});
 `, { mode: 0o755 });
     const argv = guestArgv({ bot: BOT, home });
-    const out = await spawned(argv, { PATH: `${bin}:${process.env.PATH}`, HOME: '/', TMPDIR: base });
+    const env = { PATH: `${bin}:${process.env.PATH}`, HOME: '/', TMPDIR: base };
+    const first = await spawned(renewArgv({ home, waits: '0 0 0' }), env);
+    assert.deepEqual([first.stdout, first.stderr], ['', '']);
+    const out = first.exitCode === 0 ? await spawned(argv, env) : first;
     const calls = await readFile(notes, 'utf8').then((t) => t.trim().split('\n').map((l) => JSON.parse(l)), () => []);
     return { ...out, home, calls, argv };
   } finally { await rm(base, { recursive: true, force: true }); }
@@ -109,12 +129,15 @@ test('the owner\'s login reaches only the one answer, and shows up nowhere', asy
 
 test('an expired login is renewed by Claude Code in the owner\'s home, without the message; one that can\'t be used means no answer', async () => {
   const r = await withLogin({ accessToken: 'made-up-old', expiresAt: 1 }, { accessToken: 'made-up-new', expiresAt: later });
-  assert.deepEqual(r.calls.map((c) => [c.argv[0], c.token ?? null, c.home === r.home]), [['auth', null, true], ['-p', 'made-up-new', false]]);
+  assert.deepEqual(r.calls.map((c) => [c.argv[1], c.token ?? null, c.home === r.home]), [['/cost', null, true], ['--system-prompt', 'made-up-new', false]]);
   assert.deepEqual(readGuest(r), { ok: true, reply: 'hi there' });
   assert.ok(!`${r.stdout}${r.stderr}`.includes('owner@example.com'), 'what the renewal prints is thrown away');
-  for (const login of [undefined, 'not json', {}, { accessToken: 'made-up-old', expiresAt: 1 }, { accessToken: 'made up\nX=1', expiresAt: later }, { accessToken: 'made-up-old' }]) {
+  const slow = await withLogin({ accessToken: 'made-up-old', expiresAt: 1 }, { accessToken: 'made-up-new', expiresAt: later }, { onTry: 3 });
+  assert.deepEqual([slow.calls.map((c) => c.argv[1]), readGuest(slow).ok], [['/cost', '/cost', '/cost', '--system-prompt'], true], 'the network may not be back the moment the machine wakes');
+  for (const [login, reason] of [[undefined, 'unreadable'], ['not json', 'unreadable'], [{}, 'unreadable'], [{ accessToken: 'made-up-old', expiresAt: 1 }, 'not_renewed'],
+    [{ accessToken: 'made up\nX=1', expiresAt: later }, 'unreadable'], [{ accessToken: 'made-up-old' }, 'unreadable']]) {
     const bad = await withLogin(login);
-    assert.deepEqual([bad.calls.map((c) => c.argv[0]), readGuest(bad).ok, bad.stdout, bad.stderr], [['auth'], false, '', ''], JSON.stringify(login));
+    assert.deepEqual([bad.calls.map((c) => c.argv[1]), readGuest(bad), bad.stdout, bad.stderr], [['/cost', '/cost', '/cost', '/cost'], { ok: false, reason: `login_${reason}` }, '', ''], JSON.stringify(login));
   }
 });
 
@@ -177,8 +200,13 @@ test('only a finished answer counts, and what went wrong is a reason, not text',
   for (const stdout of ['', 'Invalid API key\n', `${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low' })}\n`]) {
     const r = readGuest({ stdout, exitCode: 1 });
     assert.equal(r.ok, false);
-    assert.ok(!('reply' in r) && !/balance|Invalid/.test(r.reason));
+    assert.ok(!('reply' in r) && !/balance|Invalid/.test(JSON.stringify(r)));
   }
+  const failed = (result) => readGuest({ stdout: `${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result })}\n`, exitCode: 1 });
+  assert.deepEqual(failed('API Error: 500 about Sam'), { ok: false, reason: 'error', detail: 'result success, exit 1, api 500' });
+  assert.match(failed("API Error: The safeguards flagged this message: Sam's").detail, /exit 1, declined by Claude$/);
+  assert.equal(readGuest({ stdout: '', exitCode: 1 }).detail, 'no result, exit 1');
+  assert.equal(readGuest({ stdout: `${JSON.stringify({ type: 'result', subtype: 'sams_secret', is_error: true })}\n`, exitCode: 1 }).detail, 'result unknown, exit 1');
 });
 
 test('one that takes too long is ended', async () => {
@@ -225,6 +253,28 @@ for (const ownKey of [true, false]) test(`the real Claude Code, ${ownKey ? 'own 
     assert.deepEqual((await readdir(tmp)).filter((f) => f.startsWith('archie-guest')), [], 'its home folder is gone');
   } finally {
     await api.close();
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('the real Claude Code asks for a new login in a home folder it has used before, and asks the model nothing', { skip: process.env.ARCHIE_CC_BINARY !== '1' && 'set ARCHIE_CC_BINARY=1 (needs claude)', timeout: 120_000 }, async () => {
+  await mkdir(path.join(homedir(), 'tmp'), { recursive: true });
+  const base = await mkdtemp(path.join(homedir(), 'tmp', 'guest-'));
+  const asked = [];
+  const proxy = createServer().on('connect', (req, socket) => { asked.push(req.url); socket.on('error', () => {}); socket.end('HTTP/1.1 502 no\r\n\r\n'); });
+  await new Promise((r) => { proxy.listen(0, '127.0.0.1', r); });
+  try {
+    await mkdir(path.join(base, '.claude'));
+    await oneUser(base);
+    await writeFile(path.join(base, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, firstStartTime: '2026-12-19T00:00:00.000Z', oauthAccount: { emailAddress: 'owner@example.com', accountUuid: randomUUID(), organizationUuid: randomUUID() } }));
+    await writeFile(path.join(base, '.claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'made-up-old', refreshToken: 'made-up-refresh', expiresAt: 1, scopes: ['user:inference', 'user:profile'], subscriptionType: 'max' } }));
+    const url = `http://127.0.0.1:${proxy.address().port}`;
+    const out = await spawned(renewArgv({ home: base, waits: '' }), { PATH: `${base}:${process.env.PATH}`, HOME: base, TMPDIR: base, HTTPS_PROXY: url, https_proxy: url }, base);
+    assert.ok(asked.includes('platform.claude.com:443'), `asked ${asked}`);
+    assert.deepEqual(readGuest(out), { ok: false, reason: 'login_not_renewed' });
+  } finally {
+    proxy.closeAllConnections();
+    proxy.close();
     await rm(base, { recursive: true, force: true });
   }
 });
