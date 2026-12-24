@@ -6,7 +6,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, peopleLaunch, requirePeopleFloor, requirePeopleKept, requirePeopleSettled, requirePeopleStep, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, requireSecretStep, requireSecretsSettled, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { describeFailure, HostingRefusal, refusal } from './hosting-reason.js';
 import { checkImageFloor } from './image-label.js';
-import { checkVaultSealedWith } from './archil-maintenance.js';
+import { archiveName, checkVaultSealedWith } from './archil-maintenance.js';
+import { expireReleaseBackups } from './release-backups.js';
 import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
 import { BACKUP_TIME } from './own-backup.js';
@@ -476,7 +477,21 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     delete value.replacementSource;
     await record.write(value);
     // Last, with the release accepted and recorded: a copy that fails takes nothing back, but the answer says so.
-    return copyOwnBackups(value, [revision(value.image, 'app')]);
+    const copies = await copyOwnBackups(value, [revision(value.image, 'app')]);
+    return copies.notCopied.length ? copies : { ...copies, ...await expireBackups(value) };
+  }
+
+  /** The last step of an update: old backups go (release-backups.js). What fails takes nothing back; the next update tries again. */
+  async function expireBackups(value) {
+    try {
+      const { deleted, problems } = await expireReleaseBackups({ resources, maintenance, backups: await getDisk(value, 'backups'), state: value,
+        liveFolder: preMigrationFolder(revision(value.image, 'app')), now: Date.now(),
+        async forget(names) {
+          value.ownBackups = (value.ownBackups ?? []).filter(({ settled, createdAt }) => !(settled && names.includes(archiveName(createdAt))));
+          await record.write(value);
+        } });
+      return { deleted, notDeleted: problems.map(describeFailure) };
+    } catch (error) { return { deleted: { data: [], backups: [] }, notDeleted: [describeFailure(refusal('BACKUP_EXPIRE', error))] }; }
   }
 
   /**

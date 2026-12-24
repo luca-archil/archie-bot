@@ -111,7 +111,7 @@ async function optionalObject(disk, key) {
   try { return await disk.getObject(key); }
   catch (error) { if (error.status === 404) return null; throw error; }
 }
-const archiveName = (at = new Date().toISOString()) => at.replace(/[:.]/g, '-');
+export const archiveName = (at = new Date().toISOString()) => at.replace(/[:.]/g, '-');
 const isBackupTime = (at) => typeof at === 'string' && BACKUP_TIME.test(at);
 const DUMP_START = Buffer.from('PGDMP'); // what pg_dump's custom format begins with
 
@@ -204,8 +204,22 @@ export function createMaintenance({ backupKey, vaultKey }) {
     if (expected.dump !== undefined && !vouched(expected, there)) throw new Error('The copy is not the backup that the start took');
     return { backup, createdAt: expected.createdAt, copied: false, restorable: there.trust === 'captured' };
   }
+  /** The newest of these copies ({ name, at }, newest first) that opens whole and that restore takes, or null. */
+  async function newestRestorable({ backups, copies }) {
+    for (const copy of copies) {
+      try { if ((await openBackup({ backups, backup: copy.name })).trust === 'captured') return copy; } catch { /* not one to rely on */ }
+    }
+    return null;
+  }
+  /** Whether this copy says, under the backup key, that it is of a release's backup. */
+  async function isReleaseCopy({ backups, backup }) {
+    try {
+      const marker = JSON.parse(Buffer.from(await backups.getObject(`${backup}/complete.json`)));
+      return marker.format === FORMAT && typeof marker.release === 'string' && sameHex(marker.mac, manifestMac(backupKey, backup, marker));
+    } catch { return false; }
+  }
   return {
-    copyBackup, checkCopy,
+    copyBackup, checkCopy, newestRestorable, isReleaseCopy,
     async backup({ data, backups, databaseUrl }) {
       dumpKey(backupKey); // refuse before taking a dump that couldn't be sealed
       // or one whose vault opens with another key than the settings'

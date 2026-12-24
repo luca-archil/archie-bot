@@ -58,6 +58,31 @@ test('a backup is copied sealed, under the time it was taken, with its completio
   }
 });
 
+test('the newest copy to keep is one that opens and that restore takes; only a copy with a release in its sealed mark is a release\'s', async () => {
+  const maintenance = createMaintenance({ backupKey: newKey() });
+  const at = (day) => ({ iso: `2026-12-${day}T06:54:31.061Z`, name: `2026-12-${day}T06-54-31-061Z` });
+  const [good, unverified, damaged] = [at('10'), at('11'), at('12')];
+  const backups = memoryDisk();
+  for (const [one, vouched] of [[good, true], [unverified, false], [damaged, true]]) {
+    await maintenance.copyBackup({ from: ownBackup({ marker: { createdAt: one.iso } }), backups, folder, release, expected: vouched ? [{ ...expected[0], createdAt: one.iso }] : [] });
+  }
+  const dump = backups.files.get(`${damaged.name}/database.dump`);
+  dump[dump.length - 1] ^= 1;
+  const copies = [damaged, unverified, good].map(({ name }) => ({ name }));
+  assert.equal(await maintenance.newestRestorable({ backups, copies }), copies[2]);
+  assert.equal(await maintenance.newestRestorable({ backups, copies: copies.slice(0, 2) }), null);
+  assert.equal(await createMaintenance({ backupKey: newKey() }).newestRestorable({ backups, copies }), null);
+  assert.equal(await maintenance.isReleaseCopy({ backups, backup: good.name }), true);
+  assert.equal(await maintenance.isReleaseCopy({ backups, backup: at('13').name }), false, 'no mark');
+  assert.equal(await createMaintenance({ backupKey: newKey() }).isReleaseCopy({ backups, backup: good.name }), false);
+  const mark = `${good.name}/complete.json`;
+  for (const release of [null, 'b'.repeat(64)]) {
+    const changed = memoryDisk(new Map(backups.files));
+    changed.files.set(mark, Buffer.from(JSON.stringify({ ...JSON.parse(backups.files.get(mark)), release })));
+    assert.equal(await maintenance.isReleaseCopy({ backups: changed, backup: good.name }), false);
+  }
+});
+
 test('no backup, or a start with nothing to back up, copies nothing', async () => {
   const { copyBackup } = createMaintenance({ backupKey: newKey() });
   for (const from of [memoryDisk(), ownBackup({ marker: { dump: false, dumpBytes: 0, vault: false }, dump: null, vault: null })]) {
