@@ -27,7 +27,12 @@ try {
     for (const m of await listMigrations()) console.log(`${done.has(m.version) ? '[x]' : '[ ]'} ${m.version}_${m.name}`);
   }
 } catch (err) {
-  console.error('migration failed', JSON.stringify(dbError(err)));
+  const detail = dbError(err);
+  console.error('migration failed', JSON.stringify(detail));
+  if (detail.code === 'ECONNREFUSED') {
+    console.error(`No database answers. If archie is not set up yet: npm run setup
+If it is: start its database with npm run db:up (or start your own Postgres), then try again.`);
+  }
   process.exitCode = 1;
 } finally {
   await db?.close();
