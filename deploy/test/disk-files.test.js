@@ -3,12 +3,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createDiskControl } from '../archil-disk-control.js';
-import { CHUNK_BYTES, CLOCK_SLACK_S, MAX_SKEW_S, RUN_LIMIT_S, START_WITHIN_S, chunkCommand, writeDiskFile } from '../disk-files.js';
+import { CHUNK_BYTES, CLOCK_SLACK_S, MAX_SKEW_S, RUN_LIMIT_S, START_WITHIN_S, chunkCommand, dropBackups, dropBackupsCommand, writeDiskFile } from '../disk-files.js';
+import { asideName } from '../release-backups.js';
 import { createExecFence } from '../exec-fence.js';
 
 const noFence = async () => {};
@@ -49,6 +50,61 @@ test('a file bigger than one piece arrives whole, in its folder, with mode 600 a
   await writeDiskFile(d.exec, 'keys.json', Buffer.alloc(0), { owner: me, fence: noFence });
   assert.equal(readFileSync(path.join(d.root, 'keys.json'), 'utf8'), '');
   assert.deepEqual(d.leftovers(), []);
+});
+
+test('old backups are deleted whole, each only while it is the one that was listed; a link and what it leads to stay', async (t) => {
+  const d = disk(t);
+  const [old, kept] = [`pre-${'1'.repeat(16)}`, `pre-${'2'.repeat(16)}`];
+  const AT = Date.parse('2026-12-01T10:00:00.000Z');
+  const all = path.join(d.root, 'backups');
+  const make = (name, seconds = 0) => {
+    mkdirSync(path.join(all, name, 'retry'), { recursive: true });
+    for (const file of ['complete.json', 'database.dump', 'retry/database.dump']) { writeFileSync(path.join(all, name, file), 'x'); utimesSync(path.join(all, name, file), AT / 1000 - 60, AT / 1000 - 60); }
+    utimesSync(path.join(all, name, 'retry/database.dump'), AT / 1000 + seconds, AT / 1000 + seconds);
+  };
+  make(old); make(kept);
+  symlinkSync(d.outside, path.join(all, old, 'vault.json')); // inside a backup: the link goes, not what it names
+  const until = [];
+  const drop = (names, more) => dropBackups(d.exec, { owner: me, fence: async (at) => { until.push(at); }, inside: 'backups', backups: names.map((name) => ({ name, at: AT })), ...more });
+  await drop([old]);
+  assert.deepEqual(readdirSync(all), [kept]);
+  assert.ok(until[0] >= Date.now() + (RUN_LIMIT_S + CLOCK_SLACK_S) * 1000, 'the fence outlasts the command');
+  await drop([old]); // gone already
+  // Another backup is at the same place by now: it is put back whole, and the rest is not touched.
+  make(old, 5);
+  await assert.rejects(drop([old, kept]), /exited 3: archie: a backup changed/);
+  assert.deepEqual(readdirSync(all).sort(), [old, kept]);
+  assert.deepEqual(readdirSync(path.join(all, old)).sort(), ['complete.json', 'database.dump', 'retry']);
+  // The name to move it to is taken: nothing goes.
+  make(old);
+  mkdirSync(path.join(all, asideName(old)));
+  await assert.rejects(drop([old]), /a leftover is in the way/);
+  rmSync(path.join(all, asideName(old)), { recursive: true });
+  rmSync(path.join(all, old), { recursive: true });
+  symlinkSync(d.outside, path.join(all, old));
+  await assert.rejects(drop([old, kept]), /exited 3: archie: a backup is a link/);
+  assert.deepEqual(readdirSync(d.outside), ['secret']);
+  assert.ok(readdirSync(all).includes(kept));
+  // The folder of all backups swapped for a link.
+  const e = disk(t);
+  mkdirSync(path.join(e.outside, old));
+  symlinkSync(e.outside, path.join(e.root, 'backups'));
+  const backups = [{ name: old, at: AT }];
+  await assert.rejects(dropBackups(e.exec, { owner: me, fence: noFence, inside: 'backups', backups }), /not a folder/);
+  assert.deepEqual(readdirSync(e.outside).sort(), [old, 'secret'].sort());
+  // On the backups disk they are at its root, and only the operator writes there.
+  mkdirSync(path.join(e.root, NAME));
+  await dropBackups(e.exec, { owner: me, fence: noFence, backups: [{ name: NAME, at: AT }] });
+  assert.deepEqual(readdirSync(e.root), ['backups']);
+  for (const name of ['..', '.', 'keys.json', `${old}/..`, `${old}'`, `${old}\n`, '.pending-aB3dE6', '.replaced-aB3dE6', undefined]) {
+    assert.throws(() => dropBackupsCommand({ owner: me, startBy: 1, inside: 'backups', backups: [{ name, at: AT }] }), /bad backup/, String(name));
+  }
+  for (const wrong of [[], [{ name: old }], [{ name: old, at: '1' }]]) assert.throws(() => dropBackupsCommand({ owner: me, startBy: 1, backups: wrong }), /bad backup/);
+  // No fence, or a clock that is off: nothing is sent that deletes.
+  const sent = d.commands.length;
+  await assert.rejects(drop([kept], { fence: undefined }), /needs a fence/);
+  await assert.rejects(drop([kept], { now: () => Date.now() + 60_000 }), /clock is more than/);
+  assert.equal(d.commands.length, sent);
 });
 
 test('a write follows no link, writes into no folder, and leaves the old file when a piece goes wrong', async (t) => {

@@ -14,7 +14,7 @@
 // If the backup fails, nothing is migrated: this throws, the process exits non-zero, health fails and update rolls back.
 // With nothing pending, or a database with no migrations applied yet (a new deployment: nothing to lose), no dump is
 // taken; the marker still says so, so the operator can tell "nothing to back up" from "skipped".
-// No start deletes an older release's backup: a release must not delete anything, and a clean-up has two sign-offs of its own.
+// No start deletes an older release's backup: the operator's update does, after 7 days (release-backups.js).
 import { createWriteStream } from 'node:fs';
 import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';

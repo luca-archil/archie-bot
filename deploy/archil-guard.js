@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { parsePeople } from './people-start.js';
 import { CONSOLE_SECRETS, consoleHeld, hostingNames, keyless, liveSecretProblem, separateUsersEnv, serviceEnv } from './archil-plan.js';
 import { HostingRefusal, refusal } from './hosting-reason.js';
-import { DISK_OWNER, writeDiskFile } from './disk-files.js';
+import { DISK_OWNER, dropBackups, writeDiskFile } from './disk-files.js';
 import { GROUPS, USERS } from './isolate.js';
 import { fingerprintOf, isSecretsFile, isSecretsUse, secretsFileName, usedFile } from './secrets-file.js';
 
@@ -50,6 +50,7 @@ for p in ${BACKUP_NAMES[slot]}; do
 done
 echo listed`;
 const RELEASE_BACKUP = { data: /^(pre-[a-f0-9]{16}|\.pending-[A-Za-z0-9]{6}) (whole|partial) (\d{1,12}) (\d{1,15})$/, backups: /^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z) (whole|partial) (\d{1,12}) (\d{1,15})$/ };
+const RELEASE_BACKUP_NAME = { data: /^pre-[a-f0-9]{16}$/, backups: /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/ };
 /** When the backup in this folder of the backups disk was taken: its name says so (archil-maintenance.js archiveName). NaN when that is no real time. */
 const takenAt = (name) => {
   const at = Date.parse(name.replace(/T(\d\d)-(\d\d)-(\d\d)-/, 'T$1:$2:$3.'));
@@ -429,6 +430,13 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       const backups = found.map((match) => match && { name: match[1], whole: match[2] === 'whole', at: slot === 'backups' ? takenAt(match[1]) : Number(match[3]) * 1000, bytes: Number(match[4]) });
       if (exitCode !== 0 || lines.at(-1) !== 'listed' || !backups.every((one) => Number.isFinite(one?.at))) throw new Error('The disk did not list its backups');
       return backups;
+    },
+    /** Deletes these backups ({ name, at }, as listed) that releases made, whole folders, on the data disk or the backups disk. Which ones: release-backups.js. */
+    async dropReleaseBackups(slot, id, backups) {
+      required(Object.hasOwn(RELEASE_BACKUP_NAME, slot) && backups.every(({ name }) => RELEASE_BACKUP_NAME[slot].test(name)) && (await disk(slot)).id === id);
+      const exec = (command) => diskControl.exec(id, command);
+      await dropBackups(exec, { backups, inside: slot === 'data' ? 'backups' : undefined, owner: slot === 'data' ? await dataWriter(exec) : DISK_OWNER,
+        fence: fence && ((untilMs) => fence.hold(untilMs)) });
     },
     async getDatabase(slot, id) {
       const item = await database(slot);
