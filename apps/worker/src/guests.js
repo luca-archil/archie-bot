@@ -10,6 +10,9 @@ const EARLIER = 4; // earlier messages of the same conversation that go with a n
 const SWITCH = { discord: ['bot_discord_apps', 'a.guests'], slack: ['bot_slack_apps', 'a.channels AND a.guests'] };
 const STALE = "interval '5 minutes'"; // nobody waits for longer in a channel
 
+/** Was the owner asked about a tool of their own for this answer? Then what it says may come from there. */
+const ASKED = 'EXISTS (SELECT 1 FROM tool_approvals t WHERE t.guest_id = guest_messages.id)';
+
 /**
  * @param {object} o
  * @param {(sql: string, params?: unknown[]) => Promise<object[]>} o.rows
@@ -47,7 +50,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, grants = n
       stop = await surface.working?.(g.reply_to, { check, last: check }).catch(() => null);
       // Only what others wrote to this bot in this same conversation, and what it answered them there.
       const earlier = (await rows(
-        `SELECT guest, text, answer FROM guest_messages WHERE bot_id = $1 AND gen = $2 AND guests_rev = $6 AND status = 'done' AND id <> $3 AND created_at > now() - interval '1 hour'
+        `SELECT guest, text, answer, ${ASKED} AS private FROM guest_messages WHERE bot_id = $1 AND gen = $2 AND guests_rev = $6 AND status = 'done' AND id <> $3 AND created_at > now() - interval '1 hour'
            AND reply_to->>'channelId' = $4 AND reply_to->>'threadId' = $5 AND reply_to->>'via' IS NOT DISTINCT FROM $7 ORDER BY created_at DESC LIMIT ${EARLIER}`,
         [g.bot_id, g.gen, g.id, g.reply_to.channelId, g.reply_to.threadId, g.guests_rev, g.reply_to.via ?? null])).reverse();
       // Slack sends nothing of the thread with a message, so what the bot said there is looked up. Without it they still get an answer.
@@ -56,10 +59,13 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, grants = n
       if (words) g.reply_to.answered = words;
       const people = [...new Set([...earlier.map((e) => e.guest), g.guest])];
       const who = (id) => `person ${people.indexOf(id) + 1}`;
-      const before = earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer }));
+      const before = earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer, ...(e.private && { private: true }) }));
       // They reply to something the bot said when it joined in, or to its owner: that isn't in this table, and everybody there can read it.
       const { answered } = g.reply_to;
-      if (answered && !earlier.some((e) => e.answer?.trim() === answered)) before.push({ answer: answered });
+      if (answered && !earlier.some((e) => e.answer?.trim() === answered)) {
+        const [linear] = bot.tools.includes('web_search') ? await rows(`SELECT 1 FROM guest_messages WHERE bot_id = $1 AND btrim(answer) = $2 AND ${ASKED}`, [g.bot_id, answered.trim()]) : [];
+        before.push({ answer: answered, ...(linear && { private: true }) });
+      }
       const out = await provisioner.guestReply(g.user_id, g.bot_id, {
         id: g.id, bot, earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
         ...(grants && { grants: {

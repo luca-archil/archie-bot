@@ -141,8 +141,8 @@ asking, so connect them with read-only keys.
 When a bot wants to use a tool, archie does not just send it. It posts a card in your direct
 messages, and the bot waits for your answer. To receive cards, you must already have sent a direct message to the shared archie, so it can deliver them.
 
-> *<bot> wants to use <tool> on <connection> (<address>). It will send: … Nothing is sent unless you press Allow, and
-> only this once, in the next 10 minutes.*
+> *<bot> wants to use <tool> on <connection> (<address>). It will send: … This is not sent unless you press Allow, and
+> then only once, in the next 10 minutes.*
 
 What the card covers, exactly:
 
@@ -194,9 +194,10 @@ people may still talk it into it. **Stop searching the web for others** ends it:
 and isn't sent, though a search it had already started may still count. The bot is told to search at most three times for an answer, which isn't a hard limit.
 
 The second is **Let it use Linear for others**. It is only there while Linear is connected to that bot and archie asks you before a connected tool
-is used. When somebody's question needs Linear, archie sends you a direct message with the exact request and the buttons **Allow once** and **Decline**.
-Nothing goes to Linear unless you press Allow within 4 minutes, and each request is asked separately, reading included. Without a yes, the bot answers without
-Linear. What Linear sends back can end up in the bot's answer, where everybody in that channel can read it, so allow only what they may see. While the bot waits
+is used. When somebody's question needs Linear, archie sends you a direct message with the exact request, a link to their message and the buttons **Allow once** and **Decline**.
+No request is made in Linear unless you press Allow within 4 minutes, and each one is asked separately, reading included. Before that, archie only signs in and fetches
+the list of what Linear can do. Without a yes, the bot answers without Linear. A bot that can use Linear for others doesn't search the web for them, even with both on,
+so that nothing from Linear ends up in a search. What Linear sends back can end up in the bot's answer, where everybody in that channel can read it, so allow only what they may see. While the bot waits
 for you, your bots don't answer other people's messages; your own still get through. **Stop using Linear for others** ends it at once, also for an answer still being made. Your other connected tools can't be used by others.
 
 The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.

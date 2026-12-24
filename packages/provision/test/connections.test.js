@@ -701,10 +701,14 @@ test('Linear for somebody else\'s question: a grant on standard input only, the 
   assert.equal(w.revoked, 1);
 
   const both = await ask('scout', ['web_search', 'linear']);
-  assert.deepEqual([flag(both.argv, '--tools'), flag(both.argv, '--allowedTools')], ['WebSearch', 'WebSearch,mcp__linear']);
+  assert.deepEqual([flag(both.argv, '--tools'), flag(both.argv, '--allowedTools')], ['', 'mcp__linear'], 'Linear, and then no search');
   const minted = w.minted.length;
   assert.deepEqual(has(await ask('scout', ['web_search'])), ['WebSearch', false, 1], 'not turned on');
   assert.deepEqual(has(await ask('scout', ['linear'], { grants: undefined })), ['', false, 1], 'the relay is off');
+  const earlier = [{ from: 'person 1', text: 'ABC-1?', answer: 'from Linear', private: true }, { answer: 'also from Linear', private: true }, { from: 'person 2', text: 'hi', answer: 'hello' }];
+  const given = async (tools, more) => JSON.parse((await ask('scout', tools, { earlier, ...more })).input.split('\n').at(-1)).earlier;
+  assert.deepEqual(await given(['web_search']), [{ from: 'person 1', text: 'ABC-1?' }, { from: 'person 2', text: 'hi', answer: 'hello' }], 'one that can search is not given what came from Linear');
+  assert.deepEqual(await given([]), earlier.map(({ private: _, ...e }) => e));
   assert.equal(w.minted.length, minted);
   const none = await ask('scout', ['linear'], { grants: { mint: async () => null, revoke: async () => {}, waited: async () => 0 } });
   assert.deepEqual(has(none), ['', false, 1], 'no grant');

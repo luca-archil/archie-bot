@@ -89,6 +89,26 @@ test('Linear for others: only with the relay on, and what is handed over is boun
   assert.deepEqual(calls, [...['c1', 'c2'].map((connectionId) => ({ userId: on.userId, botId: on.botId, guestId: id, connectionId, claimId, rev: 0 })), [id, claimId], [id, claimId]]);
 });
 
+test('an earlier answer for which the owner was asked about Linear is marked, also when it is the one replied to', async () => {
+  const w = await world();
+  await db.query("UPDATE bots SET guest_tools = '{web_search}' WHERE id = $1", [w.botId]);
+  const { rows: [c] } = await db.query("INSERT INTO connections (user_id, name, provider, url, host, auth, status) VALUES ($1, 'linear', 'mcp:linear', 'https://mcp.linear.app/mcp', 'mcp.linear.app', 'sign_in', 'active') RETURNING id", [w.userId]);
+  const first = await w.say('ABC-1?');
+  await w.go();
+  await w.say('and now?');
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'ABC-1?', answer: 'hello you' }], 'nothing was asked for it');
+  await db.query("DELETE FROM guest_messages WHERE bot_id = $1 AND id <> $2", [w.botId, first]);
+  await db.query("INSERT INTO tool_approvals (user_id, bot_id, guest_id, connection_id, tool, args_json, digest, expires_at) VALUES ($1, $2, $3, $4, 'get_issue', '{}', 'd', now())", [w.userId, w.botId, first, c.id]);
+  await w.say('and now?');
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'ABC-1?', answer: 'hello you', private: true }]);
+  await db.query("DELETE FROM guest_messages WHERE bot_id = $1 AND id <> $2", [w.botId, first]);
+  await w.say('why?', { threadId: 't9', answered: 'hello you' });
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ answer: 'hello you', private: true }]);
+});
+
 test('a reply to what the bot said on its own, or to its owner, comes with that, and never twice', async () => {
   const w = await world();
   await w.say('why?', { answered: 'Try the blue one.' });

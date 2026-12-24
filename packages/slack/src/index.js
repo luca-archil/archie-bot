@@ -24,9 +24,9 @@ const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 export const split = (text, max = TEXT_OUT) => cut(text, max);
 
 /** The Slack methods archie uses: none that joins a channel or lists them. */
-const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.info']);
+const METHODS = new Set(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.info', 'conversations.replies', 'users.info', 'chat.getPermalink']);
 /** Slack takes these as a form only, not JSON. */
-const FORM = new Set(['conversations.history', 'conversations.info', 'conversations.replies', 'users.info']);
+const FORM = new Set(['conversations.history', 'conversations.info', 'conversations.replies', 'users.info', 'chat.getPermalink']);
 /** How many channel messages a mentioned bot is shown; in a thread, at most THREAD_MAX of the latest. */
 export const RECENT = 20;
 const THREAD_MAX = 50;
@@ -292,6 +292,9 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     return said.findLast((text) => text && !known(text))?.slice(0, RECENT_EACH) ?? null;
   }
 
+  /** Needs no scope. */
+  const linkTo = async ({ react }) => (react ? (await call('chat.getPermalink', { channel: react.channelId, message_ts: react.messageId }, { once: ONCE_MS })).permalink ?? null : null);
+
   /** Right before Claude is given what recent() read: throws if the app was unlinked, channels were switched off, or it may not read that channel any more. */
   async function current({ channelId }, o) {
     await call('conversations.history', { channel: channelId, limit: 1 }, reading(o));
@@ -431,7 +434,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
   return {
     name: 'slack',
     recent,
-    ...(own ? { current, listenIn, saidThere, fence: own.fence } : {}),
+    ...(own ? { current, listenIn, saidThere, linkTo, fence: own.fence } : {}),
     appId,
     paths: own ? [] : ['/slack/events', '/slack/commands', '/slack/interactions'],
 

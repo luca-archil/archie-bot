@@ -90,7 +90,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const sayWhile = async (may, send) => { if (await may()) await send({ check: async () => { if (!await may()) throw new NotInvited(); } }); };
   const sayTo = (run, send) => sayWhile(() => hears(run), send);
   const botsOn = !!provisioner?.approved && Object.keys(surfaces).length > 0;
-  const steps = makers.map((make) => make({ db, surfaces, origin, log, allowed, watchAllowed, provisioner, profileWrites }));
+  const steps = makers.map((make) => make({ db, surfaces, surfaceOf, origin, log, allowed, watchAllowed, provisioner, profileWrites }));
   /** Each step's part, in turn. A hold ends it: the run isn't for the steps after that yet. */
   async function each(part, ...args) {
     for (const step of steps) {

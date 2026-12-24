@@ -763,7 +763,7 @@ const GUEST_TOOLS = [{
   stop: 'Stop using Linear for others',
   off: 'It can’t use your Linear for others. You can let it ask you: when somebody’s question needs Linear, archie sends you the exact request, and nothing happens unless you press Allow.',
   on: 'When somebody’s question needs Linear, archie sends you the exact request with Allow and Decline buttons. You have 4 minutes to answer. Without a yes, it answers without Linear.',
-  note: 'What Linear sends back can end up in its answer, where everybody in that channel can read it. Allow only what they may see. While it waits for you, your bots don’t answer anybody else’s messages.',
+  note: 'What Linear sends back can end up in its answer, where everybody in that channel can read it. Allow only what they may see. With this on, it doesn’t search the web for others, so nothing from Linear ends up in a search. While it waits for you, your bots don’t answer anybody else’s messages.',
 }];
 function guestToolsBox(card, b) {
   if (!b.discordApp?.permissions?.guests && !(b.slackApp?.permissions?.channels && b.slackApp.permissions.guests)) return;

@@ -481,6 +481,14 @@ test('own app: joining in reads the channel once, answers in the thread of the l
   await assert.rejects(heard.ready(), /nothing to join in on/, 'nor is it said twice');
 });
 
+test('own app: the link to a message', async (t) => {
+  const { surface, slack, say, at } = await listening(t);
+  const m = say('which port?');
+  assert.equal(await surface.linkTo(at(m)), `https://acme.slack.com/archives/C1/p${m.ts.replace('.', '')}`);
+  assert.deepEqual(slack.calls.at(-1), ['chat.getPermalink', { channel: 'C1', message_ts: m.ts }]);
+  assert.equal(await surface.linkTo({ channelId: 'C1' }), null);
+});
+
 test('own app: the last thing it said in a thread, of its own words only, and never without leave to read', async (t) => {
   let on = true;
   const { slack, surface, say, at, state } = await listening(t, { channels: async () => on });

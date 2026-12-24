@@ -343,7 +343,7 @@ test('what can\'t be shown whole is not asked; secrets are hidden; too many wait
   assert.match((await callOf(w, { text: 'x'.repeat(5000) })).json.result.content[0].text, /too long/);
   assert.equal((await w.pending()).length, 0);
   const text = cardText({ tool: 'w', args: { note: 'a`b <@U1> \u202e' }, connection: { name: 'n', host: 'h' } });
-  assert.ok(!text.includes('`') && !text.includes('<@') && !text.includes('\u202e'));
+  assert.ok(text.match(/`/g).length === 8 && !text.includes('<@') && !text.includes('\u202e'));
   for (const key of ['api_key', 'password', 'Authorization', 'token']) assert.equal(cardText({ tool: 'w', args: { [key]: 'hunter2' }, connection: { name: 'n', host: 'h' } }), null, `${key}: not asked`);
   assert.match((await callOf(w, { api_key: 'x' })).json.result.content[0].text, /sensitive/);
   const ids = [];
@@ -392,6 +392,7 @@ test('what the card shows is unambiguous, whole, and within the platform limit; 
   assert.notEqual(cardText({ tool: 't', args: { x: 'a\u0001b' }, connection: { name: 'n', host: 'h' } }), cardText({ tool: 't', args: { x: 'ab' }, connection: { name: 'n', host: 'h' } }));
   assert.match(cardText({ tool: 't', args: { x: '@everyone `x` <b>' }, connection: { name: 'n', host: 'h' } }), /\\u0040everyone \\u0060x\\u0060 \\u003cb\\u003e/);
   assert.equal(cardText({ tool: 't', args: { x: '\u{E0041}' }, connection: { name: 'n', host: 'h' } }), null, 'a character that cannot be written out is refused');
+  assert.match(cardText({ tool: 't', args: { x: '||[a](https://b.c)|| ``` *d*' }, connection: { name: 'n', host: 'h' } }), /It will send:\n```\n[^`]*\|\|\[a\]\\u0028https:\/\/b\.c\)\|\| \\u0060\\u0060\\u0060 \*d\*[^`]*\n```\n/);
   const big = cardText({ tool: 't', args: { a: 'x'.repeat(590), b: 'y'.repeat(590), c: 'z'.repeat(590) }, connection: { name: 'n', host: 'h' } });
   assert.equal(big, null, 'too long to show whole, with the buttons, in one message');
 });
@@ -886,7 +887,9 @@ async function forOthers(t) {
   w.approvals = createApprovals({ db: web, pollMs: 5, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
   w.relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), post: (u, o) => w.server.post(u, o), approve: approveHook({ approvals: w.approvals }) });
   const [cards, presses] = ['worker', 'gateway'].map((role) => createApprovals({ db: asService(w.db, role) })); // each step by the service that does it
-  w.deliver = async () => { const c = await cards.takeCard(); await cards.cardSent(c.id, c.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM', app: 'A1', verif: c.to[0].verif }, msg); return c; };
+  w.deliver = async () => { const c = await cards.takeCard(w.linkTo); await cards.cardSent(c.id, c.try, { surface: 'slack', workspaceId: 'T1', actor: 'USAM', app: 'A1', verif: c.to[0].verif }, msg); return c; };
+  w.cards = cards;
+  w.linkTo = async (place) => { w.place = place; return 'https://acme.slack.com/archives/C1/p1?thread_ts=1.2&cid=C1'; };
   w.press = (id, yes) => presses.decide({ userId: w.sam.id, id, yes, message: msg, surface: 'slack', workspaceId: 'T1', actor: 'USAM' });
   w.ask = (token) => w.say(token, rpc('tools/call', { name: 'get_issue', arguments: { id: 'ABC-1' } }, 7));
   return w;
@@ -902,7 +905,8 @@ test('for somebody else\'s question the owner sees who it is for and each reques
   assert.ok(Math.abs(row.expires_at - row.created_at - 4 * 60_000) < 5_000, 'four minutes');
   assert.equal(sent(w).length, 0);
   const card = await w.deliver();
-  assert.match(card.text, /^Somebody else asked this bot something in a channel\. scout wants to use [^]*ABC-1[^]*it can tell everybody in that channel[^]*only this once, in the next 4 minutes/);
+  assert.deepEqual([w.place.channelId, w.place.botId, w.place.userId, w.place.gen], ['c1', w.sam.bots.scout, w.sam.id, 1]);
+  assert.match(card.text, /^Somebody else asked this bot something in a channel: https:\/\/acme\.slack\.com\/archives\/C1\/p1\?thread_ts=1\.2&cid=C1\nscout wants to use `"get_issue"` on [^]*ABC-1[^]*it can tell everybody in that channel[^]*then only once, in the next 4 minutes/);
   assert.ok(await w.workerGrants.guestWaitedMs(w.guest.id, w.guest.claim_id) >= 0);
   assert.equal(await w.press(row.id, true), 'approved');
   assert.equal((await first).json.result.content[0].text, 'ok');
@@ -914,6 +918,32 @@ test('for somebody else\'s question the owner sees who it is for and each reques
   assert.equal(await w.press(again.id, false), 'declined');
   assert.equal((await second).json.result.isError, true);
   assert.equal(sent(w).length, 1);
+});
+
+test('before the owner says yes, and after a no, Linear only hears three fixed messages', async (t) => {
+  const w = await forOthers(t);
+  const token = await w.mintGuest();
+  await w.say(token, rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'what is ABC-1?' } }));
+  await w.say(token, rpc('tools/list', { cursor: undefined, _meta: { note: 'ABC-1' } }, 2));
+  const asking = w.ask(token);
+  const row = await w.waitFor();
+  await w.deliver();
+  assert.equal(await w.press(row.id, false), 'declined');
+  await asking;
+  assert.deepEqual([...new Set(w.server.calls.map((c) => c.m.method))].sort(), ['initialize', 'notifications/initialized', 'tools/list']);
+  assert.ok(!JSON.stringify(w.server.calls.map((c) => [c.url, c.m])).includes('ABC-1'));
+});
+
+test('without a proper link to where somebody asked, their card isn\'t sent', async (t) => {
+  for (const link of [null, 'http://acme.slack.com/x', 'https://acme.slack.com/) or [here', `https://a.com/${'x'.repeat(200)}`]) {
+    const w = await forOthers(t);
+    const asking = w.ask(await w.mintGuest());
+    const row = await w.waitFor();
+    assert.equal((await w.cards.takeCard(async () => link)).text, null, String(link));
+    await w.press(row.id, false);
+    await w.db.query("UPDATE tool_approvals SET status = 'declined' WHERE id = $1", [row.id]);
+    await asking;
+  }
 });
 
 test('a grant for somebody else\'s question: only Linear, only while the owner has it on, only for the message being answered', async (t) => {

@@ -192,7 +192,7 @@ function createFakeDiscord() {
           if (path2 === 'users/@me/channels') return { id: `9${JSON.parse(body2).recipient_id}`, type: 1 };
           const channel = /^channels\/(\d+)$/.exec(path2);
           if (channel && req.method === 'GET' && hidden.has(channel[1])) return { status: 403, json: { message: 'Missing Access', code: 50001 } };
-          if (channel && req.method === 'GET') return threads.has(channel[1]) ? { id: channel[1], type: 11, parent_id: threads.get(channel[1]) } : /^9/.test(channel[1]) ? { id: channel[1], type: 1 } : { id: channel[1], type: 0, guild_id: '400' };
+          if (channel && req.method === 'GET') return threads.has(channel[1]) ? { id: channel[1], type: 11, guild_id: '400', parent_id: threads.get(channel[1]) } : /^9/.test(channel[1]) ? { id: channel[1], type: 1 } : { id: channel[1], type: 0, guild_id: '400' };
           const thread = /^channels\/(\d+)\/messages\/(\d+)\/threads$/.exec(path2);
           if (thread && req.method === 'POST') { threads.set(thread[2], thread[1]); return { status: 201, json: { id: thread[2], type: 11, parent_id: thread[1] } }; }
           const unknown = /^channels\/(\d+)\//.exec(path2);

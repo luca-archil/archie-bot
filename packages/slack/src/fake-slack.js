@@ -87,6 +87,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
         if (!thread.length) return answer({ ok: false, error: 'thread_not_found' });
         return answer({ ok: true, messages: thread.slice(0, limit), has_more: thread.length > limit, ...slack.threadEnd });
       }
+      if (method === 'chat.getPermalink') return answer({ ok: true, channel: body.channel, permalink: `https://acme.slack.com/archives/${body.channel}/p${String(body.message_ts).replace('.', '')}` });
       if (method === 'conversations.info') {
         const needed = body.channel?.startsWith('G') ? 'groups:read' : 'channels:read';
         if (!slack.scopes.includes(needed)) return answer({ ok: false, error: 'missing_scope', needed, provided: slack.scopes.join(',') });

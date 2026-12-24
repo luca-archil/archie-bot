@@ -7,15 +7,19 @@ import { createApprovals, closedText, ENDED } from '@archie/connectors';
 const EVERY_MS = 10_000;
 
 /** @type {import('@archie/core').CreateStep} */
-export default function createToolCardsStep({ db, surfaces, log, allowed }) {
+export default function createToolCardsStep({ db, surfaces, surfaceOf = async () => null, log, allowed }) {
   const approvals = createApprovals({ db });
+  const linkTo = async (place) => {
+    const link = await (await surfaceOf(place))?.linkTo?.(place).catch((err) => { log('no link to where somebody asked', dbError(err)); return null; });
+    return link ?? null;
+  };
   let busy = null;
   let at = 0;
 
   async function deliver() {
     // A DM with a shared app that is not the configured one any more is no place to send anything: it is forgotten, and cards for it end.
     for (const [name, s] of Object.entries(surfaces)) if (s?.appId !== undefined && ['slack', 'discord'].includes(name)) await approvals.forgetOtherApps(name, String(s.appId));
-    for (let f; (f = await approvals.takeCard());) {
+    for (let f; (f = await approvals.takeCard(linkTo));) {
       const to = await firstAllowed(f.to, (who) => surfaces[who.surface] && who.app === String(surfaces[who.surface].appId ?? ''), allowed);
       if (!to || !f.text) continue;
       const check = async () => { if (!await approvals.stillToSend(f, to) || !await allowed(to)) throw Object.assign(new Error('nothing to ask any more'), { name: 'NotOpen' }); };

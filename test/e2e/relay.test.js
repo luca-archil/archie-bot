@@ -314,7 +314,7 @@ if (!missing(cut).length) {
     let from = w.slack.calls.length;
     let answer = await says('yes');
     const shown = JSON.stringify((await card(from))[1].blocks);
-    assert.ok(shown.includes('Somebody else asked this bot something in a channel') && shown.includes('write_note') && shown.includes('yes'), shown);
+    assert.ok(shown.includes(`Somebody else asked this bot something in a channel: https://discord.com/channels/400/${channel}/`) && shown.includes('write_note') && shown.includes('yes'), shown);
     assert.equal(calls(), before2, 'nothing was sent before the yes');
     await w.press(SAM, R.allow);
     assert.match((await answer()).text, /^Linear said: /);

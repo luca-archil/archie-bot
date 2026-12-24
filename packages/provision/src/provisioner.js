@@ -877,8 +877,10 @@ export function createProvisioner({
           if (exitCode !== 0) return readGuest({ stdout: '', exitCode });
         }
         const linear = asks ? await lease.act((send) => guestTool(user, s, send, botId, grants.mint), { claim }) : null;
-        const has = { ...bot, tools: bot.tools?.filter((t) => t !== 'linear' || linear) };
-        const { stdout, exitCode } = await launch(guestArgv({ bot: has, joining: !!chat, ownKey }), { input: guestInput({ earlier, message, chat, linear }), ready });
+        const has = { ...bot, tools: bot.tools?.filter((t) => (linear ? t === 'linear' : t !== 'linear')) };
+        // private: said with the help of Linear. One that can search isn't given those words: a search would carry them out of the channel.
+        const before = earlier?.flatMap(({ private: hidden, ...e }) => (!hidden || !has.tools?.includes('web_search') ? [e] : e.text ? [{ from: e.from, text: e.text }] : []));
+        const { stdout, exitCode } = await launch(guestArgv({ bot: has, joining: !!chat, ownKey }), { input: guestInput({ earlier: before, message, chat, linear }), ready });
         const out = readGuest({ stdout, exitCode });
         if (chat && out.ok && staysQuiet(out.reply)) return { ok: false, reason: 'quiet' };
         return out.ok && copiesInstructions(out.reply, bot) ? { ok: false, reason: 'copies_instructions' } : out;

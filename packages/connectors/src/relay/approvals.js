@@ -36,7 +36,7 @@ const quote = (s) => JSON.stringify(String(s)).replace(/[`<>@&\p{Cc}\p{Cf}\p{Zl}
   const n = c.codePointAt(0);
   if (n > 0xffff) throw new Cant();
   return `\\u${n.toString(16).padStart(4, '0')}`;
-});
+}).replaceAll('](', ']\\u0028'); // Discord's adapter would write that one differently
 
 /**
  * What the owner sees: the arguments exactly, escaped. Null when they can't be shown whole: too long, too deep, too many.
@@ -76,15 +76,18 @@ function showAll(args) {
   return ok && text.length <= MAX_TEXT ? text : null;
 }
 
-/** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string }, guest?: boolean }} o   guest: for somebody else's question, not the owner's */
-export function cardText({ tool, args, bot, connection, guest = false }) {
+/** @param {{ tool: string, args: object, bot?: string, connection: { name: string, host: string }, where?: string|null }} o   where: for somebody else's question, the link to it. The arguments are in a code block, so nothing in them is formatted (quote writes every ` as an escape) */
+export function cardText({ tool, args, bot, connection, where = null }) {
   const body = show(args);
   if (body === null) return null;
   let name;
   try { name = quote(tool); } catch { return null; }
-  const text = `${guest ? 'Somebody else asked this bot something in a channel. ' : ''}${plain(bot ?? 'One of your bots')} wants to use ${name} on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n${body}\n${guest ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}Nothing is sent unless you press Allow, and only this once, in the next ${(guest ? GUEST_WAIT_MS : WAIT_MS) / 60_000} minutes.`;
+  const text = `${where ? `Somebody else asked this bot something in a channel: ${where}\n` : ''}${plain(bot ?? 'One of your bots')} wants to use \`${name}\` on ${plain(connection.name)} (${plain(connection.url ?? connection.host)}). It will send:\n\`\`\`\n${body}\n\`\`\`\n${where ? 'If you press Allow, it can tell everybody in that channel what comes back. ' : ''}This is not sent unless you press Allow, and then only once, in the next ${(where ? GUEST_WAIT_MS : WAIT_MS) / 60_000} minutes.`;
   return text.replaceAll('](', ']\\(').length <= MAX_CARD ? text : null; // as the chat service writes it
 }
+/** A link to where somebody else asked, as the chat service gives it: nothing else gets on the card. */
+const LINK = /^https:\/\/[a-z0-9.-]+\/[\w./?=&-]*$/i;
+const LONGEST = `https://${'x'.repeat(192)}`; // the most room it may take, known before the link is
 export const cardButtons = (id) => [{ action: `tool:ok:${id}`, label: 'Allow once', style: 'primary' }, { action: `tool:no:${id}`, label: 'Decline' }];
 export const hashOf = (tool, argsJson) => createHash('sha256').update(`${tool}\n${argsJson}`).digest('hex');
 
@@ -104,7 +107,7 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
       try { const u = new URL(connection?.url); url = u.username || u.password || u.search || u.hash || !/^https:$/.test(u.protocol) ? null : `${u.origin}${u.pathname}`; } catch { url = null; }
       if (!url) return { refused: 'That tool\'s address can\'t be shown in full, so the call was not asked. Nothing was sent.' };
       connection = { ...connection, url };
-      if (cardText({ tool, args: JSON.parse(argsJson), bot: 'Your bot', connection, guest: !!guestId }) === null) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
+      if (cardText({ tool, args: JSON.parse(argsJson), bot: 'Your bot', connection, where: guestId ? LONGEST : null }) === null) return { refused: "That call is too long, too complicated or too sensitive to show the person in full, so it was not asked. Nothing was sent." };
       // Never to a conversation that was not the person's own: only to a direct message they started with archie (owner_dms).
       if (!(await rows('SELECT 1 FROM owner_dms WHERE user_id = $1 LIMIT 1', [userId])).length) return { refused: 'There is nowhere safe to ask the person yet. Ask them to send archie a direct message once (any message), then try again. Nothing was sent.' };
       const [row] = await rows('SELECT ask_tool_approval($1, $2, $3, $4, $5, $6, $7, $9, $8, $10, $11, $12) AS id',
@@ -175,19 +178,25 @@ export function createApprovals({ db, eligible = async () => true, lists = [], s
     async cancelRun(runId) { await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE run_id = $1 AND status IN ('pending', 'approved')", [runId]); },
     async cancel(id) { await rows("UPDATE tool_approvals SET status = 'cancelled' WHERE id = $1 AND status IN ('pending', 'approved')", [id]); },
 
-    /** For the worker: the next card to send, with where and what. */
-    async takeCard() {
+    /**
+     * For the worker: the next card to send, with where and what.
+     * @param {(place: object) => Promise<string|null>} [linkTo]   the link to somebody else's message. Without one there is no card (text: null), and it is tried
+     *   again: the owner has to know who will read the answer
+     */
+    async takeCard(linkTo = async () => null) {
       const [r] = await rows(`UPDATE tool_approvals a SET card_after = now() + interval '1 minute', card_tries = card_tries + 1
         WHERE a.id = (SELECT p.id FROM tool_approvals p JOIN users u ON u.id = p.user_id AND u.deleting_at IS NULL
           WHERE p.status = 'pending' AND p.card_ref IS NULL AND p.card_after <= now() AND p.card_tries < 5 AND p.expires_at > now()
             AND ${LIVE('p')} AND p.shown IS NOT NULL
           ORDER BY p.created_at LIMIT 1 FOR UPDATE OF p SKIP LOCKED)
-        RETURNING a.id, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest,
+        RETURNING a.id, a.card_tries AS try, a.tool, a.args_json, a.shown AS connection, a.guest_id IS NOT NULL AS guest, (SELECT m.reply_to || jsonb_build_object('botId', m.bot_id, 'userId', m.user_id, 'gen', m.gen) FROM guest_messages m WHERE m.id = a.guest_id) AS place,
           (SELECT name FROM bots WHERE id = a.bot_id) AS bot,
           (SELECT jsonb_agg(jsonb_build_object('surface', d.surface, 'workspaceId', d.workspace_id, 'externalUserId', d.external_user_id, 'channelId', d.channel_id, 'app', d.app, 'verif', d.verif) ORDER BY d.verified_at DESC)
              FROM owner_dms d WHERE d.user_id = a.user_id) AS "to"`);
       if (!r) return null;
-      return { id: r.id, try: r.try, to: r.to ?? [], text: cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection, guest: r.guest }), buttons: cardButtons(r.id) };
+      const where = r.place && await linkTo(r.place).catch(() => null);
+      const known = !r.guest || (typeof where === 'string' && where.length <= LONGEST.length && LINK.test(where));
+      return { id: r.id, try: r.try, to: r.to ?? [], text: known ? cardText({ tool: r.tool, args: JSON.parse(r.args_json), bot: r.bot, connection: r.connection, where }) : null, buttons: cardButtons(r.id) };
     },
     /** Still pending, and this is the latest try? An older one that hung must not add a second card. */
     stillToSend: async ({ id, try: n }, to) => (await rows(`SELECT 1 FROM tool_approvals a JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL WHERE a.id = $1 AND a.card_tries = $2 AND a.card_ref IS NULL AND a.status = 'pending' AND a.expires_at > now() AND ${LIVE('a')}

@@ -229,6 +229,13 @@ function reader(o = {}) {
   return { fake, d, at };
 }
 
+test('own app: the link to a message in a server', async () => {
+  const { fake, d, at } = reader();
+  assert.equal(await d.linkTo(at('135')), 'https://discord.com/channels/400/300/135');
+  assert.deepEqual(fake.calls.map(([how, path]) => [how, path]), [['GET', '/channels/300']]);
+  assert.equal(await d.linkTo({ channelId: '300' }), null);
+});
+
 test('own app: a mention in a channel reads the last 20 messages before it, oldest first, and nothing else', async () => {
   const { fake, d, at } = reader();
   const text = await d.recent(at('50'));
