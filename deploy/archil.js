@@ -3,7 +3,7 @@ import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, peopleLaunch, requirePeopleFloor, requirePeopleKept, requirePeopleStep, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, requireSecretStep, requireSecretsSettled, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, peopleLaunch, requirePeopleFloor, requirePeopleKept, requirePeopleSettled, requirePeopleStep, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, requireSecretStep, requireSecretsSettled, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkImageFloor } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
@@ -72,7 +72,9 @@ const recordedLaunch = (value) => ({ attempt: value.launchAttempt, people: peopl
 // A release needs no word on a file that is not used; it leaves that behind, so an image that does not know the file can be chosen again.
 const carriedSecrets = (value) => (usedFile(value.secretsFile) ? value.secretsFile : undefined);
 // An unfinished change of the secrets file: the service may have the one or the other.
-const possibleSecrets = ({ secretsFile, secretsChange: change }) => (change ? [change.to ?? undefined, change.from ?? undefined] : [secretsFile]);
+// The change that switches the list of people on (switchPeople) starts from a command that does not name the list yet: unlisted.
+const possibleStarts = ({ secretsFile, secretsChange: change }) => (change
+  ? [{ secrets: change.to ?? undefined }, { secrets: change.from ?? undefined, unlisted: change.people === true }] : [{ secrets: secretsFile }]);
 // A write that Archil never answered, and the service does not show, is not given up before this, even when asked. A request ends after 30 s.
 const SECRETS_CHANGE_WAIT_MS = 15 * 60_000;
 // Nothing listens on this port: a rehearsed clean-up fails the way an unreachable database does (rehearseFailure: cleanup-unreachable).
@@ -457,28 +459,33 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
 
   /**
    * Switches the list of people on: the accepted image starts again and goes by the list in the database.
-   * Written down before that start is sent, and never taken back (Red Team, Dec 23): the start may already have changed the list when its
-   * answer is lost. So nothing falls back here; run again, it sends the same start again.
+   * Written down before that start is sent, and never taken back once it is (Red Team, Dec 23): the start may already have changed the list
+   * when its answer is lost. So nothing falls back here. The start has a number of its own and stays recorded as an open change until the
+   * service shows it, as for a secret (switchSecrets): sent twice, or followed by another write, a late one would put back what was before.
+   * Run again, it sends nothing if that start is there or may still arrive.
    */
   async function switchPeople({ source, releaseSettings, peopleOwner, env }) {
     const value = await state();
-    requireSecretsSettled(value);
+    requireSecretsSettled(value, 'people');
     const target = requirePeopleStep(value, { source: imageRef(source), releaseSettings, peopleOwner, env });
-    await checkFloor(value.source, { people: true, secretsFile: carriedSecrets(value) !== undefined });
+    await checkFloor(value.source, { people: true, secretsFile: true }); // the start's number is the secrets file's
     await resources.preflight({ checkNames: false });
     const app = await getService(value, 'app');
-    if (app.imageId !== value.image) throw new HostingRefusal('PENDING_OPERATION', {}, 'Running image does not match deployment record');
     const origin = endpoint(app);
-    value.peopleList = { ...target, image: value.image };
-    await record.write(value);
-    try { await resources.updateApp({ imageId: value.image, command: command('start', revision(value.image, 'app'), recordedLaunch(value)) }); } catch (error) {
-      throw new HostingRefusal('UPDATE_APP', { cause: error }, 'Archil did not confirm the start');
+    const { secretsChange: change } = value;
+    const use = change ? change.to : value.secretsFile;
+    const failed = (cause) => new HostingRefusal('READY_TIMEOUT', { cause }, 'The start that goes by the list did not become healthy');
+    if (value.peopleList && runsWith(app, value, use)) {
+      if (change) await closeSecretsChange(value, use); // it arrived, so it can't arrive later
+      try { await (change ? startOf(value, origin, use) : ready(value, 'app', value.image, 'start', 'app', recordedLaunch(value))); } catch (error) { throw failed(error); }
+    } else {
+      if (!runsWith(app, value, change ? change.from ?? undefined : use, { unlisted: true })) throw new HostingRefusal('PENDING_OPERATION', {}, 'The app does not run the recorded release');
+      if (change) throw new HostingRefusal('PEOPLE_UNCLEAR', {}, 'The start that goes by the list may still arrive');
+      const to = secretsUse(usedFile(use));
+      const { used, failure } = await switchSecrets(value, origin, use, to, { peopleList: { ...target, image: value.image } });
+      await closeSecretsChange(value, to);
+      if (!used) throw failed(failure);
     }
-    let address;
-    try { address = await ready(value, 'app', value.image, 'start', 'app', recordedLaunch(value)); } catch (error) {
-      throw new HostingRefusal('READY_TIMEOUT', { cause: error }, 'The start that goes by the list did not become healthy');
-    }
-    if (address !== origin) throw new HostingRefusal('ADDRESS', {}, 'Service address changed');
     return { origin, peopleList: 'on', owner: target.owner };
   }
 
@@ -503,7 +510,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const app = await getService(value, 'app');
     // Between the record of the key's step and its write, the service still has the command that refuses the key.
     const commands = [recordedLaunch(value), ...(value.discordKey?.keylessLaunch ? [{ ...recordedLaunch(value), keyless: value.discordKey.keylessLaunch }] : [])]
-      .flatMap((launch) => possibleSecrets(value).map((secrets) => command('start', revision(value.image, 'app'), { ...launch, secrets }).join(' ')));
+      .flatMap((launch) => possibleStarts(value).map(({ secrets, unlisted }) => command('start', revision(value.image, 'app'), { ...launch, ...(unlisted ? { people: undefined } : {}), secrets }).join(' ')));
     if (app.imageId !== value.image || !commands.includes(app.command?.join(' '))) {
       throw new HostingRefusal('ISOLATION_PASS', {}, 'The app does not run the recorded release');
     }
@@ -587,6 +594,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (keyHeld(value)) throw new HostingRefusal('DISCORD_KEY_UNKNOWN', {}, 'The recorded image may not start again: finish an update first');
     // The prompts were derived from the checkout's release file: it must be the file the running release was recorded with.
     if (releaseSettings !== value.settingsDigest) throw new HostingRefusal('RELEASE_SETTINGS_CHANGED', {}, 'The release settings file is not the running release\'s');
+    requirePeopleSettled(value);
     if (discordKeyStep) requireDiscordKeyStep(value);
     const discordKey = discordKeyStep || value.discordKey !== undefined;
     await resources.preflight({ checkNames: false });
@@ -655,11 +663,12 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   }
 
   // Until the Discord key's step has arrived, the service still has the launch from before it (setSecrets).
-  const runsWith = (service, value, secrets) => service.imageId === value.image
-    && [value.keylessLaunch, ...(value.discordKey?.keylessLaunch ? [value.discordKey.keylessLaunch] : [])].some((keyless) => isDeepStrictEqual(service.command, command('start', revision(value.image, 'app'), { ...recordedLaunch(value), secrets, keyless })));
+  const runsWith = (service, value, secrets, { unlisted = false } = {}) => service.imageId === value.image
+    && [value.keylessLaunch, ...(value.discordKey?.keylessLaunch ? [value.discordKey.keylessLaunch] : [])].some((keyless) => isDeepStrictEqual(service.command, command('start', revision(value.image, 'app'), { ...recordedLaunch(value), ...(unlisted ? { people: undefined } : {}), secrets, keyless })));
   // Recorded before the write it is about, so that an unanswered one is never forgotten. from, to: secretsUse, or null for nothing named.
-  async function openSecretsChange(value, from, to) {
-    value.secretsChange = { from: from ?? null, to: to ?? null, at: new Date().toISOString() };
+  // people: the write also switches the list of people on.
+  async function openSecretsChange(value, from, to, people = false) {
+    value.secretsChange = { from: from ?? null, to: to ?? null, at: new Date().toISOString(), ...(people ? { people } : {}) };
     await record.write(value);
   }
   async function closeSecretsChange(value, use) {
@@ -675,7 +684,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
    */
   function serviceSecrets(value, service) {
     const { secretsChange: change } = value;
-    const files = possibleSecrets(value);
+    const files = possibleStarts(value).map(({ secrets }) => secrets);
     const found = files.findIndex((file) => runsWith(service, value, file));
     if (found < 0) throw new HostingRefusal('PENDING_OPERATION', {}, 'The app does not run the recorded release');
     if (change && files[found] !== (change.to ?? undefined)) {
@@ -697,17 +706,19 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   /**
    * Starts the recorded image with `to` in place of `from` (secretsUse). Returns whether its own start said that it runs. Throws if nothing was
    * sent (the record is then as it was), or if it is not known whether Archil has the write (the record then keeps the change open).
+   * peopleList: recorded with the change, whose start is then the first to name the list.
    */
-  async function switchSecrets(value, origin, from, to) {
+  async function switchSecrets(value, origin, from, to, { peopleList } = {}) {
     const before = structuredClone(value);
     delete value.livePass; // it was given to the start that ends now
-    await openSecretsChange(value, from, to);
+    if (peopleList) value.peopleList = peopleList;
+    await openSecretsChange(value, from, to, peopleList !== undefined);
     let sent = false;
     let failure;
     try {
       await resources.updateApp({ command: command('start', revision(value.image, 'app'), { ...recordedLaunch(value), secrets: to }) }, {
         lastLook: async (service) => {
-          if (!runsWith(service, value, from)) throw new HostingRefusal('PENDING_OPERATION', {}, 'The app changed meanwhile; nothing was sent');
+          if (!runsWith(service, value, from, { unlisted: peopleList !== undefined })) throw new HostingRefusal('PENDING_OPERATION', {}, 'The app changed meanwhile; nothing was sent');
           sent = true;
         },
       });
@@ -718,7 +729,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     try { await startOf(value, origin, to); return { used: true }; } catch (error) { failure ??= error; }
     // An error does not say that Archil won't still do it. What the service has now does say that it did.
     const now = await getService(value, 'app').catch(() => undefined);
-    if (!now || !runsWith(now, value, to)) throw new HostingRefusal('SECRET_UNCLEAR', { cause: failure }, 'It is not known whether Archil has the change; nothing else was sent');
+    if (!now || !runsWith(now, value, to)) throw new HostingRefusal(peopleList ? 'PEOPLE_UNCLEAR' : 'SECRET_UNCLEAR', { cause: failure }, 'It is not known whether Archil has the change; nothing else was sent');
     return { used: false, failure };
   }
 
@@ -924,7 +935,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     // A change of the secrets file that was given up may still arrive, and archie then runs well on older values: only this comparison says so.
     // Not while an operation is unfinished, when the service may rightly be on either side of it.
     const settled = value.configured && !value.pending && !value.replacementImage && !value.loginSwitch;
-    const runsRecorded = app && settled ? possibleSecrets(value).some((secrets) => runsWith(app, value, secrets)) : undefined;
+    const runsRecorded = app && settled ? possibleStarts(value).some(({ secrets, unlisted }) => runsWith(app, value, secrets, { unlisted })) : undefined;
     return { recorded: value, ...(app ? { origin: endpoint(app), serviceStatus: app.status, ...(runsRecorded === undefined ? {} : { runsRecorded }), ...(envNames ? { envNames } : {}) } : {}) };
   }
 
@@ -976,14 +987,15 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
   /**
    * Gives up a change of the secrets file that Archil never answered and the service does not show. Nothing can prove that it won't arrive
    * any more: that is what the one who confirms this plan decides. If it does, the service no longer runs what the record says, every secret
-   * step refuses, and the next release puts the recorded file back.
+   * step refuses, and the next release puts the recorded file back. The start that switches the list of people on is given up the same way;
+   * the list stays recorded, so no image from before it starts, and the people action sends a new start.
    */
   async function giveUpSecretsChange(value) {
     await resources.preflight({ checkNames: false });
     const app = await getService(value, 'app');
-    const { from, to, at } = value.secretsChange;
-    if (!runsWith(app, value, from ?? undefined) || !(Date.now() - Date.parse(at) >= SECRETS_CHANGE_WAIT_MS)) throw new HostingRefusal('PENDING_SLOT', {}, 'The change is there, or was sent less than 15 minutes ago');
-    const evidence = { secretsChange: { from, to, at }, requestSent: 'unknown' };
+    const { from, to, at, people = false } = value.secretsChange;
+    if (!runsWith(app, value, from ?? undefined, { unlisted: people }) || !(Date.now() - Date.parse(at) >= SECRETS_CHANGE_WAIT_MS)) throw new HostingRefusal('PENDING_SLOT', {}, 'The change is there, or was sent less than 15 minutes ago');
+    const evidence = { secretsChange: { from, to, at, ...(people ? { people } : {}) }, requestSent: 'unknown' };
     value.clearedPending = [...(Array.isArray(value.clearedPending) ? value.clearedPending : []), evidence];
     await closeSecretsChange(value, from ?? undefined);
     return { cleared: evidence };

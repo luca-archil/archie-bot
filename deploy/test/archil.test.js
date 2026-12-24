@@ -1020,12 +1020,16 @@ test('the people action writes the floor before it sends the start, and never ta
   await assert.rejects(run(), { reason: 'READY_TIMEOUT' });
   assert.deepEqual(await f.list(), { ...PEOPLE, image: image('b') });
   const said = `${await f.part()}:slack:UOWNER:T0000TEAM:A00000APP`;
-  // Before the launch id of the image step, which stays last.
-  assert.deepEqual(f.app().command, [...command.slice(0, -1), said, command.at(-1)]);
+  // Before the launch id of the image step, which stays last. The start arrived, so it is no open change any more.
+  const { secretsFile, secretsChange } = await f.record.read();
+  assert.deepEqual([fileIn(secretsFile), secretsChange], ['none', undefined]);
+  assert.deepEqual(f.app().command, [...command.slice(0, -1), said, `secrets:${secretsFile}`, command.at(-1)]);
+  const once = f.updates.length;
   f.healthy(undefined);
   assert.deepEqual(await run(), { origin: 'https://archie.example.com', peopleList: 'on', owner: 'slack:UOWNER' });
-  // Run again it is the same start; for another owner nothing is written or sent.
+  // Run again it only looks for that start; for another owner nothing is written or sent.
   await run();
+  assert.deepEqual([f.updates.length, (await f.record.read()).secretsFile], [once, secretsFile]);
   assert.ok(f.app().command.includes(said));
   await quiet('PEOPLE_OWNER', { peopleOwner: 'discord:12345' });
   await quiet('PEOPLE_OWNER', { peopleOwner: 'slack:UOTHER' });
@@ -1078,7 +1082,7 @@ test('the ways back from a Discord key that may be there keep the list of people
   let asked = 0;
   f.healthSays((launch) => (++asked === 1 ? {} : { launch, key: 'absent' }));
   await assert.rejects(f.make().update(f.updated('c')), { reason: 'READY_TIMEOUT' });
-  assert.deepEqual([asked >= 2, f.app().imageId, f.app().command.slice(4)], [true, image('b'), [f.said]]);
+  assert.deepEqual([asked >= 2, f.app().imageId, f.app().command.slice(4)], [true, image('b'), [f.said, `secrets:${(await f.record.read()).secretsFile}`]]);
   // The removal of a key starts the stopped update's image as a new launch, by the list.
   const g = await open();
   g.discordKey(true);
@@ -1109,6 +1113,77 @@ test('the list of people and the secrets file go together: each step keeps the o
   const [sent, open] = [f.updates.length, await f.record.read()];
   await assert.rejects(f.make().switchPeople(f.given('c')), { reason: 'PENDING_OPERATION' });
   assert.deepEqual([f.updates.length, await f.record.read()], [sent, open]);
+});
+
+test('a start by the list of people that Archil never answered holds every other write, and is never sent twice', async (t) => {
+  const f = await readyForPeople(t);
+  const settings = { releaseSettings: 'a'.repeat(64) };
+  const change = (ask) => f.make().setSecret('SLACK_BOT_TOKEN', ask, { cfg: settings });
+  const { secretsFile: first } = await change(async () => 'one');
+  const run = () => f.make().switchPeople(f.given('b'));
+  const said = `${await f.part()}:slack:UOWNER:T0000TEAM:A00000APP`;
+  const listed = () => f.app().command.includes(said);
+  const refused = async (tries) => {
+    const before = [f.updates.length, f.secretsSent.length, await f.record.read()];
+    for (const [reason, go] of tries) await assert.rejects(go(), { reason });
+    assert.deepEqual([f.updates.length, f.secretsSent.length, await f.record.read()], before);
+  };
+  const others = [
+    ['PENDING_OPERATION', () => change(() => assert.fail('it asked'))],
+    ['PENDING_OPERATION', () => f.make().setSecret(undefined, undefined, { cfg: settings })],
+    ['PENDING_OPERATION', () => f.make().setSecrets(VAULT_SECRETS, settings)],
+    ['PENDING_OPERATION', () => f.make().update(f.updated('c'))],
+  ];
+
+  // The answer is lost and the service does not show the start.
+  f.secrets.lose = ['late'];
+  await assert.rejects(run(), { reason: 'PEOPLE_UNCLEAR' });
+  const open = await f.record.read();
+  assert.deepEqual([open.peopleList, open.secretsChange.people, fileIn(open.secretsChange.from), fileIn(open.secretsChange.to)], [{ ...PEOPLE, image: image('b') }, true, first, first]);
+  assert.notEqual(open.secretsChange.to, open.secretsChange.from, 'a number of its own');
+  assert.equal(listed(), false);
+  assert.equal((await f.make().status()).runsRecorded, true);
+  await refused([['PEOPLE_UNCLEAR', run], ...others, ['PENDING_SLOT', () => f.make().clearPending()]]);
+
+  // It arrives late: the others still wait for the action, which then finishes without sending anything.
+  f.secrets.arrives();
+  await refused([...others, ['PENDING_SLOT', () => f.make().clearPending()]]);
+  let sent = f.updates.length;
+  f.secrets.late = 2; // the start before still answers
+  await run();
+  await run();
+  const done = await f.record.read();
+  assert.deepEqual([f.updates.length, done.secretsFile, done.secretsChange, listed()], [sent, open.secretsChange.to, undefined, true]);
+  const { secretsFile: second } = await change(async () => 'two');
+  assert.deepEqual([fileIn((await f.record.read()).secretsFile), listed()], [second, true]);
+
+  // Lost, but there: it is finished at once.
+  const g = await readyForPeople(t);
+  g.secrets.lose = ['arrived'];
+  await g.make().switchPeople(g.given('b'));
+  assert.equal((await g.record.read()).secretsChange, undefined);
+
+  // Given up: the list stays recorded, no secret goes to the start from before it, and the action sends a new start.
+  const h = await readyForPeople(t);
+  h.secrets.lose = ['late'];
+  await assert.rejects(h.make().switchPeople(h.given('b')), { reason: 'PEOPLE_UNCLEAR' });
+  await h.longAgo(14);
+  await assert.rejects(h.make().clearPending(), { reason: 'PENDING_SLOT' });
+  await h.longAgo();
+  assert.equal((await h.make().clearPending()).cleared.secretsChange.people, true);
+  assert.deepEqual([(await h.list()).owner, (await h.record.read()).secretsChange, (await h.make().status()).runsRecorded], ['slack:UOWNER', undefined, false]);
+  await assert.rejects(h.make().setSecret('SLACK_BOT_TOKEN', () => assert.fail('it asked'), { cfg: settings }), { reason: 'PENDING_OPERATION' });
+  sent = h.updates.length;
+  await h.make().switchPeople(h.given('b'));
+  assert.deepEqual([h.updates.length, (await h.make().status()).runsRecorded], [sent + 1, true]);
+});
+
+test('the people action sends nothing to a service that changed while it was read, and the record is as before', async (t) => {
+  const f = await readyForPeople(t);
+  const [sent, before] = [f.updates.length, await f.record.read()];
+  f.pass.duringUpdate = () => { delete f.pass.duringUpdate; f.app().imageId = image('c'); };
+  await assert.rejects(f.make().switchPeople(f.given('b')), { reason: 'PENDING_OPERATION' });
+  assert.deepEqual([f.updates.length, await f.record.read()], [sent, before]);
 });
 
 test('a failed write of the start of the key step sends nothing', async (t) => {

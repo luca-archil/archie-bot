@@ -143,7 +143,7 @@ test('the image must know the list of people for the people action, and for ever
   const accepted = { source: source('b'), image: 'img-old', programLogins: 'img-old', namedReads: 'img-old', settingsDigest: releaseSettings };
   await f.seal(accepted);
   assert.deepEqual(await f.asks('update'), [source('b'), { secretsFile: false, people: false }]);
-  assert.deepEqual(await f.asks('people'), [source('b'), { secretsFile: false, people: true }]);
+  assert.deepEqual(await f.asks('people'), [source('b'), { secretsFile: true, people: true }]);
   await f.seal({ ...accepted, peopleList: { owner: 'slack:UOWNER', workspace: env.SLACK_TEAM_ID, app: env.SLACK_APP_ID, image: 'img-old' } });
   assert.deepEqual(await f.asks('update'), [source('b'), { secretsFile: false, people: true }]);
 });

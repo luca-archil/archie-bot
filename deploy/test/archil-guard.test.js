@@ -274,6 +274,15 @@ test('the list of people: its own signed step, and what every plan says of it', 
   // Refused while anything else is open, or for another release than the accepted one.
   for (const open of [{ configured: undefined }, { pending: 'app' }, { replacementImage: 'i2' }, { loginSwitch: {} }, { discordKey: { state: 'started' } }]) assert.throws(() => plan('slack:UOWNER', open), { reason: 'PENDING_OPERATION' }, JSON.stringify(open));
   plan('slack:UOWNER', { discordKey: { state: 'set' } });
+  // While its own start may still arrive, only the action itself and giving it up can be planned.
+  const change = { from: null, to: `none:${'e'.repeat(32)}`, at: '2026-12-23T00:00:00.000Z' };
+  const unseen = { ...on, secretsChange: { ...change, people: true } };
+  assert.match(plan('slack:UOWNER', unseen).peopleList, /^SENDS NOTHING: only looks whether the start sent at 2026-12-23T/);
+  assert.match(plan('slack:UOWNER', unseen, 'clear-pending').clear, /^give up the start that switches the list of people on, sent at 2026-12-23T.* image img-recorded and no secrets file in place/);
+  assert.throws(() => plan('slack:UOWNER', { ...on, secretsChange: change }), { reason: 'PENDING_OPERATION' });
+  for (const action of ['update', 'secret', 'secrets-file-off', 'secrets', 'discord-key']) {
+    assert.throws(() => hostingPlan({ action, cfg: { ...cfgOf('slack:UOWNER'), mode: 'live' }, state: { ...base, ...unseen }, recordFile: '/private/test.json', revision: 'fixture', secret: 'SLACK_BOT_TOKEN' }), /run people again, or clear-pending/, action);
+  }
   assert.throws(() => plan('slack:UOWNER', { keyAbsence: 'unknown' }), { reason: 'DISCORD_KEY_UNKNOWN' });
   assert.throws(() => plan('slack:UOWNER', { source: `ghcr.io/example/archie@sha256:${'9'.repeat(64)}` }), { reason: 'RECORD_MISMATCH' });
   assert.throws(() => plan('slack:UOWNER', { settingsDigest: 'f'.repeat(64) }), { reason: 'RELEASE_SETTINGS_CHANGED' });

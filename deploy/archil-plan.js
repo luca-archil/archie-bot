@@ -211,14 +211,21 @@ export function oneSecretProblem(secrets, cfg, name) {
 /**
  * state.secretsFile: what the recorded start command names, a secrets file or none, and in which write (secretsUse).
  * state.secretsChange: a step that changes it was started and not finished, so the service may run with the one or the other
- * ({ from, to, at }: null for nothing named).
- * Refuses what would start archie again as long as that is not known.
+ * ({ from, to, at }: null for nothing named). people: true when that step is the one that switches the list of people on.
+ * Refuses what would start archie again as long as that is not known. The people action itself goes on with its own.
  */
-export function requireSecretsSettled(state) {
+export function requireSecretsSettled(state, action) {
+  if (action === 'people' && state.secretsChange?.people) return;
+  requirePeopleSettled(state);
   if (state.secretsChange) throw new HostingRefusal('PENDING_OPERATION', {}, 'A change of the secrets file is not finished: run secret, secrets or secrets-file-off again, or clear-pending');
+}
+/** Everything else waits for the start that switches the list of people on: if it arrived later, it would undo what was sent after it. */
+export function requirePeopleSettled(state) {
+  if (state.secretsChange?.people) throw new HostingRefusal('PENDING_OPERATION', {}, 'The start that switches the list of people on is not finished: run people again, or clear-pending');
 }
 /** name: the secret to change, or undefined for secrets-file-off. */
 export function requireSecretStep(state, cfg, name) {
+  requirePeopleSettled(state);
   if (cfg.healthOnly || !state.configured || state.pending || state.replacementImage || state.loginSwitch || keyHeld(state) || state.discordKey?.state === 'started') {
     throw new HostingRefusal('PENDING_OPERATION', {}, 'A secret changes only on a configured service with nothing else in progress');
   }
@@ -470,7 +477,7 @@ export function requirePeopleKept(state, target) {
 }
 
 /**
- * The people action: the accepted image starts again, now going by the list in the database; run again, it is the same start. Nothing
+ * The people action: the accepted image starts again, now going by the list in the database; run again, it only looks for that start. Nothing
  * else may be open, and it must be the very release that these settings name. Returns whom the list is for.
  */
 export function requirePeopleStep(state, cfg) {
@@ -553,7 +560,8 @@ export const takesSwitchBack = (state) => state.loginSwitch !== undefined && Boo
 export function hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt, secret }) {
   if (!['create', 'update', 'restore', 'cleanup', 'clear-pending', 'adopt', 'secrets', 'discord-key', 'discord-key-remove', 'release-1-return', 'secret', 'secrets-file-off', 'people'].includes(action)) throw new Error('Unknown hosting action');
   if (['secret', 'secrets-file-off'].includes(action)) requireSecretStep(state, cfg, action === 'secret' ? String(secret) : undefined);
-  if (['update', 'release-1-return', 'people'].includes(action)) requireSecretsSettled(state);
+  if (['update', 'release-1-return', 'people'].includes(action)) requireSecretsSettled(state, action);
+  if (['secrets', 'discord-key'].includes(action)) requirePeopleSettled(state);
   if (['secrets', 'discord-key'].includes(action) && !(consoleHeld(cfg) && state.configured && !state.pending && !state.replacementImage)) {
     throw new Error('Secrets go only to a configured live service with no update in progress');
   }
@@ -653,7 +661,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
     } : {}),
     ...(action === 'update' ? { fallback: fallbackOf(state, cfg) } : {}),
     ...(people ? {
-      peopleList: `starts recorded image ${state.image} again with ${state.peopleList ? 'the same list of people' : 'who may use archie taken from the list in the database, no longer from the environment'}. Only ${people.owner}${people.workspace ? ` in workspace ${people.workspace}` : ''}, through app ${people.app}, can change the list. NO WAY BACK, and THE OWNER CANNOT BE CHANGED AFTERWARDS: this is recorded before the start is sent, and from then on no image that goes by the environment starts, also if this start fails. Then archie may be down until this action is run again or another image that knows the list is released`,
+      peopleList: `${state.secretsChange ? `SENDS NOTHING: only looks whether the start sent at ${state.secretsChange.at} has arrived, which ` : state.peopleList ? 'sends nothing if the service already has this start, and otherwise ' : ''}starts recorded image ${state.image} again with ${state.peopleList ? 'the same list of people' : 'who may use archie taken from the list in the database, no longer from the environment'}. Only ${people.owner}${people.workspace ? ` in workspace ${people.workspace}` : ''}, through app ${people.app}, can change the list. NO WAY BACK, and THE OWNER CANNOT BE CHANGED AFTERWARDS: this is recorded before the start is sent, and from then on no image that goes by the environment starts, also if this start fails. Then archie may be down until this action is run again or another image that knows the list is released`,
     } : {}),
     ...(action === 'update' && !takenBack && (state.peopleList || cfg.peopleOwner !== undefined) ? {
       peopleList: state.peopleList ? `stays on, and only ${state.peopleList.owner} can change it` : 'STAYS OFF: this update goes by the lists in the environment; the people action switches the list on afterwards',
@@ -676,6 +684,7 @@ export function hostingPlan({ action, cfg, state, recordFile, revision, backup, 
     ...(pendingImage ? {
       clear: `drop pending image ${pendingImage.id} (source ${pendingImage.source}) from the record only if the recorded app service runs recorded image ${state.entries.image?.id}; it stays retained, never deleted; ${state.loginSwitch ? `before that, ${ending}, and nothing is dropped unless that is confirmed; no other change` : 'changes nothing'} on Archil`,
     } : pendingLogins ? { clear: `${ending}, and nothing else` }
+      : givenUp?.people ? { clear: `give up the start that switches the list of people on, sent at ${givenUp.at}, which Archil never answered, only if the service still does not show it 15 minutes later; changes nothing on Archil. The list stays recorded, so run people again afterwards. THIS ASSUMES THAT ARCHIL WILL NOT CARRY IT OUT ANY MORE, which nothing can prove: if it still does, archie starts with image ${state.image} and ${usedFile(givenUp.to) ? `file ${usedFile(givenUp.to).slice(0, 16)}` : 'no secrets file'} in place of anything newer. Ask Archil first if you can` }
       : givenUp ? { clear: `give up the change of the secrets file sent at ${givenUp.at}, which Archil never answered, only if the service still does not show it 15 minutes later; changes nothing on Archil. THIS ASSUMES THAT ARCHIL WILL NOT CARRY IT OUT ANY MORE, which nothing can prove: if it still does, archie starts with ${usedFile(givenUp.to) ? `file ${usedFile(givenUp.to).slice(0, 16)}` : 'the values typed in that form'} in place of anything newer. Ask Archil first if you can` }
       : action === 'clear-pending' ? { clear: `remove the pending ${state.pending} marker only if recorded disk ${state.entries?.[state.pending === 'keeper' ? 'keeperDisk' : 'data']?.id} lists no service named ${names[state.pending]}; changes nothing on Archil`, installRequest: 'not sent: the guard refused before the request' } : {}),
   };
