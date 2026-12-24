@@ -1,6 +1,7 @@
 // Replies of a bot with its own Discord or Slack app go out through that app: its token is read from the vault, and the surface is
 // REST only (it never listens; the gateway does that). Found by the `via` of a place to answer, <service>:<app id>, and kept
 // until the token changes. A removed or broken app has no surface, and nothing is sent through the shared bot instead.
+import { botIdentity } from '@archie/core';
 import { createDiscord, tokenName } from '@archie/discord';
 import { createSlack, ownTokenName, unpackTokens } from '@archie/slack';
 import { appChannels, appFence } from '@archie/web';
@@ -16,12 +17,13 @@ const KINDS = {
  * @param {object} o.db
  * @param {{ get: (name: string) => Promise<string|null> }|null} o.vault   the vault for own apps
  * @param {Record<string, object>} o.surfaces   the worker's: the shared ones, and <service>:<app id> as they are needed
+ * @param {string} [o.origin]   where bots' pictures are served
  * @param {(event: string, fields?: object) => void} [o.log]
  * @param {typeof createDiscord} [o.make]
  * @param {typeof createSlack} [o.makeSlack]
  * @returns {(to: { surface: string, via?: string }) => Promise<object|undefined>}   the surface that answers there
  */
-export function ownSurfaces({ db, vault, surfaces, log = () => {}, make = createDiscord, makeSlack = createSlack, fetch }) {
+export function ownSurfaces({ db, vault, surfaces, origin, log = () => {}, make = createDiscord, makeSlack = createSlack, fetch }) {
   const made = new Map(); // via -> the generation it was made for
   const makers = { discord: make, slack: makeSlack };
   return async (to) => {
@@ -44,7 +46,9 @@ export function ownSurfaces({ db, vault, surfaces, log = () => {}, make = create
     surfaces[via] = makers[service]({
       appId: row.app_id, ...options, log, fetch,
       own: { botId: row.bot_id, userId: row.user_id, gen: row.version, botUserId: row.bot_user_id, fence: appFence(db, { surface: service, botId: row.bot_id, gen: row.version }),
-        ...(service === 'slack' ? { channels: appChannels(db, { botId: row.bot_id, gen: row.version }), hears: async (id) => (await db.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'slack' AND workspace_id = $2 AND external_user_id = $3", [row.user_id, row.team_id, id])).rows.length > 0 } : {}) },
+        // For what isn't an answer to its owner (guests.js, joins.js), which names no bot. Asked each time: the picture may change.
+        ...(service === 'slack' ? { face: async () => { const [bot] = (await db.query('SELECT name, avatar_id AS "avatarId" FROM bots WHERE id = $1 AND deleted_at IS NULL', [row.bot_id])).rows; return bot && botIdentity(bot, origin); },
+          channels: appChannels(db, { botId: row.bot_id, gen: row.version }), hears: async (id) => (await db.query("SELECT 1 FROM identities WHERE user_id = $1 AND surface = 'slack' AND workspace_id = $2 AND external_user_id = $3", [row.user_id, row.team_id, id])).rows.length > 0 } : {}) },
     });
     made.set(via, row.version);
     return surfaces[via];
