@@ -488,7 +488,9 @@ test('tools taken away from somebody who may still use archie: a run that may ho
     let finish;
     let aborted = false;
     const working = new Promise((r) => { began = r; });
-    const w = await start(t, { leaseMs: 400, tools: { open: async () => open, direct: async () => direct },
+    // Long enough that a stall of the test machine does not end the claim itself (at 80% of it), which would stop the run too.
+    const leaseMs = 4000;
+    const w = await start(t, { leaseMs, tools: { open: async () => open, direct: async () => direct },
       run: (o) => new Promise((yes, no) => { finish = yes; o.signal.addEventListener('abort', () => { aborted = true; no(o.signal.reason); }); began(); }) });
     const id = await w.queue('tea', { asked: true });
     await w.worker.start();
@@ -496,7 +498,7 @@ test('tools taken away from somebody who may still use archie: a run that may ho
     direct = false; // disconnected as well meanwhile: the sandbox may hold it all the same
     open = false;
     if (held) await until(() => aborted, 'the bot is stopped');
-    else { await pause(600); finish(); }
+    else { await pause(leaseMs * 1.5); finish(); }
     await w.over(id);
     const { status, error } = await w.status(id);
     assert.deepEqual([aborted, status, error], held ? [true, 'failed', 'interrupted'] : [false, 'succeeded', null]);
