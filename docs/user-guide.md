@@ -125,8 +125,13 @@ archie sends a private link as a reply only you can see (a private reply to the 
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
 
-**Approve a tool call.** When a bot wants to use a tool, archie does not just send it. It posts a card in your direct
-messages. To receive cards, you must already have sent a direct message to the shared archie, so it can deliver them.
+**Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
+**every** call a bot makes with a tool, look-ups included, and there is no "always allow". Only Linear works that way for
+now: your other tools stay connected but are off, and the bot says so. Until approvals are on, bots use tools without
+asking, so connect them with read-only keys.
+
+When a bot wants to use a tool, archie does not just send it. It posts a card in your direct
+messages, and the bot waits for your answer. To receive cards, you must already have sent a direct message to the shared archie, so it can deliver them.
 
 > *<bot> wants to use <tool> on <connection> (<address>). It will send: … Nothing is sent unless you press Allow, and
 > only this once, in the next 10 minutes.*

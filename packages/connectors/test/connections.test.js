@@ -451,3 +451,20 @@ test('taken off or signed out at any point of connecting: nothing is switched on
     }
   }
 });
+
+test('at the relay a sandbox gets its address, never a key or a tool\'s own; only for the tools it is on for, and none without an address', async (t) => {
+  const w = await setup(t);
+  await w.c.add(w.sam.id, KEYED, back);
+  await w.c.add(w.sam.id, { name: 'linear', url: 'https://mcp.linear.app/mcp', key: 'linear-key-of-sam' }, back);
+  for (const n of ['keyed', 'linear']) await w.c.allow(w.sam.id, n, 'scout', true);
+  const at = (relay) => createConnections({ db: w.db, vault: { get: async () => { throw new Error('a key was read'); } }, open: async () => true, relay }).forSandbox(w.sam.id);
+  const on = await at({ url: 'https://archie.test/relay/v1' });
+  assert.equal(on.relay, true);
+  assert.deepEqual(on.rules, [{ host: 'archie.test', headers: null }]);
+  const linear = (await w.db.query("SELECT id FROM connections WHERE name = 'linear'")).rows[0].id;
+  assert.deepEqual(Object.values(on.bots).flat(), [{ name: 'linear', url: 'https://archie.test/relay/v1', connectionId: linear }]);
+  assert.ok(JSON.stringify(on.failed).includes('keyed'));
+  const none = await at({ url: null });
+  assert.deepEqual([none.rules, Object.values(none.bots).flat()], [[], []]);
+  assert.ok(['keyed', 'linear'].every((n) => JSON.stringify(none.failed).includes(n)));
+});

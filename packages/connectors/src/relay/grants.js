@@ -109,7 +109,8 @@ export function createGrants({ db, ttlMs = GRANT_MS, eligible = async () => true
           AND c.secret_ref IS NOT DISTINCT FROM $6 AND c.url = $7${listedSql('c.user_id', 8, lists)}`, [userId, botId, accessGen, connection.id, connection.conn_gen, connection.secret_ref, connection.url, ...listParams(lists)]);
       return rows.length > 0 && (lists.length > 0 || await eligible(userId)); // with the lists, the identities were looked at in that same statement
     },
-    async revokeRun(runId) { await db.query('UPDATE relay_grants SET revoked_at = now() WHERE run_id = $1 AND revoked_at IS NULL', [runId]); },
+    /** claimId: only those made under that claim. A worker that lost the run must not end what the next one was given. */
+    async revokeRun(runId, claimId = null) { await db.query('UPDATE relay_grants SET revoked_at = now() WHERE run_id = $1 AND ($2::uuid IS NULL OR claim_id = $2) AND revoked_at IS NULL', [runId, claimId]); },
     /** Old rows go. */
     async sweep() { await db.query("DELETE FROM relay_grants WHERE expires_at < now() - interval '1 day' OR revoked_at < now() - interval '1 day'"); },
   };

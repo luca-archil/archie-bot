@@ -9,15 +9,23 @@
 # - bin/archie is the command bots suggest shared facts with; see runtime-cc/src/outbox.js.
 # - Runs happen as the unprivileged `archie` user (uid/gid 1001, src/names.js RUN_USER), which owns the
 #   mounted disks' roots; Archil itself runs commands as root unless told otherwise.
-# mcpfs (outside tools as folders), from a pinned commit: it has no releases.
+# mcpfs (outside tools as folders), from a pinned commit: it has no releases. Two things are ours:
+# - a tool call may take 11 minutes instead of 5 seconds, because it can wait for a person's OK (10 minutes at most). Only
+#   calls: the build stops if the lines aren't there exactly as expected.
+# - the program may be run but not read (0711), which makes the system close its memory and environment to the user it runs as:
+#   a run's grant for a tool is in there. mount-tools checks that.
 FROM rust:1-bookworm AS mcpfs
 RUN apt-get update -q && apt-get install -y -q --no-install-recommends pkg-config libssl-dev git ca-certificates \
  && git clone -q https://github.com/openai/mcpfs /src && cd /src && git checkout -q 48b359f \
+ && sed -i -e 's/^const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);$/&\nconst CALL_TIMEOUT: Duration = Duration::from_secs(660);/' \
+      -e '/^pub(crate) async fn call(/,/^}/s/request(client, message, REQUEST_TIMEOUT)/request(client, message, CALL_TIMEOUT)/' vfs/src/mcp.rs \
+ && [ "$(git diff --numstat | tr '\t' ' ')" = '2 1 vfs/src/mcp.rs' ] && [ "$(grep -c CALL_TIMEOUT vfs/src/mcp.rs)" = 2 ] \
  && cargo build --workspace --locked --release \
  && install -m 0755 target/release/mcpfs-fusefs /usr/local/bin/
 
 FROM node:22-bookworm
 COPY --from=mcpfs /usr/local/bin/mcpfs-fusefs /usr/local/bin/
+RUN chown root:root /usr/local/bin/mcpfs-fusefs && chmod 0711 /usr/local/bin/mcpfs-fusefs
 
 RUN apt-get update -q \
  && apt-get install -y -q --no-install-recommends bubblewrap socat fuse3 ca-certificates \

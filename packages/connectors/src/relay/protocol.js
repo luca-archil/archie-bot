@@ -114,7 +114,13 @@ export function readRequest(text) {
   const isNote = m.method.startsWith('notifications/');
   if (isNote === hasId) throw new Refused(-32600, isNote ? 'a notification has no id' : 'a request needs an id', id);
   if ('params' in m && (m.params === null || typeof m.params !== 'object' || Array.isArray(m.params))) throw new Refused(-32602, 'bad params', id);
-  return { id, method: m.method, params: m.params ?? Object.create(null) };
+  const params = m.params ?? Object.create(null);
+  // Every MCP client adds a progress token of its own here. It is not an argument: left out, so it is never sent to a tool, and what a card shows is all there is.
+  if ('_meta' in params) {
+    if (params._meta === null || typeof params._meta !== 'object' || Array.isArray(params._meta)) throw new Refused(-32602, 'bad params', id);
+    delete params._meta;
+  }
+  return { id, method: m.method, params };
 }
 
 /** What a tool answered, if it is the answer to the request: a result or an error for this id, nothing that asks us anything. */

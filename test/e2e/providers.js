@@ -71,7 +71,10 @@ export async function startProviders(happened = () => {}) {
       const r = discord.rest(req, path.replace(/^api\/(v\d+\/)?/, ''), body, searchParams);
       if (r) return r;
     }
-    if (host === 'tools.example.com' && path === 'mcp' && req.method === 'POST') return tool.answer(req, body);
+    if (['tools.example.com', 'mcp.linear.app'].includes(host) && path === 'mcp') {
+      if (req.method === 'POST') return tool.answer(req, body);
+      if (req.method === 'DELETE') return { json: {} }; // archie closes its session when a run's grant ends
+    }
     if (`https://${host}/${path}` === page.url) {
       page.reads += 1;
       return { headers: { 'content-type': 'text/html' }, raw: `<!doctype html><title>News</title><p>${page.text}</p>` };

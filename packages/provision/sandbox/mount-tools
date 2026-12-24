@@ -3,8 +3,12 @@
 // Run by the worker as root, one at a time. Takes away every mount that isn't wanted any more, is for another address
 // or is dead, then mounts this bot's. Prints {"failed":[names]}; a tool that can't be mounted doesn't stop the run.
 // No keys here: Archil adds them to the requests on their way out.
+// With "grants":true the tools are at archie's relay, and standard input has {"<tool>":"<this run's grant>"}. A grant goes only
+// into the environment of the mcpfs that uses it, and that program's memory and environment are closed to the user it runs as
+// (it may be run but not read: Dockerfile), so no bot can take it from there. It is never written down.
+// mount-tools '{"drop":"<bot id>"}' takes one bot's away: its run is over.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, chownSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, mkdirSync, readdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,7 +20,12 @@ const BOT = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** What to take away and what to mount. mounts: the folders mounted now; served: those with a
  * process, mounted or not; alive(dir): does it still answer? */
-export function plan({ bot, bots }, { mounts, served = [], state, alive }) {
+export function plan({ bot, bots, grants, drop }, { mounts, served = [], state, alive }) {
+  const all = [...new Set([...mounts, ...served])];
+  if (drop !== undefined) {
+    if (!BOT.test(drop)) throw new Error('bad bot id');
+    return { remove: all.filter((d) => d.startsWith(`${ROOT}/${drop}/`)), add: [] };
+  }
   const want = new Map();
   for (const [id, list] of Object.entries(bots)) {
     if (!BOT.test(id)) throw new Error('bad bot id');
@@ -25,9 +34,10 @@ export function plan({ bot, bots }, { mounts, served = [], state, alive }) {
       want.set(`${ROOT}/${id}/${name}`, { bot: id, name, url });
     }
   }
-  const keep = new Set(mounts.filter((d) => want.has(d) && state[d]?.url === want.get(d).url && alive(d)));
+  const lasting = (w) => !(grants && w.bot === bot); // a grant is for one run: that bot's are mounted anew
+  const keep = new Set(mounts.filter((d) => want.has(d) && lasting(want.get(d)) && state[d]?.url === want.get(d).url && alive(d)));
   return {
-    remove: [...new Set([...mounts, ...served])].filter((d) => !keep.has(d)),
+    remove: all.filter((d) => !keep.has(d)),
     add: [...want].filter(([d, w]) => w.bot === bot && !keep.has(d)).map(([dir, w]) => ({ dir, ...w })),
   };
 }
@@ -43,11 +53,14 @@ const processes = () => readdirSync('/proc').filter((pid) => /^\d+$/.test(pid)).
   const dir = path.basename(argv[0]) === 'mcpfs-fusefs' && argv.find((a) => a.startsWith(`${ROOT}/`));
   return dir ? [{ pid: Number(pid), dir }] : [];
 });
+const closed = (pid) => { try { return statSync(`/proc/${pid}/environ`).uid === 0; } catch { return false; } };
 const serving = (dir) => processes().filter((p) => p.dir === dir).map((p) => p.pid);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
   const input = JSON.parse(process.argv[2]);
+  const grants = input.grants ? JSON.parse(readFileSync(0, 'utf8')) : null;
+  if (grants && !Object.values(grants).every((g) => typeof g === 'string' && /^[A-Za-z0-9_-]{43}$/.test(g))) throw new Error('bad grant');
   let state = {};
   try { state = JSON.parse(readFileSync(STATE, 'utf8')); } catch { /* first time */ }
   // Only the user who mounted it can look inside. A hung one counts as dead.
@@ -66,15 +79,20 @@ async function main() {
   mkdirSync(ROOT, { recursive: true });
   if (input.bot) mkdirSync(`${ROOT}/${input.bot}`, { recursive: true }); // there even without tools: the run closes the rest
   if (add.length) chmodSync('/dev/fuse', 0o666); // root's only, in a fresh sandbox
+  if (input.drop) try { rmdirSync(`${ROOT}/${input.drop}`); } catch { /* not there */ }
   const failed = [];
   await Promise.all(add.map(async ({ dir, name, url }) => {
+    const grant = grants && Object.hasOwn(grants, name) ? grants[name] : null;
+    if (grants && !grant) { failed.push(name); return; }
     mkdirSync(dir, { recursive: true });
     chownSync(dir, USER.uid, USER.gid);
-    const p = spawn('mcpfs-fusefs', ['mount', url, dir], { ...USER, cwd: '/', detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: '/tmp' } });
+    const p = spawn('mcpfs-fusefs', ['mount', url, dir], { ...USER, cwd: '/', detached: true, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: '/tmp', ...(grant ? { MCPFS_BEARER_TOKEN: grant } : {}) } });
     let over = false;
     p.on('error', () => { over = true; });
     p.on('exit', () => { over = true; });
     p.unref();
+    // Closed to its own user, or it doesn't get to run: the system gives root the files of a program that can't be read.
+    if (grant && p.pid && !closed(p.pid)) { over = true; }
     for (let t = 0; t < WAIT_MS && !over && !mounted().includes(dir); t += 100) await sleep(100);
     if (!over && mounted().includes(dir)) { state[dir] = { url }; return; }
     failed.push(name);

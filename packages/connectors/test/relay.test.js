@@ -820,3 +820,27 @@ test('with the list in the database, the last gate and the close look at it in t
     closing.stop();
   }
 });
+
+test('a real client\'s progress token is dropped, not refused, and never sent on; one that is not an object is refused', async (t) => {
+  const seen = [];
+  const w = await setup(t, { approve: async (c) => { seen.push(c); return { ok: true }; } });
+  assert.deepEqual((await w.say(w.token, rpc('tools/list', { _meta: { progressToken: 0 } }))).json.result.tools.map((x) => x.name), ['read_note']);
+  await w.say(w.token, rpc('tools/call', { name: 'read_note', arguments: {}, _meta: { progressToken: 1, note: 'hidden' } }));
+  assert.equal(seen.length, 1);
+  assert.ok(!JSON.stringify([seen[0].args ?? null, w.server.calls.map((c) => c.m)]).includes('hidden'));
+  assert.ok(!JSON.stringify(w.server.calls.map((c) => c.m)).includes('progressToken'));
+  const sent = w.server.calls.length;
+  for (const _meta of ['x', [], 1, null]) assert.equal((await w.say(w.token, rpc('tools/list', { _meta }))).json.error.code, -32602, JSON.stringify(_meta));
+  assert.equal(w.server.calls.length, sent);
+});
+
+test('ending a run\'s grants under one claim leaves those another worker was given for the same run', async (t) => {
+  const w = await setup(t);
+  const old = await w.claimOf(w.runId);
+  await w.db.query('UPDATE runs SET claim_id = gen_random_uuid() WHERE id = $1', [w.runId]);
+  const fresh = await w.mint();
+  await w.grants.revokeRun(w.runId, old);
+  assert.ok(await w.grants.check(fresh));
+  await w.grants.revokeRun(w.runId, await w.claimOf(w.runId));
+  assert.equal(await w.grants.check(fresh), null);
+});

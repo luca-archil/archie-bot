@@ -1155,3 +1155,28 @@ test('slack: a bot mentioned in a channel gets what was said there before as bac
   assert.equal(w.runs[3].context, null);
   assert.deepEqual((await db.query("SELECT DISTINCT status FROM runs WHERE user_id = $1", [id])).rows, [{ status: 'succeeded' }]);
 });
+
+test('with the relay on, a run can be given grants only for itself, under the claim its worker holds', async (t) => {
+  const w = await start(t);
+  const asked = [];
+  let given;
+  const grants = {
+    mint: async (o) => { asked.push(o); return asked.length === 1 ? { token: 'one', grantId: 'g' } : undefined; },
+    revokeRun: async (...a) => { asked.push(a); },
+  };
+  const provisioner = Object.assign(Object.create(w.provisioner), { runBot: async (user, bot, { grants: own, ...o }) => {
+    given = [await own.mint('conn-1'), await own.mint('conn-2')];
+    await own.revoke();
+    return w.provisioner.runBot(user, bot, o);
+  } });
+  const sam = await w.person('scout');
+  await w.work({ grants, provisioner });
+  await w.send(w.fake.dmFrom(sam.who, 'scout hello', { ts: '5.1' }));
+  await until(() => asked.length === 3, 'the run');
+  await idle();
+  const { rows: [run] } = await db.query('SELECT id, bot_id FROM runs WHERE user_id = $1', [sam.id]);
+  assert.deepEqual(given, ['one', null]);
+  const { claimId } = asked[0];
+  assert.match(claimId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(asked, [...['conn-1', 'conn-2'].map((connectionId) => ({ userId: sam.id, botId: run.bot_id, runId: run.id, connectionId, claimId })), [run.id, claimId]]);
+});
