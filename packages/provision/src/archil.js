@@ -16,6 +16,7 @@
 //                                                labels, idleTtlSeconds, maxTtlSeconds, network)
 //   getSandbox(id)                             → SandboxInfo | null
 //   listSandboxesByLabels(labels)              → SandboxInfo[]   (only to *verify* cleanup, never to pick targets)
+//   listAllSandboxIds(labels)                  → string[]        (all of them, or it throws: for showing that none is missed)
 //   startSandbox(id, { mounts })               → SandboxInfo   (cold start; replaces mounts)
 //   stopSandbox(id) / pauseSandbox(id) / resumeSandbox(id) → SandboxInfo
 //   deleteSandbox(id)                          → true, or false when it didn't exist
@@ -141,6 +142,21 @@ export async function createArchilApi({ apiKey = process.env.ARCHIL_API_KEY, reg
     },
     async listSandboxesByLabels(labels) {
       return (await client.sandboxes.list({ labels })).map(info);
+    },
+    async listAllSandboxIds(labels) {
+      // Page by page ourselves: the SDK's list takes an answer without a list as empty, and one that points at itself as the end.
+      const ids = [];
+      const seen = new Set();
+      for (let cursor; ;) {
+        const { data } = await client.sandboxes._client.GET('/api/sandboxes', { params: { query: { label: Object.entries(labels).map(([k, v]) => `${k}=${v}`), limit: 100, cursor } } });
+        const page = data?.success === true ? data.data?.sandboxes : null;
+        if (!Array.isArray(page) || !page.every((s) => typeof s?.sandbox_id === 'string')) throw new Error("Archil's list of sandboxes is incomplete");
+        ids.push(...page.map((s) => s.sandbox_id));
+        cursor = data.nextCursor ?? undefined;
+        if (cursor === undefined) return ids;
+        if (typeof cursor !== 'string' || !cursor || seen.has(cursor)) throw new Error("Archil's list of sandboxes has no clear end");
+        seen.add(cursor);
+      }
     },
     async startSandbox(id, { mounts } = {}) {
       return info(await (await sandbox(id)).start(mounts ? { mounts: request(mounts) } : {}));

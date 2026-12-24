@@ -510,7 +510,7 @@ for (const state of ['running', 'paused', 'stopped']) {
     if (state === 'stopped') await w.api.stopSandbox(w.sandbox);
     assert.equal(w.status(), state);
     w.from = w.api.calls.length;
-    assert.equal(await w.prov.clearTools(w.user), 'cleared');
+    assert.equal(await w.prov.clearTools(w.user), w.sandbox);
     assert.deepEqual([w.rules(), w.mounts, w.status()], [[], [], 'stopped']);
     assert.ok(!/key-of-sam|key-two/.test(w.net().replaceAll('claude-key-of-sam', '')), 'no key of a tool');
     assert.ok(w.net().includes('claude-key-of-sam'), "the person's own Claude key stays");
@@ -519,7 +519,7 @@ for (const state of ['running', 'paused', 'stopped']) {
     const { out, start } = await w.go('scout');
     assert.equal(out.result.status, 'succeeded');
     assert.deepEqual([flag(start, '--tools-down'), w.rules(), w.vaultReads], ['linear,notes', [], []], 'the next run works, without tools, and no key was read');
-    assert.equal(await w.prov.clearTools(w.user), 'cleared', 'twice does no harm');
+    assert.equal(await w.prov.clearTools(w.user), w.sandbox, 'twice does no harm');
   });
 
   const uses = {
@@ -597,7 +597,7 @@ test('before the relay: a sandbox from an image that isn\'t approved keeps no ke
   w.as(w.tools, { approvedImageId: 'f'.repeat(64) });
   w.from = w.api.calls.length;
   await w.api.createSandbox({ name: 'another-app', labels: { ...labels, env: 'another' }, mounts: [] });
-  assert.equal(await w.prov.clearTools(w.user), 'cleared');
+  assert.equal(await w.prov.clearTools(w.user), w.sandbox);
   assert.deepEqual((await w.prov.listMachines()).toSorted(), [w.sandbox, other.id].toSorted(), 'all of this deployment, and no other');
   assert.ok(!w.net().includes('key-of-sam') && !w.net().includes('key-two'));
   assert.equal(JSON.stringify(w.api.sandboxes.get(other.id)), before);

@@ -1224,7 +1224,7 @@ test('the clean-up before the relay goes over everyone with a sandbox while mess
   const w = await start(t);
   const sam = await w.person('scout');
   const asked = [];
-  const provisioner = Object.assign(Object.create(w.provisioner), { clearTools: async (user) => { asked.push(user); }, listMachines: async () => rows.map((r) => r.sandbox_id) });
+  const provisioner = Object.assign(Object.create(w.provisioner), { clearTools: async (user) => { asked.push(user); return rows.find((r) => r.id === user).sandbox_id; }, listMachines: async () => rows.map((r) => r.sandbox_id) });
   const { rows } = await db.query('SELECT id, sandbox_id FROM users WHERE sandbox_id IS NOT NULL ORDER BY id');
   assert.ok(rows.some((r) => r.id === sam.id));
   const plain = await w.work({ provisioner });

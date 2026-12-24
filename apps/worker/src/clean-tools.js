@@ -10,6 +10,7 @@ const LONGEST_MS = 30 * 60_000;
 /** @param {{ rows: Function, provisioner: object, log: Function, retryMs: number, going: () => boolean }} o  going: false once the worker stops */
 export function createCleanTools({ rows, provisioner, log, retryMs, going }) {
   const cleared = new Set(); // sandboxes
+  const gone = new Set(); // sandboxes Archil says it doesn't have
   const unproven = new Set(); // sandboxes it was done for, without proof. Not tried again: someone has to look
   const claim = async () => { if (!going()) throw new Error('stopping'); };
   let at = 0;
@@ -22,13 +23,13 @@ export function createCleanTools({ rows, provisioner, log, retryMs, going }) {
       at = Date.now() + wait; // also if this one breaks off
       const why = { running: 0, no_room: 0, other: 0 };
       const recorded = () => rows('SELECT id, sandbox_id AS sandbox FROM users WHERE sandbox_id IS NOT NULL ORDER BY id');
-      const done = (sandbox) => cleared.has(sandbox) || unproven.has(sandbox);
+      const done = (sandbox) => cleared.has(sandbox) || gone.has(sandbox) || unproven.has(sandbox);
       for (const { id, sandbox } of await recorded()) {
         if (!going()) return;
         if (done(sandbox)) continue;
         // Not in line behind a long run: the person's next messages would wait there too.
         if ((await rows("SELECT 1 FROM runs WHERE user_id = $1 AND status = 'running' LIMIT 1", [id])).length) { why.running += 1; continue; }
-        try { await provisioner.clearTools(id, { claim }); cleared.add(sandbox); } catch (err) {
+        try { const was = await provisioner.clearTools(id, { claim }); if (was) cleared.add(was); else gone.add(sandbox); } catch (err) {
           if (!going()) return;
           if (err instanceof ToolsNotGoneError) unproven.add(sandbox);
           else why[err instanceof MachineLimitError ? 'no_room' : 'other'] += 1;
@@ -40,6 +41,8 @@ export function createCleanTools({ rows, provisioner, log, retryMs, going }) {
       const unanswered = (await rows("SELECT 1 FROM machine_slots WHERE create_sent_at > clock_timestamp() - interval '1 hour'")).length;
       const known = new Set((await recorded()).map((r) => r.sandbox));
       if (!going()) return;
+      // Where the list and what we saw of that sandbox disagree, neither shows anything: it is gone over again.
+      for (const s of known) if (there.includes(s) ? gone.delete(s) : cleared.delete(s)) why.other += 1;
       why.new = Math.max(0, [...known].filter((s) => !done(s)).length - why.running - why.no_room - why.other); // made since this pass began
       const unrecorded = there.filter((s) => !known.has(s)).length;
       const left = why.running + why.no_room + why.other + why.new;

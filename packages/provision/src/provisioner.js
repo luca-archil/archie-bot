@@ -971,12 +971,12 @@ export function createProvisioner({
      * and addresses in the network rules, the mounts, and the programs behind those, which a pause keeps. Waits for runs. The
      * sandbox is started cold, because resuming would bring old programs back; then it is looked at, and stopped. Nothing is
      * deleted: the next message starts it again. Rejects unless all of it is shown to be gone. claim: as for addBot.
-     * @returns {Promise<'none'|'cleared'>}
+     * @returns {Promise<string|null>}  the id of the sandbox it was done for. null: they have none that Archil knows
      */
     clearTools: (userId, { claim } = {}) => exclusive(userId, (lease) => lease.act(async (send) => {
       const user = await loadUser(userId);
       const s = await ownedSandbox(user);
-      if (!s) return 'none';
+      if (!s) return null;
       if (!(await tools?.forSandbox(userId))?.relay) throw new Error('tools still work with keys in the sandbox; nothing changed');
       const bots = await store.listBotDisks(userId);
       const mounts = mountsFor(user, bots);
@@ -989,14 +989,14 @@ export function createProvisioner({
         const now = await ownedSandbox(user);
         if (now) await stop(now, send);
       }
-      return 'cleared';
+      return s.id;
     }, { claim }), { claim }),
 
     /**
      * The ids of all sandboxes at Archil with this deployment's labels, on record or not. Only for comparing with the record: one that
-     * isn't on it was made without us hearing of it, and is never touched.
+     * isn't on it was made without us hearing of it, and is never touched. Rejects unless the list is complete.
      */
-    listMachines: async () => (await api.listSandboxesByLabels({ ...labels, ...names.deploymentLabels })).map((s) => s.id),
+    listMachines: async () => api.listAllSandboxIds({ ...labels, ...names.deploymentLabels }),
 
     /** Pause the user's sandbox (memory kept). No-op unless it is running. */
     pauseUser: (userId) => exclusive(userId, (lease) => lease.act(async (send) => {

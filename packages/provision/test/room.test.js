@@ -17,7 +17,7 @@ const holders = async () => (await db.query('SELECT user_id FROM machine_slots O
 const up = async () => false;
 const down = async () => true;
 
-const LOOKS = new Set(['getDisk', 'getSandbox', 'listSandboxesByLabels', 'buildImage']);
+const LOOKS = new Set(['getDisk', 'getSandbox', 'listSandboxesByLabels', 'listAllSandboxIds', 'buildImage']);
 /** People with machines on a fake Archil, all in the same database. */
 async function setup({ max = 2, ...opts } = {}) {
   await db.query('DELETE FROM machine_slots');
