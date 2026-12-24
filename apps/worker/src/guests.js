@@ -2,7 +2,7 @@
 // no run, no thread, no session, no steps and none of the owner's notices. Each message gets one answer made without tools
 // (provisioner.guestReply), or nothing: whatever goes wrong, nobody else is told about the owner's sign-in, plan or machine.
 import { randomUUID } from 'node:crypto';
-import { dbError } from '@archie/db';
+import { dbError, whyOf } from '@archie/db';
 
 const MAX_ANSWER = 1800; // one message
 const EARLIER = 4; // earlier messages of the same conversation that go with a new one, with their answers
@@ -31,6 +31,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
   async function answer(g, claim) {
     let status = 'failed';
     let said = null;
+    let why = null; // a word for the owner's page (packages/db/src/quiet.js)
     let stop = null;
     const check = async () => { await claim.check(); if (!await botOf(g)) throw Object.assign(new Error('switched off'), { refused: true }); };
     try {
@@ -58,7 +59,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
       });
       await stop?.();
       stop = null;
-      if (!out.ok) { log('no answer for somebody else', { id: g.id, reason: out.reason, ...(out.detail && { detail: out.detail }) }); return; }
+      if (!out.ok) { why = whyOf(out.reason); log('no answer for somebody else', { id: g.id, reason: out.reason, ...(out.detail && { detail: out.detail }) }); return; }
       const text = out.reply.length > MAX_ANSWER ? `${out.reply.slice(0, MAX_ANSWER - 1).trimEnd()}…` : out.reply;
       await surface.reply(g.reply_to, text, { last: check, single: true });
       said = text;
@@ -67,7 +68,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, LEASE, log
       log('message from somebody else not answered', { id: g.id, ...dbError(err) });
     } finally {
       await stop?.().catch(() => {});
-      await rows("UPDATE guest_messages SET status = $3, answer = $4, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [g.id, claim.id, status, said]);
+      await rows("UPDATE guest_messages SET status = $3, answer = $4, why = $5, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [g.id, claim.id, status, said, why]);
     }
   }
 

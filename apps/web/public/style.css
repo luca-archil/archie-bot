@@ -167,6 +167,11 @@ form .row, #key-form button { margin-top: 24px; }
 .bot .persona label { display: block; margin-bottom: 12px; font-weight: 700; }
 .bot .persona input, .bot .persona textarea { width: 100%; box-sizing: border-box; font: inherit; font-weight: 400; margin-top: 4px; }
 .bot .persona button { margin-right: 10px; }
+.bot .why-quiet { grid-column: 1 / -1; width: 100%; max-width: 34em; margin-top: 10px; }
+.bot .why-quiet h3 { font-size: 18px; margin: 14px 0 6px; }
+.bot .why-quiet ul { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
+.bot .why-quiet .problem:empty { display: none; }
+.bot .why-quiet button { margin: 4px 10px 4px 0; }
 .bot .bot-memory { grid-column: 1 / -1; width: 100%; max-width: 34em; margin-top: 10px; }
 .bot .bot-memory h3 { font-size: 18px; margin: 14px 0 10px; }
 .bot .bot-memory ul { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 14px; }

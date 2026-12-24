@@ -2,7 +2,7 @@
 // a look). Like an answer to somebody else (guests.js): no run, thread, session, tools or memory, and silence whatever goes wrong. The channel is
 // read once, right before Claude is asked. Nothing of it is kept or logged, and neither is what the bot said.
 import { randomUUID } from 'node:crypto';
-import { dbError } from '@archie/db';
+import { dbError, whyOf } from '@archie/db';
 import { UNASKED } from '@archie/discord';
 
 const MAX_WORDS = 1800; // one message
@@ -27,16 +27,18 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log 
   async function look(j, claim) {
     let status = 'failed';
     let spoke = false;
+    let why = null; // a word for the owner's page (packages/db/src/quiet.js)
     const check = async () => { await claim.check(); if (!await botOf(j)) throw Object.assign(new Error('no longer allowed'), { refused: true }); };
     try {
       const bot = await botOf(j);
       const surface = bot && await surfaceOf(j.reply_to);
       const heard = await surface?.listenIn?.(j.reply_to, { check, last: check });
-      if (!heard) { status = 'dropped'; return; }
+      if (!heard) { status = 'dropped'; why = surface ? 'unread' : null; return; }
       // Right before Claude gets the words, and before every try to answer them: may the app still read them there? The owner's switch is asked last.
       const ready = async () => { await heard.ready(); await check(); };
       const out = await provisioner.guestReply(j.user_id, j.bot_id, { id: j.id, bot, chat: heard.chat, claim: check, ready, signal: claim.signal });
       if (!out.ok) {
+        why = whyOf(out.reason);
         if (out.reason === 'quiet') status = 'done';
         else log('did not join in', { id: j.id, reason: out.reason, ...(out.detail && { detail: out.detail }) });
         return;
@@ -47,7 +49,7 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log 
     } catch (err) {
       log('did not join in', { id: j.id, ...dbError(err) });
     } finally {
-      await rows("UPDATE join_looks SET status = $3, spoke_at = CASE WHEN $4 THEN now() END, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [j.id, claim.id, status, spoke]);
+      await rows("UPDATE join_looks SET status = $3, spoke_at = CASE WHEN $4 THEN now() END, why = $5, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'", [j.id, claim.id, status, spoke, why]);
     }
   }
 
