@@ -108,6 +108,34 @@ scenario('SA2b others in a channel, once the owner lets them: a reply without to
   assert.equal(owl.slack.messages.length, quiet, 'off again');
 });
 
+scenario('SA2c joining in on its own, once the owner lets it: one message that says nobody asked, or none, and never without the switch', { needs }, async () => {
+  owl.slack.scopes.push('channels:history', 'channels:read');
+  const talk = (channel, text) => owl.socket.deliver(owl.slack.event({ type: 'message', channel_type: 'channel', channel, user: 'USTRANGER', text }));
+  const looks = async () => (await w.db.query('SELECT place, status, spoke_at IS NOT NULL AS spoke FROM join_looks ORDER BY created_at')).rows;
+  const flip = async (browser, on) => { const { id, version } = (await card(sam, 'owl')).slackApp; return code(await browser.try('/api/bots/slack-app/permission', { id, version, permission: 'joins', on })); };
+  const [had, runs] = [owl.slack.messages.length, async () => (await w.db.query('SELECT count(*)::int AS n FROM runs')).rows[0].n];
+  talk('C20', 'off by default?');
+  await settle();
+  assert.deepEqual([owl.slack.messages.length, await looks()], [had, []]);
+  assert.equal(await flip(kim, true), 'changed', 'only the owner switches it');
+  assert.equal(await flip(sam, true), 'ok');
+  assert.equal((await card(sam, 'owl')).slackApp.permissions.joins, true);
+  const n0 = await runs();
+  await until(async () => { talk('C20', 'which port is it?'); return (await looks()).length; }, 'a look', 60_000); // the gateway sees the switch at its next look
+  talk('C21', 'nice weather');
+  await until(async () => (await looks()).length === 2, 'a look at the other channel');
+  await w.db.query('UPDATE join_looks SET due_at = now()'); // not the 20 seconds
+  const answer = await said(owl, 'C20', /Nobody asked me/, had);
+  assert.match(answer.text, /^tools "", home 0, \d+ read, last: which port is it\?\nNobody asked me/);
+  assert.ok(answer.thread, 'in a thread on the message');
+  await until(async () => (await looks()).every((l) => l.status === 'done'), 'both looks done');
+  assert.deepEqual((await looks()).map((l) => [l.place, l.spoke]), [['C20', true], ['C21', false]]);
+  assert.ok(!owl.slack.messages.some((m) => m.channel === 'C21'), 'nothing to add there');
+  assert.equal(await runs(), n0, 'no run of the owner\'s was made');
+  assert.ok(!w.log.includes('which port') && !w.log.includes('nice weather'), 'nothing of it is in the log');
+  assert.equal(await flip(sam, false), 'ok');
+});
+
 scenario('SA3 the tokens are not on the page, in the log, in the database or readable on a disk', { needs }, async () => {
   for (const token of Object.values(owl.tokens)) {
     assert.ok(!JSON.stringify(await sam.state()).includes(token));

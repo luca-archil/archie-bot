@@ -189,7 +189,7 @@ test('separate users: the backup and migration step\'s start lines reach the day
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../deploy/release.js', import.meta.url), 'utf8');
   assert.match(source, /keepStartLines\(child\.stdout, \{ log,/);
-  assert.match(source, /if \(prep\) \{\s*const made = await steps\(\);[^\n]*\n[^\n]*process\.send\(\{ logins: made \}[^\n]*\n\s*await printed\(\);\s*process\.exit\(0\);\s*\}/);
+  assert.match(source, /if \(prep\) \{\s*const made = await steps\(\);[^\n]*\n[^\n]*process\.send\(\{ logins: made, backup \}[^\n]*\n\s*await printed\(\);\s*process\.exit\(0\);\s*\}/);
   assert.match(source, /if \(prep\) await printed\(\);[^\n]*\n\s*throw error;/);
 });
 

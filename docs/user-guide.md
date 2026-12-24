@@ -202,7 +202,7 @@ token again.
 ## 9. Own Slack app for a bot (when your operator has turned it on)
 
 A bot can also have its own Slack app, with its own name and picture. It answers only you: in direct
-messages and, once you allow it, in channels where you mention it. Anybody else gets no answer, unless you let others talk to it (below).
+messages and, once you allow it, in channels where you mention it. Anybody else gets no answer, unless you let others talk to it or let it join in (below).
 
 1. On archie's web page, on the bot's card, choose **Give it its own Slack app**, then **Make the app in Slack**. Slack opens
    with everything filled in. Pick the workspace where you already talk to archie, press **Create**, then **Install to Workspace**.
@@ -232,7 +232,17 @@ the one above: with them the bot checks that it is in a channel and not in a gro
 them, others get no answer. **Stop letting others talk to it** turns it off, and so does **Only answer in direct messages**: no new
 reply is started, but one already on its way to Slack at that moment can still appear.
 
-**Reading the channel (off).** The bot sees only the messages you write to it. If it should also know what was said before you mention it,
+**Letting it join in on its own (off).** Once it answers you in channels, the card also has **Let it join in on its own**. When people talk in
+a channel the bot is in, it takes a look about 20 seconds later: Claude reads the last 20 messages of the channel or thread and either adds
+one message, in a thread, or stays quiet. It works as in section 8, with the same limits, counted together with Discord, and each look uses your
+Claude plan. Under each such message it says that nobody asked it. It can't use tools, your files or what it knows about you, and it stays
+out of channels shared with another company. Slack has to allow it too: for public channels add the bot event `message.channels` and
+the scopes `channels:history` and `channels:read`, for private ones `message.groups`, `groups:history` and `groups:read`, then reinstall the app.
+Slack then sends archie every message in the channels the bot is in; archie uses only that somebody is talking there and doesn't save what
+they wrote. To keep it out of a channel, remove it from that channel. Only use it where people are fine with a bot reading along, and keep
+private things out of its personality, greeting and instructions. **Stop letting it join in** turns it off, and so does **Only answer in direct messages**.
+
+**Reading the channel (off).** Unless you let it join in, the bot sees only the messages you write to it. If it should also know what was said before you mention it,
 add the bot token scopes `channels:history` (public channels) and `groups:history` (private ones) on **OAuth & Permissions** and
 reinstall the app; paste both tokens again if Slack gives you a new bot token. Then, each time you mention it, it reads some of that thread or
 the channel's last messages, whoever wrote them, and hands them to Claude with your message. They become part of that conversation

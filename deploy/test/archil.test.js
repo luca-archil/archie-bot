@@ -4,8 +4,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { checkPreMigrationMarker, createArchilDeployment, deploymentRecord } from '../archil.js';
-import { preMigrationFailedKey, preMigrationMarkerKey } from '../pre-migration-backup.js';
+import { checkPreMigrationMarker, createArchilDeployment, deploymentRecord, expectedBackups } from '../archil.js';
+import { preMigrationFailedKey, preMigrationFolder, preMigrationMarkerKey } from '../pre-migration-backup.js';
 import { psqlEnv } from '../pg-tools.js';
 import { HostingRefusal, describeFailure, describeFallback } from '../hosting-reason.js';
 import { holdForCapture } from '../rehearsal-hold.js';
@@ -81,7 +81,20 @@ async function fixture(t) {
     },
     async get(id) { return databases.get(id); },
   };
+  const copies = { fail: undefined, asked: [], expected: [] };
   const maintenance = {
+    async copyBackup({ from, backups, folder, release, expected }) {
+      assert.deepEqual([from, backups.name], [ownBackups, 'archie-backups']);
+      copies.asked.push([folder, release, (await record.read()).image]);
+      copies.expected.push(expected);
+      if (folder === copies.fail) throw new Error('stand-in damage');
+      return folder.endsWith('/retry') || copies.lost ? null : { backup: `copy-of-${folder}`, createdAt: MADE, copied: !copies.there, restorable: expected.some(({ dump }) => dump) };
+    },
+    async checkCopy({ backups, expected }) {
+      assert.equal(backups.name, 'archie-backups');
+      if (copies.lost !== 'copied') throw new Error('stand-in: no such copy');
+      return { backup: 'copy', createdAt: expected.createdAt, copied: false, restorable: true };
+    },
     async backup() { calls.push('backup'); },
     async migrate() { calls.push('migrate'); },
     async checkBackup({ backups, backup }) {
@@ -95,6 +108,7 @@ async function fixture(t) {
       restored.add(backup);
     },
   };
+  const ownBackups = {};
   const names = { data: 'archie-data', backups: 'archie-backups', app: 'archie', keeperDisk: 'archie-keeper', keeper: 'archie-keeper',
     database: 'archie-db', restoreDisk: 'archie-restore-data', restoreDatabase: 'archie-restore-db' };
   const verified = (item, slot, id) => {
@@ -148,6 +162,8 @@ async function fixture(t) {
         return Buffer.from(markers.get(key));
       }, async putObject(key, value) { calls.push('write:secrets'); markers.set(key, value); } };
     },
+    async getOwnBackups(id) { assert.equal(id, 'disk-archie-data'); return ownBackups; },
+    recordedImages: () => copies.images,
     async getDatabase(slot, id) { return verified(await postgres.get(id), slot, id); },
     async getService(slot, id) { return verified(services.get(id), slot, id); },
     async readServiceWrite(slot, id) {
@@ -216,6 +232,11 @@ async function fixture(t) {
       if (pass.silent || origin !== 'https://archie.example.com' || service.command[3] !== build || settings === undefined) return undefined;
       return { startup: startupOf(pass.starts), logins: String(pass.starts % 10).repeat(64), discordKey: pass.key };
     },
+    readBackup: async (origin, build) => {
+      assert.deepEqual([origin, services.get('svc-archie').command[3]], ['https://archie.example.com', build]);
+      if (copies.unheard) throw new Error('stand-in');
+      return copies.taken;
+    },
     keyWait: { windowMs: 60_000, sleep: async (ms) => { pass.waits += ms; }, now: () => pass.waits },
     readSecrets: async (origin, build) => {
       const service = services.get('svc-archie');
@@ -263,7 +284,7 @@ async function fixture(t) {
       if (ok && markerMode !== 'none' && !markers.has(preMigrationMarkerKey(expectedRelease))) {
         const pending = markerMode === 'nothing-pending' ? [] : ['0042'];
         const dump = markerMode === 'backed-up';
-        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: markerMode === 'other-release' ? 'd'.repeat(64) : expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false, ...(markerDiscordKey ? { discordKey: markerDiscordKey } : {}), ...(markerLogins ? { logins: markerLogins } : {}), settings: markerSettings }));
+        markers.set(preMigrationMarkerKey(expectedRelease), JSON.stringify({ release: markerMode === 'other-release' ? 'd'.repeat(64) : expectedRelease, pending, dump, dumpBytes: dump ? 4096 : 0, vault: false, createdAt: MADE, ...(markerDiscordKey ? { discordKey: markerDiscordKey } : {}), ...(markerLogins ? { logins: markerLogins } : {}), settings: markerSettings }));
       }
       return ok;
     },
@@ -286,7 +307,7 @@ async function fixture(t) {
     value.secretsChange.at = new Date(Date.now() - minutes * 60_000).toISOString();
     await record.write(value);
   };
-  return { pass, lock, secrets, longAgo, silentLaunch: (value) => { silentLaunch = value; }, mergesEnv: (value) => { mergesEnv = value; }, secretsSent, loseSecrets: () => { loseSecrets = true; }, failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
+  return { pass, lock, copies, secrets, longAgo, silentLaunch: (value) => { silentLaunch = value; }, mergesEnv: (value) => { mergesEnv = value; }, secretsSent, loseSecrets: () => { loseSecrets = true; }, failWrites: (when) => { refuseWrite = when; }, loginCalls, loginFail, holds, make, makeLegacy: () => { legacy = true; return make(); }, calls, updates, services, disks, record, path, checks, stoppedBeforeApp, stale: (value) => { staleRelease = value; }, fail: () => { failCreate = true; },
     unlabelled, byEnvironment, healthy: (id) => { healthyImage = id; }, failSwitch: () => { failSwitch = true; }, markers, markerLogins: (value) => { markerLogins = value; }, markerDiscordKey: (value) => { markerDiscordKey = value; }, discordKey: (value) => { discordKey = value; }, healthSays: (value) => { healthSays = value; }, marker: (mode) => { markerMode = mode; }, markerSettings: (hash) => { markerSettings = hash; }, failRestoreRecord: () => { failRestoreRecord = true; } };
 }
 
@@ -501,8 +522,111 @@ test('update reads only the new release\'s marker and rolls back when migrations
   }
 });
 
+const MADE = '2026-12-23T06:54:31.061Z';
+const TAKEN = { createdAt: MADE, dump: 'e'.repeat(64), vault: null };
 const VAULT_SECRETS = { ARCHIE_VAULT_KEY: Buffer.alloc(32, 1).toString('base64') };
 const keylessOf = (service) => /^no-discord-key:([a-f0-9]{32})$/.exec(service.command.at(-1))?.[1];
+
+test('an accepted update copies its own backup off the data disk last; a copy that fails is reported and the release stays', async (t) => {
+  for (const fail of [false, true]) {
+    const f = await fixture(t);
+    await f.make().create({ source: image('a'), env: {} });
+    const release = createHash('sha256').update(`${image('b')}:app`).digest('hex');
+    const folder = `backups/${preMigrationFolder(release)}`;
+    f.copies.taken = TAKEN;
+    if (fail) f.copies.fail = folder;
+    const result = await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' });
+    // The record already named the new image when the copy was asked for, and only this release's folders were.
+    assert.deepEqual(f.copies.asked, [[folder, release, image('b')], [`${folder}/retry`, release, image('b')]]);
+    assert.deepEqual(result, fail ? { copied: [], alreadyThere: [], notCopied: [{ folder, reason: 'Reason: BACKUP_COPY' }, { takenAt: MADE, reason: 'Reason: BACKUP_COPY' }] }
+      : { copied: [{ folder, backup: `copy-of-${folder}`, restorable: true }], alreadyThere: [], notCopied: [] });
+    // What the launcher vouched for is in the record, and is what the copy is held to.
+    assert.deepEqual((await f.record.read()).ownBackups, [{ release, ...TAKEN, ...(fail ? {} : { settled: true }) }]);
+    assert.equal(f.copies.expected[0][0].dump, TAKEN.dump);
+    assert.equal(f.services.get('svc-archie').imageId, image('b'));
+    assert.equal((await f.record.read()).replacementImage, undefined);
+  }
+  // An update that is not accepted copies nothing: its fallback comes first, and copy-backups takes it afterwards.
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), env: {} });
+  f.healthy(image('a'));
+  await assert.rejects(f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' }));
+  assert.deepEqual(f.copies.asked, []);
+});
+
+test('a backup that the accepted update names and that is gone is reported, then and at every later copy-backups; one already copied is not', async (t) => {
+  for (const unheard of [false, true]) {
+    const f = await fixture(t);
+    await f.make().create({ source: image('a'), env: {} });
+    Object.assign(f.copies, { lost: true, unheard, taken: TAKEN, images: [] });
+    const lost = { copied: [], alreadyThere: [], notCopied: [{ takenAt: MADE, reason: 'Reason: BACKUP_COPY' }] };
+    assert.deepEqual(await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' }), lost);
+    assert.equal((await f.record.read()).image, image('b'), 'the release stays, also when the launcher\'s word is not heard');
+    assert.equal((await f.record.read()).ownBackups[0].dump, unheard ? undefined : TAKEN.dump);
+    assert.deepEqual(await f.make().copyBackups(), lost);
+    f.copies.lost = 'copied';
+    assert.deepEqual(await f.make().copyBackups(), { copied: [], alreadyThere: [{ backup: 'copy', restorable: true }], notCopied: [] });
+  }
+  // A release with nothing to back up names none, and none is missed.
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), env: {} });
+  f.marker('nothing-pending');
+  Object.assign(f.copies, { lost: true, taken: null });
+  assert.deepEqual(await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' }), { copied: [], alreadyThere: [], notCopied: [] });
+});
+
+test('the record keeps the last few backups: the marker\'s beside the vouched one of a retry, and no claim twice', () => {
+  const later = { ...TAKEN, createdAt: '2026-12-23T07:00:00.000Z' };
+  const marker = { dump: true, createdAt: MADE };
+  assert.deepEqual(expectedBackups({}, 'r', marker, later), [{ release: 'r', ...later }, { release: 'r', createdAt: MADE }]);
+  assert.deepEqual(expectedBackups({ ownBackups: [{ release: 'r', createdAt: MADE }] }, 'r', marker, TAKEN), [{ release: 'r', ...TAKEN }]);
+  assert.deepEqual(expectedBackups({}, 'r', { dump: true, createdAt: '../x' }, undefined), [{ release: 'r', createdAt: null }]);
+  const many = Array.from({ length: 9 }, (_, i) => ({ release: String(i), createdAt: MADE }));
+  assert.deepEqual(expectedBackups({ ownBackups: many }, 'r', marker, TAKEN), [...many, { release: 'r', ...TAKEN }], 'none without a copy is forgotten');
+  const settled = many.map((one, i) => (i === 2 ? one : { ...one, settled: true }));
+  assert.deepEqual(expectedBackups({ ownBackups: settled }, 'r', marker, TAKEN), [settled[2], ...settled.slice(-4), { release: 'r', ...TAKEN }]);
+  // An update to the same release again, whose start took nothing: the word from before stays.
+  assert.deepEqual(expectedBackups({ ownBackups: [{ release: 'r', ...TAKEN }] }, 'r', marker, null), [{ release: 'r', ...TAKEN }]);
+});
+
+test('a lost backup is still reported after five newer releases whose backups were copied', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), env: {} });
+  Object.assign(f.copies, { lost: true, taken: TAKEN, images: [] });
+  await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' });
+  f.copies.lost = false;
+  for (const digit of ['c', 'd', 'e', 'f', '1']) assert.deepEqual((await f.make().update({ source: image(digit), migrationPolicy: 'backward-compatible' })).notCopied, []);
+  const kept = (await f.record.read()).ownBackups;
+  assert.deepEqual(kept.map(({ settled }) => !!settled), [false, true, true, true, true, true]);
+  f.copies.lost = true;
+  const lostRelease = createHash('sha256').update(`${image('b')}:app`).digest('hex');
+  assert.equal(kept[0].release, lostRelease);
+  assert.ok((await f.make().copyBackups()).notCopied.length >= 1);
+});
+
+test('a record that cannot be written after the copy fails nothing: the copy is looked at again next time', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), env: {} });
+  f.copies.taken = TAKEN;
+  f.failWrites((value) => value.ownBackups?.some(({ settled }) => settled));
+  assert.equal((await f.make().update({ source: image('b'), migrationPolicy: 'backward-compatible' })).copied.length, 1);
+  assert.equal((await f.record.read()).ownBackups[0].settled, undefined);
+});
+
+test('copy-backups goes through every recorded image, once each, and one bad backup does not keep the others', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), env: {} });
+  const folders = ['a', 'b', 'c'].map((digit) => `backups/${preMigrationFolder(createHash('sha256').update(`${image(digit)}:app`).digest('hex'))}`);
+  f.copies.images = ['a', 'b', 'c', 'a'].map((digit) => ({ id: image(digit) }));
+  [f.copies.fail, f.copies.there] = [folders[1], true];
+  const [before, writes] = [await readFile(f.path, 'utf8'), f.updates.length];
+  f.calls.length = 0;
+  assert.deepEqual(await f.make().copyBackups(), { copied: [],
+    alreadyThere: [folders[0], folders[2]].map((folder) => ({ folder, backup: `copy-of-${folder}`, restorable: false })),
+    notCopied: [{ folder: folders[1], reason: 'Reason: BACKUP_COPY' }] });
+  assert.deepEqual(f.copies.asked.map(([folder]) => folder), folders.flatMap((folder) => [folder, `${folder}/retry`]));
+  assert.deepEqual([await readFile(f.path, 'utf8'), f.updates.length, f.calls], [before, writes, []], 'nothing else is read, sent or recorded');
+});
 
 test('an update with a release file starts its image so that it refuses the Discord key, and starts no older image when it does', async (t) => {
   const f = await fixture(t);

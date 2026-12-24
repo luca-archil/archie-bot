@@ -116,6 +116,7 @@ if (entry === 'start') {
   let passHeaders;
   let secretsHeaders;
   let logins;
+  let backup; // what this start's backup step took (own-backup.js), once that step says it
   log(`start: release ${release.slice(0, 16)} starting`);
   try {
     const { connect, migrateUp, appliedVersions, listMigrations, startPeople } = await import('@archie/db');
@@ -158,7 +159,7 @@ if (entry === 'start') {
     };
     const steps = async () => {
     try {
-      await preMigrationBackup({ databaseUrl: process.env.DATABASE_URL, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, dumpMajor, log });
+      await preMigrationBackup({ databaseUrl: process.env.DATABASE_URL, dataPath, vaultPath, release, connect, appliedVersions, listMigrations, dumpMajor, vaultKey: process.env.ARCHIE_VAULT_KEY, taken: (what) => { backup = what; }, log });
     } catch (error) {
       throw await stopped('backup', error, 'Pre-migration backup failed');
     }
@@ -177,7 +178,7 @@ if (entry === 'start') {
     // The logins go back to the launcher over the channel it opened for this step, which nothing else holds, and are written nowhere.
     if (prep) {
       const made = await steps();
-      await new Promise((resolve, reject) => { process.send({ logins: made }, (error) => (error ? reject(error) : resolve())); });
+      await new Promise((resolve, reject) => { process.send({ logins: made, backup }, (error) => (error ? reject(error) : resolve())); });
       await printed();
       process.exit(0);
     }
@@ -189,18 +190,20 @@ if (entry === 'start') {
       const { once } = await import('node:events');
       const { forApp } = await import('./start.js');
       const { keepStartLines } = await import('./disk-log.js');
+      const { checkTaken } = await import('./own-backup.js');
       // The worker's user may not write the day log (the folder is the supervisor's), so this process saves that step's lines.
       const env = { ...forApp('worker', process.env, [], true), ARCHIE_RELEASE_PREP: [entry, release, attempt, listed].filter(Boolean).join(' ') };
       delete env.ARCHIE_LOG_DIR;
       const child = fork(fileURLToPath(new URL('./drop.js', import.meta.url)), ['worker', fileURLToPath(import.meta.url)], { env, stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
       const lines = keepStartLines(child.stdout, { log, other: (line) => console.log(line) });
       let handed;
-      child.on('message', (m) => { if (m?.logins) handed = m.logins; });
+      child.on('message', (m) => { if (m?.logins) handed = m; });
       // The channel closes after its last message was read, which can be after the exit.
       const [[code]] = await Promise.all([once(child, 'exit'), once(child, 'disconnect')]);
       await lines;
       if (code !== 0) { const stop = new Error('The backup or migration step failed'); said.add(stop); log('start: the backup or migration step failed'); throw stop; }
-      logins = checkLogins(handed, process.env.DATABASE_URL);
+      logins = checkLogins(handed?.logins, process.env.DATABASE_URL);
+      backup = checkTaken(handed.backup);
     }
     // Again, now that the tools above have run.
     if (!separate) log(`start: the admin database login ${await checkClosed() ? 'cannot' : 'can'} be read from a process of the programs' user`);
@@ -224,7 +227,7 @@ if (entry === 'start') {
     if (req.url !== '/healthz') return;
     // This process checked the key above, and its answer is its own: no program is asked, and none can write it.
     const nonce = req.headers['x-archie-nonce'];
-    const pass = passHeaders(service.isolation(), { settings: process.env.ARCHIE_RELEASE_SETTINGS, nonce });
+    const pass = passHeaders(service.isolation(), { settings: process.env.ARCHIE_RELEASE_SETTINGS, nonce, backup });
     for (const [name, value] of Object.entries({ ...pass, ...secretsHeaders({ key: secretsKey, use: secretsUse, nonce }), ...sayings(), ...(listed ? { 'x-archie-people': peopleDigest(listed) } : {}) })) res.setHeader(name, value);
   });
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, service.stop);

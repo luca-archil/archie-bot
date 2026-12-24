@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PRE_MIGRATION_LIMITS, PRE_MIGRATION_WORST_CASE_MS } from '../pre-migration-backup.js';
-import { checkHealth, HEALTH_MARGIN_MS, HEALTH_WINDOW_MS, readIsolation, readSecretsState } from '../health-check.js';
+import { checkHealth, HEALTH_MARGIN_MS, HEALTH_WINDOW_MS, readIsolation, readOwnBackup, readSecretsState } from '../health-check.js';
 import { MIGRATION_LIMITS, MIGRATION_WORST_CASE_MS } from '../migrate-on-start.js';
 import { LOGIN_LIMITS, LOGIN_WORST_CASE_MS } from '../runtime-logins.js';
 
@@ -97,6 +97,21 @@ test('a start\'s own word on its programs counts only in a fresh, healthy answer
   assert.equal(await read({}, { body: { ok: false } }), undefined);
   assert.equal(await read({}, { settings: null }), undefined);
   assert.equal(await readIsolation('https://a.example', 'r', { settings: 'c'.repeat(64), fetchHealth: async () => { throw new Error('down'); } }), undefined);
+});
+
+test('the word on a start\'s own backup counts only from a fresh, healthy answer of this release with its programs apart', async () => {
+  const nonce = 'd'.repeat(32);
+  const taken = { createdAt: '2026-12-23T06:54:31.061Z', dump: 'e'.repeat(64), vault: 'f'.repeat(64) };
+  const good = { 'x-archie-release': 'r', 'x-archie-isolation': 'proven', 'x-archie-nonce': nonce, 'x-archie-backup': `${taken.createdAt} ${taken.dump} ${taken.vault}` };
+  let asked;
+  const read = (headers = {}, { status = 200, ok = true } = {}) => { asked = 0; return readOwnBackup('https://a.example', 'r', { nonces: () => nonce, sleep: async () => {}, tries: 3,
+    fetchHealth: async (url, options) => { asked++; assert.deepEqual([url, options.cache, options.headers['x-archie-nonce']], ['https://a.example/healthz', 'no-store', nonce]);
+      return Response.json({ ok }, { status, headers: Object.fromEntries(Object.entries({ ...good, ...headers }).filter(([, v]) => v !== undefined)) }); } }); };
+  assert.deepEqual([await read(), asked], [taken, 1]);
+  assert.equal(await read({ 'x-archie-backup': 'none' }), null);
+  assert.deepEqual([await read({ 'x-archie-backup': undefined }), asked], [undefined, 1], 'an image that does not say it is not asked again');
+  for (const name of ['x-archie-release', 'x-archie-isolation', 'x-archie-nonce']) for (const value of [undefined, 'other']) assert.deepEqual([await read({ [name]: value }), asked], [undefined, 3], name);
+  for (const answer of [{ status: 503 }, { ok: false }]) assert.equal(await read({}, answer), undefined);
 });
 
 test('the secrets key is taken only from a healthy answer of this release to this very question', async () => {

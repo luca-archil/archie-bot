@@ -3,6 +3,7 @@
 // migration to its worst case, so the window covers that worst case plus a margin for the migration steps and boot.
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { readTaken } from './own-backup.js';
 import { peopleDigest } from './people-start.js';
 import { MIGRATION_WORST_CASE_MS } from './migrate-on-start.js';
 import { PRE_MIGRATION_WORST_CASE_MS } from './pre-migration-backup.js';
@@ -49,6 +50,25 @@ export async function readIsolation(origin, build, { settings, fetchHealth = fet
       || !/^[a-f0-9]{32}$/.test(startup ?? '') || !/^[a-f0-9]{64}$/.test(logins ?? '') || !['absent', 'web-worker'].includes(discordKey)) return undefined;
     return { startup, logins, discordKey };
   } catch { return undefined; }
+}
+
+/**
+ * What the launcher that serves now says of the backup its start took (own-backup.js): { createdAt, dump, vault }, null when it took none, or
+ * undefined when it does not say (an image from before this, or programs that are not apart). Asked a few times: it looks at its programs first.
+ */
+export async function readOwnBackup(origin, build, { fetchHealth = fetch, nonces = () => randomBytes(16).toString('hex'), sleep = delay, tries = 5 } = {}) {
+  for (let left = tries; left > 0; left--) {
+    try {
+      const nonce = nonces();
+      const response = await fetchHealth(`${origin}/healthz`, { redirect: 'error', cache: 'no-store', headers: { 'cache-control': 'no-cache', 'x-archie-nonce': nonce }, signal: AbortSignal.timeout(10_000) });
+      const said = (name) => response.headers.get(`x-archie-${name}`);
+      if (response.ok && (await response.json()).ok === true && said('nonce') === nonce && said('release') === build && said('isolation') === 'proven') {
+        return readTaken(said('backup'));
+      }
+    } catch { /* asked again */ }
+    if (left > 1) await sleep(2000);
+  }
+  return undefined;
 }
 
 /**

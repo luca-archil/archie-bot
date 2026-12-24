@@ -4,9 +4,10 @@
 // does it here, at start, before migrate-on-start.js.
 //
 // Where: the data disk, the only disk the service mounts, under backups/pre-<release prefix>/. It guards against a bad
-// migration, not against losing the disk. Unsealed, like the database itself to anyone holding the Archil key.
+// migration, not against losing the disk: the operator copies it to the backups disk (archil.js copyBackups). Unsealed, like the database itself to anyone holding the Archil key.
 // What: database.dump, vault.json when there is a vault, and complete.json last. The marker carries the release, the
-// pending migrations, whether a dump was taken and its size: the operator reads only the marker (archil.js update).
+// pending migrations, whether a dump was taken and its size: update reads the marker (archil.js).
+// The programs can write this disk, so what this start took goes to the launcher too (taken; own-backup.js).
 // Every start asks the database what is pending. A marker from an earlier start never stands in for a backup: while
 // migrations are pending, each start takes its own. When an earlier start of this release got through some of them, its
 // backup is the only copy from before the first one, so it stays and the new one goes next to it, in retry/.
@@ -15,10 +16,12 @@
 // taken; the marker still says so, so the operator can tell "nothing to back up" from "skipped".
 import { createWriteStream } from 'node:fs';
 import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { capturePair } from './backup-pair.js';
+import { Writable } from 'node:stream';
 import { failureDetail } from './hosting-reason.js';
+import { vaultIsSealed } from './own-backup.js';
 
 export const PRE_MIGRATION_LIMITS = Object.freeze({ connectTimeoutMs: 60_000, checkTimeoutMs: 30_000, backupTimeoutMs: 150_000, keep: 2 });
 // The longest this step can hold up a start before it throws; the health window adds it (deploy/health-check.js).
@@ -96,6 +99,18 @@ async function publish(staged, target, { move, sync }) {
   await rm(old, { recursive: true, force: true }).catch(() => {}); // the next start clears what is left
 }
 
+/** Writes a new file and digests what is written, not what is on the disk afterwards: the old release's programs may still run beside this start. */
+function digested(path, hash) {
+  const file = createWriteStream(path, { flags: 'wx', mode: 0o600 });
+  const through = new Writable({
+    write(chunk, _encoding, done) { hash.update(chunk); file.write(chunk, done); },
+    final(done) { file.end(done); },
+    destroy(error, done) { file.destroy(); done(error); },
+  });
+  file.on('error', (error) => through.destroy(error));
+  return through;
+}
+
 async function readVault(path) {
   if (!path) return null;
   try { return await readFile(path); }
@@ -133,10 +148,12 @@ async function expire(directory, keep) {
 }
 
 /**
+ * taken: told what this start backed up once it is in place ({ createdAt, dump, vault }, the files' digests), null when it took no dump, or
+ *   undefined when it can't vouch for it: a vault file that is not all sealed with vaultKey (own-backup.js vaultIsSealed).
  * @returns {Promise<object>} the marker written, or the one already there when nothing is pending
  */
 export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, release, connect, appliedVersions, listMigrations,
-  capture = capturePair, move = rename, sync = syncPath, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, log = console.log }) {
+  capture = capturePair, move = rename, sync = syncPath, tidy = expire, clock = Date.now, limits = PRE_MIGRATION_LIMITS, dumpMajor = null, vaultKey = undefined, taken = () => {}, log = console.log }) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   if (!dataPath) throw new Error('ARCHIE_VAULT_FILE is not set: it names the data disk the pre-migration backup goes on');
   const directory = join(dataPath, BACKUPS_FOLDER);
@@ -157,13 +174,14 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
   const done = new Set(applied);
   const pending = (await listMigrations()).map((m) => m.version).filter((v) => !done.has(v));
   const existing = await readJson(join(folder, 'complete.json'));
-  if (!pending.length && existing?.release === release) { log('start: nothing pending, this release\'s backup marker stays'); return existing; }
+  if (!pending.length && existing?.release === release) { log('start: nothing pending, this release\'s backup marker stays'); taken(null); return existing; }
 
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700); // mkdir's mode applies only when it creates the folder
   const staged = await mkdtemp(join(directory, '.pending-'));
   try {
     let dumpBytes = 0;
+    let digests = null;
     let vault = null;
     // A new database (nothing applied yet) has nothing to lose, so no dump. Its marker says dump false with migrations
     // pending, which checkPreMigrationMarker (archil.js) would refuse: fine, since update only runs on a deployment
@@ -176,9 +194,10 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
     }
     if (take) {
       const dump = join(staged, 'database.dump');
+      const hash = createHash('sha256');
       vault = await bounded(limits.backupTimeoutMs, 'pre-migration backup', (signal) => capture({
         databaseUrl, readVault: () => readVault(vaultPath), signal,
-        output: () => createWriteStream(dump, { flags: 'wx', mode: 0o600 }),
+        output: () => digested(dump, hash),
       }));
       await syncPath(dump);
       dumpBytes = (await stat(dump)).size;
@@ -186,6 +205,7 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
         await writeFile(join(staged, 'vault.json'), vault, { flag: 'wx', mode: 0o600 });
         await syncPath(join(staged, 'vault.json'));
       }
+      digests = { dump: hash.digest('hex'), vault: vault ? createHash('sha256').update(vault).digest('hex') : null };
     }
     const marker = { release, pending, dump: take, dumpBytes, vault: !!vault, logins: 'program', settings: /^[a-f0-9]{64}$/.test(process.env.ARCHIE_RELEASE_SETTINGS ?? '') ? process.env.ARCHIE_RELEASE_SETTINGS : 'env', createdAt: new Date(clock()).toISOString() };
     await writeFile(join(staged, 'complete.json'), JSON.stringify(marker), { flag: 'wx', mode: 0o600 });
@@ -198,6 +218,9 @@ export async function preMigrationBackup({ databaseUrl, dataPath, vaultPath, rel
       await rm(join(folder, 'failed.json'), { force: true }).catch(() => {}); // an earlier try's, as when the folder is replaced
       log('start: kept the backup from before this release\'s first migration');
     }
+    const sealed = !vault || vaultIsSealed(vaultKey, vault);
+    if (!sealed) log('start: the vault file in this backup is not all sealed, so its copy will not be one to restore');
+    taken(sealed ? digests && { createdAt: marker.createdAt, ...digests } : undefined);
     log(take ? `start: pre-migration backup taken (${pending.length} pending, ${dumpBytes} bytes)`
       : `start: no pre-migration backup needed (${pending.length ? 'new database' : 'nothing pending'})`);
     // Tidying never fails a start: the backup is already in place.
