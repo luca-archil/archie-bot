@@ -22,6 +22,7 @@ export const PIECES = {
   P: { name: 'per-bot personas', landed: () => migration('0015') && uses('apps/web/src/api', /\/api\/bots\/persona/) },
   PI: { name: 'picture avatars for bots', landed: () => uses('apps/web/src/api', /\/api\/bots\/avatar/) },
   DA: { name: 'a bot with its own Discord app', landed: () => migration('0016') && uses('apps/web/src/api', /\/api\/bots\/discord-app/) },
+  SA: { name: 'a bot with its own Slack app', landed: () => migration('0032') && uses('apps/web/src/api', /\/api\/bots\/slack-app/) },
   R2: { name: 'tool relay step 2: approve before write', landed: () => migration('0018') && has('packages/connectors/src/relay/approvals.js', 'apps/gateway/src/presses/tool.js') },
   R3: { name: 'tool relay step 3: runs get grants', landed: () => uses('packages/provision/src', /\.mint\(/) || uses('apps/worker/src', /\.mint\(/) },
   L2: { name: 'deleting an account', landed: () => has('apps/web/src/api/account.js', 'apps/worker/src/steps/delete-account.js') },

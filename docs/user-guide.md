@@ -186,7 +186,9 @@ Without your mention it reads nothing, unless you let it join in (below). Switch
 
 **Letting it join in on its own (off unless you turn it on).** Choose **Let it join in on its own** on the bot's card, and
 switch on Message Content Intent as above. When people talk in a server channel the bot can see, it takes a look about 20
-seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. Under each such
+seconds later: Claude reads the channel's last 20 messages and either adds one message or stays quiet. It answers
+open questions and joins in when the group is chatting, in its own voice. It is told to stay out of private matters, arguments
+and messages meant for one person. Under each such
 message it says that nobody asked it. It can't use tools, your files or what it knows about you, and archie doesn't save
 what it read. It never answers another bot, never speaks twice in a row, and leaves messages that mention a bot alone.
 Each look uses your Claude plan, also when it then stays quiet: at most one per channel in 3 minutes (10 after it spoke
@@ -196,6 +198,24 @@ personality, greeting and instructions.
 
 **Back to the shared archie** on the card undoes it and deletes the stored token. To attach the app again, paste a
 token again.
+
+## 9. Own Slack app for a bot (when your operator has turned it on)
+
+A bot can also have its own Slack app, with its own name and picture. It answers only you, and only in direct
+messages. Anybody else who writes to it gets no answer, and neither does a mention in a channel.
+
+1. On archie's web page, on the bot's card, choose **Give it its own Slack app**, then **Make the app in Slack**. Slack opens
+   with everything filled in. Pick the workspace where you already talk to archie, press **Create**, then **Install to Workspace**.
+2. In the app's settings, on **OAuth & Permissions**, copy the **Bot User OAuth Token** (it starts with `xoxb-`).
+3. On **Basic Information**, under **App-Level Tokens**, generate one with the scope `connections:write` and copy it
+   (`xapp-`).
+4. Paste both on the bot's card, never into a chat, and press **Save tokens**.
+5. If you like, give the app a picture under **Basic Information**, **Display Information**. Slack doesn't let archie set it.
+6. Send the bot a direct message in Slack.
+
+A free Slack workspace allows 10 apps. If the bot stops answering, look at its card: it says so when Slack no
+longer accepts the tokens. Choose **New tokens** there and paste new ones. **Back to the shared archie** undoes it and deletes the stored tokens. The app itself stays in Slack until
+you delete it there.
 
 ## Staying safe
 

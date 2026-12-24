@@ -1,0 +1,111 @@
+// Bots with their own Slack app, with the real adapter on a fake Slack: connections follow the table, only the owner is heard, and tokens
+// that stopped working are marked.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { migrateUp } from '@archie/db';
+import { OWN_SCOPES, ownTokenName, packTokens } from '@archie/slack';
+import { createFakeSlack } from '@archie/slack/fake';
+import { createFakeSocket } from '@archie/slack/fake-socket';
+import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
+import { manageOwnSlackApps } from '../src/own-slack-apps.js';
+import { createRouter } from '../src/router.js';
+
+let db;
+before(async () => { db = await openTestDb(); await migrateUp(db); });
+after(() => db.close());
+const until = async (ok, what) => { for (let i = 0; i < 300; i++) { if (await ok()) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail(`never: ${what}`); };
+let n = 0;
+async function world(t, { routed = false } = {}) {
+  n += 1;
+  await db.query('DELETE FROM bot_slack_apps');
+  const slack = createFakeSlack({ appId: `AOWN${n}`, teamId: 'T1' });
+  slack.scopes = [...OWN_SCOPES];
+  const socket = await createFakeSocket(slack).start();
+  const { rows: [user] } = await db.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+  await db.query("INSERT INTO identities (user_id, surface, workspace_id, external_user_id) VALUES ($1, 'slack', 'T1', $2)", [user.id, `UME${n}`]);
+  const { rows: [bot] } = await db.query("INSERT INTO bots (user_id, name, job, ready_at) VALUES ($1, 'notes', 'x', now()) RETURNING id", [user.id]);
+  const auth = await (await socket.fetch('https://slack.com/api/auth.test', { headers: { authorization: `Bearer ${slack.botToken}` }, body: '' })).json();
+  await db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version) VALUES ($1, $2, $3, 'T1', $4, 'Notes', 1)", [bot.id, user.id, slack.appId, auth.user_id]);
+  const w = { user, bot, me: `UME${n}`, slack, socket, dms: [], heard: [], logged: [], gen: 1, wait: false };
+  w.via = `slack:${slack.appId}`;
+  w.surfaces = { slack: { dm: async (to, text, { check }) => { await check(); w.dms.push([to.workspaceId, to.externalUserId, text]); } } };
+  w.vault = { get: async (k) => {
+    if (w.wait) throw Object.assign(new Error('wait'), { name: 'ProjectionUnavailable' });
+    return k === ownTokenName({ userId: user.id, botId: bot.id, appId: slack.appId, gen: w.gen }) ? packTokens({ botToken: slack.botToken, appToken: socket.appToken }) : null;
+  } };
+  w.now = Date.now();
+  w.m = manageOwnSlackApps({ db: asService(db, 'gateway'), vault: w.vault, surfaces: w.surfaces, route: routed ? createRouter({ db, surfaces: w.surfaces, allowed: () => true, botsOn: true, origin: 'https://archie.example', log: () => {} }) : async (m) => { w.heard.push(m); return {}; }, log: (...a) => w.logged.push(a),
+    pollMs: 3_600_000, now: () => w.now, fetch: socket.fetch, live: { trusted: socket.trusted, waitMs: 5 } });
+  w.status = async () => (await db.query('SELECT status FROM bot_slack_apps WHERE bot_id = $1', [bot.id])).rows[0];
+  t.after(async () => { await w.m.stop(); await socket.stop(); });
+  return w;
+}
+
+test('own Slack app: connected once, hears only its owner, and closes when it is unlinked', async (t) => {
+  const w = await world(t);
+  await w.m.tick();
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  assert.ok(w.surfaces[w.via]);
+  w.socket.deliver(w.slack.dmFrom('USTRANGER', 'let me in'));
+  w.socket.deliver(w.slack.dmFrom(w.me, 'hello'));
+  await until(() => w.heard.length && !w.socket.pending.size, 'heard');
+  assert.deepEqual(w.heard.map((m) => [m.text, m.via, m.botId, m.userId, m.gen, m.workspaceId]), [['hello', w.via, w.bot.id, w.user.id, 1, 'T1']]);
+  assert.equal(w.socket.opened, 1, 'one connection, however often it looks');
+  await db.query('SELECT slack_bot_unlink($1, $2)', [w.user.id, w.bot.id]);
+  w.socket.deliver(w.slack.dmFrom(w.me, 'still there?'));
+  await w.m.tick();
+  await until(() => w.socket.connections() === 0, 'closed');
+  assert.equal(w.surfaces[w.via], undefined);
+  assert.equal(w.heard.length, 1, 'nothing is heard after the unlink');
+  assert.equal(w.dms.length, 0);
+});
+
+test('own Slack app: an owner who has to sign in gets the link in their own messages with that bot, and a mention in a channel gets nothing', async (t) => {
+  const w = await world(t, { routed: true });
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  const links = () => w.slack.messages.filter((m) => /https:\/\/archie\.example\//.test(m.text));
+  w.socket.deliver(w.slack.dmFrom(w.me, 'hello'));
+  await until(() => links().length === 1, 'the first link');
+  w.socket.deliver(w.slack.mention(w.me, 'hello'));
+  await until(() => !w.socket.pending.size, 'given back');
+  assert.deepEqual([links().length, links()[0].channel.startsWith('D'), w.slack.messages.length], [1, true, 1]);
+  assert.equal(w.dms.length, 0, 'not through the shared archie');
+});
+
+test('own Slack app: new tokens replace the connection', async (t) => {
+  const w = await world(t);
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+  const old = w.surfaces[w.via];
+  w.gen = 2;
+  await db.query('UPDATE bot_slack_apps SET version = 2 WHERE bot_id = $1', [w.bot.id]);
+  await w.m.tick();
+  await until(() => w.socket.opened === 2 && w.socket.connections() === 1, 'connected again');
+  assert.notEqual(w.surfaces[w.via], old);
+  assert.equal((await w.status()).status, 'ok');
+});
+
+test('own Slack app: tokens Slack refuses are marked, and nobody is written to', async (t) => {
+  const w = await world(t);
+  w.socket.errors['auth.test'] = 'token_revoked';
+  await w.m.tick();
+  await until(async () => (await w.status()).status === 'broken', 'broken');
+  await w.m.tick();
+  assert.deepEqual([w.dms.length, w.slack.messages.length], [0, 0]);
+  assert.equal(w.surfaces[w.via], undefined);
+});
+
+test('own Slack app: a copy of the tokens that is not there yet is waited for, never called broken', async (t) => {
+  const w = await world(t);
+  w.wait = true;
+  await w.m.tick();
+  assert.equal((await w.status()).status, 'ok');
+  w.wait = false;
+  await w.m.tick();
+  assert.equal(w.surfaces[w.via], undefined, 'not at once');
+  w.now += 6_000;
+  await w.m.tick();
+  await until(() => w.socket.connections() === 1, 'connected');
+});

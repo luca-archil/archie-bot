@@ -31,7 +31,7 @@ if (db && scopedLogins) await requireRuntimeLogin(db, 'web', runtimeLogin).catch
   log('database login refused', dbError(err));
   process.exit(1);
 });
-const { vault, discordVault, provisioner, onboarding, connections, discordApps, relay } = await createMachines({ config, env, db, log, serves: true });
+const { vault, discordVault, provisioner, onboarding, connections, discordApps, slackApps, relay } = await createMachines({ config, env, db, log, serves: true });
 
 const server = createWeb({
   db, origin, log,
@@ -40,7 +40,7 @@ const server = createWeb({
     slack: { clientId: config.slack.clientId, clientSecret: env.SLACK_CLIENT_SECRET },
     discord: { clientId: config.discord.appId, clientSecret: env.DISCORD_CLIENT_SECRET },
   }),
-  onboarding, connections, discordApps, relay,
+  onboarding, connections, discordApps, slackApps, relay,
   allowed: allowList(config.allowed),
 });
 // Tokens of unlinked or replaced apps are deleted when that happens; this finishes what a crash left, and on a schedule.

@@ -2,10 +2,12 @@
 import { allowList, ownAppsOn } from '@archie/core';
 import { approveHook, createApprovals, createConnections, createGrants, createRelay, IN_DATABASE } from '@archie/connectors';
 import { inspectToken } from '@archie/discord';
+import { inspectTokens } from '@archie/slack';
 import { createArchilApi, createPgLocks, createPgRoom, createPgStore, createProvisioner } from '@archie/provision';
 import { isInvited } from './access.js';
 import { createDiscordApps } from './discord-apps.js';
 import { claudeKeyFrom, createOnboarding } from './onboarding.js';
+import { createSlackApps } from './slack-apps.js';
 import { openVault } from './vault.js';
 
 // Set by the launcher when the programs run as separate users: the group that may read each vault file.
@@ -34,6 +36,8 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   // Discord tokens have their own key and file. Only the web process writes there; the gateway and worker are given less.
   const discordVault = env.ARCHIE_DISCORD_KEY && env.ARCHIE_DISCORD_FILE ? openVault({ file: env.ARCHIE_DISCORD_FILE, key: env.ARCHIE_DISCORD_KEY, group: groupOf(env.ARCHIE_DISCORD_GROUP) }) : null;
   const discordApps = createDiscordApps({ db, vault: discordVault, attach: ownAppsOn(env), inspect: inspectToken, reserved: { appIds: config.discord.appId ? [String(config.discord.appId)] : [] }, log });
+  // Slack ones are in the same vault, under names of their own.
+  const slackApps = createSlackApps({ db, vault: discordVault, attach: ownAppsOn(env), inspect: inspectTokens, reserved: { appIds: config.slack.appId ? [config.slack.appId] : [] }, sweep: discordApps.sweep, log });
   // The tool relay: a run reaches a tool only through it. The worker makes the grants, one per run and tool, as it starts the run. Off until the cut-over (ARCHIE_RELAY=on).
   // A grant is only good for someone still on both lists: the people archie serves, and the people who may connect tools.
   const generalAllowed = people?.allowed ?? allowList(config.allowed);
@@ -45,5 +49,5 @@ export async function createMachines({ config, env, db, log, serves = false, peo
   const relay = vault && relayOn ? createRelay({ grants, key: (row, options) => connections.key(row, options), approve: approveHook({ approvals, log }), log }) : null;
   // Only the process that serves the relay ends what was waiting on it: the worker starting again must not end approvals the web process is still holding.
   if (relay && serves) await approvals.endAll();
-  return { vault, discordVault, provisioner, connections, discordApps, grants, relay, onboarding: createOnboarding({ db, provisioner, vault, log }) };
+  return { vault, discordVault, provisioner, connections, discordApps, slackApps, grants, relay, onboarding: createOnboarding({ db, provisioner, vault, log }) };
 }

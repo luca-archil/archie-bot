@@ -282,7 +282,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     appId,
     paths: own ? [] : ['/discord/interactions'],
     via,
-    ...(own ? { recent, current, listenIn } : {}), // the shared archie reads no channel: it has no switch for each bot
+    ...(own ? { recent, current, listenIn, fence: own.fence } : {}), // the shared archie reads no channel: it has no switch for each bot
 
     /** Commands and presses. Throws NotFromDiscord unless Discord signed it for our app, recently. */
     async receive({ headers, raw }) {
