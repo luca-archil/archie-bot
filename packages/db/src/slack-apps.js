@@ -1,7 +1,8 @@
 // A bot's own Slack app: its table and the routines that write it. The two tokens are one entry in the vault that also has the Discord ones,
 // on record in the same list (discord_secrets) under slack/<owner>/<bot>/<app>/<generation>, so an account's deletion closes, deletes
 // and waits for them like the others. Generations come from the same sequence, which never gives a number twice.
-// No program writes the table itself. Migrations 0032 and 0033 are built from this text, 0034 (others in a channel) from guests.js, and a test keeps them equal.
+// No program writes the table itself. Migrations 0032 and 0033 are built from this text, 0034 (others in a channel) from guests.js, 0035 (joining in)
+// from joins.js, and a test keeps them equal.
 
 const REF = (t) => `'slack/' || ${t}.user_id || '/' || ${t}.bot_id || '/' || ${t}.app_id || '/' || ${t}.version`;
 
@@ -15,10 +16,12 @@ export const SLACK_APP_ROUTINES = Object.freeze({
   'slack_app_channels(uuid, uuid, integer, boolean)': ['web'], // migration 0033
   'slack_app_guests(uuid, uuid, integer, boolean)': ['web'], // migration 0034
   'slack_guest_admit(uuid, integer, integer, text, text, jsonb, text)': ['gateway'], // and the gateway's way to guest_messages for Slack
+  'slack_app_joins(uuid, uuid, integer, boolean)': ['web'], // migration 0035
+  'slack_join_look(uuid, integer, integer, text, jsonb)': ['gateway'], // and to join_looks
 });
 
 /** What the gateway reads of it, by name. */
-export const SLACK_APP_READS = Object.freeze(['bot_id', 'user_id', 'app_id', 'team_id', 'bot_user_id', 'version', 'status', 'channels', 'guests', 'guests_rev']);
+export const SLACK_APP_READS = Object.freeze(['bot_id', 'user_id', 'app_id', 'team_id', 'bot_user_id', 'version', 'status', 'channels', 'guests', 'guests_rev', 'joins', 'joins_rev']);
 
 export function slackAppTablesSql() {
   return `-- status: ok; broken: Slack no longer takes a token; disabled: unlinked, its tokens are deleted next and then the row.

@@ -662,8 +662,9 @@ function slackAppBox(card, b) {
     add(box, 'p', 'job', a.status === 'ok' ? `Its own Slack app: ${a.name}.` : `Its own Slack app, ${a.name}, has stopped working: Slack no longer accepts its tokens. Paste new tokens to fix it.`);
     const on = !!a.permissions?.channels;
     const others = on && !!a.permissions?.guests;
+    const joins = on && !!a.permissions?.joins;
     add(box, 'p', 'job', on
-      ? `${others ? 'It works for you' : 'It answers only you'}: in direct messages, and in a channel when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it also reads what others wrote there before you mention it, and that can influence it.`
+      ? `${others || joins ? 'It works for you' : 'It answers only you'}: in direct messages, and in a channel when you mention it. Everyone in that channel can read its answers to you, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it also reads what others wrote there before you mention it, and that can influence it.`
       : 'It answers only you, and only in direct messages. You can let it also answer you in channels when you mention it there. Everyone in the channel could then read its answers, and they can use what it knows about you. If you gave its app channels:history or groups:history in Slack, it would also read what others wrote there before you mention it, and that can influence it.');
     if (on) add(box, 'p', 'job', 'Once, in the app’s settings in Slack: add the scope app_mentions:read under OAuth & Permissions and the bot event app_mention under Event Subscriptions, then reinstall it. If Slack gives you a new bot token, choose New tokens here. Then invite it to a channel.');
     const button = (permission, was, label) => {
@@ -679,6 +680,13 @@ function slackAppBox(card, b) {
           'It is told to keep its personality, greeting and instructions to itself, but people may still get them out of it, so take private things out of those first.']) add(box, 'p', 'job', text);
       add(box, 'p', 'job', 'For others it also needs the scopes channels:read (public channels) and groups:read (private ones), added in Slack the same way: with them it makes sure it is in a channel and not in a group’s direct messages. Without them only you get an answer.');
       button('guests', others, others ? 'Stop letting others talk to it' : 'Let others talk to it');
+      for (const text of joins
+        ? ['It joins in when people talk in a channel it is in and it has something to say: an answer to an open question, or a word in the group’s chat. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, at most 60 a day.',
+          'To keep it out of a channel, remove it from that channel in Slack. Keep private things out of its personality, greeting and instructions: people may get them out of it.']
+        : ['You can let it join in when people talk in a channel it is in, without being mentioned. A little after somebody writes, Claude would read the last 20 messages there and answer an open question or join the chat in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day.',
+          'Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.']) add(box, 'p', 'job', text);
+      add(box, 'p', 'job', 'To join in it needs more from Slack, added the same way: for public channels the bot event message.channels and the scopes channels:history and channels:read, for private ones message.groups, groups:history and groups:read. Slack then sends archie every message in the channels it is in; archie only uses that somebody is talking there. With those scopes it also reads the channel when you mention it.');
+      button('joins', joins, joins ? 'Stop letting it join in' : 'Let it join in on its own');
     }
     add(box, 'button', 'quiet small', 'New tokens').onclick = (e) => askTokens(e.target);
     add(box, 'button', 'quiet small', 'Back to the shared archie').onclick = async (e) => {
