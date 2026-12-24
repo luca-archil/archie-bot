@@ -37,7 +37,7 @@ export async function verifyHostingCheckout(directory = fileURLToPath(new URL('.
   return { root, revision: git(['rev-parse', 'HEAD']) };
 }
 
-export async function runHostingOperation({ action, planOnly, settingsFile, recordFile, backup, writtenAt, confirmed, operate, checkImage = checkImageSettings }) {
+export async function runHostingOperation({ action, planOnly, settingsFile, recordFile, backup, writtenAt, secret, confirmed, operate, checkImage = checkImageSettings }) {
   const { root, revision } = await verifyHostingCheckout();
   const settings = await realpath(settingsFile);
   const journalFolder = await realpath(dirname(recordFile));
@@ -63,7 +63,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
       await fence.waitOut();
       if (state.pending || state.replacementImage) throw new HostingRefusal('PENDING_OPERATION', {}, 'An earlier operation is not finished');
     } else if (!['status', 'diagnose'].includes(action)) {
-      const plan = hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt });
+      const plan = hostingPlan({ action, cfg, state, recordFile, revision, backup, writtenAt, secret });
       console.log(JSON.stringify(plan, null, 2));
       if (planOnly) return;
       confirmHostingPlan(plan, confirmed);
@@ -79,7 +79,7 @@ export async function runHostingOperation({ action, planOnly, settingsFile, reco
     }
     // The selected image must carry exactly the release file the plan shows, read from the registry by digest, before any write.
     // Only an update that takes an unfinished first switch back starts no selected image, and must work without the registry.
-    if (['create', 'discord-key-remove'].includes(action) || (action === 'update' && !takesSwitchBack(state))) await checkImage(cfg);
+    if (['create', 'discord-key-remove'].includes(action) || (action === 'update' && !takesSwitchBack(state))) await checkImage(cfg, { secretsFile: action !== 'discord-key-remove' && state.secretsFile !== undefined });
     const archil = new Archil({
       region: cfg.region, apiKey: cfg.apiKey, timeout: 30,
       baseUrl: 'https://control.green.us-west-2.aws.prod.archil.com',

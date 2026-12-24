@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PRE_MIGRATION_LIMITS, PRE_MIGRATION_WORST_CASE_MS } from '../pre-migration-backup.js';
-import { checkHealth, HEALTH_MARGIN_MS, HEALTH_WINDOW_MS, readIsolation } from '../health-check.js';
+import { checkHealth, HEALTH_MARGIN_MS, HEALTH_WINDOW_MS, readIsolation, readSecretsState } from '../health-check.js';
 import { MIGRATION_LIMITS, MIGRATION_WORST_CASE_MS } from '../migrate-on-start.js';
 import { LOGIN_LIMITS, LOGIN_WORST_CASE_MS } from '../runtime-logins.js';
 
@@ -97,4 +97,17 @@ test('a start\'s own word on its programs counts only in a fresh, healthy answer
   assert.equal(await read({}, { body: { ok: false } }), undefined);
   assert.equal(await read({}, { settings: null }), undefined);
   assert.equal(await readIsolation('https://a.example', 'r', { settings: 'c'.repeat(64), fetchHealth: async () => { throw new Error('down'); } }), undefined);
+});
+
+test('the secrets key is taken only from a healthy answer of this release to this very question', async () => {
+  const [key, file, nonce] = ['A'.repeat(43), 'c'.repeat(64), 'b'.repeat(32)];
+  const good = { 'x-archie-release': 'build-1', 'x-archie-nonce': nonce, 'x-archie-secrets-key': key, 'x-archie-secrets-file': file };
+  const ask = (change = {}, status = 200) => readSecretsState('https://app.example', 'build-1', { nonce, fetchHealth: async (url, { headers }) => {
+    assert.deepEqual([url, headers['x-archie-nonce']], ['https://app.example/healthz', nonce]);
+    return new Response(JSON.stringify({ ok: true }), { status, headers: Object.fromEntries(Object.entries({ ...good, ...change }).filter(([, value]) => value)) });
+  } });
+  assert.deepEqual(await ask(), { key, file });
+  assert.deepEqual(await ask({ 'x-archie-secrets-file': 'none' }), { key, file: undefined });
+  for (const change of [{ 'x-archie-release': 'build-2' }, { 'x-archie-nonce': 'd'.repeat(32) }, { 'x-archie-secrets-key': 'short' }, { 'x-archie-secrets-key': undefined }, { 'x-archie-secrets-file': undefined }]) assert.equal(await ask(change), undefined);
+  assert.equal(await ask({}, 503), undefined);
 });

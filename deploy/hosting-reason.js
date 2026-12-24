@@ -52,6 +52,9 @@ export const REASONS = Object.freeze([
   'REQUEST_SENT', // the install request may have left: no listing can prove Archil won't still make the service
   'SECRETS', // the typed live secrets are missing, malformed, reused or the operator key, or the settings aren't live
   'SECRETS_UPDATE', // Archil refused or did not answer the secrets update; only its status and known code are kept
+  'SECRETS_FILE', // the running start does not take a secrets file, or the file it uses is missing from the data disk or changed there. Nothing was started
+  'SECRETS_LABEL', // a secrets file is in use, and the image does not say that it knows one: it would run on older values
+  'SECRET_RETURNED', // no start used the new secrets file in time, so archie was started again as it was before
   'BACKUP_KEY', // update or restore without a valid backup key (backupKey, or a test's ARCHIE_VAULT_KEY) to seal or open the database dump
   // The update's backup and migrate steps, each on its own, so a failure says where it stopped (04984d99).
   'DB_CONNECT', // the operator's machine could not open a database connection

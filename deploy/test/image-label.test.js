@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { checkImageFloor, checkImageSettings, LOGINS_LABEL, LOGINS_VALUE, READS_LABEL, READS_VALUE, readImageSettingsHash, SETTINGS_LABEL } from '../image-label.js';
+import { checkImageFloor, checkImageSettings, LOGINS_LABEL, LOGINS_VALUE, READS_LABEL, READS_VALUE, readImageSettingsHash, SECRETS_LABEL, SECRETS_VALUE, SETTINGS_LABEL } from '../image-label.js';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const hash = 'a'.repeat(64);
 
 // A stand-in registry: serves the token, the manifests and the config blob, by digest, from local bytes.
-function registry({ label = hash, logins = LOGINS_VALUE, reads = READS_VALUE, index = true, tamper = false, status = 200 } = {}) {
-  const config = Buffer.from(JSON.stringify({ config: { Labels: { ...(label === null ? {} : { [SETTINGS_LABEL]: label }), ...(logins === null ? {} : { [LOGINS_LABEL]: logins }), ...(reads === null ? {} : { [READS_LABEL]: reads }) } } }));
+function registry({ label = hash, logins = LOGINS_VALUE, reads = READS_VALUE, secrets = null, index = true, tamper = false, status = 200 } = {}) {
+  const config = Buffer.from(JSON.stringify({ config: { Labels: { ...(label === null ? {} : { [SETTINGS_LABEL]: label }), ...(logins === null ? {} : { [LOGINS_LABEL]: logins }), ...(reads === null ? {} : { [READS_LABEL]: reads }), ...(secrets === null ? {} : { [SECRETS_LABEL]: secrets }) } } }));
   const child = Buffer.from(JSON.stringify({ config: { digest: `sha256:${sha(config)}` } }));
   const top = index
     ? Buffer.from(JSON.stringify({ manifests: [{ platform: { os: 'linux', architecture: 'arm64' }, digest: `sha256:${'1'.repeat(64)}` }, { platform: { os: 'linux', architecture: 'amd64' }, digest: `sha256:${sha(child)}` }] }))
@@ -73,4 +73,13 @@ test('the login and read labels alone are read the same way, with no release fil
   await assert.rejects(checkImageFloor(wide.source, { fetchImpl: wide.fetchImpl }), { reason: 'READS_MISSING' });
   const down = registry({ status: 500 });
   await assert.rejects(checkImageFloor(down.source, { fetchImpl: down.fetchImpl }), { reason: 'IMAGE_LABEL' });
+});
+
+test('only while a secrets file is in use must the image say that it knows one', async () => {
+  const [old, other, good] = [null, 'x', SECRETS_VALUE].map((secrets) => registry({ secrets }));
+  for (const check of [(r, options) => checkImageFloor(r.source, options), (r, options) => checkImageSettings({ releaseSettings: hash, source: r.source }, options)]) {
+    await check(old, { fetchImpl: old.fetchImpl });
+    for (const r of [old, other]) await assert.rejects(check(r, { fetchImpl: r.fetchImpl, secretsFile: true }), { reason: 'SECRETS_LABEL' });
+    await check(good, { fetchImpl: good.fetchImpl, secretsFile: true });
+  }
 });

@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { CONSOLE_SECRETS, consoleHeld, hostingNames, keyless, liveSecretProblem, separateUsersEnv, serviceEnv } from './archil-plan.js';
 import { HostingRefusal, refusal } from './hosting-reason.js';
 import { DISK_OWNER, writeDiskFile } from './disk-files.js';
+import { GROUPS, USERS } from './isolate.js';
+import { fingerprintOf, secretsFileName } from './secrets-file.js';
 
 const DISKS = ['data', 'backups', 'keeperDisk', 'restoreDisk'];
 const DATABASES = ['database', 'restoreDatabase'];
@@ -14,11 +16,22 @@ const DATA_READS = [/^backups\/pre-[a-f0-9]{16}\/(complete|failed)\.json$/, /^lo
 // of an image step that must have no Discord key (archil.js update). Either can be there without the other.
 const isAttempt = (value) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const isKeyless = (value) => typeof value === 'string' && /^no-discord-key:[a-f0-9]{32}$/.test(value);
-const launchParts = (parts) => parts.slice(isAttempt(parts[0]) ? 1 : 0);
+// Between the two: the secrets file (secrets-file.js).
+const isSecrets = (value) => typeof value === 'string' && /^secrets:[a-f0-9]{64}$/.test(value);
+const inOrder = (parts, kinds) => parts.every((part) => { while (kinds.length && !kinds[0](part)) kinds.shift(); return kinds.shift() !== undefined; });
 const launchCommand = (command, entry) => Array.isArray(command)
-  && (command.length === 4 || (entry === 'start' && launchParts(command.slice(4)).every((part, at) => at === 0 && isKeyless(part))))
+  && (command.length === 4 || (entry === 'start' && inOrder(command.slice(4), [isAttempt, isSecrets, isKeyless])))
   && command[0] === 'node' && command[1] === 'deploy/release.js' && command[2] === entry
   && typeof command[3] === 'string' && /^[a-f0-9]{64}$/.test(command[3]);
+const SECRETS_NAME = /^secrets-[a-f0-9]{32}\.json$/;
+/** Who may write at the top of the data disk: its owner, or once the programs have users of their own (isolate.js prepare) the worker, whose group may. */
+async function dataWriter(exec) {
+  const { exitCode, stdout } = await exec('stat -c %u:%g /mnt/archil');
+  const owner = exitCode === 0 ? String(stdout).trim() : '';
+  if (owner === `${DISK_OWNER.uid}:${DISK_OWNER.gid}`) return DISK_OWNER;
+  required(owner === `0:${GROUPS.app}`, 'OWNER_DISK_CHECK');
+  return { uid: USERS.worker.uid, gid: GROUPS.app };
+}
 const identifier = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(value);
 const timestamp = (value) => {
   const parsed = value == null ? NaN : +new Date(value);
@@ -252,7 +265,9 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
     // Archil's answer to a refused update may echo the request, secrets included: only its status and code go on.
     // With the Discord key the image must not be started as one that refuses it.
     // keyless: a new launch id for one that refuses it (archil.js removeDiscordKey).
-    const command = discordKey || launch ? [...app.command.filter((part) => !isKeyless(part)), ...(launch ? [`no-discord-key:${launch}`] : [])] : app.command;
+    // Never with a secrets file: its values would take the place of the ones typed now.
+    const kept = app.command.filter((part) => !isSecrets(part));
+    const command = discordKey || launch ? [...kept.filter((part) => !isKeyless(part)), ...(launch ? [`no-discord-key:${launch}`] : [])] : kept;
     await lastLook?.();
     try {
       await parent.services.update(app.id, { imageId: app.imageId, command, env });
@@ -312,7 +327,7 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
       const item = await disk(slot);
       required(item.id === id);
       // On the data disk, besides the vault file, only a release's marker or failure and a day's log: never a dump.
-      const permittedKey = (key) => slot === 'data' && DATA_READS.some((pattern) => pattern.test(key)) ? true
+      const permittedKey = (key) => slot === 'data' && (SECRETS_NAME.test(key) || DATA_READS.some((pattern) => pattern.test(key))) ? true
         : slot === 'data' || slot === 'restoreDisk' ? key === 'keys.json' || (slot === 'data' && key === 'discord-keys.json')
         : slot === 'backups' && BACKUP_MEMBER.test(key);
       return {
@@ -323,11 +338,14 @@ export function createHostingGuard({ archil, postgres, diskControl, imageControl
           return diskControl.readFile((await disk(slot)).id, key);
         },
         async putObject(key, value) {
-          required(slot !== 'data' && permittedKey(key));
+          // Of the data disk the operator writes only a new secrets file, under the name its content gives it.
+          const secrets = slot === 'data';
+          required(secrets ? key === secretsFileName(fingerprintOf(value)) : permittedKey(key));
           const { id: diskId } = await disk(slot);
           required(diskId === id);
+          const owner = secrets ? await dataWriter((command) => diskControl.exec(diskId, command)) : DISK_OWNER;
           await writeDiskFile((command) => diskControl.exec(diskId, command), key, value, {
-            owner: DISK_OWNER, fence: fence && ((untilMs) => fence.hold(untilMs)),
+            owner, fence: fence && ((untilMs) => fence.hold(untilMs)),
           });
         },
       };

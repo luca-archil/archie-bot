@@ -3,14 +3,15 @@ import { open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
+import { PRE_LOADER_HOST_IMAGES, REHEARSED_FAILURES, fallbackLogins, keyHeld, requireDiscordKeyStep, requireKeyRemoval, requireReadsFloor, RELEASE_1_RETURN, requireRelease1Return, requireSecretStep, requireSecretsSettled, returnWrittenAt, separateUsersEnv, takesSwitchBack } from './archil-plan.js';
 import { HostingRefusal } from './hosting-reason.js';
 import { checkImageFloor } from './image-label.js';
 import { checkVaultSealedWith } from './archil-maintenance.js';
 import { scrubbedTail } from './log-scan.js';
 import { DISK_OWNER } from './disk-files.js';
 import { preMigrationFailedKey, preMigrationMarkerKey } from './pre-migration-backup.js';
-import { HEALTH_WINDOW_MS, readIsolation } from './health-check.js';
+import { HEALTH_WINDOW_MS, readIsolation, readSecretsState } from './health-check.js';
+import { addSecret, fingerprintOf, secretsFileName } from './secrets-file.js';
 import { FACTS_PATTERN } from './pg-tls-facts.js';
 import { createSwitchLogins } from './switch-logins.js';
 
@@ -63,9 +64,12 @@ const revision = (id, phase) => createHash('sha256').update(id).update(':').upda
 // attempt: only for the image of a first switch to a database login per program, for as long as that image is the recorded one.
 // keyless: only for an image step that must find no Discord key, for as long as its image is the recorded one and the key's step was not
 // started. Every start with it stops before it touches anything if the key is there (release.js).
-const command = (entry, build, { attempt, keyless } = {}) => ['node', 'deploy/release.js', entry, build,
-  ...(attempt === undefined ? [] : [attempt]), ...(keyless === undefined ? [] : [`no-discord-key:${keyless}`])];
-const recordedLaunch = (value) => ({ attempt: value.launchAttempt, keyless: value.keylessLaunch });
+// secrets: the sha256 of the secrets file it uses (secrets-file.js).
+const command = (entry, build, { attempt, secrets, keyless } = {}) => ['node', 'deploy/release.js', entry, build,
+  ...(attempt === undefined ? [] : [attempt]), ...(secrets === undefined ? [] : [`secrets:${secrets}`]), ...(keyless === undefined ? [] : [`no-discord-key:${keyless}`])];
+const recordedLaunch = (value) => ({ attempt: value.launchAttempt, secrets: value.secretsFile, keyless: value.keylessLaunch });
+// An unfinished change of the secrets file: the service may have the one or the other.
+const possibleSecrets = (value) => [value.secretsFile, ...(value.secretsChange ? [value.secretsChange.to ?? undefined] : [])];
 // Nothing listens on this port: a rehearsed clean-up fails the way an unreachable database does (rehearseFailure: cleanup-unreachable).
 const UNREACHABLE = 'postgresql://nobody@127.0.0.1:1/none';
 const imageRef = (source) => {
@@ -80,7 +84,7 @@ const imageRef = (source) => {
 const readsDatabase = (origin) => fetch(`${origin}/avatar/${randomBytes(16).toString('hex')}.png`, { redirect: 'error', signal: AbortSignal.timeout(10_000) }).then((res) => res.body?.cancel(), () => {});
 
 export function createArchilDeployment({ resources, record, maintenance, checkHealth, region, checkFloor = checkImageFloor, logins = createSwitchLogins(), wakeWeb = readsDatabase, hold = async () => {},
-  readPass = readIsolation, keyWait = { windowMs: HEALTH_WINDOW_MS, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), now: () => performance.now() } }) {
+  readPass = readIsolation, readSecrets = readSecretsState, keyWait = { windowMs: HEALTH_WINDOW_MS, sleep: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), now: () => performance.now() } }) {
   async function state() {
     const value = await record.read();
     if (value.region && value.region !== region) throw new Error('Deployment record belongs to a different region');
@@ -244,7 +248,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     // is a signed step.
     if (keyHeld(value)) {
       if (value.replacementLaunch) {
-        await ready(value, 'app', value.replacementImage, 'start', 'app', { attempt: value.loginSwitch?.attempt, keyless: value.replacementLaunch },
+        await ready(value, 'app', value.replacementImage, 'start', 'app', { attempt: value.loginSwitch?.attempt, secrets: value.secretsFile, keyless: value.replacementLaunch },
           { heard: heardAbsent(value), stopped: async () => !keyHeld(value), windowMs: 20_000 }).catch(() => {});
       }
       if (keyHeld(value)) {
@@ -297,6 +301,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const pinned = imageRef(source);
     const value = await state();
     if (!value.configured) throw new Error('Finish creating the service before updating');
+    requireSecretsSettled(value);
     // The release file's revision only goes up (an older file could bring back a setting a newer one turned off), and once a
     // release with the settings loader is recorded, an automatic rollback must never restore an image from before it. Both are
     // checked before anything changes, not after a failed readiness. (The first loader release rolls back to today's image: nothing
@@ -327,7 +332,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     if (releaseRevision === undefined && keyHeld(value)) throw new HostingRefusal('DISCORD_KEY_UNKNOWN', {}, 'Finish the update with its release file');
     // No image without a login per program, marked with its attempt, or whose gateway reads more than the named columns may run, not even
     // until its marker is read: asked of the registry before the image is imported, in a rehearsal without a release file too.
-    await checkFloor(pinned);
+    await checkFloor(pinned, { secretsFile: value.secretsFile !== undefined });
     const data = await getDisk(value, 'data');
     // Own apps' tokens on the disk mean that the key was there before its own step ever ran: nobody accounted for them. Before any write.
     if (releaseRevision !== undefined && value.discordKey === undefined && await optional(data, 'discord-keys.json')) throw new HostingRefusal('DISCORD_KEYS_FILE');
@@ -379,7 +384,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       if (value.keylessLaunch === undefined) value.keyAbsence = 'unknown';
     }
     if (first || wantsNoKey) await record.write(value);
-    const launch = { attempt, keyless: wantsNoKey ? value.replacementLaunch : undefined };
+    const launch = { attempt, secrets: value.secretsFile, keyless: wantsNoKey ? value.replacementLaunch : undefined };
     const start = command('start', revision(value.replacementImage, 'app'), launch);
     // The new image backs up and migrates its own database when it starts (pre-migration-backup.js, migrate-on-start.js). Here we
     // only read the backup's marker on the data disk, never the dump. The operator's own connection is for a first switch's logins only.
@@ -462,7 +467,7 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const app = await getService(value, 'app');
     // Between the record of the key's step and its write, the service still has the command that refuses the key.
     const commands = [recordedLaunch(value), ...(value.discordKey?.keylessLaunch ? [{ ...recordedLaunch(value), keyless: value.discordKey.keylessLaunch }] : [])]
-      .map((launch) => command('start', revision(value.image, 'app'), launch).join(' '));
+      .flatMap((launch) => possibleSecrets(value).map((secrets) => command('start', revision(value.image, 'app'), { ...launch, secrets }).join(' ')));
     if (app.imageId !== value.image || !commands.includes(app.command?.join(' '))) {
       throw new HostingRefusal('ISOLATION_PASS', {}, 'The app does not run the recorded release');
     }
@@ -580,7 +585,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const lastLook = async () => {
       if ((await mayTakeKey(value, discordKeyStep)).startup !== before.startup) throw new HostingRefusal('ISOLATION_PASS', {}, 'The service started again meanwhile');
     };
+    await leaveSecretsFile(value);
     await resources.setAppSecrets(secrets, { discordKey, ...(unsure ? { lastLook } : {}) });
+    await leftSecretsFile(value);
     if (await ready(value, 'app', value.image, 'start', 'app', recordedLaunch(value)) !== origin) throw new Error('Service address changed');
     // The process from before the key has the same image and may be the one that answered, so a healthy answer does not finish the key's step:
     // it stays 'started' until a new start says itself that it has the key, and the database shows its logins with exactly their rights.
@@ -590,6 +597,84 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
       await record.write(value);
     }
     return { origin, set: Object.keys(secrets).sort(), ...(discordKeyStep ? { discordKey: value.discordKey.state } : {}) };
+  }
+
+  // The full form starts the service without a secrets file: every value was typed again, and the file's would take their place.
+  async function leaveSecretsFile(value) {
+    if (value.secretsFile === undefined && !value.secretsChange) return;
+    value.secretsChange = { to: null };
+    await record.write(value);
+  }
+  // Archil took the environment and the command together, so from here on this is what the service has, healthy or not.
+  async function leftSecretsFile(value) {
+    if (!value.secretsChange) return;
+    delete value.secretsFile;
+    delete value.secretsChange;
+    await record.write(value);
+  }
+
+  /** Starts the recorded image with this secrets file (undefined: none), and waits until a start says that it uses it. */
+  async function startWithSecrets(value, origin, secrets) {
+    const launch = { ...recordedLaunch(value), secrets };
+    await resources.updateApp({ command: command('start', revision(value.image, 'app'), launch) });
+    if (await ready(value, 'app', value.image, 'start', 'app', launch) !== origin) throw new Error('Service address changed');
+    // The start before may be the one that answered: it has the same image.
+    const deadline = keyWait.now() + keyWait.windowMs;
+    for (;;) {
+      const said = await readSecrets(origin, revision(value.image, 'app'));
+      if (said && said.file === secrets) return;
+      if (keyWait.now() >= deadline) throw new Error('No start uses the secrets file');
+      await keyWait.sleep(5000);
+    }
+  }
+
+  /**
+   * secret: one changed value, sealed into a new file on the data disk, and a restart that names it. secrets-file-off (no name): a restart
+   * without any. No environment is sent. askValue: asks for the value, only after everything that can be checked first.
+   */
+  async function setSecret(name, askValue, { cfg }) {
+    const value = await state();
+    requireSecretStep(value, cfg, name);
+    if (cfg.releaseSettings !== value.settingsDigest) throw new HostingRefusal('RELEASE_SETTINGS_CHANGED', {}, 'The release settings file is not the running release\'s');
+    await resources.preflight({ checkNames: false });
+    const app = await getService(value, 'app');
+    const runs = (service) => service.imageId === value.image
+      && possibleSecrets(value).some((secrets) => isDeepStrictEqual(service.command, command('start', revision(value.image, 'app'), { ...recordedLaunch(value), secrets })));
+    if (!runs(app)) throw new HostingRefusal('PENDING_OPERATION', {}, 'The app does not run the recorded release');
+    const origin = endpoint(app);
+    const before = value.secretsFile;
+    let next;
+    if (name !== undefined) {
+      const said = await readSecrets(origin, revision(value.image, 'app'));
+      if (!said) throw new HostingRefusal('SECRETS_FILE', {}, 'The running start does not say that it takes a secrets file');
+      const data = await getDisk(value, 'data');
+      const file = before === undefined ? null : await optional(data, secretsFileName(before));
+      if (before !== undefined && (!file || fingerprintOf(file) !== before)) throw new HostingRefusal('SECRETS_FILE', {}, 'The secrets file in use is not on the data disk as it was written');
+      let made;
+      try { made = addSecret(file, said.key, name, await askValue()); } catch (error) {
+        throw error?.code === 'SECRETS_FILE' ? new HostingRefusal('SECRETS_FILE', {}, error.message) : error;
+      }
+      next = fingerprintOf(made);
+      await data.putObject(secretsFileName(next), made);
+      if (!runs(await getService(value, 'app'))) throw new HostingRefusal('PENDING_OPERATION', {}, 'The app changed while the value was typed');
+    }
+    // Before it is sent: until this is finished nobody takes the service for one with the file before.
+    value.secretsChange = { to: next ?? null };
+    delete value.livePass; // it was given to the start that ends now
+    await record.write(value);
+    try { await startWithSecrets(value, origin, next); } catch (error) {
+      if (name === undefined) throw new HostingRefusal('READY_TIMEOUT', { cause: error }, 'No start without the secrets file became healthy');
+      try { await startWithSecrets(value, origin, before); } catch (cause) {
+        throw new HostingRefusal('READY_TIMEOUT', { cause }, 'Neither the new secrets file nor the one before became healthy');
+      }
+      delete value.secretsChange;
+      await record.write(value);
+      throw new HostingRefusal('SECRET_RETURNED', { cause: error }, 'The new value was not used; archie runs as before');
+    }
+    if (next === undefined) delete value.secretsFile; else value.secretsFile = next;
+    delete value.secretsChange;
+    await record.write(value);
+    return { origin, ...(name === undefined ? {} : { set: [name] }), secretsFile: next ?? 'none' };
   }
 
   // An update stopped because its image found the Discord key, or never said whether it is there. This sends the environment again without the
@@ -609,7 +694,9 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     value.replacementLaunch = randomBytes(16).toString('hex');
     value.keyAbsence = 'unknown';
     await record.write(value);
+    await leaveSecretsFile(value);
     await resources.setAppSecrets(secrets, { keyless: value.replacementLaunch });
+    await leftSecretsFile(value);
     const launch = { attempt: value.loginSwitch?.attempt, keyless: value.replacementLaunch };
     let found = false;
     await ready(value, 'app', value.replacementImage, 'start', 'app', launch, { heard: heardAbsent(value), stopped: async () => {
@@ -883,5 +970,5 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     return { image: image.id, release, marker, failed, logs };
   }
 
-  return { create, update, status, restore, clearPending, adoptPending, setSecrets, checkIsolation, removeDiscordKey, returnToRelease1, readVault, readDiscordVault, diagnose };
+  return { create, update, status, restore, clearPending, adoptPending, setSecrets, setSecret, checkIsolation, removeDiscordKey, returnToRelease1, readVault, readDiscordVault, diagnose };
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fork, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +12,8 @@ import { migrateUp } from '@archie/db';
 import { openTestDb } from '../../packages/db/test/helpers.js';
 import { checkLogins, loginsOnStart, retireLaunchLogins } from '../runtime-logins.js';
 import { createSwitchLogins } from '../switch-logins.js';
+import { readSecretsState } from '../health-check.js';
+import { addSecret, fingerprintOf, secretsFileName, secretsKeyOf } from '../secrets-file.js';
 
 async function localPort() {
   const server = createServer();
@@ -61,7 +63,11 @@ test('the integrated release boot command serves Archie and its keeper on loopba
   await mkdir(join(dataDisk, 'logs'));
   const attempt = randomBytes(16).toString('hex'); // as the operator starts it for a first switch (archil.js)
   const keyless = randomBytes(16).toString('hex'); // and for an image step that must have no Discord key
-  launch('start', appEnv, attempt, `no-discord-key:${keyless}`);
+  // One secret was changed after the environment was typed (secrets-file.js): the file's value takes the old one's place.
+  const vaultKey = randomBytes(32).toString('base64');
+  const changed = addSecret(null, secretsKeyOf(vaultKey), 'SLACK_SIGNING_SECRET', 'changed-later');
+  await writeFile(join(dataDisk, secretsFileName(fingerprintOf(changed))), changed);
+  launch('start', { ...appEnv, ARCHIE_VAULT_KEY: vaultKey }, attempt, `secrets:${fingerprintOf(changed)}`, `no-discord-key:${keyless}`);
   launch('keeper', { PORT: String(keeperPort), ARCHIE_HEALTH_URL: origin(appPort) });
 
   const readyBy = performance.now() + 25_000;
@@ -85,6 +91,8 @@ test('the integrated release boot command serves Archie and its keeper on loopba
     assert.ok(healthy, `release was unhealthy on loopback port ${port}\n${logs}`);
   }
   assert.deepEqual([...statuses], [503, 200]);
+  assert.deepEqual(await readSecretsState(origin(appPort), revision), { key: secretsKeyOf(vaultKey), file: fingerprintOf(changed) });
+  assert.equal((await fetch(`${origin(appPort)}/healthz`)).headers.get('x-archie-secrets-key'), null);
   // The operator sees the same, over its own connection, once web is made to read the database as the operator does it (archil.js).
   const operator = createSwitchLogins();
   const place = await operator.inspect({ databaseUrl: database.href, attempt });
@@ -106,6 +114,7 @@ test('the integrated release boot command serves Archie and its keeper on loopba
     const names = seen.map((env) => env.find((e) => e.startsWith('ARCHIE_RUNTIME_LOGIN='))?.split('=')[1]);
     assert.deepEqual(names.sort(), rows.map((r) => r.usename));
     for (const env of seen) assert.ok(!env.some((e) => e.includes(database.href)), 'the admin address reached a program');
+    assert.deepEqual([...new Set(seen.flatMap((env) => env.filter((e) => e.startsWith('SLACK_SIGNING_SECRET='))))], ['SLACK_SIGNING_SECRET=changed-later']);
     for (const env of seen) assert.ok(!env.some((e) => e.startsWith('SOME_COPY=')), 'a copy of the admin password reached a program');
   }
   for (const { child } of started) child.kill('SIGTERM');
@@ -122,6 +131,7 @@ test('the integrated release boot command serves Archie and its keeper on loopba
 
 test('the start command takes one attempt id for an app, and nothing else after the release', async () => {
   for (const args of [['start', revision, 'x'], ['start', revision, 'A'.repeat(32)], ['start', revision, 'a'.repeat(32), 'b'], ['start', revision, `no-discord-key:${'a'.repeat(32)}`, 'a'.repeat(32)], ['start', revision, 'no-discord-key:'],
+    ['start', revision, `secrets:${'b'.repeat(63)}`], ['start', revision, `secrets:${'b'.repeat(64)}`, 'a'.repeat(32)], ['start', revision, `no-discord-key:${'a'.repeat(32)}`, `secrets:${'b'.repeat(64)}`], ['keeper', revision, `secrets:${'b'.repeat(64)}`],
     ['keeper', revision, `no-discord-key:${'a'.repeat(32)}`], ['keeper', revision, 'a'.repeat(32)]]) {
     const child = spawn(process.execPath, ['deploy/release.js', ...args], { cwd: new URL('../..', import.meta.url), env: { PATH: process.env.PATH, ARCHIE_SETTINGS: 'env' }, stdio: 'ignore' });
     assert.notEqual((await once(child, 'exit'))[0], 0, args.join(' '));
@@ -220,4 +230,28 @@ test('an image step that finds a Discord key, even an empty one, stops before th
     assert.match(await readFile(join(dataDisk, 'logs', day), 'utf8'), new RegExp(`^\\S+Z start: stopped before serving \\(DISCORD_KEY_PRESENT ${launch}\\)\\n$`));
     assert.equal((await db.query('SELECT 1 FROM information_schema.tables WHERE table_schema = $1', [db.schema])).rows.length, 0, 'it migrated');
   }
+});
+
+test('a start whose secrets file is missing, changed or sealed for another vault key stops before the database and says only that', { timeout: 45_000 }, async (t) => {
+  const vaultKey = randomBytes(32).toString('base64');
+  const good = addSecret(null, secretsKeyOf(vaultKey), 'SLACK_BOT_TOKEN', 'changed-later');
+  const other = addSecret(null, secretsKeyOf(randomBytes(32).toString('base64')), 'SLACK_BOT_TOKEN', 'changed-later');
+  await Promise.all([[good, null], [good, Buffer.from('{}')], [other, other]].map(async ([named, found]) => {
+    const dataDisk = await mkdtemp(join(tmpdir(), 'archie-data-'));
+    t.after(() => rm(dataDisk, { recursive: true, force: true }));
+    await mkdir(join(dataDisk, 'logs'));
+    if (found) await writeFile(join(dataDisk, secretsFileName(fingerprintOf(named))), found);
+    const child = spawn(process.execPath, ['deploy/release.js', 'start', revision, `secrets:${fingerprintOf(named)}`], {
+      cwd: new URL('../..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, ARCHIE_SETTINGS: 'env', PORT: String(await localPort()), DATABASE_URL: 'postgres://nobody@127.0.0.1:1/none', ARCHIE_VAULT_KEY: vaultKey, ARCHIE_VAULT_FILE: join(dataDisk, 'keys.json'), ARCHIE_LOG_DIR: join(dataDisk, 'logs') },
+    });
+    t.after(() => child.kill('SIGKILL'));
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
+    assert.notEqual((await once(child, 'close'))[0], 0);
+    assert.match(output, /start: stopped before serving \(SECRETS_FILE\)/);
+    assert.doesNotMatch(output, /changed-later|starting|migrat/);
+    const [day] = await readdir(join(dataDisk, 'logs'));
+    assert.match(await readFile(join(dataDisk, 'logs', day), 'utf8'), /^\S+Z start: stopped before serving \(SECRETS_FILE\)\n$/);
+  }));
 });

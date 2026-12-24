@@ -26,7 +26,8 @@ record files. Where a value is a secret, it is written `<like-this>`.
 
 Run from a clean checkout of the commit you are releasing. `SETTINGS` and `RECORD` are your own files:
 
-Actions: `create`, `update`, `clear-pending`, `adopt`, `secrets` and `restore`, plus `discord-key`, `discord-key-remove`
+Actions: `create`, `update`, `clear-pending`, `adopt`, `secrets` and `restore`, plus `secret` and `secrets-file-off`
+([One secret at a time](#one-secret-at-a-time)), and `discord-key`, `discord-key-remove`
 and `release-1-return` (all under [Release settings](#release-settings-deploylive-settingsjson), with `isolation-check`). In the examples below, replace `ACTION` with
 exactly one of `create`, `update`, `clear-pending` or `adopt`; never type the choices together.
 
@@ -41,6 +42,8 @@ node --use-system-ca deploy/archil-cli.js ACTION SETTINGS RECORD --confirm FINGE
 node --use-system-ca deploy/archil-cli.js restore SETTINGS RECORD BACKUP --confirm FINGERPRINT
 node --use-system-ca deploy/archil-cli.js secrets SETTINGS RECORD --confirm FINGERPRINT            # hidden terminal prompt
 node --use-system-ca deploy/archil-cli.js secrets SETTINGS RECORD --form PORT --confirm FINGERPRINT  # no terminal: web form
+node --use-system-ca deploy/archil-cli.js plan SETTINGS RECORD secret NAME                        # one secret only
+node --use-system-ca deploy/archil-cli.js secret SETTINGS RECORD NAME --confirm FINGERPRINT        # or NAME --form PORT
 
 # read only
 node --use-system-ca deploy/archil-cli.js status   SETTINGS RECORD
@@ -65,8 +68,32 @@ Things that catch people:
 - `update` needs a record whose `configured` is true (set only after the service's ready check passes), a backup key and a
   `migrationPolicy` of `backward-compatible`.
 - The live service's environment changes only through `secrets`, `discord-key` and `discord-key-remove`. Each resends the
-  whole environment, because reads never return it. `update` and `release-1-return` send only the image and command.
+  whole environment, because reads never return it. `update`, `release-1-return`, `secret` and `secrets-file-off` send no environment.
 - Keep the settings and record files off any shared channel.
+
+## One secret at a time
+
+`secret NAME` changes one live secret; nothing else is typed. NAME is ARCHIL_API_KEY, SLACK_SIGNING_SECRET,
+SLACK_CLIENT_SECRET or SLACK_BOT_TOKEN, and with Discord on also DISCORD_BOT_TOKEN or DISCORD_CLIENT_SECRET.
+ARCHIE_VAULT_KEY (it opens the file) and ARCHIE_DISCORD_KEY are not among them. Plan it, then run it with its fingerprint.
+
+The new value is sealed with a public key made from archie's own ARCHIE_VAULT_KEY and written to a new file on the data
+disk. Then archie restarts on the same image, with the file's sha256 in its start command. The values typed at first stay
+in the environment; archie uses the file's value in place of the old one, or does not start. The record keeps the
+sha256, never a value, and every later release carries it. Older files stay on the disk; nothing deletes them.
+
+- **It checks that archie starts, not that the value is right.** A well-formed but wrong Slack token or signing secret can
+  pass. Try archie in chat afterwards, and run `secret` again if it does not answer.
+- SECRET_RETURNED: no start used the new file in time, and archie runs as before. Run it again with the right value.
+- READY_TIMEOUT: neither the new file nor the one before became healthy. Updates are refused until `secret` was run again,
+  or `secrets-file-off`. A value typed in the step that stopped must be typed again; the plan says so.
+- SECRETS_FILE: the running start is from before this feature, or the file in use is gone from the disk or was changed.
+  If it is the file, use the full `secrets` form.
+- SECRETS_LABEL: the image is from before this feature and would run on the old values. Choose a newer one, or first use
+  the full `secrets` form.
+- The full `secrets` form sends everything again and leaves the file. Type today's values in it, the changed ones too.
+- `secrets-file-off` leaves the file without typing anything: archie GOES BACK to the values typed at the last full form.
+- After a `restore` to a new disk, or with a new ARCHIE_VAULT_KEY, use the full form: the file does not carry over.
 
 ## The release check
 

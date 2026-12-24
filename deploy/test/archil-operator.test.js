@@ -58,10 +58,10 @@ async function live(t) {
   const app = { imageId: 'img-new', hostname: 'app.fixture.example' };
   const ended = [];
   let operated = 0;
-  const update = async () => {
+  const update = async (more) => {
     const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, env: { PATH: process.env.PATH }, encoding: 'utf8' }).trim();
     const plan = hostingPlan({ action: 'update', cfg: withReleaseSettings(cfg, JSON.stringify(release)), state: await record().read(), recordFile, revision });
-    const run = runHostingOperation({ action: 'update', settingsFile, recordFile, confirmed: plan.fingerprint,
+    const run = runHostingOperation({ action: 'update', settingsFile, recordFile, confirmed: plan.fingerprint, ...more,
       operate: ({ record: sealed, cfg: confirmed }) => {
         operated += 1;
         return createArchilDeployment({ record: sealed, region: confirmed.region, checkHealth: async () => true, maintenance: {},
@@ -117,4 +117,16 @@ test('isolation-check needs no confirmed plan, and does not start over an operat
   await f.seal({ replacementImage: 'img-new', replacementSource: source('b') });
   assert.equal((await f.check(look)).error.reason, 'PENDING_OPERATION');
   assert.equal(ran, 1);
+});
+
+test('the operator asks the image whether it knows the secrets file as soon as one is in use', async (t) => {
+  const f = await live(t);
+  for (const secretsFile of [undefined, 'd'.repeat(64)]) {
+    await f.seal(secretsFile ? { secretsFile } : {});
+    let asked;
+    const { error } = await f.update({ checkImage: async (cfg, options) => { asked = options; throw new Error('stop here'); } });
+    assert.equal(error.message, 'stop here');
+    assert.deepEqual(asked, { secretsFile: secretsFile !== undefined });
+  }
+  assert.equal(f.operated(), 0);
 });
