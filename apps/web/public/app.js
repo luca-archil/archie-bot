@@ -799,6 +799,71 @@ function quietBox(card, b) {
   shut();
   card.insertBefore(box, card.querySelector('.who'));
 }
+/** What a bot is set to do without being asked: its schedules, tasks and watches, each with a way to cancel it. The words in them were typed in a chat, so they are only ever set as text. */
+function ownWorkBox(card, b) {
+  const add = (to, tag, className, textContent, more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
+  const box = Object.assign(document.createElement('div'), { className: 'bot-memory' });
+  const name = b.displayName || b.name;
+  const at = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  let looks = 0;
+  let failed = null;
+  const shut = () => { looks++; closeNotes.delete(shut); box.replaceChildren(); return add(box, 'button', 'quiet small', 'See what it does on its own', { onclick: look }); };
+  /** Asks the server, with every button here waiting, then draws what `then` makes of the answer. place: where it says what went wrong. */
+  async function ask(path, what, then, place = box) {
+    const buttons = [...box.querySelectorAll('button')];
+    for (const button of buttons) button.disabled = true;
+    const mine = ++looks;
+    closeNotes.add(shut);
+    failed?.remove();
+    failed = null;
+    try {
+      const answer = await call(path, what);
+      if (mine === looks) draw(then(answer)).focus({ preventScroll: true }); // the button that had the focus is gone
+    } catch (err) {
+      if (mine !== looks) return;
+      for (const button of buttons) button.disabled = false;
+      if (err.code !== 'signed_out') failed = add(place, 'p', 'job', PROBLEMS[err.code] ?? PROBLEMS.failed, { role: 'alert' });
+    }
+  }
+  const look = () => ask('/api/triggers/list', { botId: b.id }, ({ triggers }) => {
+    if (!triggers) throw Object.assign(new Error(), { code: 'failed' });
+    return triggers.filter((t) => t.kind !== 'task' || t.enabled || t.nextRunAt); // a task that has run is over
+  });
+  /** One that is gone already, cancelled in a chat say, is as good as cancelled. */
+  const cancel = (t, list, place) => ask('/api/triggers/delete', { id: t.id, kind: t.kind }, ({ ok, error }) => {
+    if (!ok && error !== 'not_found') throw Object.assign(new Error(), { code: 'failed' });
+    wakes = wakes?.filter((w) => w.id !== t.id) ?? null;
+    render(); // the line at the top of the card
+    return list.filter((other) => other !== t);
+  }, place);
+  function draw(list) {
+    box.replaceChildren();
+    const title = add(box, 'h3', '', `What ${name} does on its own`, { tabIndex: -1 });
+    if (!list.length) add(box, 'p', 'job', 'Nothing is set up. It wakes when you message it.');
+    const rows = add(box, 'ul', '', '');
+    for (const t of list) {
+      const { spec } = t;
+      const what = t.kind === 'schedule' ? `Repeats: ${spec.when}` : t.kind === 'task' ? `Once: ${at(spec.due)}` : `Watches ${spec.url}, every ${spec.intervalMinutes} minutes`;
+      const li = add(rows, 'li', '', '');
+      add(li, 'p', 'from', what);
+      if (!t.enabled) add(li, 'p', 'job', 'Paused');
+      else if (t.kind === 'schedule') add(li, 'p', 'job', `Next: ${at(t.nextRunAt)}`);
+      if (spec.prompt) add(li, 'p', 'fact', spec.prompt);
+      const first = add(li, 'button', 'quiet small', 'Cancel this', { ariaLabel: `Cancel this: ${what}`, onclick: () => {
+        first.remove();
+        const sure = add(li, 'p', 'job', 'Cancel it for good? ');
+        const yes = add(sure, 'button', 'small', 'Yes, cancel it', { onclick: () => cancel(t, list, li) });
+        add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => draw(list).focus({ preventScroll: true }) });
+        yes.focus({ preventScroll: true });
+      } });
+    }
+    if (list.length) add(box, 'p', 'job', 'If it is already working on one of these, cancelling doesn’t stop that.');
+    add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
+    return title;
+  }
+  shut();
+  card.insertBefore(box, card.querySelector('.who'));
+}
 /** What a bot has written down for itself, looked at only when its owner asks: that wakes the machine. The bot wrote all of it, so it is only ever set as text. */
 function botMemoryBox(card, b) {
   const add = (to, tag, className, textContent, more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
@@ -999,7 +1064,7 @@ function renderHome() {
     }
     if (!b.ready && machine === 'ready') add(card, 'button', 'small', `Finish ${b.name}`).onclick = () => makeBot(b);
     if (b.ready) add(card, 'button', 'quiet small', 'Edit name, look and personality').onclick = (e) => { e.target.remove(); editBot(card, b); };
-    if (b.ready) { botMemoryBox(card, b); discordAppBox(card, b); slackAppBox(card, b); quietBox(card, b); }
+    if (b.ready) { ownWorkBox(card, b); botMemoryBox(card, b); discordAppBox(card, b); slackAppBox(card, b); quietBox(card, b); }
     add(card, 'div', 'who', '').innerHTML = b.ready ? figure : figures.asleep;
     return card;
   }));
