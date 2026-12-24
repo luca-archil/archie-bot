@@ -82,8 +82,29 @@ test('switched off, or off and on again, before it starts, while it thinks or ri
     const sending = await world({ beforeSend: flip });
     const sent = await sending.due();
     await sending.go();
-    assert.deepEqual([thinking.said, sending.said, await sending.row(sent)], [[], [], ['failed', true]], 'and it counts as spoken');
+    assert.deepEqual([thinking.said, sending.said, await sending.row(sent)], [[], [], ['failed', false]], 'and it doesn\'t count as spoken');
   }
+});
+
+test('the talk moved on right before it speaks: it said nothing, so it may look again as if it had stayed quiet; what may have been said counts', async () => {
+  let asked = 0;
+  const moved = await world({ still: async () => { asked += 1; if (asked > 1) throw Object.assign(new Error('nothing to join in on any more'), { refused: true }); } });
+  const id = await moved.due();
+  await moved.go();
+  assert.deepEqual([moved.asked.length, moved.said, await moved.row(id), await moved.why()], [1, [], ['failed', false], ['unread']]);
+  const unclear = await world();
+  unclear.real({ listenIn: async (to) => ({ chat: CHAT, to, ready: async () => {} }), reply: async (_to, _text, { last }) => { await last(); throw new Error('Discord POST: HTTP 502'); } });
+  const sent = await unclear.due();
+  await unclear.go();
+  assert.deepEqual(await unclear.row(sent), ['failed', true]);
+});
+
+test('a long message is cut between characters', async () => {
+  const w = await world({ reply: async () => ({ ok: true, reply: '🎉'.repeat(1000) }) });
+  await w.due();
+  await w.go();
+  const [, text] = w.said[0];
+  assert.ok(text.length <= 1800 && text.endsWith('🎉…') && text.isWellFormed(), text.slice(-5));
 });
 
 test('signed out or at the plan limit since it was let in: Claude is not asked, and nothing is said', async () => {

@@ -2,6 +2,7 @@
 // a look). Like an answer to somebody else (guests.js): no run, thread, session, tools or memory, and silence whatever goes wrong. The channel is
 // read once, right before Claude is asked. Nothing of it is kept or logged, and neither is what the bot said.
 import { randomUUID } from 'node:crypto';
+import { split } from '@archie/core';
 import { dbError, whyOf } from '@archie/db';
 import { UNASKED } from '@archie/discord';
 
@@ -35,7 +36,11 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log 
       const heard = await surface?.listenIn?.(j.reply_to, { check, last: check });
       if (!heard) { status = 'dropped'; why = surface ? 'unread' : null; return; }
       // Right before Claude gets the words, and before every try to answer them: may the app still read them there? The owner's switch is asked last.
-      const ready = async () => { await heard.ready(); await check(); };
+      // Its no means that nothing was said: after a try that may have come through, there is no other.
+      const ready = async () => {
+        try { await heard.ready(); } catch (err) { if (err.refused) { spoke = false; why = 'unread'; } throw err; }
+        try { await check(); } catch (err) { if (err.refused) spoke = false; throw err; }
+      };
       const out = await provisioner.guestReply(j.user_id, j.bot_id, { id: j.id, bot, chat: heard.chat, claim: check, ready, signal: claim.signal });
       if (!out.ok) {
         why = whyOf(out.reason);
@@ -44,7 +49,7 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, LEASE, log 
         return;
       }
       spoke = true; // from here on it may have been said, so it counts as if it was
-      await surface.reply(heard.to, out.reply.length > MAX_WORDS ? `${out.reply.slice(0, MAX_WORDS - 1).trimEnd()}…` : out.reply, { last: ready, small: UNASKED });
+      await surface.reply(heard.to, out.reply.length > MAX_WORDS ? `${split(out.reply, MAX_WORDS - 1)[0]}…` : out.reply, { last: ready, small: UNASKED });
       status = 'done';
     } catch (err) {
       log('did not join in', { id: j.id, ...dbError(err) });
