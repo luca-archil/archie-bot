@@ -90,8 +90,8 @@ them.
   sent, not even a way back. Run the same step again: it goes on at once if the change has arrived. If it has not, every secret
   step and updates stay refused, however long it takes. Ask Archil whether the request can still be carried out.
 - `clear-pending`, 15 minutes later at the earliest, gives such a change up. NOTHING PROVES THAT IT WON'T STILL ARRIVE, and it
-  would replace newer values: that is the decision its plan asks for. If it does arrive, secret steps refuse with
-  PENDING_OPERATION; the next release puts the recorded file back, but not values from a full form that came late: type that form again.
+  would replace newer values: that is the decision its plan asks for. If it does arrive, `status` says
+  `runsRecorded: false` (look at it now and then after giving one up) and secret steps refuse with PENDING_OPERATION; the next release puts the recorded file back, but not values from a full form that came late: type that form again.
 - READY_TIMEOUT: archie did not become healthy, with the new file nor the one before. `secret` needs a running archie; if
   it stays down, use `secrets-file-off` or the full form. Updates are refused until one of the three has finished.
 - After a step that stopped, `secret` first settles which file archie uses and adds the new value to that one. If the
@@ -190,6 +190,8 @@ Record the lines (check names and PASS or FAIL only) in the run's result note.
 - The console cannot be read from the CLI. If a program writes only to the console, diagnose won't see it; the program
   has to write to the day log.
 - `status` shows what the record says exists, and reads the recorded app to report its live status and address.
+  `runsRecorded: false`: the service does not have the image or start command of the record. Find out why before anything else.
+  It is left out while an operation is unfinished.
 
 ## Clean-up, by recorded ids only
 

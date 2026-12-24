@@ -1825,6 +1825,24 @@ test('a change that was given up and still arrives is seen: every secret step re
   await change('four');
 });
 
+test('status says when a change that was given up arrives after a newer one', async (t) => {
+  const f = await fixture(t);
+  await f.make().create({ source: image('a'), keeper: false, env: { ARCHIL_REGION: 'aws-us-west-2' } });
+  const change = (value) => f.make().setSecret('SLACK_BOT_TOKEN', async () => value, { cfg: {} });
+  const runsRecorded = async () => (await f.make().status()).runsRecorded;
+  assert.equal(await runsRecorded(), true);
+  f.secrets.lose = ['late'];
+  await assert.rejects(change('one'), { reason: 'SECRET_UNCLEAR' });
+  assert.equal(await runsRecorded(), true, 'an open change may be on either side');
+  await f.longAgo();
+  await f.make().clearPending();
+  await change('two');
+  assert.equal(await runsRecorded(), true);
+  f.secrets.arrives();
+  assert.equal(await runsRecorded(), false);
+  await assert.rejects(change('three'), { reason: 'PENDING_OPERATION' });
+});
+
 test('clear-pending gives up no change that the service shows', async (t) => {
   const f = await fixture(t);
   await f.make().create({ source: image('a'), keeper: false, env: { ARCHIL_REGION: 'aws-us-west-2' } });

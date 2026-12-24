@@ -890,7 +890,11 @@ export function createArchilDeployment({ resources, record, maintenance, checkHe
     const app = value.app ? await getService(value, 'app') : null;
     // Env NAMES only, never values: once Luca types secrets in the Archil console, a read of the service may return them.
     const envNames = app && app.env && typeof app.env === 'object' ? Object.keys(app.env).sort() : undefined;
-    return { recorded: value, ...(app ? { origin: endpoint(app), serviceStatus: app.status, ...(envNames ? { envNames } : {}) } : {}) };
+    // A change of the secrets file that was given up may still arrive, and archie then runs well on older values: only this comparison says so.
+    // Not while an operation is unfinished, when the service may rightly be on either side of it.
+    const settled = value.configured && !value.pending && !value.replacementImage && !value.loginSwitch;
+    const runsRecorded = app && settled ? possibleSecrets(value).some((secrets) => runsWith(app, value, secrets)) : undefined;
+    return { recorded: value, ...(app ? { origin: endpoint(app), serviceStatus: app.status, ...(runsRecorded === undefined ? {} : { runsRecorded }), ...(envNames ? { envNames } : {}) } : {}) };
   }
 
   async function restore(backup) {
