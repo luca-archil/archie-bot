@@ -171,6 +171,14 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     };
   }
 
+  /** The switch: the app's own Message Content, asked every time. */
+  const mayRead = async (o) => !!((await call('GET', '/applications/@me', undefined, o))?.flags & READS);
+  /** Right before Claude is given what recent() read: throws if the app was unlinked or the switch is off by now. */
+  async function current() {
+    if (!await mayRead()) throw new Error('Message Content is off');
+    await own.fence();
+  }
+
   /**
    * What was said before the owner's mention of an own app in a server: the thread it is in, or else the channel's last
    * messages. Only from there, only now, and not kept: the caller puts it in the bot's prompt as background. Off for each
@@ -183,13 +191,13 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     if (!at || !where || !channelId || channelId === threadId) return null; // the two are the same in a direct message only
     const inThread = where === threadId;
     if (!inThread && where !== channelId) return null;
-    if (!((await call('GET', '/applications/@me', undefined, o))?.flags & READS)) return null;
+    if (!await mayRead(o)) return null;
     const got = await call('GET', `/channels/${id(where)}/messages?before=${id(at)}&limit=${inThread ? RECENT.thread : RECENT.channel}`, undefined, o);
     await own.fence(); // unlinked while Discord answered: nothing of it is used
     const lines = [];
     let size = 0;
-    for (const x of Array.isArray(got) ? got : []) { // the latest first, until there is no more room
-      const m = x.type === 21 ? x.referenced_message : x; // a thread begins with a pointer to the message it was made from
+    for (const m of Array.isArray(got) ? got : []) { // the latest first, until there is no more room
+      // Type 21, which begins a thread, carries the message it was made from: that is the channel's, so it is left out.
       if (![0, 19].includes(m?.type) || !m.author?.id || BigInt(m.id) >= BigInt(at)) continue;
       const people = new Map((m.mentions ?? []).map((u) => [u.id, nameOf(u)]));
       const text = String(m.content ?? '').replace(/<@!?(\d{1,20})>/g, (all, who) => (people.get(who) ? `@${people.get(who)}` : all)).trim()
@@ -217,7 +225,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     appId,
     paths: own ? [] : ['/discord/interactions'],
     via,
-    ...(own ? { recent, current: own.fence } : {}), // the shared archie reads no channel: it has no switch for each bot
+    ...(own ? { recent, current } : {}), // the shared archie reads no channel: it has no switch for each bot
 
     /** Commands and presses. Throws NotFromDiscord unless Discord signed it for our app, recently. */
     async receive({ headers, raw }) {

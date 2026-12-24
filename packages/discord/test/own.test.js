@@ -229,13 +229,25 @@ test('own app: Message Content is the switch for each bot: off, no message is as
   }
 });
 
-test('own app: in a thread only the thread is read, with the message it was made from', async () => {
+test('own app: in a thread only the thread is read, not the channel message it was made from', async () => {
   const { fake, d, at } = reader();
   fake.channels.set('301', { id: '301', type: 11, parent_id: '300' });
   fake.history.set('301', [{ ...said(20, '2', ''), type: 21, referenced_message: said(9, '2', 'the plan') }, said(21, '1', 'looks good'), { ...said(22, '2', 'x'), type: 7 }]);
   const text = await d.recent(at('50', { threadId: '301', react: { channelId: '301', messageId: '50' } }));
   assert.match(text, /Discord thread/);
-  assert.deepEqual(blockOf(text), ['[user2 <@2>] the plan', '[user1 <@1>, the user] looks good']);
+  assert.deepEqual(blockOf(text), ['[user1 <@1>, the user] looks good']);
+});
+
+test('own app: Message Content is asked again before Claude is given what was read: off by then, or no answer, it is not', async () => {
+  const { fake, d, at } = reader();
+  assert.ok(await d.recent(at('50')));
+  await d.current();
+  fake.flags = 0;
+  await assert.rejects(d.current(), /Message Content is off/);
+  fake.flags = 1 << 18;
+  await d.current();
+  const down = createDiscord({ ...fake, fetch: async () => { throw new Error('down'); }, publicKey: undefined, own: own() });
+  await assert.rejects(down.current());
 });
 
 test('own app: what people write or are called can\'t close the block or pose as someone else', async () => {

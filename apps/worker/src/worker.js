@@ -302,7 +302,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     const ready = async () => {
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
-      // Waking the machine takes a while: an app unlinked meanwhile gives Claude nothing of what it read.
+      // Waking the machine takes a while: an app unlinked or switched off meanwhile gives Claude nothing of what it read.
       if (event.context && surface.current) await surface.current().catch(() => { throw new ContextOver(); });
     };
     // The message that started the run can be reacted to, where the surface can.
