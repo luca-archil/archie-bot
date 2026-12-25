@@ -1142,13 +1142,15 @@ test('bots: how much one was used, by its owner, by itself and by each other per
   const use = async (body, who = me) => { const r = await w.post('/api/bots/use', body, who); const b = await r.json(); return r.status === 200 ? b : b.error; };
   const none = { week: 0, month: 0 };
   assert.deepEqual(await use({ id }), { you: none, itself: none, others: { ...none, people: 0 }, people: [] });
-  // At noon of a day in UTC, so that the day it falls on doesn't depend on when this runs.
+  // Asked just before midnight and answered just after: it counts on the day it was answered, as for other people.
   const day = "(now() AT TIME ZONE 'UTC')::date - $2::int";
-  const run = (bot, ago, kind = 'message', status = 'succeeded') => db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, status, event, created_at) SELECT user_id, id, $3, $4, '{"text":"secret"}', (${day} + time '12:00') AT TIME ZONE 'UTC' FROM bots WHERE id = $1`, [bot, ago, kind, status]);
+  const run = (bot, ago, kind = 'message', status = 'succeeded', error = null) => db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, status, error, event, created_at, finished_at)
+    SELECT user_id, id, $3, $4, $5, '{"text":"secret"}', (${day} - 1 + time '23:59') AT TIME ZONE 'UTC', (${day} + time '00:01') AT TIME ZONE 'UTC' FROM bots WHERE id = $1`, [bot, ago, kind, status, error]);
   const other = (bot, ago, guest, answers, surface = 'discord') => db.query(`INSERT INTO guest_days (user_id, bot_id, day, surface, guest, answers) SELECT user_id, id, ${day}, $3, $4, $5 FROM bots WHERE id = $1`, [bot, ago, surface, guest, answers]);
   for (const ago of [0, 6, 7, 29, 30]) { await run(id, ago); await other(id, ago, 'g1', 2); }
   for (const kind of ['schedule', 'task', 'watch']) await run(id, 8, kind);
   await run(id, 0, 'message', 'failed');
+  for (const kind of ['message', 'schedule']) await run(id, 0, kind, 'succeeded', 'reply not delivered');
   await run(second, 0);
   await other(second, 0, 'g9', 5);
   await other(id, 10, 'g1', 100, 'slack');

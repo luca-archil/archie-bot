@@ -290,9 +290,11 @@ be swayed by what it reads, and it works with your tools, so leave this off for 
 Without your mention it reads nothing, unless you let it join in (below). Switch the intent off again and it stops at once.
 
 **How much is it used, and by whom?** Under **Activity** in a bot's settings, **See how much it's used** counts what it did in the last 7 and 30 days: your
-messages it answered, the times it worked on its own (schedules, tasks and watches), and the messages of other people it answered, for each person. It shows
-numbers only, never what anybody wrote or where. People are listed by their Discord or Slack user id, because archie keeps no names. Joining in on its own and
-answers that failed aren't counted. The numbers for other people are deleted after 30 days, and having the bot forget its conversations leaves them as they are.
+messages it answered, the times it worked on its own (schedules, tasks and watches), and the messages of other people it answered, for each person. It
+shows numbers only, never what anybody wrote or where. The totals count everybody, and the list shows the 50 who used it most. People are listed by their
+Discord or Slack user id, because archie keeps no names. Joining in on its own and answers that failed or couldn't be delivered aren't counted. The numbers
+for other people are kept for 30 days. For the time before archie began to keep them, they only cover what the bot still remembered then, so they can be
+too low. Having the bot forget its conversations leaves the numbers as they are.
 
 **Why has it been quiet?** The button with that name, under **Activity** in a bot's settings, shows what holds it back right now: your Claude sign-in or
 plan, a limit it reached and until when, or that joining in is off. Below that are the last ten times in the past day that it
