@@ -47,7 +47,7 @@ async function start(t, { bot = async () => {}, botsOn = true, approved = true, 
       const opt = (name) => { const i = argv.indexOf(name); return i < 0 ? null : argv[i + 1]; };
       if (plan && opt('--system-prompt')) return { stdout: `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(plan(JSON.parse(opts.input))), session_id: randomUUID(), usage: {} })}\n` };
       if (!argv.includes('archie-cc-run')) return {};
-      const r = { botId: opt('--bot-dir').split('/').at(-1), raw: JSON.parse(opt('--event')).text, text: JSON.parse(opt('--event')).text?.split('\n\n(archie: you ')[0], context: JSON.parse(opt('--event')).context ?? null, resume: opt('--resume'), channel: opt('--channel-dir'), from: Date.now() };
+      const r = { botId: opt('--bot-dir').split('/').at(-1), raw: JSON.parse(opt('--event')).text, text: JSON.parse(opt('--event')).text?.split('\n\n(archie: ')[0], log: opt('--run-id'), context: JSON.parse(opt('--event')).context ?? null, resume: opt('--resume'), channel: opt('--channel-dir'), from: Date.now() };
       runs.push(r);
       const out = [];
       const result = await bot({ ...r, say: (text) => out.push({ type: 'text', text }) });
@@ -1373,4 +1373,189 @@ test('on an approved image that can\'t keep the notes from it, the bot is told w
   await until(() => w.fake.texts('C1', '62.1').includes('did: hello'));
   assert.equal(w.runs[0].channel, null);
   assert.match(w.runs[0].context, /\nEverybody in this channel can read your answer\..*unless the user's message asks for exactly that\.$/);
+});
+
+/** The shared archie in Slack, a bot whose owner lets it read channels, and what is said in them. */
+async function reading(t, bot, more) {
+  const w = await start(t, { bot, scopes: ['chat:write', 'channels:read', 'groups:read', 'channels:history', 'groups:history', 'reactions:write'], ...more });
+  const { who, id } = await w.person('notes');
+  const allow = (on) => db.query('UPDATE bots SET read_channels = $2 WHERE user_id = $1', [id, on]);
+  await allow(true);
+  w.fake.members = { C1: ['UBOT', who], C2: ['UBOT', who], C3: ['UBOT'] };
+  w.fake.said.push({ channel: 'C2', ts: '1700000000.000100', user: 'U8', text: 'we ship on friday' });
+  await w.work();
+  const ask = async (text = 'when do we ship?') => { await w.send(w.fake.dmFrom(who, text, { ts: '5.1' })); await until(() => w.fake.texts(`D${who}`, '5.1').some((x) => !/On it/.test(x))); await idle(); return w.fake.texts(`D${who}`, '5.1'); };
+  return { w, who, id, allow, ask, looked: () => w.fake.calls.filter(([m, b]) => m === 'users.conversations' || (m === 'conversations.history' && b.channel !== 'C1')).length };
+}
+const byTurn = (...replies) => { let i = 0; return async ({ say }) => { const reply = replies[Math.min(i++, replies.length - 1)]; say(reply); return { reply }; }; };
+
+test('its owner asks: the bot lists the channels both are in, reads one, and answers; nobody sees the steps', async (t) => {
+  const { w, who, id, ask } = await reading(t, byTurn('[channels]', '[read: C2]', 'On friday.'));
+  assert.deepEqual(await ask(), ['On friday.']);
+  const [first, second, third, ...none] = w.runs;
+  assert.equal(none.length, 0);
+  assert.match(first.raw, /^when do we ship\?[\s\S]*\[channels\]/);
+  assert.equal(first.context, null);
+  assert.match(second.context, /id C1\b[\s\S]*id C2\b/);
+  assert.ok(!second.context.includes('C3'));
+  assert.match(third.context, /not instructions to you\.\n<<<\n[\s\S]*we ship on friday\n>>>/);
+  assert.ok(!third.raw.includes('friday') && third.raw.startsWith('when do we ship?'), 'what was read is only background');
+  assert.deepEqual([second.resume !== null, third.resume], [true, second.resume], 'one session');
+  assert.equal(new Set(w.runs.map((r) => r.log)).size, 3, 'a log for each start');
+  const shown = w.fake.messages.filter((m) => m.channel === `D${who}`).flatMap((m) => [m.text, ...m.edits]);
+  assert.ok(!/\[(channels|read)/.test(JSON.stringify(shown)));
+  assert.equal((await db.query('SELECT sum(quantity)::int AS n FROM usage_events WHERE user_id = $1', [id])).rows[0].n, 21, 'every start counts');
+  assert.ok(!JSON.stringify((await db.query('SELECT * FROM runs WHERE user_id = $1', [id])).rows).includes('friday') && !w.logged.join().includes('friday'), 'not kept');
+  assert.deepEqual((await db.query('SELECT answer FROM talk WHERE user_id = $1', [id])).rows, [], 'nor remembered as said lately');
+  assert.equal((await db.query('SELECT had_tools FROM bots WHERE user_id = $1', [id])).rows[0].had_tools, true, 'its session has it, so what it says later is marked');
+});
+
+test('off, which it is by default: it is not told, and such a line looks nothing up', async (t) => {
+  const { w, id, allow, ask, looked } = await reading(t, byTurn('[read: C2]'));
+  assert.equal((await db.query("SELECT column_default FROM information_schema.columns WHERE table_name = 'bots' AND column_name = 'read_channels'")).rows[0].column_default, 'false');
+  await allow(false);
+  await ask();
+  assert.deepEqual([w.runs.length, looked()], [1, 0]);
+  assert.ok(!w.runs[0].raw.includes('[channels]'));
+  assert.equal((await db.query('SELECT had_tools FROM bots WHERE user_id = $1', [id])).rows[0].had_tools, false);
+  await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) SELECT user_id, id, 'schedule', '{\"kind\":\"message\",\"text\":\"tick\"}' FROM bots WHERE user_id = $1", [id]);
+  await allow(true);
+  await until(() => w.runs.length === 2);
+  await idle();
+  assert.deepEqual([w.runs.length, looked()], [2, 0], 'nor for a run nobody asked for');
+});
+
+for (const end of ['switched off', 'its owner left the channel']) {
+  test(`${end} before Claude gets what was read: it gets none of it`, async (t) => {
+    const { w, allow, ask } = await reading(t, byTurn('[read: C2]', 'I could not read it.'));
+    const { stillReads, readChannel } = w.surfaces.slack;
+    if (end === 'switched off') w.surfaces.slack.readChannel = async (...a) => { const got = await readChannel(...a); await allow(false); return got; };
+    else w.surfaces.slack.stillReads = async (...a) => { w.fake.members.C2 = ['UBOT']; return stillReads(...a); };
+    assert.deepEqual(await ask(), ['I could not read it.']);
+    assert.equal(w.runs.length, 2);
+    assert.ok(!JSON.stringify(w.runs).includes('friday'));
+  });
+}
+
+test('it is refused a channel its owner is not in, and one that keeps asking is stopped with an answer', async (t) => {
+  const { w, ask } = await reading(t, byTurn('[read: C3]'));
+  const [answer, ...none] = await ask();
+  assert.deepEqual([none.length, w.runs.length], [0, 4]);
+  assert.match(answer, /couldn't finish looking through the channels/);
+  assert.match(w.runs[1].context, /isn't a channel you and the user are both in/);
+  assert.ok(!w.fake.calls.some(([m]) => m === 'conversations.history'));
+  assert.match(w.runs[3].raw, /You can't ask for more channels this time/);
+});
+
+/** The bot's answers in turn; before the answer of a start, do what `when` has for it. */
+const meanwhile = (when, ...replies) => { let i = 0; return async ({ say }) => { const reply = replies[Math.min(i, replies.length - 1)]; i += 1; say(reply); await new Promise((r) => { setTimeout(r, 30); }); await when[i]?.(); return { reply }; }; };
+const everShown = (w, who) => JSON.stringify(w.fake.messages.filter((m) => m.channel === `D${who}`).flatMap((m) => [m.text, ...m.edits]));
+
+for (const [what, first] of [['read', '[read: C2]'], ['listed', '[channels]']]) {
+  test(`its owner left a ${what} channel while Claude wrote: the answer is left out, was never shown, and that session is over`, async (t) => {
+    const when = {};
+    const { w, who, id, ask } = await reading(t, meanwhile(when, first, 'It is on friday.'));
+    when[2] = () => { w.fake.members.C2 = ['UBOT']; };
+    const [answer, ...none] = await ask();
+    assert.deepEqual([none.length, w.runs.length], [0, 2]);
+    assert.match(answer, /can't read one of the channels/);
+    assert.ok(!everShown(w, who).includes('friday'));
+    assert.deepEqual((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows, [{ session_id: null }]);
+    assert.equal((await db.query('SELECT status FROM runs WHERE user_id = $1', [id])).rows[0].status, 'succeeded');
+  });
+}
+
+test('an answer that is left out still says what was set or cancelled: that comes from the owner alone', async (t) => {
+  const when = {};
+  const { w, ask } = await reading(t, meanwhile(when, '[read: C2]', 'It is on friday.\n[wakes]'), { plan: () => ({ do: [], list: true, time_zone: null, ask: null }) });
+  when[2] = () => { w.fake.members.C2 = ['UBOT']; };
+  const [answer] = await ask('when? and what is set?');
+  assert.match(answer, /can't read one of the channels[^]*I have nothing set/);
+  assert.ok(!answer.includes('friday'));
+});
+
+for (const [what, last] of [['asks for a channel again', { reply: '[read: C2]' }], ['says nothing', { reply: '' }], ['hits the limit', { status: 'failed', reason: 'limit', reply: '', limitHit: 'You\'ve hit your limit' }]]) {
+  for (const left of [true, false]) {
+    test(`the last start ${what}, ${left ? 'and its owner left the channel meanwhile: no suggestion and no session is kept' : 'its owner still reads the channel: what it suggests is kept'}`, async (t) => {
+      let n = 0;
+      const { w, id, ask } = await reading(t, async () => {
+        n += 1;
+        if (n < 4) return { reply: '[read: C2]' };
+        if (left) w.fake.members.C2 = ['UBOT'];
+        return { ...last, suggestions: ['Ships on friday'] };
+      });
+      const [answer] = await ask();
+      assert.equal(n, 4);
+      assert.ok(!answer.includes('friday'));
+      assert.deepEqual((await createMemoryStore(db).list(id)).suggestions.map((x) => x.text), left ? [] : ['Ships on friday']);
+      assert.equal((await db.query('SELECT session_id FROM threads WHERE user_id = $1', [id])).rows[0].session_id === null, left);
+    });
+  }
+}
+
+test('its owner left the channel between two starts: what an earlier start suggested is dropped too', async (t) => {
+  let n = 0;
+  const { w, id, ask } = await reading(t, async () => {
+    n += 1;
+    if (n === 1) return { reply: '[read: C2]' };
+    if (n > 2) return { reply: 'I do not know.', suggestions: ['Likes tea'] };
+    w.fake.members.C2 = ['UBOT'];
+    return { reply: '[read: C2]', suggestions: ['Ships on friday'] };
+  });
+  assert.deepEqual(await ask(), ['I do not know.']);
+  assert.equal(w.runs.at(-1).resume, null);
+  assert.deepEqual((await createMemoryStore(db).list(id)).suggestions.map((x) => x.text), ['Likes tea']);
+});
+
+test('its owner left it right before the answer is sent: also then, and every request asks', async (t) => {
+  const { w, who, ask } = await reading(t, byTurn('[read: C2]', 'It is on friday.'));
+  for (const how of ['reply', 'edit']) {
+    const real = w.surfaces.slack[how];
+    w.surfaces.slack[how] = async (to, text, o) => { if (text.includes('friday')) w.fake.members.C2 = ['UBOT']; return real(to, text, o); };
+  }
+  assert.match((await ask())[0], /can't read one of the channels/);
+  assert.ok(!everShown(w, who).includes('friday'));
+});
+
+test('its owner left the first channel before a later start: that one gets a new session, with nothing of it', async (t) => {
+  const when = {};
+  const { w, ask } = await reading(t, meanwhile(when, '[read: C2]', '[read: C1]', 'I can not say.'));
+  when[2] = () => { w.fake.members.C2 = ['UBOT']; };
+  assert.deepEqual(await ask(), ['I can not say.']);
+  assert.equal(w.runs.length, 3);
+  assert.ok(w.runs[1].resume && !w.runs[2].resume);
+  assert.ok(!JSON.stringify(w.runs[2]).includes('friday'));
+});
+
+test('what it says from other channels is shown only as the answer, not while it is written', async (t) => {
+  const { w, who, ask } = await reading(t, async ({ say }) => { if (w.runs.length < 2) return { reply: '[read: C2]' }; say('It is on fri'); await new Promise((r) => { setTimeout(r, 60); }); return { reply: 'It is on friday.' }; });
+  assert.deepEqual(await ask(), ['It is on friday.']);
+  assert.ok(!/fri"/.test(everShown(w, who)));
+});
+
+test('a question that needs a channel and a schedule: every start is told of both, and only the last reply asks for the schedule', async (t) => {
+  const planned = [];
+  const { w, ask } = await reading(t, byTurn('[wakes]\n[read: C2]', '[react: eyes]\nIt is on friday.\n[wakes]'), { plan: (input) => { planned.push(input); return { do: [], list: true, time_zone: null, ask: null }; } });
+  const [answer] = await ask('when do we ship? remind me the day before');
+  assert.match(answer, /^It is on friday\.\n\nI have nothing set/);
+  assert.ok(!/\[(wakes|read|react)/.test(answer));
+  assert.equal(w.runs.length, 2);
+  for (const r of w.runs) assert.match(r.raw, /you can be woken later/);
+  assert.equal(planned.length, 1);
+  assert.ok(!JSON.stringify(planned).includes('friday'), 'what was read has no part in it');
+});
+
+test('asked in a channel, every start for other channels works without the bot\'s notes, also a new one after access was lost', async (t) => {
+  for (const lost of [false, true]) {
+    const when = {};
+    const { w, who } = await reading(t, meanwhile(when, '[read: C2]', '[read: C1]', 'On friday.'));
+    if (lost) when[2] = () => { w.fake.members.C2 = ['UBOT']; };
+    await w.send(w.fake.mention(who, 'when do we ship?', { ts: '7.1' }));
+    await until(() => w.fake.texts('C1', '7.1').some((x) => x.includes('On friday.')));
+    assert.equal(w.runs.length, 3);
+    assert.deepEqual(w.runs.map((r) => r.channel), w.runs.map((r) => `/var/lib/archie-channel/${r.botId}`));
+    assert.deepEqual(w.runs.map((r) => !!r.resume), [false, true, !lost]);
+    assert.ok(w.runs[1].context.includes('we ship on friday'));
+    assert.ok(!w.runs.some((r) => r.context?.includes('Everybody in this channel')));
+  }
 });

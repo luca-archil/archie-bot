@@ -732,7 +732,7 @@ test('the settings page has a part for each thing that says how it stands, and s
   const inSight = () => parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
   assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['Activity', 'What it does, and why it’s quiet'], ['Memory', 'What it wrote down for itself'],
-    ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app'], ['What others can use', 'Web search']]);
+    ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app'], ['What others can use', 'Web search'], ['Other channels', 'Off']]);
   assert.deepEqual(inSight(), ['Look and personality']);
   for (const [i, text] of [[1, 'See what it does on its own'], [1, 'Why has it been quiet?'], [2, 'See what it remembers']]) assert.ok(holds(parts()[i], text), text);
 
@@ -744,7 +744,7 @@ test('the settings page has a part for each thing that says how it stands, and s
   bot.guestTools = [];
   bot.slackApp = app({ public: true });
   await refresh(page);
-  assert.deepEqual(heads().slice(3).map(([, status]) => status), ['Its own app, others can talk to it, joins in', 'Warning: its app is public', 'Nothing yet']);
+  assert.deepEqual(heads().slice(3).map(([, status]) => status), ['Its own app, others can talk to it, joins in', 'Warning: its app is public', 'Nothing yet', 'Off']);
   assert.deepEqual(inSight(), ['Discord']);
   assert.deepEqual(more().map((el) => el.open), [true, false]);
   list()[5].onclick();
@@ -761,6 +761,24 @@ test('the settings page has a part for each thing that says how it stands, and s
   bot.discordApp = app();
   await refresh(page);
   assert.ok(holds(settings(), 'New token'), 'and folded away while it works');
+});
+
+test('reading other channels has one switch in the bot\'s settings, off at first', async () => {
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], readChannels: false };
+  const asked = [];
+  const page = await open({
+    state: () => { const s = stateOf('Sam'); Object.assign(s.body, { bots: [structuredClone(bot)] }); return s; },
+    other: (path, body) => { if (path === '/api/bots/read-channels') { asked.push(body); bot.readChannels = body.on; } return {}; },
+  });
+  await settle();
+  openSettings(page);
+  const button = (text) => within(page.$('bot-parts')).find((el) => el.textContent === text);
+  assert.match(textOf(page.$('bot-parts')), /can’t look into other channels/);
+  await button('Let it read other channels').onclick();
+  await settle();
+  assert.match(textOf(page.$('bot-parts')), /only gets channels they can see themselves/);
+  await button('Stop reading other channels').onclick();
+  assert.deepEqual(asked, [{ id: 'b1', on: true }, { id: 'b1', on: false }]);
 });
 
 test('what others can use through a bot has its own switch, shown once they can talk to it', async () => {
