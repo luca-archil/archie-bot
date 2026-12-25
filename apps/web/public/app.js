@@ -64,6 +64,7 @@ const PROBLEMS = {
   tool_bad_name: 'Give the tool one short word as its name, like docs: lowercase letters, numbers and dashes, starting with a letter.',
   tool_bad_address: "That address can't be used. It has to be a public web address that starts with https://.",
   tool_not_https: 'The address has to start with https://.',
+  tool_address_extra: 'Leave out the ? and what comes after it in the address. archie can’t ask you to approve calls to an address like that.',
   tool_not_yet: 'That tool can’t be connected here yet.',
   tool_reserved_address: "That address is one archie uses itself, so it can't be a tool.",
   tool_key_in_address: 'Put the key in the key field, not in the name or the address.',
@@ -1828,19 +1829,21 @@ async function lookAtTools() {
 }
 
 const HOW = { key: 'Connected with your key.', sign_in: 'Connected with your sign-in.', none: 'Connected. It needs no key.' };
-const STATES = { off: 'Off for now: your bots can’t use it here yet. Your key or sign-in stays saved until you disconnect it.', sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
+const STATES = { off: 'Off for now: your bots can’t use it here yet. Your key or sign-in stays saved until you disconnect it.', address: 'Your bots can’t use it: its address has a ? in it, and archie can’t ask you to approve calls to an address like that. Disconnect it, then connect it without that part.', sign_in_again: 'Your bots can’t use it until you sign in again.', failed: 'Connecting it didn’t finish. Connect it again.', removing: 'Not fully off yet. A bot that’s already running may still use it. We finish before your bots next start.' };
+/** What turning it on means, next to the switches: archie's own requests to the tool come before any card, and a card shows the whole address. */
+const CONTACT = (t) => `Turning it on for a bot lets archie contact this address ${{ key: 'with your key ', sign_in: 'with your sign-in ' }[t.auth] ?? ''}without asking you each time: to start up, see what the tool offers, and finish. Each thing the bot then does with it waits for your Allow. That message shows the whole address in your chat, so turn it on only if nothing in the address is secret.`;
 /** A new list only when something else than its switches changed: that keeps the place of someone tabbing through it. */
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};
   const bots = state?.bots.map((b) => b.name) ?? [];
-  const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.displayName, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state])]);
+  const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.displayName, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state, t.asks])]);
   if ($('tool-list').dataset.drawn !== now) {
     $('tool-list').dataset.drawn = now;
     const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
     $('tool-list').replaceChildren(...list.map((t) => {
       const li = make('li', '');
       li.append(make('h2', t.name), make('p', t.url, { className: 'at' }), make('p', '', { className: 'how' }));
-      if (t.state !== 'removing') {
+      if (!['removing', 'address'].includes(t.state)) { // with such an address it can't be turned on
         const set = make('fieldset', '');
         const pick = make('div', '', { className: 'pick' });
         pick.append(...bots.map((bot) => {
@@ -1850,10 +1853,11 @@ function drawTools() {
         }));
         set.append(make('legend', `Bots that may use ${t.name}`), pick);
         li.append(set);
+        if (t.asks) li.append(make('p', CONTACT(t), { className: 'hint' }));
       }
       const row = make('div', '', { className: 'row' });
       const button = (label, onclick, className = 'quiet small') => { const b = make('button', label, { className, onclick }); b.ariaLabel = `${label}: ${t.name}`; row.append(b); return b; };
-      if (open && t.state !== 'removing') {
+      if (open && !['removing', 'address'].includes(t.state)) {
         if (t.auth === 'key') button('Use a new key', () => newKey(t));
         else if (t.state !== 'ready') button(t.auth === 'sign_in' ? 'Sign in again' : 'Connect again', () => connectTool({ name: t.name, url: t.url }), 'small');
       }

@@ -6,6 +6,7 @@ const WHY = Object.freeze({
   key: `its key can't be used any more; the user connects it again under ${PLACE}`,
   unfinished: `isn't connected properly; the user connects it again under ${PLACE}`,
   approvals: "is off, because it doesn't work with archie's approvals yet; the user can't change that",
+  address: `has a ? in its address, which archie can't ask for approval with; the user connects it again without that, under ${PLACE}`,
   off: 'is off for now for everybody on this archie; the user can\'t change that',
   no_answer: `couldn't be used when this run started: it didn't answer, or refused archie. If that doesn't pass, the user signs in to it or connects it again under ${PLACE}`,
   not_on: `is connected, but not turned on for you; the user can do that under ${PLACE}`,

@@ -8,8 +8,6 @@ import { safeFetch } from './safe-fetch.js';
 import { createSignIn } from './sign-in.js';
 
 export const MAX_TOOLS = 8;
-/** The tools a bot may use through the relay so far, by address. The others are off while the relay is on: their keys never go to a sandbox then. */
-export const RELAY_HOSTS = Object.freeze(['mcp.linear.app', 'api.githubcopilot.com', 'mcp.notion.com']);
 const PENDING_MS = 10 * 60_000;
 // A run lasts up to 10 minutes; its token should outlive it.
 const FRESH_MS = 15 * 60_000;
@@ -21,7 +19,7 @@ const FRESH_MS = 15 * 60_000;
  * @param {string[]} [o.reserved]  names no tool may have, next to the built-in ones (archie's own)
  * @param {(userId: string, tx?: { query: Function }) => Promise<boolean>} [o.open]  who may have tools; without it, nobody. tx: asked in that transaction, so the answer holds until it ends
  * @param {(userId: string) => Promise<void>} [o.apply]  put what's connected now into the person's sandbox
- * @param {{ url: string|null, hosts?: readonly string[] }|null} [o.relay]  archie's own address for tools (the relay; url null: it has none, and no tool works). With it no key and no tool's
+ * @param {{ url: string|null }|null} [o.relay]  archie's own address for tools (the relay; url null: it has none, and no tool works). With it no key and no tool's
  *   address ever goes to a sandbox: a bot reaches a tool only through that address, with a grant for its run
  */
 export function createConnections({ db, vault, reserved = [], fetch = safeFetch, now = Date.now, apply = async () => {}, open = async () => false, relay = null }) {
@@ -31,9 +29,20 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
   /** Held to a list of calls, and no relay here that could hold it: it can't be connected, and no bot gets it. */
   const offHere = (host) => !relay?.url && !!limitOf(host);
 
+  /** A card shows the owner the whole address, and doesn't ask with one that has more to it (relay/approvals.js): such a tool isn't connected, turned on or contacted. */
+  const unshown = (url) => !!relay?.url && !!new URL(url).search;
+  const EXTRA = ['address_extra', "Leave out the ? and what comes after it in the address. archie can't ask you to approve calls to an address like that."];
+
+  /**
+   * At the relay only a yes that was given there counts (bot_connections.with_approval, migration 0048): the page says what it allows.
+   * Any other, from before every tool went through it or from a time without it, is off there until the owner turns it on again.
+   * These three went through it from the start, and stay as they were. $2: is there a relay. The rows: bc and c.
+   */
+  const YES = "(NOT $2 OR bc.with_approval OR c.host IN ('mcp.linear.app', 'api.githubcopilot.com', 'mcp.notion.com'))";
+
   function needVault() { if (!vault) throw new ToolError('not_configured', "Tools can't be connected here yet."); }
   async function tool(userId, name) {
-    const { rows } = await db.query("SELECT id, name, secret_ref FROM connections WHERE user_id = $1 AND provider = 'mcp:' || $2 AND status <> 'revoked'", [userId, toolName(name)]);
+    const { rows } = await db.query("SELECT id, name, url, secret_ref FROM connections WHERE user_id = $1 AND provider = 'mcp:' || $2 AND status <> 'revoked'", [userId, toolName(name)]);
     if (!rows[0]) throw new ToolError('not_found', "That tool isn't connected.");
     return rows[0];
   }
@@ -150,14 +159,14 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** The well-known tools that can be connected here. */
     presets: () => PRESETS.filter((p) => !offHere(new URL(p.url).hostname)),
 
-    /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use it while tools go through the relay (as in forSandbox). */
+    /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use any tool now (as in forSandbox). asks: each call waits for the owner. */
     async list(userId) {
       const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status,
-          coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id), '[]') AS bots
-        FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
+          coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id AND ${YES}), '[]') AS bots
+        FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId, !!relay?.url]);
       return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots,
-        state: r.status !== 'revoked' && offHere(r.host) ? 'off' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
-        ...(relay && !(relay.url && (relay.hosts ?? RELAY_HOSTS).includes(r.host)) && { off: true }) }));
+        state: r.status !== 'revoked' && offHere(r.host) ? 'off' : r.status !== 'revoked' && unshown(r.url) ? 'address' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
+        ...(relay && !relay.url && { off: true }), ...(relay?.url && { asks: true }) }));
     },
 
     /**
@@ -171,6 +180,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       const name = toolName(n);
       const url = toolUrl(u, { reserved });
       if (offHere(url.hostname)) throw new ToolError('not_yet', "That tool can't be connected here yet.");
+      if (unshown(url)) throw new ToolError(...EXTRA);
       await check(userId, name, url);
       if (key) {
         const access = toolKey(key);
@@ -211,8 +221,11 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       if (!bot) throw new ToolError('no_such_bot', "You don't have a bot with that name.");
       if (on) {
         await onlyIfOpen(userId);
+        if (unshown(t.url)) throw new ToolError(...EXTRA);
         // had_tools stays, also once it is off again: what it said since then may come from there (packages/db/src/talk.js).
-        await db.query('WITH had AS (UPDATE bots SET had_tools = true WHERE id = $2 AND user_id = $1 AND NOT had_tools) INSERT INTO bot_connections (user_id, bot_id, connection_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [userId, bot.id, t.id]);
+        // A yes given at the relay is kept as one, also over an older yes for the same bot.
+        await db.query(`WITH had AS (UPDATE bots SET had_tools = true WHERE id = $2 AND user_id = $1 AND NOT had_tools) INSERT INTO bot_connections (user_id, bot_id, connection_id, with_approval) VALUES ($1, $2, $3, $4)
+          ON CONFLICT (bot_id, connection_id) DO UPDATE SET with_approval = true WHERE EXCLUDED.with_approval AND NOT bot_connections.with_approval`, [userId, bot.id, t.id, !!relay?.url]);
         return; // the bot's next run gets it
       }
       await db.query(`WITH off AS (DELETE FROM bot_connections WHERE user_id = $1 AND bot_id = $2 AND connection_id = $3)
@@ -237,14 +250,14 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
      */
     async forSandbox(userId) {
       const { rows } = await db.query(`SELECT c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.status, c.expires_at, c.taken_off_at::text AS taken,
-          array(SELECT b.id::text FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id) AS bots
-        FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
+          array(SELECT b.id::text FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id AND ${YES}) AS bots
+        FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId, !!relay?.url]);
       const out = { any: rows.length > 0, ...(relay ? { relay: true } : {}), rules: [], bots: {}, failed: {}, idle: [], gone: rows.filter((r) => r.status === 'revoked').map((r) => r.id), taken: rows.filter((r) => r.taken).map((r) => [r.id, r.taken]) };
       if (!await open(userId)) return out; // no keys, no tools; what's there is taken away
       out.may = true;
       for (const r of rows) {
         if (r.status === 'revoked') continue;
-        const why = relay && !relay.url ? 'off' : offHere(r.host) || (relay && !(relay.hosts ?? RELAY_HOSTS).includes(r.host)) ? 'approvals'
+        const why = relay && !relay.url ? 'off' : offHere(r.host) ? 'approvals' : unshown(r.url) ? 'address'
           : r.status === 'active' ? null : r.auth === 'sign_in' ? 'sign_in' : 'unfinished';
         out.idle.push({ name: r.name, bots: r.bots, why });
         if (!r.bots.length) continue;

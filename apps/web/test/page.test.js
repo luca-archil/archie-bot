@@ -612,6 +612,18 @@ test('a tool that could not be turned off is not called off, also when the clock
   }
 });
 
+test('next to its switches a tool says what archie sends without asking, and that its address is shown in chat', async () => {
+  const text = (o) => openTools({ tools: [{ ...structuredClone(docs), ...o }] }).then(({ find }) => find((e) => e.className === 'hint')?.textContent);
+  assert.match(await text({ asks: true }), /contact this address with your key without asking you each time.*waits for your Allow.*nothing in the address is secret/);
+  assert.match(await text({ asks: true, auth: 'none' }), /contact this address without asking/);
+  assert.equal(await text({}), undefined, 'without approvals there is no card to speak of');
+  for (const auth of ['none', 'key', 'sign_in']) {
+    const { find } = await openTools({ tools: [{ ...structuredClone(docs), auth, asks: true, state: 'address' }] });
+    assert.ok(!find((e) => /again|new key/.test(e.textContent) && e.onclick) && find((e) => e.textContent === 'Disconnect'), 'the same address again would not help');
+    assert.ok(!find((e) => e.type === 'checkbox') && !find((e) => e.className === 'hint'), 'nor can it be turned on');
+  }
+});
+
 test('a tool that is gone after a disconnect that failed is not called a problem; one that stayed is', async () => {
   for (const gone of [true, false]) {
     const server = { tools: [structuredClone(docs)] };

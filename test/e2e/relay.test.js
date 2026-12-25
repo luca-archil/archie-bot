@@ -50,7 +50,10 @@ async function runWithGrant(seconds = 90, who = SAM, bot = 'notes') {
   const run = await newRun(who, bot, seconds);
   const ids = await idOf(who, bot);
   const claimId = (await w.db.query('SELECT claim_id FROM runs WHERE id = $1', [run.id])).rows[0].claim_id; // the claim the worker holds (a grant belongs to it)
-  const minted = await grants().mint({ userId: ids.user, botId: ids.bot, runId: run.id, connectionId: await connectionOf(ids.user), claimId });
+  const connectionId = await connectionOf(ids.user);
+  // archie gives the run a grant of its own for this tool, and the newest one counts: ours has to come after it
+  await until(async () => (await w.db.query('SELECT 1 FROM relay_grants WHERE run_id = $1 AND connection_id = $2', [run.id, connectionId])).rows[0], 'archie\'s own grant for the run');
+  const minted = await grants().mint({ userId: ids.user, botId: ids.bot, runId: run.id, connectionId, claimId });
   assert.ok(minted, 'a grant for a running run');
   return { run: run.id, token: minted.token, ids };
 }
@@ -208,7 +211,7 @@ scenario('RL12 a run has at most one call waiting; the next is refused and nothi
 });
 
 // --- Step 3: the cut-over. A run gets its grant from archie, and the machine reaches tools only through the relay.
-// Linear is the one tool this is on for so far; the notebook of the scenarios above is another host, and off.
+// Any tool the owner turned on for the bot: their own server (the notebook of the scenarios above) as well as Linear.
 
 const cut = ['G', 'C', 'R2', 'R3'];
 // Only registered once step 3 is in the tree: in a strict run a scenario that is still waiting would fail the whole run.
@@ -225,7 +228,7 @@ if (!missing(cut).length) {
     await sam.post('/api/connections/enable', { name: 'linear', bot: 'notes' });
     const run = await newRun(SAM, 'notes', 20);
     const given = await until(async () => { const g = await grantsOf(run.id); return g.length ? g : null; }, 'a grant made by archie for the run');
-    assert.deepEqual(given.map((g) => g.name), ['linear'], 'not for the notebook, which has no approvals yet');
+    assert.deepEqual(given.map((g) => g.name).sort(), ['linear', 'notebook']);
     const kims = await newRun(KIM, 'kimbot', 5);
     await sleep(2000);
     assert.deepEqual(await grantsOf(kims.id), [], 'a bot without tools gets no grant');
@@ -251,6 +254,18 @@ if (!missing(cut).length) {
     await w.press(SAM, R.allow);
     await said;
     assert.deepEqual(w.providers.tool.calls.slice(before2), [{ name: 'write_note', arguments: { title: 'said', body: 'pong' }, key: LINEAR.key }], 'once, as approved, with the key only archie has');
+  });
+
+  scenario('RL20 the same with their own server: only what was allowed is sent, with its own key', { needs: cut }, async () => {
+    const before2 = w.providers.tool.calls.length;
+    const from = w.slack.calls.length;
+    const said = w.say(SAM, 'notes use your notebook to say mine', /^mine$/);
+    const shown = JSON.stringify((await card(from))[1].blocks);
+    assert.ok(shown.includes('tools.example.com') && shown.includes('mine'), 'the card says where it goes');
+    assert.equal(w.providers.tool.calls.length, before2, 'nothing was sent before the yes');
+    await w.press(SAM, R.allow);
+    await said;
+    assert.deepEqual(w.providers.tool.calls.slice(before2), [{ name: 'write_note', arguments: { title: 'said', body: 'mine' }, key: TOOL.key }]);
   });
 
   scenario('RL14 the whole way with a no: nothing is sent and the bot says it did not work', { needs: cut }, async () => {

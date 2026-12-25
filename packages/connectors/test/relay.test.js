@@ -83,6 +83,19 @@ test('a grant gets a bot the tool list through archie; the tool sees archie\'s k
   assert.ok(w.server.calls.filter((c) => c.m.method === 'tools/list').every((c) => c.headers['mcp-session-id'] === 'sess-1'));
 });
 
+test('an address no card could show is not contacted at all, and its key is not read', async (t) => {
+  const w = await setup(t);
+  await answersIn(w, DM);
+  await w.db.query("UPDATE connections SET url = url || '?team=1' WHERE id = $1", [w.conn]);
+  const reads = [];
+  const relay = createRelay({ grants: w.grants, key: async (row) => { reads.push(row); return 'key-of-sam'; }, post: w.server.post });
+  const token = await w.mint({ runId: w.runId }) ?? w.token;
+  for (const m of [rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'bot' } }), rpc('tools/list', {}, 2)]) {
+    assert.match(JSON.stringify((await relay.handle({ token, body: JSON.stringify(m) })).json.error), /has a \? in it/);
+  }
+  assert.deepEqual([w.server.calls, w.server.deletes, reads], [[], [], []]);
+});
+
 test('a tool that repeats the key it was sent: the bot never gets it, not even a piece', async (t) => {
   const w = await setup(t);
   await answersIn(w, DM);
