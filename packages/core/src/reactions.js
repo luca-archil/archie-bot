@@ -87,11 +87,8 @@ function opening(text) {
   }
 }
 
-/**
- * Without the lines that are only a directive: those play no part here and are never for the person. Code stays whole.
- * writing: the text may stop in the middle of a directive; that half is left out too.
- */
-function withoutDirectives(text, writing = false) {
+/** Text without the lines that drop(line, isLast) says yes to. Code stays whole. */
+export function withoutLines(text, drop) {
   let fence = null; // the characters that opened the code block we are in
   return start(text.split('\n').filter((line, i, all) => {
     const f = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
@@ -100,9 +97,14 @@ function withoutDirectives(text, writing = false) {
       return true;
     }
     if (f && !(f[1][0] === '`' && f[2].includes('`'))) { fence = f[1]; return true; }
-    return !ALONE.test(line) && !(writing && i === all.length - 1 && HALF.test(line));
+    return !drop(line, i === all.length - 1);
   }).join('\n')).trimEnd();
 }
+/**
+ * Without the lines that are only a directive: those play no part here and are never for the person.
+ * writing: the text may stop in the middle of a directive; that half is left out too.
+ */
+const withoutDirectives = (text, writing = false) => withoutLines(text, (line, last) => ALONE.test(line) || (writing && last && HALF.test(line)));
 
 /**
  * @param {string|null|undefined} text  a bot's reply

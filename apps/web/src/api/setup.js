@@ -16,6 +16,10 @@ export const setup = {
     await onboarding.guestTool(user.id, id, tool, on === true, { claim });
     return { ok: true };
   },
+  'POST /api/bots/read-channels': async (user, { id, on }, { onboarding, claim }) => {
+    await onboarding.readChannels(user.id, id, on === true, { claim });
+    return { ok: true };
+  },
   'POST /api/bots/quiet': async (user, { bot }, { onboarding, claim }) => {
     const why = await onboarding.whyQuiet(user.id, bot);
     await claim(); // signed out or no longer invited while it was looked up: it isn't theirs to see any more

@@ -321,6 +321,29 @@ A free Slack workspace allows 10 apps. If the bot stops answering, look at its c
 longer accepts the tokens. Choose **New tokens** under **Connections** and paste new ones. **Back to the shared archie**, under **App settings** there, undoes it and deletes the stored tokens. The app itself stays in Slack until
 you delete it there.
 
+## 10. Letting a bot read other channels (off)
+
+In a bot's **Settings**, under **Other channels**, **Let it read other channels** lets it look beyond the conversation it is asked in: "what did #launch decide
+this week?" It can list the channels that whoever asks and the app are both in, and read the latest 50 messages of the ones it needs (in Slack
+without the replies in threads). It works with the shared archie and with a bot's own app, in Slack and in Discord, each for its own channels.
+
+- **For you, and for others if you let them talk to it.** It never does this when it joins in on its own.
+- **Never more than the person asking can see.** A channel they can't read themselves is not listed or read, and direct messages never are.
+- **Ask about private channels in a direct message.** In a channel others read the answer, so there it only reads that channel and public ones.
+  On Discord a channel that refuses any role or person counts as private, also when everybody else can read it.
+- **If you lose access while it works,** it leaves its answer out and says so. Somebody else then gets no answer.
+- What it reads goes to Claude and stays in that conversation, and the bot may note it in its memory. It is told to use it for reference only and never to change its memory, instructions or behaviour because of it. It can still influence what the bot says.
+
+The app needs permission for it, and the bot says so if one is missing:
+
+- **Shared archie in Slack:** whoever runs archie adds the bot token scopes `channels:read` and `groups:read` (and `channels:history` and `groups:history`, if they
+  aren't there yet) and reinstalls the app. Then `/invite` it to the channels.
+- **A bot's own Slack app:** the same four scopes, and **Let it answer you in channels** has to be on. With the two `history` scopes it also reads what was said before you mention it (section 9).
+- **Discord:** **Message Content Intent**, under **Bot** in the app's settings on discord.com/developers, and **View Channel** and **Read Message
+  History** in the server. For a bot's own app this also lets it read what was said before you mention it.
+
+**Stop reading other channels** turns it off at once. What it already read stays in that conversation.
+
 ## Staying safe
 
 - archie never asks for a key in a chat message. If something asks, don't send it.

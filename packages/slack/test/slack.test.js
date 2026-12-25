@@ -310,7 +310,7 @@ test('slack: the list may also be a question asked each time; anything but a cle
 test('slack: the manifest asks for direct messages, mentions, the command and reading where it is mentioned, but no channel events', async () => {
   const { readFile } = await import('node:fs/promises');
   const m = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'channels:history', 'chat:write', 'chat:write.customize', 'commands', 'groups:history', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read']);
+  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'channels:history', 'channels:read', 'chat:write', 'chat:write.customize', 'commands', 'groups:history', 'groups:read', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read']);
   assert.deepEqual([...m.settings.event_subscriptions.bot_events].sort(), ['app_mention', 'message.im'], 'it hears only mentions and direct messages, never every channel message');
   assert.deepEqual(m.features.slash_commands.map((c) => [c.command, c.url]), [['/archie', 'https://<archie-address>/slack/commands']]);
 });
@@ -325,7 +325,7 @@ test('slack: the DM-only manifest (the approved company install) asks for direct
   assert.equal(m.settings.org_deploy_enabled, false);
 });
 
-test('slack: archie writes in channels it is in, but never joins or lists channels', async () => {
+test('slack: archie writes in channels it is in, but never joins one, and lists only those it or the person asking is in', async () => {
   const fake = createFakeSlack();
   const slack = createSlack({ ...fake, fetch: fake.fetch });
   await slack.post({ channelId: 'C1' }, 'a trigger fired');
@@ -337,8 +337,8 @@ test('slack: archie writes in channels it is in, but never joins or lists channe
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
   const called = new Set([...source.matchAll(/call\('([a-zA-Z.]+)'/g)].map((x) => x[1]));
-  for (const method of called) assert.ok(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.replies', 'conversations.info', 'users.info', 'chat.getPermalink'].includes(method), method);
-  assert.doesNotMatch(source, /conversations\.join|conversations\.list|users\.conversations/);
+  for (const method of called) assert.ok(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.replies', 'conversations.info', 'users.info', 'chat.getPermalink', 'users.conversations'].includes(method), method);
+  assert.doesNotMatch(source, /conversations\.join|conversations\.list/);
 });
 
 test('slack: a reaction is put on one message with an allowed name, and only then; without the scope Slack refuses and says so', async () => {

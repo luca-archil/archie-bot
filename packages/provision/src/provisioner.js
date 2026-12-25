@@ -727,15 +727,16 @@ export function createProvisioner({
      * ready: called last before the start is sent, each time it is; if it throws, the bot isn't started and runBot rejects with that.
      * grants: for tools at the relay: mint(connectionId) gives this run's grant for one tool, or null; revoke() ends them all. It is called
      * however the run ends, before the lock is released.
+     * logId: the name of the run's log on the bot's disk, for a run that starts the bot more than once: each start needs its own. Everything else goes by runId.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, runId = randomUUID(), resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
+    runBot: (userId, botId, { event, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
       locks.run(userId, (lease) => endingGrants(lease, botId, { grants, claim }, async (used) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
         if (!event || typeof event !== 'object') throw new TypeError('event must be an object');
-        if (!RUN_ID_RE.test(runId)) throw new TypeError(`bad run id: ${JSON.stringify(runId)}`);
+        for (const x of [runId, logId]) if (!RUN_ID_RE.test(x)) throw new TypeError(`bad run id: ${JSON.stringify(x)}`);
         const user = await loadUser(userId);
         refuseDeletion(user);
         if (approvedOnly) needApproved(user.sandboxImageId);
@@ -753,7 +754,7 @@ export function createProvisioner({
         // With cards, the run's own time stops while it waits for an answer (clock.js); the sandbox is told the longest it may take.
         const longest = waited ? CAP_MS : maxMs;
         const argv = [groupBin, 'start', handle, RUN_USER.name, runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
-          '--event', JSON.stringify(event), '--max-ms', String(longest), '--run-id', runId];
+          '--event', JSON.stringify(event), '--max-ms', String(longest), '--run-id', logId];
         if (resumeSessionId) argv.push('--resume', resumeSessionId);
         if (maxTurns) argv.push('--max-turns', String(maxTurns));
         if (claudeBin) argv.push('--claude', claudeBin);
@@ -823,11 +824,12 @@ export function createProvisioner({
      * A reply that copies a long part of the bot's instructions is no answer either.
      * grants: for linear among the tools, while the relay is on: mint(connectionId) gives this answer's grant or null, revoke() ends it, waited() says how long the
      * owner has been asked for, ms. That time doesn't count, up to GUEST_ASKS_CAP_MS. Without grants, or without a connected Linear, it answers without it.
+     * channels: { last, found } when it may ask to see channels (guestPrompt): what it was given of them so far, and whether it can't ask again.
      * chat instead of earlier and message: nobody asked, and the reason is 'quiet' when the bot has nothing to add.
      * plan instead of all of that: { system, input }, a question of archie's own with its own instructions (apps/worker/src/asked-wakes.js). Never any tool, and no bot's words.
      * @returns {Promise<{ ok: true, reply: string } | { ok: false, reason: string, detail?: string }>}
      */
-    guestReply: (userId, botId, { id, bot = {}, remembered, earlier, message, chat, plan, claim, ready, signal, grants, clockEveryMs = 5000, maxMs = !chat && bot.tools?.length ? GUEST_TOOLS_MAX_MS : GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
+    guestReply: (userId, botId, { id, bot = {}, remembered, earlier, message, channels, chat, plan, claim, ready, signal, grants, clockEveryMs = 5000, maxMs = !chat && bot.tools?.length ? GUEST_TOOLS_MAX_MS : GUEST_MAX_MS }) => locks.run(userId, async (lease) => {
       const asks = !chat && !plan && !!grants && !!bot.tools?.includes('linear');
       const longest = asks ? GUEST_ASKS_CAP_MS : maxMs;
       let clock = null;
@@ -881,7 +883,7 @@ export function createProvisioner({
         const has = { ...bot, tools: bot.tools?.filter((t) => (linear ? t === 'linear' : t !== 'linear')) };
         // private: said with the help of Linear. One that can search isn't given those words: a search would carry them out of the channel.
         const [older, before] = [remembered, earlier].map((said) => said?.flatMap(({ private: hidden, ...e }) => (!hidden || !has.tools?.includes('web_search') ? [e] : e.text ? [{ from: e.from, text: e.text }] : [])));
-        const { stdout, exitCode } = await launch(guestArgv({ bot: has, joining: !!chat, system: plan?.system, ownKey }), { input: guestInput({ remembered: older, earlier: before, message, chat, plan: plan?.input, linear }), ready });
+        const { stdout, exitCode } = await launch(guestArgv({ bot: channels ? { ...has, reads: channels.last ? 'last' : 'ask' } : has, joining: !!chat, system: plan?.system, ownKey }), { input: guestInput({ remembered: older, earlier: before, message, channels: channels?.found, chat, plan: plan?.input, linear }), ready });
         const out = readGuest({ stdout, exitCode });
         if (chat && out.ok && staysQuiet(out.reply)) return { ok: false, reason: 'quiet' };
         return out.ok && !plan && copiesInstructions(out.reply, bot) ? { ok: false, reason: 'copies_instructions' } : out;

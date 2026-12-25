@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { dbError, GUEST_TOOL_HOSTS, whyOf } from '@archie/db';
 import { botSince, channelOf, keep, RECALL, threadOf } from './talk.js';
+import { answerWithChannels, channelReader } from './channels.js';
 
 const MAX_ANSWER = 1800; // one message
 const EARLIER = 4; // earlier messages of the same conversation that go with a new one, with their answers
@@ -11,7 +12,7 @@ const EARLIER = 4; // earlier messages of the same conversation that go with a n
 const SWITCH = { discord: ['bot_discord_apps', 'a.guests'], slack: ['bot_slack_apps', 'a.channels AND a.guests'] };
 const STALE = "interval '5 minutes'"; // nobody waits for longer in a channel
 
-/** Was the owner asked about a tool of their own for this answer? Then what it says may come from there. */
+/** Was the owner asked about a tool of their own for this answer, or is it marked (a tool may have helped, or the bot was told of another channel)? Then what it says may come from there. */
 const ASKED = '(from_tools OR EXISTS (SELECT 1 FROM tool_approvals t WHERE t.guest_id = guest_messages.id))';
 
 /**
@@ -44,6 +45,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
     let stop = null;
     let era = null;
     let derived = false; // from something its owner's tools may have helped with
+    let reader = null;
     const check = async () => { await claim.check(); if (!await still(g)) throw Object.assign(new Error('switched off'), { refused: true }); };
     try {
       era = await talk.era(g.bot_id);
@@ -68,6 +70,8 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
       const who = (id) => `person ${people.indexOf(id) + 1}`;
       const remembered = lately.map((e) => ({ at: e.at.toISOString().slice(0, 16), ...(e.said && { from: who(e.who), text: e.said }), answer: e.answer, ...(e.tools && { private: true }) }));
       const before = earlier.map((e) => ({ from: who(e.guest), text: e.text, answer: e.answer, ...(e.private && { private: true }) }));
+      // Other channels, where the owner lets the bot read them: only those this very person can read too.
+      reader = await channelReader({ rows, surface, run: g, to: { ...g.reply_to, externalUserId: g.guest }, claim: { check }, log: (err) => log('channels not read', { id: g.id, ...dbError(err) }) });
       // They reply to something the bot said when it joined in, or to its owner: that isn't in this table, and everybody there can read it.
       const { answered } = g.reply_to;
       if (answered && !earlier.some((e) => e.answer?.trim() === answered) && !lately.some((e) => e.answer.trim() === keep(answered).trim())) {
@@ -76,30 +80,33 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
       }
       // One that can only search isn't given those (guestReply), so its answer can't come from them.
       derived = [...remembered, ...before].some((e) => e.private) && (!bot.tools.includes('web_search') || bot.tools.includes('linear'));
-      const out = await provisioner.guestReply(g.user_id, g.bot_id, {
-        id: g.id, bot, ...(remembered.length && { remembered }), earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
+      const ask = ({ noTools, ...more } = {}) => provisioner.guestReply(g.user_id, g.bot_id, {
+        id: g.id, bot: noTools ? { ...bot, tools: [] } : bot, ...(remembered.length && { remembered }), earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
         ...(grants && { grants: {
           mint: async (connectionId) => (await grants.mintForGuest({ userId: g.user_id, botId: g.bot_id, guestId: g.id, connectionId, claimId: claim.id, rev: toolsRev }))?.token ?? null,
           revoke: () => grants.revokeGuest(g.id, claim.id),
           waited: () => grants.guestWaitedMs(g.id, claim.id),
         } }),
+        ...more,
       });
+      const out = reader ? await answerWithChannels(reader, ask) : await ask();
       await stop?.();
       stop = null;
       if (!out.ok) { why = whyOf(out.reason); log('no answer for somebody else', { id: g.id, reason: out.reason, ...(out.detail && { detail: out.detail }) }); return; }
       const text = out.reply.length > MAX_ANSWER ? `${out.reply.slice(0, MAX_ANSWER - 1).trimEnd()}…` : out.reply;
-      await surface.reply(g.reply_to, text, { last: check, single: true });
+      await surface.reply(g.reply_to, text, { last: reader?.looked ? () => reader.still() : check, single: true });
       said = text;
       status = 'done';
     } catch (err) {
       log('message from somebody else not answered', { id: g.id, ...dbError(err) });
     } finally {
       await stop?.().catch(() => {});
+      // What it was told of another channel stays out of what is remembered here, and the answer is marked for the next ones in this conversation.
       await rows(`WITH done AS (UPDATE guest_messages SET status = $3, answer = $4, why = $5, from_tools = $10 OR ${ASKED}, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running'
           RETURNING user_id, bot_id, guest, from_tools), since AS (${botSince('(SELECT bot_id FROM done)', '$11')})
         INSERT INTO talk (user_id, bot_id, place, thread, who, said, answer, tools)
           SELECT user_id, bot_id, $6, $7, guest, $8, $9, from_tools FROM done JOIN since ON since.id = done.bot_id WHERE $9::text IS NOT NULL AND $6::text IS NOT NULL`,
-      [g.id, claim.id, status, said, why, channelOf(g.reply_to), threadOf(g.reply_to), keep(g.text), keep(said), derived, era]);
+      [g.id, claim.id, status, said, why, channelOf(g.reply_to), threadOf(g.reply_to), keep(g.text), reader?.looked ? null : keep(said), derived || !!reader?.looked, era]);
     }
   }
 
