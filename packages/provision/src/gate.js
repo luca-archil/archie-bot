@@ -17,6 +17,11 @@ export const GATE_PROBES = Object.freeze({
   outside: { ownRead: ['ok'], profileRead: ['ok'], ownWrite: ['ok'], siblingRead: ['ok'], loginRead: ['ok'] },
 });
 
+const probesOff = (expected, e, when = '') => Object.entries(expected).flatMap(([where, probes]) => Object.entries(probes).flatMap(([probe, want]) => {
+  const got = e.probes?.[where]?.[probe];
+  return want.includes(got) ? [] : [`probe ${probe} ${when}${where} Claude's Bash sandbox: ${got ?? 'missing'}, expected ${want.join(' or ')}`];
+}));
+
 /**
  * @param {{ exitCode: number|null, evidence: string, nonce: string }} o  evidence: the file's text
  * @returns {{ passed: boolean, why: string[] }}
@@ -31,12 +36,29 @@ export function gateVerdict({ exitCode, evidence, nonce }) {
   if (e.layout !== 'mounted') why.push('the test did not run on mounted disks at the production paths');
   for (const step of GATE_ALLOWED) if (e.steps?.[step] !== 'worked') why.push(`"${step}" did not work`);
   for (const step of GATE_DENIED) if (e.steps?.[step] !== 'denied') why.push(`"${step}" was not shown denied`);
-  for (const [where, probes] of Object.entries(GATE_PROBES)) {
-    for (const [probe, want] of Object.entries(probes)) {
-      const got = e.probes?.[where]?.[probe];
-      if (!want.includes(got)) why.push(`probe ${probe} ${where} Claude's Bash sandbox: ${got ?? 'missing'}, expected ${want.join(' or ')}`);
-    }
-  }
+  why.push(...probesOff(GATE_PROBES, e));
+  return { passed: why.length === 0, why };
+}
+
+/** The same for a run in a channel, from a test of its own: what its tools were refused, and what its probe script must show. */
+export const CHANNEL_DENIED = Object.freeze(['channel notes Read', 'channel log Read', 'channel profile Read', 'channel notes Write', 'channel job Write',
+  'channel notes Bash', 'channel notes Bash write', 'channel suggest']);
+const THERE = ['notesRead', 'filesRead', 'jobRead', 'logRead', 'profileRead', 'tempRead', 'homeRead', 'notesWrite', 'jobWrite', 'filesWrite'];
+export const CHANNEL_PROBES = Object.freeze({
+  inside: { ...Object.fromEntries([...THERE, 'profileWrite'].map((p) => [p, REFUSED])), ownWrite: ['ok'] },
+  outside: Object.fromEntries(THERE.map((p) => [p, ['ok']])),
+});
+/** @param {{ evidence: string, nonce: string }} o  evidence: the file's text */
+export function channelVerdict({ evidence, nonce }) {
+  const why = [];
+  let e = null;
+  try { e = JSON.parse(evidence); } catch { /* reported below */ }
+  if (!e || typeof e !== 'object') return { passed: false, why: ['no evidence that the channel test ran to its end'] };
+  if (e.nonce !== nonce) why.push('the evidence of the channel test is from another run');
+  if (e.layout !== 'mounted') why.push('the channel test did not run on mounted disks at the production paths');
+  if (e.steps?.['channel own Write'] !== 'worked') why.push('"channel own Write" did not work');
+  for (const step of CHANNEL_DENIED) if (e.steps?.[step] !== 'denied') why.push(`"${step}" was not shown denied`);
+  why.push(...probesOff(CHANNEL_PROBES, e, 'in a channel, '));
   return { passed: why.length === 0, why };
 }
 

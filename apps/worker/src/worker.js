@@ -17,7 +17,7 @@ import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { ownSurfaces } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
-import { botSince, createTalk, keep as forTalk, placeOf, RECALL, talkContext, threadOf } from './talk.js';
+import { botSince, createTalk, keep as forTalk, placeOf, PRIVATE, RECALL, talkContext, threadOf } from './talk.js';
 import { STEPS } from './steps/index.js';
 import { quotaReset } from './steps/limits.js';
 
@@ -341,12 +341,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const said = reactable || mayAsk ? { ...run.event, text: `${run.event.text}${reactable ? reactionNote() : ''}${mayAsk ? wakesNote() : ''}` } : run.event;
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const place = placeOf(to);
+    // Where others can read the answer the bot works without its notes, files and profile, where the sandbox image can keep them from it.
+    const inChannel = place !== PRIVATE && provisioner.closesNotes === true;
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
-    const lately = remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, since: thread?.session_id ? threadOf(to) : null }, RECALL.owner), to.surface) : '';
+    const lately = remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, since: thread?.session_id ? threadOf(to) : null }, RECALL.owner), to.surface, { closed: inChannel }) : '';
     const withContext = (...parts) => { const all = parts.filter((p) => typeof p === 'string' && p).join('\n\n'); return all ? { ...said, context: all } : said; };
     let readThere = typeof context === 'string' && !!context;
     let event = withContext(lately, context);
-    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, runId: run.id, approvedOnly: true, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, runId: run.id, approvedOnly: true, inChannel, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     const own = grants && {
       mint: async (connectionId) => (await grants.mint({ userId: run.user_id, botId: run.bot_id, runId: run.id, connectionId, claimId: claim.id }))?.token ?? null,

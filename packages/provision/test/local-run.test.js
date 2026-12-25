@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createProvisioner, createMemoryStore, GUEST } from '../src/index.js';
+import { CHANNEL_ROOT, createProvisioner, createMemoryStore, GUEST } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -30,13 +30,14 @@ test('two bots of one user run through the provisioner on the real archie-cc-run
       // Map each guest mount path to its disk's local folder, then run the runner like Archil's exec would.
       onRun: async ({ sandbox, argv, opts }) => {
         const local = (p) => {
+          if (p.startsWith(`${CHANNEL_ROOT}/`)) return path.join(base, 'channels', path.basename(p));
           const m = sandbox.mounts.find((x) => p === x.path || p.startsWith(`${x.path}/`));
           assert.ok(m, `path ${p} is on no mounted disk`);
           return diskDir(m.diskId) + p.slice(m.path.length);
         };
         if (argv[1] === 'end') return { exitCode: 0 };
         assert.deepEqual([argv[1], ...argv.slice(3, 5)], ['start', 'archie', 'archie-cc-run']);
-        const args = argv.slice(5).map((a, i, all) => (['--bot-dir', '--user-dir', '--home-dir'].includes(all[i - 1]) ? local(a) : a));
+        const args = argv.slice(5).map((a, i, all) => (['--bot-dir', '--user-dir', '--home-dir', '--channel-dir'].includes(all[i - 1]) ? local(a) : a));
         assert.equal(opts.user, 'root');
         return new Promise((resolve, reject) => {
           const child = spawn(process.execPath, [RUNNER, ...args, '--claude', claude, '--local-folders'], {
@@ -77,6 +78,15 @@ test('two bots of one user run through the provisioner on the real archie-cc-run
       const saved = JSON.parse(await readFile(path.join(botDisk, 'runs', `run-${i}`, 'result.json'), 'utf8'));
       assert.equal(saved.status, 'succeeded');
     }
+    // For a channel it works in a folder on none of its disks, which is gone afterwards; the log is on its disk as ever.
+    await mkdir(path.join(base, 'channels'));
+    const out = await prov.runBot(userId, bots[0], { event: { kind: 'message', text: 'hi' }, runId: 'run-ch', inChannel: true });
+    assert.equal(out.result?.status, 'succeeded', out.runnerError);
+    assert.equal(JSON.parse(await readFile(path.join(base, 'args.json'), 'utf8')).cwd, path.join(base, 'channels', bots[0], 'work'));
+    assert.deepEqual(await readdir(path.join(base, 'channels')), []);
+    const disk = diskDir((await store.getBot(bots[0])).diskId);
+    assert.equal(JSON.parse(await readFile(path.join(disk, 'runs', 'run-ch', 'result.json'), 'utf8')).status, 'succeeded');
+    await rm(path.join(disk, 'runs', 'run-ch'), { recursive: true });
     // Each bot's run log landed on its own disk only.
     for (const [i, b] of bots.entries()) {
       const runs = await readdir(path.join(diskDir((await store.getBot(b)).diskId), 'runs'));

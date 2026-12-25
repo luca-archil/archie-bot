@@ -4,7 +4,7 @@
 // passes HOME to Claude Code and names ~/.claude in deny rules. It never logs Claude Code's stderr,
 // and it persists child output only through transcriptEntry()'s allowlist.
 import { randomUUID } from 'node:crypto';
-import { realpath, stat } from 'node:fs/promises';
+import { access, mkdir, realpath, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TRIGGER_KINDS } from '@archie/core';
@@ -65,6 +65,10 @@ const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 /**
  * @param {object} o
+ * @param {string|null} [o.channelDir]      for an answer other people can read: a folder of this bot's for such runs, outside every
+ *        disk. It is emptied before and after, and the run works in it. The bot's own disk (notes, files, logs), the profile and the
+ *        home disk are closed to it, for reading and writing: only this program reads its AGENTS.md, and writes the run's logs. It goes on
+ *        with a session only if that was made in such a run, and starts a new one otherwise.
  * @param {string} o.botDir                 the bot's disk (cwd of the run)
  * @param {string|null} [o.userDir]         the user's profile disk (read-only for the bot)
  * @param {string} o.homeDir                the user's home disk; Claude Code's login lives under it
@@ -90,6 +94,7 @@ export async function runClaudeCode({
   toolsDir = null,
   toolsDown = [],
   toolsAsk = false,
+  channelDir = null,
   event,
   runId = randomUUID(),
   resumeSessionId = null,
@@ -127,6 +132,17 @@ export async function runClaudeCode({
       throw new Error('the home disk must be separate from the bot and profile disks');
     }
   }
+
+  let channel;
+  try {
+    channel = channelDir === null ? null : await emptyChannel(channelDir, [real.botDir, real.userDir, home, tools].filter(Boolean));
+  } catch (err) {
+    await scope.close();
+    throw err;
+  }
+  const cwd = channel?.work ?? real.botDir;
+  // Claude Code goes on with a session from any folder (2.1.346), and one made elsewhere can hold the notes. So in a channel only one made there.
+  if (channel && resumeSessionId && !await madeIn(home, cwd, resumeSessionId)) resumeSessionId = null;
 
   const sessionId = resumeSessionId ?? randomUUID();
   const startedAt = now().toISOString();
@@ -174,9 +190,12 @@ export async function runClaudeCode({
     await writeLog('event.json', { runId, event: { ...event, context: undefined }, startedAt, sessionId, resumed: resumeSessionId !== null, runner: 'claude-code' });
 
     // The hook fences off the folder that holds the bot disks, except this bot's disk and the profile.
-    const hookArgs = ['--home', home, '--fence', path.dirname(real.botDir), '--allow', real.botDir, ...(real.userDir ? ['--allow', real.userDir] : []), '--fence', tools ? path.dirname(tools) : TOOLS_ROOT, ...(tools ? ['--allow', tools] : [])];
+    // In a channel this bot's disk and the profile are fenced off as well, and only the run's own folder isn't.
+    const open = channel ? [channel.work, channel.tmp] : [real.botDir, real.userDir].filter(Boolean);
+    const closed = channel ? [path.dirname(real.botDir), real.botDir, real.userDir, path.dirname(channel.dir), home, ...SHARED_TMP].filter(Boolean) : [path.dirname(real.botDir)];
+    const hookArgs = ['--home', home, ...closed.flatMap((d) => ['--fence', d]), ...open.flatMap((d) => ['--allow', d]), '--fence', tools ? path.dirname(tools) : TOOLS_ROOT, ...(tools ? ['--allow', tools] : [])];
     const hookCommand = [process.execPath, guardHook, ...hookArgs].map(shellQuote).join(' ');
-    const settings = buildSettings({ botDir: real.botDir, userDir: real.userDir, homeDir: home, toolsDir: tools, hookCommand, allow });
+    const settings = buildSettings({ botDir: cwd, userDir: channel ? null : real.userDir, closed: channel ? closed : [], tmpDir: channel?.tmp, homeDir: home, toolsDir: tools, hookCommand, allow });
     const settingsJson = JSON.stringify(settings);
     // What this run was given, for the record. Nothing on the bot's disk configures Claude Code.
     await writeLog('settings.json', settings);
@@ -186,7 +205,9 @@ export async function runClaudeCode({
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       DISABLE_AUTOUPDATER: '1',
-      ARCHIE_BOT_DIR: real.botDir, // for the `archie` command
+      // For the `archie` command, which suggests facts about the user: not from a channel, where others have a say. Nor does a
+      // file named as @path in what was written there go along. Temporary files of other runs are out of reach.
+      ...(channel ? { CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_TMPDIR: channel.tmp, CLAUDE_TMPDIR: channel.tmp, TMPDIR: channel.tmp } : { ARCHIE_BOT_DIR: real.botDir }),
       // A call that waits for the person's OK is one Bash command: it may take as long as the card stays up (10 minutes), and a little.
       ...(toolsAsk ? { BASH_DEFAULT_TIMEOUT_MS: String(ASK_MS), BASH_MAX_TIMEOUT_MS: String(ASK_MS) } : {}),
       ...apiEnv,
@@ -215,10 +236,10 @@ export async function runClaudeCode({
       '--strict-mcp-config',
       '--disable-slash-commands',
       '--append-system-prompt',
-      await buildAppendedPrompt(scope, { ...real, toolsDir: tools, toolsDown, toolsAsk }),
+      await buildAppendedPrompt(scope, { ...real, toolsDir: tools, toolsDown, toolsAsk, channel: channel?.work ?? null }),
       // The profile is a working directory so native Read/Grep/Glob reach it; writes to it are denied by
       // Edit rules and the sandbox's denyWrite (and the profile disk should be mounted read-only).
-      ...(real.userDir ? ['--add-dir', real.userDir] : []),
+      ...(real.userDir && !channel ? ['--add-dir', real.userDir] : []),
     ];
 
     const state = createStreamState();
@@ -227,7 +248,7 @@ export async function runClaudeCode({
       proc = await runProcess({
         bin: claudeBin,
         args,
-        cwd: real.botDir,
+        cwd,
         env: childEnv,
         timeoutMs: limits.maxMs,
         onLine: (line) => {
@@ -250,7 +271,7 @@ export async function runClaudeCode({
     });
     // Not worth losing the reply over. The suggestions themselves are only for whoever started the run and not in its
     // logs. Those do keep the conversation (event.json, transcript.jsonl), so also what was said there in so many words.
-    const suggestions = await takeSuggestions(scope).catch(() => []);
+    const suggestions = channel ? [] : await takeSuggestions(scope).catch(() => []);
     return suggestions.length ? { ...result, suggestions } : result;
   } catch (err) {
     Object.assign(result, { status: 'failed', reason: 'error', reply: REPLIES.error, error: String(err?.message ?? err) });
@@ -263,6 +284,26 @@ export async function runClaudeCode({
       await transcript.close();
       await logDir.close();
       await scope.close();
+      if (channel) await rm(channel.dir, { recursive: true, force: true }).catch(() => {}); // the next one empties it first
     }
   }
+}
+
+/** Where commands may keep temporary files in every run, whatever CLAUDE_CODE_TMPDIR says (2.1.346): what a direct message leaves there, a channel could read. */
+const SHARED_TMP = ['/tmp/claude', `/tmp/claude-${process.getuid?.() ?? 0}`];
+
+/** Was the session made by a run in that folder? No too if Claude Code should ever keep them elsewhere: then a conversation starts anew. */
+const madeIn = (home, folder, id) => access(path.join(home, '.claude', 'projects', folder.replace(/[^a-zA-Z0-9]/g, '-'), `${id}.jsonl`)).then(() => true, () => false);
+
+/** An empty folder for a run in a channel, always at the same path (Claude Code finds a session by its folder), with one for temporary files. */
+async function emptyChannel(channelDir, disks) {
+  if (typeof channelDir !== 'string' || !path.isAbsolute(channelDir)) throw new Error('channelDir must be an absolute path');
+  const dir = path.join(await realpath(path.dirname(channelDir)), path.basename(channelDir));
+  if (disks.some((d) => overlaps(d, dir))) throw new Error('channelDir must be outside every disk');
+  await rm(dir, { recursive: true, force: true }); // a link there is removed, not followed
+  await mkdir(dir, { mode: 0o700 }); // fails if anything is there again
+  const [work, tmp] = [path.join(dir, 'work'), path.join(dir, 'tmp')];
+  await mkdir(work, { mode: 0o700 });
+  await mkdir(tmp, { mode: 0o700 });
+  return { dir, work, tmp };
 }

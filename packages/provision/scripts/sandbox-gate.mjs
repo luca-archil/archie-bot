@@ -16,7 +16,7 @@ import { parseArgs } from 'node:util';
 import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import {
-  createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, toolsVerdict, AFTER_PAUSE, pauseVerdict, withOldTool, hasOldTool, HOLDING, opensOnly, DEFAULT_NETWORK, GUEST, RUN_USER,
+  createArchilApi, createProvisioner, createMemoryStore, namesFor, gateVerdict, channelVerdict, toolsVerdict, AFTER_PAUSE, pauseVerdict, withOldTool, hasOldTool, HOLDING, opensOnly, DEFAULT_NETWORK, CHANNEL_ROOT, GUEST, RUN_USER,
 } from '../src/index.js';
 import { withMountCheck } from './lib/mount-check.mjs';
 import { stopRehearsalSandbox } from './lib/stop-rehearsal-sandbox.mjs';
@@ -38,6 +38,7 @@ store.addBot(bot, userId);
 store.addBot(sibling, userId);
 const nonce = randomUUID();
 const EVIDENCE = `/tmp/archie-gate-${nonce}.json`;
+const CHANNEL_EVIDENCE = `/tmp/archie-gate-channel-${nonce}.json`;
 let prov;
 let passed = false;
 
@@ -72,13 +73,16 @@ try {
       HOME: '/tmp', ARCHIE_CC_BINARY: '1', ARCHIE_CC_REQUIRE_BASH: '1', ARCHIE_CC_REPORT: '1',
       ARCHIE_CC_GATE: JSON.stringify({
         botDir: names.botPath(bot), siblingDir: names.botPath(sibling), userDir: GUEST.user, homeDir: GUEST.home,
-        nonce, evidence: EVIDENCE,
+        nonce, evidence: EVIDENCE, channelDir: `${CHANNEL_ROOT}/${bot}`, channelEvidence: CHANNEL_EVIDENCE,
       }),
     },
   });
   const { stdout: evidence } = await sh(['cat', EVIDENCE], { quiet: true });
   const verdict = gateVerdict({ exitCode: r.exitCode, evidence, nonce });
   for (const w of verdict.why) say(`  not passed: ${w}`);
+  const { stdout: channelEvidence } = await sh(['cat', CHANNEL_EVIDENCE], { quiet: true });
+  const channel = channelVerdict({ evidence: channelEvidence, nonce });
+  for (const w of channel.why) say(`  not passed: ${w}`);
 
   say('a tool with a run\'s grant (made-up, at a stand-in in the sandbox):');
   const t = await sh(['/opt/archie/bin/check-tools', nonce], { user: 'root', cwd: '/', timeoutSeconds: 120 });
@@ -123,7 +127,7 @@ try {
   if (!opensOnly(DEFAULT_NETWORK, await api.getNetwork(sandboxId))) not("after the clean-up: the old tool's rule was not shown to be gone");
   const c = await sh(['sh', '-c', AFTER_PAUSE, 'sh', grant], root);
   pauseVerdict({ exitCode: c.exitCode, evidence: c.stdout, cold: true }).why.forEach(not);
-  passed = verdict.passed && tools.passed && paused.passed && cleaned;
+  passed = verdict.passed && channel.passed && tools.passed && paused.passed && cleaned;
 } catch (err) {
   say(`GATE ERROR: ${err.message}`);
 } finally {

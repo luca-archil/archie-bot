@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { userInfo } from 'node:os';
 import {
-  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, HOLDING, hasOldTool, withOldTool, pauseVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
+  createProvisioner, createMemoryStore, OwnershipError, UnresolvedRunError, gateVerdict, channelVerdict, CHANNEL_DENIED, CHANNEL_PROBES, toolsVerdict, TOOLS_CHECKS, AFTER_PAUSE, HOLDING, hasOldTool, withOldTool, pauseVerdict, GATE_ALLOWED, GATE_DENIED, GATE_PROBES, GUEST, RUN_USER, DEFAULT_NETWORK, namesFor, shellQuote,
 } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 
@@ -671,6 +671,19 @@ test('gateVerdict needs evidence from this run, on mounted disks, with every ste
   for (const [w, p] of Object.entries(probes)) {
     for (const k of Object.keys(p)) assert.equal(verdict(ev({ probes: { ...probes, [w]: { ...p, [k]: 'other' } } })), false, `${w} ${k}`);
   }
+});
+
+test('channelVerdict needs evidence of its own, with everything of the bot shown closed and shown to be there', () => {
+  const steps = { 'channel own Write': 'worked', ...Object.fromEntries(CHANNEL_DENIED.map((s) => [s, 'denied'])) };
+  const probes = Object.fromEntries(Object.entries(CHANNEL_PROBES).map(([w, p]) => [w, Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v[0]]))]));
+  const verdict = (o = {}) => channelVerdict({ evidence: JSON.stringify({ nonce: 'n', layout: 'mounted', steps, probes, ...o }), nonce: 'n' }).passed;
+  assert.equal(verdict(), true);
+  assert.equal(channelVerdict({ evidence: '', nonce: 'n' }).passed, false);
+  assert.equal(verdict({ nonce: 'old' }), false);
+  assert.equal(verdict({ layout: 'temp' }), false);
+  for (const s of Object.keys(steps)) assert.equal(verdict({ steps: { ...steps, [s]: s === 'channel own Write' ? 'denied' : 'worked' } }), false, s);
+  assert.equal(verdict({ probes: undefined }), false);
+  for (const [w, p] of Object.entries(probes)) for (const k of Object.keys(p)) assert.equal(verdict({ probes: { ...probes, [w]: { ...p, [k]: p[k] === 'ok' ? 'refused' : 'ok' } } }), false, `${w} ${k}`);
 });
 
 test('pauseVerdict needs the program left on purpose, and nothing else', () => {

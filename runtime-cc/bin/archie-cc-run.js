@@ -10,6 +10,7 @@
 //                 [--tools-dir DIR]    this bot's outside tools, mounted by sandbox/mount-tools
 //                 [--tools-down a,b]   the ones of them that don't work now
 //                 [--tools-ask]        each call to one waits for the person's OK
+//                 [--channel-dir DIR]  other people can read the reply: work in this folder, without the bot's notes
 //                 [--local-folders]   plain folders instead of mounted disks (local dev only)
 import { parseArgs } from 'node:util';
 import { runClaudeCode } from '../src/index.js';
@@ -29,6 +30,7 @@ const { values } = parseArgs({
     'tools-dir': { type: 'string' },
     'tools-down': { type: 'string', default: '' },
     'tools-ask': { type: 'boolean', default: false },
+    'channel-dir': { type: 'string' },
     'local-folders': { type: 'boolean', default: false },
   },
 });
@@ -46,6 +48,7 @@ try {
     toolsDir: values['tools-dir'] ?? null,
     toolsDown: values['tools-down'].split(',').filter(Boolean),
     toolsAsk: values['tools-ask'],
+    channelDir: values['channel-dir'] ?? null,
     event: JSON.parse(values.event),
     runId: values['run-id'],
     resumeSessionId: values.resume ?? null,

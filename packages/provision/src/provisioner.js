@@ -15,9 +15,9 @@
 import { randomUUID } from 'node:crypto';
 import { createLocalLocks, saidNo, sending } from './locks.js';
 import { runClock, CAP_MS } from './clock.js';
-import { GUEST, RUN_USER, namesFor, assertId } from './names.js';
+import { CHANNEL_ROOT, GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, mountInput, networkWithTools, opensOnly, readMounts, toolsPath, unmountArgv } from './connections.js';
-import { IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_RELAY } from './image.js';
+import { IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_RELAY } from './image.js';
 import { copiesInstructions, GUEST_ASKS_CAP_MS, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet } from './guest.js';
 import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
@@ -556,6 +556,8 @@ export function createProvisioner({
     approved: !!approvedImageId && approvedImageId === imageId,
     /** An approvedOnly run may be given event.context: it runs on the approved image and no other. */
     takesContext: !!approvedImageId && !IMAGES_WITHOUT_CONTEXT.includes(approvedImageId),
+    /** And be kept from the bot's notes, files and profile (runBot's inChannel). */
+    closesNotes: !!approvedImageId && !IMAGES_WITHOUT_CHANNELS.includes(approvedImageId),
 
     /**
      * Create (or finish creating) the user's home and profile disks and sandbox. Safe to call again. A sandbox made
@@ -727,10 +729,11 @@ export function createProvisioner({
      * ready: called last before the start is sent, each time it is; if it throws, the bot isn't started and runBot rejects with that.
      * grants: for tools at the relay: mint(connectionId) gives this run's grant for one tool, or null; revoke() ends them all. It is called
      * however the run ends, before the lock is released.
+     * inChannel: others can read the answer. The bot then works without its notes, files and logs and without the profile, which are closed to it.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, runId = randomUUID(), resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
+    runBot: (userId, botId, { event, runId = randomUUID(), resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, inChannel = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
       locks.run(userId, (lease) => endingGrants(lease, botId, { grants, claim }, async (used) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
@@ -754,6 +757,7 @@ export function createProvisioner({
         const longest = waited ? CAP_MS : maxMs;
         const argv = [groupBin, 'start', handle, RUN_USER.name, runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
           '--event', JSON.stringify(event), '--max-ms', String(longest), '--run-id', runId];
+        if (inChannel) argv.push('--channel-dir', `${CHANNEL_ROOT}/${botId}`);
         if (resumeSessionId) argv.push('--resume', resumeSessionId);
         if (maxTurns) argv.push('--max-turns', String(maxTurns));
         if (claudeBin) argv.push('--claude', claudeBin);

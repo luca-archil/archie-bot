@@ -98,7 +98,10 @@ function perform(name, input) {
 const file = (title) => new RegExp(`<file path="[^"]*${title}[^"]*">\\n([\\s\\S]*?)\\n</file>`).exec(system)?.[1] ?? '';
 const agents = file('AGENTS\\.md');
 const me = /^# (.*)$/m.exec(agents)?.[1] ?? 'a bot without a name';
-const history = path.join(HOME, '.claude', 'projects', `${sessionId}.json`);
+// Kept by the folder it was made in, and found from any, as Claude Code does.
+const projects = path.join(HOME, '.claude', 'projects');
+const kept = (existsSync(projects) ? readdirSync(projects) : []).map((d) => path.join(projects, d, `${sessionId}.jsonl`)).find((f) => existsSync(f));
+const history = kept ?? path.join(projects, process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), `${sessionId}.jsonl`);
 if (flag('--resume') && !existsSync(history)) await fail(`No conversation found with session ID: ${sessionId}`);
 const before = json(history) ?? [];
 const said = /The user wrote:\n([\s\S]*)$/.exec(prompt)?.[1].split('\n\n(archie: you may react')[0].trim() ?? prompt; // the note about reactions is for the bot to read, not part of what was said
