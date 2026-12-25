@@ -77,7 +77,7 @@ export function manageOwnApps({ db, vault, surfaces, route, log, allowed = () =>
   async function hearGuest(row, m) {
     if (!m.guest || m.private || !m.text) return;
     // react says where it was heard: that is how a thread is told from a message, so an answer never leaves a thread that is gone.
-    const to = { surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, via: m.via, react: m.react, ...(m.answered ? { answered: m.answered } : {}) };
+    const to = { surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, via: m.via, react: m.react, ...(m.follows ? { follows: true } : {}), ...(m.answered ? { answered: m.answered } : {}) };
     await db.query('SELECT discord_guest_admit($1, $2, $3, $4, $5, $6, $7)', [row.bot_id, row.version, m.guest.rev, m.dedupeKey, m.externalUserId, JSON.stringify(to), m.text.slice(0, GUEST_LIMITS.text)]);
   }
   /** People are talking, and the owner lets this bot join in: the database says whether it may take a look there (packages/db/src/joins.js), and the worker does. */
