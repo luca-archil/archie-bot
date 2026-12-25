@@ -144,6 +144,11 @@ form .row, #key-form button { margin-top: 24px; }
 .panel h3 { font-size: 21px; line-height: 1.2; }
 .state { flex: none; border: 2.5px solid var(--ink); border-radius: 99px; padding: 2px 13px; font-size: 15px; font-weight: 700; }
 .state.on { background: var(--ink); color: var(--on-ink); }
+#bot-parts .may { list-style: none; padding: 0; margin: 16px 0 0; }
+#bot-parts .may li { display: grid; grid-template-columns: 1fr auto; column-gap: 20px; border-top: 1.5px solid var(--ink); padding: 12px 0 6px; }
+#bot-parts .may .panel-head { grid-column: 1 / -1; margin-bottom: 2px; }
+#bot-parts .may .job { padding-bottom: 6px; }
+#bot-parts .may .change { align-self: start; min-height: 44px; margin-top: -8px; padding: 0 2px; border: 0; background: none; color: inherit; font-size: 16px; text-decoration: underline; text-underline-offset: 3px; }
 .panel .job { white-space: pre-line; overflow-wrap: anywhere; max-width: 38em; }
 .panel .job + .job { margin-top: 10px; }
 .panel .small { margin: 14px 10px 0 0; }

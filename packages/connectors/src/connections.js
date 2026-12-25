@@ -150,13 +150,14 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** The well-known tools that can be connected here. */
     presets: () => PRESETS.filter((p) => !offHere(new URL(p.url).hostname)),
 
-    /** For the page and for /archie: no key, no vault entry. */
+    /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use it while tools go through the relay (as in forSandbox). */
     async list(userId) {
       const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status,
           coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id), '[]') AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
       return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots,
-        state: r.status !== 'revoked' && offHere(r.host) ? 'off' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status] }));
+        state: r.status !== 'revoked' && offHere(r.host) ? 'off' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
+        ...(relay && !(relay.url && (relay.hosts ?? RELAY_HOSTS).includes(r.host)) && { off: true }) }));
     },
 
     /**
