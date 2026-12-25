@@ -8,11 +8,13 @@ const EVERY_MS = 5000;
 const AT_ONCE = 20;
 /** Held for longer than a send with its waits takes. After one that surely wasn't posted, the wait before the next try. */
 const HELD = "now() + interval '10 minutes'";
-/** What can't be sent for this long is dropped: the app is gone or something is switched off, and nobody expects it any more. */
+/** What can't be sent for this long is dropped: the app doesn't work, and nobody expects it any more. */
 const LATE = "interval '1 day'";
+/** The app it was asked through, unreplaced, and others let in without a break since. That over, it is dropped, so on again doesn't bring it back. */
+const app = (service, on = '') => `EXISTS (SELECT 1 FROM bot_${service}_apps a WHERE a.bot_id = r.bot_id AND '${service}:' || a.app_id = r.reply_to->>'via' AND a.version = r.gen AND a.guests_rev = r.guests_rev AND a.guests${on})`;
+const SAME = `(${app('discord')} OR ${app('slack', ' AND a.channels')})`;
 const MAY = `r.due_at > now() - ${LATE} AND EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL WHERE b.id = r.bot_id AND b.deleted_at IS NULL AND b.guest_reminders)
-  AND (EXISTS (SELECT 1 FROM bot_discord_apps a WHERE a.bot_id = r.bot_id AND 'discord:' || a.app_id = r.reply_to->>'via' AND a.version = r.gen AND a.status = 'ok' AND a.guests)
-    OR EXISTS (SELECT 1 FROM bot_slack_apps a WHERE a.bot_id = r.bot_id AND 'slack:' || a.app_id = r.reply_to->>'via' AND a.version = r.gen AND a.status = 'ok' AND a.channels AND a.guests))`;
+  AND (${app('discord', " AND a.status = 'ok'")} OR ${app('slack', " AND a.channels AND a.status = 'ok'")})`;
 
 /** @type {import('@archie/core').CreateStep} */
 export default function createGuestRemindersStep({ db, surfaceOf, log, allowed }) {
@@ -55,7 +57,7 @@ export default function createGuestRemindersStep({ db, surfaceOf, log, allowed }
       at = Date.now() + EVERY_MS;
       busy = (async () => {
         await rows(`DELETE FROM guest_reminders r WHERE (r.lease_until IS NULL OR r.lease_until < now())
-          AND (r.sent OR r.due_at < now() - ${LATE} OR EXISTS (SELECT 1 FROM bots b WHERE b.id = r.bot_id AND b.deleted_at IS NOT NULL))`);
+          AND (r.sent OR r.due_at < now() - ${LATE} OR NOT ${SAME} OR EXISTS (SELECT 1 FROM bots b WHERE b.id = r.bot_id AND b.deleted_at IS NOT NULL))`);
         for (let n = 0, r; n < AT_ONCE && (r = await next()); n++) await send(r);
       })().catch((err) => log('reminders for others failed', dbError(err))).finally(() => { busy = null; });
     },

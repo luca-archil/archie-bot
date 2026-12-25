@@ -20,6 +20,7 @@ CREATE TABLE guest_reminders (
   user_id     uuid NOT NULL,
   bot_id      uuid NOT NULL,
   gen         integer NOT NULL,
+  guests_rev  integer NOT NULL,       -- as in the message: letting others in again doesn't bring it back
   message_id  uuid NOT NULL UNIQUE,   -- one message asks for one
   guest       text NOT NULL,
   reply_to    jsonb NOT NULL,
@@ -33,6 +34,16 @@ CREATE TABLE guest_reminders (
 );
 CREATE INDEX guest_reminders_bot_idx ON guest_reminders (bot_id, guest);
 CREATE INDEX guest_reminders_due_idx ON guest_reminders (due_at);
+
+-- Switched off, and what was waiting is gone, so on again starts with none.
+CREATE FUNCTION guest_reminders_off() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
+BEGIN
+  EXECUTE format('DELETE FROM %I.guest_reminders WHERE bot_id = $1', TG_TABLE_SCHEMA) USING NEW.id;
+  RETURN NULL;
+END
+$f$;
+REVOKE ALL ON FUNCTION guest_reminders_off() FROM PUBLIC;
+CREATE TRIGGER guest_reminders_off AFTER UPDATE OF guest_reminders ON bots FOR EACH ROW WHEN (OLD.guest_reminders AND NOT NEW.guest_reminders) EXECUTE FUNCTION guest_reminders_off();
 
 -- The one way to a new one: from a message of somebody else's that is being answered right now, for the person who wrote it, where they wrote it.
 -- 'set', 'past', 'far' (over a year), 'yours_full', 'bot_full', or null: no such message, or the owner doesn't let others, through the installation it
@@ -54,7 +65,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('guest_reminders:' || g.bot_id::text, 0));
   IF (SELECT count(*) FROM guest_reminders r WHERE r.bot_id = g.bot_id AND r.guest = g.guest AND NOT r.sent) >= ${REMINDER_LIMITS.perPerson} THEN RETURN 'yours_full'; END IF;
   IF (SELECT count(*) FROM guest_reminders r WHERE r.bot_id = g.bot_id AND NOT r.sent) >= ${REMINDER_LIMITS.perBot} THEN RETURN 'bot_full'; END IF;
-  INSERT INTO guest_reminders (user_id, bot_id, gen, message_id, guest, reply_to, words, due_at) VALUES (g.user_id, g.bot_id, g.gen, p_message, g.guest, g.place, p_words, p_due);
+  INSERT INTO guest_reminders (user_id, bot_id, gen, guests_rev, message_id, guest, reply_to, words, due_at) VALUES (g.user_id, g.bot_id, g.gen, g.guests_rev, p_message, g.guest, g.place, p_words, p_due);
   UPDATE guest_messages SET reminded = true WHERE id = p_message;
   RETURN 'set';
 END

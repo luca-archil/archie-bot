@@ -105,10 +105,16 @@ test('the gateway has no way to them, the page sees and cancels them, and neithe
   await assert.rejects(asService(db, 'gateway').query('SELECT 1 FROM guest_reminders'), denied);
   for (const by of ['gateway', 'web']) await assert.rejects(w.ask({ by }), denied, by);
   for (const by of ['web', 'worker']) {
-    await assert.rejects(asService(db, by).query("INSERT INTO guest_reminders (user_id, bot_id, gen, message_id, guest, reply_to, words, due_at) VALUES ($1, $2, 1, $3, 'g', '{}', 'x', now())", [w.userId, w.botId, randomUUID()]), denied, by);
+    await assert.rejects(asService(db, by).query("INSERT INTO guest_reminders (user_id, bot_id, gen, guests_rev, message_id, guest, reply_to, words, due_at) VALUES ($1, $2, 1, 0, $3, 'g', '{}', 'x', now())", [w.userId, w.botId, randomUUID()]), denied, by);
   }
   await assert.rejects(asService(db, 'web').query("UPDATE guest_reminders SET words = 'y'"), denied);
   assert.equal((await asService(db, 'web').query('DELETE FROM guest_reminders WHERE bot_id = $1 RETURNING words', [w.botId])).rows[0].words, 'send the report');
+  await w.ask();
+  await asService(db, 'web').query('UPDATE bots SET guest_reminders = true WHERE id = $1', [w.botId]);
+  assert.equal((await w.kept()).length, 1);
+  await asService(db, 'web').query('UPDATE bots SET guest_reminders = false WHERE id = $1', [w.botId]);
+  assert.equal((await w.kept()).length, 0, 'switched off by the page: none waits any more');
+  await db.query('UPDATE bots SET guest_reminders = true WHERE id = $1', [w.botId]);
   await w.ask();
   await db.query('DELETE FROM bots WHERE id = $1', [w.botId]);
   assert.equal((await w.kept()).length, 0, 'they go with the bot');
