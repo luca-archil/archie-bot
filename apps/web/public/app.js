@@ -28,7 +28,7 @@ const PROBLEMS = {
   bad_name: 'That name can’t be used. A bot name is lowercase letters, numbers and dashes. A shown name is plain letters, numbers and spaces, not starting with archie, and not like another of your bots’ names.',
   bad_job: 'Describe the job in up to 4,000 characters.',
   too_long: 'One of the texts is too long: a name is up to 40 characters, a greeting 500, and a personality or job 4,000.',
-  bad_value: 'One of the texts can’t be used. The job can’t be empty and a greeting is one line. Emoji made of several, like 👩‍💻, and invisible characters from copied text don’t work: take those out.',
+  bad_value: 'One of the texts can’t be used. The job can’t be empty and a greeting is one line. Some emoji, like 👩‍💻, and invisible characters from copied text don’t work: take those out.',
   too_many_uploads: 'That’s a lot of pictures. Try again in a few minutes.',
   bad_image: 'That isn’t a picture archie can use. Send a PNG or JPEG, at most 1 MB.',
   image_too_big: 'That picture is too big: at most 1 MB, and not larger than about 4000 by 4000 pixels.',
