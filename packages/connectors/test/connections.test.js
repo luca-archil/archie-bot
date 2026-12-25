@@ -542,3 +542,24 @@ test('GitHub written another way is GitHub all the same, or no address: without 
   }
   assert.deepEqual(read, [], 'its key was never read');
 });
+
+test('Notion works only at the relay: without it, it can\'t be connected, and one connected before gets no key into a sandbox', async (t) => {
+  const w = await setup(t);
+  const vault = { get: async () => { throw new Error('a key was read'); }, set: async (k, v, { allowed }) => allowed(), delete: async () => {} };
+  const at = (relay) => createConnections({ db: w.db, vault, open: async () => true, relay, fetch: async () => { throw new Error('something was sent'); } });
+  const [on, ...without] = [{ url: 'https://archie.test/relay/v1' }, null, { url: null }].map(at);
+  const { name, url } = on.presets().find((p) => p.name === 'notion');
+  for (const c of without) {
+    assert.ok(!c.presets().some((p) => p.name === 'notion'));
+    await assert.rejects(c.add(w.sam.id, { name, url }, back), { code: 'not_yet' });
+  }
+  await w.db.query(`INSERT INTO connections (user_id, name, provider, url, host, auth, secret_ref, status) VALUES ($1, $2, 'mcp:notion', $3, 'mcp.notion.com', 'sign_in', 'x', 'active')`, [w.sam.id, name, url]);
+  assert.deepEqual((await on.forSandbox(w.sam.id)).bots, {}, 'for no bot until the owner turns it on');
+  await on.allow(w.sam.id, name, 'scout', true);
+  assert.deepEqual(Object.values((await on.forSandbox(w.sam.id)).bots).flat().map((x) => [x.name, x.url]), [[name, 'https://archie.test/relay/v1']]);
+  for (const c of without) {
+    const got = await c.forSandbox(w.sam.id);
+    assert.deepEqual([got.rules, got.bots, Object.values(got.failed)], [[], {}, [[name]]]);
+    assert.equal((await c.list(w.sam.id))[0].state, 'off');
+  }
+});
