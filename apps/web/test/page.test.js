@@ -1226,3 +1226,10 @@ test('what a bot remembers leaves the page, and stays off it when still on its w
     }
   }
 });
+
+test('where a key can end up is in sight above Connect, not folded away', async () => {
+  const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+  const form = html.slice(html.indexOf('id="tool-form"'), html.indexOf('<button>Connect</button>'));
+  const inSight = form.replace(/<details[^]*?<\/details>/g, '');
+  for (const text of [/may get your key or sign-in/, /added to everything any of your bots sends to that exact site/, /could send it back to them/, /can try to steer them/]) assert.match(inSight, text);
+});
