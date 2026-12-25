@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile, readFile, readdir, symlink } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { AGENTS_MAX_BYTES, JOB_MAX, PERSONA_LIMITS, renderAgents } from '@archie/core';
 import { runBot, createScriptedProvider, REPLIES } from '@archie/runtime';
 import { PROMPT_FILE_BYTES } from '../src/prompt.js';
 import { say, call, calls } from '../src/providers/scripted.js';
@@ -34,15 +35,26 @@ test('prompt files reached through links are not loaded, and outside data never 
 });
 
 test('prompt files are size-capped and special files do not block', async () => {
-  const { botDir } = await makeDisks({ agents: 'A'.repeat(PROMPT_FILE_BYTES * 5) });
+  const { botDir } = await makeDisks({ agents: 'A'.repeat(AGENTS_MAX_BYTES * 5) });
   await mkdir(path.join(botDir, 'memory'));
   execFileSync('mkfifo', [path.join(botDir, 'memory', 'index.md')]);
   const provider = createScriptedProvider([say('hi')]);
   await runBot({ allowSharedFilesystem: true, botDir, provider, event: { kind: 'message', text: 'x' } });
   const { system } = provider.calls[0];
-  assert.match(system, new RegExp(`A{${PROMPT_FILE_BYTES}}\\n\\[\\.\\.\\. cut at ${PROMPT_FILE_BYTES} bytes`));
-  assert.ok(system.length < PROMPT_FILE_BYTES * 2);
+  assert.match(system, new RegExp(`A{${AGENTS_MAX_BYTES}}\\n\\[\\.\\.\\. cut at ${AGENTS_MAX_BYTES} bytes`));
+  assert.ok(system.length < AGENTS_MAX_BYTES + PROMPT_FILE_BYTES);
   assert.match(system, /memory\/index\.md">\n\(not loaded: "index\.md" is not a regular file\)/);
+});
+
+test('the longest personality and job that can be saved are told whole, in any script', async () => {
+  for (const fill of ['語', '😀', 'я\n', '語\n']) {
+    const long = (n) => fill.repeat(n).slice(0, n - 2).trim() + '終';
+    const agents = renderAgents({ name: 'x', displayName: '語'.repeat(PERSONA_LIMITS.displayName), personality: long(PERSONA_LIMITS.personality), greeting: '語'.repeat(PERSONA_LIMITS.greeting), job: long(JOB_MAX) });
+    const { botDir } = await makeDisks({ agents });
+    const provider = createScriptedProvider([say('hi')]);
+    await runBot({ allowSharedFilesystem: true, botDir, provider, event: { kind: 'message', text: 'x' } });
+    assert.ok(provider.calls[0].system.includes(agents.trim()), `${JSON.stringify(fill)}, ${Buffer.byteLength(agents)} bytes`);
+  }
 });
 
 test('run logs cannot be redirected through a links: runs/ as a link fails the run before anything is written', async () => {

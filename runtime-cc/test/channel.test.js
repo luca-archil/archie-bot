@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { mkdir, readdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
+import { JOB_MAX, PERSONA_LIMITS, renderAgents } from '@archie/core';
 import { makeEnv, readJson, runFixture } from './helpers.js';
 
 async function world(t) {
@@ -21,6 +22,19 @@ async function world(t) {
   };
   return { env, channelDir, run };
 }
+
+test('the longest personality and job that can be saved are told whole, also beside long notes and in a script of 3 bytes a letter', async (t) => {
+  const { env, run } = await world(t);
+  const agents = renderAgents({ name: 'x', displayName: '語'.repeat(PERSONA_LIMITS.displayName), personality: '語'.repeat(PERSONA_LIMITS.personality), greeting: '語'.repeat(PERSONA_LIMITS.greeting), job: `${'語'.repeat(JOB_MAX - 1)}終` });
+  await writeFile(path.join(env.botDir, 'AGENTS.md'), agents);
+  for (const file of [path.join(env.botDir, 'memory', 'index.md'), path.join(env.userDir, 'profile', 'index.md')]) await writeFile(file, '語'.repeat(20_000));
+  for (const o of [{}, { channelDir: null }]) {
+    const { result, prompt } = await run(o);
+    assert.equal(result.status, 'succeeded');
+    assert.ok(prompt.includes(agents.trim()));
+    assert.equal(prompt.split('[... cut at 20000 bytes').length - 1, o.channelDir === null ? 2 : 0, 'the notes and the profile keep their limit');
+  }
+});
 
 test('in a channel the bot knows its job, and none of its notes, files, logs and profile are given or open to it', async (t) => {
   const { env, channelDir, run } = await world(t);

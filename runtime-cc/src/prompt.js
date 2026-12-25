@@ -1,6 +1,8 @@
 // What a Claude Code run is told on top of Claude Code's own system prompt (--append-system-prompt):
 // archie's rules, the bot's AGENTS.md, its memory index and the user's profile index. Files are read
-// through the step-2 scope: no links followed, regular files only, at most PROMPT_FILE_BYTES each.
+// through the step-2 scope: no links followed, regular files only, at most PROMPT_FILE_BYTES each,
+// or for AGENTS.md as much as the user can save.
+import { AGENTS_MAX_BYTES } from '@archie/core';
 import { BOT_ROOT, USER_ROOT, ScopeError } from '@archie/runtime';
 import { aboutFiles } from './files.js';
 
@@ -50,7 +52,7 @@ The current folder, ${folder}, is empty and only for this run: nothing in it is 
  */
 export async function buildAppendedPrompt(scope, dirs) {
   const parts = [rules(dirs)];
-  const agents = await readCapped(scope, `${BOT_ROOT}/AGENTS.md`);
+  const agents = await readCapped(scope, `${BOT_ROOT}/AGENTS.md`, AGENTS_MAX_BYTES);
   parts.push(section('AGENTS.md (your job)', agents ?? '(missing: ask the user what this bot is for)'));
   if (dirs.channel) return parts.join('\n\n');
   const memory = await readCapped(scope, `${BOT_ROOT}/memory/index.md`);
@@ -66,7 +68,7 @@ function section(title, body) {
   return `<file path="${title}">\n${body.trim()}\n</file>`;
 }
 
-async function readCapped(scope, vpath) {
+async function readCapped(scope, vpath, max = PROMPT_FILE_BYTES) {
   let handle;
   try {
     handle = await scope.openFile(vpath);
@@ -76,13 +78,13 @@ async function readCapped(scope, vpath) {
     throw err;
   }
   try {
-    const buf = Buffer.alloc(PROMPT_FILE_BYTES + 1);
+    const buf = Buffer.alloc(max + 1);
     const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-    const cut = bytesRead > PROMPT_FILE_BYTES;
-    let end = Math.min(bytesRead, PROMPT_FILE_BYTES);
+    const cut = bytesRead > max;
+    let end = Math.min(bytesRead, max);
     if (cut) while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1; // don't split a UTF-8 character
     const text = buf.subarray(0, end).toString('utf8');
-    return cut ? `${text}\n[... cut at ${PROMPT_FILE_BYTES} bytes; read the file for the rest]` : text;
+    return cut ? `${text}\n[... cut at ${max} bytes; read the file for the rest]` : text;
   } finally {
     await handle.close();
   }
