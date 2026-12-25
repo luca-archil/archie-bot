@@ -397,6 +397,7 @@ test('the authenticated deletion route stops an active worker run and the identi
       approved: true, abandoned: async () => [],
       settle: async () => interrupted.promise,
       async deleteUser(user, { claim }) { await claim(); removed.push(user); },
+      async writeAgents(_user, _bot, render) { await render(); },
       async runBot(_user, _bot, { signal }) {
         started.resolve();
         if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
@@ -614,6 +615,7 @@ test('a second worker sees the quota while the first worker is still sending its
   } } };
   const options = { db: f.db, surfaces, allowed: () => true, origin: 'https://archie.example', slots: 1, pollMs: 10, leaseMs: 1000,
     provisioner: { approved: true, abandoned: async () => [],
+      async writeAgents(_user, _bot, render) { await render(); },
       async runBot(_user, _bot, run) {
         launched.push(run.runId);
         return run.runId === first.id
