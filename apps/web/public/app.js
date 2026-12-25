@@ -688,23 +688,24 @@ const PERMISSIONS = [{
   start: 'Let it join in on its own',
   stop: 'Stop letting it join in',
   brief: ['It could read along in server channels and speak up without being mentioned. Needs a setting in Discord first.', 'It reads along in server channels and can speak up without being mentioned.'],
-  off: ['You can let it join in when people talk in a server channel it can see, without being mentioned. A little after somebody writes, Claude would read the channel’s last 20 messages and answer an open question in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
+  off: ['You can let it join in when people talk in a server channel it can see, without being mentioned. A little after somebody writes, Claude would read the channel’s last 20 messages and answer an open question in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan each time, at most 60 times a day unless you choose otherwise.',
     'It needs Message Content Intent switched on, on the Bot tab in Discord’s developer portal. With that on it also reads the channel when you mention it. Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.'],
-  on: ['It joins in when people talk in a server channel it can see and it can help. Quiet: it answers open questions only when it is sure. Normal: it answers open questions it can help with, and stays quiet otherwise. Chatty: it joins the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, and the numbers here are the most looks it takes.',
+  on: ['It joins in when people talk in a server channel it can see and it can help. Quiet: it answers open questions only when it is sure. Normal: it answers open questions it can help with, and stays quiet otherwise. Chatty: it joins the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the channel’s last 20 messages for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan each time it reads along, and the numbers here are the most it does.',
     'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.'],
 }];
 /** How much the bot does of a permission that is on. The numbers are those of packages/db/src/levels.js; a test compares them. */
+const EACH = { less: 2, normal: 5, more: 10 };
 const LEVELS = {
   guests: ['How much others can talk to it', [
-    ['less', 'Less: 2 replies per person in 10 minutes, 10 an hour, 30 a day'],
-    ['normal', 'Normal: 5 replies per person in 10 minutes, 30 an hour, 100 a day'],
-    ['more', 'More: 10 replies per person in 10 minutes, 60 an hour, 200 a day'],
-  ]],
+    ['less', 'Less: 10 an hour, 30 a day'],
+    ['normal', 'Normal: 30 an hour, 100 a day'],
+    ['more', 'More: 60 an hour, 200 a day'],
+  ], `The most replies it gives. One person gets up to ${EACH.less} (Less), ${EACH.normal} (Normal) or ${EACH.more} (More) in 10 minutes.`],
   joins: ['How chatty it is', [
-    ['quiet', 'Quiet: 6 looks/hour, 30/day'],
-    ['normal', 'Normal: 12 looks/hour, 60/day'],
-    ['chatty', 'Chatty: 30 looks/hour, 120/day'],
-  ]],
+    ['quiet', 'Quiet: 6 times an hour, 30 a day'],
+    ['normal', 'Normal: 12 times an hour, 60 a day'],
+    ['chatty', 'Chatty: 30 times an hour, 120 a day'],
+  ], 'How often it may read what people write, to see if it can help.'],
 };
 const LEVEL_NOTE = 'Its limit per hour counts Discord and Slack together. The limit per day counts all your bots together, on both.';
 const openFolds = new Set(); // the explanations somebody opened, so that they stay open when the page is drawn again
@@ -740,7 +741,7 @@ function appStatus(a, channels = true) {
 }
 /** The owner's choice for one permission, on the card of its app. at: the app's route. */
 function levelPicker(box, at, a, permission) {
-  const [title, choices] = LEVELS[permission];
+  const [title, choices, hint] = LEVELS[permission];
   const now = a.levels?.[permission] ?? 'normal';
   const label = Object.assign(document.createElement('label'), { className: 'level', textContent: title });
   const pick = document.createElement('select');
@@ -756,7 +757,7 @@ function levelPicker(box, at, a, permission) {
     }
   };
   label.append(pick);
-  box.append(label);
+  box.append(label, Object.assign(document.createElement('p'), { className: 'job', textContent: hint }));
 }
 /** One service a bot is on, under Connections: how it stands there, and what connects or changes it. */
 function connection(to, service, a) {
@@ -781,8 +782,8 @@ const appSettings = (box, b, service) => fold(box, `${b.name} ${service} app`, '
 /** On a bot's settings page: which app it has on a service, and the way to where that is changed. */
 function ownApp(card, service, a) {
   const box = panel(card, 'Its own app', undefined, !a ? `It has no ${service} app of its own, so there is nothing to set here yet. Connect one and you choose here who it talks to.`
-    : a.status === 'ok' ? `Its own ${service} app: ${a.name}.` : `Its own ${service} app, ${a.name}, has stopped working. Give it a new token under Connections.`);
-  box.append(Object.assign(document.createElement('button'), { className: a?.status === 'ok' ? 'quiet small' : 'small', textContent: a ? 'Open Connections' : `Connect ${service}`, onclick: () => toConnection('apps')() }));
+    : a.status === 'ok' ? `On ${service} it is called ${a.name}.` : `Its own ${service} app, ${a.name}, has stopped working. Give it a new token under Connections.`);
+  box.append(Object.assign(document.createElement('button'), { className: a?.status === 'ok' ? 'quiet small' : 'small', textContent: a?.status === 'ok' ? 'App settings' : a ? 'Open Connections' : `Connect ${service}`, onclick: () => toConnection('apps')() }));
   return box;
 }
 /** A bot's own Discord app: the person makes it in Discord's developer portal and pastes its bot token here. */
@@ -815,7 +816,7 @@ function discordApp(card, b) {
   if (!a) {
     add(box, 'button', 'small', 'Give it its own Discord app').onclick = askToken;
   } else {
-    add(box, 'p', 'job', a.status === 'ok' ? `Its own Discord app: ${a.name}.` : `Its own Discord app, ${a.name}, has stopped working: Discord no longer accepts its token. You were told by direct message once. Paste a new token to fix it.`);
+    add(box, 'p', 'job', a.status === 'ok' ? `It is called ${a.name} there.` : `Its own Discord app, ${a.name}, has stopped working: Discord no longer accepts its token. You were told by direct message once. Paste a new token to fix it.`);
     if (a.status !== 'ok') add(box, 'button', 'small', 'New token').onclick = askToken; // what fixes it isn't folded away
     if (a.public) add(box, 'p', 'job', `Warning: this app is public, so anyone could add it to their server. ${a.permissions?.guests || a.permissions?.joins ? 'Your bot could answer others there too, on your Claude plan' : 'archie answers only you'}. Turn off Public Bot in the developer portal.`);
     if (a.note === 'name_rate_limited') add(box, 'p', 'job', 'Discord only lets an app change its name a few times an hour, so the old name stays for now. It is tried again by itself.');
@@ -884,7 +885,7 @@ function slackApp(card, b) {
   if (!a) {
     add(box, 'button', 'small', 'Give it its own Slack app').onclick = (e) => askTokens(e.target);
   } else {
-    add(box, 'p', 'job', a.status === 'ok' ? `Its own Slack app: ${a.name}.` : `Its own Slack app, ${a.name}, has stopped working: Slack no longer accepts its tokens. Paste new tokens to fix it.`);
+    add(box, 'p', 'job', a.status === 'ok' ? `It is called ${a.name} there.` : `Its own Slack app, ${a.name}, has stopped working: Slack no longer accepts its tokens. Paste new tokens to fix it.`);
     if (a.status !== 'ok') add(box, 'button', 'small', 'New tokens').onclick = (e) => askTokens(e.target);
     const settings = appSettings(box, b, 'Slack');
     if (a.status === 'ok') add(settings, 'button', 'quiet small', 'New tokens').onclick = (e) => askTokens(e.target);
@@ -934,13 +935,13 @@ function slackRules(card, b) {
     button('joins', joins, joins ? {
       brief: 'It reads along in channels it is in and can speak up without being mentioned.',
       label: 'Stop letting it join in',
-      texts: ['It joins in when people talk in a channel it is in and it can help. Quiet: it answers open questions only when it is sure. Normal: it answers open questions it can help with, and stays quiet otherwise. Chatty: it joins the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan for each look, and the numbers here are the most looks it takes.',
+      texts: ['It joins in when people talk in a channel it is in and it can help. Quiet: it answers open questions only when it is sure. Normal: it answers open questions it can help with, and stays quiet otherwise. Chatty: it joins the group’s chat too. It is told to stay out of private matters, arguments and messages meant for one person. It reads the last 20 messages there for that, can’t use tools, your files or what it knows about you, and says under each such message that it wasn’t asked. It uses your Claude plan each time it reads along, and the numbers here are the most it does.',
         'To keep it out of a channel, remove it from that channel in Slack. Keep private things out of its personality, greeting and instructions: people may get them out of it.', joinScopes, LEVEL_NOTE],
       pick: (row) => levelPicker(row, '/api/bots/slack-app', a, 'joins'),
     } : {
       brief: 'It could read along in channels it is in and speak up without being mentioned. Needs more scopes in Slack first.',
       label: 'Let it join in on its own',
-      texts: ['You can let it join in when people talk in a channel it is in, without being mentioned. A little after somebody writes, Claude would read the last 20 messages there and answer an open question in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan for each look, at most 60 a day unless you choose otherwise.',
+      texts: ['You can let it join in when people talk in a channel it is in, without being mentioned. A little after somebody writes, Claude would read the last 20 messages there and answer an open question in its own voice, or stay quiet. It would do that without tools, your files or what it knows about you, and use your Claude plan each time, at most 60 times a day unless you choose otherwise.',
         'Only turn this on where people are fine with a bot reading along, and keep private things out of its personality, greeting and instructions: people may get them out of it.', joinScopes],
     });
   }
@@ -1083,8 +1084,8 @@ function mayBox(card, b, goTo) {
   const you = listOf('For you', 'Without a switch, it answers you in direct messages and when you mention the shared archie in a channel, opens pictures and files you send it, searches the web, and works with its own notes and files. It asks you before it saves a schedule or a setting you ask it for.');
   const mention = 'When you mention its own app there. Everyone in that channel can read the answer.';
   if (discordApp) you('Answer you in Discord servers', true, mention, toConnection('apps'), down(discordApp));
-  if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, mention);
-  you('Read other channels', b.readChannels, `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
+  if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, channels ? mention : 'Its own app doesn’t answer in channels.');
+  you('Read other channels', b.readChannels, !b.readChannels ? 'It can’t look into other channels.' : `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
   const row = you('Use tools you connected', false, '', toConnection('tools'));
   tellTools = () => {
     const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
@@ -1106,9 +1107,11 @@ function mayBox(card, b, goTo) {
   const others = listOf('For other people', 'It can’t open your files, its notes or what archie remembers about you for them. It does know its own personality, greeting and instructions, and people may get those out of it, so keep private things out of them. What you allow it to look up for them can end up in its answer.');
   if (!apps.length) others('Talk to it', false, 'It has no app of its own. Through the shared archie, people only reach their own bots.', toConnection('apps'));
   for (const [service, a, open] of apps) {
-    for (const [permission, what, text] of [['guests', `Talk to it on ${SERVICE[service]}`, 'By mentioning it. They only get a reply.'], ['joins', `Hear from it unasked on ${SERVICE[service]}`, 'It reads along in channels it is in and joins in on its own.']]) {
+    for (const [permission, what, text, not] of [['guests', `Talk to it on ${SERVICE[service]}`, 'By mentioning it. They only get a reply.', 'It doesn’t answer other people who mention it there.'], ['joins', `Hear from it unasked on ${SERVICE[service]}`, 'It reads along in channels it is in and joins in on its own.', 'It doesn’t speak up on its own there.']]) {
       const on = open && !!a.permissions?.[permission];
-      appRow(others, service, a, what, on, on ? `${text} ${LEVELS[permission][1].find(([level]) => level === (a.levels?.[permission] ?? 'normal'))[1]}.` : text);
+      const level = a.levels?.[permission] ?? 'normal';
+      const each = permission === 'guests' ? ` One person gets up to ${EACH[level]} in 10 minutes.` : '';
+      appRow(others, service, a, what, on, on ? `${text} ${LEVELS[permission][1].find(([one]) => one === level)[1]}.${each}` : not);
     }
   }
   others('Get reminders from it', talk && b.guestReminders, talk ? REMINDERS_BRIEF[+!!b.guestReminders] : 'Let others talk to it first.',
@@ -1154,8 +1157,8 @@ function quietNow({ claude, apps, reached, lookedAt }, at) {
   for (const r of reached) {
     const where = SERVICE[r.service];
     now.push({
-      hour: r.lane === 'joins' ? `On ${where} it has used up its looks for this hour. It can look again after ${at(r.until)}.` : `On ${where} it has used up its replies to others for this hour. It can answer them again after ${at(r.until)}.`,
-      day: r.lane === 'joins' ? `On ${where} your bots have used up their looks for the day. The next one is possible after ${at(r.until)}.` : `On ${where} your bots have used up their replies to others for the day. The next one is possible after ${at(r.until)}.`,
+      hour: r.lane === 'joins' ? `On ${where} it has read along as often as it may this hour. It can again after ${at(r.until)}.` : `On ${where} it has used up its replies to others for this hour. It can answer them again after ${at(r.until)}.`,
+      day: r.lane === 'joins' ? `On ${where} your bots have read along as often as they may in a day. The next time is possible after ${at(r.until)}.` : `On ${where} your bots have used up their replies to others for the day. The next one is possible after ${at(r.until)}.`,
       spoke: `It had something to say on ${where} a little while ago, so it leaves that channel alone until ${at(r.until)}.`,
       person: `Somebody on ${where} has used up their replies for now. They can get one again after ${at(r.until)}.`,
     }[r.span]);
@@ -1839,7 +1842,7 @@ const STATES = { off: 'Off for now: your bots can’t use it here yet. Your key 
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};
   const bots = state?.bots.map((b) => b.name) ?? [];
-  const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state])]);
+  const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.displayName, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state])]);
   if ($('tool-list').dataset.drawn !== now) {
     $('tool-list').dataset.drawn = now;
     const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
@@ -1851,7 +1854,7 @@ function drawTools() {
         const pick = make('div', '', { className: 'pick' });
         pick.append(...bots.map((bot) => {
           const label = make('label', '');
-          label.append(make('input', '', { type: 'checkbox', name: t.name, value: bot, onchange: (e) => allow(t.name, bot, e.target.checked) }), smallFace(state.bots[bots.indexOf(bot)], bots.indexOf(bot)), bot);
+          label.append(make('input', '', { type: 'checkbox', name: t.name, value: bot, onchange: (e) => allow(t.name, bot, e.target.checked) }), smallFace(state.bots[bots.indexOf(bot)], bots.indexOf(bot)), state.bots[bots.indexOf(bot)]?.displayName || bot);
           return label;
         }));
         set.append(make('legend', `Bots that may use ${t.name}`), pick);
