@@ -1560,8 +1560,9 @@ test('in a channel, files others sent are given as background, after the asker\'
 });
 
 test('a file that is gone by the time Claude would start is not given: in a channel nothing that was read there is, and a platform that doesn\'t say counts as gone', async (t) => {
-  for (const [what, inChannel] of [['deleted', false], ['deleted', true], ['no answer', true]]) {
-    const w = await start(t);
+  // Each on its own, so its worker has stopped before the next one's message is there to take.
+  for (const [what, inChannel] of [['deleted', false], ['deleted', true], ['no answer', true]]) await t.test(`${what}, ${inChannel ? 'in a channel' : 'in a direct message'}`, async (tt) => {
+    const w = await start(tt);
     const { who } = await w.person('notes');
     await w.work();
     const [theirs, mine] = [w.fake.file('theirs.png', Buffer.from('THEIRS')), w.fake.file('mine.png', Buffer.from('MINE'))];
@@ -1581,7 +1582,7 @@ test('a file that is gone by the time Claude would start is not given: in a chan
     assert.equal(w.runs.length, 1, 'Claude was not started with it');
     assert.deepEqual(w.runs[0].files.map((f) => [f.name, f.bytes ?? f.why]), [['mine.png', inChannel ? 'MINE' : 'it was deleted, or this app can\'t see it']]);
     assert.doesNotMatch(JSON.stringify(w.runs[0]), /THEIRS|theirs\.png|look here/);
-  }
+  });
 });
 
 test('without permission to read files the bot still answers, and knows why it has none', async (t) => {
