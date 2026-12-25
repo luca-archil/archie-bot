@@ -268,6 +268,15 @@ the list of what Linear can do. Without a yes, the bot answers without Linear. A
 so that nothing from Linear ends up in a search. What Linear sends back can end up in the bot's answer, where everybody in that channel can read it, so allow only what they may see. While the bot waits
 for you, your bots don't answer other people's messages; your own still get through. **Stop using Linear for others** ends it at once, also for an answer still being made. Your other connected tools can't be used by others.
 
+**Reminders for other people (off unless you turn it on).** The third, also for Discord and Slack alike, is **Let others ask for reminders**. Somebody can then mention the bot
+and write "remind me tomorrow at 3 to send the report", "what do you have set for me?" or "cancel the one about the report". The bot answers with what it did. For a time on the clock
+it asks which city they are in, unless they said so in that channel lately. When it's time, it mentions them in the same channel with the words it saved. That is all it does then:
+nobody but you can make a bot do something later. Each reminder goes out once. Up to 5 can wait for each person and 20 for the bot, at most a year ahead and 500 characters long.
+
+Everybody in the channel can read those answers, so people only see and cancel their own reminders, and only the ones they asked for in that channel. They never see yours. You see all of
+theirs in the bot's settings: under **What others can use**, press **See what's waiting**. **Cancel this** takes one away; the person isn't told. Asking uses your Claude plan, sending a reminder doesn't.
+**Stop reminding others** deletes everything that is waiting, after asking you once more, and so does no longer letting others talk to the bot or giving its app a new token.
+
 The **Privileged Gateway Intents** on the Bot tab (Presence, Server Members, Message Content) can all stay off.
 
 **Let it read the conversation (off unless you turn it on).** Switch on **Message Content Intent** on that app's Bot tab and

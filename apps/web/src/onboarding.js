@@ -1,4 +1,4 @@
-import { botNamesLock, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, TALK_SHOWN } from '@archie/db';
+import { botNamesLock, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, TALK_SHOWN } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -11,6 +11,8 @@ import { randomBytes } from 'node:crypto';
 import { personaProblem, personaValue, renderAgents, PERSONA_FIELDS } from '@archie/core';
 import { processAvatar, ImageRefused } from './avatar.js';
 import { defaultAvatar, drawnAvatar } from './drawn.js';
+
+const UUID = /^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/;
 
 // Pictures a person may send: a handful in ten minutes, so one person can't keep the picture workers busy.
 const UPLOAD_WINDOW_MS = 10 * 60_000;
@@ -164,7 +166,7 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
     async state(userId) {
       const doing = busy.get(userId) ?? null; // before the rows: work that ends while they are read still counts, so the page looks again
       const u = await userRow(userId);
-      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, avatar_id AS "avatarId", (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", read_channels AS "readChannels", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
+      const { rows: botRows } = await db.query(`SELECT id, name, job, job AS instructions, display_name AS "displayName", icon, personality, greeting, avatar_id IS NOT NULL AS avatar, avatar_id AS "avatarId", (SELECT json_build_object('id', a.bot_id, 'version', a.version, 'name', a.app_name, 'status', a.status, 'public', a.is_public, 'note', a.sync_note, 'sync', a.sync_profile, 'permissions', json_build_object('guests', a.guests, 'joins', a.joins), 'levels', json_build_object('guests', a.guests_level, 'joins', a.joins_level)) FROM bot_discord_apps a WHERE a.bot_id = bots.id AND a.status <> 'disabled') AS "discordApp", (SELECT json_build_object('id', s.bot_id, 'version', s.version, 'name', s.app_name, 'status', s.status, 'permissions', json_build_object('channels', s.channels, 'guests', s.guests, 'joins', s.joins), 'levels', json_build_object('guests', s.guests_level, 'joins', s.joins_level)) FROM bot_slack_apps s WHERE s.bot_id = bots.id AND s.status <> 'disabled') AS "slackApp", guest_tools AS "guestTools", read_channels AS "readChannels", guest_reminders AS "guestReminders", ${CONNECTED('$2')} AS "guestTools_can", ready_at IS NOT NULL AS ready FROM bots WHERE user_id = $1 AND deleted_at IS NULL ORDER BY created_at, id`, [userId, relay ? JSON.stringify(GUEST_TOOL_HOSTS) : '{}']);
       const rows = botRows.map(({ discordApp, slackApp, guestTools_can: can, avatarId, ...b }) => ({ ...b, ...(avatarId && { avatarId }), ...(can.length && { guestToolsConnected: can }), ...(discordApp && { discordApp }), ...(slackApp && { slackApp }) })); // only a bot with its own app has the key
       const { rows: chats } = await db.query('SELECT surface, workspace_id AS "workspaceId", external_user_id AS "id" FROM identities WHERE user_id = $1 ORDER BY created_at, identities.id', [userId]);
       return {
@@ -375,6 +377,33 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
         const { rowCount } = await tx.query('UPDATE bots SET read_channels = $3 WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL', [botId, userId, on === true]);
         if (!rowCount) throw new Refused('no_such_bot');
         await claim?.(tx);
+      });
+    },
+
+    /** May others have a bot remind them of something, while they may talk to it? By its id, like guestTool. Off drops what is waiting (packages/db/src/guest-reminders.js), so only a plain false does that. Throws Refused: no_such_bot, bad_field. */
+    async guestReminders(userId, botId, on, { claim } = {}) {
+      if (typeof botId !== 'string') throw new Refused('no_such_bot');
+      if (typeof on !== 'boolean') throw new Refused('bad_field');
+      await db.transaction(async (tx) => {
+        const { rowCount } = await tx.query('UPDATE bots SET guest_reminders = $3 WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL AND ready_at IS NOT NULL', [botId, userId, on]);
+        if (!rowCount) throw new Refused('no_such_bot');
+        await claim?.(tx);
+      });
+    },
+
+    /** What others asked a bot to remind them of and is still waiting, the next one first. cancel: the id of one to take away before that; one that is gone already, or being sent,
+     * is no error. Throws Refused: no_such_bot, bad_field. */
+    async waitingReminders(userId, botId, cancel, { claim } = {}) {
+      if (typeof botId !== 'string') throw new Refused('no_such_bot');
+      if (cancel !== undefined && !(typeof cancel === 'string' && UUID.test(cancel))) throw new Refused('bad_field');
+      return db.transaction(async (tx) => {
+        const { rows: [bot] } = await tx.query('SELECT id FROM bots WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL', [botId, userId]);
+        if (!bot) throw new Refused('no_such_bot');
+        if (cancel) await tx.query('DELETE FROM guest_reminders WHERE id = $1 AND bot_id = $2 AND NOT sent', [cancel, bot.id]);
+        const { rows: reminders } = await tx.query(`SELECT id, guest, words, due_at AS due, reply_to->>'surface' AS surface, reply_to->>'workspaceId' AS "workspaceId", reply_to->>'channelId' AS "channelId"
+          FROM guest_reminders r WHERE bot_id = $1 AND NOT sent AND ${REMINDER_STANDS} ORDER BY due_at, id`, [bot.id]);
+        await claim?.(tx);
+        return { reminders };
       });
     },
 

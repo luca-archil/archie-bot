@@ -20,6 +20,13 @@ export const setup = {
     await onboarding.readChannels(user.id, id, on === true, { claim });
     return { ok: true };
   },
+  'POST /api/bots/guest-reminders': async (user, { id, on }, { onboarding, claim }) => {
+    await onboarding.guestReminders(user.id, id, on, { claim });
+    return { ok: true };
+  },
+  // What others are waiting to be reminded of. Cancelling one answers with what is left.
+  'POST /api/bots/guest-reminders/list': async (user, { id }, { onboarding, claim }) => onboarding.waitingReminders(user.id, id, undefined, { claim }),
+  'POST /api/bots/guest-reminders/cancel': async (user, { id, reminder }, { onboarding, claim }) => onboarding.waitingReminders(user.id, id, reminder ?? null, { claim }),
   'POST /api/bots/quiet': async (user, { bot }, { onboarding, claim }) => {
     const why = await onboarding.whyQuiet(user.id, bot);
     await claim(); // signed out or no longer invited while it was looked up: it isn't theirs to see any more

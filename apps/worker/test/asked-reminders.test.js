@@ -180,3 +180,11 @@ test('a change is made whole or not at all, and a list that can\'t be read doesn
   w.before = async (sql) => { if (/^SELECT id, words/.test(sql) && ++lists === 2) throw new Error('down'); };
   assert.match(await w.ask('tea too, and list', { ...soon('tea'), list: true }), /: “tea”\nI couldn't get your list just now\.$/);
 });
+
+test('the second Claude gets the asker\'s own earlier words only', async () => {
+  const w = await world();
+  await w.ask('words of person one', {}, { guest: 'g1' });
+  await w.ask('mine first', {}, { guest: 'g2' });
+  await w.ask('remind me', {}, { guest: 'g2' });
+  assert.deepEqual(w.plans.at(-1).earlier, ['mine first']);
+});

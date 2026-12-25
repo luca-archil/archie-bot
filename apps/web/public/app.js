@@ -955,6 +955,7 @@ const GUEST_TOOLS = [{
   on: 'When somebody’s question needs Linear, archie sends you the exact request with Allow and Decline buttons. You have 4 minutes to answer. Without a yes, it answers without Linear.',
   note: 'What Linear sends back can end up in its answer, where everybody in that channel can read it. Allow only what they may see. With this on, it doesn’t search the web for others, so nothing from Linear ends up in a search. While it waits for you, your bots don’t answer anybody else’s messages.',
 }];
+const REMINDERS_BRIEF = ['It can’t remind others of anything.', 'Others can have it remind them of something once, in the channel where they ask.'];
 const othersCanTalk = (b) => !!(b.discordApp?.permissions?.guests || (b.slackApp?.permissions?.channels && b.slackApp.permissions.guests));
 const joinsIn = (b) => !!(b.discordApp?.permissions?.joins || (b.slackApp?.permissions?.channels && b.slackApp.permissions.joins));
 function guestToolsBox(card, b) {
@@ -963,6 +964,51 @@ function guestToolsBox(card, b) {
     if (t.connected && !on && !b.guestToolsConnected?.includes(t.name)) continue;
     const flip = switchPanel(card, b, `tool ${t.name}`, { title: t.title, on, brief: t.brief[+on], label: on ? t.stop : t.start, texts: [on ? t.on : t.off, t.note] });
     flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/guest-tool', { id: b.id, tool: t.name, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
+  }
+}
+/** May others have it remind them of something? And, while they may, what is waiting, for its owner to see and cancel. They wrote those words, so they are only ever set as text. */
+function remindersBox(card, b) {
+  const on = !!b.guestReminders;
+  const put = (to, tag, className, textContent, more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
+  let sure; // where it asks to be sure, right above the button
+  const flip = switchPanel(card, b, 'guest reminders', { title: 'Reminders', on, brief: REMINDERS_BRIEF[+on], pick: (box) => { sure = put(box, 'p', 'job', '', { hidden: true }); },
+    label: on ? 'Stop reminding others' : 'Let others ask for reminders',
+    texts: ['Somebody can write “remind me tomorrow at 3 to send the report”. The bot says what it set, and then mentions them in that channel when it’s time, with those words. They see and cancel only their own, by asking the bot in the same channel. Everybody there can read it.',
+      'Each reminder goes out once. Up to 5 can wait for each person and 20 for the bot, at most a year ahead. It never makes the bot do anything else later.',
+      'Asking uses your Claude plan. Sending the reminder doesn’t.',
+      'Turning this off deletes the reminders that are waiting. So does no longer letting others talk to it, or giving its app a new token.'] });
+  const turn = async (button) => { button.disabled = true; try { await call('/api/bots/guest-reminders', { id: b.id, on: !on }); stale(); await refresh(); } catch (err) { button.disabled = false; problem(err.code); } };
+  flip.onclick = () => {
+    if (!on) return turn(flip);
+    const asking = (yes) => { sure.hidden = !yes; flip.hidden = yes; };
+    sure.replaceChildren();
+    put(sure, 'span', '', 'This deletes every reminder that is waiting, for good. The people who asked aren’t told. ');
+    const yes = put(sure, 'button', 'small', 'Yes, stop and delete them', { onclick: () => turn(yes) });
+    put(sure, 'button', 'quiet small', 'Keep it on', { onclick: () => { asking(false); flip.focus({ preventScroll: true }); } });
+    asking(true);
+    yes.focus({ preventScroll: true });
+  };
+  if (!on) return;
+  const at = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const { add, box, ask, shut, cancelButton } = askingBox(panel(card, 'Waiting reminders', undefined, 'What others asked it to remind them of.'), 'See what’s waiting', () => ask('/api/bots/guest-reminders/list', { id: b.id }, (r) => r.reminders), draw);
+  function draw(list) {
+    box.replaceChildren();
+    const title = add(box, 'h3', '', 'What it will remind others of', { tabIndex: -1 });
+    if (!list.length) add(box, 'p', 'job', 'Nothing is waiting.');
+    const rows = add(box, 'ul', '', '');
+    for (const r of list) {
+      const li = add(rows, 'li', '', '');
+      add(li, 'p', 'from', at(r.due));
+      const who = add(li, 'p', 'job', `For ${SERVICE[r.surface]} user ${r.guest}. `);
+      // archie keeps no names. On Discord it doesn't keep the server either, which a link to the channel would need.
+      const [text, ...to] = r.surface === 'slack' ? ['Open the channel', 'app.slack.com/client', r.workspaceId, r.channelId] : ['Open their profile', 'discord.com/users', r.guest];
+      add(who, 'a', '', text, { href: `https://${to[0]}/${to.slice(1).map(encodeURIComponent).join('/')}`, target: '_blank', rel: 'noopener noreferrer' });
+      add(li, 'p', 'fact', r.words);
+      cancelButton(li, `${at(r.due)}, ${r.words}`, () => ask('/api/bots/guest-reminders/cancel', { id: b.id, reminder: r.id }, (left) => left.reminders, li), () => draw(list));
+    }
+    if (list.length) add(box, 'p', 'job', 'They aren’t told when you cancel one. One that is just being sent can’t be stopped.');
+    add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
+    return title;
   }
 }
 /** May it look into other channels when somebody asks it something? */
@@ -1041,6 +1087,8 @@ function mayBox(card, b, goTo) {
       appRow(others, service, a, what, on, on ? `${text} ${LEVELS[permission][1].find(([level]) => level === (a.levels?.[permission] ?? 'normal'))[1]}.` : text);
     }
   }
+  others('Get reminders from it', talk && b.guestReminders, talk ? REMINDERS_BRIEF[+!!b.guestReminders] : 'Let others talk to it first.',
+    talk ? () => goTo('tools') : apps.length ? () => goTo(apps[0][0]) : toConnection('apps'), talksNow ? '' : 'Nobody else can talk to it until its own app works again.');
   const rows = GUEST_TOOLS.filter((t) => !t.connected || b.guestTools?.includes(t.name) || b.guestToolsConnected?.includes(t.name)).map((t) => [t, others(`Get answers with ${t.title.replace('Web', 'web')}`, false, '')]);
   const tellOwn = tellTools;
   tellTools = () => {
@@ -1125,15 +1173,13 @@ function quietBox(card, b) {
   shut();
   card.append(box);
 }
-/** What a bot is set to do without being asked: its schedules, tasks and watches, each with a way to cancel it. The words in them were typed in a chat, so they are only ever set as text. */
-function ownWorkBox(card, b) {
+/** A list its owner asks for with a press, under a button that says label, and that goes away with hideNotes. look: asks for it. draw: shows it, and gives back what gets the focus. */
+function askingBox(card, label, look, draw) {
   const add = (to, tag, className, textContent, more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
   const box = Object.assign(document.createElement('div'), { className: 'bot-memory' });
-  const name = b.displayName || b.name;
-  const at = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   let looks = 0;
   let failed = null;
-  const shut = () => { looks++; closeNotes.delete(shut); box.replaceChildren(); return add(box, 'button', 'quiet small', 'See what it does on its own', { onclick: look }); };
+  const shut = () => { looks++; closeNotes.delete(shut); box.replaceChildren(); return add(box, 'button', 'quiet small', label, { onclick: look }); };
   /** Asks the server, with every button here waiting, then draws what `then` makes of the answer. place: where it says what went wrong. */
   async function ask(path, what, then, place = box) {
     const buttons = [...box.querySelectorAll('button')];
@@ -1151,6 +1197,25 @@ function ownWorkBox(card, b) {
       if (err.code !== 'signed_out') failed = add(place, 'p', 'job', PROBLEMS[err.code] ?? PROBLEMS.failed, { role: 'alert' });
     }
   }
+  /** Cancel, with a second press to be sure. what: said to a screen reader. again: draws the list as it was. */
+  function cancelButton(li, what, cancel, again) {
+    const first = add(li, 'button', 'quiet small', 'Cancel this', { ariaLabel: `Cancel this: ${what}`, onclick: () => {
+      first.remove();
+      const sure = add(li, 'p', 'job', 'Cancel it for good? ');
+      const yes = add(sure, 'button', 'small', 'Yes, cancel it', { onclick: cancel });
+      add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => again().focus({ preventScroll: true }) });
+      yes.focus({ preventScroll: true });
+    } });
+  }
+  shut();
+  card.append(box);
+  return { add, box, ask, shut, cancelButton };
+}
+/** What a bot is set to do without being asked: its schedules, tasks and watches, each with a way to cancel it. The words in them were typed in a chat, so they are only ever set as text. */
+function ownWorkBox(card, b) {
+  const name = b.displayName || b.name;
+  const at = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const { add, box, ask, shut, cancelButton } = askingBox(card, 'See what it does on its own', () => look(), (list) => draw(list));
   const look = () => ask('/api/triggers/list', { botId: b.id }, ({ triggers }) => {
     if (!triggers) throw Object.assign(new Error(), { code: 'failed' });
     return triggers.filter((t) => t.kind !== 'task' || t.enabled || t.nextRunAt); // a task that has run is over
@@ -1175,20 +1240,12 @@ function ownWorkBox(card, b) {
       if (!t.enabled) add(li, 'p', 'job', 'Paused');
       else if (t.kind === 'schedule' && t.nextRunAt) add(li, 'p', 'job', `Next: ${at(t.nextRunAt)}`);
       if (spec.prompt) add(li, 'p', 'fact', spec.prompt);
-      const first = add(li, 'button', 'quiet small', 'Cancel this', { ariaLabel: `Cancel this: ${what}`, onclick: () => {
-        first.remove();
-        const sure = add(li, 'p', 'job', 'Cancel it for good? ');
-        const yes = add(sure, 'button', 'small', 'Yes, cancel it', { onclick: () => cancel(t, list, li) });
-        add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => draw(list).focus({ preventScroll: true }) });
-        yes.focus({ preventScroll: true });
-      } });
+      cancelButton(li, what, () => cancel(t, list, li), () => draw(list));
     }
     if (list.length) add(box, 'p', 'job', 'If it is already working on one of these, cancelling doesn’t stop that.');
     add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
     return title;
   }
-  shut();
-  card.append(box);
 }
 /** What a bot has written down for itself, looked at only when its owner asks: that wakes the machine. The bot wrote all of it, so it is only ever set as text. */
 function botMemoryBox(card, b) {
@@ -1527,7 +1584,7 @@ function renderSettings() {
         button.onclick();
         if (button.offsetParent !== null) button.focus();
       })],
-      ...othersCanTalk(b) ? [['tools', 'What others can use', { web_search: 'Web search', linear: 'Linear, when you allow it' }[tools] ?? 'Nothing yet', (to) => guestToolsBox(to, b)]] : [],
+      ...othersCanTalk(b) ? [['tools', 'What others can use', [{ web_search: 'Web search', linear: 'Linear, when you allow it' }[tools], b.guestReminders && 'Reminders'].filter(Boolean).join(', ') || 'Nothing yet', (to) => { guestToolsBox(to, b); remindersBox(to, b); }]] : [],
       ['channels', 'Other channels', b.readChannels ? 'Reads them when asked' : 'Off', (to) => readChannelsBox(to, b)],
     ]],
   ];

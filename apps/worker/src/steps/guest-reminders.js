@@ -1,7 +1,7 @@
 // Sends what other people asked a bot to remind them of (guest_reminders in packages/db), when it is due: their words, for them, where they asked.
 // No Claude and no run. Only while the owner lets others talk to the bot there and lets them ask for this, through the same installation of its app.
 import { randomUUID } from 'node:crypto';
-import { dbError } from '@archie/db';
+import { dbError, reminderApp as app, REMINDER_STANDS as SAME } from '@archie/db';
 import { isInvited } from '@archie/web/access';
 
 const EVERY_MS = 5000;
@@ -10,9 +10,6 @@ const AT_ONCE = 20;
 const HELD = "now() + interval '10 minutes'";
 /** What can't be sent for this long is dropped: the app doesn't work, and nobody expects it any more. */
 const LATE = "interval '1 day'";
-/** The app it was asked through, unreplaced, and others let in without a break since. That over, it is dropped, so on again doesn't bring it back. */
-const app = (service, on = '') => `EXISTS (SELECT 1 FROM bot_${service}_apps a WHERE a.bot_id = r.bot_id AND '${service}:' || a.app_id = r.reply_to->>'via' AND a.version = r.gen AND a.guests_rev = r.guests_rev AND a.guests${on})`;
-export const SAME = `(${app('discord')} OR ${app('slack', ' AND a.channels')})`;
 const MAY = `r.due_at > now() - ${LATE} AND EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL WHERE b.id = r.bot_id AND b.deleted_at IS NULL AND b.guest_reminders)
   AND (${app('discord', " AND a.status = 'ok'")} OR ${app('slack', " AND a.channels AND a.status = 'ok'")})`;
 

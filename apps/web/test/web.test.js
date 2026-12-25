@@ -205,7 +205,7 @@ test('a person connects, signs in to Claude and makes a bot; nothing they typed,
 
   assert.equal((await w.post('/api/bots', { name: 'notes', template: 'notes' }, me)).status, 200);
   s = await w.state(me);
-  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: s.bots[0].avatarId, instructions: TEMPLATES.notes.job, guestTools: [], readChannels: false, ready: true }]);
+  assert.deepEqual(s.bots, [{ id: s.bots[0].id, name: 'notes', job: TEMPLATES.notes.job, displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: s.bots[0].avatarId, instructions: TEMPLATES.notes.job, guestTools: [], readChannels: false, guestReminders: false, ready: true }]);
   assert.deepEqual(s.chats, [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }]);
   // Two chat accounts from the same moment: the page opens the one a new bot's messages go to.
   const { rows: [twin] } = await db.query(`INSERT INTO identities (id, user_id, surface, external_user_id, created_at)
@@ -1098,7 +1098,7 @@ test('bots: at most three, names are checked, and one that broke off is finished
   w.archil.putFile = async () => { throw new Error('storage is down'); };
   assert.equal(await make({ name: 'a', job: 'first' }), 'failed');
   const [half, ...none] = (await w.state(me)).bots;
-  assert.deepEqual([half, ...none], [{ id: half.id, name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: half.avatarId, instructions: 'first', guestTools: [], readChannels: false, ready: false }]);
+  assert.deepEqual([half, ...none], [{ id: half.id, name: 'a', job: 'first', displayName: null, icon: null, personality: null, greeting: null, avatar: true, avatarId: half.avatarId, instructions: 'first', guestTools: [], readChannels: false, guestReminders: false, ready: false }]);
   w.archil.putFile = putFile;
   assert.equal(await make({ name: 'a', job: 'second' }), 'ok');
   assert.equal(await make({ name: 'a', job: 'third' }), 'name_taken');
@@ -1132,6 +1132,63 @@ test('bots: reading other channels is off until its owner turns it on, for that 
   db.transaction = async (...a) => { db.transaction = transaction; await w.post('/api/logout', {}, me); return transaction.apply(db, a); };
   try { assert.equal(await set({ id, on: true }), 401); } finally { db.transaction = transaction; }
   assert.deepEqual((await db.query('SELECT read_channels FROM bots WHERE id = $1', [id])).rows, [{ read_channels: false }]);
+});
+
+test('bots: reminders for others are off until the owner turns them on; the owner alone sees and cancels what is waiting, and off drops it', async (t) => {
+  const w = await start(t);
+  const [me, kim] = [await w.signIn(), await w.signIn()];
+  for (const who of [me, kim]) {
+    await w.machine(who);
+    for (const name of ['a', 'b']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, who)).status, 200);
+  }
+  const post = async (path, body, who = me) => { const r = await w.post(`/api/bots/guest-reminders${path}`, body, who); const b = await r.json(); return r.status === 200 ? b : b.error; };
+  const now = async (who = me) => (await w.state(who)).bots.map((b) => b.guestReminders);
+  const [{ id }, { id: second }] = (await w.state(me)).bots;
+  const [{ id: hers }] = (await w.state(kim)).bots;
+  for (const [body, who] of [[{ id, on: true }, kim], [{ id: 'a', on: true }], [{ id: [id], on: true }], [{ on: true }]]) assert.equal(await post('', body, who), 'no_such_bot');
+  for (const [bot, who] of [[id, me], [second, me], [hers, kim]]) assert.deepEqual(await post('', { id: bot, on: true }, who), { ok: true });
+  let apps = 1000;
+  const app = (bot) => db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests) SELECT id, user_id, $2, $2, 'App', 1, true FROM bots WHERE id = $1", [bot, String(++apps)]);
+  for (const bot of [id, second, hers]) await app(bot);
+
+  const add = async (bot, words, { hours = 1, sent = false } = {}) => (await db.query(`INSERT INTO guest_reminders (user_id, bot_id, gen, guests_rev, message_id, guest, reply_to, words, due_at, sent)
+    SELECT user_id, id, 1, 0, gen_random_uuid(), 'g1', jsonb_build_object('surface', 'discord', 'via', 'discord:' || (SELECT app_id FROM bot_discord_apps WHERE bot_id = bots.id), 'workspaceId', '', 'channelId', 'c1', 'zone', 'Asia/Tokyo'), $2, now() + $3 * interval '1 hour', $4 FROM bots WHERE id = $1 RETURNING id`, [bot, words, hours, sent])).rows[0].id;
+  const [later, first, sending, other, foreign] = [await add(id, 'later', { hours: 2 }), await add(id, 'first'), await add(id, 'sending', { sent: true }), await add(second, 'other bot'), await add(hers, 'kim')];
+  const { reminders } = await post('/list', { id });
+  assert.deepEqual(reminders, [first, later].map((rid, i) => ({ id: rid, due: reminders[i].due, guest: 'g1', words: ['first', 'later'][i], surface: 'discord', workspaceId: '', channelId: 'c1' })), 'only what the page shows, the next one first');
+  assert.ok(new Date(reminders[0].due) > Date.now());
+  const all = async () => (await db.query('SELECT words FROM guest_reminders WHERE bot_id = ANY($1) ORDER BY words', [[id, second, hers]])).rows.map((r) => r.words);
+  const everything = await all();
+  for (const on of [undefined, null, 'true', 'false', 0, 1]) assert.equal(await post('', { id, on }), 'bad_field');
+  assert.deepEqual([await now(), await all()], [[true, true], everything], 'nothing is dropped by a request that makes no sense');
+  const listed = async () => (await post('/list', { id })).reminders.length;
+  await db.query('UPDATE bot_discord_apps SET version = 2 WHERE bot_id = $1', [id]);
+  assert.equal(await listed(), 0, 'its app was replaced: these are never sent');
+  await db.query('UPDATE bot_discord_apps SET version = 1 WHERE bot_id = $1', [id]);
+  assert.equal(await listed(), 2);
+  for (const [path, body] of [['/list', { id }], ['/cancel', { id, reminder: first }]]) {
+    assert.equal(await post(path, body, kim), 'no_such_bot');
+    assert.equal((await fetch(`${w.origin}/api/bots/guest-reminders${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify(body) })).status, 401);
+  }
+  for (const reminder of [undefined, null, true, [first], '', `${first}' OR true`]) assert.equal(await post('/cancel', { id, reminder }), 'bad_field');
+  for (const reminder of [other, foreign, sending]) assert.equal((await post('/cancel', { id, reminder })).reminders.length, 2);
+  assert.deepEqual(await all(), everything, 'nothing of another bot or person, and none that is being sent');
+  // Signed out in another tab after the request was let in: nothing is cancelled.
+  const { transaction } = db;
+  const tab = await w.signIn();
+  await w.machine(tab);
+  assert.equal((await w.post('/api/bots', { name: 'c', job: 'x' }, tab)).status, 200);
+  const [{ id: theirs }] = (await w.state(tab)).bots;
+  await app(theirs);
+  const kept = await add(theirs, 'kept');
+  db.transaction = async (...a) => { db.transaction = transaction; await w.post('/api/logout', {}, tab); return transaction.apply(db, a); };
+  try { assert.equal((await w.post('/api/bots/guest-reminders/cancel', { id: theirs, reminder: kept }, tab)).status, 401); } finally { db.transaction = transaction; }
+  assert.equal((await db.query('SELECT 1 FROM guest_reminders WHERE id = $1', [kept])).rows.length, 1);
+
+  for (let i = 0; i < 2; i += 1) assert.deepEqual((await post('/cancel', { id, reminder: first })).reminders.map((r) => r.words), ['later'], 'gone already is as good');
+  assert.deepEqual(await post('', { id, on: false }), { ok: true });
+  assert.deepEqual(await now(), [false, true]);
+  assert.deepEqual(await all(), ['kim', 'other bot']);
 });
 
 test('bots: what others may use through one is off until its owner turns it on, for that bot only', async (t) => {
@@ -1282,7 +1339,7 @@ test('bots: the page changes a persona, checks every field, and rewrites AGENTS.
   assert.equal(await edit({ displayName: 'Fox', personality: 'Dry.', greeting: 'Hi!', instructions: 'Keep my lists.' }), 'ok');
   assert.match(agents(), /^# Fox\n\n## Personality\n\n.*\n\n> Dry\.\n\n## Greeting\n\n.*\n\n> Hi!\n\n## Instructions\n\nKeep my lists\.\n$/);
   const saved = (await w.state(me)).bots.find((x) => x.name === 'a');
-  assert.deepEqual(saved, { id: saved.id, name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: true, avatarId: saved.avatarId, guestTools: [], readChannels: false, ready: true });
+  assert.deepEqual(saved, { id: saved.id, name: 'a', job: 'Keep my lists.', instructions: 'Keep my lists.', displayName: 'Fox', icon: null, personality: 'Dry.', greeting: 'Hi!', avatar: true, avatarId: saved.avatarId, guestTools: [], readChannels: false, guestReminders: false, ready: true });
   // A write that fails leaves what was saved, and saying it again ends the same.
   const { putFile } = w.archil;
   w.archil.putFile = async () => { throw new Error('storage is down'); };

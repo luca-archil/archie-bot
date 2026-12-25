@@ -5,6 +5,10 @@
 /** perPerson, perBot: how many can wait at once. days: how far ahead. text: in characters. */
 export const REMINDER_LIMITS = Object.freeze({ perPerson: 5, perBot: 20, days: 366, text: 500 });
 
+/** For a query on guest_reminders r. The app it was asked through, unreplaced, and others let in without a break since. That over, the worker drops it, so on again doesn't bring it back. */
+export const reminderApp = (service, on = '') => `EXISTS (SELECT 1 FROM bot_${service}_apps a WHERE a.bot_id = r.bot_id AND '${service}:' || a.app_id = r.reply_to->>'via' AND a.version = r.gen AND a.guests_rev = r.guests_rev AND a.guests${on})`;
+export const REMINDER_STANDS = `(${reminderApp('discord')} OR ${reminderApp('slack', ' AND a.channels')})`;
+
 const same = (service) => `a.bot_id = g.bot_id AND a.user_id = g.user_id AND '${service}:' || a.app_id = g.via AND a.version = g.gen AND a.guests_rev = g.guests_rev AND a.status = 'ok'`;
 
 /** Migration 0045. */
