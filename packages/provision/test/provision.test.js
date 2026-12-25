@@ -105,10 +105,23 @@ test('runBot: wakes the sandbox, execs archie-cc-run as the run user with quoted
   assert.equal(out.unresolved, false);
   const botDir = `${GUEST.bots}/${botIds[0]}`;
   assert.deepEqual(argv, ['archie-cc-run', '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
-    '--event', JSON.stringify(event), '--max-ms', '600000', '--run-id', 'r1', '--max-turns', '5']);
+    '--event', JSON.stringify(event), '--max-ms', '600000', '--run-id', 'r1', '--files-dir', `/var/lib/archie-channel/${botIds[0]}`, '--max-turns', '5']);
+  assert.ok(!('input' in opts));
   assert.equal(opts.user, 'root');
   assert.equal(opts.cwd, '/');
   assert.equal(opts.timeoutSeconds, 660);
+});
+
+test('runBot: files go to the input of the run, never into its arguments', async () => {
+  const seen = [];
+  const { store, userId, botIds, prov } = await setup({ onRun: async ({ argv, opts }) => { seen.push({ argv, opts }); return { stdout: lines({ type: 'result', status: 'succeeded', reply: 'ok', sessionId: 's1' }) }; } });
+  await prov.provisionUser(userId);
+  await prov.addBot(userId, botIds[0]);
+  assert.ok(await store.getUser(userId));
+  const files = [{ name: 'cat.png', type: 'image/png', own: true, bytes: Buffer.from('CAT') }, { name: 'b', why: 'gone' }];
+  await prov.runBot(userId, botIds[0], { event: { kind: 'message', text: 'x' }, files, runId: 'r1' });
+  assert.ok(seen[0].argv.includes('--files') && !/cat\.png|CAT/.test(seen[0].argv.join(' ')));
+  assert.equal(seen[0].opts.input.toString(), '[{"name":"cat.png","type":"image/png","own":true,"size":3},{"name":"b","own":false,"why":"gone"}]\nCAT');
 });
 
 test('runBot: a stopped or failed sandbox is cold-started; no result line gives runnerError', async () => {

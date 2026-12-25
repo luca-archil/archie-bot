@@ -10,7 +10,9 @@
 # - bin/archie is the command bots suggest shared facts with; see runtime-cc/src/outbox.js.
 # - Runs happen as the unprivileged `archie` user (uid/gid 1001, src/names.js RUN_USER), which owns the
 #   mounted disks' roots; Archil itself runs commands as root unless told otherwise.
-# - /var/lib/archie-channel (src/names.js CHANNEL_ROOT), theirs too, is where a run for a channel works: on no disk.
+# - /var/lib/archie-channel (src/names.js CHANNEL_ROOT), theirs too, is where a run for a channel works, and where files people
+#   sent are while a run needs them: on no disk.
+# - poppler-utils: Claude Code needs it to show pages of a long PDF.
 # mcpfs (outside tools as folders), from a pinned commit: it has no releases. Two things are ours:
 # - a tool call may take 11 minutes instead of 5 seconds, because it can wait for a person's OK (10 minutes at most). Only
 #   calls: the build stops if the lines aren't there exactly as expected.
@@ -30,7 +32,7 @@ COPY --from=mcpfs /usr/local/bin/mcpfs-fusefs /usr/local/bin/
 RUN chown root:root /usr/local/bin/mcpfs-fusefs && chmod 0711 /usr/local/bin/mcpfs-fusefs
 
 RUN apt-get update -q \
- && apt-get install -y -q --no-install-recommends bubblewrap socat fuse3 ca-certificates \
+ && apt-get install -y -q --no-install-recommends bubblewrap socat fuse3 ca-certificates poppler-utils \
  && rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g @anthropic-ai/claude-code@2.1.346 \

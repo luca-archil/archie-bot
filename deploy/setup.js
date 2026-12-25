@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, parseEnv } from 'node:util';
 import { loadConfig } from '@archie/core';
 import { connect } from '@archie/db';
-import { OWN_SCOPES } from '@archie/slack';
+import { FILE_SCOPE, OWN_SCOPES } from '@archie/slack';
 import { TARGETS } from '../packages/provision/scripts/shared-account.mjs';
 import { inventory } from '../packages/provision/scripts/lib/archil-guard.mjs';
 import { SECRET_SHAPES } from './archil-plan.js';
@@ -29,7 +29,7 @@ const NEEDS = {
   discord: ['DISCORD_BOT_TOKEN', 'DISCORD_CLIENT_SECRET', 'DISCORD_APP_ID', 'DISCORD_PUBLIC_KEY'],
   slack: ['ARCHIE_WEB_URL', 'SLACK_CLIENT_ID', 'SLACK_CLIENT_SECRET', 'SLACK_SIGNING_SECRET', 'SLACK_BOT_TOKEN', 'SLACK_APP_ID', 'SLACK_TEAM_ID'],
 };
-/** What the shared Slack app needs: what a bot's own app does, and mentions in channels and /archie. */
+/** What the shared Slack app needs: what a bot's own app does, and mentions in channels and /archie. A new one is asked to open files too (FILE_SCOPE). */
 export const SLACK_SCOPES = [...OWN_SCOPES, 'app_mentions:read', 'commands'];
 // View channels, send messages, read history, add reactions, make public threads, write in threads.
 const DISCORD_PERMISSIONS = [10n, 11n, 16n, 6n, 35n, 38n].reduce((all, bit) => all | (1n << bit), 0n);
@@ -63,7 +63,7 @@ export function slackManifest(origin) {
       bot_user: { display_name: 'archie', always_online: true },
       slash_commands: [{ command: '/archie', url: `${origin}/slack/commands`, description: 'Make, list or delete your bots', usage_hint: 'new <name> "<job>" | list | delete <name>', should_escape: false }],
     },
-    oauth_config: { redirect_urls: [`${origin}/auth/callback`], scopes: { bot: [...SLACK_SCOPES] } },
+    oauth_config: { redirect_urls: [`${origin}/auth/callback`], scopes: { bot: [...SLACK_SCOPES, FILE_SCOPE] } },
     settings: {
       event_subscriptions: { request_url: `${origin}/slack/events`, bot_events: ['app_mention', 'message.im'] },
       interactivity: { is_enabled: true, request_url: `${origin}/slack/interactions` },

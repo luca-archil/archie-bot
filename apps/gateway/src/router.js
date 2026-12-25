@@ -123,7 +123,8 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
     }
     if (!bot) return say(`Which bot? Start your message with its name: ${ready.map((b) => b.name).join(', ')}.`);
     const text = named ? rest : m.text;
-    if (!text) return say(`What should ${bot.name} do? Write it after the name.`);
+    const files = m.files?.length ? m.files : null;
+    if (!text && !files) return say(`What should ${bot.name} do? Write it after the name.`);
 
     // Wait for any earlier admission by this user. The next statement takes a fresh snapshot
     // under READ COMMITTED, and event, run and thread are still written atomically.
@@ -142,7 +143,7 @@ export function createRouter({ db, surfaces, origin, botsOn, allowed = () => fal
            ON CONFLICT (surface, workspace_id, channel_id, thread_id, user_id) DO UPDATE SET updated_at = now(), bot_id = excluded.bot_id,
              session_id = CASE WHEN threads.bot_id = excluded.bot_id THEN threads.session_id END)
          SELECT (SELECT count(*)::int FROM run) AS runs FROM event`,
-        [user.id, bot.id, JSON.stringify({ kind: 'message', text }),
+        [user.id, bot.id, JSON.stringify({ kind: 'message', text, ...(files && { files }) }),
           JSON.stringify({ surface: m.surface, workspaceId: m.workspaceId, channelId: m.channelId, threadId: m.threadId, externalUserId: m.externalUserId, ...(m.private === true ? { private: true } : {}), ...(m.react ? { react: m.react } : {}), ...(m.answers ? { answers: m.answers } : {}), ...(m.via ? { via: m.via, botId: m.botId, gen: m.gen, userId: m.userId } : {}) }), m.dedupeKey, MAX_QUEUED,
           m.surface, here(m), m.channelId, m.threadId])).rows;
     });

@@ -5,6 +5,7 @@ export { ownAppsOn } from './own-apps.js';
 export { stopWithLauncher } from './launched.js';
 export { cgroupFields, memoryView } from './cgroup.js';
 export { split } from './text.js';
+export { bytesOf, FILE_LIMITS, fileMarks, fileName, GONE, noFile, packFiles, sentFiles, TOO_LARGE } from './files.js';
 export { repeating } from './repeating.js';
 export { botIdentity, defaultIcon, ICON, senderName, SENDER_PREFIX } from './identity.js';
 

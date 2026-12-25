@@ -22,6 +22,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
   let silent = false;
   let held = 0;
   const answers = new Map(); // a command's token -> what its person sees
+  const sent = new Map(); // messages with files, to be looked up again
   const next = () => String(++n);
   const dmOf = (user) => { const id = `77${user}`; channels.set(id, { id, type: 1 }); return id; };
 
@@ -39,7 +40,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
   }
   function say(m) {
     const bare = m.guild_id && !m.mentions.some((u) => u.id === self) && m.author.id !== self; // needs an approval we don't have
-    dispatch('MESSAGE_CREATE', bare ? { ...m, content: '' } : m, m.guild_id ? SERVER_MESSAGES : DIRECT_MESSAGES);
+    dispatch('MESSAGE_CREATE', bare ? { ...m, content: '', attachments: [] } : m, m.guild_id ? SERVER_MESSAGES : DIRECT_MESSAGES);
+    if (m.attachments?.length) sent.set(m.id, m);
     return m;
   }
 
@@ -50,6 +52,17 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
     nameLimit: false, messages, calls, channels, commands, sessions, seen, sign, dmOf,
     /** What only that person sees after a command or press: `request` as command() or press() made it. */
     answerTo: (request) => answers.get(JSON.parse(request.body).token)?.content ?? null,
+    /** What is in each file: address -> bytes. */
+    files: new Map(),
+    /** A file as a message carries it. */
+    file(filename, bytes, content_type = 'image/png', more) {
+      const id = next();
+      const a = { id, filename, content_type, size: bytes.length, url: `https://cdn.discordapp.com/attachments/300/${id}/x?ex=1&hm=2`, ...more };
+      fake.files.set(a.url, bytes);
+      return a;
+    },
+    /** Every download: { url, authorization }. */
+    downloads: [],
     texts: (channel) => messages.filter((m) => m.channel === channel).map((m) => m.text),
     slowDown(times) { busy = times; },
 
@@ -63,6 +76,8 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
     chat: (user, text, more) => say({ id: next(), type: 0, channel_id: '300', guild_id: '400', author: { id: user }, content: text, mentions: [], ...more }),
     mention: (user, text, more) => fake.chat(user, `<@${self}> ${text}`, { mentions: [{ id: self }], ...more }),
     again: (m) => say(m),
+    /** Somebody deletes it. */
+    remove: (m) => { sent.delete(m.id); },
 
     async start() {
       server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -109,6 +124,10 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
     async stop() { fake.cut(); server.close(); await once(server, 'close'); },
 
     async fetch(url, init) {
+      if (!url.startsWith('https://discord.com/')) {
+        fake.downloads.push({ url, authorization: init.headers?.authorization ?? null });
+        return fake.files.has(url) ? new Response(fake.files.get(url)) : new Response('gone', { status: 404 });
+      }
       const path = url.replace('https://discord.com/api/v10', '');
       const body = init.body ? JSON.parse(init.body) : null;
       calls.push([init.method, path, body]);
@@ -130,13 +149,13 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
       if (past && init.method === 'GET') {
         if (!channels.has(past[1])) return no(10003, 404);
         const reads = fake.flags & ((1 << 18) | (1 << 19));
-        const seenBy = (m) => (reads || m.author.id === self || m.mentions?.some((u) => u.id === self) ? m : { ...m, content: '' });
+        const seenBy = (m) => (reads || m.author.id === self || m.mentions?.some((u) => u.id === self) ? m : { ...m, content: '', attachments: [] });
         return answer((fake.history.get(past[1]) ?? []).filter((m) => !past[2] || BigInt(m.id) < BigInt(past[2])).slice(-Number(past[3])).reverse().map(seenBy));
       }
-      const single = /^\/channels\/(\d+)\/messages\/(\d+)$/.exec(path);
-      if (single && init.method === 'GET') {
-        const m = fake.history.get(single[1])?.find((x) => x.id === single[2]);
-        return m ? answer(m) : no(10008, 404);
+      const one = /^\/channels\/(\d+)\/messages\/(\d+)$/.exec(path);
+      if (one && init.method === 'GET') {
+        const m = sent.get(one[2]) ?? (fake.history.get(one[1]) ?? []).find((x) => x.id === one[2]);
+        return m && (m.channel_id ?? one[1]) === one[1] ? answer(m) : no(10008, 404);
       }
       if (path.startsWith('/users/@me/guilds?')) return answer([...fake.guilds.values()].filter((g) => g.members[self]).map(({ id, name }) => ({ id, name })));
       const [, guild, sub, who] = /^\/guilds\/(\d+)(?:\/(channels|members)(?:\/(\d+))?)?$/.exec(path) ?? [];

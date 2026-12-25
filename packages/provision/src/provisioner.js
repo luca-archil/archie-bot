@@ -13,11 +13,12 @@
 //     mountsFor() is the one place that puts it in a mount list, and this package has no other way to mount
 //     a disk. Deleting a user deletes the home disk by id without reading it.
 import { randomUUID } from 'node:crypto';
+import { packFiles } from '@archie/core';
 import { createLocalLocks, saidNo, sending } from './locks.js';
 import { runClock, CAP_MS } from './clock.js';
 import { CHANNEL_ROOT, GUEST, RUN_USER, namesFor, assertId } from './names.js';
 import { mountArgv, mountInput, networkWithTools, opensOnly, readMounts, toolsPath, unmountArgv } from './connections.js';
-import { IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_RELAY } from './image.js';
+import { IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_CONTEXT, IMAGES_WITHOUT_FILES, IMAGES_WITHOUT_RELAY } from './image.js';
 import { copiesInstructions, GUEST_ASKS_CAP_MS, GUEST_MAX_MS, GUEST_TOOLS_MAX_MS, guestArgv, guestInput, readGuest, renewArgv, staysQuiet } from './guest.js';
 import { memoryArgv, memoryInput, readMemory } from './memory-files.js';
 import { CHECK_ARGV, LOGIN_ARGV, KEY_PLACEHOLDER, networkWithKey, readCheck } from './claude-login.js';
@@ -558,6 +559,8 @@ export function createProvisioner({
     takesContext: !!approvedImageId && !IMAGES_WITHOUT_CONTEXT.includes(approvedImageId),
     /** And be kept from the bot's notes, files and profile (runBot's inChannel). */
     closesNotes: !!approvedImageId && !IMAGES_WITHOUT_CHANNELS.includes(approvedImageId),
+    /** And be given files (runBot's files). */
+    takesFiles: !!approvedImageId && !IMAGES_WITHOUT_FILES.includes(approvedImageId),
 
     /**
      * Create (or finish creating) the user's home and profile disks and sandbox. Safe to call again. A sandbox made
@@ -730,11 +733,12 @@ export function createProvisioner({
      * grants: for tools at the relay: mint(connectionId) gives this run's grant for one tool, or null; revoke() ends them all. It is called
      * however the run ends, before the lock is released.
      * inChannel: others can read the answer. The bot then works without its notes, files and logs and without the profile, which are closed to it.
+     * files: what people sent, for this run only (packFiles() in @archie/core). They go to its input, and to a folder on no disk that is gone afterwards.
      * logId: the name of the run's log on the bot's disk, for a run that starts the bot more than once: each start needs its own. Everything else goes by runId.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, inChannel = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
+    runBot: (userId, botId, { event, files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, inChannel = false, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
       locks.run(userId, (lease) => endingGrants(lease, botId, { grants, claim }, async (used) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
@@ -759,6 +763,10 @@ export function createProvisioner({
         const argv = [groupBin, 'start', handle, RUN_USER.name, runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
           '--event', JSON.stringify(event), '--max-ms', String(longest), '--run-id', logId];
         if (inChannel) argv.push('--channel-dir', `${CHANNEL_ROOT}/${botId}`);
+        // Always, so that a run that is given none can't look at another bot's either.
+        const input = files?.length ? packFiles(files) : undefined;
+        if (!IMAGES_WITHOUT_FILES.includes(user.sandboxImageId)) argv.push('--files-dir', `${CHANNEL_ROOT}/${botId}`, ...(input ? ['--files'] : []));
+        else if (input) throw new TypeError('this sandbox image takes no files');
         if (resumeSessionId) argv.push('--resume', resumeSessionId);
         if (maxTurns) argv.push('--max-turns', String(maxTurns));
         if (claudeBin) argv.push('--claude', claudeBin);
@@ -790,7 +798,7 @@ export function createProvisioner({
         try {
           await whileHeld(lease, async () => {
             const proc = await api.run(s.id, argv, {
-              user: 'root', cwd: '/', timeoutSeconds: Math.ceil(longest / 1000) + RESULT_GRACE_S, // run-group drops to RUN_USER
+              user: 'root', cwd: '/', timeoutSeconds: Math.ceil(longest / 1000) + RESULT_GRACE_S, ...(input && { input }), // run-group drops to RUN_USER
             });
             for await (const { stream, data } of proc.output) {
               if (stopped.aborted) return;

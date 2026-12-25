@@ -135,7 +135,7 @@ test('the Slack app calls addresses the launcher sends to the gateway, and asks 
     + readFileSync(path.join(ROOT, 'packages/slack/src/index.js'), 'utf8');
   for (const url of urls) assert.ok(gateway.includes(new URL(url).pathname.split('/').at(-1)) && url.startsWith('https://a.example/slack/'), url);
   assert.deepEqual(m.oauth_config.redirect_urls, ['https://a.example/auth/callback']);
-  assert.ok(m.oauth_config.scopes.bot.every((s) => !/^(channels|groups|files|team|admin)/.test(s)));
+  assert.ok(m.oauth_config.scopes.bot.every((s) => !/^(channels|groups|files:write|team|admin)/.test(s)));
 });
 
 test('what a service refuses is asked again and never saved; half an app is not either', async (t) => {

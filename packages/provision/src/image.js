@@ -43,6 +43,15 @@ export const IMAGES_WITHOUT_CHANNELS = Object.freeze([
 ]);
 
 /**
+ * The approved images from before a run could be given the files people sent: their runner refuses --files-dir. There the bot is
+ * only told what they are called. The list is complete: every image built since can open them.
+ */
+export const IMAGES_WITHOUT_FILES = Object.freeze([
+  'a9e76d8557c3162e106fc0a89baaa1d33d49ea00187c13497403a11ae3dc62c3',
+  ...IMAGES_WITHOUT_CHANNELS,
+]);
+
+/**
  * Write the build context into a new temp folder: the runner workspaces (with runtime-cc's tests, which the
  * gate runs and the repro's fake claude uses), a package.json naming them, and bin/ (fake-claude, run-group, mount-tools, check-tools, archie).
  * @returns {Promise<string>} the folder; the caller removes it
