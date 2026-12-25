@@ -160,6 +160,8 @@ let want = null; // a screen the person asked for: 'claude', 'apps' or 'tools' (
 let setting = null; // the bot whose settings those are, by name
 let part = 'look'; // and the part of them that is on the screen
 let placed = null; // the place the browser's history has for what is on the screen, as text. null: none yet
+let nth = history.state?.n ?? 0; // which of the page's entries in the browser's history that is, also after a reload
+let formFor; // the id of the unfinished bot that the form for a bot was last opened for. null: a new one
 let choosePart = () => {}; // shows the part that is open in a bot's settings, and what that takes the focus to
 let offer = null; // another chat account that just signed in here: { id, surface, name }
 let dropped = false; // the question was for whoever was signed in before another tab changed that
@@ -490,20 +492,27 @@ function render() {
 
 /**
  * Tells the browser's history where the person is, so that Back leads to where they were and not away from archie. Only the kind of place and the bot's id
- * are kept there, and the address stays as it is. Steps and questions on the way are no places: nothing leads back to them.
+ * are kept there, and the address stays as it is. Questions on the way are no places: nothing leads back to them.
  */
 function place(now) {
   const open = $('settings-body').dataset.open ? part : null;
-  const at = { want: now === 'home' ? null : now === 'connections' && terminalOpen ? 'claude' : want, ...(now === 'settings' && { bot: state.bots.find((b) => b.name === setting).id, part: open }) };
+  const at = { want: now === 'home' ? null : now === 'connections' && terminalOpen ? 'claude' : want, ...(now === 'settings' && { bot: state.bots.find((b) => b.name === setting).id, part: open }), ...(now === 'step-bot' && finishing && { bot: state.bots.find((b) => b.name === finishing)?.id }) };
   const text = JSON.stringify(at);
-  if (!placed) history.replaceState({ at }, '');
-  else if (text !== placed) history.pushState({ at }, '');
+  if (!placed) history.replaceState({ at, n: nth }, '');
+  else if (text !== placed) history.pushState({ at, n: ++nth }, '');
   placed = text;
 }
-/** Back or Forward. While something is being done, or a sign-in is open, what is on the screen stays. */
+/** Back or Forward. While something is being done, or a sign-in is open, the browser goes back to the entry of what is on the screen. */
 window.addEventListener('popstate', ({ state: kept }) => {
-  if (!state || !placed) return;
-  if (kept?.at && !working && !terminalOpen) {
+  const off = nth - (kept?.n ?? nth);
+  if (state && placed && (working || terminalOpen)) {
+    if (off) history.go(off);
+    return;
+  }
+  nth -= off;
+  if (!state || !placed || !off) return;
+  placed = null; // this entry is what will be on the screen, also when that is something else than it was: a bot can be gone
+  if (kept?.at) {
     ({ want } = kept.at);
     failure = finishing = null;
     if (want === 'delete') $('delete-words').value = '';
@@ -512,9 +521,14 @@ window.addEventListener('popstate', ({ state: kept }) => {
       part = kept.at.part ?? 'look';
       if (kept.at.part) $('settings-body').dataset.open = 'yes'; else delete $('settings-body').dataset.open;
     }
+    if (want === 'bot') {
+      const bot = state.bots.find((b) => b.id === kept.at.bot && !b.ready);
+      if (kept.at.bot && !bot) want = null; // finished since, or gone
+      else if (formFor !== (bot?.id ?? null)) makeBot(bot); // what is on the form is another's
+      else finishing = bot?.name ?? null;
+    }
     notice();
   }
-  placed = null; // this entry is what will be on the screen, also when that is something else than it was: a bot can be gone
   const was = shown;
   render();
   if (was === 'settings' && shown === 'settings') choosePart(true);
@@ -1242,6 +1256,7 @@ function editBot(card, b) {
 
 function makeBot(bot = null) {
   finishing = bot?.name ?? null;
+  formFor = bot?.id ?? null;
   want = 'bot';
   newPicture = null;
   notice();

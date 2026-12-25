@@ -45,6 +45,7 @@ async function open(answers, browser = new Set()) {
     pushState(state, _, url = been[at].url) { been.splice(++at, Infinity, { state: structuredClone(state), url }); },
   };
   const walk = (steps) => { at += steps; heard.popstate({ state: been[at].state }); };
+  Object.assign(history, { go: walk, get state() { return been[at].state; } });
   const window = { addEventListener: (name, fn) => { heard[name] = fn; }, scrollTo() {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } } };
   const figures = { bots: [{ figure: '', colour: 'sun' }], machine: '', asleep: '', oops: '', crew: '', avatars: { cat: ['Cat', ''], mug: ['Mug', ''] }, backgrounds: { sun: ['Yellow', '#ffc83a'], sky: ['Blue', '#90d0ff'] } };
   class BroadcastChannel {
@@ -58,7 +59,7 @@ async function open(answers, browser = new Set()) {
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test' }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
-  return { $, document, been, walk, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
+  return { $, document, been, walk, at: () => at, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
 }
 const stateOf = (name) => ({ body: {
   machine: 'ready', chats: [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }], claude: { auth: 'login', signedIn: true, checkedAt: null }, bots: [{ id: 'b-notes', name: 'notes', job: 'x', ready: true }], maxBots: 3, signInOpen: true, ownKeyOpen: false, templates: [{ id: 'notes', title: 'Notes', job: 'x' }],
@@ -943,6 +944,46 @@ test('Back leads through the places the person was, a part of a bot’s settings
   await refresh(page);
   page.walk(-1);
   assert.equal(now(), 'home', 'a bot that is gone has no settings to go back to');
+});
+
+test('Back while something is being done goes nowhere, and leads on as before when that is over', async () => {
+  let done;
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true };
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [structuredClone(bot)]; return s; }, change: () => new Promise((r) => { done = () => r({}); }), tools: () => ({ body: { open: true, tools: [{ name: 'notion', url: 'https://x.test', auth: 'key', state: 'ready', bots: [] }] } }) });
+  await settle();
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'connections'].map((id) => Object.assign(page.$(id), { id })) : []);
+  const now = () => ['home', 'connections'].find((id) => !page.$(id).hidden);
+  openApps(page);
+  const before = structuredClone(page.been);
+  within(page.$('tool-list')).find((el) => el.textContent === 'Disconnect').onclick();
+  page.walk(-1);
+  assert.deepEqual([now(), page.at(), page.been], ['connections', 1, before], 'nothing moved and no entry was lost');
+  done();
+  await settle();
+  page.walk(-1);
+  assert.deepEqual([now(), page.at()], ['home', 0]);
+  page.walk(1);
+  assert.deepEqual([now(), page.at()], ['connections', 1]);
+  assert.deepEqual(page.been, before);
+});
+
+test('Back and Forward to the form for a bot find the bot it was for', async () => {
+  const bots = [{ id: 'b1', name: 'owl', job: 'sing', ready: false }, { id: 'b2', name: 'cat', job: 'x', ready: true }];
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = structuredClone(bots); return s; } });
+  await settle();
+  const press = (text) => within(page.$('bots')).find((el) => el.textContent === text).onclick();
+  const form = () => [page.$('bot-title').textContent, page.$('bot-name').value];
+  press('Finish owl');
+  page.$('bot-job').value = 'sing louder';
+  page.walk(-1);
+  page.walk(1);
+  assert.deepEqual([...form(), page.$('bot-job').value], ['Finish owl', 'owl', 'sing louder'], 'with what was typed');
+  page.walk(-1);
+  press('Make another bot');
+  page.walk(-1);
+  page.walk(1);
+  assert.equal(form()[0], 'Make another bot');
+  assert.notEqual(form()[1], 'owl');
 });
 
 test('Back changes nothing once the person has signed out', async () => {
