@@ -1,6 +1,6 @@
 // The settings a bot's owner can change by asking it (asked-wakes.js): the switches of their page, without the ones that need something typed or
-// picked there, and its personality and instructions. Here is what each is called, what turning it on means, and which of them would change. The card says that, and Allow does it.
-import { personaProblem, personaValue } from '@archie/core';
+// picked there, and its name, personality, greeting and instructions. Here is what each is called, what turning it on means, and which of them would change. The card says that, and Allow does it.
+import { CHAT_FIELDS, PERSONA_LIMITS, personaProblem, personaValue } from '@archie/core';
 import { LEVELS } from '@archie/db';
 import { cardLine, cardText } from '@archie/triggers';
 
@@ -20,8 +20,10 @@ const CHOICES = {
   joins_level: { of: 'joins', what: 'how much it joins in' },
   guests_level: { of: 'guests', what: 'how much others can talk to it' },
 };
-/** Texts of the owner's: how it sounds, and what it does. Also what it goes by with others and when it joins in, unlike its notes. */
-const TEXTS = { personality: 'Personality', instructions: 'Instructions' };
+/** Texts of the owner's: what it is called, how it sounds, and what it does. Also what it goes by with others and when it joins in, unlike its notes. */
+const TEXTS = { personality: 'Personality', instructions: 'Instructions', name: 'Name', greeting: 'Greeting' };
+/** One line each, so nothing is added to them: they are written anew. */
+const LINES = ['name', 'greeting'];
 export const SETTING_NAMES = Object.freeze([...Object.keys(SWITCHES), ...Object.keys(CHOICES), ...Object.keys(TEXTS)]);
 
 /** For the instructions of the Claude that decides (asked-wakes.js). */
@@ -32,7 +34,8 @@ export const SETTINGS_HELP = `- "channels": it answers its owner in Slack channe
 - "joins_level": how much it does that. ${Object.keys(LEVELS.joins).map((l) => `"${l}"`).join(', ')}.
 - "read_channels": when asked something, it can read the latest messages of other channels it is in. "on" or "off".
 - "web_search": it can search the web for other people who talk to it. "on" or "off".
-- "personality": how it talks and comes across, from now on and with everybody. "instructions": what it does and how it works, from now on. For these two write "more" instead of "to", with only what is to be added, when it goes well with what "texts" has now: {"setting": "personality", "app": null, "more": "Talk like a pirate."}. When it goes against something in there, or something is to go, write "to" with the whole new text: everything else in it stays word for word. "to": "" clears the personality. Write it to the assistant, in the person's language, only with what they asked for.`;
+- "personality": how it talks and comes across, from now on and with everybody. "instructions": what it does and how it works, from now on. For these two write "more" instead of "to", with only what is to be added, when it goes well with what "texts" has now: {"setting": "personality", "app": null, "more": "Talk like a pirate."}. When it goes against something in there, or something is to go, write "to" with the whole new text: everything else in it stays word for word. "to": "" clears the personality. Write it to the assistant, in the person's language, only with what they asked for.
+- "name": what the assistant is called, at most ${PERSONA_LIMITS.displayName} characters: only the name they chose, letter for letter. "greeting": one line it opens with when somebody greets it, in the person's language; "" clears it. For these two always write "to", never "more". A name can't be cleared. When they want another name or greeting but don't say which, ask.`;
 
 const said = (value) => ({ true: 'on', false: 'off' }[value] ?? value);
 const key = (app, name) => `${app ?? ''} ${name}`;
@@ -40,7 +43,7 @@ const phrase = ({ app, name, to }) => `${app ? `${APPS[app]}: ` : ''}${(SWITCHES
 
 /** What is set now. @returns {Promise<{ app: 'slack'|'discord'|null, gen: number|null, name: string, value: string|null }[]>}   values as text; without the apps the bot doesn't have */
 export async function settingsNow(rows, { userId, botId }) {
-  const [bot] = await rows("SELECT personality, job AS instructions, read_channels, 'web_search' = ANY (guest_tools) AS web_search FROM bots WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [botId, userId]);
+  const [bot] = await rows("SELECT personality, job AS instructions, display_name AS name, greeting, read_channels, 'web_search' = ANY (guest_tools) AS web_search FROM bots WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", [botId, userId]);
   if (!bot) return [];
   const apps = {
     slack: (await rows("SELECT version, channels, guests, joins, guests_level, joins_level FROM bot_slack_apps WHERE bot_id = $1 AND user_id = $2 AND status <> 'disabled'", [botId, userId]))[0],
@@ -53,18 +56,18 @@ export async function settingsNow(rows, { userId, botId }) {
   ];
 }
 
-/** Its personality and instructions among them. */
+/** Its name, personality, greeting and instructions among them. The name is null while it only has the one it was made with. */
 export const textsOf = (now) => Object.fromEntries(now.filter((s) => TEXTS[s.name]).map(({ name, value }) => [name, value]));
 
 /** Said to the owner alone. */
-export const settingsList = (now) => `My settings:\n${now.filter((s) => !TEXTS[s.name]).map(({ app, name, value }) => `• ${phrase({ app, name, to: value })}`).join('\n')}\nYou can ask me to change these. My personality and instructions too: they are on your settings page, with my name and picture.`;
+export const settingsList = (now) => `My settings:\n${now.filter((s) => !TEXTS[s.name]).map(({ app, name, value }) => `• ${phrase({ app, name, to: value })}`).join('\n')}\nYou can ask me to change these. My name, personality, greeting and instructions too: they are on your settings page, with my picture.`;
 
 /**
  * What would change. asked: [{ setting, app, to }], for a text also { more } to add to it, as that Claude wrote it, so nothing in it is trusted to be of the right kind.
- * here: the service they wrote in, which is meant where they name none and the bot has an app of its own there.
- * @returns {{ no: 'unknown'|'no_app'|'clash'|'text' }|{ changes: { app, gen, name, was, to, more? }[] }}   changes: in the order to do them
+ * here: the service they wrote in, which is meant where they name none and the bot has an app of its own there. others: the names of the owner's other bots.
+ * @returns {{ no: 'unknown'|'no_app'|'clash'|'text'|'name' }|{ changes: { app, gen, name, was, to, more?, others? }[] }}   changes: in the order to do them
  */
-export function settingChanges(asked, now, here) {
+export function settingChanges(asked, now, here, others = []) {
   const at = new Map(now.map((s) => [key(s.app, s.name), s]));
   const to = new Map();
   const more = new Map();
@@ -72,9 +75,9 @@ export function settingChanges(asked, now, here) {
     if (Object.hasOwn(TEXTS, name)) {
       const k = key(null, name);
       if (to.has(k)) return { no: 'clash' };
-      if (typeof (added ?? value) !== 'string' || (added !== undefined && (value !== undefined || !added.trim()))) return { no: 'unknown' };
+      if (typeof (added ?? value) !== 'string' || (added !== undefined && (LINES.includes(name) || value !== undefined || !added.trim()))) return { no: 'unknown' };
       const text = personaValue(added === undefined ? value : [at.get(k)?.value, added.trim()].filter(Boolean).join('\n'));
-      if (personaProblem(name, text ?? '')) return { no: 'text' };
+      if (personaProblem(CHAT_FIELDS[name], text ?? '', others)) return { no: name === 'name' ? 'name' : 'text' };
       to.set(k, text);
       if (added !== undefined) more.set(k, added.trim());
       continue;
@@ -104,15 +107,17 @@ export function settingChanges(asked, now, here) {
   const order = (c) => SETTING_NAMES.indexOf(c.name) * (to.get(key(c.app, c.name)) === 'false' ? -1 : 1);
   return { changes: now.filter((s) => to.has(key(s.app, s.name)) && to.get(key(s.app, s.name)) !== s.value)
     .sort((a, b) => order(a) - order(b))
-    .map(({ app, gen, name, value }) => ({ app, gen, name, was: value, to: to.get(key(app, name)), ...(more.has(key(app, name)) && { more: more.get(key(app, name)) }) })) };
+    .map(({ app, gen, name, value }) => ({ app, gen, name, was: value, to: to.get(key(app, name)), ...(more.has(key(app, name)) && { more: more.get(key(app, name)) }), ...(name === 'name' && { others }) })) };
 }
 
-/** The lines of the card for each change: what it will be, and what that means. A text is there whole: what is added, or all of the new one. */
-export function settingLines(changes, now) {
+/** The lines of the card for each change: what it will be, and what that means. bot: the name it was made with, which is still what picks it in chat. A text is there whole: what is added, or all of the new one. */
+export function settingLines(changes, now, bot) {
   const then = new Map(now.map((s) => [key(s.app, s.name), s.value]));
   for (const c of changes) then.set(key(c.app, c.name), c.to);
   return changes.map((c) => {
-    if (TEXTS[c.name]) return c.to === null ? cardLine(TEXTS[c.name], 'none any more') : cardText(`${TEXTS[c.name]}, ${c.more ? 'added to what is there' : 'the whole new text'}`, c.more ?? c.to);
+    if (c.name === 'name') return cardLine(TEXTS.name, `${c.to} (to pick it by name in chat, still write “${bot}” first)`);
+    if (TEXTS[c.name] && (c.to === null || LINES.includes(c.name))) return cardLine(TEXTS[c.name], c.to ?? 'none any more');
+    if (TEXTS[c.name]) return cardText(`${TEXTS[c.name]}, ${c.more ? 'added to what is there' : 'the whole new text'}`, c.more ?? c.to);
     const more = c.to === 'true' ? SWITCHES[c.name].on(c.app) : CHOICES[c.name] && then.get(key(c.app, CHOICES[c.name].of)) !== 'true' ? `Counts once “${SWITCHES[CHOICES[c.name].of].what}” is on` : null;
     return cardLine('Setting', `${phrase(c)}${more ? `. ${more}.` : ''}`);
   });
