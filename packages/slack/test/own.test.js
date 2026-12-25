@@ -660,16 +660,18 @@ test('own app: a file in a channel is not given once channels are off or the app
   for (const [what, later] of [['channels', false], ['channels', true], ['fence', false], ['fence', true]]) {
     const { slack } = await start(t, { listen: false });
     slack.scopes = [...READS, 'files:read'];
+    const to = { channelId: 'C1', react: { channelId: 'C1', messageId: '90.1' } };
     let on = true;
     const asked = [];
     const surface = createSlack({ appId: 'AOWN', teamId: 'T1', botToken: slack.botToken,
       fetch: async (url, o) => { asked.push(url); const res = await slack.fetch(url, o); if (later && url.startsWith('https://files.')) on = false; return res; },
       own: { botId: BOT, userId: OWNER, gen: 3, botUserId: 'UOWN', fence: async () => { if (what === 'fence' && !on) throw Object.assign(new Error('over'), { fenced: true }); }, channels: async () => what !== 'channels' || on } });
     const f = slack.file('a.png', Buffer.from('x'));
+    slack.said.push({ channel: 'C1', ts: '90.1', user: 'U8', text: '', files: [f] });
     if (!later) on = false;
-    await assert.rejects(surface.file({ channelId: 'C1' }, f), undefined, `${what} ${later}`);
+    await assert.rejects(surface.file(to, f), undefined, `${what} ${later}`);
     assert.equal(asked.some((u) => u.startsWith('https://files.')), later, `${what} ${later}`);
     on = true;
-    if (!later) assert.deepEqual(await surface.file({ channelId: 'C1' }, f), Buffer.from('x'), 'control');
+    if (!later) assert.deepEqual(await surface.file(to, f), Buffer.from('x'), 'control');
   }
 });

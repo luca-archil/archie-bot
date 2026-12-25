@@ -5,7 +5,7 @@
 // a thread on that message, and Discord gives the thread the message's id. A person is the same on every server, so
 // workspaceId is always ''.
 import { createPublicKey, verify as verifySignature } from 'node:crypto';
-import { ACTION_MAX, bytesOf, FILE_LIMITS, fileMarks, noFile, NotFromSurface, REACTIONS, repeating, sentFiles, split, TOO_LARGE } from '@archie/core';
+import { ACTION_MAX, bytesOf, FILE_LIMITS, fileMarks, GONE, noFile, NotFromSurface, REACTIONS, repeating, sentFiles, split, TOO_LARGE } from '@archie/core';
 import { openLive } from './live.js';
 
 const API = 'https://discord.com/api/v10';
@@ -355,14 +355,23 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     return lines;
   }
 
+  /** A message there, as Discord has it now. */
+  const messageAt = ({ react }, at, o) => call('GET', `/channels/${id(react?.channelId)}/messages/${id(at)}`, undefined, o).catch((err) => {
+    throw err.refused && !err.slow ? Object.assign(err, { tell: err.code === 10008 ? 'its message was deleted' : 'this Discord app may not look at earlier messages there (Read Message History)' }) : err;
+  });
+  /** The files of one message there, as Discord has it now. Throws if it was deleted, this app can't see it any more, or Discord won't say. */
+  async function filesAt(to, at, o) {
+    const m = await messageAt(to, at, o);
+    await own?.fence();
+    return filesOf(m);
+  }
+
   /** What is in a file somebody sent there. Its message is looked up again first: that gives an address that still works, and one that was deleted has none. */
-  async function file({ react }, { id: fileId, at }, o) {
-    const m = await call('GET', `/channels/${id(react?.channelId)}/messages/${id(at ?? react.messageId)}`, undefined, o).catch((err) => {
-      throw err.refused && !err.slow ? Object.assign(err, { tell: err.code === 10008 ? 'its message was deleted' : 'this Discord app may not look at earlier messages there (Read Message History)' }) : err;
-    });
+  async function file(to, { id: fileId, at = to.react?.messageId }, o) {
+    const m = await messageAt(to, at, o);
     const a = (Array.isArray(m?.attachments) ? m.attachments : []).find((x) => x?.id === fileId);
     const url = URL.parse(a?.url ?? '');
-    if (!a) throw noFile('it was deleted, or this app can\'t see it');
+    if (!a) throw noFile(GONE);
     if (!FILES_AT.includes(url?.origin) || url.username || url.password || !/^\/(ephemeral-)?attachments\//.test(url.pathname)) throw noFile('it is not a file that Discord keeps itself');
     if (a.size > FILE_LIMITS.bytes) throw noFile(TOO_LARGE);
     await own?.fence();
@@ -436,7 +445,7 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     name: 'discord',
     appId,
     paths: own ? [] : ['/discord/interactions'],
-    via, file,
+    via, file, filesAt,
     ...(own ? { recent, current: async (to) => (to?.channelId && to.channelId === to.threadId ? own.fence() : current()), listenIn, linkTo, fence: own.fence } : {}), // the shared archie reads nothing by itself before a mention: Message Content is one switch for everybody's bots
     channels: listChannels, readChannel, stillReads, // only for a bot whose owner lets it (bots.read_channels), for whoever asks
 

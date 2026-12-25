@@ -1,6 +1,6 @@
 // Slack behind the Surface interface (packages/core): check and normalize what Slack sends, and post replies.
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { NotFromSurface, ACTION_MAX, bytesOf, FILE_LIMITS, fileMarks, ICON, noFile, REACTIONS, repeating, senderName, sentFiles, split as cut, TOO_LARGE } from '@archie/core';
+import { NotFromSurface, ACTION_MAX, bytesOf, FILE_LIMITS, fileMarks, GONE, ICON, noFile, REACTIONS, repeating, senderName, sentFiles, split as cut, TOO_LARGE } from '@archie/core';
 import { hopeless, openSocket } from './live.js';
 import { DEAD, socketAddress } from './own.js';
 
@@ -221,20 +221,35 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
 
   /** What came with a message. One that was deleted, or that Slack hides because of its plan's limits, is none. */
   const filesOf = (m) => sentFiles((Array.isArray(m.files) ? m.files : []).filter((f) => FILE.test(f?.id ?? '') && !['tombstone', 'hidden_by_limit'].includes(f.mode)).map((f) => ({ id: f.id, name: f.name || f.title, type: f.mimetype, size: f.size })));
+  /** The files of one message there, as Slack has it now: none if it was deleted. One reply in a thread is found by its own ts too. Throws if Slack won't say. */
+  async function filesAt({ channelId }, at, o) {
+    if (!CONVERSATION.test(channelId ?? '') || !/^\d+\.\d+$/.test(at ?? '')) throw noFile('it is not known which message it came with');
+    const inChannel = !channelId.startsWith('D');
+    let got;
+    try { got = await call('conversations.replies', { channel: channelId, ts: at, oldest: at, latest: at, inclusive: true, limit: 15 }, inChannel ? reading(o) : o); } catch (err) {
+      if (['thread_not_found', 'message_not_found'].includes(err.code)) return [];
+      throw err.needed ? Object.assign(err, { tell: `this Slack app may not look up the message it came with: it needs the permission ${err.needed}` }) : err;
+    }
+    await own?.fence();
+    if (inChannel) await mayRead();
+    const m = (got.messages ?? []).find((x) => x?.ts === at);
+    return m ? filesOf(m) : [];
+  }
+
   let toldFiles = false;
   /**
-   * What is in a file somebody sent there. Slack is asked where it is each time, because one that was deleted or that this app may not see any more is
+   * What is in a file somebody sent there. Its message has to be there still and have it: the app may see the file because it was shared somewhere else too. Slack is asked where it is each time, because one that was deleted or that this app may not see any more is
    * none; only a file that Slack keeps itself, from its own address for them, is fetched. That address gets the bot token, so nothing is followed from there.
    */
-  async function file({ channelId }, { id }, o) {
+  async function file({ channelId, react }, { id, at = react?.messageId }, o) {
     if (!FILE.test(id ?? '') || !CONVERSATION.test(channelId ?? '')) throw noFile('it is not a file in Slack');
     const inChannel = !channelId.startsWith('D');
     const r = inChannel ? reading(o) : o;
-    if (inChannel) await mayRead();
+    if (!(await filesAt({ channelId }, at, o)).some((x) => x.id === id)) throw noFile(GONE);
     let f;
     try { ({ file: f } = await call('files.info', { file: id }, r)); } catch (err) {
       if (err.needed && !toldFiles) { toldFiles = true; log?.('slack install', { files: 'no', needed: err.needed }); } // the scope's name, nothing else
-      const why = err.needed ? 'this Slack app may not read files yet: it needs the permission files:read, and to be installed again after that' : ['file_deleted', 'file_not_found'].includes(err.code) ? 'it was deleted, or this app can\'t see it' : null;
+      const why = err.needed ? 'this Slack app may not read files yet: it needs the permission files:read, and to be installed again after that' : ['file_deleted', 'file_not_found'].includes(err.code) ? GONE : null;
       throw why ? Object.assign(err, { tell: why }) : err;
     }
     const url = URL.parse(f?.url_private_download ?? f?.url_private ?? '');
@@ -547,7 +562,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
 
   return {
     name: 'slack',
-    recent, file, channels, readChannel, stillReads,
+    recent, file, filesAt, channels, readChannel, stillReads,
     ...(own ? { current, listenIn, saidThere, linkTo, fence: own.fence } : {}),
     appId,
     paths: own ? [] : ['/slack/events', '/slack/commands', '/slack/interactions'],

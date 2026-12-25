@@ -34,6 +34,7 @@ export function fileMarks(files, into, at) {
 
 /** Why a file can't be given. tell: for the bot, to go on with "…: ". */
 export const noFile = (tell, more) => Object.assign(new Error(`no file: ${tell}`), { refused: true, tell, ...more });
+export const GONE = 'it was deleted, or this app can\'t see it';
 export const TOO_LARGE = `it is larger than ${FILE_LIMITS.bytes / MB} MB`;
 
 /** What a download answers, at most `max` bytes of it: one that is longer is ended, whatever it said its length was. */

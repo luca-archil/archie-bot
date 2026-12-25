@@ -142,6 +142,7 @@ export async function runClaudeCode({
   let channel;
   let own = null; // the folder for files outside a channel: { dir, files }
   let sent = [];
+  const clean = async () => { for (const d of [channel, own]) if (d) await rm(d.dir, { recursive: true, force: true }).catch(() => {}); }; // the next one empties it first
   const disks = [real.botDir, real.userDir, home, tools].filter(Boolean);
   try {
     if (files && filesDir === null && channelDir === null) throw new Error('files need a folder');
@@ -149,7 +150,7 @@ export async function runClaudeCode({
     if (!channel && filesDir !== null) own = await emptyFolder(filesDir, disks, 'filesDir', files ? ['files'] : []);
     if (files) sent = await takeFiles(files, (channel ?? own).files);
   } catch (err) {
-    for (const d of [channel, own]) if (d) await rm(d.dir, { recursive: true, force: true }).catch(() => {});
+    await clean();
     await scope.close();
     throw err;
   }
@@ -182,6 +183,7 @@ export async function runClaudeCode({
     transcript = await scope.openFileAt(logDir, 'transcript.jsonl', { write: true, append: true, exclusive: true });
   } catch (err) {
     if (logDir) await logDir.close();
+    await clean();
     await scope.close();
     throw err;
   }
@@ -299,7 +301,7 @@ export async function runClaudeCode({
       await transcript.close();
       await logDir.close();
       await scope.close();
-      for (const d of [channel, own]) if (d) await rm(d.dir, { recursive: true, force: true }).catch(() => {}); // the next one empties it first
+      await clean();
     }
   }
 }

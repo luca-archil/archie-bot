@@ -56,8 +56,8 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     bots: [],
     event(event, more) {
       const e = { ts: ts(), team: teamId, ...event };
-      // A person's message in a channel is there to be read back, as in Slack.
-      if (typeof e.channel === 'string' && !e.channel.startsWith('D') && e.user && typeof e.text === 'string') slack.said.push({ channel: e.channel, ts: e.ts, ...(e.thread_ts ? { thread_ts: e.thread_ts } : {}), user: e.user, text: e.text, ...(e.files ? { files: e.files, subtype: 'file_share' } : {}) });
+      // A person's message in a channel is there to be read back, as in Slack. One of a direct message only if it has files.
+      if (typeof e.channel === 'string' && (!e.channel.startsWith('D') || e.files) && e.user && typeof e.text === 'string') slack.said.push({ channel: e.channel, ts: e.ts, ...(e.thread_ts ? { thread_ts: e.thread_ts } : {}), user: e.user, text: e.text, ...(e.files ? { files: e.files, subtype: 'file_share' } : {}) });
       return sign(JSON.stringify({ type: 'event_callback', api_app_id: appId, team_id: teamId, event_id: `Ev${randomBytes(6).toString('hex')}`,
         authorizations: [{ team_id: teamId, user_id: botUserId, is_bot: true }], event: e, ...more }), 'application/json');
     },
@@ -94,7 +94,7 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
       }
       if (method === 'conversations.history' || method === 'conversations.replies') {
         // Like Slack: public channels need channels:history, private ones groups:history; newest first for history.
-        const needed = body.channel?.startsWith('G') ? 'groups:history' : 'channels:history';
+        const needed = { G: 'groups:history', D: 'im:history' }[body.channel?.[0]] ?? 'channels:history';
         if (!slack.scopes.includes(needed)) return answer({ ok: false, error: 'missing_scope', needed, provided: slack.scopes.join(',') });
         const before = (m) => !body.latest || (body.inclusive === 'true' ? m.ts <= body.latest : m.ts < body.latest);
         const limit = Number(body.limit) || 100;

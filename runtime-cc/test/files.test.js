@@ -86,4 +86,10 @@ test('a run given no files can\'t look at another bot\'s; one whose files come b
   assert.ok(!argv.some((a) => a.includes('With this message the user sent')));
   await assert.rejects(runFixture(env, 'success', { filesDir: path.join(root, 'b1'), files: Readable.from([Buffer.from('[{"name":"a","size":5}]\nab')]) }), /did not arrive whole/);
   assert.deepEqual(await readdir(root), []);
+  for (const channel of [false, true]) { // its log can't be made: there is one of that name
+    const again = { filesDir: path.join(root, 'b1'), ...(channel ? { channelDir: path.join(root, 'b1') } : {}), runId: `twice-${channel}` };
+    await runFixture(env, 'success', { ...again, files: Readable.from([packFiles(FILES)]) });
+    await assert.rejects(runFixture(env, 'success', { ...again, files: Readable.from([packFiles(FILES)]) }), { code: 'EEXIST' });
+    assert.deepEqual(await readdir(root), []);
+  }
 });

@@ -548,7 +548,11 @@ test('own app: files of earlier messages are numbered, looked up again when they
   assert.deepEqual(files, [{ id: f.id, name: 'cat you.png', type: 'image/png', size: 3, at: '12' }]);
   assert.deepEqual(await d.file(at('50'), files[0]), Buffer.from('PNG'));
   assert.deepEqual(fake.downloads, [{ url: f.url, authorization: null }]);
+  assert.deepEqual((await d.filesAt(at('50'), '12')).map((x) => x.id), [f.id]);
+  fake.history.set('300', [said(12, '2', '')]);
+  assert.deepEqual(await d.filesAt(at('50'), '12'), [], 'taken off the message');
   fake.history.set('300', []);
+  await assert.rejects(d.filesAt(at('50'), '12'), { tell: 'its message was deleted' });
   await assert.rejects(d.file(at('50'), files[0]), { tell: 'its message was deleted' });
   for (const [more, tell] of [[{ url: 'https://evil.example/attachments/1/2/x' }, /keeps itself/], [{ url: 'https://cdn.discordapp.com/avatars/1' }, /keeps itself/], [{ size: 11 * 1024 * 1024 }, /larger than/]]) {
     const other = fake.file('x.png', Buffer.from('x'), 'image/png', more);
@@ -567,4 +571,5 @@ test('own app: a file that came while the app was unlinked is dropped', async ()
   const slow = createDiscord({ ...fake, fetch: async (url, o) => { const res = await fetch(url, o); if (url.startsWith('https://cdn.')) open = false; return res; }, publicKey: undefined, own: own({ fence: async () => { if (!open) throw Object.assign(new Error('over'), { fenced: true }); } }) });
   assert.ok(await d.file(at('50'), { id: f.id, at: '13' }));
   await assert.rejects(slow.file(at('50'), { id: f.id, at: '13' }), { fenced: true });
+  await assert.rejects(d.filesAt(at('50'), '13'), { fenced: true });
 });

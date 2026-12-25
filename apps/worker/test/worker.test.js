@@ -1559,6 +1559,31 @@ test('in a channel, files others sent are given as background, after the asker\'
   assert.ok(!w.runs[0].raw.includes('theirs.png'), 'not among the asker\'s words');
 });
 
+test('a file that is gone by the time Claude would start is not given: in a channel nothing that was read there is, and a platform that doesn\'t say counts as gone', async (t) => {
+  for (const [what, inChannel] of [['deleted', false], ['deleted', true], ['no answer', true]]) {
+    const w = await start(t);
+    const { who } = await w.person('notes');
+    await w.work();
+    const [theirs, mine] = [w.fake.file('theirs.png', Buffer.from('THEIRS')), w.fake.file('mine.png', Buffer.from('MINE'))];
+    const lost = inChannel ? '77.1' : '78.1';
+    const real = w.surfaces.slack.filesAt;
+    let first = true;
+    w.surfaces.slack.filesAt = async (to, at, o) => { // once it was fetched
+      if (first) assert.equal(w.fake.downloads.length, inChannel ? 2 : 1);
+      first = false;
+      if (at === lost && what === 'no answer') throw new Error('Slack: 503');
+      w.fake.said = w.fake.said.filter((m) => m.ts !== lost);
+      return real(to, at, o);
+    };
+    if (inChannel) w.fake.said.push({ channel: 'C1', ts: '77.1', user: 'U8', text: 'look here', files: [theirs] });
+    await w.send(w.fake[inChannel ? 'mention' : 'dmFrom'](who, 'what is it?', { ts: '78.1', files: [mine] }));
+    await until(() => w.fake.texts(inChannel ? 'C1' : `D${who}`, '78.1').includes('did: what is it?'));
+    assert.equal(w.runs.length, 1, 'Claude was not started with it');
+    assert.deepEqual(w.runs[0].files.map((f) => [f.name, f.bytes ?? f.why]), [['mine.png', inChannel ? 'MINE' : 'it was deleted, or this app can\'t see it']]);
+    assert.doesNotMatch(JSON.stringify(w.runs[0]), /THEIRS|theirs\.png|look here/);
+  }
+});
+
 test('without permission to read files the bot still answers, and knows why it has none', async (t) => {
   const w = await start(t, { scopes: ['chat:write', 'im:history', 'im:write'] });
   const { who } = await w.person('notes');

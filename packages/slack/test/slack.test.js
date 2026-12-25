@@ -426,6 +426,8 @@ test('slack: without the history scope Slack refuses, it says so once, and nothi
 });
 
 const PNG = Buffer.from('89504e470d0a1a0a00ff', 'hex');
+/** Somebody sends it there: where that was, for file(). */
+const sentIn = (fake, channel, ...files) => { const at = fake.ts(); fake.said.push({ channel, ts: at, user: 'U7', text: '', files }); return { channelId: channel, react: { channelId: channel, messageId: at } }; };
 test('slack: a message says what was attached, also one without words; what is in it is fetched only when asked, with the token for Slack\'s own address alone', async () => {
   const fake = createFakeSlack();
   const slack = createSlack({ ...fake, fetch: fake.fetch });
@@ -446,7 +448,7 @@ test('slack: a file is not given when Slack doesn\'t keep it, it is gone or too 
   const fake = createFakeSlack();
   const said = [];
   const slack = createSlack({ ...fake, fetch: fake.fetch, log: (...x) => said.push(x) });
-  const refused = (f, why) => assert.rejects(slack.file({ channelId: 'D7' }, f), (e) => e.refused === true && why.test(e.tell), String(why));
+  const refused = (f, why) => assert.rejects(slack.file(sentIn(fake, 'D7', f), f), (e) => e.refused === true && why.test(e.tell), String(why));
   for (const [more, why] of [
     [{ url_private_download: 'https://files.slack.com.evil.example/x' }, /keeps itself/], [{ url_private_download: 'http://files.slack.com/x' }, /keeps itself/],
     [{ url_private_download: 'https://a:b@files.slack.com/x' }, /keeps itself/], [{ is_external: true }, /keeps itself/], [{ mode: 'external' }, /keeps itself/], [{ size: 11 * 1024 * 1024 }, /larger than 10 MB/],
@@ -465,7 +467,33 @@ test('slack: a file is not given when Slack doesn\'t keep it, it is gone or too 
 test('slack: Slack\'s page to sign in is never taken for the file', async () => {
   const fake = createFakeSlack();
   const slack = createSlack({ ...fake, fetch: async (url, o) => (url.startsWith('https://files.slack.com') ? new Response('<html>Sign in</html>', { headers: { 'content-type': 'text/html' } }) : fake.fetch(url, o)) });
-  await assert.rejects(slack.file({ channelId: 'D7' }, fake.file('a.png', PNG)), { tell: 'Slack didn\'t give it' });
+  const f = fake.file('a.png', PNG);
+  await assert.rejects(slack.file(sentIn(fake, 'D7', f), f), { tell: 'Slack didn\'t give it' });
+});
+
+test('slack: a file is given only while the very message it came with has it, however else the app can see it', async () => {
+  const fake = createFakeSlack();
+  const slack = createSlack({ ...fake, fetch: fake.fetch });
+  const f = fake.file('a.png', PNG);
+  const to = sentIn(fake, 'C1', f);
+  const inThread = { channelId: 'C1', react: { channelId: 'C1', messageId: fake.ts() } };
+  fake.said.push({ channel: 'C1', ts: inThread.react.messageId, thread_ts: to.react.messageId, user: 'U8', text: '', files: [f] });
+  sentIn(fake, 'C2', f);
+  assert.deepEqual([await slack.file(to, f), await slack.file(inThread, f)], [PNG, PNG]);
+  assert.deepEqual((await slack.filesAt(to, to.react.messageId)).map((x) => x.id), [f.id]);
+  const [came, answered] = [fake.downloads.length, fake.said];
+  const gone = { tell: 'it was deleted, or this app can\'t see it' };
+  fake.said = answered.filter((m) => m.ts !== to.react.messageId); // the message was deleted; its answers and the one in C2 have it still
+  await assert.rejects(slack.file(to, f), gone);
+  assert.deepEqual(await slack.file(inThread, f), PNG);
+  fake.said = answered.map((m) => (m.channel === 'C1' ? { ...m, files: [{ id: f.id, mode: 'tombstone' }] } : m)); // the message stayed, without it
+  await assert.rejects(slack.file(to, f), gone);
+  assert.deepEqual(await slack.filesAt(to, to.react.messageId), []);
+  await assert.rejects(slack.file({ channelId: 'C1' }, f), /not known which message/);
+  fake.said = answered;
+  fake.scopes = fake.scopes.filter((s) => s !== 'channels:history');
+  await assert.rejects(slack.file(to, f), { tell: /needs the permission channels:history/ });
+  assert.equal(fake.downloads.length, came + 1);
 });
 
 test('slack: files that came with earlier messages in a channel are numbered after the asker\'s own, and only those there is room for', async () => {

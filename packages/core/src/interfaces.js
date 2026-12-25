@@ -84,6 +84,8 @@ export class NotFromSurface extends Error {}
  * @property {(userRef: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} dm   check: also before the message itself, if something is sent first
  * @property {(to: object, file: SentFile, o?: { check?: () => Promise<void> }) => Promise<Buffer>} [file]   what is in a file that came with the message being answered (to.react), or with
  *   one that recent() gave from the same place. At most FILE_LIMITS.bytes. Asked for one run and never stored. What it throws may carry `tell`, a few words on why not. Slack needs files:read
+ * @property {(to: object, at: string, o?: { check?: () => Promise<void> }) => Promise<SentFile[]>} [filesAt]   next to file: the files of one message there as the platform has it now. Asked
+ *   right before Claude is started. None, or an error, and those that came with it are not given
  * @property {(to: object, o?: { check?: () => Promise<void>, files?: SentFile[] }) => Promise<string|null>} [recent]   for a run started by a mention in a
  *   channel: what was said there before it (the thread, or else the channel's last messages), as background text for the
  *   bot's prompt; null for direct messages or when there is nothing. Read only then and never stored. Throws when refused

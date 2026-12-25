@@ -1,6 +1,6 @@
 // What people attached, for one run. The bot's owner's come first, then those that came with what was said there before. They are
 // fetched right before Claude is started, held in memory for this run and never stored: the run's row only has what they are called.
-import { FILE_LIMITS, TOO_LARGE } from '@archie/core';
+import { FILE_LIMITS, GONE, TOO_LARGE } from '@archie/core';
 
 const AT_ONCE = 4;
 const MB = 1024 * 1024;
@@ -51,4 +51,27 @@ export async function fetchFiles({ surface, to, files, claim, over, log = () => 
   };
   await Promise.all(Array.from({ length: AT_ONCE }, async () => { while (todo.length) await one(todo.shift()); }));
   return got;
+}
+
+/**
+ * Right before Claude is started, which can be a while after they were fetched: is each file still in the message it came with, and may the bot still see
+ * that? What is in one that isn't, or where the platform doesn't say, is dropped here.
+ * @param {object} o  as for fetchFiles
+ * @param {{ bytes?: Buffer, why?: string }[]} o.got  what fetchFiles gave, or the first of it
+ * @returns {Promise<boolean>}  was any dropped?
+ */
+export async function dropGone({ surface, to, files, got, claim, over }) {
+  const held = got.flatMap((f, i) => (f.bytes ? [i] : []));
+  const atOf = (i) => files[i].at ?? to.react?.messageId;
+  const gone = await Promise.all([...new Set(held.map(atOf))].map(async (at) => {
+    let [there, why] = [[], GONE];
+    try { there = await surface.filesAt(to, at, claim); } catch (err) {
+      if (over(err)) throw err;
+      why = err.tell ?? 'it could not be checked that it is still there';
+    }
+    const lost = held.filter((i) => atOf(i) === at && !there.some((f) => f.id === files[i].id));
+    for (const i of lost) { delete got[i].bytes; got[i].why = why; }
+    return lost.length;
+  }));
+  return gone.some(Boolean);
 }

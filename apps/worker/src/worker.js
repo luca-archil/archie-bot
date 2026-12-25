@@ -16,7 +16,7 @@ import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './a
 import { voiceNote } from './voice.js';
 import { channelReader, ROUND_MS, ROUNDS } from './channels.js';
 import { createCleanTools } from './clean-tools.js';
-import { cantOpen, fetchFiles, saidWith, tooMany, wordsOf } from './files.js';
+import { cantOpen, dropGone, fetchFiles, saidWith, tooMany, wordsOf } from './files.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { ownSurfaces } from './own-surfaces.js';
@@ -32,7 +32,7 @@ class ChannelsOver extends Error {}
 /** Whoever it is for was taken off the list meanwhile, or may not have the tools it holds. Handled like a lost claim: what runs is stopped, and nothing more goes out. */
 class NotInvited extends ClaimLost {}
 /** A step no longer wants this run to start. */
-/** Where the earlier messages came from is not the bot's any more, so the run starts again without them. */
+/** Where the earlier messages came from is not the bot's any more, or a file is not there any more, so the run starts again without what was read. */
 class ContextOver extends Error {}
 class NotReady extends Error { constructor(step) { super('not ready'); this.step = step; } }
 const READY_TRIES = 3;
@@ -340,6 +340,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
       // Waking the machine takes a while. A bot's own app that was unlinked or changed meanwhile: Claude isn't started for it at all.
       if (asked) await surface.fence?.();
+      if (files.some((f) => f.bytes) && await dropGone({ surface, to, files: attached, got: files, claim, over: (err) => err instanceof ClaimLost })) throw new ContextOver();
       // One that may not read there any more: Claude gets nothing of what it read.
       if (readThere && still) await still().catch((err) => { if (err instanceof ClaimLost) throw err; throw new ContextOver(); });
     };
