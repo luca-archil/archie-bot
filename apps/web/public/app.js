@@ -162,6 +162,7 @@ let part = 'look'; // and the part of them that is on the screen
 let placed = null; // the place the browser's history has for what is on the screen, as text. null: none yet
 let nth = history.state?.n ?? 0; // which of the page's entries in the browser's history that is, also after a reload
 let formFor; // the id of the unfinished bot that the form for a bot was last opened for. null: a new one
+let backTo = null; // the part whose “All settings” was pressed, while the browser goes back to the list
 let choosePart = () => {}; // shows the part that is open in a bot's settings, and what that takes the focus to
 let offer = null; // another chat account that just signed in here: { id, surface, name }
 let dropped = false; // the question was for whoever was signed in before another tab changed that
@@ -498,8 +499,8 @@ function place(now) {
   const open = $('settings-body').dataset.open ? part : null;
   const at = { want: now === 'home' ? null : now === 'connections' && terminalOpen ? 'claude' : want, ...(now === 'settings' && { bot: state.bots.find((b) => b.name === setting).id, part: open }), ...(now === 'step-bot' && finishing && { bot: state.bots.find((b) => b.name === finishing)?.id }) };
   const text = JSON.stringify(at);
-  if (!placed) history.replaceState({ at, n: nth }, '');
-  else if (text !== placed) history.pushState({ at, n: ++nth }, '');
+  if (!placed) history.replaceState({ at, n: nth, listed: !!at.part && !!history.state?.listed }, '');
+  else if (text !== placed) history.pushState({ at, n: ++nth, listed: !!at.part && placed === JSON.stringify({ ...at, part: null }) }, ''); // listed: opened from the list, which is the entry before
   placed = text;
 }
 /** Back or Forward. While something is being done, or a sign-in is open, the browser goes back to the entry of what is on the screen. */
@@ -518,7 +519,7 @@ window.addEventListener('popstate', ({ state: kept }) => {
     if (want === 'delete') $('delete-words').value = '';
     if (want === 'settings') {
       setting = state.bots.find((b) => b.id === kept.at.bot)?.name ?? null;
-      part = kept.at.part ?? 'look';
+      part = kept.at.part ?? backTo ?? 'look';
       if (kept.at.part) $('settings-body').dataset.open = 'yes'; else delete $('settings-body').dataset.open;
     }
     if (want === 'bot') {
@@ -529,6 +530,7 @@ window.addEventListener('popstate', ({ state: kept }) => {
     }
     notice();
   }
+  backTo = null;
   const was = shown;
   render();
   if (was === 'settings' && shown === 'settings') choosePart(true);
@@ -1465,6 +1467,7 @@ function renderSettings() {
     return { key, button, page, name };
   });
   $('part-back').onclick = () => {
+    if (history.state?.listed) { backTo = part; return history.back(); }
     delete $('settings-body').dataset.open;
     choosePart(true);
     place('settings');

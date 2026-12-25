@@ -45,7 +45,8 @@ async function open(answers, browser = new Set()) {
     pushState(state, _, url = been[at].url) { been.splice(++at, Infinity, { state: structuredClone(state), url }); },
   };
   const walk = (steps) => { at += steps; heard.popstate({ state: been[at].state }); };
-  Object.assign(history, { go: walk, get state() { return been[at].state; } });
+  Object.assign(history, { go: walk, back: () => walk(-1) });
+  Object.defineProperty(history, 'state', { get: () => been[at].state });
   const window = { addEventListener: (name, fn) => { heard[name] = fn; }, scrollTo() {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } } };
   const figures = { bots: [{ figure: '', colour: 'sun' }], machine: '', asleep: '', oops: '', crew: '', avatars: { cat: ['Cat', ''], mug: ['Mug', ''] }, backgrounds: { sun: ['Yellow', '#ffc83a'], sky: ['Blue', '#90d0ff'] } };
   class BroadcastChannel {
@@ -965,6 +966,22 @@ test('Back while something is being done goes nowhere, and leads on as before wh
   page.walk(1);
   assert.deepEqual([now(), page.at()], ['connections', 1]);
   assert.deepEqual(page.been, before);
+});
+
+test('“All settings” goes back to the list, so Back after it leaves the settings', async () => {
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'owl', job: 'x', ready: true }]; return s; } });
+  await settle();
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'settings'].map((id) => Object.assign(page.$(id), { id })) : []);
+  openSettings(page);
+  const list = page.at();
+  const memory = within(page.$('part-list')).find((el) => el.onclick && el.children[0].textContent === 'Memory');
+  memory.onclick();
+  assert.deepEqual([page.at(), page.$('settings-body').dataset.open], [list + 1, 'yes']);
+  page.$('part-back').onclick();
+  assert.deepEqual([page.at(), page.$('settings-body').dataset.open], [list, undefined]);
+  assert.equal(page.$('bot-parts').children.find((el) => !el.hidden).children[0].textContent, 'Memory', 'at the part they came from');
+  page.walk(-1);
+  assert.equal(page.$('settings').hidden, true);
 });
 
 test('Back and Forward to the form for a bot find the bot it was for', async () => {
