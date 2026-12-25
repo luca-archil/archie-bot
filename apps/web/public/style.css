@@ -263,6 +263,8 @@ main .persona input, main .persona textarea { width: 100%; box-sizing: border-bo
 #bot-parts .bot-memory li { padding-left: 14px; border-left: 5px solid var(--ink); }
 #bot-parts .bot-memory .from { font-weight: 700; overflow-wrap: anywhere; }
 #bot-parts .bot-memory .fact { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; max-height: 14em; overflow-y: auto; }
+/* A long text scrolls in its box. A line shows at an edge while there is more behind it: the paper that covers the line moves with the text. */
+#bot-parts .bot-memory .fact { background: linear-gradient(var(--back) 50%, transparent) top / 100% 14px local, linear-gradient(transparent, var(--back) 50%) bottom / 100% 14px local, linear-gradient(var(--ink), var(--ink)) top / 100% 3px scroll, linear-gradient(var(--ink), var(--ink)) bottom / 100% 3px scroll; background-repeat: no-repeat; }
 #bot-parts .bot-memory button { margin: 4px 10px 4px 0; }
 main .persona input + input { margin-top: 10px; }
 main .level { display: block; max-width: 34em; margin: 8px 0; font-weight: 700; }

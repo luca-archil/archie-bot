@@ -1284,11 +1284,12 @@ function botMemoryBox(card, b, forgotAll) {
   const box = Object.assign(document.createElement('div'), { className: 'bot-memory' });
   const name = b.displayName || b.name;
   let looks = 0;
-  const shut = () => { looks++; closeNotes.delete(shut); box.replaceChildren(); add(box, 'button', 'quiet small', 'See what it remembers', { onclick: () => ask('/api/bots/memory', {}) }); };
+  const shut = () => { looks++; closeNotes.delete(shut); box.replaceChildren(); return add(box, 'button', 'quiet small', 'See what it remembers', { onclick: () => ask('/api/bots/memory', {}) }); };
   let failed = null;
-  /** Asks the server, with every button here waiting, and shows what the bot remembers now. place: where it says how that goes, near the button. */
-  async function ask(path, what, place = box) {
+  /** Asks the server, with every button here waiting, and shows what the bot remembers now. place: where it says how that goes, near the button. row: the one that goes, so the next takes the focus. */
+  async function ask(path, what, place = box, row = null) {
     const buttons = [...box.querySelectorAll('button')];
+    const from = document.activeElement;
     for (const button of buttons) button.disabled = true;
     notice();
     const mine = ++looks;
@@ -1299,25 +1300,30 @@ function botMemoryBox(card, b, forgotAll) {
     try {
       const now = await call(path, { id: b.id, ...what });
       if (what.all) forgotAll();
-      if (mine === looks) draw(now).focus({ preventScroll: true }); // the button that had the focus is gone
+      if (mine !== looks) return;
+      const next = draw(now, row);
+      if (document.activeElement === document.body) next.focus(); // the button that had the focus is gone, and the person went nowhere else
     } catch (err) {
       if (mine !== looks) return;
       waiting.remove();
       for (const button of buttons) button.disabled = false;
+      if (buttons.includes(from) && document.activeElement === document.body) from.focus(); // it lost the focus while it waited
       if (err.code !== 'signed_out') failed = add(place, 'p', 'job', PROBLEMS[err.code] ?? PROBLEMS.failed, { role: 'alert' });
     }
   }
-  const forget = (what, place) => ask('/api/bots/memory/forget', what, place);
-  function draw({ files, lines, more }) {
+  const forget = (what, place, row) => ask('/api/bots/memory/forget', what, place, row);
+  /** Returns what gets the focus: the entry now at that row, not its button, as a key held down would forget that one too. Without one, the title. */
+  function draw({ files, lines, more }, at = null) {
     box.replaceChildren();
     const title = add(box, 'h3', '', `What ${name} remembers`, { tabIndex: -1 });
     const some = files.length + lines.length > 0;
     if (!some && !more) add(box, 'p', 'job', 'Nothing yet.');
     const list = add(box, 'ul', '', '');
     const row = (texts, title, what) => {
-      const li = add(list, 'li', '', '');
+      const li = add(list, 'li', '', '', { tabIndex: -1 });
+      const n = list.children.length - 1;
       for (const [className, text] of texts) add(li, 'p', className, text);
-      add(li, 'button', 'quiet small', 'Forget', { ariaLabel: `Forget: ${title}`, onclick: () => forget(what, li) });
+      add(li, 'button', 'quiet small', 'Forget', { ariaLabel: `Forget: ${title}`, onclick: () => forget(what, li, n) });
     };
     for (const f of files) {
       row([['from', f.path], ...f.lines.map((l) => ['fact', l]), ['fact', f.text === null ? 'This isn’t a text file, so it can’t be shown.' : f.cut ? `${f.text}…` : f.text]], f.path, { file: f.path });
@@ -1327,13 +1333,14 @@ function botMemoryBox(card, b, forgotAll) {
     // Also without any notes: its conversations go with it, and there can be more of those than their list shows.
     const all = add(box, 'button', 'quiet small', 'Forget everything', { onclick: () => {
       all.remove();
-      const sure = add(box, 'p', 'job', `Delete everything ${name} has written down, and everything it remembers of its latest conversations? This can’t be undone. `);
+      const sure = add(box, 'p', 'job', `Delete everything ${name} has written down, and everything it remembers of its latest conversations? This can’t be undone. `, { tabIndex: -1 });
       add(sure, 'button', 'small', 'Yes, forget everything', { onclick: () => forget({ all: true }) });
-      add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => draw({ files, lines, more }) });
+      add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => { draw({ files, lines, more }); [...box.children].find((el) => el.textContent === 'Forget everything').focus(); } });
+      sure.focus(); // the question, not its button: a key held down would answer it
     } });
     add(box, 'p', 'job', 'These are its own notes. Its latest conversations are below. Those and its work files can still contain something you forget here, and it can write it down again. If it is working right now, it may still use it.');
-    add(box, 'button', 'quiet small', 'Close', { onclick: shut });
-    return title;
+    add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
+    return at === null ? title : list.children[Math.min(at, list.children.length - 1)] ?? title;
   }
   shut();
   card.append(box);
@@ -1348,9 +1355,10 @@ function talkBox(card, b) {
   let looks = 0;
   let failed = null;
   const shut = () => { looks++; closeNotes.delete(shut); box.replaceChildren(); return add(box, 'button', 'quiet small', 'See your latest conversations', { onclick: () => ask('/api/bots/talk', { id: b.id }) }); };
-  /** Asks the server, with every button here waiting, and shows what is left. place: where it says what went wrong. */
-  async function ask(path, what, place = box) {
+  /** Asks the server, with every button here waiting, and shows what is left. place: where it says what went wrong. spot: see draw. */
+  async function ask(path, what, place = box, spot = {}) {
     const buttons = [...box.querySelectorAll('button')];
+    const from = document.activeElement;
     for (const button of buttons) button.disabled = true;
     const mine = ++looks;
     closeNotes.add(shut);
@@ -1358,15 +1366,20 @@ function talkBox(card, b) {
     failed = null;
     try {
       const now = await call(path, what);
-      if (mine === looks) draw(now).focus({ preventScroll: true }); // the button that had the focus is gone
+      if (mine !== looks) return;
+      const next = draw(now, spot);
+      if (document.activeElement === document.body) next.focus(); // the button that had the focus is gone, and the person went nowhere else
     } catch (err) {
       if (mine !== looks) return;
       for (const button of buttons) button.disabled = false;
+      if (buttons.includes(from) && document.activeElement === document.body) from.focus(); // it lost the focus while it waited
       if (err.code !== 'signed_out') failed = add(place, 'p', 'job', PROBLEMS[err.code] ?? PROBLEMS.failed, { role: 'alert' });
     }
   }
-  const forget = (what, place) => ask('/api/bots/talk/forget', { bot: b.id, ...what }, place);
-  function draw(now) {
+  const forget = (what, place, spot) => ask('/api/bots/talk/forget', { bot: b.id, ...what }, place, spot);
+  /** Returns what gets the focus: in spot.place the exchange now at spot.row (not its button, as a key held down would forget that one too), or without a row the button for all of it. Else the title. */
+  function draw(now, spot = {}) {
+    let next = null;
     const { places, more } = now;
     box.replaceChildren();
     const title = add(box, 'h3', '', `What you and ${name} said lately`, { tabIndex: -1 });
@@ -1377,26 +1390,28 @@ function talkBox(card, b) {
       add(part, 'h4', '', where);
       if (others) add(part, 'p', 'job', `${others.count === 1 ? 'One message' : `${others.count} messages`} from other people, or written by ${name} on its own, last on ${at(others.to)}. You can’t read those here.`);
       const list = add(part, 'ul', '', '');
-      for (const e of long.has(place) ? own : own.slice(0, 5)) {
-        const li = add(list, 'li', '', '');
+      for (const [row, e] of (long.has(place) ? own : own.slice(0, 5)).entries()) {
+        const li = add(list, 'li', '', '', { tabIndex: -1 });
+        if (spot.place === place && row <= spot.row) next = li;
         add(li, 'p', 'from', at(e.at));
         if (e.said) add(li, 'p', 'fact', `You: ${e.said}`);
         add(li, 'p', 'fact', `${name}: ${e.answer}`);
-        add(li, 'button', 'quiet small', 'Forget', { ariaLabel: `Forget what was said on ${at(e.at)}: ${(e.said ?? e.answer).slice(0, 60)}`, onclick: () => forget({ place, id: e.id }, li) });
+        add(li, 'button', 'quiet small', 'Forget', { ariaLabel: `Forget what was said on ${at(e.at)}: ${(e.said ?? e.answer).slice(0, 60)}`, onclick: () => forget({ place, id: e.id }, li, { place, row }) });
       }
-      if (own.length > 5 && !long.has(place)) add(part, 'button', 'quiet small', `Show all ${own.length}`, { ariaLabel: `Show all ${own.length}: ${where}`, onclick: () => { long.add(place); draw(now).focus({ preventScroll: true }); } });
+      if (own.length > 5 && !long.has(place)) add(part, 'button', 'quiet small', `Show all ${own.length}`, { ariaLabel: `Show all ${own.length}: ${where}`, onclick: () => { long.add(place); draw(now, { place, row: 5 }).focus(); } });
       const all = add(part, 'button', 'quiet small', surface ? 'Forget this channel' : 'Forget all of these', { ariaLabel: `Forget everything said in: ${where}`, onclick: () => {
         all.remove();
-        const sure = add(part, 'p', 'job', `Delete everything ${name} remembers from ${surface ? 'this channel, also what others said' : 'your direct messages'}? This can’t be undone. `);
-        const yes = add(sure, 'button', 'small', 'Yes, forget it', { onclick: () => forget({ place, all: true }, part) });
-        add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => draw(now).focus({ preventScroll: true }) });
-        yes.focus({ preventScroll: true });
+        const sure = add(part, 'p', 'job', `Delete everything ${name} remembers from ${surface ? 'this channel, also what others said' : 'your direct messages'}? This can’t be undone. `, { tabIndex: -1 });
+        add(sure, 'button', 'small', 'Yes, forget it', { onclick: () => forget({ place, all: true }, part) });
+        add(sure, 'button', 'quiet small', 'Keep it', { onclick: () => draw(now, { place }).focus() });
+        sure.focus(); // as above
       } });
+      if (spot.place === place && spot.row === undefined) next = all;
     }
     if (more) add(box, 'p', 'job', 'There is more here than this page can show. To delete all of it, press See what it remembers above, then Forget everything.');
     add(box, 'p', 'job', 'Its own notes and work files can still contain something you forget here. If it is working right now, it may still use it. The messages in Slack and Discord stay where they are.');
     add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
-    return title;
+    return next ?? title;
   }
   shut();
   card.append(box);
