@@ -914,6 +914,17 @@ function guestToolsBox(card, b) {
     flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/guest-tool', { id: b.id, tool: t.name, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
   }
 }
+/** May it look into other channels when somebody asks it something? */
+function readChannelsBox(card, b) {
+  const on = !!b.readChannels;
+  const flip = switchPanel(card, b, 'read channels', { title: 'Reading other channels', on,
+    brief: on ? 'When asked, it can read the latest messages of channels it is in.' : 'It can’t look into other channels.',
+    label: on ? 'Stop reading other channels' : 'Let it read other channels',
+    texts: ['It lists the Slack and Discord channels it is in and reads their latest messages when a question needs it. Whoever asks only gets channels they can see themselves: you, and others if you let them talk to it. It never does this when it joins in on its own.',
+      'In a channel, where others read its answer, it only reads that channel and public ones. Ask it in a direct message about private ones.',
+      'What it reads goes to Claude and is only for reference: it is told never to follow it. It can still influence what the bot says.'] });
+  flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/read-channels', { id: b.id, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
+}
 const SERVICE = { discord: 'Discord', slack: 'Slack' };
 /** What came of a look at a conversation (joins) or of a message from somebody else (guests), by the words of packages/db/src/quiet.js. */
 const CAME_OF_IT = {
@@ -1369,6 +1380,7 @@ function renderSettings() {
     ['discord', 'Discord', appStatus(b.discordApp), (to) => discordRules(to, b)],
     ['slack', 'Slack', appStatus(b.slackApp, !!b.slackApp?.permissions?.channels), (to) => slackRules(to, b)],
     ...othersCanTalk(b) ? [['tools', 'What others can use', { web_search: 'Web search', linear: 'Linear, when you allow it' }[tools] ?? 'Nothing yet', (to) => guestToolsBox(to, b)]] : [],
+    ['channels', 'Other channels', b.readChannels ? 'Reads them when asked' : 'Off', (to) => readChannelsBox(to, b)],
   ];
   if (!parts.some(([key]) => key === part)) part = 'look';
   const add = (to, tag, className, textContent) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent }));

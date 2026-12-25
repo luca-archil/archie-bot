@@ -77,6 +77,14 @@ export class NotFromSurface extends Error {}
  *   (Slack without channels:history, groups:history or mpim:history); the run goes on without it
  * @property {() => Promise<void>} [current]   next to recent, where the bot's place there, or its leave to read, can be taken away: throws if it has been. Asked
  *   right before Claude is given what recent() read; if it throws, Claude is given none of it
+ * @property {(to: object, o?: { check?: () => Promise<void> }) => Promise<{ channels: { id: string, name: string, place?: string, private: boolean }[], more: boolean, lacks: string[] }>} [channels]
+ *   for a bot whose owner lets it read channels (bots.read_channels): the ones both the bot and to.externalUserId, whoever asks, can read. Asked in a channel, where others read the
+ *   answer: only that one and those everybody there could read anyway. more: there are more than it looked at; lacks: permissions of the app without which some are missing.
+ *   This and the next two go together, and are the only way to them. What they throw may carry `tell`, a sentence for the bot about what is wrong
+ * @property {(to: object, id: string, o?: { check?: () => Promise<void>, room?: number }) => Promise<string|null>} [readChannel]   the latest messages of one that channels()
+ *   would give, looked up again, as background text of at most about `room` characters; null: nothing there
+ * @property {(to: object, ids: string[], o?: { check?: () => Promise<void> }) => Promise<void>} [stillReads]   right before Claude is given them, and before each request
+ *   that sends what it made of them (as o.last there): throws unless all can still be read
  */
 export const SURFACE_METHODS = Object.freeze(['receive', 'answer', 'parts', 'reply', 'post', 'card', 'edit', 'whisper', 'dm']);
 

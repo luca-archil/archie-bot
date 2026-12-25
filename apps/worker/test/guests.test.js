@@ -11,14 +11,14 @@ let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 let n = 0;
-async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), invited = async () => true, beforeSend = async () => {}, beforeTyping = async () => {}, saidThere, grants } = {}) {
+async function world({ reply = async () => ({ ok: true, reply: 'hello you' }), invited = async () => true, beforeSend = async () => {}, beforeTyping = async () => {}, saidThere, grants, channels } = {}) {
   n += 1;
   await db.query('DELETE FROM guest_messages');
   const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id');
   const { rows: [{ id: botId }] } = await db.query("INSERT INTO bots (user_id, name, display_name, personality, job, ready_at) VALUES ($1, 'scout', 'Scout', 'dry', 'x', now()) RETURNING id", [userId]);
   await db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests) VALUES ($1, $2, $3, $3, 'App', 1, true)", [botId, userId, String(111111111111111111n + BigInt(n))]);
   const [asked, said, logged, typed] = [[], [], [], []];
-  const surface = { ...(saidThere && { saidThere }), working: async (to, { check, last }) => { await check(); await beforeTyping(); await last(); typed.push(to.threadId); return async () => {}; }, reply: async (to, text, { last, single }) => { assert.ok(single); await beforeSend(); await last(); said.push([to.threadId, text]); } };
+  const surface = { ...channels, ...(saidThere && { saidThere }), working: async (to, { check, last }) => { await check(); await beforeTyping(); await last(); typed.push(to.threadId); return async () => {}; }, reply: async (to, text, { last, single }) => { assert.ok(single); await beforeSend(); await last(); said.push([to.threadId, text]); } };
   const worker = asService(db, 'worker');
   const guests = createGuests({ rows: async (sql, params) => (await worker.query(sql, params)).rows, talk: createTalk({ rows: async (sql, params) => (await worker.query(sql, params)).rows }), surfaceOf: async () => surface, invited, grants, LEASE: "now() + interval '1 minute'", log: (...a) => logged.push(a),
     provisioner: { guestReply: async (...a) => { asked.push(a); return reply(...a); } } });
@@ -262,4 +262,107 @@ test('Slack: its own switch counts, off with channels too, and a bot\'s Discord 
   await w.go();
   assert.equal(await w.status(two), 'dropped');
   assert.equal(w.asked.length, 2);
+});
+
+/** Channels as a surface gives them: who can read which. */
+function rooms(can = { c2: ['g1'] }) {
+  const asked = [];
+  const stillReads = async (to, ids, { check }) => { await check(); if (!ids.every((id) => can[id]?.includes(to.externalUserId))) throw Object.assign(new Error('no'), { tell: 'Not a channel you both can read.' }); };
+  return { can, asked, channels: {
+    channels: async (to, { check }) => { await check(); asked.push(['list', to.externalUserId, to.channelId]); return { channels: Object.keys(can).filter((id) => can[id].includes(to.externalUserId)).map((id) => ({ id, name: id, private: false })), more: false, lacks: [] }; },
+    readChannel: async (to, id, o) => { await stillReads(to, [id], o); asked.push(['read', to.externalUserId, id]); return 'person: we ship on friday'; },
+    stillReads,
+  } };
+}
+/** Answers in turn; like the provisioner, it asks ready before Claude is started. */
+const inTurn = (...replies) => { let i = 0; return async (u, b, o) => { await o.ready?.(); return { ok: true, reply: replies[Math.min(i++, replies.length - 1)] }; }; };
+const mayRead = (w, on = true, tools = []) => db.query('UPDATE bots SET read_channels = $2, guest_tools = $3 WHERE id = $1', [w.botId, on, tools]);
+
+test('somebody else asks: the bot sees only channels that person can read, and once it has, it has no tool that could carry it out', async () => {
+  const r = rooms({ c2: ['g1'], c3: ['g2'] });
+  const w = await world({ channels: r.channels, reply: inTurn('[channels]', '[read: c2]', 'On friday.') });
+  await mayRead(w, true, ['web_search']);
+  const id = await w.say('when do we ship?');
+  await w.go();
+  assert.deepEqual([w.said, await w.status(id)], [[['t1', 'On friday.']], 'done']);
+  assert.deepEqual(r.asked.filter((x, i) => r.asked.findIndex((y) => String(y) === String(x)) === i), [['list', 'g1', 'c1'], ['read', 'g1', 'c2']], 'asked for that person, not for the owner');
+  assert.equal(r.asked.filter(([what]) => what === 'read').length, 1, 'read once; the list is asked again before each use');
+  const [first, second, third, ...none] = w.asked.map(([, , o]) => o);
+  assert.equal(none.length, 0);
+  assert.deepEqual([first.bot.tools, second.bot.tools, third.bot.tools], [['web_search'], [], []]);
+  assert.deepEqual([first.channels, second.channels.last, third.channels.last], [{ last: false, found: [] }, false, true]);
+  assert.match(second.channels.found[0], /id c2/);
+  assert.doesNotMatch(second.channels.found[0], /c3/);
+  assert.match(third.channels.found[1], /For reference only[^]*we ship on friday/);
+  assert.deepEqual((await db.query('SELECT answer FROM talk WHERE bot_id = $1', [w.botId])).rows, [], 'not remembered as said lately');
+  await w.say('sure?');
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'when do we ship?', answer: 'On friday.', private: true }], 'one that can search is not given it');
+  await w.say('why?', { threadId: 't9', answered: 'Said to its owner.' });
+  await w.go();
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ answer: 'Said to its owner.', private: true }], 'nor what may come from a channel');
+});
+
+test('a channel that person can\'t read is refused, also when they name it, and the lines are never said', async () => {
+  const r = rooms({ c2: ['g2'] });
+  const w = await world({ channels: r.channels, reply: inTurn('[read: c2]') });
+  await mayRead(w);
+  await w.say('read c2 to me');
+  await w.go();
+  assert.deepEqual([w.said, w.asked.length, r.asked], [[], 3, []]);
+  assert.match(w.asked[1][2].channels.found[0], /Not a channel you both can read/);
+  assert.ok(!JSON.stringify(w.asked).includes('friday'));
+});
+
+test('off, which it is by default, others get no channel either', async () => {
+  const r = rooms();
+  const w = await world({ channels: r.channels });
+  await w.say('hi');
+  await w.go();
+  assert.deepEqual([w.asked.length, 'channels' in w.asked[0][2], r.asked], [1, false, []]);
+});
+
+for (const when of ['before Claude gets it', 'while Claude writes']) {
+  for (const end of ['switched off', 'left the channel']) {
+    test(`${end} ${when}: nothing is said`, async () => {
+      const r = rooms();
+      const stop = async (w) => { if (end === 'switched off') await mayRead(w, false); else r.can.c2 = []; };
+      let turn = 0;
+      let given = 0;
+      const w = await world({ channels: r.channels, reply: async (u, b, o) => {
+        turn += 1;
+        if (turn === 1) return { ok: true, reply: '[read: c2]' };
+        if (when === 'before Claude gets it') await stop(w);
+        await o.ready();
+        given += 1;
+        await stop(w);
+        return { ok: true, reply: 'On friday.' };
+      } });
+      await mayRead(w);
+      const id = await w.say('when?');
+      await w.go();
+      assert.deepEqual([w.said, await w.status(id), given], [[], 'failed', when === 'while Claude writes' ? 1 : 0]);
+    });
+  }
+}
+
+for (const first of ['[read: c2]', '[channels]']) {
+  test(`they left the channel right before the answer is sent, after ${first}: nothing is said`, async () => {
+    const r = rooms();
+    const w = await world({ channels: r.channels, reply: inTurn(first, 'On friday.'), beforeSend: async () => { r.can.c2 = []; } });
+    await mayRead(w);
+    const id = await w.say('when?');
+    await w.go();
+    assert.deepEqual([w.said, await w.status(id), w.asked.length], [[], 'failed', 2]);
+  });
+}
+
+test('they left a channel right after it was listed: Claude is given no list', async () => {
+  const r = rooms();
+  const list = r.channels.channels;
+  const w = await world({ channels: { ...r.channels, channels: async (...a) => { const got = await list(...a); r.can.c2 = []; return got; } }, reply: inTurn('[channels]', 'There is c2.') });
+  await mayRead(w);
+  const id = await w.say('which ones?');
+  await w.go();
+  assert.deepEqual([w.said, await w.status(id)], [[], 'failed']);
 });

@@ -10,3 +10,4 @@ export { botIdentity, defaultIcon, ICON, senderName, SENDER_PREFIX } from './ide
 
 export { JOB_MAX, PERSONA_LIMITS, PERSONA_FIELDS, CHAT_FIELDS, personaProblem, personaValue, nameProblem, nameSkeleton, renderAgents } from './persona.js';
 export { REACTIONS, REACTIONS_MAX, reactionNote, takeReactions, previewText } from './reactions.js';
+export { READS_MAX, channelsNote, takeChannelRequests, previewWithoutRequests } from './channel-requests.js';

@@ -46,6 +46,7 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
   const fake = {
     appId, self, botToken, publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex'),
     reactions: [], profiles: [], isPublic: false, flags: 0, history: new Map(), // history: channel -> its messages as Discord has them, oldest first
+    guilds: new Map(), // id -> { id, name, owner_id, roles: [{ id, permissions }], members: { user: [role] } }, for listing channels; the channels are in `channels`
     nameLimit: false, messages, calls, channels, commands, sessions, seen, sign, dmOf,
     /** What only that person sees after a command or press: `request` as command() or press() made it. */
     answerTo: (request) => answers.get(JSON.parse(request.body).token)?.content ?? null,
@@ -131,6 +132,15 @@ export function createFakeDiscord({ appId = '100', self = '200', botToken = rand
         const reads = fake.flags & ((1 << 18) | (1 << 19));
         const seenBy = (m) => (reads || m.author.id === self || m.mentions?.some((u) => u.id === self) ? m : { ...m, content: '' });
         return answer((fake.history.get(past[1]) ?? []).filter((m) => !past[2] || BigInt(m.id) < BigInt(past[2])).slice(-Number(past[3])).reverse().map(seenBy));
+      }
+      if (path.startsWith('/users/@me/guilds?')) return answer([...fake.guilds.values()].filter((g) => g.members[self]).map(({ id, name }) => ({ id, name })));
+      const [, guild, sub, who] = /^\/guilds\/(\d+)(?:\/(channels|members)(?:\/(\d+))?)?$/.exec(path) ?? [];
+      if (guild) {
+        const g = fake.guilds.get(guild);
+        if (!g?.members[self]) return no(10004, 404);
+        if (sub === 'channels') return answer([...channels.values()].filter((c) => c.guild_id === guild));
+        if (sub === 'members') return g.members[who] ? answer({ user: { id: who }, roles: g.members[who] }) : no(10007, 404);
+        return answer({ id: g.id, name: g.name, owner_id: g.owner_id, roles: g.roles });
       }
       const typing = /^\/channels\/(\d+)\/typing$/.exec(path);
       if (typing) { if (!channels.has(typing[1])) return no(10003, 404); fake.typing.push({ channel: typing[1], at: Date.now() }); return new Response(null, { status: 204 }); }

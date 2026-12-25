@@ -7,11 +7,12 @@ import { dbError } from '@archie/db';
 // person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
-import { botIdentity, previewText, reactionNote, REACTIONS, takeReactions } from '@archie/core';
+import { botIdentity, previewText, previewWithoutRequests, reactionNote, REACTIONS, takeReactions } from '@archie/core';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
 import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './asked-wakes.js';
+import { channelReader, ROUND_MS, ROUNDS } from './channels.js';
 import { createCleanTools } from './clean-tools.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
@@ -23,6 +24,8 @@ import { quotaReset } from './steps/limits.js';
 
 /** This attempt isn't ours any more: do nothing about it, and tell nobody. */
 class ClaimLost extends Error {}
+/** The answer was made from a channel that may not be read any more (or it can't be made sure): it isn't sent. */
+class ChannelsOver extends Error {}
 /** Whoever it is for was taken off the list meanwhile, or may not have the tools it holds. Handled like a lost claim: what runs is stopped, and nothing more goes out. */
 class NotInvited extends ClaimLost {}
 /** A step no longer wants this run to start. */
@@ -38,9 +41,12 @@ const SAY = {
   stuck: "I couldn't start: something from before may still be running on your machine. Try again in a few minutes.",
   failed: 'Something went wrong on my side and I could not finish this. Try again in a few minutes.',
   old_machine: 'Your machine needs an update before I can work. Open this and press the button:',
+  no_answer: "I couldn't finish looking through the channels for this. Ask me again, maybe about one channel.",
+  channels_over: "I can't read one of the channels I looked at any more, so I left out my answer. Ask me again.",
   no_room: "I'm busy, I'll start as soon as there's room.",
   key_pending: "Your API key is still being changed on your machine. Open this to finish that:",
 };
+const tokensOf = (result) => ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].reduce((n, k) => n + (Number(result?.usage?.[k]) || 0), 0);
 const NEW_BOT = {
   name_taken: (n) => `You already have a bot called ${n}.`, too_many_bots: () => 'You have the most bots you can have. Delete one first with /archie delete <name>.',
   no_machine: () => 'You need a machine first. Write to me and I\'ll send you a link.', bad_name: () => 'That name can\'t be used.', bad_job: () => 'Say what the bot should do.',
@@ -238,9 +244,11 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let wanted = null;
     let editing = null;
     let nextAt = 0;
+    let reader = null; // for a bot that may read other channels for its owner (channels.js)
     let maybe = null; // the last edit Slack gave no clear answer to: { text, err }
     const show = (text) => {
-      const preview = previewText(previewWithoutWakes(text)); // a reaction line or [wakes] isn't shown, nor half of one
+      if (reader?.looked) return; // made from other channels: only the answer is shown, and asked about right before
+      const preview = previewText(previewWithoutWakes(reader ? previewWithoutRequests(text) : text)); // a reaction line or [wakes] isn't shown, nor half of one, nor what it asks archie
       if (!preview) return;
       wanted = surface.parts(preview)[0];
       editing ??= (async () => {
@@ -258,19 +266,21 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
      * The same edit twice does no harm, so it is tried again unless Slack says no. After a try without a clear answer
      * the text may be there already, so a later no doesn't count: the answer would be posted twice.
      */
-    const finalEdit = async (text) => {
+    const finalEdit = async (text, o) => {
       let unclear = maybe?.text === text ? maybe.err : null;
       for (let i = 0; ; i++) {
         await claim.check();
-        try { return await surface.edit(shown, text, claim); } catch (err) {
-          if (err instanceof ClaimLost) throw err;
+        try { return await surface.edit(shown, text, o); } catch (err) {
+          if (over(err)) throw err;
           if (!err.refused) unclear = err;
           if (!unclear || i >= 3) throw unclear ?? err;
           await new Promise((r) => { setTimeout(r, editMs * 2 ** i); });
         }
       }
     };
-    const answer = async (text) => {
+    const over = (err) => err instanceof ClaimLost || err instanceof ChannelsOver;
+    /** o: what is asked before each request (guarded below). */
+    const answer = async (text, o = claim) => {
       await stopWorking();
       wanted = null;
       await editing;
@@ -280,15 +290,15 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       // Without a clear answer the part may be there already, so it isn't sent again, and the rest is still worth posting.
       const put = async (part) => {
         await claim.check();
-        await post(to, part, claim).catch((err) => {
-          if (err instanceof ClaimLost || err.refused) throw err;
+        await post(to, part, o).catch((err) => {
+          if (over(err) || err.refused) throw err;
           failure ??= err;
         });
       };
       if (!shown) await put(head);
       else {
-        await finalEdit(head).catch((err) => {
-          if (err instanceof ClaimLost) throw err;
+        await finalEdit(head, o).catch((err) => {
+          if (over(err)) throw err;
           // Only if the edit was refused: after any other failure it may be there already.
           if (err.refused) return put(head);
           failure = err;
@@ -299,7 +309,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     /** Before the answer: Discord would show typing under it until the next repeat. */
     const stopWorking = async () => { const stop = working.stop; working.stop = null; await stop?.(); };
-    const tell = async (text) => { try { await answer(text); return null; } catch (err) { if (err instanceof ClaimLost) throw err; log('reply not delivered', { run: run.id, ...dbError(err) }); return 'reply not delivered'; } };
+    const tell = async (text, o) => { try { await answer(text, o); return null; } catch (err) { if (over(err)) throw err; log('reply not delivered', { run: run.id, ...dbError(err) }); return 'reply not delivered'; } };
 
     /** Something on the way to the answer: it may fail, but isn't sent for a run that is someone else's by now. */
     const aside = async (send) => {
@@ -327,7 +337,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       // Waking the machine takes a while. A bot's own app that was unlinked or changed meanwhile: Claude isn't started for it at all.
       if (asked) await surface.fence?.();
       // One that may not read there any more: Claude gets nothing of what it read.
-      if (readThere && surface.current) await surface.current(to).catch(() => { throw new ContextOver(); });
+      if (readThere && still) await still().catch((err) => { if (err instanceof ClaimLost) throw err; throw new ContextOver(); });
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
@@ -338,15 +348,23 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const context = asked && surface.recent && provisioner.takesContext && run.event?.kind === 'message' && typeof run.event.text === 'string' ? await aside(() => surface.recent(to, claim)) : null;
     // Its owner wrote to it: then it may say that they ask for a schedule, a task or a watch. Nobody else's message gets here, nor does a wake of its own.
     const mayAsk = !!(asked && !run.trigger_id && run.event?.kind === 'message' && typeof run.event.text === 'string');
-    const said = reactable || mayAsk ? { ...run.event, text: `${run.event.text}${reactable ? reactionNote() : ''}${mayAsk ? wakesNote() : ''}` } : run.event;
+    if (asked && provisioner.takesContext && run.event?.kind === 'message' && typeof run.event.text === 'string') {
+      reader = await aside(() => channelReader({ rows, surface, run, to, claim, log: (err) => log('channels not read', { run: run.id, ...dbError(err) }) }));
+    }
+    let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
+    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? wakesNote() : ''}`; // with every start: only the last reply counts for either
+    let said = notes || reader ? { ...run.event, text: `${run.event.text}${notes}${reader?.note ?? ''}` } : run.event; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const place = placeOf(to);
     const remembers = asked && provisioner.takesContext && run.event?.kind === 'message' && place;
-    const lately = remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, since: thread?.session_id ? threadOf(to) : null }, RECALL.owner), to.surface) : '';
+    let lately = remembers ? talkContext(place, await talk.recall({ botId: run.bot_id, place, since: thread?.session_id ? threadOf(to) : null }, RECALL.owner), to.surface) : '';
     const withContext = (...parts) => { const all = parts.filter((p) => typeof p === 'string' && p).join('\n\n'); return all ? { ...said, context: all } : said; };
     let readThere = typeof context === 'string' && !!context;
     let event = withContext(lately, context);
-    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, runId: run.id, approvedOnly: true, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(thread?.session_id ? { resumeSessionId: thread.session_id } : {}) });
+    let session = thread?.session_id ?? null;
+    const before = { tokens: 0, suggestions: [] }; // of the starts that only asked for channels
+    let again = {}; // for a start after the first
+    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, runId: run.id, approvedOnly: true, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     const own = grants && {
       mint: async (connectionId) => (await grants.mint({ userId: run.user_id, botId: run.bot_id, runId: run.id, connectionId, claimId: claim.id }))?.token ?? null,
@@ -354,9 +372,45 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     let out;
     try {
-      for (let i = 1; !out; i++) {
-        try { out = await launch(); } catch (err) {
-          if (err instanceof ContextOver) { readThere = false; event = withContext(lately); i -= 1; continue; } // once: nothing read there is left after this
+      for (let [i, round] = [1, 1]; !out; i++) {
+        try {
+          out = await launch();
+          const wants = reader && round < ROUNDS && out.result?.status === 'succeeded' ? reader.take(out.result.reply) : null;
+          if (!wants?.list && !wants?.read.length) break;
+          // It asked for channels instead of answering: look, and start it again in the same session.
+          const { result } = out;
+          out = null;
+          // Its session holds what it is told from now on, so whatever it says later is marked as with a tool (talk.js).
+          await rows('UPDATE bots SET had_tools = true WHERE id = $1 AND user_id = $2 AND NOT had_tools', [run.bot_id, run.user_id]);
+          const context = await reader.look(wants);
+          const text = `${run.event.text}${notes}`;
+          round += 1;
+          said = { ...run.event, text: `${text}${reader.next({ over: true })}` };
+          event = { ...run.event, text: `${text}${reader.next({ last: round === ROUNDS })}`, context };
+          still = () => reader.still();
+          readThere = true;
+          lately = ''; // the session has it already
+          session = result.sessionId ?? session;
+          before.tokens += tokensOf(result);
+          before.suggestions.push(...(Array.isArray(result.suggestions) ? result.suggestions : []));
+          const had = waited ? await waited(run.id) : 0; // what it waited for the person before isn't time of this start
+          again = { logId: `${run.id}-${round}`, maxMs: ROUND_MS, ...(waited ? { waited: async (id) => await waited(id) - had } : {}) };
+          i = 0;
+          continue;
+        } catch (err) {
+          if (err instanceof ContextOver) { // once: nothing read there is left after this
+            readThere = false;
+            if (reader?.looked) {
+              // Its session may hold what an earlier look found, so this start gets a new one, with what was said lately instead.
+              reader.forget();
+              session = null;
+              before.suggestions.length = 0; // they may hold it too
+              if (remembers) lately = talkContext(place, await talk.recall({ botId: run.bot_id, place, since: null }, RECALL.owner), to.surface);
+            }
+            event = withContext(lately);
+            i -= 1;
+            continue;
+          }
           if (!(err instanceof NotReady)) throw err;
           await claim.check();
           const held = await err.step.beforeRun?.(run);
@@ -403,27 +457,50 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       await end(run, claim, { status: 'failed', reason: why });
       return;
     }
-    const { result } = out;
+    let result = out.result && before.suggestions.length ? { ...out.result, suggestions: [...before.suggestions, ...(Array.isArray(out.result.suggestions) ? out.result.suggestions : [])] } : out.result;
     await claim.check();
     const signedOut = !!result?.loginExpired;
     const now = new Date();
     const quota = result?.status === 'failed' ? quotaReset(result.limitHit, now) : null;
     const limited = result?.status !== 'succeeded' && !!result?.limitHit;
     const short = signedOut ? 'Your Claude login expired.' : limited ? 'Your Claude plan reached its usage limit.' : null;
+    const ok = result?.status === 'succeeded';
     // [react: name] lines at the start of the reply: reacted to if the run worked, and never part of what is posted.
-    const wakes = takeWakes(result?.reply);
+    const wakes = takeWakes(reader && result?.reply ? reader.take(result.reply).text : result?.reply);
     const taken = short ? { names: [], text: '' } : takeReactions(wakes.text);
+    // Made from other channels: before each request, a second try and an edit too, whoever asked must still be able to read them. The claim is asked last.
+    const guarded = reader?.looked ? { ...claim, last: async () => {
+      await reader.still().catch((err) => { throw err instanceof ClaimLost ? err : new ChannelsOver(); });
+    } } : claim;
     if (reactable && result?.status === 'succeeded') {
-      for (const name of taken.names) await aside(() => surface.react(to.react, name, claim).catch((err) => { log('reaction not added', { run: run.id, ...dbError(err) }); throw err; }));
+      for (const name of taken.names) await aside(() => surface.react(to.react, name, guarded).catch((err) => { log('reaction not added', { run: run.id, ...dbError(err) }); throw err; }));
     }
     // What was set or cancelled is archie's to say, under the bot's words.
     const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.()) : '';
     const words = [taken.text, changed].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
-    const undelivered = short ? (asked ? await tell(short) : null) : await tell(words || SAY.failed);
-    // A session that led to an unexplained error may be what's broken. The next message starts a new one.
-    const keep = result && result.reason !== 'error' ? result.sessionId ?? null : null;
-    const tokens = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].reduce((n, k) => n + (Number(result?.usage?.[k]) || 0), 0);
-    const ok = result?.status === 'succeeded';
+    let undelivered;
+    let gone = false;
+    try { undelivered = short ? (asked ? await tell(short) : null) : words ? await tell(words, guarded) : await tell(reader && ok && result.reply ? SAY.no_answer : SAY.failed); } catch (err) {
+      if (!(err instanceof ChannelsOver)) throw err;
+      gone = true;
+      log('answer from other channels left out', { run: run.id });
+      result = { ...result, suggestions: [] };
+      await tell([SAY.channels_over, changed].filter(Boolean).join('\n\n')); // what was set or cancelled comes from the owner's message alone
+      undelivered = 'channels not readable any more';
+    }
+    // Suggestions and the session are kept only if they may still read it now, whatever was said: archie's own words are sent without asking.
+    if (reader?.looked && result && !gone) {
+      try { await guarded.last(); } catch (err) {
+        if (!(err instanceof ChannelsOver)) throw err;
+        gone = true;
+        log('suggestions from other channels left out', { run: run.id });
+        result = { ...result, suggestions: [] };
+      }
+    }
+    // A session that led to an unexplained error may be what's broken. The next message starts a new one. So it does after
+    // an answer that was left out: that session holds what may not be read any more.
+    const keep = result && !gone && result.reason !== 'error' ? result.sessionId ?? null : null;
+    const tokens = before.tokens + tokensOf(result);
     // All of it or nothing: once the run is someone else's, its thread and its owner's sign-in may have moved on.
     // Deletion locks the owner before cancelling runs. Save in the same order.
     const saved = await rows(`WITH owner AS (
@@ -440,7 +517,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      ok && !undelivered ? place : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(run.event.text) : null, forTalk(words), era]);
+      ok && !undelivered && !reader?.looked ? place : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(run.event.text) : null, forTalk(words), era]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }

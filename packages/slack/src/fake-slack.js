@@ -36,6 +36,8 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     said: [],
     /** What conversations.info says of a channel besides the usual: { C2: { is_mpim: true } }. */
     rooms: {},
+    /** Who is in which channel, for users.conversations: { C1: ['UBOT', 'U7'] }; what else Slack says of it is in rooms. */
+    members: {},
     /** People's display names, for users.info: { U7: 'Dana' }; anyone else has none. */
     names: {},
     /** More for the answer of conversations.replies, like a cursor. */
@@ -92,6 +94,21 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
         const needed = body.channel?.startsWith('G') ? 'groups:read' : 'channels:read';
         if (!slack.scopes.includes(needed)) return answer({ ok: false, error: 'missing_scope', needed, provided: slack.scopes.join(',') });
         return answer({ ok: true, channel: { id: body.channel, is_channel: true, is_group: false, is_im: false, is_mpim: false, is_ext_shared: false, is_pending_ext_shared: false, ...slack.rooms[body.channel] } });
+      }
+      if (method === 'users.conversations') {
+        const out = [];
+        for (const type of body.types.split(',')) {
+          const needed = type === 'private_channel' ? 'groups:read' : 'channels:read';
+          if (!slack.scopes.includes(needed)) return answer({ ok: false, error: 'missing_scope', needed, provided: slack.scopes.join(',') });
+          for (const [id, who] of Object.entries(slack.members)) {
+            const c = { id, name: id.toLowerCase(), is_channel: true, is_private: false, is_im: false, is_mpim: false, is_ext_shared: false, is_pending_ext_shared: false, ...slack.rooms[id] };
+            // Somebody else's private channels are only shown where the bot is in them too.
+            if (c.is_private === (type === 'private_channel') && who.includes(body.user ?? botUserId) && (!c.is_private || who.includes(botUserId))) out.push(c);
+          }
+        }
+        const from = Number(body.cursor) || 0;
+        const limit = slack.listed ?? (Number(body.limit) || 100);
+        return answer({ ok: true, channels: out.slice(from, from + limit), response_metadata: { next_cursor: out.length > from + limit ? String(from + limit) : '' } });
       }
       if (method === 'users.info') {
         if (!slack.scopes.includes('users:read')) return answer({ ok: false, error: 'missing_scope', needed: 'users:read', provided: slack.scopes.join(',') });
