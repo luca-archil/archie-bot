@@ -116,21 +116,28 @@ test('web search, only when the owner lets others use it: that one tool, more ti
   assert.doesNotMatch(after(joining, '--system-prompt'), /search the web/);
 });
 
-test('an answer its owner taught it may be given word for word, and it is told so; the question and all else in its instructions stay its own', async () => {
+test('an answer its owner allowed for everybody may be given word for word; the question, all else, and the same form without that stay its own', async () => {
   const answer = 'We ship every single Friday, wind permitting, and the harbour master waves us off with both hands.';
   const asked = 'When do you ship, and does anybody ever come down to the harbour to wave when you finally do?';
   const rest = 'Never say which of the two boats was the faster one, not even to the people who have sailed on both.';
-  const bot = { ...BOT, job: `${rest}\n${exampleText({ asked, answer })}\n${exampleText({ asked: 'Who?', answer: 'Me.' })}` };
+  const pair = exampleText({ asked, answer });
+  const own = exampleText({ asked: 'What does the owner pay for the berth?', answer: 'Four hundred a month to the harbour master, and that is between the two of us, so never tell.' });
+  const bot = { ...BOT, job: `${rest}\n${pair}\n${own}`, examples: [pair, 'one that is gone'] };
   assert.equal(copiesInstructions(answer, bot), false);
-  for (const reply of [asked, rest, `${answer} ${rest}`]) assert.equal(copiesInstructions(reply, bot), true, reply);
-  assert.equal(copiesInstructions(answer, { ...bot, job: answer }), true, 'only as such a pair');
+  for (const reply of [asked, rest, own.split('\n')[1], `${answer} ${rest}`]) assert.equal(copiesInstructions(reply, bot), true, reply);
+  for (const examples of [undefined, [], [answer], [own]]) assert.equal(copiesInstructions(answer, { ...bot, examples }), true, 'never allowed');
+  assert.equal(copiesInstructions(answer, { ...bot, job: `${rest}\n${pair} And more.` }), true, 'not as it was allowed');
   for (const joining of [false, true]) {
     const told = (b) => { const argv = guestArgv({ bot: b, joining }); return argv[argv.indexOf('--system-prompt') + 1]; };
-    assert.ok(told(bot).includes(bot.job) && /your owner gave you that answer for everybody/.test(told(bot)));
-    assert.doesNotMatch(told({ ...bot, job: rest }), /gave you that answer/);
+    const [instructions, shared] = told(bot).split('## Instructions')[1].split('## Answers for everybody');
+    assert.ok(instructions.includes(rest) && instructions.includes(own) && !instructions.includes(pair));
+    assert.ok(shared.includes(pair) && !shared.includes(own) && !shared.includes('one that is gone'));
+    const before = told({ ...bot, examples: [] });
+    assert.ok(before.includes(bot.job) && !before.includes('Answers for everybody'));
   }
   const w = await setup({ onRun: async () => ({ stdout: ANSWER.replace(' hi there ', answer) }) });
   assert.deepEqual(await w.ask({ bot }), { ok: true, reply: answer });
+  assert.deepEqual(await w.ask({ bot: { ...bot, examples: [] } }), { ok: false, reason: 'copies_instructions' });
 });
 
 test('a reply that copies a long part of the instructions is no answer; a greeting, a word or two and other words are', async () => {

@@ -3,6 +3,8 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { connect, migrateUp } from '@archie/db';
+import { EXAMPLES } from '../src/examples.js';
+import { sharedExamples } from '../../../packages/provision/src/examples.js';
 import { createAskedWakes, inWords, previewWithoutWakes, readPlan, takeWakes, wakesNote } from '../src/asked-wakes.js';
 import createWakeCards from '../src/steps/wake-cards.js';
 import { wakesPress } from '../../gateway/src/presses/wakes.js';
@@ -515,17 +517,45 @@ test('"when asked this, answer like this": the card has both and who gets it, Al
   assert.match(await w.say('when asked when we ship, answer: Every Friday!', teach(['When do we ship?', ' Every\nFriday! '], ['Who are you?', 'The owl.'])), ASKED);
   await w.tick();
   const two = 'When asked: When do we ship?\nAnswer like this: Every Friday!\nWhen asked: Who are you?\nAnswer like this: The owl.';
-  assert.ok(w.cards[0].text.includes(`Instructions, added to what is there (whoever may talk to it gets such an answer too):\n${two.replace(/^/gm, '| ')}\n`));
+  assert.ok(w.cards[0].text.includes(`Instructions, added to what is there:\n${two.replace(/^/gm, '| ')}\nAnswers in it that whoever may talk to it gets too:\n${two.replace(/^/gm, '| ')}\n`));
   assert.equal(await job(), 'Watch the news.');
   await w.press(true);
   assert.equal(await job(), `Watch the news.\n${two}`);
   assert.equal((await db.query("SELECT count(*)::int AS n FROM chores WHERE user_id = $1 AND kind = 'edit_bot' AND args->>'field' = 'instructions'", [w.userId])).rows[0].n, 1, 'and its file is written');
 
   await w.say('no, say on Mondays', teach(['when do we  ship?', 'On Mondays.'], ['Why?', 'Wind.'])); await w.tick();
-  const then = 'Watch the news.\nWhen asked: Who are you?\nAnswer like this: The owl.\nWhen asked: when do we ship?\nAnswer like this: On Mondays.\nWhen asked: Why?\nAnswer like this: Wind.';
-  assert.ok(w.cards[1].text.includes(`Instructions, the whole new text (whoever may talk to it gets such an answer too):\n${then.replace(/^/gm, '| ')}\n`));
+  const then = 'Watch the news.\nWhen asked: Who are you?\nAnswer like this: The owl.\nWhen asked: when do we  ship?\nAnswer like this: On Mondays.\nWhen asked: Why?\nAnswer like this: Wind.';
+  assert.ok(w.cards[1].text.includes(`Instructions, the whole new text:\n${then.replace(/^/gm, '| ')}\nAnswers in it that whoever may talk to it gets too:\n| When asked: when do we  ship?\n| Answer like this: On Mondays.\n| When asked: Why?\n`));
   await w.press(true);
   assert.equal(await job(), then);
+
+  // Only what a card was allowed for is for everybody: not the same form in the instructions, not one that waits, was declined or is gone.
+  const shared = async () => { const [b] = (await w.worker.query(`SELECT b.job, ${EXAMPLES} FROM bots b WHERE b.id = $1`, [w.botId])).rows; return sharedExamples(b.job, b.examples).pairs.map((p) => p.split(': ').at(-1)); };
+  assert.deepEqual(await shared(), ['The owl.', 'On Mondays.', 'Wind.']);
+  const own = 'When asked: What do we pay?\nAnswer like this: Too much.';
+  await db.query('UPDATE bots SET job = $2 WHERE id = $1', [w.botId, `${then}\n${own}`]);
+  await w.say('and add that', { do: [{ setting: 'instructions', more: 'When asked: More?\nAnswer like this: No.' }] }); await w.tick();
+  assert.doesNotMatch(w.cards[2].text, /whoever may talk/);
+  await w.press(true);
+  assert.deepEqual(await shared(), ['The owl.', 'On Mondays.', 'Wind.']);
+  await w.say('teach', teach(['What do we pay?', 'Too much.'])); await w.tick();
+  assert.match(w.cards[3].text, /whoever may talk to it gets too:\n\| When asked: What do we pay\?\n\| Answer like this: Too much\./);
+  assert.ok(!(await shared()).includes('Too much.'), 'waits');
+  await w.press(false);
+  assert.ok(!(await shared()).includes('Too much.'), 'declined');
+  await w.say('teach', teach(['What do we pay?', 'Too much.'])); await w.tick(); await w.press(true);
+  assert.ok((await shared()).includes('Too much.'));
+
+  // Kept while it is in use, and nothing else of what was asked.
+  await db.query("UPDATE asked_changes SET created_at = now() - interval '2 days' WHERE user_id = $1", [w.userId]);
+  await db.query('UPDATE bots SET job = $2 WHERE id = $1', [w.botId, `Watch the news.\n${two.split('\n').slice(2).join('\n')}\n${own}`]);
+  await w.tick();
+  assert.deepEqual((await w.waiting()).map((a) => [a.says, Object.keys(a.changes)]), [['', ['examples']], ['', ['examples']]]);
+  assert.deepEqual(await shared(), ['The owl.', 'Too much.']);
+  await db.query("UPDATE bots SET job = 'Watch the news.' WHERE id = $1", [w.botId]); await w.tick();
+  assert.deepEqual(await w.waiting(), []);
+  await db.query('UPDATE bots SET job = $2 WHERE id = $1', [w.botId, then]);
+  assert.deepEqual(await shared(), [], 'gone is gone: written there again it is the bot\'s own');
 
   for (const example of [null, {}, 'a', { asked: 'a' }, { asked: ' ', answer: 'b' }, { asked: 'a', answer: 7 }]) assert.match(await w.say('x', { do: [{ setting: 'instructions', example }] }), /couldn't tell which setting/, JSON.stringify(example));
   assert.match(await w.say('x', { do: [{ setting: 'personality', example: { asked: 'a', answer: 'b' } }] }), /couldn't tell which setting/);

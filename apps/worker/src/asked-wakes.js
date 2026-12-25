@@ -177,6 +177,8 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
         add: news.map(({ kind, spec, next, at }) => ({ kind, spec, next: new Date(next), created: new Date(at) })),
         cancel: gone.map(({ id, kind, spec }) => ({ id, kind, spec })),
         settings: switched.map(({ app, gen, name, was, to, others: beside }) => ({ app, gen, name, was, to, ...(beside && { others: beside }) })),
+        // What makes these answers for everybody, once this is allowed (examples.js).
+        ...(switched.some((c) => c.shares) && { examples: switched.flatMap((c) => c.shares ?? []) }),
       };
       // Whole: what they allow is what they read.
       const says = [

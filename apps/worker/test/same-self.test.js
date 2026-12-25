@@ -19,6 +19,8 @@ const ON = {
   slack: { to: { surface: 'slack', workspaceId: 'T1', channelId: 'C1', threadId: '1.1', via: 'slack:A1' }, link: (u, b) => db.query("INSERT INTO bot_slack_apps (bot_id, user_id, app_id, team_id, bot_user_id, app_name, version, channels, guests, joins) VALUES ($1, $2, 'A1', 'T1', 'UB', 'App', 1, true, true, true)", [b, u]), app: 'bot_slack_apps' },
   discord: { to: { surface: 'discord', workspaceId: '', channelId: '31', threadId: '41', via: 'discord:1' }, link: (u, b) => db.query("INSERT INTO bot_discord_apps (bot_id, user_id, app_id, bot_user_id, app_name, version, guests, joins) VALUES ($1, $2, '811111111111111111', '811111111111111111', 'App', 1, true, true)", [b, u]), app: 'bot_discord_apps' },
 };
+const PAIR = 'When asked: When do we ship?\nAnswer like this: On Fridays.';
+const OWN = 'When asked: What do we pay?\nAnswer like this: Too much.'; // written there, never allowed for others
 const claimOf = (x) => ({ id: x.claim_id, signal: new AbortController().signal, check: async () => {} });
 const LANES = {
   'somebody else asks': async ({ guests, userId, botId, to, app }) => {
@@ -36,7 +38,9 @@ const LANES = {
 for (const [on, { to, link, app }] of Object.entries(ON)) for (const [lane, go] of Object.entries(LANES)) {
   test(`${on}, ${lane}: the saved texts as they are now and that channel's memory, and nothing private`, async () => {
     const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id');
-    const { rows: [{ id: botId }] } = await db.query("INSERT INTO bots (user_id, name, display_name, personality, greeting, job, ready_at) VALUES ($1, 'scout', 'Captain', 'Talks like a pirate.', 'Ahoy!', 'Knows about boats.', now()) RETURNING id", [userId]);
+    const { rows: [{ id: botId }] } = await db.query("INSERT INTO bots (user_id, name, display_name, personality, greeting, job, ready_at) VALUES ($1, 'scout', 'Captain', 'Talks like a pirate.', 'Ahoy!', $2, now()) RETURNING id", [userId, `Knows about boats.\n${PAIR}\n${OWN}`]);
+    const { rows: [run] } = await db.query("INSERT INTO runs (user_id, bot_id, trigger_kind, event) VALUES ($1, $2, 'message', '{}') RETURNING id", [userId, botId]);
+    await db.query("INSERT INTO asked_changes (user_id, bot_id, run_id, changes, says, status, expires_at) VALUES ($1, $2, $3, $4, '', 'done', now())", [userId, botId, run.id, { examples: [PAIR] }]);
     await db.query(`DELETE FROM ${app}`); // of the test before
     await link(userId, botId);
     const said = (place, text) => db.query('INSERT INTO talk (user_id, bot_id, place, said, answer) VALUES ($1, $2, $3, $4, $5)', [userId, botId, place, text, `re: ${text}`]);
@@ -58,6 +62,8 @@ for (const [on, { to, link, app }] of Object.entries(ON)) for (const [lane, go] 
     assert.equal(posted.length, 2);
     for (const [i, how] of ['pirate', 'poet'].entries()) {
       for (const has of ['You are Captain', `## Personality\n\nTalks like a ${how}.`, 'Ahoy!', 'Knows about boats.', 'lunch at noon', 'hello there']) assert.ok(given[i].includes(has), `${how}: ${has}`);
+      const [own, shared] = given[i].split('## Answers for everybody');
+      assert.ok(shared.includes(PAIR) && own.includes(OWN) && !shared.includes(OWN), 'the taught answer, and only that one, is for everybody');
       assert.ok(!/salary|other room|other service/.test(given[i]), 'only what was said there');
     }
     assert.ok(!given[1].includes('pirate'), 'not as it was before');

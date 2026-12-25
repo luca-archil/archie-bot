@@ -41,7 +41,7 @@ test('one answer, from the bot\'s own texts and what was said in that conversati
   assert.deepEqual(w.said, [['t2', 'hello you'], ['t1', 'hello you'], ['t1', 'hello you']]);
   const [userId, botId, given] = w.asked.at(-1);
   assert.deepEqual([userId, botId], [w.userId, w.botId]);
-  assert.deepEqual(given.bot, { name: 'scout', displayName: 'Scout', personality: 'dry', greeting: null, job: 'x', tools: [] }); // nothing is on by itself
+  assert.deepEqual(given.bot, { name: 'scout', displayName: 'Scout', personality: 'dry', greeting: null, job: 'x', tools: [], examples: [] }); // nothing is on by itself
   assert.deepEqual([given.earlier, given.message], [[{ from: 'person 1', text: 'first', answer: 'hello you' }], { from: 'person 2', text: 'second' }]);
   assert.equal(await w.status(id), 'done');
 });

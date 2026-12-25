@@ -101,7 +101,7 @@ it joins in it only has what is saved here.
 
 You can also teach it by example, in a direct message: "when someone asks when we ship, answer: every Friday, wind permitting". The card shows the
 question and the answer, and once you press **Allow** they are part of its **instructions**, for channels and other people too. So don't teach it an
-answer that others shouldn't read. Teach the same question again to replace the answer; to remove one, ask the bot or take it out on the web page.
+answer that others shouldn't read. Only an answer you allowed like this is for everybody: what you write into the instructions yourself it keeps to itself. Teach the same question again to replace the answer; to remove one, ask the bot or take it out on the web page.
 
 On Slack the picture is next to what the bot says, once archie may set it there. A bot's own Discord app gets the
 bot's name and picture when you connect it, and again when you change them here. To stop that, choose **Stop setting its name and picture** under
