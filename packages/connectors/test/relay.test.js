@@ -320,7 +320,9 @@ test('a tool in trouble is named, with where to fix it, only in a run whose answ
   const w = await setup(t);
   const said = async (replyTo) => {
     await w.db.query('UPDATE runs SET reply_to = $2 WHERE id = $1', [w.runId, replyTo && JSON.stringify(replyTo)]);
-    return (await w.say(w.token, rpc('tools/list', {}))).json.error.message;
+    const { code, message } = (await w.say(w.token, rpc('tools/list', {}))).json.error;
+    if (/isn't working/.test(message)) assert.equal(code, -32003, 'the code is the same for every reason too');
+    return message;
   };
   for (const [status, re] of [[401, /^keyed refused archie.*Connections > Tools/], [403, /^keyed refused/], [500, /^keyed failed/]]) {
     w.server.status = status;
@@ -957,7 +959,8 @@ test('for somebody else\'s question a tool in trouble is not named, nor why', as
   assert.equal((await w.grants.check(token)).alone, false);
   for (const status of [401, 500]) {
     w.server.status = status;
-    const { message } = (await w.say(token, rpc('tools/list', {}))).json.error;
+    const { code, message } = (await w.say(token, rpc('tools/list', {}))).json.error;
+    assert.equal(code, -32003);
     assert.match(message, /isn't working/);
     assert.doesNotMatch(message, /linear|sign|refused|failed|Connections/i);
   }

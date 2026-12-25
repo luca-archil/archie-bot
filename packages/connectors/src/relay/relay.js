@@ -20,7 +20,7 @@ const TROUBLE = {
   odd: (c) => `${c.name} answered in a way archie does not use.`,
 };
 const OPENLY = "Something needed for this isn't working. Others may be able to read your reply: say only that, and that your owner can ask you in a direct message.";
-const trouble = (row, what) => new Refused(what === 'key' || what === 'refused' ? -32002 : -32003, row.alone ? TROUBLE[what](row.connection) : OPENLY);
+const trouble = (row, what) => (row.alone ? new Refused(what === 'key' || what === 'refused' ? -32002 : -32003, TROUBLE[what](row.connection)) : new Refused(-32003, OPENLY));
 const clip = (s, n) => String(s ?? '').slice(0, n);
 
 /** In this first step nothing that changes anything goes through: a call waits for the approval step. */
