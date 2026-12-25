@@ -78,6 +78,7 @@ const SAY = {
   failed: "I couldn't work out what to set just now, so nothing has changed. Try again in a minute.",
   nothing: "I didn't find anything in your message to set or cancel, so nothing has changed.",
   not_here: "Others can read this here, so ask me in a direct message to list, change or cancel what I have set. Nothing has changed.",
+  unclear: "Something in that is missing, unclear or can't be set. Others can read this here, so ask me in a direct message and I'll say what.",
   no_home: "I can't wake on my own yet: I have nowhere to write to you. Nothing has changed.",
   asked: "I'm sending you a card in your direct message with archie that says exactly what I'd change. Press Allow there within an hour to save it. Nothing has changed yet.",
   no_dm: 'I ask you in your direct message with archie before I save something like this, and you have none yet. Send archie any message there, then ask me again. Nothing has changed.',
@@ -169,7 +170,8 @@ export function createAskedWakes({ rows, provisioner, log, clock = Date.now }) {
       if (!['asked', 'no_dm', 'many'].includes(came)) throw new Error('changes refused');
       said.push(SAY[came]);
     }
-    if (plan.ask) said.push(plan.ask);
+    // In that Claude's own words only where nobody else reads along: it is given their time zone and clock, and may repeat them.
+    if (plan.ask) said.push(alone ? plan.ask : SAY.unclear);
     if (plan.list) said.push(listed(before, owner.zone));
     return said.join('\n') || SAY.nothing;
   }
