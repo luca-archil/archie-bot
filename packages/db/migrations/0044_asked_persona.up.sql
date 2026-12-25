@@ -22,6 +22,7 @@ BEGIN
       came := CASE WHEN ok THEN 'done' ELSE 'stale' END;
     END IF;
     IF came = 'done' THEN
+      IF a.changes->'settings' @> '[{"name": "name"}]' THEN PERFORM pg_advisory_xact_lock(hashtextextended('bot_names:' || a.user_id::text, 0)); END IF;
       BEGIN
         FOR c IN SELECT * FROM jsonb_array_elements(a.changes->'settings') LOOP
           was := NULL; n := 0;

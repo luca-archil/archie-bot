@@ -51,7 +51,12 @@ const SETTINGS = `    IF came = 'done' THEN
 
 // With the bot's name and greeting. A name was looked at next to those of the owner's other bots ('others'): one that is new among them since might be the same.
 const swap = (text, pairs) => pairs.reduce((all, [from, to]) => { if (!all.includes(from)) throw new Error('the press has changed'); return all.replace(from, () => to); }, text);
+/** One name of an owner's bots is changed at a time, until the transaction ends: two at once wouldn't see each other's. Taken before any row of bots. user: SQL for the owner's id */
+export const botNamesLock = (user) => `pg_advisory_xact_lock(hashtextextended('bot_names:' || ${user}::text, 0))`;
 const PERSONA = swap(SETTINGS, [
+  ["    IF came = 'done' THEN\n", `    IF came = 'done' THEN
+      IF a.changes->'settings' @> '[{"name": "name"}]' THEN PERFORM ${botNamesLock('a.user_id')}; END IF;
+`],
   ["ELSIF c->>'name' IN ('personality', 'instructions') THEN", "ELSIF c->>'name' IN ('personality', 'instructions', 'name', 'greeting') THEN"],
   ["WHEN 'personality' THEN b.personality ELSE b.job END", "WHEN 'personality' THEN b.personality WHEN 'name' THEN b.display_name WHEN 'greeting' THEN b.greeting ELSE b.job END"],
   ["            END CASE;", `              WHEN 'greeting' THEN UPDATE bots SET greeting = c->>'to' WHERE id = a.bot_id; n := 1;

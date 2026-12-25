@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { migrateUp } from '@archie/db';
+import { connect, migrateUp } from '@archie/db';
 import { createAskedWakes, inWords, previewWithoutWakes, readPlan, takeWakes, wakesNote } from '../src/asked-wakes.js';
 import createWakeCards from '../src/steps/wake-cards.js';
 import { wakesPress } from '../../gateway/src/presses/wakes.js';
@@ -546,6 +546,31 @@ test('a name that could pass for archie or another bot of the owner is refused, 
   await db.query('UPDATE bots SET deleted_at = now() WHERE id = $1', [second]);
   await w.allow('be Major', change(['name', 'Major']));
   assert.equal(await shown(), 'Major', 'a bot that is gone, or somebody else\'s, is in nobody\'s way');
+});
+
+test('two bots of one owner allowed the same name at the same moment: the second waits for the first, and does not get it', { skip: !process.env.TEST_DATABASE_URL && 'needs a PostgreSQL with more than one connection' }, async (t) => {
+  const w = await world();
+  const second = await w.bot('helper');
+  await w.say('be Major', change(['name', 'Major'])); await w.tick();
+  await w.say('be Major', change(['name', 'Major']), { bot: second }); await w.tick();
+  const [one, two] = await w.waiting();
+  assert.deepEqual([one.bot_id, two.bot_id, w.cards.length], [w.botId, second, 2]);
+  const first = await connect(process.env.TEST_DATABASE_URL);
+  t.after(() => first.close());
+  await first.exec(`SET search_path TO ${db.schema}; BEGIN`);
+  const { rows } = await first.query('SELECT status FROM asked_changes_press($1, $2, true, $3, $4, $5, $6, $7)', [w.userId, one.id, 'slack', 'T1', w.actor, one.card_ref.channelId, one.card_ref.messageId]);
+  assert.equal(rows[0].status, 'done');
+  const late = w.press(true);
+  let waits = false;
+  for (let i = 0; i < 300 && !waits; i++) {
+    waits = (await first.query('SELECT 1 FROM pg_locks l WHERE NOT l.granted AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')).rows.length > 0;
+    if (!waits) await new Promise((r) => { setTimeout(r, 10); });
+  }
+  await first.exec('COMMIT');
+  await late;
+  assert.ok(waits, 'the second waited');
+  assert.deepEqual((await w.waiting()).map((a) => a.status), ['done', 'stale']);
+  assert.deepEqual((await db.query('SELECT display_name AS n FROM bots WHERE user_id = $1 ORDER BY name DESC', [w.userId])).rows.map((b) => b.n), ['Major', null]);
 });
 
 test('a text that is too long, empty or not a text is refused, and one too long for the card is not saved unseen', async () => {

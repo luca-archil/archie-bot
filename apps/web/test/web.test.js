@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
-import { connect, isDefaultPicture, migrateUp, startPeople } from '@archie/db';
+import { botNamesLock, connect, isDefaultPicture, migrateUp, startPeople } from '@archie/db';
 import { createPgStore, createProvisioner, MachineLimitError } from '@archie/provision';
 import { claudeKeyFrom, createConnectLink, createOAuth, createOnboarding, createPeopleChange, createWeb, openVault, TEMPLATES } from '../src/index.js';
 import { Refused } from '../src/onboarding.js';
@@ -1236,6 +1236,28 @@ test('bots: signed out or no longer invited while it is looked up why one has be
     db.query = query;
     assert.deepEqual([read, r.status, await r.json()], [1, 401, { error: 'signed_out' }]);
   }
+});
+
+test('a name saved on the page while an Allow in chat gives it to another bot: the page waits, and says no', { skip: !process.env.TEST_DATABASE_URL }, async (t) => {
+  const w = await start(t);
+  const me = await w.signIn();
+  await w.machine(me);
+  for (const name of ['a', 'b']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, me)).status, 200);
+  const { rows: [b] } = await db.query("SELECT id, user_id FROM bots WHERE name = 'b' ORDER BY created_at DESC LIMIT 1");
+  const chat = await connect(process.env.TEST_DATABASE_URL);
+  t.after(() => chat.close());
+  await chat.exec(`SET search_path TO ${db.schema}; BEGIN`);
+  await chat.query(`SELECT ${botNamesLock('$1')}`, [b.user_id]);
+  await chat.query("UPDATE bots SET display_name = 'Fox' WHERE id = $1", [b.id]);
+  const page = w.post('/api/bots/persona', { bot: 'a', displayName: 'Fox' }, me);
+  let waits = false;
+  for (let i = 0; i < 300 && !waits; i++) {
+    waits = (await chat.query('SELECT 1 FROM pg_locks l WHERE NOT l.granted AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))')).rows.length > 0;
+    if (!waits) await sleep(10);
+  }
+  await chat.exec('COMMIT');
+  const r = await page;
+  assert.deepEqual([waits, r.status === 200 ? 'ok' : (await r.json()).error], [true, 'bad_name']);
 });
 
 test('bots: the page changes a persona, checks every field, and rewrites AGENTS.md from what is saved', async (t) => {
