@@ -494,3 +494,49 @@ test('at the relay a sandbox gets its address, never a key or a tool\'s own; onl
   assert.deepEqual([none.rules, Object.values(none.bots).flat()], [[], []]);
   assert.ok(['keyed', 'linear'].every((n) => JSON.stringify(none.failed).includes(n)));
 });
+
+test('GitHub works only at the relay: without it, it can\'t be connected, and one connected before gets no key into a sandbox', async (t) => {
+  const w = await setup(t);
+  const vault = { get: async () => { throw new Error('a key was read'); }, set: async (k, v, { allowed }) => allowed(), delete: async () => {} };
+  const at = (relay) => createConnections({ db: w.db, vault, open: async () => true, relay });
+  const [on, off, clean] = [{ url: 'https://archie.test/relay/v1' }, null, { url: null }].map(at);
+  const github = { ...on.presets().find((p) => p.name === 'github'), key: 'github-key-of-sam' };
+  for (const c of [off, clean]) {
+    assert.ok(!c.presets().some((p) => p.name === 'github') && c.presets().some((p) => p.name === 'linear'));
+    await assert.rejects(c.add(w.sam.id, github, back), { code: 'not_yet' });
+  }
+  assert.equal((await w.db.query('SELECT 1 FROM connections')).rows.length, 0);
+  await on.add(w.sam.id, github, back);
+  assert.deepEqual((await on.forSandbox(w.sam.id)).bots, {}, 'for no bot until the owner turns it on');
+  await on.allow(w.sam.id, 'github', 'scout', true);
+  assert.deepEqual(Object.values((await on.forSandbox(w.sam.id)).bots).flat().map((x) => [x.name, x.url]), [['github', 'https://archie.test/relay/v1']]);
+  assert.equal((await on.list(w.sam.id))[0].state, 'ready');
+  for (const c of [off, clean]) {
+    const got = await c.forSandbox(w.sam.id);
+    assert.deepEqual([got.rules, got.bots, Object.values(got.failed)], [[], {}, [['github']]]);
+    assert.equal((await c.list(w.sam.id))[0].state, 'off');
+  }
+});
+
+test('GitHub written another way is GitHub all the same, or no address: without the relay none can be connected, and none has a key put into a sandbox', async (t) => {
+  const w = await setup(t);
+  const read = [];
+  const vault = { get: async (k) => { read.push(k); return { access: 'github-key-of-sam' }; }, set: async (k, v, { allowed }) => allowed(), delete: async () => {} };
+  const at = (relay) => createConnections({ db: w.db, vault, open: async () => true, relay });
+  const [on, off] = [at({ url: 'https://archie.test/relay/v1' }), at(null)];
+  const add = (c, host) => c.add(w.sam.id, { name: 'gh', url: `https://${host}/mcp/`, key: 'github-key-of-sam' }, back);
+  for (const host of ['API.GitHubCopilot.com', 'api.githubcopilot.com:443', 'api%2Egithubcopilot.com', 'api\u3002githubcopilot.com', '\uff41pi.githubcopilot.com', 'api.github\u00adcopilot.com', 'api.github\tcopilot.com']) {
+    await assert.rejects(add(off, host), { code: 'not_yet' }, host);
+    await add(on, host); // connected while the relay was on, which is off by now
+    await on.allow(w.sam.id, 'gh', 'scout', true);
+    assert.equal((await w.db.query('SELECT host FROM connections')).rows[0].host, 'api.githubcopilot.com', host);
+    const got = await off.forSandbox(w.sam.id);
+    assert.deepEqual([got.rules, got.bots, Object.values(got.failed)], [[], {}, [['gh']]], host);
+    await w.db.query('DELETE FROM connections');
+  }
+  for (const [host, code] of [['api.githubcopilot.com.', 'bad_address'], ['api.githubcopilot.com%2e', 'bad_address'], ['api.githubcopilot.com:8443', 'bad_address'], ['x@api.githubcopilot.com', 'key_in_address'],
+    ['githubcopilot.com', 'reserved_address'], ['api.business.githubcopilot.com', 'reserved_address'], ['x.api.githubcopilot.com', 'reserved_address']]) {
+    for (const c of [off, on]) await assert.rejects(add(c, host), { code }, host);
+  }
+  assert.deepEqual(read, [], 'its key was never read');
+});

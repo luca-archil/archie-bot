@@ -1,4 +1,4 @@
-import { dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS } from '@archie/db';
+import { botNamesLock, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -330,13 +330,16 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       const entries = Object.entries(changes && typeof changes === 'object' && !Array.isArray(changes) ? changes : {});
       if (!entries.length) throw new Refused('bad_field');
       const bot = await ownBot(userId, botName);
-      const others = (await rows('SELECT name, display_name FROM bots WHERE user_id = $1 AND id <> $2 AND deleted_at IS NULL', [userId, bot.id])).flatMap((b) => [b.name, b.display_name].filter(Boolean));
-      for (const [field, value] of entries) {
-        const problem = personaProblem(field, value, others);
-        if (problem) throw new Refused(problem);
-      }
-      const sets = entries.map(([field], i) => `${PERSONA_FIELDS[field]} = $${i + 3}`).join(', ');
-      await db.query(`UPDATE bots SET ${sets} WHERE id = $1 AND user_id = $2`, [bot.id, userId, ...entries.map(([, value]) => personaValue(value))]);
+      await db.transaction(async (tx) => {
+        if (entries.some(([field]) => field === 'displayName')) await tx.query(`SELECT ${botNamesLock('$1')}`, [userId]); // the owner's Allow on a card may be changing one too
+        const others = (await tx.query('SELECT name, display_name FROM bots WHERE user_id = $1 AND id <> $2 AND deleted_at IS NULL', [userId, bot.id])).rows.flatMap((b) => [b.name, b.display_name].filter(Boolean));
+        for (const [field, value] of entries) {
+          const problem = personaProblem(field, value, others);
+          if (problem) throw new Refused(problem);
+        }
+        const sets = entries.map(([field], i) => `${PERSONA_FIELDS[field]} = $${i + 3}`).join(', ');
+        await tx.query(`UPDATE bots SET ${sets} WHERE id = $1 AND user_id = $2`, [bot.id, userId, ...entries.map(([, value]) => personaValue(value))]);
+      });
       await writeAgents(userId, bot.id, claim);
     }),
 
