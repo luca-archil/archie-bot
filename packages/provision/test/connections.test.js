@@ -755,3 +755,12 @@ test('Linear for somebody else\'s question: a grant on standard input only, the 
   await assert.rejects(w.prov.guestReply(w.user, w.bot.scout, { id: '00000000-0000-4000-8000-000000000001', bot: { name: 'scout', tools: ['linear'] }, message: { from: 'p', text: 'x' }, grants: { mint: async () => { throw new Error('no'); }, revoke: w.grants.revoke, waited: async () => 0 } }));
   assert.equal(w.revoked, 3, 'also when it goes wrong');
 });
+
+test('what has to come last is after what is said about the tools, and is there without any too', async (t) => {
+  const w = await setup(t);
+  for (const o of [ALONE, {}]) {
+    const plain = await w.run('scout', { ...o, note: true });
+    assert.equal(await w.run('scout', { ...o, note: true, last: '\n\n(archie: be yourself.)' }), `${plain}\n\n(archie: be yourself.)`);
+  }
+  assert.ok(await w.run('scout', { ...ALONE, note: true }), 'something is said about them');
+});

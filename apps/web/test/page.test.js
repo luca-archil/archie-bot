@@ -740,6 +740,35 @@ test('a preset fills in the form and says how it connects, and one already conne
   assert.deepEqual([page.$('tool-name').value, page.$('tool-url').value], ['', ''], 'one to type in starts empty');
 });
 
+test('a tool no bot can use here yet is not called connected and ready, and what was said about a key goes once it is connected', async () => {
+  const github = { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', how: 'key', key: 'A token.' };
+  for (const off of [false, true]) {
+    const server = { tools: [] };
+    const answers = {};
+    const { page, find } = await openTools(server, answers);
+    answers.tools = () => ({ body: { open: true, tools: structuredClone(server.tools), presets: [github] } });
+    page.$('tools-retry').onclick();
+    await settle();
+    page.$('tool-preset-list').value = 'github';
+    page.$('tool-preset-list').onchange();
+    page.$('tool-key').value = 'a-long-enough-key';
+    assert.equal(page.$('tool-key-where').hidden, false);
+    answers.change = () => { server.tools = [{ name: 'github', url: github.url, auth: 'key', state: 'ready', bots: [], ...(off && { off }) }]; return { body: {} }; };
+    page.$('tool-form').onsubmit({ preventDefault() {} });
+    await settle();
+    assert.equal(page.$('tool-key-where').hidden, true);
+    assert.match(page.$('notice').textContent, off ? /^github is connected, but your bots can’t use it here yet\.$/ : /Choose which bots may use it\. We haven’t tried your key\.$/);
+    assert.match(find((el) => el.className === 'how').textContent, off ? /^Off for now/ : /^Connected with your key/);
+  }
+  // The same after signing in on the tool's own page.
+  for (const off of [false, true]) {
+    const tool = { name: 'notion', url: 'https://mcp.notion.com/mcp', auth: 'sign_in', state: 'ready', bots: [], ...(off && { off }) };
+    const page = await open({ hash: '#tools', kept: { 'at-tool': 'notion' }, state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: [structuredClone(tool)] } }) });
+    await settle();
+    assert.match(page.$('notice').textContent, off ? /^notion is connected, but your bots can’t use it here yet\.$/ : /^notion is connected\. Choose which bots may use it\.$/);
+  }
+});
+
 test('the owner sees the change and the list after signing in for it, and it counts only when they press the button', async () => {
   const LIST = [{ person: 'slack:UANN', tools: true }, { person: 'discord:5', tools: false }];
   for (const [action, held, title, text, button] of [
@@ -1668,6 +1697,44 @@ test('a bot without notes can still be told to forget everything, and conversati
   held();
   await looking;
   assert.match(shown(), /LATE/, 'one that is still wanted is');
+});
+
+test('cancelling and turning off reminders asks first, with the focus on the question; meanwhile no button works, not even after a look at the server, and a failure gives the focus back', async () => {
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], guestReminders: true, discordApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { guests: true } } };
+  let page = null;
+  let waiting = null;
+  let looks = 0;
+  page = await open({ state: () => { looks++; const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [structuredClone(bot)] }); return s; }, other: async (path) => {
+    if (!path.startsWith('/api/bots/guest-reminders')) return {};
+    if (path.endsWith('/list')) return { body: { reminders: [{ id: 'r1', guest: '42', words: 'tea', due: '2027-03-01T09:00:00Z', surface: 'discord', workspaceId: '', channelId: 'c1' }] } };
+    page.document.activeElement = page.document.body; // the pressed button waits, so it lost the focus
+    const looked = looks;
+    page.clock(); // the page looks at the server by itself meanwhile, and sets every button anew
+    await settle();
+    assert.ok(looks > looked);
+    waiting = buttons().filter((b) => /^(Yes, |Keep it)/.test(b.textContent)).map((b) => !!b.disabled);
+    assert.equal(buttons().find((b) => b.textContent === 'Close').disabled, path.endsWith('/cancel'), 'the others were set anew');
+    return { status: 500, body: { error: 'failed' } };
+  } });
+  const { document } = page;
+  document.createElement = () => { const el = element(); return Object.assign(el, { focus() { document.activeElement = el; }, querySelectorAll: () => within(el).filter((b) => b.onclick) }); };
+  const buttons = () => within(page.$('bot-parts')).filter((el) => el.onclick);
+  document.querySelectorAll = (q) => (q === 'main button' ? buttons() : []);
+  await settle();
+  openSettings(page);
+  const press = async (text) => { const b = buttons().find((el) => el.textContent === text); b.focus(); await b.onclick({ target: b }); return b; };
+  await press('See what’s waiting');
+  for (const [first, question, yes] of [['Cancel this', /^Cancel it for good/, 'Yes, cancel it'], ['Stop reminding others', /^\s*This deletes every reminder/, 'Yes, stop and delete them']]) {
+    await press(first);
+    assert.match(textOf(document.activeElement), question);
+    assert.equal(document.activeElement.onclick, undefined, 'the question, not its button: a key held down would answer it');
+    assert.equal(document.activeElement.tabIndex, -1);
+    const pressed = await press(yes);
+    assert.deepEqual([...new Set(waiting)], [true], 'nobody can take it back while it is being done');
+    assert.equal(document.activeElement, pressed);
+    assert.equal(pressed.disabled, false);
+    await press(first === 'Cancel this' ? 'Keep it' : 'Keep it on');
+  }
 });
 
 test('forgetting something hands the focus to what comes next, never to its button, and a failure gives it back', async () => {
