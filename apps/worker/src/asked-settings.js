@@ -2,6 +2,7 @@
 // picked there, and its name, personality, greeting and instructions. Here is what each is called, what turning it on means, and which of them would change. The card says that, and Allow does it.
 import { CHAT_FIELDS, PERSONA_LIMITS, personaProblem, personaValue } from '@archie/core';
 import { LEVELS } from '@archie/db';
+import { exampleText, hasExamples, withoutExample } from '@archie/provision';
 import { cardLine, cardText } from '@archie/triggers';
 
 const APPS = { slack: 'Slack', discord: 'Discord' };
@@ -35,6 +36,7 @@ export const SETTINGS_HELP = `- "channels": it answers its owner in Slack channe
 - "read_channels": when asked something, it can read the latest messages of other channels it is in. "on" or "off".
 - "web_search": it can search the web for other people who talk to it. "on" or "off".
 - "personality": how it talks and comes across, from now on and with everybody. "instructions": what it does and how it works, from now on. For these two write "more" instead of "to", with only what is to be added, when it goes well with what "texts" has now: {"setting": "personality", "app": null, "more": "Talk like a pirate."}. When it goes against something in there, or something is to go, write "to" with the whole new text: everything else in it stays word for word. "to": "" clears the personality. Write it to the assistant, in the person's language, only with what they asked for.
+- When they show how to answer something from now on ("when asked this, answer like this", "if somebody asks about X, say Y", "that is how you should have answered"), that is "instructions" with "example" instead of "more" or "to": {"setting": "instructions", "app": null, "example": {"asked": "When do you ship?", "answer": "Every Friday, wind permitting."}}. Both are in their words, the answer letter for letter, and each has to be clear from "message" or "earlier": else ask. One such line for each question. "texts" has the ones from before as "When asked: …" and "Answer like this: …" on two lines: keep that form when you write "to" to change or remove one.
 - "name": what the assistant is called, at most ${PERSONA_LIMITS.displayName} characters: only the name they chose, letter for letter. "greeting": one line it opens with when somebody greets it, in the person's language; "" clears it. For these two always write "to", never "more". A name can't be cleared. When they want another name or greeting but don't say which, ask.`;
 
 const said = (value) => ({ true: 'on', false: 'off' }[value] ?? value);
@@ -64,7 +66,7 @@ export const settingsList = (now) => `My settings:\n${now.filter((s) => !TEXTS[s
   .map(({ app, name, value }) => `• ${phrase({ app, name, to: value }, 'mine')}`).join('\n')}\nYou can ask me to change these. My name, personality, greeting and instructions too: they are on your settings page, with my picture.`;
 
 /**
- * What would change. asked: [{ setting, app, to }], for a text also { more } to add to it, as that Claude wrote it, so nothing in it is trusted to be of the right kind.
+ * What would change. asked: [{ setting, app, to }], for a text also { more } to add to it, or { example: { asked, answer } }, as that Claude wrote it, so nothing in it is trusted to be of the right kind.
  * here: the service they wrote in, which is meant where they name none and the bot has an app of its own there. others: the names of the owner's other bots.
  * @returns {{ no: 'unknown'|'no_app'|'clash'|'text'|'name' }|{ changes: { app, gen, name, was, to, more?, others? }[] }}   changes: in the order to do them
  */
@@ -72,9 +74,25 @@ export function settingChanges(asked, now, here, others = []) {
   const at = new Map(now.map((s) => [key(s.app, s.name), s]));
   const to = new Map();
   const more = new Map();
-  for (const { setting: name, app = null, to: value, more: added } of asked) {
+  let [taught, whole] = [false, false];
+  for (const { setting: name, app = null, to: value, more: added, example } of asked) {
     if (Object.hasOwn(TEXTS, name)) {
       const k = key(null, name);
+      if (example !== undefined) { // several go together
+        const pair = exampleText(example);
+        if (name !== 'instructions' || !pair || value !== undefined || added !== undefined) return { no: 'unknown' };
+        if (to.has(k) && !taught) return { no: 'clash' };
+        const had = to.get(k) ?? at.get(k)?.value ?? '';
+        const kept = withoutExample(had, example.asked);
+        const text = personaValue([kept, pair].filter(Boolean).join('\n'));
+        if (personaProblem(CHAT_FIELDS[name], text ?? '', others)) return { no: 'text' };
+        // One that takes another's place: the card has the whole new text.
+        if (kept !== had.trimEnd()) whole = true;
+        if (whole) more.delete(k); else more.set(k, [more.get(k), pair].filter(Boolean).join('\n'));
+        to.set(k, text);
+        taught = true;
+        continue;
+      }
       if (to.has(k)) return { no: 'clash' };
       if (typeof (added ?? value) !== 'string' || (added !== undefined && (LINES.includes(name) || value !== undefined || !added.trim()))) return { no: 'unknown' };
       const text = personaValue(added === undefined ? value : [at.get(k)?.value, added.trim()].filter(Boolean).join('\n'));
@@ -118,7 +136,7 @@ export function settingLines(changes, now, bot) {
   return changes.map((c) => {
     if (c.name === 'name') return cardLine(TEXTS.name, `${c.to} (to pick it by name in chat, still write “${bot}” first)`);
     if (TEXTS[c.name] && (c.to === null || LINES.includes(c.name))) return cardLine(TEXTS[c.name], c.to ?? 'none any more');
-    if (TEXTS[c.name]) return cardText(`${TEXTS[c.name]}, ${c.more ? 'added to what is there' : 'the whole new text'}`, c.more ?? c.to);
+    if (TEXTS[c.name]) return cardText(`${TEXTS[c.name]}, ${c.more ? 'added to what is there' : 'the whole new text'}${c.name === 'instructions' && hasExamples(c.more ?? c.to) ? ' (whoever may talk to it gets such an answer too)' : ''}`, c.more ?? c.to);
     const more = c.to === 'true' ? SWITCHES[c.name].on(c.app) : CHOICES[c.name] && then.get(key(c.app, CHOICES[c.name].of)) !== 'true' ? `Counts once “${SWITCHES[CHOICES[c.name].of].what}” is on` : null;
     return cardLine('Setting', `${phrase(c)}${more ? `. ${more}.` : ''}`);
   });

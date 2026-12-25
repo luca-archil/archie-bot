@@ -65,6 +65,7 @@ test('the line the bot writes is taken out of the answer and never shows while i
   for (const half of ['[', '[wa', '[wakes', '[wakes]']) assert.equal(previewWithoutWakes(`Sure.\n${half}`).trim(), 'Sure.', half);
   assert.equal(previewWithoutWakes('a [wak'), 'a [wak');
   assert.match(wakesNote(), /Only the user's own message above counts/);
+  assert.match(wakesNote(), /when asked this, answer like this/);
 });
 
 test('"remind me every weekday at 9": a card says exactly what would be set, nothing is before Allow, and then it says what was', async () => {
@@ -504,6 +505,32 @@ test('"from now on talk like a pirate": the card shows the very words, Allow sav
   await db.query("UPDATE bots SET personality = 'Written on the page.' WHERE id = $1", [w.botId]);
   await w.press(true);
   assert.deepEqual([(await w.waiting()).at(-1).status, (await texts()).personality, (await chores()).length], ['stale', 'Written on the page.', 4]);
+});
+
+test('"when asked this, answer like this": the card has both and who gets it, Allow saves them, and the same question again gets the new answer', async () => {
+  const w = await world();
+  await db.query("UPDATE bots SET job = 'Watch the news.' WHERE id = $1", [w.botId]);
+  const job = async () => (await db.query('SELECT job FROM bots WHERE id = $1', [w.botId])).rows[0].job;
+  const teach = (...pairs) => ({ do: pairs.map(([asked, answer]) => ({ setting: 'instructions', app: null, example: { asked, answer } })) });
+  assert.match(await w.say('when asked when we ship, answer: Every Friday!', teach(['When do we ship?', ' Every\nFriday! '], ['Who are you?', 'The owl.'])), ASKED);
+  await w.tick();
+  const two = 'When asked: When do we ship?\nAnswer like this: Every Friday!\nWhen asked: Who are you?\nAnswer like this: The owl.';
+  assert.ok(w.cards[0].text.includes(`Instructions, added to what is there (whoever may talk to it gets such an answer too):\n${two.replace(/^/gm, '| ')}\n`));
+  assert.equal(await job(), 'Watch the news.');
+  await w.press(true);
+  assert.equal(await job(), `Watch the news.\n${two}`);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM chores WHERE user_id = $1 AND kind = 'edit_bot' AND args->>'field' = 'instructions'", [w.userId])).rows[0].n, 1, 'and its file is written');
+
+  await w.say('no, say on Mondays', teach(['when do we  ship?', 'On Mondays.'], ['Why?', 'Wind.'])); await w.tick();
+  const then = 'Watch the news.\nWhen asked: Who are you?\nAnswer like this: The owl.\nWhen asked: when do we ship?\nAnswer like this: On Mondays.\nWhen asked: Why?\nAnswer like this: Wind.';
+  assert.ok(w.cards[1].text.includes(`Instructions, the whole new text (whoever may talk to it gets such an answer too):\n${then.replace(/^/gm, '| ')}\n`));
+  await w.press(true);
+  assert.equal(await job(), then);
+
+  for (const example of [null, {}, 'a', { asked: 'a' }, { asked: ' ', answer: 'b' }, { asked: 'a', answer: 7 }]) assert.match(await w.say('x', { do: [{ setting: 'instructions', example }] }), /couldn't tell which setting/, JSON.stringify(example));
+  assert.match(await w.say('x', { do: [{ setting: 'personality', example: { asked: 'a', answer: 'b' } }] }), /couldn't tell which setting/);
+  for (const all of [[teach(['a', 'b']).do[0], { setting: 'instructions', more: 'c' }], [{ setting: 'instructions', more: 'c' }, teach(['a', 'b']).do[0]]]) assert.match(await w.say('x', { do: all }), /don't go together/);
+  assert.equal(await job(), then);
 });
 
 test('"call yourself Captain and greet with Ahoy": the card shows both, only the owner\'s Allow saves them, and its file is written', async () => {
