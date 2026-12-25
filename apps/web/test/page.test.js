@@ -37,7 +37,15 @@ async function open(answers, browser = new Set()) {
   const kept = new Map(Object.entries(answers.kept ?? {}));
   const sessionStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v); }, removeItem: (k) => { kept.delete(k); } };
   const document = { hidden: false, getElementById: $, createElement: element, querySelectorAll: () => [], addEventListener: (name, fn) => { on[name] = fn; }, body: element(), documentElement: element(), activeElement: element() };
-  const window = { addEventListener() {}, scrollTo() {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } } };
+  const been = [{ state: null, url: undefined }]; // the browser's history, and which entry it is at
+  let at = 0;
+  const heard = {};
+  const history = {
+    replaceState(state, _, url = been[at].url) { been[at] = { state: structuredClone(state), url }; },
+    pushState(state, _, url = been[at].url) { been.splice(++at, Infinity, { state: structuredClone(state), url }); },
+  };
+  const walk = (steps) => { at += steps; heard.popstate({ state: been[at].state }); };
+  const window = { addEventListener: (name, fn) => { heard[name] = fn; }, scrollTo() {}, ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(el) { el.resized = this.fn; } } };
   const figures = { bots: [{ figure: '', colour: 'sun' }], machine: '', asleep: '', oops: '', crew: '', avatars: { cat: ['Cat', ''], mug: ['Mug', ''] }, backgrounds: { sun: ['Yellow', '#ffc83a'], sky: ['Blue', '#90d0ff'] } };
   class BroadcastChannel {
     constructor() { browser.add(this); }
@@ -47,10 +55,10 @@ async function open(answers, browser = new Set()) {
   answers.opened?.({ show }); // for a test that acts before the page has finished opening
   await new AsyncFunction('window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', script)(
     window, figures, () => {}, document, BroadcastChannel,
-    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test' }, { replaceState() {} }, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
+    { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test' }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
-  return { $, document, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
+  return { $, document, been, walk, show, due, clock, giveUp: () => giveUp(), shown: () => ['memory', 'memory-facts', 'memory-suggestions'].map((id) => textOf($(id))).join(' ') };
 }
 const stateOf = (name) => ({ body: {
   machine: 'ready', chats: [{ surface: 'slack', workspaceId: 'T1', id: 'U1' }], claude: { auth: 'login', signedIn: true, checkedAt: null }, bots: [{ id: 'b-notes', name: 'notes', job: 'x', ready: true }], maxBots: 3, signInOpen: true, ownKeyOpen: false, templates: [{ id: 'notes', title: 'Notes', job: 'x' }],
@@ -902,6 +910,51 @@ test('on a phone a bot’s settings start as a list; a part takes its place, and
   assert.equal(isOpen(), false, 'opening settings starts at the list');
 });
 
+test('Back leads through the places the person was, a part of a bot’s settings too, and Forward to where they were', async () => {
+  let bots = ['owl', 'cat'];
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = bots.map((name) => ({ id: { owl: 'b1', cat: 'b2' }[name], name, job: 'secret job', ready: true })); return s; } });
+  await settle();
+  page.document.querySelectorAll = (q) => (q === 'main > section' ? ['home', 'connections', 'settings', 'delete', 'step-bot'].map((id) => { const el = page.$(id); el.id = id; return el; }) : []);
+  const now = () => ['home', 'connections', 'settings', 'delete'].find((id) => !page.$(id).hidden);
+  assert.equal(page.been.length, 1, 'opening the page adds nothing');
+  await refresh(page);
+  assert.equal(page.been.length, 1, 'nor does looking again');
+
+  openSettings(page);
+  const part = (name) => within(page.$('part-list')).find((el) => el.onclick && el.children[0].textContent === name);
+  part('Memory').onclick();
+  openApps(page);
+  assert.equal(page.been.length, 4);
+  assert.doesNotMatch(JSON.stringify(page.been), /owl|secret|Sam/, 'no names or texts are kept there');
+  assert.equal(new Set(page.been.map(({ url }) => url)).size, 1, 'the address stays as it is');
+
+  const isOpen = () => page.$('settings-body').dataset.open === 'yes';
+  page.walk(-1);
+  assert.deepEqual([now(), isOpen()], ['settings', true]);
+  page.walk(-1);
+  assert.deepEqual([now(), isOpen()], ['settings', false], 'the list of parts');
+  page.walk(-1);
+  assert.equal(now(), 'home');
+  page.walk(2);
+  assert.deepEqual([now(), isOpen()], ['settings', true], 'Forward');
+  assert.equal(page.been.length, 4, 'going back and forth adds nothing');
+
+  bots = ['cat'];
+  await refresh(page);
+  page.walk(-1);
+  assert.equal(now(), 'home', 'a bot that is gone has no settings to go back to');
+});
+
+test('Back changes nothing once the person has signed out', async () => {
+  const answers = { state: () => stateOf('Sam') };
+  const page = await open(answers);
+  openSettings(page);
+  answers.state = () => signedOut;
+  await refresh(page);
+  page.walk(-1);
+  assert.doesNotMatch(page.shown(), /Sam/);
+});
+
 test('a bot’s look and personality are picked from ready-made ones or written, and only what changed is sent', async () => {
   const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, greeting: 'Ahoy, I am the owl.' };
   const state = () => { const s = stateOf('Sam'); s.body.bots = [structuredClone(bot)]; return s; };
@@ -936,6 +989,11 @@ test('a bot’s look and personality are picked from ready-made ones or written,
   all().find((el) => el.textContent === 'Background').children[0].value = 'sky';
   await save();
   assert.deepEqual(asked, [['/api/bots/avatar', { bot: 'owl', figure: 'mug', background: 'sky' }]]);
+
+  all().find((el) => el.type === 'file').files = [];
+  all().find((el) => el.textContent === 'Name shown on its messages').children[0].value = ' Hoot ';
+  await save();
+  assert.equal(page.$('notice').textContent, 'Saved. Hoot uses it from its next message.', 'the name it has now');
 });
 
 test('under Connections each bot has its own picture by its name', async () => {

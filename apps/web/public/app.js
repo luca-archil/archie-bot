@@ -159,6 +159,8 @@ let terminalOpen = null; // the open terminal, so that one closing late can't be
 let want = null; // a screen the person asked for: 'claude', 'apps' or 'tools' (the parts of Connections), 'bot', 'settings', 'ready' or 'delete'
 let setting = null; // the bot whose settings those are, by name
 let part = 'look'; // and the part of them that is on the screen
+let placed = null; // the place the browser's history has for what is on the screen, as text. null: none yet
+let choosePart = () => {}; // shows the part that is open in a bot's settings, and what that takes the focus to
 let offer = null; // another chat account that just signed in here: { id, surface, name }
 let dropped = false; // the question was for whoever was signed in before another tab changed that
 let unasked = location.hash === '#add'; // the server may have an offer this page has yet to fetch, or to check again
@@ -305,6 +307,7 @@ function answered() {
   offer = null;
   unasked = dropped = false;
   history.replaceState(null, '', '/');
+  placed = null;
 }
 
 /** When the bots wake, which the page can do without: nothing waits for it. */
@@ -368,7 +371,7 @@ function forget() {
   if (terminalOpen) $('login-cancel').onclick();
   terminalOpen = null;
   unasked ||= !!offer; // should the session turn out to live on, it is asked again
-  state = wakes = tools = want = offer = failure = made = finishing = null;
+  state = wakes = tools = want = offer = failure = made = finishing = placed = null;
   working = offline = looking = unsure = false;
   held = null;
   unfolded.clear();
@@ -482,7 +485,40 @@ function render() {
   $('login-cancel').disabled = false;
   for (const b of document.querySelectorAll('#delete button')) b.disabled = working; // doesn't wait for the machine
   go(now, colour, inside);
+  if (inside) place(now);
 }
+
+/**
+ * Tells the browser's history where the person is, so that Back leads to where they were and not away from archie. Only the kind of place and the bot's id
+ * are kept there, and the address stays as it is. Steps and questions on the way are no places: nothing leads back to them.
+ */
+function place(now) {
+  const open = $('settings-body').dataset.open ? part : null;
+  const at = { want: now === 'home' ? null : now === 'connections' && terminalOpen ? 'claude' : want, ...(now === 'settings' && { bot: state.bots.find((b) => b.name === setting).id, part: open }) };
+  const text = JSON.stringify(at);
+  if (!placed) history.replaceState({ at }, '');
+  else if (text !== placed) history.pushState({ at }, '');
+  placed = text;
+}
+/** Back or Forward. While something is being done, or a sign-in is open, what is on the screen stays. */
+window.addEventListener('popstate', ({ state: kept }) => {
+  if (!state || !placed) return;
+  if (kept?.at && !working && !terminalOpen) {
+    ({ want } = kept.at);
+    failure = finishing = null;
+    if (want === 'delete') $('delete-words').value = '';
+    if (want === 'settings') {
+      setting = state.bots.find((b) => b.id === kept.at.bot)?.name ?? null;
+      part = kept.at.part ?? 'look';
+      if (kept.at.part) $('settings-body').dataset.open = 'yes'; else delete $('settings-body').dataset.open;
+    }
+    notice();
+  }
+  placed = null; // this entry is what will be on the screen, also when that is something else than it was: a bot can be gone
+  const was = shown;
+  render();
+  if (was === 'settings' && shown === 'settings') choosePart(true);
+});
 
 function renderAdding() {
   const service = CHATS[offer.surface]?.title ?? 'chat';
@@ -1193,7 +1229,7 @@ function editBot(card, b) {
         for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
         await call('/api/bots/avatar', { bot: b.name, image: btoa(text) });
       } else if (drawnPicture.picked()) await call('/api/bots/avatar', { bot: b.name, ...drawnPicture.choice() });
-      notice(`Saved. ${b.displayName || b.name} uses it from its next message.`, true);
+      notice(`Saved. ${('displayName' in changes ? changes.displayName.trim() : b.displayName) || b.name} uses it from its next message.`, true);
       stale();
       await refresh();
     } catch (err) {
@@ -1367,7 +1403,7 @@ function renderSettings() {
   $('settings-wakes').textContent = wakeText(b.name);
   draw('settings-figure', face(b, i));
   const now = JSON.stringify([b, state.machine]);
-  if ($('bot-parts').dataset.drawn === now) return 'paper'; // keeps what somebody is typing or reading
+  if ($('bot-parts').dataset.drawn === now) { choosePart(); return 'paper'; } // keeps what somebody is typing or reading
   $('bot-parts').dataset.drawn = now;
   hideNotes();
   const tools = GUEST_TOOLS.findLast((t) => b.guestTools?.includes(t.name))?.name;
@@ -1402,28 +1438,33 @@ function renderSettings() {
     add(button, 'span', 'status', status);
     button.onclick = () => {
       part = key;
-      choose();
       $('settings-body').dataset.open = 'yes';
-      if (button.offsetParent === null) { window.scrollTo(0, 0); name.focus(); } // on a phone the part takes the place of the list
+      choosePart(true);
+      place('settings');
     };
     const page = add($('bot-parts'), 'section', 'part', '');
     const name = add(page, 'h2', '', title);
     name.tabIndex = -1;
     const inside = add(page, 'div', 'panels', '');
     fill(inside);
-    return { key, button, page };
+    return { key, button, page, name };
   });
   $('part-back').onclick = () => {
     delete $('settings-body').dataset.open;
-    drawn.find(({ key }) => key === part).button.focus();
+    choosePart(true);
+    place('settings');
   };
-  const choose = () => {
-    for (const { key, button, page } of drawn) {
-      page.hidden = key !== part;
-      if (key === part) button.setAttribute('aria-current', 'true'); else button.removeAttribute('aria-current');
+  choosePart = (moved = false) => {
+    for (const { key, button, page, name } of drawn) {
+      const on = key === part;
+      page.hidden = !on;
+      if (on) button.setAttribute('aria-current', 'true'); else button.removeAttribute('aria-current');
+      if (!on || !moved) continue;
+      if (!$('settings-body').dataset.open) button.focus();
+      else if (button.offsetParent === null) { window.scrollTo(0, 0); name.focus(); } // on a phone the part takes the place of the list
     }
   };
-  choose();
+  choosePart();
   return 'paper';
 }
 
