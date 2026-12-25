@@ -31,6 +31,7 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, talk, LEASE
     let spoke = false;
     let said = null;
     let era = null;
+    let derived = false; // from something the owner's tools may have helped with
     let why = null; // a word for the owner's page (packages/db/src/quiet.js)
     const check = async () => { await claim.check(); if (!await botOf(j)) throw Object.assign(new Error('no longer allowed'), { refused: true }); };
     try {
@@ -46,6 +47,7 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, talk, LEASE
         try { await check(); } catch (err) { if (err.refused) spoke = false; throw err; }
       };
       const lately = await talk.recall({ botId: j.bot_id, place: channelOf(j.reply_to) }, RECALL.others);
+      derived = lately.some((e) => e.tools);
       const people = [...new Set(lately.filter((e) => e.said).map((e) => e.who))];
       const remembered = lately.map((e) => ({ at: e.at.toISOString().slice(0, 16), ...(e.said && { from: `person ${people.indexOf(e.who) + 1}`, text: e.said }), answer: e.answer }));
       const out = await provisioner.guestReply(j.user_id, j.bot_id, { id: j.id, bot, ...(remembered.length && { remembered }), chat: heard.chat, claim: check, ready, signal: claim.signal });
@@ -66,8 +68,8 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, talk, LEASE
       await rows(`WITH done AS (UPDATE join_looks SET status = $3, spoke_at = CASE WHEN $4 THEN now() END, why = $5, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING user_id, bot_id),
           since AS (${botSince('(SELECT bot_id FROM done)', '$9')})
         -- tooled: what it read in the channel can hold anything it ever said there.
-        INSERT INTO talk (user_id, bot_id, place, thread, answer, tools) SELECT user_id, bot_id, $6, $7, $8, since.tooled FROM done JOIN since ON since.id = done.bot_id WHERE $8::text IS NOT NULL AND $6::text IS NOT NULL`,
-      [j.id, claim.id, status, spoke, why, channelOf(j.reply_to), threadOf(j.reply_to), keep(said), era]);
+        INSERT INTO talk (user_id, bot_id, place, thread, answer, tools) SELECT user_id, bot_id, $6, $7, $8, $10 OR since.tooled FROM done JOIN since ON since.id = done.bot_id WHERE $8::text IS NOT NULL AND $6::text IS NOT NULL`,
+      [j.id, claim.id, status, spoke, why, channelOf(j.reply_to), threadOf(j.reply_to), keep(said), era, derived]);
     }
   }
 

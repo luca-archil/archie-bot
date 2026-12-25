@@ -18,9 +18,10 @@ CREATE INDEX talk_place_idx ON talk (bot_id, place, id);
 CREATE INDEX talk_created_idx ON talk (created_at);
 
 -- had_tools: the bot was ever let use a connected tool. Never taken back: its notes and conversations can still hold what it read there.
+-- Bots from before this count as having had one: a tool that was taken away again has left no trace.
 -- forgot_at: when the owner last had it forget everything. An answer that was begun before that isn't kept any more.
-ALTER TABLE bots ADD COLUMN had_tools boolean NOT NULL DEFAULT false, ADD COLUMN forgot_at timestamptz;
-UPDATE bots b SET had_tools = true WHERE EXISTS (SELECT 1 FROM connections c WHERE c.user_id = b.user_id) OR EXISTS (SELECT 1 FROM tool_approvals a WHERE a.bot_id = b.id);
+ALTER TABLE bots ADD COLUMN had_tools boolean NOT NULL DEFAULT true, ADD COLUMN forgot_at timestamptz;
+ALTER TABLE bots ALTER COLUMN had_tools SET DEFAULT false;
 -- The same for one answer to somebody else.
 ALTER TABLE guest_messages ADD COLUMN from_tools boolean NOT NULL DEFAULT false;
 

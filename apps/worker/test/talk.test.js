@@ -2,7 +2,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { migrateUp, TALK_LIMITS } from '@archie/db';
+import { listMigrations, migrateDown, migrateUp, TALK_LIMITS } from '@archie/db';
 import { createGuests } from '../src/guests.js';
 import { createJoins } from '../src/joins.js';
 import { botSince, channelOf, createTalk, keep, placeOf, PRIVATE, RECALL, talkContext, threadOf } from '../src/talk.js';
@@ -190,6 +190,29 @@ test('joining in counts as made with tools once the bot ever had one, also after
   await db.query('DELETE FROM join_looks WHERE bot_id = $1', [w.botId]);
   await l.join(discord('c1'));
   assert.deepEqual((await w.kept()).map((e) => e.tools), [false, true]);
+});
+
+test('joining in passes a mark on, also when the bot itself never had a tool', async () => {
+  const w = await world();
+  const l = lanes(w);
+  await l.guest('why', discord('c1', { answered: 'nobody knows where this is from' }));
+  await l.join(discord('c1'));
+  await l.guest('and now', discord('c1', { threadId: 'm5' }), 'g2');
+  assert.deepEqual((await w.kept()).map((e) => e.tools), [true, true, true]);
+  assert.ok(l.given.at(-1).remembered.every((e) => e.private));
+});
+
+test('a bot from before this counts as having had a tool, a new one does not', async () => {
+  const old = await openTestDb();
+  try {
+    await migrateUp(old);
+    await migrateDown(old, { steps: 1 + (await listMigrations()).filter((m) => m.version > '0040').length });
+    const { rows: [u] } = await old.query('INSERT INTO users DEFAULT VALUES RETURNING id');
+    await old.query("INSERT INTO bots (user_id, name) VALUES ($1, 'before')", [u.id]);
+    await migrateUp(old);
+    await old.query("INSERT INTO bots (user_id, name) VALUES ($1, 'later')", [u.id]);
+    assert.deepEqual((await old.query('SELECT name, had_tools FROM bots ORDER BY name')).rows, [{ name: 'before', had_tools: true }, { name: 'later', had_tools: false }]);
+  } finally { await old.close(); }
 });
 
 test('what people wrote can not name a file for Claude Code to open: there is no @ in it, and it reads the same', () => {
