@@ -14,7 +14,7 @@ const LIMITS = Object.freeze({ files: 200, text: 4000, index: 64 * 1024, line: 2
  * accidents and other disks, not the bot itself: it is the same user on the same disk, so it can copy or move its own work
  * files into memory/ (or link them there), and those are then shown to its owner, or deleted for them, like any other note.
  *
- * forget: null (only look), { file }, { line } or { all: true }. Always answers with what is there afterwards.
+ * forget: null (only look), { file }, { line }, { parts: [{ file, line }] } (single lines of notes, the index too) or { all: true }. Always answers with what is there afterwards.
  */
 /* c8 ignore start */
 function program(fs, root, forget, max) {
@@ -46,13 +46,13 @@ function program(fs, root, forget, max) {
     const lines = f && !f.cut && f.text !== null ? f.text.split('\n') : null;
     return lines?.every((l) => l.length <= max.line) ? { lines, mode: f.mode } : null;
   };
-  const saveIndex = (memory, lines, mode) => {
+  const save = (memory, as, lines, mode) => {
     const name = `.index-${process.pid}-${Date.now()}`;
     using(fs.openSync(at(memory, name), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode), (fd) => {
       try {
         fs.writeFileSync(fd, lines.join('\n'));
         fs.fsyncSync(fd);
-        fs.renameSync(at(memory, name), at(memory, 'index.md'));
+        fs.renameSync(at(memory, name), at(memory, as));
       } catch (err) { unlink(memory, name); throw err; }
     });
   };
@@ -124,6 +124,30 @@ function program(fs, root, forget, max) {
       walk(memory, '', 1, (fd, name) => unlink(fd, name), (fd, name) => { try { fs.rmdirSync(at(fd, name)); } catch { /* something is still in it: it is listed */ } });
       return;
     }
+    if (forget.parts) {
+      for (const file of new Set(forget.parts.map((p) => p.file))) {
+        const out = new Set(forget.parts.filter((p) => p.file === file).map((p) => p.line));
+        const steps = file.split('/');
+        const last = steps.pop();
+        let empty = false;
+        const down = (fd, [next, ...rest]) => {
+          if (next !== undefined) { folder(fd, next, (sub) => down(sub, rest)); return; }
+          const f = read(fd, last, max.index);
+          if (!f || f.cut || f.text === null) return; // it is still listed afterwards, so the owner is told
+          const lines = f.text.split('\n');
+          const left = lines.filter((l) => !out.has(l));
+          if (left.length === lines.length) return;
+          empty = file !== 'index.md' && !left.some((l) => l.trim() && !/^\s*#/.test(l));
+          if (!empty) save(fd, last, left, f.mode);
+        };
+        try { down(memory, steps); } catch (err) { gone(err); }
+        if (empty) remove(memory, { file }); // nothing but a heading is left: its lines of the index go with it
+      }
+      return;
+    }
+    remove(memory, forget);
+  };
+  const remove = (memory, forget) => {
     const now = index(memory);
     let out = [forget.line];
     if (forget.file !== undefined) {
@@ -137,7 +161,7 @@ function program(fs, root, forget, max) {
       try { down(memory, steps); } catch (err) { gone(err); }
     }
     const left = now?.lines.filter((l) => !out.includes(l));
-    if (now && left.length < now.lines.length) saveIndex(memory, left, now.mode);
+    if (now && left.length < now.lines.length) save(memory, 'index.md', left, now.mode);
   };
 
   return using(fs.openSync(root, O_RDONLY | O_DIRECTORY), (disk) => {

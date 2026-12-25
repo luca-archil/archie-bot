@@ -11,6 +11,7 @@ import { botIdentity, previewText, previewWithoutRequests, reactionNote, REACTIO
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
+import { createAskedMemory, memoryNote, previewWithoutMemory, takeMemory } from './asked-memory.js';
 import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './asked-wakes.js';
 import { channelReader, ROUND_MS, ROUNDS } from './channels.js';
 import { createCleanTools } from './clean-tools.js';
@@ -113,6 +114,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
   const talk = createTalk({ rows });
   const [guests, joins] = [createGuests({ ...others, talk, grants }), createJoins({ ...others, talk })];
   const askedWakes = createAskedWakes({ rows, provisioner, log });
+  const askedMemory = createAskedMemory({ rows, provisioner, talk, log });
   const busy = new Set();
   let running = false;
   let timer = null;
@@ -248,7 +250,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let maybe = null; // the last edit Slack gave no clear answer to: { text, err }
     const show = (text) => {
       if (reader?.looked) return; // made from other channels: only the answer is shown, and asked about right before
-      const preview = previewText(previewWithoutWakes(reader ? previewWithoutRequests(text) : text)); // a reaction line or [wakes] isn't shown, nor half of one, nor what it asks archie
+      const preview = previewText(previewWithoutMemory(previewWithoutWakes(reader ? previewWithoutRequests(text) : text))); // a reaction line, [wakes] or [memory] isn't shown, nor half of one, nor what it asks archie
       if (!preview) return;
       wanted = surface.parts(preview)[0];
       editing ??= (async () => {
@@ -352,7 +354,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       reader = await aside(() => channelReader({ rows, surface, run, to, claim, log: (err) => log('channels not read', { run: run.id, ...dbError(err) }) }));
     }
     let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
-    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? wakesNote() : ''}`; // with every start: only the last reply counts for either
+    const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}`; // with every start: only the last reply counts for them
     let said = notes || reader ? { ...run.event, text: `${run.event.text}${notes}${reader?.note ?? ''}` } : run.event; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const place = placeOf(to);
@@ -469,7 +471,8 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     const ok = result?.status === 'succeeded';
     // [react: name] lines at the start of the reply: reacted to if the run worked, and never part of what is posted.
     const wakes = takeWakes(reader && result?.reply ? reader.take(result.reply).text : result?.reply);
-    const taken = short ? { names: [], text: '' } : takeReactions(wakes.text);
+    const memory = takeMemory(wakes.text);
+    const taken = short ? { names: [], text: '' } : takeReactions(memory.text);
     // Made from other channels: before each request, a second try and an edit too, whoever asked must still be able to read them. The claim is asked last.
     const guarded = reader?.looked ? { ...claim, last: async () => {
       await reader.still().catch((err) => { throw err instanceof ClaimLost ? err : new ChannelsOver(); });
@@ -479,7 +482,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     // What was set or cancelled is archie's to say, under the bot's words.
     const changed = mayAsk && wakes.asked && result?.status === 'succeeded' ? await askedWakes.handle(run, claim, async () => surface.fence?.()) : '';
-    const words = [taken.text, changed].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
+    // What is remembered and what was forgotten too. That is only ever in this answer: neither is kept as something that was said.
+    const recalled = mayAsk && memory.asked && result?.status === 'succeeded' ? await askedMemory.handle(run, claim, async () => surface.fence?.()) : null;
+    const spoken = [taken.text, changed].filter(Boolean).join('\n\n');
+    const words = [spoken, recalled?.says].filter(Boolean).join('\n\n') || (reactable && result?.status === 'succeeded' && taken.names.length ? taken.names.map((n) => REACTIONS[n]).join(' ') : '');
     let undelivered;
     let gone = false;
     try { undelivered = short ? (asked ? await tell(short) : null) : words ? await tell(words, guarded) : await tell(reader && ok && result.reply ? SAY.no_answer : SAY.failed); } catch (err) {
@@ -487,9 +493,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       gone = true;
       log('answer from other channels left out', { run: run.id });
       result = { ...result, suggestions: [] };
-      await tell([SAY.channels_over, changed].filter(Boolean).join('\n\n')); // what was set or cancelled comes from the owner's message alone
+      await tell([SAY.channels_over, changed, recalled?.says].filter(Boolean).join('\n\n')); // what was set or cancelled comes from the owner's message alone
       undelivered = 'channels not readable any more';
     }
+    if (recalled?.forgot && result) result = { ...result, suggestions: [] };
     // Suggestions and the session are kept only if they may still read it now, whatever was said: archie's own words are sent without asking.
     if (reader?.looked && result && !gone) {
       try { await guarded.last(); } catch (err) {
@@ -501,7 +508,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     }
     // A session that led to an unexplained error may be what's broken. The next message starts a new one. So it does after
     // an answer that was left out: that session holds what may not be read any more.
-    const keep = result && !gone && result.reason !== 'error' ? result.sessionId ?? null : null;
+    const keep = result && !gone && !recalled?.forgot && result.reason !== 'error' ? result.sessionId ?? null : null;
     const tokens = before.tokens + tokensOf(result);
     // All of it or nothing: once the run is someone else's, its thread and its owner's sign-in may have moved on.
     // Deletion locks the owner before cancelling runs. Save in the same order.
@@ -519,7 +526,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      ok && !undelivered && !reader?.looked ? place : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(run.event.text) : null, forTalk(words), era]);
+      ok && !undelivered && !reader?.looked && !recalled?.forgot ? place : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(run.event.text) : null, forTalk(recalled ? spoken : words), era]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }
