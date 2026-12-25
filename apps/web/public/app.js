@@ -181,6 +181,8 @@ let offline = false; // the last look at the server failed
 const unfolded = new Set();
 /** The bots are drawn afresh the next time, on their cards and on the settings page. */
 const stale = () => { for (const id of ['bots', 'bot-parts', 'bot-apps']) delete $(id).dataset.drawn; };
+/** Buttons that wait for an answer. A look at the server in between leaves them waiting (render). */
+const wait = (buttons, on) => { for (const b of buttons) { b.disabled = on; if (on) b.dataset.waits = 'yes'; else delete b.dataset.waits; } };
 const closeNotes = new Set(); // takes away the notes of a bot that are on the page, or on their way to it
 
 /** Run one action: its buttons wait, problems are shown, and the page is brought up to date after it. */
@@ -483,7 +485,7 @@ function render() {
   for (const c of document.querySelectorAll('.count')) c.hidden = bots.length > 0;
   const colour = { adding: renderAdding, 'step-machine': renderMachine, 'step-claude': renderClaude, 'step-bot': renderBot, 'step-ready': renderReady, connections: renderConnections, delete: renderDelete, settings: renderSettings, home: renderHome }[now]();
   renderMemory(state.memory);
-  for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting';
+  for (const b of document.querySelectorAll('main button')) b.disabled = working || state.machine === 'starting' || !!b.dataset.waits;
   for (const b of document.querySelectorAll('#nav button, #memory button, #settings-back, #part-back, #part-list button, #connection-list button')) b.disabled = working; // these don't need the machine
   if (state.waiting) for (const b of document.querySelectorAll('#tool-list [data-off]')) b.disabled = working; // that can take long, and a tool can be taken away meanwhile
   for (const i of document.querySelectorAll('#tool-list input')) i.disabled = working || (state.machine === 'starting' && !(state.waiting && i.checked)) || (!tools?.open && !i.checked);
@@ -989,13 +991,13 @@ function remindersBox(card, b) {
   /** pressed: the button, first, and those that wait with it. */
   const turn = async (...pressed) => {
     const from = document.activeElement;
-    for (const button of pressed) button.disabled = true;
+    wait(pressed, true);
     try {
       await call('/api/bots/guest-reminders', { id: b.id, on: !on });
       stale();
       await refresh();
     } catch (err) {
-      for (const button of pressed) button.disabled = false;
+      wait(pressed, false);
       if (pressed.includes(from) && document.activeElement === document.body) from.focus({ preventScroll: true }); // it lost the focus while it waited
       problem(err.code);
     }
@@ -1237,7 +1239,7 @@ function askingBox(card, label, look, draw) {
   async function ask(path, what, then, place = box) {
     const buttons = [...box.querySelectorAll('button')];
     const from = document.activeElement;
-    for (const button of buttons) button.disabled = true;
+    wait(buttons, true);
     const mine = ++looks;
     closeNotes.add(shut);
     failed?.remove();
@@ -1247,7 +1249,7 @@ function askingBox(card, label, look, draw) {
       if (mine === looks) draw(then(answer)).focus({ preventScroll: true }); // the button that had the focus is gone
     } catch (err) {
       if (mine !== looks) return;
-      for (const button of buttons) button.disabled = false;
+      wait(buttons, false);
       if (buttons.includes(from) && document.activeElement === document.body) from.focus({ preventScroll: true }); // it lost the focus while it waited
       if (err.code !== 'signed_out') failed = add(place, 'p', 'job', PROBLEMS[err.code] ?? PROBLEMS.failed, { role: 'alert' });
     }
@@ -1314,7 +1316,7 @@ function botMemoryBox(card, b, forgotAll) {
   async function ask(path, what, place = box, row = null) {
     const buttons = [...box.querySelectorAll('button')];
     const from = document.activeElement;
-    for (const button of buttons) button.disabled = true;
+    wait(buttons, true);
     notice();
     const mine = ++looks;
     closeNotes.add(shut);
@@ -1330,7 +1332,7 @@ function botMemoryBox(card, b, forgotAll) {
     } catch (err) {
       if (mine !== looks) return;
       waiting.remove();
-      for (const button of buttons) button.disabled = false;
+      wait(buttons, false);
       if (buttons.includes(from) && document.activeElement === document.body) from.focus(); // it lost the focus while it waited
       if (err.code !== 'signed_out') failed = add(place, 'p', 'job', PROBLEMS[err.code] ?? PROBLEMS.failed, { role: 'alert' });
     }
@@ -1383,7 +1385,7 @@ function talkBox(card, b) {
   async function ask(path, what, place = box, spot = {}) {
     const buttons = [...box.querySelectorAll('button')];
     const from = document.activeElement;
-    for (const button of buttons) button.disabled = true;
+    wait(buttons, true);
     const mine = ++looks;
     closeNotes.add(shut);
     failed?.remove();
@@ -1395,7 +1397,7 @@ function talkBox(card, b) {
       if (document.activeElement === document.body) next.focus(); // the button that had the focus is gone, and the person went nowhere else
     } catch (err) {
       if (mine !== looks) return;
-      for (const button of buttons) button.disabled = false;
+      wait(buttons, false);
       if (buttons.includes(from) && document.activeElement === document.body) from.focus(); // it lost the focus while it waited
       if (err.code !== 'signed_out') failed = add(place, 'p', 'job', PROBLEMS[err.code] ?? PROBLEMS.failed, { role: 'alert' });
     }
