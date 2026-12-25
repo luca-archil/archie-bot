@@ -146,7 +146,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       if (Object.keys(m.params).some((k) => !['name', 'arguments'].includes(k)) || typeof name !== 'string' || !name || name.length > 128
         || args === null || typeof args !== 'object' || Array.isArray(args)) throw new Refused(-32602, 'bad params', id);
       const limit = limitOf(row.connection.host);
-      if (limit && !limit.calls.includes(name)) { // before the person is asked: their yes couldn't allow it either
+      if (limit && !(limit.calls.includes(name) && (limit.asks?.[name]?.(args) ?? true))) { // before the person is asked: their yes couldn't allow it either
         log('relay', { grant: row.grantId, call: 'not_allowed' });
         return reply({ isError: true, content: [{ type: 'text', text: limit.no }] });
       }

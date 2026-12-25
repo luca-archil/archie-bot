@@ -1,7 +1,18 @@
 // Tools archie holds to a fixed list of calls, by address. The person's key may allow more: these are the only ones a bot is told of or can
 // make, whatever the tool says about itself. That is only sure where every call passes through archie, so without the relay such a tool is off.
 
-/** @type {Readonly<Record<string, Readonly<{ calls: readonly string[], headers: Readonly<Record<string, string>>, no: string }>>>} */
+const PAGE = '[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}';
+// A page, database or saved view of Notion's own, by its id or by an address on Notion that ends in one. Its fetch takes more: what is found in
+// connected apps, other people's public sites, and "memory".
+const IN_NOTION = new RegExp(`^(?:(?:(?:collection|view)://)?${PAGE}|https://(?:(?:www\\.)?notion\\.(?:so|com)|app\\.notion\\.com)/(?:[\\w%.~-]+/)*(?:[\\w%.~-]*-)?${PAGE}(?:[?#][\\x21-\\x7e]*)?)$`, 'i');
+const inNotion = (x) => typeof x === 'string' && IN_NOTION.test(x);
+const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+const only = (args, names) => Object.keys(args).every((k) => names.includes(k));
+
+/**
+ * calls: the calls that are left. asks: for some of them, whether what is asked is within it too. no: what the bot is told otherwise.
+ * @type {Readonly<Record<string, Readonly<{ calls: readonly string[], asks?: Readonly<Record<string, (args: Record<string, unknown>) => boolean>>, headers: Readonly<Record<string, string>>, no: string }>>>}
+ */
 const LIMITS = Object.freeze({
   // Names: https://github.com/github/github-mcp-server#tools (Issues, Pull Requests). The headers ask GitHub's server for the same, as a second
   // lock (docs/remote-server.md there): read-only there wins over everything else. X-MCP-Tools isn't used: one renamed tool would fail them all.
@@ -9,6 +20,20 @@ const LIMITS = Object.freeze({
     calls: Object.freeze(['issue_read', 'list_issues', 'search_issues', 'pull_request_read', 'list_pull_requests', 'search_pull_requests']),
     headers: Object.freeze({ 'x-mcp-readonly': 'true', 'x-mcp-toolsets': 'issues,pull_requests' }),
     no: "archie only lets bots read issues and pull requests on GitHub. Nothing was sent.",
+  }),
+  // Names and fields: https://developers.notion.com/guides/mcp/tools-faqs and the tools' own descriptions. Notion's sign-in can't be asked for
+  // reading only, so this list is the one lock. Both calls take fields they don't name, so one that isn't here is refused.
+  'mcp.notion.com': Object.freeze({
+    calls: Object.freeze(['notion-search', 'notion-fetch']),
+    asks: Object.freeze({
+      // Not people (query_type "user"), and not connected apps, which an older field of it could turn on.
+      'notion-search': (a) => only(a, ['query', 'query_type', 'page_size', 'page_url', 'data_source_url', 'teamspace_id', 'filters', 'sort', 'max_highlight_length', 'workspace'])
+        && [undefined, 'internal'].includes(a.query_type) && [a.page_url, a.data_source_url].every((x) => x === undefined || inNotion(x))
+        && (a.filters === undefined || (isObject(a.filters) && only(a.filters, ['content_status', 'created_by_user_ids', 'created_date_range', 'edited_by_user_ids', 'last_edited_date_range', 'teamspace_ids', 'title_only']))),
+      'notion-fetch': (a) => only(a, ['id', 'include_discussions', 'include_transcript', 'include_file_urls', 'workspace']) && inNotion(a.id),
+    }),
+    headers: Object.freeze({}),
+    no: "archie only lets bots search Notion's pages and open one by its id or notion.so address, with the fields Notion describes. Nothing was sent.",
   }),
 });
 
