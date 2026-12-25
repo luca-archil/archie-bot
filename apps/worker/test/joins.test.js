@@ -42,7 +42,7 @@ test('one message that says nobody asked, answering the last thing said; Claude 
   assert.deepEqual(w.said, [['last', 'try port 8080', UNASKED]]);
   const [userId, botId, given] = w.asked[0];
   assert.deepEqual([userId, botId, given.chat, given.message, given.earlier], [w.userId, w.botId, CHAT, undefined, undefined]);
-  assert.deepEqual(given.bot, { name: 'scout', displayName: 'Scout', personality: null, greeting: null, job: 'x', joinsLevel: 'normal' });
+  assert.deepEqual(given.bot, { name: 'scout', displayName: 'Scout', personality: null, greeting: null, job: 'x', joinsLevel: 'normal', examples: [] });
   assert.deepEqual(await w.row(id), ['done', true]);
   const kept = JSON.stringify([(await db.query('SELECT row_to_json(j) AS j FROM join_looks j')).rows, w.logged]);
   assert.ok(!/secret words|8080/.test(kept), 'nothing of it is kept or logged');

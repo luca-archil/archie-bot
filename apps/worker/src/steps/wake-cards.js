@@ -3,6 +3,7 @@ import { firstAllowed } from '@archie/core';
 // The cards that ask a bot's owner before a schedule, task or watch they asked for in chat is saved, and the closing of them. The press itself does
 // the change, in the database (asked_changes_press in packages/db). See ../asked-wakes.js.
 import { askedCard, askedCardOver } from '@archie/triggers';
+import { clearAsked } from '../examples.js';
 
 const EVERY_MS = 2000;
 /** The recorded direct message d is the one that $n… name. */
@@ -53,7 +54,7 @@ export default function createWakeCardsStep({ db, surfaces, log, allowed }) {
         await rows('UPDATE asked_changes SET card_closed_at = now() WHERE id = $1', [c.id]);
       } catch (err) { log('wake card not closed', { asked: c.id, error: err.name }); }
     }
-    await rows("DELETE FROM asked_changes WHERE status <> 'pending' AND created_at < now() - interval '1 day'"); // what was asked is not kept
+    await clearAsked(rows);
   }
 
   return {

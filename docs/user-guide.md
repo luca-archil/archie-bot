@@ -102,6 +102,10 @@ A way of talking you want everywhere belongs in **personality**. You can also as
 now on": you get a card, and it is saved once you press **Allow**. Until then it may talk that way in that chat, but in channels, with other people and when
 it joins in it only has what is saved here.
 
+You can also teach it by example, in a direct message: "when someone asks when we ship, answer: every Friday, wind permitting". The card shows the
+question and the answer, and once you press **Allow** they are part of its **instructions**, for channels and other people too. So don't teach it an
+answer that others shouldn't read. Only an answer you allowed like this is for everybody: what you write into the instructions yourself it keeps to itself. Teach the same question again to replace the answer; to remove one, ask the bot or take it out on the web page.
+
 On Slack the picture is next to what the bot says, once archie may set it there. A bot's own Discord app gets the
 bot's name and picture when you connect it, and again when you change them here. To stop that, choose **Stop setting its name and picture** under
 **Connections**, in the bot's Discord **App settings**. Apps connected before this was the default stay as they were until you turn it on there.
