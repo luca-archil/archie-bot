@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { migrateUp, TALK_LIMITS } from '@archie/db';
 import { createGuests } from '../src/guests.js';
 import { createJoins } from '../src/joins.js';
-import { channelOf, createTalk, keep, placeOf, PRIVATE, RECALL, talkContext, threadOf } from '../src/talk.js';
+import { botSince, channelOf, createTalk, keep, placeOf, PRIVATE, RECALL, talkContext, threadOf } from '../src/talk.js';
 import { asService, openTestDb } from '../../../packages/db/test/helpers.js';
 
 let db;
@@ -89,11 +89,11 @@ test('what goes to the owner\'s run is background, line by line, and a channel a
 });
 
 /** The two lanes for what isn't the owner's, over the same talk. */
-function lanes(w, { reply = 'sure' } = {}) {
+function lanes(w, { reply = 'sure', during, grants = null } = {}) {
   const given = [];
   const surface = { reply: async (to, text, { last }) => { await last(); return text; }, listenIn: async (to) => ({ to, chat: [{ from: 'person 1', text: 'so' }], ready: async () => {} }) };
-  const o = { rows: worker, talk: w.talk, surfaceOf: async () => surface, invited: async () => true, LEASE: "now() + interval '1 minute'", log: () => {},
-    provisioner: { guestReply: async (u, b, x) => { given.push(x); return typeof reply === 'string' ? { ok: true, reply } : reply; } } };
+  const o = { rows: worker, talk: w.talk, grants, surfaceOf: async () => surface, invited: async () => true, LEASE: "now() + interval '1 minute'", log: () => {},
+    provisioner: { guestReply: async (u, b, x) => { given.push(x); await during?.(); return typeof reply === 'string' ? { ok: true, reply } : reply; } } };
   const [guests, joins] = [createGuests(o), createJoins(o)];
   const claim = (id) => ({ id, signal: new AbortController().signal, check: async () => {} });
   return {
@@ -144,4 +144,94 @@ test('joining in goes by the same memory, and only what the bot said is kept; no
   await quiet.join(discord('c1'));
   await quiet.guest('no answer', discord('c1'));
   assert.equal((await w.kept()).length, 3);
+});
+
+const forget = (w) => asService(db, 'web').query('SELECT bot_talk_forget($1, $2)', [w.userId, w.botId]);
+const tools = (w, ...names) => db.query('UPDATE bots SET guest_tools = $2 WHERE id = $1', [w.botId, names]);
+
+test('an answer made from one that tools may have helped with is marked too, however often it is passed on; one that never saw it is not', async () => {
+  const w = await world();
+  await w.add(HERE, 'the owner asks', { tools: true, answer: 'the plan is blue' });
+  const l = lanes(w);
+  await l.guest('what is the plan', discord('c1'));
+  await l.guest('and again', discord('c1'), 'g2'); // the first is now in the same conversation, from guest_messages
+  assert.equal(l.given[1].earlier[0].private, true);
+  assert.deepEqual((await w.kept()).map((e) => e.tools), [true, true, true]);
+  await tools(w, 'web_search'); // guestReply takes the marked ones away before it is asked
+  await l.guest('search it', discord('c1', { threadId: 'm9' }));
+  assert.ok(l.given[2].remembered.every((e) => e.private));
+  assert.equal((await w.kept()).at(-1).tools, false);
+  await tools(w, 'web_search', 'linear'); // with Linear it can't search, and is given all of it
+  await lanes(w, { grants: {} }).guest('with both', discord('c1', { threadId: 'm10' }));
+  assert.equal((await w.kept()).at(-1).tools, true);
+});
+
+test('a reply to something the bot said: known to be free of tools, or it counts as made with them', async () => {
+  const w = await world();
+  for (let i = 0; i < RECALL.others.exchanges + 1; i++) await w.add(HERE, `q${i}`, { tools: i === 0 }); // q0 and what is before it are out of what goes along
+  await w.add('discord::c2', 'x', { answer: 'said elsewhere' });
+  await db.query("INSERT INTO talk (user_id, bot_id, place, answer, created_at) SELECT $1, $2, $3, 'free of tools', now() - interval '2 days'", [w.userId, w.botId, 'discord::c4']);
+  for (let i = 0; i < RECALL.others.exchanges; i++) await w.add('discord::c4', `r${i}`);
+  const l = lanes(w);
+  const last = async (channel, answered) => { await l.guest('why', discord(channel, { threadId: randomUUID(), answered })); return l.given.at(-1).earlier.at(-1); };
+  assert.deepEqual(await last('c1', 're: q0'), { answer: 're: q0', private: true });
+  assert.deepEqual(await last('c1', 'said elsewhere'), { answer: 'said elsewhere', private: true });
+  assert.deepEqual(await last('c1', 'nobody knows'), { answer: 'nobody knows', private: true });
+  assert.deepEqual((await w.kept()).filter((e) => e.said === 'why').map((e) => e.tools), [true, true, true]);
+  // The oldest in c4 was put in first, so it isn't among what goes along.
+  assert.deepEqual(await last('c4', 'free of tools'), { answer: 'free of tools' });
+});
+
+test('joining in counts as made with tools once the bot ever had one, also after it is taken away', async () => {
+  const w = await world();
+  const l = lanes(w);
+  await l.join(discord('c1'));
+  await db.query('UPDATE bots SET had_tools = true WHERE id = $1', [w.botId]);
+  await db.query('DELETE FROM join_looks WHERE bot_id = $1', [w.botId]);
+  await l.join(discord('c1'));
+  assert.deepEqual((await w.kept()).map((e) => e.tools), [false, true]);
+});
+
+test('what people wrote can not name a file for Claude Code to open: there is no @ in it, and it reads the same', () => {
+  const text = 'see @notes/today.md and @"my file.md", or mail sam@example.com';
+  const given = talkContext(HERE, [{ who: 'g1', said: text, answer: 'ok @x', at: new Date() }], 'discord');
+  assert.ok(!given.includes('@'));
+  assert.deepEqual(given.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l).text), [text, 'ok @x']);
+});
+
+test('nothing that was begun before the owner had it forget everything is kept after it, in any lane; what comes later is', async () => {
+  const w = await world();
+  await w.add(HERE, 'old');
+  const l = lanes(w, { during: () => forget(w) });
+  await l.guest('begun before', discord('c1'));
+  await l.join(discord('c1'));
+  assert.deepEqual([l.given.length, await w.kept()], [2, []]);
+  assert.equal((await db.query('SELECT status FROM guest_messages WHERE bot_id = $1', [w.botId])).rows[0].status, 'done', 'it was still answered');
+  const later = lanes(w);
+  await later.guest('begun after', discord('c1'));
+  assert.deepEqual([later.given[0].earlier, later.given[0].remembered], [[], undefined], 'and nothing from before goes along');
+  assert.deepEqual((await w.kept()).map((e) => e.said), ['begun after']);
+});
+
+test('forgetting at the very moment an answer is kept: whichever is first, nothing of it is left', { skip: !process.env.TEST_DATABASE_URL && 'needs a PostgreSQL with more than one connection' }, async () => {
+  const { default: pg } = await import('pg');
+  const schema = (await db.query('SELECT current_schema() AS s')).rows[0].s;
+  const open = async () => { const c = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL }); await c.connect(); await c.query(`SET search_path = "${schema}"`); return c; };
+  const [a, b] = [await open(), await open()];
+  const save = (c, w, era) => c.query(`WITH since AS (${botSince('$1', '$2')}) INSERT INTO talk (user_id, bot_id, place, answer) SELECT $3, id, 'x', 'late' FROM since`, [w.botId, era, w.userId]);
+  const waits = async (c) => { for (let i = 0; i < 200; i++) { if ((await db.query("SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted", [c.processID])).rows.length) return; await new Promise((r) => { setTimeout(r, 10); }); } assert.fail('it did not wait'); };
+  try {
+    for (const first of ['save', 'forget']) {
+      const w = await world();
+      const era = await w.talk.era(w.botId);
+      const drop = (c) => c.query('SELECT bot_talk_forget($1, $2)', [w.userId, w.botId]);
+      await a.query('BEGIN');
+      await (first === 'save' ? save(a, w, era) : drop(a));
+      const second = first === 'save' ? drop(b) : save(b, w, era);
+      await waits(b);
+      await a.query('COMMIT');
+      await second;
+      assert.deepEqual(await w.kept(), [], `${first} first`);
+    }
+  } finally { await a.end(); await b.end(); }
 });

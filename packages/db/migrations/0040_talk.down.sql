@@ -1,5 +1,7 @@
 DROP FUNCTION bot_talk_forget(uuid, uuid);
 DROP TABLE talk;
+ALTER TABLE guest_messages DROP COLUMN from_tools;
+ALTER TABLE bots DROP COLUMN had_tools, DROP COLUMN forgot_at;
 
 DO $layout$
 DECLARE

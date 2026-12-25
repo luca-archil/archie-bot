@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { split } from '@archie/core';
 import { dbError, whyOf } from '@archie/db';
 import { UNASKED } from '@archie/discord';
-import { channelOf, keep, RECALL, threadOf } from './talk.js';
+import { botSince, channelOf, keep, RECALL, threadOf } from './talk.js';
 
 const MAX_WORDS = 1800; // one message
 /** Where the owner's switch is, by the service the people were heard in. */
@@ -30,9 +30,11 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, talk, LEASE
     let status = 'failed';
     let spoke = false;
     let said = null;
+    let era = null;
     let why = null; // a word for the owner's page (packages/db/src/quiet.js)
     const check = async () => { await claim.check(); if (!await botOf(j)) throw Object.assign(new Error('no longer allowed'), { refused: true }); };
     try {
+      era = await talk.era(j.bot_id);
       const bot = await botOf(j);
       const surface = bot && await surfaceOf(j.reply_to);
       const heard = await surface?.listenIn?.(j.reply_to, { check, last: check });
@@ -61,9 +63,11 @@ export function createJoins({ rows, provisioner, surfaceOf, invited, talk, LEASE
     } catch (err) {
       log('did not join in', { id: j.id, ...dbError(err) });
     } finally {
-      await rows(`WITH done AS (UPDATE join_looks SET status = $3, spoke_at = CASE WHEN $4 THEN now() END, why = $5, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING user_id, bot_id)
-        INSERT INTO talk (user_id, bot_id, place, thread, answer) SELECT user_id, bot_id, $6, $7, $8 FROM done WHERE $8::text IS NOT NULL AND $6::text IS NOT NULL`,
-      [j.id, claim.id, status, spoke, why, channelOf(j.reply_to), threadOf(j.reply_to), keep(said)]);
+      await rows(`WITH done AS (UPDATE join_looks SET status = $3, spoke_at = CASE WHEN $4 THEN now() END, why = $5, claim_id = NULL, lease_until = NULL WHERE id = $1 AND claim_id = $2 AND status = 'running' RETURNING user_id, bot_id),
+          since AS (${botSince('(SELECT bot_id FROM done)', '$9')})
+        -- tooled: what it read in the channel can hold anything it ever said there.
+        INSERT INTO talk (user_id, bot_id, place, thread, answer, tools) SELECT user_id, bot_id, $6, $7, $8, since.tooled FROM done JOIN since ON since.id = done.bot_id WHERE $8::text IS NOT NULL AND $6::text IS NOT NULL`,
+      [j.id, claim.id, status, spoke, why, channelOf(j.reply_to), threadOf(j.reply_to), keep(said), era]);
     }
   }
 

@@ -869,6 +869,26 @@ for (const on of ['slack', 'discord']) {
     assert.deepEqual([w.runs.at(-1).resume !== null, next.includes('salary')], on === 'discord' ? [true, false] : [false, true], 'what the session has is not said again');
   });
 
+  test(`${on}: an answer to the owner that was begun before they had the bot forget everything is given, but not kept; one of a bot that ever had a tool is marked`, async (t) => {
+    let id;
+    const { w, talk } = await begin(t, { bot: async ({ text }) => { if (text === 'late') await db.query('SELECT bot_talk_forget(user_id, id) FROM bots WHERE user_id = $1', [id]); return {}; } });
+    const person = await w.person('notes');
+    id = person.id;
+    await w.work();
+    const kept = async () => (await db.query('SELECT said, tools FROM talk WHERE user_id = $1 ORDER BY id', [id])).rows;
+    const ask = async (text) => { const at = await talk.dm(person.who, text); await until(() => talk.texts(at).includes(`did: ${text}`)); await idle(); };
+    await ask('early');
+    assert.deepEqual(await kept(), [{ said: 'early', tools: false }]);
+    await ask('late');
+    assert.deepEqual(await kept(), []);
+    await db.query('UPDATE bots SET had_tools = true WHERE user_id = $1', [id]);
+    await ask('write to @notes/x.md');
+    assert.deepEqual(await kept(), [{ said: 'write to @notes/x.md', tools: true }]);
+    await db.query("UPDATE talk SET thread = 'elsewhere' WHERE user_id = $1", [id]);
+    await ask('next');
+    assert.ok(w.runs.at(-1).context.includes('write to \\u0040notes/x.md') && !w.runs.at(-1).context.includes('@'), w.runs.at(-1).context);
+  });
+
   test(`${on}: a message sent again makes one run and one answer`, async (t) => {
     const { w, talk } = await begin(t);
     const { who, id } = await w.person('notes');

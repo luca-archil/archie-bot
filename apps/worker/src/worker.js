@@ -16,7 +16,7 @@ import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { ownSurfaces } from './own-surfaces.js';
 import { createDeleteAccount } from './steps/delete-account.js';
-import { createTalk, keep as forTalk, placeOf, RECALL, talkContext, threadOf } from './talk.js';
+import { botSince, createTalk, keep as forTalk, placeOf, RECALL, talkContext, threadOf } from './talk.js';
 import { STEPS } from './steps/index.js';
 import { quotaReset } from './steps/limits.js';
 
@@ -329,6 +329,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
+    const era = await talk.era(run.bot_id); // before anything is read for it
     // Where the bot was mentioned in a channel or thread, what was said there before (surfaces with recent(): Slack). Read
     // now, for this run only, and never stored; if it can't be read (no scope yet), the bot answers without it.
     // Not even read for a sandbox image that can't take it.
@@ -425,13 +426,14 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         WHERE id = $9 AND claim_id = $10 AND status = 'running' AND lease_until > now()
           AND EXISTS (SELECT 1 FROM owner) RETURNING id, user_id, bot_id, started_at),
       t AS (UPDATE threads SET session_id = $6, updated_at = now() FROM mine WHERE ${THREAD} AND threads.bot_id = mine.bot_id),
-      k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT user_id, bot_id, $17, $18, $19, $20,
-          EXISTS (SELECT 1 FROM bot_connections c WHERE c.bot_id = mine.bot_id) OR EXISTS (SELECT 1 FROM tool_approvals a WHERE a.run_id = mine.id) FROM mine WHERE $17::text IS NOT NULL AND $20::text <> ''),
+      since AS (${botSince('(SELECT bot_id FROM mine)', '$21')}),
+      k AS (INSERT INTO talk (user_id, bot_id, place, thread, said, answer, tools) SELECT user_id, bot_id, $17, $18, $19, $20, since.tooled
+          FROM mine JOIN since ON since.id = mine.bot_id WHERE $17::text IS NOT NULL AND $20::text <> ''),
       n AS (INSERT INTO usage_events (user_id, bot_id, run_id, kind, quantity) SELECT user_id, bot_id, id, 'model_tokens', $12::bigint FROM mine WHERE $12::bigint > 0)
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      ok && !undelivered ? place : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(run.event.text) : null, forTalk(words)]);
+      ok && !undelivered ? place : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(run.event.text) : null, forTalk(words), era]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }

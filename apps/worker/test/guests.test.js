@@ -114,13 +114,13 @@ test('a reply to what the bot said on its own, or to its owner, comes with that,
   const w = await world();
   await w.say('why?', { answered: 'Try the blue one.' });
   await w.go();
-  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ answer: 'Try the blue one.' }]);
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ answer: 'Try the blue one.', private: true }], 'nobody knows here whether tools helped with it');
   await w.say('sure?', { answered: 'hello you' });
   await w.go();
-  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'why?', answer: 'hello you' }], 'it is there already');
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'why?', answer: 'hello you', private: true }], 'it is there already, and was made from that');
   await w.say('why not?', { answered: '-hello you' });
   await w.go();
-  assert.deepEqual(w.asked.at(-1)[2].earlier.at(-1), { answer: '-hello you' }, 'almost the same is not the same');
+  assert.deepEqual(w.asked.at(-1)[2].earlier.at(-1), { answer: '-hello you', private: true }, 'almost the same is not the same');
 });
 
 test('a long answer is one message', async () => {
@@ -137,11 +137,11 @@ test('in a Slack thread, what the bot said there on its own or to its owner come
   const w = await world({ saidThere: async (to, known, { check }) => { await check(); asked.push([to.channelId, to.threadId]); return thread.findLast((x) => !known(x)) ?? null; } });
   await w.say('why?');
   await w.go();
-  assert.deepEqual([asked, w.asked.at(-1)[2].earlier], [[['c1', 't1']], [{ answer: 'Try the blue one.' }]]);
+  assert.deepEqual([asked, w.asked.at(-1)[2].earlier], [[['c1', 't1']], [{ answer: 'Try the blue one.', private: true }]]);
   thread.push('hello you');
   await w.say('sure?', { guest: 'g2' });
   await w.go();
-  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'why?', answer: 'hello you' }, { answer: 'Try the blue one.' }], 'its answer to somebody else is there already');
+  assert.deepEqual(w.asked.at(-1)[2].earlier, [{ from: 'person 1', text: 'why?', answer: 'hello you', private: true }, { answer: 'Try the blue one.', private: true }], 'its answer to somebody else is there already');
 });
 
 test('what differs only in a sign is not the same thing said', async () => {
@@ -150,7 +150,7 @@ test('what differs only in a sign is not the same thing said', async () => {
   await w.go();
   await w.say('sure?');
   await w.go();
-  assert.deepEqual(w.asked.at(-1)[2].earlier.at(-1), { answer: 'Use -1.' });
+  assert.deepEqual(w.asked.at(-1)[2].earlier.at(-1), { answer: 'Use -1.', private: true });
 });
 
 test('a thread that could not be read: answered as before', async () => {
