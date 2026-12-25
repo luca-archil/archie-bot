@@ -87,6 +87,9 @@ bot's name and picture when you connect it, and again when you change them here.
 **Connections**, in the bot's Discord **App settings**. Apps connected before this was the default stay as they were until you turn it on there.
 If the app already has a picture, only one you choose here replaces it. The icon of a bot's own Slack app is yours to set, in Slack.
 
+**Everything a bot may do, in one list.** In a bot's **Settings**, **Everything in one list** shows what it may do for you and what other people can do with it, each with **On** or **Off**.
+**Change** opens the place where you switch it. Everything for other people starts off. A switch that waits for another one that is off counts as off in this list.
+
 ## 4. Reactions
 
 A bot may react to the message that started its run, the way a person would, with up to two emoji. They are

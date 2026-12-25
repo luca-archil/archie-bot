@@ -732,9 +732,9 @@ test('the settings page has a part for each thing that says how it stands, and s
   const heads = () => list().map((el) => el.children.map((x) => x.textContent));
   const inSight = () => parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
-  assert.deepEqual(groups().map((el) => [el.children[0].textContent, el.children.length - 1]), [['The bot itself', 3], ['Where it talks', 2], ['What it may use', 2]]);
+  assert.deepEqual(groups().map((el) => [el.children[0].textContent, el.children.length - 1]), [['The bot itself', 3], ['Where it talks', 2], ['What it may do', 3]]);
   assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['Memory', 'What it wrote down for itself'], ['Activity', 'What it does, and why it’s quiet'],
-    ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app'], ['What others can use', 'Web search'], ['Other channels', 'Off']]);
+    ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app'], ['Everything in one list', 'Others can talk to it, it joins in'], ['What others can use', 'Web search'], ['Other channels', 'Off']]);
   assert.deepEqual(inSight(), ['Look and personality']);
   for (const [i, text] of [[1, 'See what it remembers'], [2, 'See what it does on its own'], [2, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
 
@@ -746,10 +746,10 @@ test('the settings page has a part for each thing that says how it stands, and s
   bot.guestTools = [];
   bot.slackApp = app({ public: true });
   await refresh(page);
-  assert.deepEqual(heads().slice(3).map(([, status]) => status), ['Its own app, others can talk to it, joins in', 'Warning: its app is public', 'Nothing yet', 'Off']);
+  assert.deepEqual(heads().slice(3).map(([, status]) => status), ['Its own app, others can talk to it, joins in', 'Warning: its app is public', 'Others can talk to it, it joins in', 'Nothing yet', 'Off']);
   assert.deepEqual(inSight(), ['Discord']);
   assert.deepEqual(more().map((el) => el.open), [true, false]);
-  list()[5].onclick();
+  list()[6].onclick();
   delete bot.slackApp;
   bot.discordApp = app({ status: 'broken', permissions: {} });
   await refresh(page);
@@ -763,6 +763,54 @@ test('the settings page has a part for each thing that says how it stands, and s
   bot.discordApp = app();
   await refresh(page);
   assert.ok(holds(settings(), 'New token'), 'and folded away while it works');
+});
+
+test('one list says everything a bot may do, for its owner and for others, and calls on only what works', async () => {
+  const YOU = ['Answer you in Discord servers', 'Answer you in Slack channels', 'Read other channels', 'Use tools you connected'];
+  const OTHERS = ['Talk to it on Discord', 'Hear from it unasked on Discord', 'Talk to it on Slack', 'Hear from it unasked on Slack', 'Get answers with web search', 'Get answers with Linear'];
+  const app = (permissions) => ({ id: 'b1', version: 1, name: 'Owl', status: 'ok', permissions });
+  const everything = { guests: true, joins: true };
+  const look = async (discord, slack, more = {}, tools = []) => {
+    const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], guestToolsConnected: ['linear'], ...(discord && { discordApp: app(discord) }), ...(slack && { slackApp: app(slack) }), ...more };
+    const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [structuredClone(bot)]; return s; }, tools: () => ({ body: { open: true, tools } }) });
+    await settle();
+    openSettings(page);
+    const rows = within(page.$('bot-parts')).filter((el) => el.className === 'may').flatMap((el) => el.children);
+    const read = () => rows.map((li) => ({ what: li.children[0].children[0].textContent, state: li.children[0].children[1].textContent, about: li.children[1].textContent, change: li.children[2] }));
+    return { page, read, on: () => read().filter((x) => x.state === 'On').map((x) => x.what) };
+  };
+
+  const off = await look({}, {});
+  assert.deepEqual(off.read().map((x) => x.what), [...YOU, ...OTHERS], 'what is off is listed too');
+  assert.deepEqual(off.on(), ['Answer you in Discord servers'], 'its own Discord app answers its owner; everything else starts off');
+
+  const own = 'Answer you in Discord servers';
+  for (const [discord, slack, more, on] of [
+    [{ guests: true }, {}, {}, [own, 'Talk to it on Discord']],
+    [{ joins: true }, {}, {}, [own, 'Hear from it unasked on Discord']],
+    [{}, { channels: true }, {}, [own, 'Answer you in Slack channels']],
+    [{}, { channels: true, guests: true }, {}, [own, 'Answer you in Slack channels', 'Talk to it on Slack']],
+    [{}, { channels: true, joins: true }, {}, [own, 'Answer you in Slack channels', 'Hear from it unasked on Slack']],
+    [{}, everything, {}, [own]], // waits for channels
+    [{}, {}, { readChannels: true }, [own, 'Read other channels']],
+    [{}, {}, { guestTools: ['web_search', 'linear'] }, [own]], // waits for others to talk to it
+    [{ guests: true }, {}, { guestTools: ['web_search'] }, [own, 'Talk to it on Discord', 'Get answers with web search']],
+    [{ guests: true }, {}, { guestTools: ['linear'] }, [own, 'Talk to it on Discord', 'Get answers with Linear']],
+  ]) assert.deepEqual((await look(discord, slack, more)).on(), on, JSON.stringify([discord, slack, more]));
+
+  const shared = await look();
+  assert.deepEqual(shared.read().map((x) => [x.what, x.state]).filter(([what]) => /Talk|Answer|Hear/.test(what)), [['Talk to it', 'Off']], 'without an app of its own there is nobody else');
+  const tooled = await look({}, {}, {}, [{ name: 'notion', url: 'https://x.test', auth: 'key', state: 'ready', bots: ['owl'] }, { name: 'github', url: 'https://y.test', auth: 'key', state: 'ready', bots: ['cat'] }]);
+  const row = tooled.read().find((x) => x.what === 'Use tools you connected');
+  assert.equal(row.state, 'On');
+  assert.match(row.about, /^notion\. /, 'only the tools this bot has');
+
+  const { page, read } = await look({ guests: true }, {});
+  const inSight = () => page.$('bot-parts').children.find((el) => !el.hidden).children[0].textContent;
+  for (const [what, part] of [['Talk to it on Slack', 'Slack'], ['Hear from it unasked on Discord', 'Discord'], ['Read other channels', 'Other channels'], ['Get answers with web search', 'What others can use']]) {
+    read().find((x) => x.what === what).change.onclick();
+    assert.equal(inSight(), part, `Change: ${what}`);
+  }
 });
 
 test('reading other channels has one switch in the bot\'s settings, off at first', async () => {

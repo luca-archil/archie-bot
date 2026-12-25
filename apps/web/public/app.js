@@ -903,6 +903,7 @@ const GUEST_TOOLS = [{
   note: 'What Linear sends back can end up in its answer, where everybody in that channel can read it. Allow only what they may see. With this on, it doesn’t search the web for others, so nothing from Linear ends up in a search. While it waits for you, your bots don’t answer anybody else’s messages.',
 }];
 const othersCanTalk = (b) => !!(b.discordApp?.permissions?.guests || (b.slackApp?.permissions?.channels && b.slackApp.permissions.guests));
+const joinsIn = (b) => !!(b.discordApp?.permissions?.joins || (b.slackApp?.permissions?.channels && b.slackApp.permissions.joins));
 function guestToolsBox(card, b) {
   for (const t of GUEST_TOOLS) {
     const on = !!b.guestTools?.includes(t.name);
@@ -923,6 +924,57 @@ function readChannelsBox(card, b) {
   flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/read-channels', { id: b.id, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
 }
 const SERVICE = { discord: 'Discord', slack: 'Slack' };
+let tellTools = () => {}; // brings the tools in that list up to date: they are looked up apart from the bot
+/**
+ * Everything a bot may do, for its owner and for others, in one list. It only tells: each switch stays in its own part, and goTo opens that. What is on here
+ * is what works: a switch that waits for another one that is off counts as off.
+ */
+function mayBox(card, b, goTo) {
+  const make = (tag, className, textContent = '') => Object.assign(document.createElement(tag), { className, textContent });
+  const listOf = (title, brief) => {
+    const ul = make('ul', 'may');
+    panel(card, title, undefined, brief).append(ul);
+    return (what, on, text, to) => {
+      const li = make('li', '');
+      const head = make('div', 'panel-head');
+      head.append(make('strong', '', what), make('span', on ? 'state on' : 'state', on ? 'On' : 'Off'));
+      const about = make('p', 'job', text);
+      li.append(head, about);
+      if (to) li.append(Object.assign(make('button', 'change', 'Change'), { ariaLabel: `Change: ${what}`, onclick: to }));
+      ul.append(li);
+      return { state: head.lastChild, about };
+    };
+  };
+  const { discordApp, slackApp } = b;
+  const channels = !!slackApp?.permissions?.channels;
+  const talk = othersCanTalk(b);
+  const you = listOf('For you', 'Without a switch, it answers you in direct messages and when you mention the shared archie in a channel, searches the web, and works with its own notes and files. It asks you before it saves a schedule or a setting you ask it for.');
+  if (discordApp) you('Answer you in Discord servers', true, 'When you mention its own app there. Everyone in that channel can read the answer.', toConnection('apps'));
+  if (slackApp) you('Answer you in Slack channels', channels, 'When you mention its own app there. Everyone in that channel can read the answer.', () => goTo('slack'));
+  you('Read other channels', b.readChannels, `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
+  const row = you('Use tools you connected', false, '', toConnection('tools'));
+  tellTools = () => {
+    const names = tools?.list?.filter((t) => t.bots.includes(b.name)).map((t) => t.name) ?? [];
+    Object.assign(row.state, { className: names.length ? 'state on' : 'state', textContent: names.length ? 'On' : 'Off', hidden: !tools?.list });
+    row.about.textContent = !tools ? 'Looking them up…' : tools.failed ? 'Couldn’t look them up.' : names.length ? `${all(names)}. It has these in channels too.` : 'None yet.';
+  };
+  tellTools();
+
+  const others = listOf('For other people', 'They never get your files, its notes or what it knows about you.');
+  const apps = [['discord', discordApp, true], ['slack', slackApp, channels]].filter(([, a]) => a);
+  if (!apps.length) others('Talk to it', false, 'It has no app of its own. Through the shared archie, people only reach their own bots.', toConnection('apps'));
+  for (const [service, a, open] of apps) {
+    for (const [permission, what, text] of [['guests', `Talk to it on ${SERVICE[service]}`, 'By mentioning it. They only get a reply.'], ['joins', `Hear from it unasked on ${SERVICE[service]}`, 'It reads along in channels it is in and joins in on its own.']]) {
+      const on = open && !!a.permissions?.[permission];
+      others(what, on, on ? `${text} ${LEVELS[permission][1].find(([level]) => level === (a.levels?.[permission] ?? 'normal'))[1]}.` : text, () => goTo(service));
+    }
+  }
+  for (const t of GUEST_TOOLS) {
+    const on = talk && !!b.guestTools?.includes(t.name);
+    if (t.connected && !on && !b.guestToolsConnected?.includes(t.name)) continue;
+    others(`Get answers with ${t.title.replace('Web', 'web')}`, on, talk ? t.brief[+on] : 'Only counts once others can talk to it.', talk && (() => goTo('tools')));
+  }
+}
 /** What came of a look at a conversation (joins) or of a message from somebody else (guests), by the words of packages/db/src/quiet.js. */
 const CAME_OF_IT = {
   joins: {
@@ -1367,6 +1419,7 @@ function renderSettings() {
   $('settings-wakes').textContent = wakeText(b.name);
   draw('settings-figure', face(b, i));
   const now = JSON.stringify([b, state.machine]);
+  tellTools();
   if ($('bot-parts').dataset.drawn === now) return 'paper'; // keeps what somebody is typing or reading
   $('bot-parts').dataset.drawn = now;
   hideNotes();
@@ -1381,7 +1434,12 @@ function renderSettings() {
       ['discord', 'Discord', appStatus(b.discordApp), (to) => discordRules(to, b)],
       ['slack', 'Slack', appStatus(b.slackApp, !!b.slackApp?.permissions?.channels), (to) => slackRules(to, b)],
     ]],
-    ['What it may use', [
+    ['What it may do', [
+      ['may', 'Everything in one list', [othersCanTalk(b) ? 'Others can talk to it' : 'Others can’t talk to it', joinsIn(b) && 'it joins in'].filter(Boolean).join(', '), (to) => mayBox(to, b, (key) => {
+        const { button } = drawn.find((p) => p.key === key);
+        button.onclick();
+        if (button.offsetParent !== null) button.focus();
+      })],
       ...othersCanTalk(b) ? [['tools', 'What others can use', { web_search: 'Web search', linear: 'Linear, when you allow it' }[tools] ?? 'Nothing yet', (to) => guestToolsBox(to, b)]] : [],
       ['channels', 'Other channels', b.readChannels ? 'Reads them when asked' : 'Off', (to) => readChannelsBox(to, b)],
     ]],
