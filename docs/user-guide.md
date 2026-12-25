@@ -194,11 +194,15 @@ archie sends a private link as a reply only you can see (a private reply to the 
 fine-grained personal access token with read-only access to Issues and Pull requests, for only the repositories you want. GitHub is offered only once
 your operator has turned approvals on. Other people can't have your bots use it for them; what a bot says in a channel can be read by everyone there.
 
+**Notion is read-only too.** You sign in with your own Notion account, and your bots can search its pages and open the ones you can see, and nothing else: no changes, no comments or meeting transcripts, no looking up people,
+and nothing from apps connected to Notion, such as Slack. Notion's own sign-in page may ask for more than that, because it has no read-only choice. Like GitHub, it is offered only once your
+operator has turned approvals on, and your bots can't use it for other people.
+
 A tool whose key can't be read back fails only that tool: your other tools and
 bots keep working, and the bot tells you it needs you.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
-**every** call a bot makes with a tool, look-ups included, and there is no "always allow". Only Linear and GitHub work that way for
+**every** call a bot makes with a tool, look-ups included, and there is no "always allow". Only Linear, GitHub and Notion work that way for
 now: your other tools stay connected but are off, and the bot says so. Until approvals are on, bots use tools without
 asking, so connect them with read-only keys.
 

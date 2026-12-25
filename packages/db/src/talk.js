@@ -47,7 +47,7 @@ $f$;
 /** SHOWN: the most rows the page is given of one bot, the newest first. */
 export const TALK_SHOWN = 300;
 
-/** Migration 0045, before its grants (routineGrantsSql in runtime.js): the owner sees what a bot remembers of their conversations and removes any of it. */
+/** Migration 0046, before its grants (routineGrantsSql in runtime.js): the owner sees what a bot remembers of their conversations and removes any of it. */
 export function talkPageSql() {
   return `-- What the owner said to this bot and got back, with id. Of what somebody else said, or the bot wrote by itself in a channel (it can be about what
 -- others said there), only where and when: no id and no text.

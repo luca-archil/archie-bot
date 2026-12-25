@@ -76,6 +76,8 @@ const parts = (text) => [TEXT_OUT, TEXT_OUT / 2].map((n) => split(text, n)).find
 /** What fits in one message, for where there can be only one. */
 const fit = (text) => { const [head, ...more] = parts(text); return plain(more.length ? `${parts(text.slice(0, TEXT_OUT / 2 - 1))[0]}…` : head); };
 const body = (content, more) => ({ content, allowed_mentions: NO_PINGS, flags: NO_EMBEDS, ...more });
+/** o.mention: the one person whose name goes first and who is told. Nobody else is, whatever the words are. */
+const mentioning = (who) => { if (!/^\d{1,20}$/.test(who)) throw Object.assign(new TypeError('not a Discord id'), { refused: true }); return [`<@${who}> `, { allowed_mentions: { parse: [], users: [who] } }]; };
 
 
 /** Calls of Discord's web API as one bot. */
@@ -538,8 +540,9 @@ export function createDiscord({ appId, publicKey, botToken, own = null, fetch = 
     },
     /** o.single: as much of it as fits in one message, counted as Discord gets it. o.small: the same, with this line in small letters under it. */
     reply: (to, text, o) => {
-      const words = own ? text : named(to, text);
-      if (!o?.small) return sendInThread(to, body(o?.single ? fit(words) : plain(words)), o);
+      const [who, told] = o?.mention ? mentioning(o.mention) : ['', {}];
+      const words = who + (own ? text : named(to, text));
+      if (!o?.small) return sendInThread(to, body(o?.single ? fit(words) : plain(words), told), o);
       const under = `\n-# ${o.small}`;
       const [whole, less] = [fit(words), fit(words.slice(0, TEXT_OUT / 2 - 1))];
       return sendInThread(to, body((whole.length + under.length <= TEXT_OUT ? whole : less) + under), o);
