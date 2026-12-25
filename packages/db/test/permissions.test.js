@@ -16,8 +16,15 @@ const SWITCHES = {
   bot_discord_apps: ['guests', 'joins'],
   bot_slack_apps: ['channels', 'guests', 'joins'],
 };
-/** Kept there too, but they let nobody do anything: what archie noted, and whether the app looks like the bot. */
-const NOTES = { bots: ['had_tools'], bot_discord_apps: ['is_public', 'sync_profile', 'told'], bot_slack_apps: [] };
+/** What else is kept there: what it is, how it looks and what archie noted. None of it lets anybody do anything; the levels say how often something may happen that is on. */
+const REST = {
+  bots: 'avatar_id avatar_png created_at deleted_at disk_id display_name forgot_at greeting guest_tools_rev had_tools home_channel icon id job name personality ready_at sandbox_id user_id',
+  bot_discord_apps: 'app_id app_name bot_id bot_user_id guests_level guests_rev is_public joins_level joins_rev status sync_note sync_profile synced_avatar synced_name told updated_at user_id version',
+  bot_slack_apps: 'app_id app_name bot_id bot_user_id guests_level guests_rev joins_level joins_rev status team_id updated_at user_id version',
+};
+/** The other tables with something of a bot's. No switches in them: bot_connections has a row only for a tool its owner gave it, and the rest is work, records and grants. */
+const TABLES = `asked_changes background_run_days bot_connections discord_unlinks guest_messages join_looks profile_facts relay_grants run_launches runs slack_managed_approvals slack_managed_children
+  slack_managed_intents slack_managed_routes slack_unlinks talk threads tool_approvals triggers usage_events`;
 
 async function world() {
   const { rows: [{ id: userId }] } = await db.query('INSERT INTO users (claude_signed_in) VALUES (true) RETURNING id');
@@ -39,11 +46,13 @@ async function world() {
 test('every switch there is is known here, and a new bot has all of them off', async () => {
   const { botId } = await world();
   for (const [table, names] of Object.entries(SWITCHES)) {
-    const { rows } = await db.query("SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND data_type IN ('boolean', 'ARRAY') ORDER BY 1", [table]);
-    assert.deepEqual(rows.map((r) => r.name), [...names, ...NOTES[table]].sort(), `${table}: a new permission needs a line above, and a test that it does nothing while it is off`);
+    const { rows } = await db.query("SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1", [table]);
+    assert.deepEqual(rows.map((r) => r.name).sort(), [...names, ...REST[table].split(' ')].sort(), `${table}: does the new column let somebody do something? Then it is a switch, and needs a test that it does nothing while it is off`);
     const { rows: [row] } = await db.query(`SELECT * FROM ${table} WHERE ${table === 'bots' ? 'id' : 'bot_id'} = $1`, [botId]);
     for (const name of names) assert.deepEqual(row[name], name === 'guest_tools' ? [] : false, `${table}.${name}`);
   }
+  const { rows: tables } = await db.query("SELECT DISTINCT table_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND column_name = 'bot_id'");
+  assert.deepEqual(tables.map((r) => r.name).sort(), [...TABLES.split(/\s+/), 'bot_discord_apps', 'bot_slack_apps'].sort(), 'does the new table hold a switch? Then it goes with the switches above');
   assert.deepEqual(GUEST_TOOLS, ['web_search', 'linear'], 'a new tool for others needs a test that it is not there while it is off (apps/worker/test/guests.test.js)');
 });
 
@@ -64,7 +73,7 @@ for (const [service, what] of APP_SWITCHES) {
   });
 }
 
-test('Slack channels off: neither others nor joining in work there, and on Discord both go on', async () => {
+test('Slack channels off (for the owner: own-slack-apps.test.js of the gateway): neither others nor joining in work there, and on Discord both go on', async () => {
   const w = await world();
   await w.flip('slack', 'channels', true);
   for (const [service, what] of APP_SWITCHES) await w.flip(service, what, true);
