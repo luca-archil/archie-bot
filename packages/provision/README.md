@@ -57,7 +57,7 @@ only on a cold start, state transitions, and delete only when stopped.
 - **Repro** (`scripts/provision-repro.mjs`): creates a user with 2 bots, runs the fake-claude runner in the
   sandbox for each, pauses and resumes, stops and starts, then deletes everything and checks nothing is left. It
   reports timings, including cold wake (resume) and cold start. `--fake` runs it against the in-memory fake;
-  CI does that.
+  CI does that. One run gets 15 MB of files, the most a message can bring: they must arrive unchanged and be gone afterwards.
 - **Hard gate** (`scripts/sandbox-gate.mjs`): provisions a throwaway user with two bots through the production code,
   then runs step 3's mock-API policy test there as `archie`, on the real mounts, with a fake login. It passes only
   if the test leaves evidence (`src/gate.js`) that Bash worked and that every denial was enforced; an exit code

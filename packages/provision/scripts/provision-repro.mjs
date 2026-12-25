@@ -10,10 +10,11 @@
 // No real Claude login: the runner uses the image's fake claude (bin/fake-claude).
 import { parseArgs } from 'node:util';
 import { writeFile } from 'node:fs/promises';
-import { randomUUID, randomBytes } from 'node:crypto';
+import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { FILE_LIMITS } from '@archie/core';
 import {
-  createArchilApi, createProvisioner, createMemoryStore, buildSandboxImage, namesFor, GUEST, RUN_USER,
+  CHANNEL_ROOT, createArchilApi, createProvisioner, createMemoryStore, buildSandboxImage, namesFor, GUEST, RUN_USER,
 } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 import { uncheckedArgv, withMountCheck } from './lib/mount-check.mjs';
@@ -78,6 +79,20 @@ try {
     }));
     if (out.result?.status !== 'succeeded') throw new Error(`bot ${i + 1}: ${out.runnerError ?? JSON.stringify(out.result)}`);
   }
+
+  // As much as people can send with one message: does it all get through the exec's input unchanged, and is it gone afterwards?
+  await time(`run with ${FILE_LIMITS.all >> 20} MB of files`, async () => {
+    const files = [FILE_LIMITS.bytes, FILE_LIMITS.all - FILE_LIMITS.bytes].map((size, i) => ({ name: `sent ${i + 1}.bin`, own: true, bytes: randomBytes(size) }));
+    const [at, claude, sums] = [`${CHANNEL_ROOT}/${bots[0]}`, `/tmp/repro-claude-${tag}`, `/tmp/repro-sums-${tag}`];
+    // The fake claude, but it first notes what files it finds.
+    const script = `#!/bin/sh\n[ "$1" = --version ] || (cd ${at}/files && sha256sum *) > ${sums}\nexec /opt/archie/bin/fake-claude "$@"\n`;
+    if (await inside('sh', '-c', `printf %s ${JSON.stringify(Buffer.from(script).toString('base64'))} | base64 -d > ${claude} && chmod 700 ${claude}`) !== 0) throw new Error('could not write the checking claude');
+    const out = await prov.runBot(userId, bots[0], { event: { kind: 'message', text: 'files' }, files, runId: `repro-${tag}-files`, claudeBin: claude });
+    if (out.result?.status !== 'succeeded') throw new Error(out.runnerError ?? JSON.stringify(out.result));
+    const want = files.map(({ bytes }, i) => `${createHash('sha256').update(bytes).digest('hex')}  ${i + 1}.bin\n`).join('');
+    if (await inside('sh', '-c', `[ "$(cat ${sums})" = "${want.trim()}" ]`) !== 0) throw new Error('the files did not arrive as they were sent');
+    if (await inside('sh', '-c', `[ ! -e ${at} ] || [ -z "$(find ${at} -type f)" ]`) !== 0) throw new Error('the files are still there after the run');
+  });
 
   // Each run gets its own cgroup; a second `end` and a late `start` for the same handle must both be harmless.
   await time('run-group: end is final', async () => {
