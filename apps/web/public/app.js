@@ -1140,6 +1140,37 @@ function quietNow({ claude, apps, reached, lookedAt }, at) {
   else if (!lookedAt) now.push('It has no finished look at a conversation from the last day. Often that means nobody wrote where it can read along, or the chat service doesn’t let it read there.');
   return now.length ? now : ['No sign-in problem or used-up limit is holding it back right now.'];
 }
+/** How much a bot was used lately, and by whom. Numbers only: what others wrote isn't in the answer. */
+function useBox(card, b) {
+  const { add, box, ask, shut } = askingBox(card, 'See how much it’s used', () => ask('/api/bots/use', { id: b.id }, (use) => use), (use) => {
+    box.replaceChildren();
+    const title = add(box, 'h3', '', 'Answers in the last 7 and 30 days', { tabIndex: -1 });
+    const list = add(box, 'ul', '', '');
+    const row = (who, { week, month }) => {
+      const li = add(list, 'li', '', '');
+      const name = add(li, 'p', 'from', who);
+      add(li, 'p', 'job', `${week} in 7 days, ${month} in 30 days`);
+      return name;
+    };
+    row('You', use.you);
+    row('On its own (schedules, tasks and watches)', use.itself);
+    row(use.others.people ? `Other people (${use.others.people})` : 'Other people', use.others);
+    if (use.people.length) {
+      add(box, 'h3', '', 'Who else');
+      const others = add(box, 'ul', '', '');
+      for (const p of use.people) {
+        const li = add(others, 'li', '', '');
+        // archie keeps no names. Slack has no address for a person that works without knowing their workspace, which isn't kept.
+        const who = add(li, 'p', 'from', `${SERVICE[p.surface]} user ${p.guest} `);
+        if (p.surface === 'discord') add(who, 'a', '', 'Open their profile', { href: `https://discord.com/users/${encodeURIComponent(p.guest)}`, target: '_blank', rel: 'noopener noreferrer', ariaLabel: `Open the profile of ${p.guest}` });
+        add(li, 'p', 'job', `${p.week} in 7 days, ${p.month} in 30 days`);
+      }
+      if (use.others.people > use.people.length) add(box, 'p', 'job', `These are the ${use.people.length} who used it most.`);
+    }
+    add(box, 'button', 'quiet small', 'Close', { onclick: () => shut().focus({ preventScroll: true }) });
+    return title;
+  });
+}
 /** Why a bot has been quiet, looked up when its owner asks. */
 function quietBox(card, b) {
   const add = (to, tag, className, textContent, more = {}) => to.appendChild(Object.assign(document.createElement(tag), { className, textContent, ...more }));
@@ -1639,7 +1670,7 @@ function renderSettings() {
         const notes = panel(to, 'Its own notes', undefined, 'What this bot wrote down for itself. Looking at them wakes its machine.');
         botMemoryBox(notes, b, talkBox(panel(to, 'Your latest conversations', undefined, 'What it remembers of what you said to each other: up to 50 exchanges in your direct messages and in each channel, for at most 30 days.'), b));
       }],
-      ['activity', 'Activity', 'What it does, and why it’s quiet', (to) => { ownWorkBox(panel(to, 'What it does on its own', undefined, 'Its schedules, tasks and watches, each with a way to cancel it.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
+      ['activity', 'Activity', 'What it does, and who uses it', (to) => { useBox(panel(to, 'How much it’s used', undefined, 'How often it answered you and others lately. Only numbers, never what anybody wrote.'), b); ownWorkBox(panel(to, 'What it does on its own', undefined, 'Its schedules, tasks and watches, each with a way to cancel it.'), b); quietBox(panel(to, 'When it’s quiet', undefined, 'What holds it back right now, and what it did in the last day.'), b); }],
     ]],
     ['Where it talks', [
       ['discord', 'Discord', appStatus(b.discordApp), (to) => discordRules(to, b)],

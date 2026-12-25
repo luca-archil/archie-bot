@@ -25,7 +25,7 @@ const GRANTS = {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD', guest_days: 'IUD',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.

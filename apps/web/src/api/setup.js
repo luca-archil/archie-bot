@@ -27,6 +27,7 @@ export const setup = {
   // What others are waiting to be reminded of. Cancelling one answers with what is left.
   'POST /api/bots/guest-reminders/list': async (user, { id }, { onboarding, claim }) => onboarding.waitingReminders(user.id, id, undefined, { claim }),
   'POST /api/bots/guest-reminders/cancel': async (user, { id, reminder }, { onboarding, claim }) => onboarding.waitingReminders(user.id, id, reminder ?? null, { claim }),
+  'POST /api/bots/use': async (user, { id }, { onboarding, claim }) => onboarding.botUse(user.id, id, { claim }),
   'POST /api/bots/quiet': async (user, { bot }, { onboarding, claim }) => {
     const why = await onboarding.whyQuiet(user.id, bot);
     await claim(); // signed out or no longer invited while it was looked up: it isn't theirs to see any more

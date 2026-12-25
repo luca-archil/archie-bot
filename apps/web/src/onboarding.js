@@ -1,4 +1,4 @@
-import { botNamesLock, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, TALK_SHOWN } from '@archie/db';
+import { botNamesLock, dbError, defaultPictureId, GUEST_TOOL_HOSTS, GUEST_TOOLS, REMINDER_STANDS, TALK_SHOWN, USE_LIMITS } from '@archie/db';
 // What a signed-in person can do here: get their machine, sign it in to Claude (or add an API key), check that it
 // works, and make a first bot. One step at a time per user.
 //
@@ -413,6 +413,28 @@ export function createOnboarding({ db, provisioner, vault, log = () => {}, relay
       const why = (await one('SELECT bot_quiet($1, $2) AS why', [userId, bot.id])).why;
       if (!why) throw new Refused('no_such_bot'); // deleted just now
       return why;
+    },
+
+    /**
+     * How much a bot was used lately: how many of its owner's messages it answered, how often it worked by itself (a schedule, task or watch), and how many
+     * messages of each other person it answered (packages/db/src/guest-days.js). Numbers only. An answer that
+     * couldn't be delivered (a run with an error) isn't one. Days are those the answer was finished on, in UTC, and today counts as one. Throws Refused: no_such_bot.
+     * @returns {Promise<{ you: Count, itself: Count, others: Count & { people: number }, people: (Count & { surface: string, guest: string })[] }>} Count: { week: number, month: number }
+     */
+    async botUse(userId, botId, { claim } = {}) {
+      const bot = typeof botId === 'string' && await one('SELECT id FROM bots WHERE id::text = $1 AND user_id = $2 AND deleted_at IS NULL', [botId, userId]);
+      if (!bot) throw new Refused('no_such_bot');
+      const { today } = await one("SELECT (now() AT TIME ZONE 'UTC')::date::text AS today"); // once, so that both counts go back equally far
+      const from = (days) => `$2::date - ${days - 1}`;
+      const runs = await one(`SELECT count(*) FILTER (WHERE mine AND week)::int AS "youWeek", count(*) FILTER (WHERE mine)::int AS "youMonth", count(*) FILTER (WHERE NOT mine AND week)::int AS "itselfWeek", count(*) FILTER (WHERE NOT mine)::int AS "itselfMonth"
+        FROM (SELECT trigger_kind = 'message' AS mine, finished_at >= (${from(USE_LIMITS.week)})::timestamp AT TIME ZONE 'UTC' AS week FROM runs
+          WHERE bot_id = $1 AND status = 'succeeded' AND error IS NULL AND finished_at >= (${from(USE_LIMITS.days)})::timestamp AT TIME ZONE 'UTC') r`, [bot.id, today]);
+      const everybody = await rows(`SELECT surface, guest, coalesce(sum(answers) FILTER (WHERE day >= ${from(USE_LIMITS.week)}), 0)::int AS week, sum(answers)::int AS month
+        FROM guest_days WHERE bot_id = $1 AND day >= ${from(USE_LIMITS.days)} GROUP BY surface, guest ORDER BY month DESC, week DESC, surface, guest`, [bot.id, today]);
+      await claim?.();
+      const sum = (key) => everybody.reduce((all, p) => all + p[key], 0);
+      return { you: { week: runs.youWeek, month: runs.youMonth }, itself: { week: runs.itselfWeek, month: runs.itselfMonth },
+        others: { week: sum('week'), month: sum('month'), people: everybody.length }, people: everybody.slice(0, USE_LIMITS.people) };
     },
 
     /**

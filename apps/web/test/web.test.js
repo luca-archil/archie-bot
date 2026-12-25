@@ -1134,6 +1134,36 @@ test('bots: reading other channels is off until its owner turns it on, for that 
   assert.deepEqual((await db.query('SELECT read_channels FROM bots WHERE id = $1', [id])).rows, [{ read_channels: false }]);
 });
 
+test('bots: how much one was used, by its owner, by itself and by each other person, for its owner alone', async (t) => {
+  const w = await start(t);
+  const [me, kim] = [await w.signIn(), await w.signIn()];
+  for (const who of [me, kim]) { await w.machine(who); for (const name of ['a', 'b']) assert.equal((await w.post('/api/bots', { name, job: 'Keep lists.' }, who)).status, 200); }
+  const [{ id }, { id: second }] = (await w.state(me)).bots;
+  const use = async (body, who = me) => { const r = await w.post('/api/bots/use', body, who); const b = await r.json(); return r.status === 200 ? b : b.error; };
+  const none = { week: 0, month: 0 };
+  assert.deepEqual(await use({ id }), { you: none, itself: none, others: { ...none, people: 0 }, people: [] });
+  // Asked just before midnight and answered just after: it counts on the day it was answered, as for other people.
+  const day = "(now() AT TIME ZONE 'UTC')::date - $2::int";
+  const run = (bot, ago, kind = 'message', status = 'succeeded', error = null) => db.query(`INSERT INTO runs (user_id, bot_id, trigger_kind, status, error, event, created_at, finished_at)
+    SELECT user_id, id, $3, $4, $5, '{"text":"secret"}', (${day} - 1 + time '23:59') AT TIME ZONE 'UTC', (${day} + time '00:01') AT TIME ZONE 'UTC' FROM bots WHERE id = $1`, [bot, ago, kind, status, error]);
+  const other = (bot, ago, guest, answers, surface = 'discord') => db.query(`INSERT INTO guest_days (user_id, bot_id, day, surface, guest, answers) SELECT user_id, id, ${day}, $3, $4, $5 FROM bots WHERE id = $1`, [bot, ago, surface, guest, answers]);
+  for (const ago of [0, 6, 7, 29, 30]) { await run(id, ago); await other(id, ago, 'g1', 2); }
+  for (const kind of ['schedule', 'task', 'watch']) await run(id, 8, kind);
+  await run(id, 0, 'message', 'failed');
+  for (const kind of ['message', 'schedule']) await run(id, 0, kind, 'succeeded', 'reply not delivered');
+  await run(second, 0);
+  await other(second, 0, 'g9', 5);
+  await other(id, 10, 'g1', 100, 'slack');
+  assert.deepEqual(await use({ id }), { you: { week: 2, month: 4 }, itself: { week: 0, month: 3 }, others: { week: 4, month: 108, people: 2 },
+    people: [{ surface: 'slack', guest: 'g1', week: 0, month: 100 }, { surface: 'discord', guest: 'g1', week: 4, month: 8 }] });
+  for (let i = 0; i < 50; i += 1) await other(id, 0, `p${i}`, 1);
+  const many = await use({ id });
+  assert.deepEqual([many.people.length, many.others], [50, { week: 54, month: 158, people: 52 }], 'the ones who used it most, and all of them counted');
+  for (const body of [{ id: 'a' }, { id: [id] }, {}]) assert.equal(await use(body), 'no_such_bot');
+  assert.equal(await use({ id }, kim), 'no_such_bot');
+  assert.equal((await fetch(`${w.origin}/api/bots/use`, { method: 'POST', headers: { 'content-type': 'application/json', origin: w.origin }, body: JSON.stringify({ id }) })).status, 401);
+});
+
 test('bots: reminders for others are off until the owner turns them on; the owner alone sees and cancels what is waiting, and off drops it', async (t) => {
   const w = await start(t);
   const [me, kim] = [await w.signIn(), await w.signIn()];
