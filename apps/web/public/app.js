@@ -694,12 +694,13 @@ const PERMISSIONS = [{
     'Nothing happens unless Message Content Intent is switched on, on the Bot tab in Discord’s developer portal. To keep it out of a channel, take away its permission to view that channel in Discord. Keep private things out of its personality, greeting and instructions: people may get them out of it.'],
 }];
 /** How much the bot does of a permission that is on. The numbers are those of packages/db/src/levels.js; a test compares them. */
+const EACH = { less: 2, normal: 5, more: 10 };
 const LEVELS = {
   guests: ['How much others can talk to it', [
     ['less', 'Less: 10 an hour, 30 a day'],
     ['normal', 'Normal: 30 an hour, 100 a day'],
     ['more', 'More: 60 an hour, 200 a day'],
-  ], 'The most replies it gives. One person gets up to 2 (Less), 5 (Normal) or 10 (More) in 10 minutes.'],
+  ], `The most replies it gives. One person gets up to ${EACH.less} (Less), ${EACH.normal} (Normal) or ${EACH.more} (More) in 10 minutes.`],
   joins: ['How chatty it is', [
     ['quiet', 'Quiet: 6 times an hour, 30 a day'],
     ['normal', 'Normal: 12 times an hour, 60 a day'],
@@ -1083,7 +1084,7 @@ function mayBox(card, b, goTo) {
   const you = listOf('For you', 'Without a switch, it answers you in direct messages and when you mention the shared archie in a channel, opens pictures and files you send it, searches the web, and works with its own notes and files. It asks you before it saves a schedule or a setting you ask it for.');
   const mention = 'When you mention its own app there. Everyone in that channel can read the answer.';
   if (discordApp) you('Answer you in Discord servers', true, mention, toConnection('apps'), down(discordApp));
-  if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, channels ? mention : 'Its own app answers you only in direct messages there.');
+  if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, channels ? mention : 'Its own app doesn’t answer in channels.');
   you('Read other channels', b.readChannels, !b.readChannels ? 'It can’t look into other channels.' : `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
   const row = you('Use tools you connected', false, '', toConnection('tools'));
   tellTools = () => {
@@ -1108,7 +1109,9 @@ function mayBox(card, b, goTo) {
   for (const [service, a, open] of apps) {
     for (const [permission, what, text, not] of [['guests', `Talk to it on ${SERVICE[service]}`, 'By mentioning it. They only get a reply.', 'It doesn’t answer other people who mention it there.'], ['joins', `Hear from it unasked on ${SERVICE[service]}`, 'It reads along in channels it is in and joins in on its own.', 'It doesn’t speak up on its own there.']]) {
       const on = open && !!a.permissions?.[permission];
-      appRow(others, service, a, what, on, on ? `${text} ${LEVELS[permission][1].find(([level]) => level === (a.levels?.[permission] ?? 'normal'))[1]}.` : not);
+      const level = a.levels?.[permission] ?? 'normal';
+      const each = permission === 'guests' ? ` One person gets up to ${EACH[level]} in 10 minutes.` : '';
+      appRow(others, service, a, what, on, on ? `${text} ${LEVELS[permission][1].find(([one]) => one === level)[1]}.${each}` : not);
     }
   }
   others('Get reminders from it', talk && b.guestReminders, talk ? REMINDERS_BRIEF[+!!b.guestReminders] : 'Let others talk to it first.',
@@ -1839,7 +1842,7 @@ const STATES = { off: 'Off for now: your bots can’t use it here yet. Your key 
 function drawTools() {
   const { open = false, list = [] } = tools ?? {};
   const bots = state?.bots.map((b) => b.name) ?? [];
-  const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state])]);
+  const now = JSON.stringify([open, state?.bots.map((b) => [b.name, b.displayName, b.avatarId]), list.map((t) => [t.name, t.url, t.auth, t.state])]);
   if ($('tool-list').dataset.drawn !== now) {
     $('tool-list').dataset.drawn = now;
     const make = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });

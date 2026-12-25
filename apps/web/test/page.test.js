@@ -568,6 +568,19 @@ async function openTools(server, answers = {}) {
 const docs = { name: 'docs', url: 'https://docs.example/mcp', auth: 'key', state: 'ready', bots: ['notes'] };
 const failed = { status: 500, body: { error: 'failed' } };
 
+test('a bot renamed while its tools are listed is listed under its new name, and the switch still means that bot', async () => {
+  const { page, answers, find } = await openTools({ tools: [structuredClone(docs)] });
+  const named = (displayName) => () => { const s = stateOf('Sam'); s.body.bots = [{ ...s.body.bots[0], name: 'notes', displayName }]; return s; };
+  for (const name of ['Nora', 'Otto']) {
+    answers.state = named(name);
+    page.clock();
+    await settle();
+    assert.match(textOf(find((e) => e.className === 'pick')), new RegExp(name));
+    assert.equal(find((e) => e.type === 'checkbox').value, 'notes');
+  }
+  assert.doesNotMatch(textOf(page.$('tool-list')), /Nora/);
+});
+
 test('a tool that could not be turned off is not called off, also when the clock looks at the same moment', async () => {
   for (const [overlap, saved] of [[false, false], [true, false], [false, true], [true, true]]) {
     const server = { tools: [structuredClone(docs)] };
