@@ -109,7 +109,7 @@ form .row, #key-form button { margin-top: 24px; }
 #settings-top h1, #connections-top h1 { font-size: clamp(38px, 4.4vw, 62px); }
 #connections-top p, #settings-wakes { font-weight: 700; margin-top: 10px; }
 #settings-back { margin-bottom: 6px; }
-#settings-back::before { content: ""; width: 10px; height: 10px; margin-right: 10px; border: solid currentColor; border-width: 0 0 3px 3px; transform: rotate(45deg); }
+#settings-back::before, #part-back::before { content: ""; width: 10px; height: 10px; margin-right: 10px; border: solid currentColor; border-width: 0 0 3px 3px; transform: rotate(45deg); }
 #settings-figure { flex: none; width: 130px; }
 #connections-figure { flex: 0 1 460px; display: flex; align-items: flex-end; min-width: 0; }
 #connections-figure svg { flex: 1 1 0; min-width: 0; }
@@ -125,6 +125,10 @@ form .row, #key-form button { margin-top: 24px; }
 #part-list [aria-current], #connection-list [aria-current] { background: var(--ink); color: var(--on-ink); }
 #part-list .status, #connection-list .status { font-size: 15px; font-weight: 500; margin-top: 3px; overflow-wrap: anywhere; }
 #bot-parts h2, .part > h2 { font-size: 34px; margin-bottom: 20px; }
+#part-list { gap: 26px; }
+#part-list .group { display: flex; flex-direction: column; gap: 4px; }
+#part-list h2 { font-size: 15px; line-height: 1.3; letter-spacing: 0; padding: 0 18px 4px; }
+#part-back { display: none; }
 .part > .do { max-width: none; border: 2.5px solid var(--ink); border-radius: 14px; padding: 22px 24px 24px; }
 #tool-form fieldset { margin-top: 20px; }
 #tool-preset-list .small { margin: 0; }
@@ -134,6 +138,8 @@ form .row, #key-form button { margin-top: 24px; }
 .connection h4 { font-size: 18px; }
 .panels { display: grid; gap: 20px; }
 .panel { border: 2.5px solid var(--ink); border-radius: 14px; padding: 22px 24px 24px; }
+#bot-parts .panel { border: 0; border-radius: 0; padding: 0; }
+#bot-parts .panel + .panel { border-top: 2.5px solid var(--ink); padding-top: 24px; margin-top: 8px; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 10px; }
 .panel h3 { font-size: 21px; line-height: 1.2; }
 .state { flex: none; border: 2.5px solid var(--ink); border-radius: 99px; padding: 2px 13px; font-size: 15px; font-weight: 700; }
@@ -150,7 +156,7 @@ form .row, #key-form button { margin-top: 24px; }
 .more .job + .job { margin-top: 0; padding-top: 10px; }
 #memory { display: grid; grid-template-columns: 1fr 1.4fr; gap: 24px 56px; padding: 44px 40px 52px; background: var(--paper); }
 #memory h2 { font-size: clamp(30px, 2.9vw, 42px); line-height: 1.02; }
-#memory h2:focus { outline: none; }
+#memory h2:focus, #bot-parts h2:focus { outline: none; }
 #memory h2 ~ p { margin-top: 14px; max-width: 30em; }
 #memory-text { font-size: 20px; font-weight: 700; }
 #memory h3 { font-size: 18px; margin: 30px 0 12px; }
@@ -213,6 +219,15 @@ form .row, #key-form button { margin-top: 24px; }
   #part-list, #connection-list { position: static; flex-flow: row wrap; gap: 8px; margin-bottom: 30px; }
   #part-list button, #connection-list button { padding: 8px 14px; border-color: var(--ink); font-size: 16px; }
   #part-list .status, #connection-list .status { display: none; }
+  #part-list { display: block; margin: 0; }
+  #part-list .group + .group { margin-top: 30px; }
+  #part-list .group { gap: 0; }
+  #part-list h2 { font-size: 22px; padding: 0 0 8px; }
+  #part-list button, #part-list [aria-current] { position: relative; width: 100%; padding: 12px 34px 12px 0; border: 0; border-top: 2.5px solid var(--ink); border-radius: 0; background: none; color: inherit; font-size: 18px; }
+  #part-list button::after { content: ""; position: absolute; right: 6px; top: 50%; width: 9px; height: 9px; margin-top: -6px; border: solid currentColor; border-width: 3px 3px 0 0; transform: rotate(45deg); }
+  #part-list .status { display: block; }
+  [data-open] #part-list, #settings-body:not([data-open]) #bot-parts { display: none; }
+  [data-open] #part-back { display: inline-flex; margin-bottom: 14px; }
   #bot-parts h2, .part > h2 { font-size: 30px; }
   .panel { padding: 18px 18px 20px; }
   #memory { display: block; padding: 34px 22px 40px; }

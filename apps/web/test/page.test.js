@@ -727,14 +727,16 @@ test('the settings page has a part for each thing that says how it stands, and s
   assert.deepEqual(card.filter((el) => el.textContent && !el.children.length).map((el) => el.textContent).filter((x) => /app|Settings/.test(x)), ['Its own app, others can talk to it, joins in', 'Its own app', 'Settings']);
   openSettings(page);
   const parts = () => page.$('bot-parts').children;
-  const list = () => page.$('part-list').children;
+  const groups = () => page.$('part-list').children;
+  const list = () => groups().flatMap((el) => el.children.slice(1));
   const heads = () => list().map((el) => el.children.map((x) => x.textContent));
   const inSight = () => parts().map((el, i) => (el.hidden ? null : heads()[i][0])).filter(Boolean);
   const holds = (el, text) => within(el).some((x) => x.textContent === text);
-  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['Activity', 'What it does, and why it’s quiet'], ['Memory', 'What it wrote down for itself'],
+  assert.deepEqual(groups().map((el) => [el.children[0].textContent, el.children.length - 1]), [['The bot itself', 3], ['Where it talks', 2], ['What it may use', 2]]);
+  assert.deepEqual(heads(), [['Look and personality', 'Name, picture and how it talks'], ['Memory', 'What it wrote down for itself'], ['Activity', 'What it does, and why it’s quiet'],
     ['Discord', 'Its own app, others can talk to it, joins in'], ['Slack', 'Its own app'], ['What others can use', 'Web search'], ['Other channels', 'Off']]);
   assert.deepEqual(inSight(), ['Look and personality']);
-  for (const [i, text] of [[1, 'See what it does on its own'], [1, 'Why has it been quiet?'], [2, 'See what it remembers']]) assert.ok(holds(parts()[i], text), text);
+  for (const [i, text] of [[1, 'See what it remembers'], [2, 'See what it does on its own'], [2, 'Why has it been quiet?']]) assert.ok(holds(parts()[i], text), text);
 
   list()[3].onclick();
   assert.deepEqual(inSight(), ['Discord']);
@@ -870,6 +872,34 @@ test('what the keyboard moves to stops below the message, however long that is',
     page.$('notice').resized();
     assert.equal(moved, times, `button at ${top}`);
   }
+});
+
+test('on a phone a bot’s settings start as a list; a part takes its place, and All settings goes back to it', async () => {
+  let bots = ['owl'];
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = bots.map((name) => ({ id: name, name, job: 'x', ready: true, discordApp: { id: name, version: 1, name, status: 'ok', permissions: { guests: bots.length < 2 } } })); return s; } });
+  await settle();
+  openSettings(page);
+  const isOpen = () => page.$('settings-body').dataset.open === 'yes';
+  const part = (name) => within(page.$('part-list')).find((el) => el.onclick && el.children[0].textContent === name);
+  const phone = (el) => { const went = []; Object.assign(el, { offsetParent: null }); for (const p of page.$('bot-parts').children) p.children[0].focus = () => went.push(p.children[0].textContent); return went; };
+  assert.equal(isOpen(), false);
+  const went = phone(part('Memory'));
+  part('Memory').onclick();
+  assert.deepEqual([isOpen(), went], [true, ['Memory']], 'its heading is read out');
+  let back = 0;
+  part('Memory').focus = () => { back++; };
+  page.$('part-back').onclick();
+  assert.deepEqual([isOpen(), back], [false, 1], 'and the list is where it was');
+
+  part('What others can use').onclick();
+  await refresh(page);
+  assert.equal(isOpen(), true, 'drawing it again leaves it open');
+  bots = ['owl', 'cat'];
+  await refresh(page);
+  assert.equal(isOpen(), false, 'the part that was open is gone, so it is the list again');
+  part('Memory').onclick();
+  openSettings(page);
+  assert.equal(isOpen(), false, 'opening settings starts at the list');
 });
 
 test('a bot’s look and personality are picked from ready-made ones or written, and only what changed is sent', async () => {
