@@ -1303,7 +1303,7 @@ for (const kind of ['dm', 'mention', 'a wake of its own']) {
     await until(() => w.runs.length);
     await idle();
     assert.match(w.runs[0].raw, /\(archie: write this as yourself: in the personality and by the instructions in your AGENTS\.md[^)]*Only the user decides how you are[^)]*\)$/);
-    assert.equal(/Your personality and instructions are settings too/.test(w.runs[0].raw), own, 'it can be saved by asking, when they may have asked');
+    assert.equal(/Your name, personality, greeting and instructions are settings too/.test(w.runs[0].raw), own, 'it can be saved by asking, when they may have asked');
     assert.ok(!w.runs[0].raw.includes('/archie edit'), 'and that is the only way it is told');
     const kept = JSON.stringify((await db.query('SELECT said, answer FROM talk WHERE user_id = $1', [id])).rows);
     assert.ok(!kept.includes('archie:'), 'and the note is not remembered as theirs');
