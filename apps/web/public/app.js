@@ -956,6 +956,7 @@ const GUEST_TOOLS = [{
   note: 'What Linear sends back can end up in its answer, where everybody in that channel can read it. Allow only what they may see. With this on, it doesn’t search the web for others, so nothing from Linear ends up in a search. While it waits for you, your bots don’t answer anybody else’s messages.',
 }];
 const othersCanTalk = (b) => !!(b.discordApp?.permissions?.guests || (b.slackApp?.permissions?.channels && b.slackApp.permissions.guests));
+const joinsIn = (b) => !!(b.discordApp?.permissions?.joins || (b.slackApp?.permissions?.channels && b.slackApp.permissions.joins));
 function guestToolsBox(card, b) {
   for (const t of GUEST_TOOLS) {
     const on = !!b.guestTools?.includes(t.name);
@@ -976,6 +977,90 @@ function readChannelsBox(card, b) {
   flip.onclick = async () => { flip.disabled = true; try { await call('/api/bots/read-channels', { id: b.id, on: !on }); stale(); await refresh(); } catch (err) { flip.disabled = false; problem(err.code); } };
 }
 const SERVICE = { discord: 'Discord', slack: 'Slack' };
+let tellTools = () => {}; // brings the tools in that list up to date: they are looked up apart from the bot
+/**
+ * Everything a bot may do, for its owner and for others, in one list. It only tells: each switch stays in its own part, and goTo opens that. On is what works.
+ * What waits for a switch that is off counts as off. What is allowed but can't work at the moment is "Not now", with the reason: it is back on once that is over.
+ */
+function mayBox(card, b, goTo) {
+  const make = (tag, className, textContent = '') => Object.assign(document.createElement(tag), { className, textContent });
+  const tell = (el, on, stuck) => Object.assign(el, { className: on && !stuck ? 'state on' : 'state', textContent: !on ? 'Off' : stuck ? 'Not now' : 'On' });
+  const listOf = (title, brief) => {
+    const ul = make('ul', 'may');
+    panel(card, title, undefined, brief).append(ul);
+    /** stuck: why it can't work now, though it is allowed. to: opens where it is changed, or put right. */
+    return (what, on, text, to, stuck = '') => {
+      const li = make('li', '');
+      const head = make('div', 'panel-head');
+      const about = make('p', 'job');
+      const change = Object.assign(make('button', 'change', 'Change'), { ariaLabel: `Change: ${what}` });
+      head.append(make('strong', '', what), make('span', ''));
+      const say = (on, text, to, stuck = '') => { tell(head.lastChild, on, stuck); about.textContent = on && stuck ? stuck : text; change.onclick = to; };
+      say(on, text, to, stuck);
+      li.append(head, about, change);
+      ul.append(li);
+      return { state: head.lastChild, about, say };
+    };
+  };
+  const { discordApp, slackApp } = b;
+  const channels = !!slackApp?.permissions?.channels;
+  const apps = [['discord', discordApp, true], ['slack', slackApp, channels]].filter(([, a]) => a);
+  const down = (a) => (a.status === 'ok' ? '' : 'Its own app has stopped working. Give it a new token under Connections.');
+  const appRow = (add, service, a, what, on, text) => add(what, on, text, on && down(a) ? toConnection('apps') : () => goTo(service), down(a));
+  const talk = othersCanTalk(b);
+  const talksNow = apps.some(([, a, open]) => open && !down(a) && a.permissions?.guests);
+
+  const you = listOf('For you', 'Without a switch, it answers you in direct messages and when you mention the shared archie in a channel, opens pictures and files you send it, searches the web, and works with its own notes and files. It asks you before it saves a schedule or a setting you ask it for.');
+  const mention = 'When you mention its own app there. Everyone in that channel can read the answer.';
+  if (discordApp) you('Answer you in Discord servers', true, mention, toConnection('apps'), down(discordApp));
+  if (slackApp) appRow(you, 'slack', slackApp, 'Answer you in Slack channels', channels, mention);
+  you('Read other channels', b.readChannels, `When asked, and only channels that whoever asks can see themselves${talk ? '. This counts for others too' : ''}.`, () => goTo('channels'));
+  const row = you('Use tools you connected', false, '', toConnection('tools'));
+  tellTools = () => {
+    const its = tools?.list?.filter((t) => t.bots.includes(b.name)) ?? [];
+    const named = (fits) => its.filter(fits).map((t) => t.name);
+    const works = named((t) => t.state === 'ready' && !t.off && tools.open);
+    const off = named((t) => tools.open && (t.state === 'off' || (t.state === 'ready' && t.off)));
+    const again = named((t) => tools.open && !['ready', 'removing', 'off'].includes(t.state));
+    const shut = tools?.open ? [] : named((t) => t.state !== 'removing'); // they may not use tools any more, and what they had stays saved
+    const going = named((t) => t.state === 'removing');
+    tell(row.state, its.length, !works.length).hidden = !tools?.list;
+    row.about.textContent = !tools ? 'Looking them up…' : tools.failed ? 'Couldn’t look them up.' : !its.length ? 'None yet.' : [
+      works.length && `${all(works)}, in channels too.`,
+      off.length && `${all(off)} can’t be used here for now. You don’t need to connect ${off.length > 1 ? 'them' : 'it'} again.`,
+      again.length && `${all(again)} can’t be used until you connect ${again.length > 1 ? 'them' : 'it'} again.`,
+      shut.length && `${all(shut)} can’t be used: connecting your own tools isn’t open to you now.`,
+      going.length && `${all(going)} ${going.length > 1 ? 'are' : 'is'} being removed. A bot that’s already running may still use ${going.length > 1 ? 'them' : 'it'} until it’s done.`].filter(Boolean).join(' ');
+  };
+
+  const others = listOf('For other people', 'It can’t open your files, its notes or what archie remembers about you for them. It does know its own personality, greeting and instructions, and people may get those out of it, so keep private things out of them. What you allow it to look up for them can end up in its answer.');
+  if (!apps.length) others('Talk to it', false, 'It has no app of its own. Through the shared archie, people only reach their own bots.', toConnection('apps'));
+  for (const [service, a, open] of apps) {
+    for (const [permission, what, text] of [['guests', `Talk to it on ${SERVICE[service]}`, 'By mentioning it. They only get a reply.'], ['joins', `Hear from it unasked on ${SERVICE[service]}`, 'It reads along in channels it is in and joins in on its own.']]) {
+      const on = open && !!a.permissions?.[permission];
+      appRow(others, service, a, what, on, on ? `${text} ${LEVELS[permission][1].find(([level]) => level === (a.levels?.[permission] ?? 'normal'))[1]}.` : text);
+    }
+  }
+  const rows = GUEST_TOOLS.filter((t) => !t.connected || b.guestTools?.includes(t.name) || b.guestToolsConnected?.includes(t.name)).map((t) => [t, others(`Get answers with ${t.title.replace('Web', 'web')}`, false, '')]);
+  const tellOwn = tellTools;
+  tellTools = () => {
+    tellOwn();
+    const shut = tools?.open === false; // then no tool of theirs reaches a bot, connected or not
+    const there = (t) => !t.connected || (!shut && !!b.guestToolsConnected?.includes(t.name));
+    const allowed = (t) => !!b.guestTools?.includes(t.name);
+    const instead = GUEST_TOOLS.some((t) => t.connected && allowed(t) && there(t)); // Linear, which goes before the web
+    const unknown = !tools?.list && instead && talksNow; // whether they may still use their own tools comes with the list, and the web waits for that too
+    for (const [t, row] of rows) {
+      const stuck = !there(t) ? (shut ? `It can’t reach your ${t.title}: connecting your own tools isn’t open to you now.` : `It can’t reach your ${t.title}. Connect it again under Connections.`)
+        : !talksNow ? 'Nobody else can talk to it until its own app works again.' : !t.connected && instead ? 'With Linear on for others, it doesn’t search the web for them.' : '';
+      row.say(talk && allowed(t), talk ? t.brief[+allowed(t)] : 'Let others talk to it first.',
+        talk ? (there(t) ? () => goTo('tools') : toConnection('tools')) : apps.length ? () => goTo(apps[0][0]) : toConnection('apps'), stuck);
+      row.state.hidden = unknown && allowed(t);
+      if (row.state.hidden) row.about.textContent = tools?.failed ? 'You allowed this, but archie couldn’t look up whether it works right now.' : 'Looking it up…';
+    }
+  };
+  tellTools();
+}
 /** What came of a look at a conversation (joins) or of a message from somebody else (guests), by the words of packages/db/src/quiet.js. */
 const CAME_OF_IT = {
   joins: {
@@ -1421,6 +1506,7 @@ function renderSettings() {
   $('settings-wakes').textContent = wakeText(b.name);
   draw('settings-figure', face(b, i));
   const now = JSON.stringify([b, state.machine]);
+  tellTools();
   if ($('bot-parts').dataset.drawn === now) { choosePart(); return 'paper'; } // keeps what somebody is typing or reading
   $('bot-parts').dataset.drawn = now;
   hideNotes();
@@ -1435,7 +1521,12 @@ function renderSettings() {
       ['discord', 'Discord', appStatus(b.discordApp), (to) => discordRules(to, b)],
       ['slack', 'Slack', appStatus(b.slackApp, !!b.slackApp?.permissions?.channels), (to) => slackRules(to, b)],
     ]],
-    ['What it may use', [
+    ['What it may do', [
+      ['may', 'Everything in one list', [othersCanTalk(b) ? 'Others can talk to it' : 'Others can’t talk to it', joinsIn(b) && 'it joins in'].filter(Boolean).join(', '), (to) => mayBox(to, b, (key) => {
+        const { button } = drawn.find((p) => p.key === key);
+        button.onclick();
+        if (button.offsetParent !== null) button.focus();
+      })],
       ...othersCanTalk(b) ? [['tools', 'What others can use', { web_search: 'Web search', linear: 'Linear, when you allow it' }[tools] ?? 'Nothing yet', (to) => guestToolsBox(to, b)]] : [],
       ['channels', 'Other channels', b.readChannels ? 'Reads them when asked' : 'Off', (to) => readChannelsBox(to, b)],
     ]],
