@@ -41,7 +41,7 @@ test('a key tool and a sign-in tool work for the bot they are on for, and not fo
     any: true,
     rules: [{ host: 'keyed.docs.dev', headers: { authorization: 'Bearer key-of-sam' } }, { host: 'mcp.notes.dev', headers: { authorization: 'Bearer access-1' } }],
     bots: { [w.sam.bots.scout]: [{ name: 'keyed', url: KEYED.url }], [w.sam.bots.writer]: [{ name: 'notes', url: NOTES.url }] },
-    failed: {}, idle: [{ name: 'keyed', bots: [w.sam.bots.scout] }, { name: 'notes', bots: [w.sam.bots.writer] }], may: true, gone: [], taken: [],
+    failed: {}, idle: [{ name: 'keyed', bots: [w.sam.bots.scout], why: null }, { name: 'notes', bots: [w.sam.bots.writer], why: null }], may: true, gone: [], taken: [],
   });
   assert.deepEqual(await w.c.list(w.sam.id), [
     { name: 'keyed', url: KEYED.url, auth: 'key', bots: ['scout'], state: 'ready' }, { name: 'notes', url: NOTES.url, auth: 'sign_in', bots: ['writer'], state: 'ready' }]);

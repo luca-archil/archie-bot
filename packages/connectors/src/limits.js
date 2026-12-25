@@ -12,8 +12,8 @@ const isDay = (x) => typeof x === 'string' && /^\d{4}-\d\d-\d\d$/.test(x) && !Nu
 const only = (args, names) => Object.keys(args).every((k) => names.includes(k));
 
 /**
- * calls: the calls that are left. asks: for some of them, whether what is asked is within it too. no: what the bot is told otherwise.
- * @type {Readonly<Record<string, Readonly<{ calls: readonly string[], asks?: Readonly<Record<string, (args: Record<string, unknown>) => boolean>>, headers: Readonly<Record<string, string>>, no: string }>>>}
+ * calls: the calls that are left. asks: for some of them, whether what is asked is within it too. no: what the bot is told otherwise; openly: the same without the tool's name, where others can read its answer.
+ * @type {Readonly<Record<string, Readonly<{ calls: readonly string[], asks?: Readonly<Record<string, (args: Record<string, unknown>) => boolean>>, headers: Readonly<Record<string, string>>, no: string, openly: string }>>>}
  */
 const LIMITS = Object.freeze({
   // Names: https://github.com/github/github-mcp-server#tools (Issues, Pull Requests). The headers ask GitHub's server for the same, as a second
@@ -22,6 +22,7 @@ const LIMITS = Object.freeze({
     calls: Object.freeze(['issue_read', 'list_issues', 'search_issues', 'pull_request_read', 'list_pull_requests', 'search_pull_requests']),
     headers: Object.freeze({ 'x-mcp-readonly': 'true', 'x-mcp-toolsets': 'issues,pull_requests' }),
     no: "archie only lets bots read issues and pull requests on GitHub. Nothing was sent.",
+    openly: "archie doesn't let bots make that call: only issues and pull requests can be read. Nothing was sent.",
   }),
   // Names and fields: https://developers.notion.com/guides/mcp/tools-faqs and the tools' own descriptions. Notion's sign-in can't be asked for
   // reading only, so this list is the one lock. Both calls take fields they don't name, so one that isn't here is refused.
@@ -41,6 +42,7 @@ const LIMITS = Object.freeze({
     }),
     headers: Object.freeze({}),
     no: "archie only lets bots search Notion's pages and open one by its id or notion.so address, without comments or transcripts. A search needs filters.created_date_range.start_date (2000-01-01 covers every page), so that it stays in Notion. Nothing was sent.",
+    openly: "archie doesn't let bots make that call: only pages can be searched, and opened by id, without comments or transcripts. A search needs filters.created_date_range.start_date (2000-01-01 covers every page). Nothing was sent.",
   }),
 });
 

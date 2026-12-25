@@ -233,7 +233,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
      * For the provisioner, while it holds the person's lock: the network rules and what to mount for each bot, with
      * tokens that last a run. Only tools some bot may use.
      * @returns {Promise<{ rules: { host: string, headers: Record<string, string>|null }[], bots: Record<string, { name: string, url: string }[]>,
-     *   failed: Record<string, { name: string, why: string }[]>, idle: { name: string, bots: string[] }[], gone: string[], taken: string[][], any: boolean, may?: boolean, relay: boolean }>}  relay: the tools are at the relay and need a grant (bots then also has each connectionId). any: they have tools, used or not. may: they can connect some. failed: tools a bot can't use, and why (WHY in provision/tool-trouble.js); idle: tools that work, and the bots that may use them; gone, taken: for settled()
+     *   failed: Record<string, { name: string, why: string }[]>, idle: { name: string, bots: string[], why: string|null }[], gone: string[], taken: string[][], any: boolean, may?: boolean, relay: boolean }>}  relay: the tools are at the relay and need a grant (bots then also has each connectionId). any: they have tools, used or not. may: they can connect some. failed: tools a bot can't use, and why (WHY in provision/tool-trouble.js); idle: every tool, the bots that may use it, and why none can; gone, taken: for settled()
      */
     async forSandbox(userId) {
       const { rows } = await db.query(`SELECT c.id, c.name, c.url, c.host, c.auth, c.secret_ref, c.status, c.expires_at, c.taken_off_at::text AS taken,
@@ -246,7 +246,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
         if (r.status === 'revoked') continue;
         const why = relay && !relay.url ? 'off' : offHere(r.host) || (relay && !(relay.hosts ?? RELAY_HOSTS).includes(r.host)) ? 'approvals'
           : r.status === 'active' ? null : r.auth === 'sign_in' ? 'sign_in' : 'unfinished';
-        if (!why) out.idle.push({ name: r.name, bots: r.bots });
+        out.idle.push({ name: r.name, bots: r.bots, why });
         if (!r.bots.length) continue;
         toolUrl(r.url, { reserved }); // once more: the rules decide where a key can go
         if (relay) { // no key is even read here

@@ -62,6 +62,9 @@ async function setup(t, { approve } = {}) {
   w.token = await w.mint();
   return w;
 }
+/** This run's answer goes to its owner alone, or to a channel. */
+const DM = { surface: 'slack', channelId: 'D1', private: true };
+const answersIn = (w, to) => w.db.query('UPDATE runs SET reply_to = $2 WHERE id = $1', [w.runId, JSON.stringify(to)]);
 const rpc = (method, params, id = 1) => ({ jsonrpc: '2.0', id, method, params });
 
 test('a grant gets a bot the tool list through archie; the tool sees archie\'s key and none of the bot\'s', async (t) => {
@@ -82,6 +85,7 @@ test('a grant gets a bot the tool list through archie; the tool sees archie\'s k
 
 test('a tool that repeats the key it was sent: the bot never gets it, not even a piece', async (t) => {
   const w = await setup(t);
+  await answersIn(w, DM);
   const KEY = KEYED.key;
   let say = null; // what the tool puts in the place of its answer
   w.relay = createRelay({ grants: w.grants, key: (row) => w.c.key(row), approve: async ({ tool, args }) => ({ ok: true, tool, args }),
@@ -318,7 +322,6 @@ test('a tool in trouble is named, with where to fix it, only in a run whose answ
     await w.db.query('UPDATE runs SET reply_to = $2 WHERE id = $1', [w.runId, replyTo && JSON.stringify(replyTo)]);
     return (await w.say(w.token, rpc('tools/list', {}))).json.error.message;
   };
-  const DM = { surface: 'slack', channelId: 'D1', private: true };
   for (const [status, re] of [[401, /^keyed refused archie.*Connections > Tools/], [403, /^keyed refused/], [500, /^keyed failed/]]) {
     w.server.status = status;
     assert.match(await said(DM), re);
@@ -331,6 +334,37 @@ test('a tool in trouble is named, with where to fix it, only in a run whose answ
   w.sealed.clear();
   assert.match(await said(DM), /^keyed can't be used until the user connects it again.*Connections > Tools/);
   assert.doesNotMatch(await said({ surface: 'slack', channelId: 'C1' }), /keyed|connect/i);
+});
+
+test('what goes wrong with an approved call is told in full to the owner alone; what the tool found, wherever it was asked', async (t) => {
+  const w = await setup(t);
+  const approve = async (c) => ({ ok: true, tool: c.tool, args: c.args });
+  let answer;
+  const post = async (url, o) => (JSON.parse(o.body ?? '{}').method === 'tools/call' ? answer(JSON.parse(o.body).id) : w.server.post(url, o));
+  const relayOf = (names) => createRelay({ grants: w.grants, key: (row) => w.c.key(row), post, approve, names });
+  const ok = (message) => (id) => ({ status: 200, headers: {}, messages: [JSON.stringify({ jsonrpc: '2.0', id, ...message })] });
+  const found = { content: [{ type: 'text', text: 'keyed says hello' }] };
+  const bad = [
+    [ok({ error: { code: -31999, message: 'keyed: workspace suspended' } }), /-31999.*keyed: workspace suspended/],
+    [ok({ result: { isError: true, content: [{ type: 'text', text: 'keyed: token expired' }], structuredContent: { why: 'keyed' } } }), /keyed: token expired/],
+    [() => ({ status: 401, headers: {}, messages: [''] }), /keyed refused archie.*Connections > Tools.*not known whether the tool took the call\. Do not send it again/],
+  ];
+  for (const [to, names, alone] of [['{"surface":"slack","channelId":"D1","private":true}', true, true], ['{"surface":"slack","channelId":"D1","private":true}', false, false], ['{"surface":"slack","channelId":"C1"}', true, false]]) {
+    await w.db.query('UPDATE runs SET reply_to = $2 WHERE id = $1', [w.runId, to]);
+    const relay = relayOf(names);
+    t.after(() => relay.stop());
+    const ask = async (message) => JSON.stringify((await relay.handle({ token: w.token, body: JSON.stringify(message) })).json);
+    assert.match(await ask(rpc('tools/list', {})), /read_note/, 'it worked until then');
+    for (const [a, re] of bad) {
+      answer = a;
+      const said = await ask(rpc('tools/call', { name: 'read_note', arguments: {} }));
+      if (alone) assert.match(said, re);
+      else assert.doesNotMatch(said, /keyed|31999|suspended|expired|refused|Connections/);
+    }
+    assert.match(await ask(rpc('tools/call', { name: 'read_note', arguments: {} })), /not known whether the tool took the call\. Do not send it again/);
+    answer = ok({ result: found });
+    assert.match(await ask(rpc('tools/call', { name: 'read_note', arguments: {} })), /keyed says hello/);
+  }
 });
 
 test('declined, unanswered, or ended by the run: nothing is sent', async (t) => {
@@ -1052,11 +1086,16 @@ test('GitHub: a bot is told of reading issues and pull requests only, and GitHub
 
 test('GitHub: a call that isn\'t reading issues or pull requests never reaches GitHub, and the owner isn\'t even asked', async (t) => {
   const w = await withGitHub(t);
+  await answersIn(w, DM);
   for (const tool of ['issue_write', 'merge_pull_request', 'create_pull_request', 'get_file_contents', 'Issue_Read', 'issue_read ', 'constructor']) {
     const { result } = (await w.use(tool, { owner: 'sam', repo: 'notes' })).json;
     assert.equal(result.isError, true, tool);
     assert.match(result.content[0].text, /only lets bots read issues and pull requests/);
   }
+  await answersIn(w, { surface: 'slack', channelId: 'C1' });
+  const { text } = (await w.use('issue_write', {})).json.result.content[0];
+  assert.match(text, /only issues and pull requests can be read/);
+  assert.doesNotMatch(text, /GitHub/i, 'others may read it');
   assert.deepEqual([w.server.calls.length, (await w.db.query('SELECT 1 FROM tool_approvals')).rows.length], [0, 0]);
 });
 
@@ -1102,6 +1141,7 @@ async function withNotion(t, make = asked) {
 
 test('Notion: a bot is told of searching and opening pages only, and any other call is refused before the owner is asked', async (t) => {
   const w = await withNotion(t);
+  await answersIn(w, DM);
   assert.deepEqual((await w.say(w.token, rpc('tools/list', {}))).json.result.tools.map((x) => x.name), ['notion-search', 'notion-fetch']);
   const before = w.server.calls.length;
   for (const tool of ['notion-update-page', 'notion-create-pages', 'notion-delete-pages', 'notion-create-comment', 'notion-connector-search', 'notion-ai-search', 'notion-spawn-session', 'Notion-Fetch', 'notion-fetch ', 'constructor']) {
@@ -1109,6 +1149,10 @@ test('Notion: a bot is told of searching and opening pages only, and any other c
     assert.equal(result.isError, true, tool);
     assert.match(result.content[0].text, /only lets bots search Notion's pages and open one/);
   }
+  await answersIn(w, { surface: 'slack', channelId: 'C1' });
+  const { text } = (await w.use('notion-update-page', {})).json.result.content[0];
+  assert.match(text, /only pages can be searched/);
+  assert.doesNotMatch(text, /Notion/i, 'others may read it');
   assert.deepEqual([w.server.calls.length, (await w.db.query('SELECT 1 FROM tool_approvals')).rows.length], [before, 0]);
 });
 

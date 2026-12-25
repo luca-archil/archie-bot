@@ -13,13 +13,17 @@ const WHY = Object.freeze({
 /** For an answer others can read. The bot isn't given the names or the reasons there at all, so it can't tell them. */
 const OPENLY = "\n\n(archie: an outside tool of the user's can't be used in this run. Others can read your reply: if you would need it, say only that something you need isn't working, and that the user can ask you in a direct message what it is.)";
 
+/** Where an image keeps no log from later runs in a channel: this text is in the log, so nothing of how the tools are. */
+const LOGGED = `\n\n(archie: only if the message needs an outside tool you can't use, say so, and that the user can see under ${PLACE} what is wrong.)`;
+
 /**
  * @param {{ name: string, why: string }[]} down
- * @param {{ othersRead?: boolean, idle?: string[] }} o  idle: tools of the person's that work, but not for this bot
+ * @param {{ othersRead?: boolean, logged?: boolean, idle?: { name: string, why: string|null }[] }} o  idle: the person's tools that aren't on for this bot. logged: a later run in a channel can read this
  * @returns {string}  goes after the event's text
  */
-export function toolsNote(down, { othersRead = true, idle = [] } = {}) {
+export function toolsNote(down, { othersRead = true, logged = true, idle = [] } = {}) {
   if (othersRead) return down.length ? OPENLY : '';
-  const lines = [...down, ...idle.map((name) => ({ name, why: 'not_on' }))].map(({ name, why }) => `\n- ${name}: ${WHY[why] ?? WHY.no_answer}.`);
+  if (logged) return LOGGED;
+  const lines = [...down, ...idle.map(({ name, why }) => ({ name, why: why ?? 'not_on' }))].map(({ name, why }) => `\n- ${name}: ${WHY[why] ?? WHY.no_answer}.`);
   return `\n\n(archie: only if the message needs an outside tool you can't use, say which one, why, and where the user can fix it.${lines.join('')}\n- Any other tool you don't have: isn't connected; the user can see under ${PLACE} what can be.)`;
 }

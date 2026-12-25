@@ -317,7 +317,7 @@ test('an expiring sign-in is renewed before the run; one that is over is reporte
   assert.deepEqual(await w.run('writer', ALONE), { dir: `/mcp/${w.bot.writer}`, trouble: ['keyed: not on', 'notes: sign in'] });
   assert.deepEqual([w.rules().length, w.mounts], [1, []]);
   w.cannot.add('keyed');
-  assert.deepEqual(await w.run('scout', ALONE), { dir: `/mcp/${w.bot.scout}`, trouble: ['keyed: no answer'] }, "one that can't be mounted doesn't stop the run");
+  assert.deepEqual(await w.run('scout', ALONE), { dir: `/mcp/${w.bot.scout}`, trouble: ['keyed: no answer', 'notes: sign in'] }, "one that can't be mounted doesn't stop the run");
 });
 
 test('a tool that can\'t be used: the owner alone is told which, why and where; where others read, neither its name nor the reason', async (t) => {
@@ -339,6 +339,10 @@ test('a tool that can\'t be used: the owner alone is told which, why and where; 
     const argv = w.api.calls.slice(from).find(([m, , a]) => m === 'run' && a[1] === 'start')[2].join(' ');
     assert.doesNotMatch(argv, /keyed|notes|sign in|Connections/, JSON.stringify(o));
   }
+  await w.tools.allow(w.user, 'notes', 'scout', false);
+  await w.tools.allow(w.user, 'notes', 'writer', false);
+  assert.deepEqual((await w.run('scout', { othersRead: false })).trouble, ['keyed: no answer', 'notes: sign in'], 'on for no bot, and over: connected all the same');
+  await w.db.query('INSERT INTO bot_connections (bot_id, connection_id, user_id) SELECT $1, id, user_id FROM connections WHERE name = $2', [w.bot.scout, 'notes']);
   w.sealed.clear();
   assert.deepEqual((await w.run('scout', { othersRead: false })).trouble, ['keyed: key', 'notes: sign in']);
   w.closed = true; // not on the list for tools: there is no such page for them
@@ -494,7 +498,9 @@ test('at the relay: an image from before it, or no https address for it, means n
   w.prov = w.make({ imageId: old, approvedImageId: old });
   const before = await w.go('scout');
   assert.ok(before.start, String(before.out));
-  assert.deepEqual([troubleOf(before.start), before.start.includes('--tools-ask'), w.rules(), w.minted], [['linear: off', 'notes: approvals'], false, [], []]);
+  assert.deepEqual([troubleOf(before.start), before.start.includes('--tools-ask'), w.rules(), w.minted], [[], false, [], []]);
+  assert.match(noteOf(before.start), /can see under Connections > Tools/);
+  assert.doesNotMatch(before.start.join(' '), /linear|notes|sign in|approvals/, 'its log is open to a later run in a channel');
 });
 
 test('switching the relay on takes the keys and the direct mounts out with the next run; off puts them back', async (t) => {

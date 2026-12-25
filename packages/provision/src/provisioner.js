@@ -220,7 +220,8 @@ export function createProvisioner({
   const syncTools = (user, s, lease, { botId = null, claim, grant, othersRead } = {}) => (tools ? lease.act((send) => putTools(user, s, send, botId, grant, othersRead), { claim }) : null);
   async function putTools(user, s, send, botId = null, grant = null, othersRead = true) {
     const { policy, connected } = await policyOf(user.id, user.sandboxImageId);
-    if (!connected.any) return connected.may ? { dir: null, note: toolsNote([], { othersRead }), asks: false } : null;
+    const logged = IMAGES_WITHOUT_CHANNELS.includes(user.sandboxImageId); // a run in a channel can read the logs of the others there
+    if (!connected.any) return connected.may ? { dir: null, note: toolsNote([], { othersRead, logged }), asks: false } : null;
     await send(() => api.updateNetwork(s.id, policy ?? {}));
     const own = {}; // tool -> this run's grant
     const refused = [];
@@ -243,8 +244,8 @@ export function createProvisioner({
     // A sign-in that turned out to be over while it was mounted is written down by now.
     const now = down.length && connected.relay ? (await tools.forSandbox(user.id)).failed[botId] ?? [] : [];
     const trouble = [...[...down, ...refused].map((name) => now.find((x) => x.name === name) ?? { name, why: 'no_answer' }), ...(connected.failed[botId] ?? [])];
-    const idle = (connected.idle ?? []).filter((x) => !x.bots.includes(botId)).map((x) => x.name);
-    return { dir: botId && toolsPath(botId), note: connected.may ? toolsNote(trouble, { othersRead, idle }) : '', asks: !!connected.relay && !IMAGES_WITHOUT_RELAY.includes(user.sandboxImageId) };
+    const idle = (connected.idle ?? []).filter((x) => !x.bots.includes(botId));
+    return { dir: botId && toolsPath(botId), note: connected.may ? toolsNote(trouble, { othersRead, logged, idle }) : '', asks: !!connected.relay && !IMAGES_WITHOUT_RELAY.includes(user.sandboxImageId) };
   }
   /** For an answer to somebody else that may use a tool at the relay: the relay's address and a grant, and the way there open. Null: this bot has none it may use now. Nothing is mounted. */
   async function guestTool(user, s, send, botId, mint) {

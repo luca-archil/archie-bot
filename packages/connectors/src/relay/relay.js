@@ -20,7 +20,7 @@ const TROUBLE = {
   odd: (c) => `${c.name} answered in a way archie does not use.`,
 };
 const OPENLY = "Something needed for this isn't working. Others may be able to read your reply: say only that, and that your owner can ask you in a direct message.";
-const trouble = (row, what) => new Refused(what === 'key' || what === 'refused' ? -32002 : -32003, row.alone === true ? TROUBLE[what](row.connection) : OPENLY);
+const trouble = (row, what) => new Refused(what === 'key' || what === 'refused' ? -32002 : -32003, row.alone ? TROUBLE[what](row.connection) : OPENLY);
 const clip = (s, n) => String(s ?? '').slice(0, n);
 
 /** In this first step nothing that changes anything goes through: a call waits for the approval step. */
@@ -32,8 +32,9 @@ export const refuseCalls = async () => ({ ok: false, message: "That needs the pe
  * @param {(row: object) => Promise<string|null>} o.key  the tool's key, from the vault
  * @param {(url: string, o: object) => Promise<{ status: number, headers: object, messages: string[] }>} [o.post]
  * @param {(call: { userId: string, botId: string, runId: string|null, guestId: string|null, grantId: string, connection: object, tool: string, args: object, live: () => Promise<boolean> }) => Promise<{ ok: boolean, message?: string, tool?: string, args?: object }>} [o.approve]
+ * @param {boolean} [o.names]  may the owner's own runs be told which tool is in trouble? Not on an image where a later run in a channel can read what an earlier one was told.
  */
-export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, log = () => {} }) {
+export function createRelay({ grants, key, post = defaultPost, approve = refuseCalls, names = true, log = () => {} }) {
   const sessions = new Map(); // grant -> Promise<{ id: string|null }>: our own session with the tool for this run; never the bot's
   const MAX_SESSIONS = 500; // the oldest is let go first; the next call of its run simply starts a new one
   let n = 0;
@@ -138,6 +139,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
     const row = await grants.check(token);
     if (!row) return { status: 401, json: { error: 'no' } };
     row.token = token;
+    row.alone = names && row.alone === true;
     let id = null;
     try {
       const m = readRequest(body);
@@ -162,7 +164,7 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
       const limit = limitOf(row.connection.host);
       if (limit && !(limit.calls.includes(name) && (limit.asks?.[name]?.(args) ?? true))) { // before the person is asked: their yes couldn't allow it either
         log('relay', { grant: row.grantId, call: 'not_allowed' });
-        return reply({ isError: true, content: [{ type: 'text', text: limit.no }] });
+        return reply({ isError: true, content: [{ type: 'text', text: row.alone ? limit.no : limit.openly }] });
       }
       const ok = await approve({ userId: row.userId, botId: row.botId, runId: row.runId, guestId: row.guestId, grantId: row.grantId, connection: row.connection, tool: name, args,
         live: async () => !(gone?.() ?? false) && Boolean(await grants.check(token)) });
@@ -189,12 +191,15 @@ export function createRelay({ grants, key, post = defaultPost, approve = refuseC
         await ok.done?.(gated ? 'unknown' : 'not_sent').catch(() => {});
         if (e.ended) throw e;
         log('relay', { grant: row.grantId, call: gated ? 'unknown' : 'not_sent' });
-        const text = gated ? 'No answer came back, so it is not known whether the tool took it. Do not send it again unless the person asks.'
+        const text = gated ? `${row.alone && e instanceof Refused ? e.message : 'No answer came back.'} It is not known whether the tool took the call. Do not send it again unless the person asks.`
           : `${e instanceof Refused ? e.message : 'Something went wrong.'} Nothing was sent.`;
-        return reply({ isError: true, content: [{ type: 'text', text: clip(text, 300) }] });
+        return reply({ isError: true, content: [{ type: 'text', text: clip(text, 500) }] });
       }
       await ok.done?.(a.error ? 'failed' : 'sent').catch(() => {});
       log('relay', { grant: row.grantId, call: a.error ? 'error' : 'done' });
+      // What the tool says went wrong can name it, and why: only for the owner alone. What it found is passed on either way.
+      if (!row.alone && a.error) return { status: 200, json: { jsonrpc: '2.0', id, error: { code: -32003, message: OPENLY } } };
+      if (!row.alone && a.result.isError) return reply({ isError: true, content: [{ type: 'text', text: OPENLY }] });
       return a.error ? { status: 200, json: { jsonrpc: '2.0', id, error: a.error } } : reply(a.result);
     } catch (err) {
       if (err.ended) return { status: 401, json: { error: 'no' } };
