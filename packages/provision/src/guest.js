@@ -72,7 +72,7 @@ export function guestPrompt({ name, displayName, personality, greeting, job, too
 }
 
 /** chat: a conversation nobody asked the bot into, instead of the other two. Without a single @: Claude Code puts a file named as @path in what it is given into the request, even with no tools. JSON says the same with \u0040. */
-export const guestInput = ({ remembered = [], earlier = [], message, chat, linear }) => (linear ? `${toolsFile(linear)}\n` : '') + JSON.stringify({ ...(remembered.length && { remembered }), ...(chat ? { chat } : { earlier, message }) }).replaceAll('@', '\\u0040');
+export const guestInput = ({ remembered = [], earlier = [], message, chat, plan, linear }) => (linear ? `${toolsFile(linear)}\n` : '') + JSON.stringify(plan ?? { ...(remembered.length && { remembered }), ...(chat ? { chat } : { earlier, message }) }).replaceAll('@', '\\u0040');
 /** The tool servers for Claude Code, on one line, before the rest of the input: the grant for the relay is in it, so like the messages it is in no argument. */
 const toolsFile = ({ url, token }) => JSON.stringify({ mcpServers: { linear: { type: 'http', url, headers: { Authorization: `Bearer ${token}` } } } });
 
@@ -149,13 +149,15 @@ const LINEAR_ENV = [`MCP_TOOL_TIMEOUT=${GUEST_ASKS_CAP_MS}`, 'ENABLE_TOOL_SEARCH
  * @param {object} o.bot   its texts, joinsLevel: how chatty it is when joining, and tools: what others may use through it (never when joining)
  *   With linear among them, guestInput() has to be given linear: { url, token }, the relay and a grant for it.
  * @param {boolean} [o.joining]   nobody asked the bot: it may join in or not
+ * @param {string} [o.system]    archie's own question instead of the bot's instructions: then without any tool
  * @param {boolean} [o.ownKey]   the owner uses an API key, which Archil adds on the way out; otherwise their Claude sign-in
  * @param {string} [o.home]      the owner's home folder
  */
-export const guestArgv = ({ bot, joining = false, ownKey = false, home = GUEST.home }) => [...ENV, ...(!joining && bot.tools?.includes('linear') ? LINEAR_ENV : []),
+export const guestArgv = ({ bot, joining = false, system, ownKey = false, home = GUEST.home }) => (system ? argv({ bot: {}, joining: true, system, ownKey, home }) : argv({ bot, joining, system: joining ? guestPrompt(bot, joinRules(bot.joinsLevel)) : guestPrompt(bot), ownKey, home }));
+const argv = ({ bot, joining, system, ownKey, home }) => [...ENV, ...(!joining && bot.tools?.includes('linear') ? LINEAR_ENV : []),
   ...(ownKey ? [`ANTHROPIC_API_KEY=${KEY_PLACEHOLDER}`] : ['sh', '-c', WITH_LOGIN, 'sh', home, READ_TOKEN]),
   ...as(GUEST_USER), 'sh', '-c', !joining && bot.tools?.includes('linear') ? WITH_TOOLS : IN_EMPTY_HOME, 'sh',
-  'claude', '-p', '--system-prompt', joining ? guestPrompt(bot, joinRules(bot.joinsLevel)) : guestPrompt(bot), '--output-format', 'stream-json', '--verbose', ...toolArgs(joining ? [] : toolsOf(bot)),
+  'claude', '-p', '--system-prompt', system, '--output-format', 'stream-json', '--verbose', ...toolArgs(joining ? [] : toolsOf(bot)),
   '--setting-sources', '', '--settings', SETTINGS, '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence'];
 
 const RESULTS = new Set(['success', 'error_during_execution', 'error_max_turns', 'error_max_budget_usd']);

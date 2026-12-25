@@ -25,7 +25,7 @@ const GRANTS = {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.
@@ -122,6 +122,8 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'bot_quiet(uuid, uuid)': ['web'], // migration 0037: all the page can see of join_looks and guest_messages
   'guest_grant_live(uuid)': ['web', 'worker'], // migration 0039: yes or no, for the grant of a message from somebody else
   'bot_talk_forget(uuid, uuid)': ['web'], // migration 0040: deletes, and tells nothing
+  'asked_changes_propose(uuid, uuid, jsonb, text, integer)': ['worker'], // what the owner asked a bot in chat to set or cancel
+  'asked_changes_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'], // and their Allow, which does it
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],
   'discord_app_synced_avatar(uuid, integer, text)': ['gateway'],

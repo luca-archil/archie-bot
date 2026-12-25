@@ -29,7 +29,8 @@ function taskDue(value, now) {
   return due.toISOString();
 }
 
-function details(kind, input, timezone, now) {
+/** What is kept of a new wake and when it is due first. Throws a TriggerError that says what is wrong with it. */
+export function wakeDetails(kind, input, timezone, now) {
   if (kind === 'schedule') {
     const when = String(input.when ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
     let rule;
@@ -86,7 +87,7 @@ export function createTriggerStore(db, { clock = Date.now } = {}) {
          WHERE b.id = $1 AND b.user_id = $2 AND b.deleted_at IS NULL`, [botId, userId]);
       if (!bot) return null;
       const now = clock();
-      const { spec, next } = details(kind, input, bot.timezone, now);
+      const { spec, next } = wakeDetails(kind, input, bot.timezone, now);
       return change(userId, kind, botId, 'add', requestId, { next: new Date(next), spec, created: new Date(now) });
     },
 

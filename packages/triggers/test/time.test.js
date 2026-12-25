@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { localDay, nextRun, parseWhen } from '../src/time.js';
+import { clockAt, localDay, momentOf, nextRun, parseWhen, zoneOf } from '../src/time.js';
 
 const LA = 'America/Los_Angeles';
 const next = (rule, after, anchor) => new Date(nextRun(parseWhen(rule), LA, Date.parse(after), anchor && Date.parse(anchor))).toISOString();
@@ -31,4 +31,20 @@ test('spring gaps shift forward by the gap and fall overlaps fire only once', ()
   assert.equal(next('daily 01:30', '2027-11-07T08:30:00Z'), '2027-11-08T09:30:00.000Z');
   const reset = Date.parse('2027-11-08T08:00:00Z');
   assert.deepEqual(localDay(LA, Date.parse('2027-11-07T08:30:00Z')), { date: '2027-11-07', reset });
+});
+
+test('a day and time where the owner is becomes one moment, also around a change of the clock', () => {
+  assert.equal(momentOf('2027-01-15T09:00', LA).toISOString(), '2027-01-15T17:00:00.000Z');
+  assert.equal(momentOf('2027-07-15T09:00', LA).toISOString(), '2027-07-15T16:00:00.000Z');
+  assert.equal(momentOf('2027-03-14T02:30', LA).toISOString(), '2027-03-14T10:30:00.000Z', 'a time that is skipped is an hour later');
+  assert.equal(momentOf('2027-11-07T01:30', LA).toISOString(), '2027-11-07T08:30:00.000Z', 'one that comes twice is the first');
+  for (const bad of ['2027-02-30T09:00', '2027-01-15 09:00', '2027-01-15T25:00', '2027-01-15T09:00Z', '', null, undefined, 5]) assert.equal(momentOf(bad, LA), null, String(bad));
+  assert.equal(clockAt(Date.parse('2027-01-15T17:00:30Z'), LA), '2027-01-15T09:00');
+  assert.equal(clockAt(Date.parse('2027-01-15T17:00:30Z'), null), '2027-01-15T17:00');
+});
+
+test('only the name of a time zone is one', () => {
+  assert.equal(zoneOf(' america/los_angeles '), LA);
+  assert.equal(zoneOf('UTC'), 'UTC');
+  for (const bad of ['+02:00', 'UTC+5', 'Mars/Base', '', null, 7, "x'; DROP"]) assert.equal(zoneOf(bad), null, String(bad));
 });

@@ -93,7 +93,15 @@ emoji that isn't on the list is skipped. You don't turn this on or off; the bot 
 
 ## 5. Schedules, tasks and watches
 
-These are chat commands too. Each one has `list` and `pause|resume|delete`:
+Just ask the bot, in your own words: "remind me every weekday at 9 to stretch", "tell me when this page changes: https://…",
+"what do you have set?", "cancel the stretching one". Before anything is set or cancelled you get a card in your direct
+message with archie that says exactly what would change: press **Allow** within an hour, and the card then says what was saved. The first
+time a clock time matters it asks which time zone you are in, and remembers that. Only what you write to the bot yourself
+counts: nobody else can set or cancel anything, and neither can something the bot reads in a channel, a file or a web page.
+In a channel you can set something new; to list, change or cancel, write the bot a direct message, so that others don't read
+what you have set.
+
+The same with chat commands. Each one has `list` and `pause|resume|delete`:
 
 ```
 /archie schedule add <bot> daily 09:00 | <prompt>
