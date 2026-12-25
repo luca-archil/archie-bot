@@ -19,13 +19,13 @@ const GRANTS = {
     bots: 'IU', bot_connections: 'IUD', connections: 'IUD', connection_secrets: 'IUD', connect_links: 'IUD',
     gateway_copy_ack: 'IUD', identities: 'IU', oauth_states: 'IUD', users: 'IU', web_sessions: 'IUD',
     triggers: 'IUD', background_run_days: 'IU', runs: 'IU', chores: 'IU', wake_command_results: 'IU', profiles: 'IU', profile_facts: 'IUD',
-    owner_dms: 'ID', relay_grants: 'IUD', tool_approvals: 'IU', machine_slots: 'IUD', run_launches: 'IUD', user_locks: 'IU',
+    owner_dms: 'ID', relay_grants: 'IUD', tool_approvals: 'IU', machine_slots: 'IUD', run_launches: 'IUD', user_locks: 'IU', guest_reminders: 'D',
   },
   worker: {
     usage_events: 'I', bots: 'IU', runs: 'IU', threads: 'U', surface_events: 'D', connect_links: 'ID',
     relay_grants: 'IUD', connection_secrets: 'UD', machine_slots: 'IUD', run_launches: 'ID',
     user_locks: 'IU', triggers: 'U', background_run_days: 'IU', profile_facts: 'IUD', profiles: 'IU', tool_approvals: 'IUD',
-    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD',
+    owner_dms: 'ID', connections: 'UD', guest_messages: 'UD', join_looks: 'UD', talk: 'ID', asked_changes: 'UD', guest_reminders: 'UD',
   },
 };
 // What the gateway, the program that listens to the outside, can read: these tables, and of most only the columns its own statements name.
@@ -122,8 +122,11 @@ export const RUNTIME_ROUTINES = Object.freeze({
   'bot_quiet(uuid, uuid)': ['web'], // migration 0037: all the page can see of join_looks and guest_messages
   'guest_grant_live(uuid)': ['web', 'worker'], // migration 0039: yes or no, for the grant of a message from somebody else
   'bot_talk_forget(uuid, uuid)': ['web'], // migration 0040: deletes, and tells nothing
+  'bot_talk_list(uuid, uuid)': ['web'], // migration 0046: the owner's own exchanges, and of others' only where and when
+  'bot_talk_remove(uuid, uuid, text, bigint)': ['web'],
   'asked_changes_propose(uuid, uuid, jsonb, text, integer)': ['worker'], // what the owner asked a bot in chat to set or cancel
   'asked_changes_press(uuid, uuid, boolean, text, text, text, text, text)': ['gateway'], // and their Allow, which does it
+  'guest_reminder_set(uuid, uuid, timestamp with time zone, text)': ['worker'], // migration 0045: the one way to a reminder for somebody else
   'discord_app_mark_broken(uuid, integer)': ['gateway'],
   'discord_app_mark_told(uuid, integer)': ['gateway'],
   'discord_app_synced_avatar(uuid, integer, text)': ['gateway'],
@@ -233,9 +236,20 @@ $layout$;
 `;
 }
 
-function routineLines() {
+/** Only the rights on these routines, for a migration that adds them and changes nothing else. */
+export const routineGrantsSql = (signatures) => `DO $grants$
+DECLARE
+  s text := current_schema();
+BEGIN
+${routineLines(signatures).join('\n')}
+END
+$grants$;
+`;
+
+function routineLines(signatures = Object.keys(RUNTIME_ROUTINES)) {
   const out = [];
-  for (const [signature, services] of Object.entries(RUNTIME_ROUTINES)) {
+  for (const signature of signatures) {
+    const services = RUNTIME_ROUTINES[signature];
     const name = signature.slice(0, signature.indexOf('('));
     const args = signature.slice(signature.indexOf('(') + 1, -1);
     out.push(`  EXECUTE format('ALTER FUNCTION %I.${name}(${args}) SET search_path = pg_catalog, %I, pg_temp', s, s);`);

@@ -909,7 +909,11 @@ for (const on of ['slack', 'discord']) {
 
   test(`${on}: an answer to the owner that was begun before they had the bot forget everything is given, but not kept; one of a bot that ever had a tool is marked`, async (t) => {
     let id;
-    const { w, talk } = await begin(t, { bot: async ({ text }) => { if (text === 'late') await db.query('SELECT bot_talk_forget(user_id, id) FROM bots WHERE user_id = $1', [id]); return {}; } });
+    const { w, talk } = await begin(t, { bot: async ({ text }) => {
+      if (text === 'late') await db.query('SELECT bot_talk_remove(user_id, id, NULL, NULL) FROM bots WHERE user_id = $1', [id]);
+      if (text === 'later') await db.query("SELECT bot_talk_remove(user_id, bot_id, 'private', id) FROM talk WHERE user_id = $1 AND said = 'secret'", [id]);
+      return {};
+    } });
     const person = await w.person('notes');
     id = person.id;
     await w.work();
@@ -919,6 +923,20 @@ for (const on of ['slack', 'discord']) {
     assert.deepEqual(await kept(), [{ said: 'early', tools: false }]);
     await ask('late');
     assert.deepEqual(await kept(), []);
+    // The session of such an answer can hold what was removed. In Discord it is all one conversation, so there a session is there to go on with.
+    const goesOn = () => w.runs.at(-1).resume !== null;
+    await ask('secret');
+    assert.equal(goesOn(), false, 'not in the session that was saved after everything was forgotten');
+    await ask('later');
+    assert.equal(goesOn(), on === 'discord');
+    assert.deepEqual(await kept(), []);
+    assert.deepEqual((await db.query('SELECT session_id FROM threads WHERE user_id = $1 AND session_id IS NOT NULL', [id])).rows, [], 'none is left for a release from before this one either');
+    await ask('so?');
+    assert.equal(goesOn(), false, 'nor after one exchange was removed');
+    assert.ok(!(w.runs.at(-1).context ?? '').includes('secret'));
+    await ask('and?');
+    assert.equal(goesOn(), on === 'discord', 'the new one goes on');
+    await db.query('DELETE FROM talk WHERE user_id = $1', [id]);
     await db.query('UPDATE bots SET had_tools = true WHERE user_id = $1', [id]);
     await ask('write to @notes/x.md');
     assert.deepEqual(await kept(), [{ said: 'write to @notes/x.md', tools: true }]);

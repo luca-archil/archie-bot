@@ -9,7 +9,7 @@ import { createSignIn } from './sign-in.js';
 
 export const MAX_TOOLS = 8;
 /** The tools a bot may use through the relay so far, by address. The others are off while the relay is on: their keys never go to a sandbox then. */
-export const RELAY_HOSTS = Object.freeze(['mcp.linear.app', 'api.githubcopilot.com']);
+export const RELAY_HOSTS = Object.freeze(['mcp.linear.app', 'api.githubcopilot.com', 'mcp.notion.com']);
 const PENDING_MS = 10 * 60_000;
 // A run lasts up to 10 minutes; its token should outlive it.
 const FRESH_MS = 15 * 60_000;

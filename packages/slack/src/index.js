@@ -174,7 +174,8 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
     if (own && !as) as = await own.face?.().catch(() => null); // without its picture it is still said
     if (only && !only.user) throw new Error('slack: a whisper needs the person it is for');
     const method = only ? 'chat.postEphemeral' : 'chat.postMessage';
-    const body = { channel, text: escape(text), ...(only ? { user: only.user } : { unfurl_links: false, unfurl_media: false }), ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) };
+    if (o?.mention && !/^[UW][A-Z0-9]{1,30}$/.test(o.mention)) throw Object.assign(new TypeError('not a Slack person'), { refused: true });
+    const body = { channel, text: (o?.mention ? `<@${o.mention}> ` : '') + escape(text), ...(only ? { user: only.user } : { unfurl_links: false, unfurl_media: false }), ...(thread ? { thread_ts: thread } : {}), ...(blocks ? { blocks } : {}) };
     // An own app is the bot already. Slack lets nobody set an app's picture for its owner, so the bot's goes with each message.
     if (own ? !as?.avatarUrl || !await canCustomize(o) : !as?.name || !await canCustomize(o)) return call(method, body, o);
     try {
@@ -652,7 +653,7 @@ export function createSlack({ appId, teamId, allowed, signingSecret, botToken, a
       await call('reactions.add', { channel: channelId, timestamp: messageId, name }, o);
     },
 
-    /** o.small: with this line in small letters under it. */
+    /** o.small: with this line in small letters under it. o.mention: the one person whose name goes first and who is told (not with o.small). */
     async reply({ channelId, threadId, as }, text, o) {
       const { ts } = await (o?.small
         ? send(channelId, threadId, `${text}\n${o.small}`, o, [...sections(text), { type: 'context', elements: [{ type: 'mrkdwn', text: escape(o.small) }] }], as)

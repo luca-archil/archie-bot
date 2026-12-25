@@ -10,9 +10,9 @@ let db;
 before(async () => { db = await openTestDb(); await migrateUp(db); });
 after(() => db.close());
 
-/** The switches, by where they are kept. A new one goes here, and into the test below or the one in apps/worker/test/guests.test.js that shows it does nothing while it is off. */
+/** The switches, by where they are kept. A new one goes here, and into the test below or the ones in guest-reminders.test.js and apps/worker/test/guests.test.js that shows it does nothing while it is off. */
 const SWITCHES = {
-  bots: ['guest_tools', 'read_channels'],
+  bots: ['guest_reminders', 'guest_tools', 'read_channels'],
   bot_discord_apps: ['guests', 'joins'],
   bot_slack_apps: ['channels', 'guests', 'joins'],
 };
@@ -23,7 +23,7 @@ const REST = {
   bot_slack_apps: 'app_id app_name bot_id bot_user_id guests_level guests_rev joins_level joins_rev status team_id updated_at user_id version',
 };
 /** The other tables with something of a bot's. No switches in them: bot_connections has a row only for a tool its owner gave it, and the rest is work, records and grants. */
-const TABLES = `asked_changes background_run_days bot_connections discord_unlinks guest_messages join_looks profile_facts relay_grants run_launches runs slack_managed_approvals slack_managed_children
+const TABLES = `asked_changes background_run_days bot_connections discord_unlinks guest_messages guest_reminders join_looks profile_facts relay_grants run_launches runs slack_managed_approvals slack_managed_children
   slack_managed_intents slack_managed_routes slack_unlinks talk threads tool_approvals triggers usage_events`;
 
 async function world() {

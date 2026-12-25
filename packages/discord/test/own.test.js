@@ -382,6 +382,18 @@ test('own app in a server: others are heard only as guests, when they mention it
   assert.deepEqual(heard.slice(2).map((m) => m.text), ['does @Dana like @scout?', 'does <@5> like <@200>?'], 'names for Claude, which knows somebody else\'s words only');
 });
 
+test('own app: a reply for one person names them first, and tells nobody else whatever its words are', async () => {
+  const sent = [];
+  const d = createDiscord({ appId: '321', botToken: 'x', own: own(), fetch: async (url, init) => { sent.push(JSON.parse(init.body)); return new Response('{"id":"9"}', { status: 200 }); } });
+  const to = { channelId: '300', threadId: '55' };
+  await d.reply(to, '@everyone <@8> hi', { mention: '7', single: true });
+  assert.deepEqual([sent[0].content, sent[0].allowed_mentions], ['<@7> @everyone <@8> hi', { parse: [], users: ['7'] }]);
+  await d.reply(to, 'hi', { single: true });
+  assert.deepEqual(sent[1].allowed_mentions, { parse: [] });
+  await assert.rejects(async () => d.reply(to, 'x', { mention: '&7' }), { refused: true });
+  assert.equal(sent.length, 2);
+});
+
 test('own app: what is asked last is asked after the fence and before every request, retries too; and one message is one message', async () => {
   const order = [];
   const answers = [[429, { retry_after: 0, global: false }], [404, { code: 10003 }], [200, { id: '9' }]];

@@ -36,6 +36,8 @@ test('the prompt: fixed rules first, then only what the owner wrote about the bo
   const text = guestPrompt(BOT);
   assert.ok(text.indexOf('You have no tools') < text.indexOf('Dry humour.'));
   for (const part of ['You are Scout', 'Dry humour.', 'Ahoy', 'Talk like Ada.']) assert.ok(text.includes(part), part);
+  assert.doesNotMatch(text, /\[reminder\]/);
+  assert.match(guestPrompt({ ...BOT, reminds: true }), /\[reminder\][^\n]*\n- You know nothing private/);
   assert.match(guestPrompt({ name: 'owl' }), /# You are owl\n\n---\n\nNow write as owl: [^\n]*\n$/);
 });
 
