@@ -6,7 +6,7 @@ import { createHmac, randomBytes } from 'node:crypto';
  * allowed: who archie may hear and answer, for createSlack({ ...fake }). Unless `strangers`, whoever the fake makes
  * something for is added to it, as if they were on the list; admit() adds others.
  */
-export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'chat:write.customize', 'groups:history', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
+export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'chat:write.customize', 'files:read', 'groups:history', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read'], allowed = [], strangers = false, appId = 'A1', teamId = 'T1', botUserId = 'UBOT', signingSecret = randomBytes(16).toString('hex'), botToken = `xoxb-${randomBytes(12).toString('hex')}` } = {}) {
   const messages = []; // { channel, ts, thread, text, only?, blocks?, edits }
   const calls = [];
   let n = 0;
@@ -42,12 +42,22 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
     names: {},
     /** More for the answer of conversations.replies, like a cursor. */
     threadEnd: {},
+    /** What files.info says of a file, and what is in it: { F1: { id: 'F1', …, bytes } }. */
+    files: {},
+    /** A file as an event and conversations.history carry it. more: other things Slack says of it, or bytes. */
+    file(name, bytes, mimetype = 'image/png', more) {
+      const id = `F${randomBytes(5).toString('hex').toUpperCase()}`;
+      slack.files[id] = { id, name, title: name, mimetype, size: bytes.length, mode: 'hosted', is_external: false, url_private: `https://files.slack.com/files-pri/T1-${id}/x`, url_private_download: `https://files.slack.com/files-pri/T1-${id}/download/x`, bytes, ...more };
+      return { ...slack.files[id], bytes: undefined };
+    },
+    /** Every download: { url, authorization }. */
+    downloads: [],
     /** Other bots' user ids, for users.info. */
     bots: [],
     event(event, more) {
       const e = { ts: ts(), team: teamId, ...event };
       // A person's message in a channel is there to be read back, as in Slack.
-      if (typeof e.channel === 'string' && !e.channel.startsWith('D') && e.user && typeof e.text === 'string') slack.said.push({ channel: e.channel, ts: e.ts, ...(e.thread_ts ? { thread_ts: e.thread_ts } : {}), user: e.user, text: e.text });
+      if (typeof e.channel === 'string' && !e.channel.startsWith('D') && e.user && typeof e.text === 'string') slack.said.push({ channel: e.channel, ts: e.ts, ...(e.thread_ts ? { thread_ts: e.thread_ts } : {}), user: e.user, text: e.text, ...(e.files ? { files: e.files, subtype: 'file_share' } : {}) });
       return sign(JSON.stringify({ type: 'event_callback', api_app_id: appId, team_id: teamId, event_id: `Ev${randomBytes(6).toString('hex')}`,
         authorizations: [{ team_id: teamId, user_id: botUserId, is_bot: true }], event: e, ...more }), 'application/json');
     },
@@ -60,6 +70,13 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
       trigger_id: randomBytes(6).toString('hex'), container: { type: 'message', channel_id: card.channel, message_ts: card.ts, ...(card.thread ? { thread_ts: card.thread } : {}) },
       actions: [{ type: 'button', action_id: action }], ...more }) }).toString(), 'application/x-www-form-urlencoded')),
     async fetch(url, init) {
+      if (url.startsWith('https://files.slack.com/')) {
+        slack.downloads.push({ url, authorization: init.headers.authorization ?? null });
+        const f = Object.values(slack.files).find((x) => x.url_private_download === url);
+        // Whoever may not have it is sent to a page to sign in.
+        if (!f || init.headers.authorization !== `Bearer ${botToken}` || !slack.scopes.includes('files:read')) return new Response('<html>Sign in</html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+        return new Response(f.bytes, { status: 200, headers: { 'content-type': f.mimetype } });
+      }
       const method = url.replace('https://slack.com/api/', '');
       // JSON, or a form for the methods Slack takes only that way (whatever headers a stand-in passes on).
       const raw = String(init.body ?? '');
@@ -114,6 +131,11 @@ export function createFakeSlack({ scopes = ['channels:history', 'chat:write', 'c
         if (!slack.scopes.includes('users:read')) return answer({ ok: false, error: 'missing_scope', needed: 'users:read', provided: slack.scopes.join(',') });
         const name = slack.names[body.user];
         return answer({ ok: true, user: { id: body.user, is_bot: body.user === botUserId || slack.bots.includes(body.user), name: name?.toLowerCase() ?? '', profile: name ? { display_name: name, real_name: name } : {} } });
+      }
+      if (method === 'files.info') {
+        if (!slack.scopes.includes('files:read')) return answer({ ok: false, error: 'missing_scope', needed: 'files:read', provided: slack.scopes.join(',') });
+        const f = { ...slack.files[body.file], bytes: undefined };
+        return answer(f.id ? { ok: true, file: f } : { ok: false, error: 'file_not_found' });
       }
       if (method === 'conversations.open') return answer({ ok: true, channel: { id: `D${body.users}` } });
       if (method === 'chat.postMessage' || method === 'chat.postEphemeral') {

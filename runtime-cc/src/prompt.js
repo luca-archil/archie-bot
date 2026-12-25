@@ -2,6 +2,7 @@
 // archie's rules, the bot's AGENTS.md, its memory index and the user's profile index. Files are read
 // through the step-2 scope: no links followed, regular files only, at most PROMPT_FILE_BYTES each.
 import { BOT_ROOT, USER_ROOT, ScopeError } from '@archie/runtime';
+import { aboutFiles } from './files.js';
 
 export const PROMPT_FILE_BYTES = 20_000;
 
@@ -87,12 +88,13 @@ async function readCapped(scope, vpath) {
   }
 }
 
-/** The prompt passed to `claude -p`. Always starts with "archie-bot run", never with "-". */
-export function eventPrompt(event, { runId, now }) {
+/** The prompt passed to `claude -p`. files: from takeFiles(); keeps: the bot can keep one on its disk. Always starts with "archie-bot run", never with "-". */
+export function eventPrompt(event, { runId, now, files = [], keeps = false }) {
+  const sent = aboutFiles(files, { keeps });
   const lines = [`archie-bot run ${runId}, ${now.toISOString()}.`];
   // context: what was said before, where the bot was mentioned (Slack). Background, never the user's words.
   if (event.kind === 'message' && typeof event.context === 'string' && event.context) lines.push(event.context);
-  if (event.kind === 'message') lines.push(`The user wrote:\n${event.text ?? ''}`);
+  if (event.kind === 'message') lines.push(sent.others, `The user wrote:\n${event.text ?? ''}`, sent.own);
   else lines.push(`Woken by a ${event.kind}.`, event.text ? `Details:\n${event.text}` : '');
   return lines.filter(Boolean).join('\n');
 }

@@ -481,3 +481,33 @@ test('own app: a line in small letters under a reply always fits, and pings nobo
     assert.deepEqual(m.pings, { parse: [] });
   }
 });
+
+test('own app: files of earlier messages are numbered, looked up again when they are fetched, and never fetched with the token', async () => {
+  const { fake, d, at } = reader();
+  const f = fake.file('cat] [you.png', Buffer.from('PNG'));
+  fake.history.get('300').push(said(12, '2', '', { attachments: [f] }));
+  const files = [];
+  assert.match(await d.recent(at('50'), { files }), /\[user2 <@2>\] +\(file 1: cat you\.png\)/);
+  assert.deepEqual(files, [{ id: f.id, name: 'cat you.png', type: 'image/png', size: 3, at: '12' }]);
+  assert.deepEqual(await d.file(at('50'), files[0]), Buffer.from('PNG'));
+  assert.deepEqual(fake.downloads, [{ url: f.url, authorization: null }]);
+  fake.history.set('300', []);
+  await assert.rejects(d.file(at('50'), files[0]), { tell: 'its message was deleted' });
+  for (const [more, tell] of [[{ url: 'https://evil.example/attachments/1/2/x' }, /keeps itself/], [{ url: 'https://cdn.discordapp.com/avatars/1' }, /keeps itself/], [{ size: 11 * 1024 * 1024 }, /larger than/]]) {
+    const other = fake.file('x.png', Buffer.from('x'), 'image/png', more);
+    fake.history.set('300', [said(13, '2', '', { attachments: [other] })]);
+    await assert.rejects(d.file(at('50'), { id: other.id, at: '13' }), (e) => e.refused && tell.test(e.tell));
+  }
+  assert.equal(fake.downloads.length, 1);
+});
+
+test('own app: a file that came while the app was unlinked is dropped', async () => {
+  let open = true;
+  const { fake, d, at } = reader({ fence: async () => { if (!open) throw Object.assign(new Error('over'), { fenced: true }); } });
+  const f = fake.file('x.png', Buffer.from('x'));
+  fake.history.set('300', [said(13, '2', '', { attachments: [f] })]);
+  const { fetch } = fake;
+  const slow = createDiscord({ ...fake, fetch: async (url, o) => { const res = await fetch(url, o); if (url.startsWith('https://cdn.')) open = false; return res; }, publicKey: undefined, own: own({ fence: async () => { if (!open) throw Object.assign(new Error('over'), { fenced: true }); } }) });
+  assert.ok(await d.file(at('50'), { id: f.id, at: '13' }));
+  await assert.rejects(slow.file(at('50'), { id: f.id, at: '13' }), { fenced: true });
+});

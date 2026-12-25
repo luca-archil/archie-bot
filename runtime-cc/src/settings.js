@@ -22,6 +22,7 @@
 //    The same goes for outside tools: the folder with every bot's is closed, except this bot's own.
 // In a channel (run.js channelDir) the run has a folder of its own instead, and the same three layers close the bot's
 // whole disk and the profile to it.
+// Files people sent are in a folder on no disk that only this run can read and none can write; where other bots' are is closed to every run.
 // 4. (Not here) the sandbox's egress allowlist, set up with the user's sandbox in a later step.
 import path from 'node:path';
 
@@ -50,11 +51,13 @@ export function shellQuote(s) {
  * @param {string|null} [o.toolsDir] real path of the folder with this bot's outside tools (mcpfs mounts). The folder
  *   around it holds every bot's, and is closed but for this one
  * @param {string[]} [o.closed]  more folders that may be neither read nor written: in a channel the bot's own disk and the profile. botDir is then the run's own folder
+ * @param {string|null} [o.filesDir] files people sent, for this run: to be read only
+ * @param {string|null} [o.filesRoot] where every bot's are, closed but for filesDir
  * @param {string|null} [o.tmpDir] where such a run keeps temporary files
  * @param {string} o.hookCommand   shell command that runs guard-hook.js
  * @param {string[]} [o.allow]     tools this bot may use (Claude Code rule syntax)
  */
-export function buildSettings({ botDir, userDir = null, homeDir, toolsDir = null, closed = [], tmpDir = null, hookCommand, allow = DEFAULT_ALLOW }) {
+export function buildSettings({ botDir, userDir = null, homeDir, toolsDir = null, closed = [], tmpDir = null, filesDir = null, filesRoot = null, hookCommand, allow = DEFAULT_ALLOW }) {
   const fence = path.dirname(botDir); // the folder holding the bot disks
   const loginDir = path.join(homeDir, '.claude');
   const accountFile = path.join(homeDir, '.claude.json');
@@ -75,6 +78,7 @@ export function buildSettings({ botDir, userDir = null, homeDir, toolsDir = null
         'Edit(./runs/**)',
         'Edit(./.claude/**)',
         ...(userDir ? [`Edit(${abs(`${userDir}/**`)})`] : []),
+        ...(filesDir ? [`Edit(${abs(`${filesDir}/**`)})`] : []),
         ...closed.filter((d) => !holds(d, botDir)).flatMap((d) => fileRules(abs(`${d}/**`))),
       ],
       blockReadsOutsideWorkingDirectories: true,
@@ -93,9 +97,9 @@ export function buildSettings({ botDir, userDir = null, homeDir, toolsDir = null
       excludedCommands: [],
       filesystem: {
         disabled: false,
-        denyRead: [loginDir, accountFile, fence, ...closed, toolsDir ? path.dirname(toolsDir) : TOOLS_ROOT],
-        allowRead: [botDir, ...(tmpDir ? [tmpDir] : []), ...(userDir ? [userDir] : []), ...(toolsDir ? [toolsDir] : [])],
-        denyWrite: [path.join(botDir, 'runs'), path.join(botDir, '.claude'), ...(userDir ? [userDir] : []), ...closed.filter((d) => !holds(d, botDir))],
+        denyRead: [loginDir, accountFile, fence, ...closed, ...(filesRoot ? [filesRoot] : []), toolsDir ? path.dirname(toolsDir) : TOOLS_ROOT],
+        allowRead: [botDir, ...(tmpDir ? [tmpDir] : []), ...(filesDir ? [filesDir] : []), ...(userDir ? [userDir] : []), ...(toolsDir ? [toolsDir] : [])],
+        denyWrite: [path.join(botDir, 'runs'), path.join(botDir, '.claude'), ...(filesRoot ? [filesRoot] : filesDir ? [filesDir] : []), ...(userDir ? [userDir] : []), ...closed.filter((d) => !holds(d, botDir))],
       },
       credentials: { files: [{ path: path.join(loginDir, '.credentials.json'), mode: 'deny' }] },
     },

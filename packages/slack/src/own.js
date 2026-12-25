@@ -5,6 +5,8 @@ import { greeting, hopeless } from './live.js';
 /** All an own app needs. The app the link makes is for direct messages only and asks for nothing in channels: an owner who wants it
  * to answer there adds app_mentions:read and the event app_mention in Slack themselves, and switches channels on in archie. */
 export const OWN_SCOPES = Object.freeze(['chat:write', 'chat:write.customize', 'im:history', 'im:write', 'reactions:write', 'users:read']);
+/** To open files people send. The link asks for it, but an app without it works, and only says that it can't open them: those made before don't have it. */
+export const FILE_SCOPE = 'files:read';
 export const OWN_EVENTS = Object.freeze(['app_uninstalled', 'message.im', 'tokens_revoked']);
 
 /** The app as Slack is asked to make it. It hears through a connection archie opens (Socket Mode), so it holds no address. */
@@ -18,7 +20,7 @@ export function ownManifest({ name }) {
       app_home: { home_tab_enabled: false, messages_tab_enabled: true, messages_tab_read_only_enabled: false },
       bot_user: { display_name: cut(80), always_online: true },
     },
-    oauth_config: { scopes: { bot: [...OWN_SCOPES] } },
+    oauth_config: { scopes: { bot: [...OWN_SCOPES, FILE_SCOPE] } },
     settings: {
       event_subscriptions: { bot_events: [...OWN_EVENTS] },
       interactivity: { is_enabled: false },

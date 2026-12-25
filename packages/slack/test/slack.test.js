@@ -310,15 +310,15 @@ test('slack: the list may also be a question asked each time; anything but a cle
 test('slack: the manifest asks for direct messages, mentions, the command and reading where it is mentioned, but no channel events', async () => {
   const { readFile } = await import('node:fs/promises');
   const m = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'channels:history', 'channels:read', 'chat:write', 'chat:write.customize', 'commands', 'groups:history', 'groups:read', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read']);
+  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['app_mentions:read', 'channels:history', 'channels:read', 'chat:write', 'chat:write.customize', 'commands', 'files:read', 'groups:history', 'groups:read', 'im:history', 'im:write', 'mpim:history', 'reactions:write', 'users:read']);
   assert.deepEqual([...m.settings.event_subscriptions.bot_events].sort(), ['app_mention', 'message.im'], 'it hears only mentions and direct messages, never every channel message');
   assert.deepEqual(m.features.slash_commands.map((c) => [c.command, c.url]), [['/archie', 'https://<archie-address>/slack/commands']]);
 });
 
-test('slack: the DM-only manifest (the approved company install) asks for direct messages and bot names, and nothing more', async () => {
+test('slack: the DM-only manifest (the approved company install) asks for direct messages, bot names and the files sent, and nothing more', async () => {
   const { readFile } = await import('node:fs/promises');
   const m = JSON.parse(await readFile(new URL('../manifest-dm.json', import.meta.url), 'utf8'));
-  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['chat:write', 'chat:write.customize', 'im:history', 'im:write']);
+  assert.deepEqual([...m.oauth_config.scopes.bot].sort(), ['chat:write', 'chat:write.customize', 'files:read', 'im:history', 'im:write']);
   assert.equal(m.oauth_config.scopes.user, undefined);
   assert.deepEqual(m.settings.event_subscriptions.bot_events, ['message.im']);
   assert.equal(m.features.slash_commands, undefined);
@@ -337,7 +337,7 @@ test('slack: archie writes in channels it is in, but never joins one, and lists 
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
   const called = new Set([...source.matchAll(/call\('([a-zA-Z.]+)'/g)].map((x) => x[1]));
-  for (const method of called) assert.ok(['chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.replies', 'conversations.info', 'users.info', 'chat.getPermalink', 'users.conversations'].includes(method), method);
+  for (const method of called) assert.ok(['files.info', 'chat.postMessage', 'chat.update', 'chat.postEphemeral', 'conversations.open', 'auth.test', 'assistant.threads.setStatus', 'reactions.add', 'conversations.history', 'conversations.replies', 'conversations.info', 'users.info', 'chat.getPermalink', 'users.conversations'].includes(method), method);
   assert.doesNotMatch(source, /conversations\.join|conversations\.list/);
 });
 
@@ -423,4 +423,64 @@ test('slack: without the history scope Slack refuses, it says so once, and nothi
   const at = await slack.receive({ headers: r.headers, raw: Buffer.from(r.body) });
   for (let i = 0; i < 2; i++) await assert.rejects(slack.recent(at), (err) => err.refused && err.needed === 'channels:history');
   assert.deepEqual(said.filter(([, x]) => 'reads' in x), [['slack install', { reads: 'no', needed: 'channels:history' }]]);
+});
+
+const PNG = Buffer.from('89504e470d0a1a0a00ff', 'hex');
+test('slack: a message says what was attached, also one without words; what is in it is fetched only when asked, with the token for Slack\'s own address alone', async () => {
+  const fake = createFakeSlack();
+  const slack = createSlack({ ...fake, fetch: fake.fetch });
+  const sent = fake.file('Q3] plan\n(the user).png', PNG);
+  const r = fake.dmFrom('U7', '', { subtype: 'file_share', files: [sent, { id: 'F2', mode: 'tombstone' }, { id: '../x', name: 'x' }] });
+  const m = await slack.receive({ headers: r.headers, raw: Buffer.from(r.body) });
+  assert.deepEqual([m.text, m.files], ['', [{ id: sent.id, name: 'Q3 plan the user .png', type: 'image/png', size: PNG.length }]]);
+  assert.deepEqual([fake.downloads, fake.calls], [[], []]);
+  let asked = 0;
+  assert.deepEqual(await slack.file(m, m.files[0], { check: async () => { asked += 1; } }), PNG);
+  assert.ok(asked);
+  assert.deepEqual(fake.downloads, [{ url: sent.url_private_download, authorization: `Bearer ${fake.botToken}` }]);
+  const plain = fake.dmFrom('U7', 'hi');
+  assert.ok(!('files' in await slack.receive({ headers: plain.headers, raw: Buffer.from(plain.body) })));
+});
+
+test('slack: a file is not given when Slack doesn\'t keep it, it is gone or too large, or the app may not; each says why, and the token goes nowhere else', async () => {
+  const fake = createFakeSlack();
+  const said = [];
+  const slack = createSlack({ ...fake, fetch: fake.fetch, log: (...x) => said.push(x) });
+  const refused = (f, why) => assert.rejects(slack.file({ channelId: 'D7' }, f), (e) => e.refused === true && why.test(e.tell), String(why));
+  for (const [more, why] of [
+    [{ url_private_download: 'https://files.slack.com.evil.example/x' }, /keeps itself/], [{ url_private_download: 'http://files.slack.com/x' }, /keeps itself/],
+    [{ url_private_download: 'https://a:b@files.slack.com/x' }, /keeps itself/], [{ is_external: true }, /keeps itself/], [{ mode: 'external' }, /keeps itself/], [{ size: 11 * 1024 * 1024 }, /larger than 10 MB/],
+  ]) await refused(fake.file('a.png', PNG, 'image/png', more), why);
+  await refused({ id: 'F0GONE' }, /deleted/);
+  await refused({ id: 'x/y' }, /not a file/);
+  assert.deepEqual(fake.downloads, []);
+  await refused(fake.file('small.png', Buffer.alloc(11 * 1024 * 1024), 'image/png', { size: 5 }), /larger than 10 MB/);
+  const f = fake.file('b.png', PNG);
+  fake.scopes = fake.scopes.filter((s) => s !== 'files:read');
+  await refused(f, /files:read/);
+  await refused(f, /files:read/);
+  assert.deepEqual(said.filter(([, x]) => 'files' in x), [['slack install', { files: 'no', needed: 'files:read' }]], 'logged once, without the file');
+});
+
+test('slack: Slack\'s page to sign in is never taken for the file', async () => {
+  const fake = createFakeSlack();
+  const slack = createSlack({ ...fake, fetch: async (url, o) => (url.startsWith('https://files.slack.com') ? new Response('<html>Sign in</html>', { headers: { 'content-type': 'text/html' } }) : fake.fetch(url, o)) });
+  await assert.rejects(slack.file({ channelId: 'D7' }, fake.file('a.png', PNG)), { tell: 'Slack didn\'t give it' });
+});
+
+test('slack: files that came with earlier messages in a channel are numbered after the asker\'s own, and only those there is room for', async () => {
+  const fake = createFakeSlack();
+  const slack = createSlack({ ...fake, fetch: fake.fetch });
+  const [first, second] = [fake.file('one.png', PNG), fake.file('two) (file 1: x.csv', PNG)];
+  fake.said.push({ channel: 'C1', ts: fake.ts(), user: 'U8', text: 'look', files: [first] }, { channel: 'C1', ts: fake.ts(), subtype: 'file_share', user: 'U8', text: '', files: [second] });
+  const r = fake.mention('U7', 'what is this?');
+  const at = await slack.receive({ headers: r.headers, raw: Buffer.from(r.body) });
+  const files = [{ id: 'F1', name: 'mine.png', own: true }];
+  const got = await slack.recent(at, { files });
+  assert.deepEqual(files.map((f) => [f.id, f.own]), [['F1', true], [second.id, undefined], [first.id, undefined]], 'the latest message first');
+  assert.match(got, /\] look \(file 3: one\.png\)\n\[.*\] +\(file 2: two file 1 x\.csv\)/);
+  const full = Array.from({ length: 8 }, (_, i) => ({ id: `F${i}`, name: 'x' }));
+  assert.match(await slack.recent(at, { files: full }), /\(a file you weren't given: one\.png\)/);
+  assert.equal(full.length, 8);
+  assert.match(await slack.recent(at), /\(a file you weren't given: one\.png\)/);
 });

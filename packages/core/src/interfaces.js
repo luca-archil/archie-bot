@@ -25,6 +25,14 @@
  * @property {boolean} [guest]            messages only: true when it isn't from the bot's owner but from somebody else in a
  *   server, on a bot's own app. Never routed: it can only get a reply without tools (apps/worker/src/guests.js)
  * @property {{ channelId: string, messageId: string }} [react]   messages only: where this very message is, for react()
+ * @property {SentFile[]} [files]         messages only: what the person attached to it (sentFiles() in files.js). text may be empty then
+ *
+ * @typedef {object} SentFile   what a file is, never what is in it, a link to it or anything that opens it
+ * @property {string} id
+ * @property {string} name     made safe to show
+ * @property {string} [type]   like image/png
+ * @property {number} [size]
+ * @property {string} [at]     the message it came with, where that isn't the one being answered
  */
 
 /** The longest id of a button. Discord takes no more. */
@@ -71,10 +79,13 @@ export class NotFromSurface extends Error {}
  * @property {(at: { channelId: string, messageId: string }, name: string, o?: { check?: () => Promise<void> }) => Promise<void>} [react]   put one of
  *   REACTIONS (reactions.js) on the message that started a run, as a person would. Only that message, and only a name in REACTIONS. Slack needs the reactions:write scope
  * @property {(userRef: object, text: string, o?: { check?: () => Promise<void> }) => Promise<object>} dm   check: also before the message itself, if something is sent first
- * @property {(to: object, o?: { check?: () => Promise<void> }) => Promise<string|null>} [recent]   for a run started by a mention in a
+ * @property {(to: object, file: SentFile, o?: { check?: () => Promise<void> }) => Promise<Buffer>} [file]   what is in a file that came with the message being answered (to.react), or with
+ *   one that recent() gave from the same place. At most FILE_LIMITS.bytes. Asked for one run and never stored. What it throws may carry `tell`, a few words on why not. Slack needs files:read
+ * @property {(to: object, o?: { check?: () => Promise<void>, files?: SentFile[] }) => Promise<string|null>} [recent]   for a run started by a mention in a
  *   channel: what was said there before it (the thread, or else the channel's last messages), as background text for the
  *   bot's prompt; null for direct messages or when there is nothing. Read only then and never stored. Throws when refused
- *   (Slack without channels:history, groups:history or mpim:history); the run goes on without it
+ *   (Slack without channels:history, groups:history or mpim:history); the run goes on without it. files: those that came with these messages are
+ *   added to it, and the text names them by their place in it, from 1 (fileMarks() in files.js)
  * @property {() => Promise<void>} [current]   next to recent, where the bot's place there, or its leave to read, can be taken away: throws if it has been. Asked
  *   right before Claude is given what recent() read; if it throws, Claude is given none of it
  * @property {(to: object, o?: { check?: () => Promise<void> }) => Promise<{ channels: { id: string, name: string, place?: string, private: boolean }[], more: boolean, lacks: string[] }>} [channels]

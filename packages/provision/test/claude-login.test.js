@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { ImageNotApprovedError, UnresolvedRunError, createArchilApi, createMemoryStore, createProvisioner, DEFAULT_NETWORK, IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_CONTEXT, KEY_PLACEHOLDER, networkWithKey, readCheck } from '../src/index.js';
+import { ImageNotApprovedError, UnresolvedRunError, createArchilApi, createMemoryStore, createProvisioner, DEFAULT_NETWORK, IMAGES_WITHOUT_CHANNELS, IMAGES_WITHOUT_FILES, IMAGES_WITHOUT_CONTEXT, KEY_PLACEHOLDER, networkWithKey, readCheck } from '../src/index.js';
 import { createFakeArchil } from '../src/fake-archil.js';
 
 const SETTLE = { waitMs: 40, retryMs: 5, callMs: 20 };
@@ -297,6 +297,13 @@ test('only an approved image from after event.context is given it: not the two a
   for (const id of IMAGES_WITHOUT_CONTEXT) assert.equal(make(id), false);
   assert.equal(make(null), false);
   assert.equal(make('f'.repeat(64)), true);
+});
+
+test('only an image from after --files-dir is given files', () => {
+  const takes = (approvedImageId) => createProvisioner({ api: {}, store: {}, imageId: approvedImageId ?? 'i', approvedImageId }).takesFiles;
+  assert.equal(IMAGES_WITHOUT_FILES.length, 6);
+  for (const id of [...IMAGES_WITHOUT_FILES, null]) assert.equal(takes(id), false);
+  assert.equal(takes('f'.repeat(64)), true);
 });
 
 test('only an image from after --channel-dir is asked to close the notes in a channel', () => {

@@ -420,7 +420,7 @@ test('the link opens Slack\'s page for a new app, filled in, with nothing secret
   assert.equal(url.searchParams.get('new_app'), '1');
   const m = JSON.parse(url.searchParams.get('manifest_json'));
   assert.deepEqual(m, ownManifest({ name: 'My "notes" & <bot>' }));
-  assert.deepEqual([m.display_information.name, m.settings.socket_mode_enabled, m.settings.event_subscriptions.request_url, m.oauth_config.scopes.bot], ['My "notes" & <bot>', true, undefined, [...OWN_SCOPES]]);
+  assert.deepEqual([m.display_information.name, m.settings.socket_mode_enabled, m.settings.event_subscriptions.request_url, m.oauth_config.scopes.bot], ['My "notes" & <bot>', true, undefined, [...OWN_SCOPES, 'files:read']]);
   const long = ownManifest({ name: '🐳'.repeat(100) });
   assert.deepEqual([[...long.display_information.name].length, [...long.features.bot_user.display_name].length], [35, 80]);
   assert.throws(() => ownManifest({ name: ' ' }), TypeError);
@@ -654,4 +654,22 @@ test('own app: a bot spoke, the message is gone, or the channel may no longer be
   state.fence = fenced();
   await no(h);
   assert.equal(slack.messages.length, 0);
+});
+
+test('own app: a file in a channel is not given once channels are off or the app is unlinked, also while it came; nothing is then asked of Slack', async (t) => {
+  for (const [what, later] of [['channels', false], ['channels', true], ['fence', false], ['fence', true]]) {
+    const { slack } = await start(t, { listen: false });
+    slack.scopes = [...READS, 'files:read'];
+    let on = true;
+    const asked = [];
+    const surface = createSlack({ appId: 'AOWN', teamId: 'T1', botToken: slack.botToken,
+      fetch: async (url, o) => { asked.push(url); const res = await slack.fetch(url, o); if (later && url.startsWith('https://files.')) on = false; return res; },
+      own: { botId: BOT, userId: OWNER, gen: 3, botUserId: 'UOWN', fence: async () => { if (what === 'fence' && !on) throw Object.assign(new Error('over'), { fenced: true }); }, channels: async () => what !== 'channels' || on } });
+    const f = slack.file('a.png', Buffer.from('x'));
+    if (!later) on = false;
+    await assert.rejects(surface.file({ channelId: 'C1' }, f), undefined, `${what} ${later}`);
+    assert.equal(asked.some((u) => u.startsWith('https://files.')), later, `${what} ${later}`);
+    on = true;
+    if (!later) assert.deepEqual(await surface.file({ channelId: 'C1' }, f), Buffer.from('x'), 'control');
+  }
 });

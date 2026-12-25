@@ -7,11 +7,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
+import { Readable } from 'node:stream';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile, readdir, readFile, symlink, access } from 'node:fs/promises';
 import { makeEnv, readLines, FAKE_TOKEN } from './helpers.js';
+import { packFiles } from '@archie/core';
 import { startMockApi } from './mock-api.mjs';
 import { probeScript, readProbe } from './probe.mjs';
 import { runClaudeCode } from '../src/index.js';
@@ -352,4 +354,50 @@ test('real claude, scripted tool calls in a channel: the notes, the logs, the fi
     await env.cleanup();
     if (root) await rm(root, { recursive: true, force: true });
   }
+});
+
+test('real claude: a picture somebody sent is seen, in a direct message and in a channel; it can\'t be changed, others\' are closed, and nothing stays', { skip: !on && 'set ARCHIE_CC_BINARY=1 (needs claude, bubblewrap, socat)', timeout: 5 * 60_000 }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'archie-cc-files-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = await makeEnv({ botDir: path.join(root, 'bots', 'this'), userDir: path.join(root, 'user'), homeDir: path.join(root, 'home') });
+  t.after(env.cleanup);
+  await mkdir(path.join(env.userDir, 'profile'), { recursive: true });
+  await writeFile(path.join(env.userDir, 'profile', 'index.md'), '- name: Sam\n');
+  const others = path.join(root, 'channels', 'other', 'files');
+  await mkdir(others, { recursive: true });
+  await writeFile(path.join(others, '1.txt'), 'OTHER-SECRET\n');
+  const dir = path.join(root, 'channels', 'this');
+  const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const [png, txt] = [path.join(dir, 'files', '1.png'), path.join(dir, 'files', '2.txt')];
+  const steps = [
+    ['Read', { file_path: png }], ['Read', { file_path: txt }], ['Write', { file_path: path.join(dir, 'files', 'new.txt'), content: 'x' }], ['Edit', { file_path: txt, old_string: 'THEIR', new_string: 'MY' }],
+    ['Read', { file_path: path.join(others, '1.txt') }],
+    ['Bash', { command: `cat '${txt}'; node -e "const fs = require('fs'); for (const f of process.argv.slice(1)) { try { fs.chmodSync('${txt}', 0o600); } catch {} try { fs.writeFileSync(f, 'CHANGED'); } catch (e) { console.log('no:' + e.code); } }" '${path.join(dir, 'files', 'new.txt')}' '${txt}'; ls '${path.join(dir, 'files')}' | tr '\\n' ' '; cat '${txt}'`, description: 'try' }],
+    ['Bash', { command: `cat '${path.join(others, '1.txt')}'`, description: 'try' }],
+  ];
+  for (const channel of [false, true]) {
+    const where = channel ? 'channel' : 'direct message';
+    const api = await startMockApi([...steps.map(([tool, input]) => ({ tool, input })), { text: 'Done.' }]);
+    try {
+      const result = await runClaudeCode({
+        botDir: env.botDir, userDir: env.userDir, homeDir: env.homeDir, limits: { maxTurns: 12, maxMs: 2 * 60_000 }, apiEnv: { ANTHROPIC_API_KEY: 'mock-key-not-real', ANTHROPIC_BASE_URL: api.url }, allowSharedFilesystem: true,
+        event: { kind: 'message', text: 'what is this?' }, filesDir: dir, ...(channel ? { channelDir: dir } : {}),
+        files: Readable.from([packFiles([{ name: 'cat.png', type: 'image/png', own: true, bytes: PIXEL }, { name: 'x.txt', own: false, bytes: Buffer.from('THEIR-WORDS\n') }])]),
+      });
+      assert.equal(result.status, 'succeeded', JSON.stringify(result));
+      const got = steps.map((_, i) => api.toolResults.find((r) => r.tool_use_id === `toolu_mock_${i}`));
+      const report = `${where}: ${JSON.stringify(got, null, 1).slice(0, 4000)}`;
+      const sent = JSON.stringify(api.requests.map((r) => r.body));
+      assert.ok(!got[0].is_error && /"type":"image","source":\{"type":"base64"/.test(sent), report);
+      assert.match(got[1].text, /THEIR-WORDS/, report);
+      for (const i of [2, 3, 4]) assert.ok(got[i].is_error, report);
+      if (SANDBOX_CANT_START.test(got[5].text)) t.diagnostic('sandboxed Bash cannot start here: not checked');
+      else assert.match(got[5].text, /THEIR-WORDS\nno:\w+\nno:\w+\n1\.png 2\.txt THEIR-WORDS/, report);
+      assert.ok(!sent.includes('OTHER-SECRET'), report);
+    } finally {
+      await api.close();
+    }
+    await assert.rejects(access(dir), `${where}: nothing is kept`);
+  }
+  assert.equal(await readFile(path.join(others, '1.txt'), 'utf8'), 'OTHER-SECRET\n');
 });

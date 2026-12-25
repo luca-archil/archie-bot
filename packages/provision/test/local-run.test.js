@@ -26,6 +26,7 @@ test('two bots of one user run through the provisioner on the real archie-cc-run
     await writeFile(claude, `#!/bin/sh\nexec ${q(process.execPath)} ${q(FAKE)} ${q(FIXTURE)} ${q(path.join(base, 'args.json'))} "$@"\n`);
     await chmod(claude, 0o755);
 
+    await mkdir(path.join(base, 'channels'));
     const api = createFakeArchil({
       // Map each guest mount path to its disk's local folder, then run the runner like Archil's exec would.
       onRun: async ({ sandbox, argv, opts }) => {
@@ -37,12 +38,14 @@ test('two bots of one user run through the provisioner on the real archie-cc-run
         };
         if (argv[1] === 'end') return { exitCode: 0 };
         assert.deepEqual([argv[1], ...argv.slice(3, 5)], ['start', 'archie', 'archie-cc-run']);
-        const args = argv.slice(5).map((a, i, all) => (['--bot-dir', '--user-dir', '--home-dir', '--channel-dir'].includes(all[i - 1]) ? local(a) : a));
+        const args = argv.slice(5).map((a, i, all) => (['--bot-dir', '--user-dir', '--home-dir', '--channel-dir', '--files-dir'].includes(all[i - 1]) ? local(a) : a));
         assert.equal(opts.user, 'root');
         return new Promise((resolve, reject) => {
           const child = spawn(process.execPath, [RUNNER, ...args, '--claude', claude, '--local-folders'], {
-            cwd: opts.cwd, env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'],
+            cwd: opts.cwd, env: { PATH: process.env.PATH }, stdio: ['pipe', 'pipe', 'pipe'],
           });
+          child.stdin.on('error', () => {});
+          child.stdin.end(opts.input);
           let stdout = '';
           let stderr = '';
           child.stdout.on('data', (d) => { stdout += d; });
@@ -79,7 +82,6 @@ test('two bots of one user run through the provisioner on the real archie-cc-run
       assert.equal(saved.status, 'succeeded');
     }
     // For a channel it works in a folder on none of its disks, which is gone afterwards; the log is on its disk as ever.
-    await mkdir(path.join(base, 'channels'));
     const out = await prov.runBot(userId, bots[0], { event: { kind: 'message', text: 'hi' }, runId: 'run-ch', inChannel: true });
     assert.equal(out.result?.status, 'succeeded', out.runnerError);
     assert.equal(JSON.parse(await readFile(path.join(base, 'args.json'), 'utf8')).cwd, path.join(base, 'channels', bots[0], 'work'));

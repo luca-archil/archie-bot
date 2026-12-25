@@ -23,6 +23,7 @@
       "bot": [
         "chat:write",
         "chat:write.customize",
+        "files:read",
         "im:history",
         "im:write"
       ]
