@@ -740,12 +740,13 @@ export function createProvisioner({
      * however the run ends, before the lock is released.
      * inChannel: others can read the answer. The bot then works without its notes, files and logs and without the profile, which are closed to it.
      * othersRead: false only when the owner alone reads the answer. Otherwise the bot isn't told which tools don't work.
+     * last: goes after everything else the event says, also what is said here about tools.
      * files: what people sent, for this run only (packFiles() in @archie/core). They go to its input, and to a folder on no disk that is gone afterwards.
      * logId: the name of the run's log on the bot's disk, for a run that starts the bot more than once: each start needs its own. Everything else goes by runId.
      * onText isn't awaited; its first error is returned as textError and the run carries on.
      * @returns {Promise<{ result: object|null, exitCode: number|null, runnerError: string|null, textError: Error|null, unresolved: boolean, wakeMs: number }>}
      */
-    runBot: (userId, botId, { event, files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, inChannel = false, othersRead = true, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
+    runBot: (userId, botId, { event, last = '', files, runId = randomUUID(), logId = runId, resumeSessionId, maxTurns, maxMs = 10 * 60_000, claudeBin, onText, approvedOnly = false, inChannel = false, othersRead = true, claim, ready, signal, waited, grants, clockEveryMs = 5000 } = {}) =>
       locks.run(userId, (lease) => endingGrants(lease, botId, { grants, claim }, async (used) => {
         const bot = await loadBot(userId, botId);
         if (bot.deleted || !bot.diskId) throw new Error(`bot ${botId} has no disk`);
@@ -768,7 +769,7 @@ export function createProvisioner({
         // With cards, the run's own time stops while it waits for an answer (clock.js); the sandbox is told the longest it may take.
         const longest = waited ? CAP_MS : maxMs;
         const argv = [groupBin, 'start', handle, RUN_USER.name, runnerBin, '--bot-dir', botDir, '--user-dir', GUEST.user, '--home-dir', GUEST.home,
-          '--event', JSON.stringify(outside?.note ? { ...event, text: `${event.text ?? ''}${outside.note}` } : event), '--max-ms', String(longest), '--run-id', logId];
+          '--event', JSON.stringify(outside?.note || last ? { ...event, text: `${event.text ?? ''}${outside?.note ?? ''}${last}` } : event), '--max-ms', String(longest), '--run-id', logId];
         if (inChannel) argv.push('--channel-dir', `${CHANNEL_ROOT}/${botId}`);
         // Always, so that a run that is given none can't look at another bot's either.
         const input = files?.length ? packFiles(files) : undefined;

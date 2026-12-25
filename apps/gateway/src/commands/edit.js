@@ -1,4 +1,5 @@
 import { CHAT_FIELDS, personaProblem } from '@archie/core';
+import { personalityNamed } from '@archie/web/personalities';
 
 const FIELDS = Object.keys(CHAT_FIELDS);
 const HELP = `/archie edit <bot> <${FIELDS.join('|')}> "<new text>"`;
@@ -7,7 +8,7 @@ const HELP = `/archie edit <bot> <${FIELDS.join('|')}> "<new text>"`;
 const WHY = {
   too_long: 'That is too long.',
   bad_name: 'That name can\'t be used: it has to be plain letters, numbers and spaces, not start with archie, and differ from your other bots\' names.',
-  bad_value: 'That can\'t be used. A greeting is one line of text; instructions can\'t be empty (a personality or greeting is cleared with "" or "none").',
+  bad_value: 'That can\'t be used. A greeting is one line of text; instructions can\'t be empty (a personality or greeting is cleared with "" or "none"). Some emoji, like 👩‍💻, and invisible characters from copied text don\'t work.',
 };
 
 /** @type {import('@archie/core').Command} */
@@ -23,6 +24,7 @@ export default {
     if (!field || !rest.trim()) return { answer: `What should change, and to what? One of ${FIELDS.join(', ')}. Use: ${HELP}` };
     let text = rest.trim().replace(/^["“”]([\s\S]*)["“”]$/, '$1').trim();
     if (['personality', 'greeting'].includes(field) && /^none$/i.test(text)) text = '';
+    if (field === 'personality') text = personalityNamed(rest) ?? text; // a ready-made one, by its name; in quotes it is the person's own words
     // The page checks a name against the person's other bots; here the worker does, when it saves (it says so if it can't).
     const problem = personaProblem(field, text, bots.filter((b) => b !== bot).flatMap((b) => [b.name, b.display_name].filter(Boolean)));
     if (problem) return { answer: WHY[problem] ?? 'That can\'t be used.' };

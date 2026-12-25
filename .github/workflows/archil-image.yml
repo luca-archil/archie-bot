@@ -1,9 +1,10 @@
 name: Archil service image
 
+# On main and releases archil-publish.yml calls this, and publishes the image once it passed. That job isn't in here, so a pull request
+# doesn't show it as skipped.
 on:
   pull_request:
-  push:
-    branches: [main, 'release/*']
+  workflow_call:
 
 permissions:
   contents: read
@@ -636,25 +637,3 @@ jobs:
           name: archie-host-image
           path: archie-host.tar
           retention-days: 1
-
-  publish:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/release/')))
-    needs: image
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: archie-host-image
-      - name: Publish the tested commit image to GitHub Container Registry
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}/archie-host:$GITHUB_SHA"
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker load --input archie-host.tar
-          docker tag archie-host:check "$image"
-          docker push "$image"
-          docker image inspect --format '{{index .RepoDigests 0}}' "$image" >> "$GITHUB_STEP_SUMMARY"

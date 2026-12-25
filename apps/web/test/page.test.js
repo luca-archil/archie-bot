@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GUEST_LEVELS, JOIN_LEVELS, WHY } from '@archie/db';
 import { readFile } from 'node:fs/promises';
+import { PERSONALITIES } from '../public/personalities.js';
 
 const script = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import .*$/gm, '');
 const AsyncFunction = (async () => {}).constructor;
@@ -55,8 +56,8 @@ async function open(answers, browser = new Set()) {
   }
   const show = (visible) => { document.hidden = !visible; on.visibilitychange(); };
   answers.opened?.({ show }); // for a test that acts before the page has finished opening
-  await new AsyncFunction('window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', script)(
-    window, figures, () => {}, document, BroadcastChannel,
+  await new AsyncFunction('PERSONALITIES', 'window', 'figures', 'requestAnimationFrame', 'document', 'BroadcastChannel', 'location', 'history', 'fetch', 'setTimeout', 'clearTimeout', 'AbortSignal', 'navigator', 'sessionStorage', script)(
+    PERSONALITIES, window, figures, () => {}, document, BroadcastChannel,
     { hash: answers.hash ?? '', search: answers.search ?? '', origin: 'https://archie.test' }, history, fetch, (fn, ms, ...args) => { waits.set(++n, { ms, fn: () => fn(...args) }); return n; }, (id) => { waits.delete(id); }, AbortSignal, { locks: { request: async (...args) => args.at(-1)() } }, sessionStorage);
   const due = () => [...waits.values()].map((w) => w.ms);
   const clock = () => { const now = [...waits.values()]; waits.clear(); for (const w of now) w.fn(); };
@@ -568,6 +569,19 @@ async function openTools(server, answers = {}) {
 const docs = { name: 'docs', url: 'https://docs.example/mcp', auth: 'key', state: 'ready', bots: ['notes'] };
 const failed = { status: 500, body: { error: 'failed' } };
 
+test('a bot renamed while its tools are listed is listed under its new name, and the switch still means that bot', async () => {
+  const { page, answers, find } = await openTools({ tools: [structuredClone(docs)] });
+  const named = (displayName) => () => { const s = stateOf('Sam'); s.body.bots = [{ ...s.body.bots[0], name: 'notes', displayName }]; return s; };
+  for (const name of ['Nora', 'Otto']) {
+    answers.state = named(name);
+    page.clock();
+    await settle();
+    assert.match(textOf(find((e) => e.className === 'pick')), new RegExp(name));
+    assert.equal(find((e) => e.type === 'checkbox').value, 'notes');
+  }
+  assert.doesNotMatch(textOf(page.$('tool-list')), /Nora/);
+});
+
 test('a tool that could not be turned off is not called off, also when the clock looks at the same moment', async () => {
   for (const [overlap, saved] of [[false, false], [true, false], [false, true], [true, true]]) {
     const server = { tools: [structuredClone(docs)] };
@@ -728,6 +742,35 @@ test('a preset fills in the form and says how it connects, and one already conne
   assert.deepEqual([page.$('tool-name').value, page.$('tool-url').value], ['', ''], 'one to type in starts empty');
 });
 
+test('a tool no bot can use here yet is not called connected and ready, and what was said about a key goes once it is connected', async () => {
+  const github = { name: 'github', label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', how: 'key', key: 'A token.' };
+  for (const off of [false, true]) {
+    const server = { tools: [] };
+    const answers = {};
+    const { page, find } = await openTools(server, answers);
+    answers.tools = () => ({ body: { open: true, tools: structuredClone(server.tools), presets: [github] } });
+    page.$('tools-retry').onclick();
+    await settle();
+    page.$('tool-preset-list').value = 'github';
+    page.$('tool-preset-list').onchange();
+    page.$('tool-key').value = 'a-long-enough-key';
+    assert.equal(page.$('tool-key-where').hidden, false);
+    answers.change = () => { server.tools = [{ name: 'github', url: github.url, auth: 'key', state: 'ready', bots: [], ...(off && { off }) }]; return { body: {} }; };
+    page.$('tool-form').onsubmit({ preventDefault() {} });
+    await settle();
+    assert.equal(page.$('tool-key-where').hidden, true);
+    assert.match(page.$('notice').textContent, off ? /^github is connected, but your bots can’t use it here yet\.$/ : /Choose which bots may use it\. We haven’t tried your key\.$/);
+    assert.match(find((el) => el.className === 'how').textContent, off ? /^Off for now/ : /^Connected with your key/);
+  }
+  // The same after signing in on the tool's own page.
+  for (const off of [false, true]) {
+    const tool = { name: 'notion', url: 'https://mcp.notion.com/mcp', auth: 'sign_in', state: 'ready', bots: [], ...(off && { off }) };
+    const page = await open({ hash: '#tools', kept: { 'at-tool': 'notion' }, state: () => stateOf('Sam'), tools: () => ({ body: { open: true, tools: [structuredClone(tool)] } }) });
+    await settle();
+    assert.match(page.$('notice').textContent, off ? /^notion is connected, but your bots can’t use it here yet\.$/ : /^notion is connected\. Choose which bots may use it\.$/);
+  }
+});
+
 test('the owner sees the change and the list after signing in for it, and it counts only when they press the button', async () => {
   const LIST = [{ person: 'slack:UANN', tools: true }, { person: 'discord:5', tools: false }];
   for (const [action, held, title, text, button] of [
@@ -856,6 +899,7 @@ test('one list says everything a bot may do, for its owner and for others, and c
 
   const off = await look({}, {});
   assert.deepEqual(off.read().map((x) => x.what), [...YOU, ...OTHERS], 'what is off is listed too');
+  assert.deepEqual(off.read().filter((x) => x.state === 'Off' && /^(When|By|It reads)/.test(x.about)).map((x) => x.what), [], 'what is off isn’t told as if it were on');
   assert.deepEqual(off.on(), ['Answer you in Discord servers'], 'its own Discord app answers its owner; everything else starts off');
 
   const own = 'Answer you in Discord servers';
@@ -1082,7 +1126,7 @@ test('a bot joins in on its own only after the owner presses for it, and the car
   openSettings(page);
   const all = (el) => (typeof el === 'string' ? [] : [el, ...el.children.flatMap(all)]);
   const button = (text) => all(page.$('bot-parts')).find((el) => el.textContent === text);
-  assert.match(textOf(page.$('bot-parts')), /would read the channel’s last 20 messages[^]*at most 60 a day[^]*Message Content Intent/);
+  assert.match(textOf(page.$('bot-parts')), /would read the channel’s last 20 messages[^]*at most 60 times a day[^]*Message Content Intent/);
   await button('Let it join in on its own').onclick();
   await settle();
   openApps(page);
@@ -1340,7 +1384,7 @@ test('a card says why its bot has been quiet, when its owner asks', async () => 
   answer.body.lookedAt = until;
   await press('Look again');
   assert.doesNotMatch(shown(), /no finished look|joined in on/);
-  for (const text of [/sign-in expired on/, /usage limit until about/, /own Slack app has stopped working/, /looks for this hour/, /looks for the day/, /leaves that channel alone until/, /replies to others for this hour/, /replies to others for the day/, /Somebody on Discord/,
+  for (const text of [/sign-in expired on/, /usage limit until about/, /own Slack app has stopped working/, /read along as often as it may this hour/, /read along as often as they may in a day/, /leaves that channel alone until/, /replies to others for this hour/, /replies to others for the day/, /Somebody on Discord/,
     /chose to say nothing/, /Joined in\./, /plan was at its limit/, /repeated its own instructions/, /Answered somebody/]) assert.match(shown(), text);
   assert.doesNotMatch(shown(), /undefined|Invalid/);
   answer = { body: { ...calm, apps: [] } };
@@ -1365,7 +1409,7 @@ test('how chatty a bot is and how much others can talk to it are chosen on the c
     const picks = () => levels(page);
     const options = (pick) => pick.children.map((o) => [o.value, o.textContent]);
     assert.deepEqual(picks().map((p) => p.value), ['normal'], 'only for what is on');
-    for (const [value, text] of options(picks()[0])) { const l = JOIN_LEVELS[value]; assert.ok(text.endsWith(` ${l.perBotHour} looks/hour, ${l.perOwnerDay}/day`), text); }
+    for (const [value, text] of options(picks()[0])) { const l = JOIN_LEVELS[value]; assert.ok(text.endsWith(`: ${l.perBotHour} times an hour, ${l.perOwnerDay} a day`), text); }
     assert.deepEqual(options(picks()[0]).map(([value]) => value), Object.keys(JOIN_LEVELS));
     picks()[0].value = 'chatty';
     await picks()[0].onchange();
@@ -1392,7 +1436,9 @@ test('how chatty a bot is and how much others can talk to it are chosen on the c
     openSettings(others);
     const [guests, ...more] = levels(others);
     assert.deepEqual([guests.value, more.length, options(guests).map(([value]) => value)], ['normal', 0, Object.keys(GUEST_LEVELS)]);
-    for (const [value, text] of options(guests)) { const l = GUEST_LEVELS[value]; assert.ok(text.endsWith(`: ${l.perPerson} replies per person in ${l.perPersonMinutes} minutes, ${l.perBotHour} an hour, ${l.perOwnerDay} a day`), text); }
+    for (const [value, text] of options(guests)) { const l = GUEST_LEVELS[value]; assert.ok(text.endsWith(`: ${l.perBotHour} an hour, ${l.perOwnerDay} a day`), text); }
+    const { less, normal, more: most } = GUEST_LEVELS;
+    assert.ok(textOf(others.$('bot-parts')).includes(`One person gets up to ${less.perPerson} (Less), ${normal.perPerson} (Normal) or ${most.perPerson} (More) in ${normal.perPersonMinutes} minutes.`), 'and what one person gets');
   }
 });
 
@@ -1422,7 +1468,7 @@ test('a bot gets its own Slack app from a filled-in link and two tokens, and goe
   await find((el) => el.onsubmit && all(el).includes(bot)).onsubmit({ preventDefault() {} });
   await settle();
   assert.deepEqual([bot.value, token.value], ['', '']);
-  assert.match(textOf(page.$('bot-apps')), /Its own Slack app: Owl\./);
+  assert.match(textOf(page.$('bot-apps')), /It is called Owl there\./);
   openSettings(page);
   assert.match(textOf(page.$('bot-parts')), /only in direct messages[^]*Everyone in the channel could then read its answers[^]*channels:history or groups:history in Slack, it would also read what others wrote/);
   await button('Let it answer you in channels').onclick();
@@ -1658,6 +1704,44 @@ test('a bot without notes can still be told to forget everything, and conversati
   assert.match(shown(), /LATE/, 'one that is still wanted is');
 });
 
+test('cancelling and turning off reminders asks first, with the focus on the question; meanwhile no button works, not even after a look at the server, and a failure gives the focus back', async () => {
+  const bot = { id: 'b1', name: 'owl', job: 'x', ready: true, guestTools: [], guestReminders: true, discordApp: { id: 'b1', version: 7, name: 'Owl app', status: 'ok', permissions: { guests: true } } };
+  let page = null;
+  let waiting = null;
+  let looks = 0;
+  page = await open({ state: () => { looks++; const s = stateOf('Sam'); Object.assign(s.body, { ownApps: true, bots: [structuredClone(bot)] }); return s; }, other: async (path) => {
+    if (!path.startsWith('/api/bots/guest-reminders')) return {};
+    if (path.endsWith('/list')) return { body: { reminders: [{ id: 'r1', guest: '42', words: 'tea', due: '2027-03-01T09:00:00Z', surface: 'discord', workspaceId: '', channelId: 'c1' }] } };
+    page.document.activeElement = page.document.body; // the pressed button waits, so it lost the focus
+    const looked = looks;
+    page.clock(); // the page looks at the server by itself meanwhile, and sets every button anew
+    await settle();
+    assert.ok(looks > looked);
+    waiting = buttons().filter((b) => /^(Yes, |Keep it)/.test(b.textContent)).map((b) => !!b.disabled);
+    assert.equal(buttons().find((b) => b.textContent === 'Close').disabled, path.endsWith('/cancel'), 'the others were set anew');
+    return { status: 500, body: { error: 'failed' } };
+  } });
+  const { document } = page;
+  document.createElement = () => { const el = element(); return Object.assign(el, { focus() { document.activeElement = el; }, querySelectorAll: () => within(el).filter((b) => b.onclick) }); };
+  const buttons = () => within(page.$('bot-parts')).filter((el) => el.onclick);
+  document.querySelectorAll = (q) => (q === 'main button' ? buttons() : []);
+  await settle();
+  openSettings(page);
+  const press = async (text) => { const b = buttons().find((el) => el.textContent === text); b.focus(); await b.onclick({ target: b }); return b; };
+  await press('See what’s waiting');
+  for (const [first, question, yes] of [['Cancel this', /^Cancel it for good/, 'Yes, cancel it'], ['Stop reminding others', /^\s*This deletes every reminder/, 'Yes, stop and delete them']]) {
+    await press(first);
+    assert.match(textOf(document.activeElement), question);
+    assert.equal(document.activeElement.onclick, undefined, 'the question, not its button: a key held down would answer it');
+    assert.equal(document.activeElement.tabIndex, -1);
+    const pressed = await press(yes);
+    assert.deepEqual([...new Set(waiting)], [true], 'nobody can take it back while it is being done');
+    assert.equal(document.activeElement, pressed);
+    assert.equal(pressed.disabled, false);
+    await press(first === 'Cancel this' ? 'Keep it' : 'Keep it on');
+  }
+});
+
 test('forgetting something hands the focus to what comes next, never to its button, and a failure gives it back', async () => {
   const e = (id) => ({ id: String(id), said: `dm ${id}`, answer: 'ok', at: '2026-12-24T10:00:00Z' });
   let own = [8, 7, 6, 5, 4, 3, 2, 1].map(e);
@@ -1713,6 +1797,9 @@ test('forgetting something hands the focus to what comes next, never to its butt
   await press('Keep it');
   assert.equal(focused().trim(), 'Forget everything');
   await press('Forget everything');
+  const around = (el) => el.children.some((c) => c === document.activeElement) ? el.children : el.children.map(around).find(Boolean);
+  const asked = around(page.$('bot-parts'));
+  assert.ok(asked.indexOf(document.activeElement) < asked.findIndex((c) => c.textContent === 'Close'), 'asked where the button was, not below Close');
   await press('Yes, forget everything');
   assert.match(focused(), /remembers/, 'nothing left: the title');
   await press('Close');
@@ -1751,4 +1838,20 @@ test('where a key can end up is in sight above Connect, not folded away', async 
   const form = html.slice(html.indexOf('id="tool-form"'), html.indexOf('<button>Connect</button>'));
   const inSight = form.replace(/<details[^]*?<\/details>/g, '');
   for (const text of [/may get your key or sign-in/, /added to everything any of your bots sends to that exact site/, /could send it back to them/, /can try to steer them/]) assert.match(inSight, text);
+});
+
+test('the delete page calls a bot what the rest of the page calls it', async () => {
+  const page = await open({ state: () => { const s = stateOf('Sam'); s.body.bots = [{ id: 'b1', name: 'notes', displayName: 'Nora', job: 'x', ready: true }, { id: 'b2', name: 'news', job: 'x', ready: true }]; return s; } });
+  await settle();
+  page.$('to-delete').onclick();
+  await settle();
+  assert.match(page.$('delete-bots').textContent, /^Nora and news: their jobs/);
+});
+
+test('the message for a text that is too long says how long each one may be', async () => {
+  const { JOB_MAX, PERSONA_LIMITS } = await import('@archie/core');
+  const said = /too_long: '([^']+)'/.exec(script)[1];
+  const n = (x) => x.toLocaleString('en-US');
+  assert.equal(PERSONA_LIMITS.personality, JOB_MAX);
+  assert.equal(said, `One of the texts is too long: a name is up to ${PERSONA_LIMITS.displayName} characters, a greeting ${PERSONA_LIMITS.greeting}, and a personality or job ${n(JOB_MAX)}.`);
 });

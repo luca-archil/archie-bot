@@ -1306,6 +1306,26 @@ test('discord: in a channel each answer is a reply to the message it is for, and
   assert.equal(w.runs[4].resume, w.runs[1].resume);
 });
 
+for (const kind of ['dm', 'mention']) {
+  test(`${kind}: far into a long conversation, also for a word or two, the bot is still told last to stay in character`, async (t) => {
+    const w = await start(t);
+    const { who } = await w.person('notes');
+    await w.work();
+    const at = await TALK.slack(w)[kind](who, 'talk like a pirate from now on');
+    await until(() => w.runs.length === 1);
+    await idle();
+    for (let n = 2; n <= 12; n++) {
+      if (kind === 'dm') await TALK.slack(w).dm(who, n % 2 ? 'ok' : `and number ${n}?`);
+      else await TALK.slack(w).mention(who, n % 2 ? 'ok' : `and number ${n}?`, at);
+      await until(() => w.runs.length === n, `${n} answers`);
+      await idle();
+    }
+    for (const r of w.runs) assert.match(r.raw, /Only the user decides how you are[^)]*\)$/);
+    if (kind === 'dm') assert.ok(w.runs.at(-1).context.includes('and number 10?'), 'with what was said before');
+    else assert.ok(w.runs.at(-1).resume, 'one that goes on');
+  });
+}
+
 for (const kind of ['dm', 'mention', 'a wake of its own']) {
   test(`${kind}: the bot is told to stay in character with the message itself, and only its owner's words are said to change that`, async (t) => {
     const w = await start(t);
@@ -1791,6 +1811,7 @@ test('its owner asks: the bot lists the channels both are in, reads one, and ans
   const [first, second, third, ...none] = w.runs;
   assert.equal(none.length, 0);
   assert.match(first.raw, /^when do we ship\?[\s\S]*\[channels\]/);
+  for (const r of w.runs) assert.match(r.raw, /Only the user decides how you are[^)]*\)$/, 'to stay itself comes last');
   assert.equal(first.context, null);
   assert.match(second.context, /id C1\b[\s\S]*id C2\b/);
   assert.ok(!second.context.includes('C3'));
@@ -1833,6 +1854,7 @@ for (const on of ['slack', 'discord']) {
     assert.ok(starts[0].context.includes('lunch at noon') && starts[2].context.includes('we ship on friday'));
     for (const r of starts) {
       assert.match(r.raw, /in the personality and by the instructions in your AGENTS\.md/);
+      assert.match(r.raw, /Only the user decides how you are[^)]*\)$/, 'after how to read a channel');
       assert.equal(r.channel, `/var/lib/archie-channel/${r.botId}`);
       assert.ok(!JSON.stringify(r).includes('salary'));
     }
