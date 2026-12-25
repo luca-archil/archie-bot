@@ -404,7 +404,7 @@ test('mount-tools: what it takes away and mounts', () => {
 // --- Tools at archie's relay: a grant for the run instead of keys in the network rules.
 
 const [LINEAR, NOTES] = ['https://mcp.linear.app/mcp', 'https://mcp.notes.dev/mcp'];
-/** As setup, with the relay on: linear (which it is on for) and notes (which it isn't) with scout, linear with writer too. */
+/** As setup, with the relay on: linear and notes with scout, linear with writer too. */
 async function atRelay(t, o = {}) {
   const w = await setup(t);
   await w.tools.add(w.user, { name: 'linear', url: LINEAR, key: 'key-of-sam' }, back);
@@ -428,20 +428,19 @@ async function atRelay(t, o = {}) {
 }
 const flag = (argv, name) => argv[argv.indexOf(name) + 1];
 
-test('at the relay: a run gets a grant for each tool the relay is on for, on standard input only, and no key goes anywhere', async (t) => {
+test('at the relay: a run gets a grant for each tool of its bot, on standard input only, and no key goes anywhere', async (t) => {
   const w = await atRelay(t);
   w.during = async () => { w.seen = [...w.mounts]; };
   const { out, calls, start, mounting } = await w.go('scout');
   assert.equal(out.result.status, 'succeeded');
-  assert.deepEqual(w.seen, [`/mcp/${w.bot.scout}/linear`]);
-  assert.deepEqual([troubleOf(start), start.includes('--tools-ask')], [['notes: approvals'], true], 'the tool without approvals is off, and named');
+  assert.deepEqual(w.seen, ['linear', 'notes'].map((x) => `/mcp/${w.bot.scout}/${x}`));
+  assert.deepEqual([troubleOf(start), start.includes('--tools-ask')], [[], true]);
   assert.deepEqual(w.rules(), ['archie.test'], 'the relay, without a header: no tool, no key');
   assert.deepEqual(w.vaultReads, [], 'the keys were not even read');
-  const linear = (await w.db.query("SELECT id FROM connections WHERE name = 'linear'")).rows[0].id;
-  assert.deepEqual(w.minted.map((m) => m.connectionId), [linear]);
-  assert.deepEqual([mounting[0].grants, JSON.parse(mounting[0].input)], [true, { linear: w.minted[0].token }]);
+  assert.deepEqual(w.minted.map((m) => m.connectionId), (await w.db.query('SELECT id FROM connections ORDER BY name')).rows.map((r) => r.id));
+  assert.deepEqual([mounting[0].grants, JSON.parse(mounting[0].input)], [true, { linear: w.minted[0].token, notes: w.minted[1].token }]);
   const elsewhere = calls.map((c) => (c[0] === 'run' ? [c[0], c[1], c[2], { ...c[3], input: undefined }] : c));
-  assert.ok(!JSON.stringify([elsewhere, [...w.api.sandboxes.values()], w.state]).includes(w.minted[0].token), 'in no command line, rule or record');
+  for (const { token } of w.minted) assert.ok(!JSON.stringify([elsewhere, [...w.api.sandboxes.values()], w.state]).includes(token), 'in no command line, rule or record');
   // Over: first the grants, then the mounts, all before the next run of theirs can begin.
   assert.equal(w.revoked, 1);
   assert.deepEqual(mounting.at(-1).drop, w.bot.scout);
@@ -457,10 +456,10 @@ test('at the relay: each run mounts its tools anew, and another bot\'s run is le
     w.after = [...w.mounts];
   };
   await w.go('scout');
-  const [s, r] = ['scout', 'writer'].map((b) => `/mcp/${w.bot[b]}/linear`);
-  assert.deepEqual([w.both, w.after], [[s, r], [s]]);
+  const [s, n, r] = [['scout', 'linear'], ['scout', 'notes'], ['writer', 'linear']].map(([b, x]) => `/mcp/${w.bot[b]}/${x}`);
+  assert.deepEqual([w.both, w.after], [[s, n, r], [s, n]]);
   await w.go('scout');
-  assert.equal(new Set(w.minted.map((m) => m.token)).size, 3, 'never one from before');
+  assert.equal(new Set(w.minted.map((m) => m.token)).size, 5, 'never one from before');
 });
 
 test('at the relay: grants and mounts also end when the run fails, isn\'t started, or its text can\'t be shown', async (t) => {
@@ -482,8 +481,8 @@ test('at the relay: grants and mounts also end when the run fails, isn\'t starte
 test('at the relay: no grant, no tool; a refused or failed one is never replaced by the key', async (t) => {
   const w = await atRelay(t);
   const run = async (grants) => { const r = await w.go('scout', { grants }); return r.start && troubleOf(r.start).join(); };
-  assert.equal(await run({ ...w.grants, mint: async () => null }), 'linear: no answer,notes: approvals');
-  assert.equal(await run(undefined), 'linear: no answer,notes: approvals', 'a caller that brings none');
+  assert.equal(await run({ ...w.grants, mint: async () => null }), 'linear: no answer,notes: no answer');
+  assert.equal(await run(undefined), 'linear: no answer,notes: no answer', 'a caller that brings none');
   assert.equal(await run({ ...w.grants, mint: async () => { throw new Error('database away'); } }), undefined, 'not started');
   assert.ok(!JSON.stringify([w.api.calls, [...w.api.sandboxes.values()]]).includes('of-sam'));
 });
@@ -516,7 +515,7 @@ test('switching the relay on takes the keys and the direct mounts out with the n
   as(relay);
   w.during = async () => { w.seen = [...w.mounts]; };
   await w.go('scout');
-  assert.deepEqual([w.rules(), w.seen, w.mounts], [['archie.test'], [scout('linear')], []]);
+  assert.deepEqual([w.rules(), w.seen, w.mounts], [['archie.test'], [scout('linear'), scout('notes')], []]);
   as(direct);
   const { start } = await w.go('scout', { grants: undefined });
   assert.ok(!start.includes('--tools-ask'));

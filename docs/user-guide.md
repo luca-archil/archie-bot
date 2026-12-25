@@ -212,8 +212,10 @@ something it needs isn't working and that you can ask it in a direct message. Ot
 sandbox version, a direct message doesn't give the reason either and only sends you to **Connections**.
 
 **Approve a tool call.** This works once your operator has turned approvals on. From then on archie asks you before
-**every** call a bot makes with a tool, look-ups included, and there is no "always allow". Only Linear, GitHub and Notion work that way for
-now: your other tools stay connected but are off, and the bot says so. Until approvals are on, bots use tools without
+**every** call a bot makes with a tool, look-ups included, and there is no "always allow". That goes for every tool you connect:
+Linear, GitHub and Notion, others such as Exa and Honeycomb, and your own MCP server. A new tool is off for all your bots until you turn it on for one. If you
+connected a tool other than Linear, GitHub or Notion earlier, it is off too: turn it on again for the bots that may use it, on the Tools page. An address with a ? in it can't
+be connected, because the card can't show it safely. Until approvals are on, bots use tools without
 asking, so connect them with read-only keys.
 
 When a bot wants to use a tool, archie does not just send it. It posts a card in your direct

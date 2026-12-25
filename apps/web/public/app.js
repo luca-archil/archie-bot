@@ -63,6 +63,7 @@ const PROBLEMS = {
   tool_bad_name: 'Give the tool one short word as its name, like docs: lowercase letters, numbers and dashes, starting with a letter.',
   tool_bad_address: "That address can't be used. It has to be a public web address that starts with https://.",
   tool_not_https: 'The address has to start with https://.',
+  tool_address_extra: 'Leave out the ? and what comes after it in the address. archie can’t ask you to approve calls to an address like that.',
   tool_not_yet: 'That tool can’t be connected here yet.',
   tool_reserved_address: "That address is one archie uses itself, so it can't be a tool.",
   tool_key_in_address: 'Put the key in the key field, not in the name or the address.',

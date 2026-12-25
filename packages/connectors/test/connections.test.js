@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { connect, migrateUp } from '@archie/db';
 import { openTestDb } from '../../db/test/helpers.js';
-import { createConnections } from '../src/index.js';
+import { createConnections, PRESETS } from '../src/index.js';
 import { fakeTool } from './fake-tool.js';
 
 const back = { redirectUri: 'https://archie.test/tools/back' };
@@ -487,14 +487,28 @@ test('at the relay a sandbox gets its address, never a key or a tool\'s own; onl
   const on = await at({ url: 'https://archie.test/relay/v1' });
   assert.equal(on.relay, true);
   assert.deepEqual(on.rules, [{ host: 'archie.test', headers: null }]);
-  const linear = (await w.db.query("SELECT id FROM connections WHERE name = 'linear'")).rows[0].id;
-  assert.deepEqual(Object.values(on.bots).flat(), [{ name: 'linear', url: 'https://archie.test/relay/v1', connectionId: linear }]);
-  assert.ok(JSON.stringify(on.failed).includes('keyed'));
+  const at1 = async (name) => ({ name, url: 'https://archie.test/relay/v1', connectionId: (await w.db.query('SELECT id FROM connections WHERE name = $1', [name])).rows[0].id });
+  assert.deepEqual(on.bots, { [w.sam.bots.scout]: [await at1('keyed'), await at1('linear')] }, 'their own server as Linear, and only for the bot it is on for');
+  assert.deepEqual(on.failed, {});
   const none = await at({ url: null });
   assert.deepEqual([none.rules, Object.values(none.bots).flat()], [[], []]);
   assert.ok(['keyed', 'linear'].every((n) => JSON.stringify(none.failed).includes(n)));
   const offIn = async (relay) => (await createConnections({ db: w.db, vault: {}, relay }).list(w.sam.id)).filter((x) => x.off).map((x) => x.name);
-  assert.deepEqual([await offIn(null), await offIn({ url: 'https://archie.test/relay/v1' }), await offIn({ url: null })], [[], ['keyed'], ['keyed', 'linear']], 'and the page is told the same');
+  assert.deepEqual([await offIn(null), await offIn({ url: 'https://archie.test/relay/v1' }), await offIn({ url: null })], [[], [], ['keyed', 'linear']], 'and the page is told the same');
+});
+
+test('at the relay every well-known tool is offered, each off for every bot until it is turned on; an address the card can\'t show is not connected', async (t) => {
+  const w = await setup(t);
+  const c = createConnections({ db: w.db, vault: w.vault, open: async () => true, relay: { url: 'https://archie.test/relay/v1' } });
+  assert.deepEqual(c.presets(), PRESETS);
+  for (const name of ['exa', 'honeycomb']) await c.add(w.sam.id, { name, url: PRESETS.find((p) => p.name === name).url, key: `key-for-${name}` }, back);
+  const got = await c.forSandbox(w.sam.id);
+  assert.deepEqual([got.rules, got.bots, got.failed], [[], {}, {}]);
+  await c.allow(w.sam.id, 'exa', 'writer', true);
+  assert.deepEqual(Object.entries((await c.forSandbox(w.sam.id)).bots).map(([b, l]) => [b, l.map((x) => x.name)]), [[w.sam.bots.writer, ['exa']]]);
+  const odd = { name: 'mine', url: 'https://mcp.mine.dev/mcp?tools=all', key: 'key-of-mine' };
+  await assert.rejects(c.add(w.sam.id, odd, back), refused('address_extra'));
+  assert.equal((await w.c.add(w.sam.id, odd, back)).name, 'mine', 'without the relay there is no card to show it on');
 });
 
 test('GitHub works only at the relay: without it, it can\'t be connected, and one connected before gets no key into a sandbox', async (t) => {

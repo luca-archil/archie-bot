@@ -8,8 +8,6 @@ import { safeFetch } from './safe-fetch.js';
 import { createSignIn } from './sign-in.js';
 
 export const MAX_TOOLS = 8;
-/** The tools a bot may use through the relay so far, by address. The others are off while the relay is on: their keys never go to a sandbox then. */
-export const RELAY_HOSTS = Object.freeze(['mcp.linear.app', 'api.githubcopilot.com', 'mcp.notion.com']);
 const PENDING_MS = 10 * 60_000;
 // A run lasts up to 10 minutes; its token should outlive it.
 const FRESH_MS = 15 * 60_000;
@@ -21,7 +19,7 @@ const FRESH_MS = 15 * 60_000;
  * @param {string[]} [o.reserved]  names no tool may have, next to the built-in ones (archie's own)
  * @param {(userId: string, tx?: { query: Function }) => Promise<boolean>} [o.open]  who may have tools; without it, nobody. tx: asked in that transaction, so the answer holds until it ends
  * @param {(userId: string) => Promise<void>} [o.apply]  put what's connected now into the person's sandbox
- * @param {{ url: string|null, hosts?: readonly string[] }|null} [o.relay]  archie's own address for tools (the relay; url null: it has none, and no tool works). With it no key and no tool's
+ * @param {{ url: string|null }|null} [o.relay]  archie's own address for tools (the relay; url null: it has none, and no tool works). With it no key and no tool's
  *   address ever goes to a sandbox: a bot reaches a tool only through that address, with a grant for its run
  */
 export function createConnections({ db, vault, reserved = [], fetch = safeFetch, now = Date.now, apply = async () => {}, open = async () => false, relay = null }) {
@@ -150,14 +148,14 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
     /** The well-known tools that can be connected here. */
     presets: () => PRESETS.filter((p) => !offHere(new URL(p.url).hostname)),
 
-    /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use it while tools go through the relay (as in forSandbox). */
+    /** For the page and for /archie: no key, no vault entry. off: connected, but no bot can use any tool now (as in forSandbox). */
     async list(userId) {
       const { rows } = await db.query(`SELECT c.name, c.url, c.host, c.auth, c.status,
           coalesce((SELECT json_agg(b.name ORDER BY b.name) FROM bot_connections bc JOIN bots b ON b.id = bc.bot_id AND b.deleted_at IS NULL WHERE bc.connection_id = c.id), '[]') AS bots
         FROM connections c WHERE c.user_id = $1 AND c.provider LIKE 'mcp:%' ORDER BY c.name`, [userId]);
       return rows.map((r) => ({ name: r.name, url: r.url, auth: r.auth, bots: r.bots,
         state: r.status !== 'revoked' && offHere(r.host) ? 'off' : { active: 'ready', error: r.auth === 'sign_in' ? 'sign_in_again' : 'failed', revoked: 'removing' }[r.status],
-        ...(relay && !(relay.url && (relay.hosts ?? RELAY_HOSTS).includes(r.host)) && { off: true }) }));
+        ...(relay && !relay.url && { off: true }) }));
     },
 
     /**
@@ -171,6 +169,8 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       const name = toolName(n);
       const url = toolUrl(u, { reserved });
       if (offHere(url.hostname)) throw new ToolError('not_yet', "That tool can't be connected here yet.");
+      // A card shows the owner the whole address, and doesn't ask with one that has more to it (relay/approvals.js): the tool would never work.
+      if (relay?.url && url.search) throw new ToolError('address_extra', "Leave out the ? and what comes after it in the address. archie can't ask you to approve calls to an address like that.");
       await check(userId, name, url);
       if (key) {
         const access = toolKey(key);
@@ -244,7 +244,7 @@ export function createConnections({ db, vault, reserved = [], fetch = safeFetch,
       out.may = true;
       for (const r of rows) {
         if (r.status === 'revoked') continue;
-        const why = relay && !relay.url ? 'off' : offHere(r.host) || (relay && !(relay.hosts ?? RELAY_HOSTS).includes(r.host)) ? 'approvals'
+        const why = relay && !relay.url ? 'off' : offHere(r.host) ? 'approvals'
           : r.status === 'active' ? null : r.auth === 'sign_in' ? 'sign_in' : 'unfinished';
         out.idle.push({ name: r.name, bots: r.bots, why });
         if (!r.bots.length) continue;
