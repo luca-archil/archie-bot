@@ -161,9 +161,10 @@ That call also knows the owner's time zone, so what it asks back is only passed 
 
 The bot's settings can be changed the same way (`apps/worker/src/asked-settings.js`), but only in a direct message: in a channel every such request gets the same fixed answer, and nothing is read for it. They are: answering in Slack channels, others talking to it, joining in,
 how much of those two, reading other channels, and web search for others. The card says for each what turning it on means.
-Its personality and instructions too: the card shows the very words that are added, or the whole new text, and Allow also queues a job that writes its file from what is saved by then, and changes no setting itself. No longer answering in Slack channels also turns off the two that need it, and the card names them. Allow does them through the
+Its name, personality, greeting and instructions too: the card shows the very words that are added, or the whole new text, and Allow also queues a job that writes its file from what is saved by then, and changes no setting itself. No longer answering in Slack channels also turns off the two that need it, and the card names them. Allow does them through the
 routines the settings page uses (migration 0043), for the installation of the app the card was about. If one of them has changed since, nothing on the card is done.
-Not by asking: name, picture, greeting, connected tools, and letting others use Linear.
+A name (`display_name`, migration 0044) follows the page's rules, next to the names of the owner's other bots; the press does nothing if one of those got a new name since. In archie's own chat a bot is still picked by the name it was made with, and the card says so.
+Not by asking: picture, connected tools, and letting others use Linear.
 
 ### What is remembered, by asking
 

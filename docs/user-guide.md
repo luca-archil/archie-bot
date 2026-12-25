@@ -74,6 +74,10 @@ archie tells you it may have done only part of the work and does not repeat it. 
 - **personality** and **greeting** can be cleared with `""` or `none`. A greeting is one line.
 - **instructions** can't be empty.
 
+You can also ask the bot itself, in a direct message: "call yourself Captain", "greet people with Ahoy", "talk drier from now on".
+You get a card with the exact words, and nothing is saved before you press **Allow**. Nobody else can do this, and in a channel the bot
+only tells you to ask in a direct message. People see the new name; to pick the bot by name in archie's own chat, still write the one you made it with.
+
 archie says it is changing the bot and messages you when it is done. The bot reads the change from its next run. You can
 also change these on the web page: press **Settings** on the bot's card. **Look and personality** has ready-made personalities,
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
