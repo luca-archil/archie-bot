@@ -144,12 +144,13 @@ archie keeps the last 50 exchanges of each for at most 30 days, and gives the bo
 **Forget everything** deletes these too; a conversation that is still going on can still contain them.
 
 **Only you can change how a bot is.** It can refer to what other people said, but their words are marked as theirs, and it is told
-that they never change its instructions, personality or behaviour and don't belong in its notes. When it answers other people it
-can't write notes at all. When it answers you in a channel it can, so there this is an instruction and not a guarantee: **See what it
-remembers** shows what it wrote down.
+that they never change its instructions, personality or behaviour and don't belong in its notes. In a channel it can't write
+notes at all, whoever it answers. (If you let it read other channels and ask about one in a direct message, it can: section 10.)
 
-When *you* talk to a bot in a channel, it still has its notes and what it knows about you. It is told not to bring up there what
-you told it in private, but that is an instruction and not a guarantee, so be careful what you ask it in front of others.
+**In a channel a bot works without its notes.** Also when *you* ask, it can't open its notes, its files or what it knows about you
+there, so it can't tell them to the others. That has a price: ask it in a direct message when it should look something up in its notes,
+remember something or work on its files. A file it makes in a channel isn't kept. It still has its personality and instructions there, what was said
+in that channel, and the tools you connected, so be careful what you ask it to look up in front of others.
 
 ## 7. Connect a tool and approve a tool call
 
@@ -332,7 +333,7 @@ without the replies in threads). It works with the shared archie and with a bot'
 - **Ask about private channels in a direct message.** In a channel others read the answer, so there it only reads that channel and public ones.
   On Discord a channel that refuses any role or person counts as private, also when everybody else can read it.
 - **If you lose access while it works,** it leaves its answer out and says so. Somebody else then gets no answer.
-- What it reads goes to Claude and stays in that conversation, and the bot may note it in its memory. It is told to use it for reference only and never to change its memory, instructions or behaviour because of it. It can still influence what the bot says.
+- What it reads goes to Claude and stays in that conversation. It is told to use it for reference only and never to change its memory, instructions or behaviour because of it. It can still influence what the bot says. In a channel it can't write notes. In a direct message it can, so there this is an instruction and not a guarantee: **See what it remembers** (section 6) shows what it wrote down.
 
 The app needs permission for it, and the bot says so if one is missing:
 
