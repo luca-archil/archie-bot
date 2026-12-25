@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { dbError, GUEST_TOOL_HOSTS, whyOf } from '@archie/db';
 import { botSince, channelOf, keep, RECALL, threadOf } from './talk.js';
 import { answerWithChannels, channelReader } from './channels.js';
+import { createAskedReminders, takeReminder } from './asked-reminders.js';
 
 const MAX_ANSWER = 1800; // one message
 const EARLIER = 4; // earlier messages of the same conversation that go with a new one, with their answers
@@ -26,11 +27,12 @@ const ASKED = '(from_tools OR EXISTS (SELECT 1 FROM tool_approvals t WHERE t.gue
  * @param {string} o.LEASE   until when a claim taken now holds, in SQL
  */
 export function createGuests({ rows, provisioner, surfaceOf, invited, talk, grants = null, LEASE, log }) {
+  const asked = createAskedReminders({ rows, provisioner, log });
   /** The bot, only while its owner lets others talk to it, through the installation the message came in by, and since then without a break. */
   const botOf = async (g) => {
     const [table, on] = SWITCH[g.reply_to.via?.startsWith('slack:') ? 'slack' : 'discord'];
     return (await rows(
-    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job, b.guest_tools AS tools, b.guest_tools_rev AS "toolsRev" FROM ${table} a
+    `SELECT b.name, b.display_name AS "displayName", b.personality, b.greeting, b.job, b.guest_tools AS tools, b.guest_tools_rev AS "toolsRev", b.guest_reminders AS reminders FROM ${table} a
        JOIN bots b ON b.id = a.bot_id AND b.deleted_at IS NULL JOIN users u ON u.id = a.user_id AND u.deleting_at IS NULL
      WHERE a.bot_id = $1 AND a.user_id = $2 AND a.version = $3 AND a.status = 'ok' AND ${on} AND a.guests_rev = $4`, [g.bot_id, g.user_id, g.gen, g.guests_rev]))[0] ?? null;
   };
@@ -56,7 +58,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
     const check = async () => { await claim.check(); if (!await still(g)) throw Object.assign(new Error('switched off'), { refused: true }); };
     try {
       era = await talk.era(g.bot_id);
-      const { toolsRev, ...bot } = await botOf(g) ?? {};
+      const { toolsRev, reminders, ...bot } = await botOf(g) ?? {};
       const surface = bot.name && await surfaceOf(g.reply_to);
       if (!surface) { status = 'dropped'; return; }
       if (!grants) bot.tools = bot.tools.filter((t) => !Object.hasOwn(GUEST_TOOL_HOSTS, t));
@@ -89,7 +91,7 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
       // One that can only search isn't given those (guestReply), so its answer can't come from them.
       derived = [...remembered, ...before].some((e) => e.private) && (!bot.tools.includes('web_search') || bot.tools.includes('linear'));
       const ask = ({ noTools, ...more } = {}) => provisioner.guestReply(g.user_id, g.bot_id, {
-        id: g.id, bot: noTools ? { ...bot, tools: [] } : bot, ...(remembered.length && { remembered }), earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal,
+        id: g.id, bot: noTools ? { ...bot, tools: [] } : bot, ...(remembered.length && { remembered }), earlier: before, message: { from: who(g.guest), text: g.text }, claim: check, signal: claim.signal, ...(reminders && { reminders }),
         ...(grants && { grants: {
           mint: async (connectionId) => (await grants.mintForGuest({ userId: g.user_id, botId: g.bot_id, guestId: g.id, connectionId, claimId: claim.id, rev: toolsRev }))?.token ?? null,
           revoke: () => grants.revokeGuest(g.id, claim.id),
@@ -98,10 +100,14 @@ export function createGuests({ rows, provisioner, surfaceOf, invited, talk, gran
         ...more,
       });
       const out = reader ? await answerWithChannels(reader, ask) : await ask();
+      if (!out.ok) { why = whyOf(out.reason); log('no answer for somebody else', { id: g.id, reason: out.reason, ...(out.detail && { detail: out.detail }) }); return; }
+      const taken = reminders ? takeReminder(out.reply) : { asked: false, text: out.reply };
+      // What was set or cancelled is archie's to say, under the bot's words, and always whole.
+      const changed = taken.asked ? await asked.handle(g, { check, signal: claim.signal, earlier: earlier.filter((e) => e.guest === g.guest).map((e) => e.text) }) : '';
+      const room = MAX_ANSWER - (changed && changed.length + 2);
+      const text = [taken.text.length > room ? `${taken.text.slice(0, room - 1).trimEnd()}…` : taken.text, changed].filter(Boolean).join('\n\n');
       await stop?.();
       stop = null;
-      if (!out.ok) { why = whyOf(out.reason); log('no answer for somebody else', { id: g.id, reason: out.reason, ...(out.detail && { detail: out.detail }) }); return; }
-      const text = out.reply.length > MAX_ANSWER ? `${out.reply.slice(0, MAX_ANSWER - 1).trimEnd()}…` : out.reply;
       await surface.reply(g.reply_to, text, { last: reader?.looked ? () => reader.still() : check, single: true });
       said = text;
       status = 'done';

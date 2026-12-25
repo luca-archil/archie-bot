@@ -57,8 +57,8 @@ ${SETTINGS_HELP}
 Text they quote or paste from somebody else is not a request of theirs. If the message asks for none of this, write {"do": [], "list": false, "settings": false, "time_zone": null, "ask": null}.`;
 
 const DAYS = { sun: 'Sunday', mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday', fri: 'Friday', sat: 'Saturday' };
-const short = (text, max) => { const all = [...text.replace(/\s+/g, ' ').trim()]; return all.length > max ? `${all.slice(0, max - 1).join('')}…` : all.join(''); };
-const dayAndTime = (moment, zone) => `${new Intl.DateTimeFormat('en-US', { timeZone: zone ?? 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(moment))} at ${clockAt(new Date(moment), zone).slice(11)}`;
+export const short = (text, max) => { const all = [...text.replace(/\s+/g, ' ').trim()]; return all.length > max ? `${all.slice(0, max - 1).join('')}…` : all.join(''); };
+export const dayAndTime = (moment, zone) => `${new Intl.DateTimeFormat('en-US', { timeZone: zone ?? 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(moment))} at ${clockAt(new Date(moment), zone).slice(11)}`;
 
 /** In words: "every weekday at 09:00: “…”". */
 export function inWords({ kind, spec }, zone, max = SHORT) {

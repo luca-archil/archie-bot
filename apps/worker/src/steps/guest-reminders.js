@@ -12,7 +12,7 @@ const HELD = "now() + interval '10 minutes'";
 const LATE = "interval '1 day'";
 /** The app it was asked through, unreplaced, and others let in without a break since. That over, it is dropped, so on again doesn't bring it back. */
 const app = (service, on = '') => `EXISTS (SELECT 1 FROM bot_${service}_apps a WHERE a.bot_id = r.bot_id AND '${service}:' || a.app_id = r.reply_to->>'via' AND a.version = r.gen AND a.guests_rev = r.guests_rev AND a.guests${on})`;
-const SAME = `(${app('discord')} OR ${app('slack', ' AND a.channels')})`;
+export const SAME = `(${app('discord')} OR ${app('slack', ' AND a.channels')})`;
 const MAY = `r.due_at > now() - ${LATE} AND EXISTS (SELECT 1 FROM bots b JOIN users u ON u.id = b.user_id AND u.deleting_at IS NULL WHERE b.id = r.bot_id AND b.deleted_at IS NULL AND b.guest_reminders)
   AND (${app('discord', " AND a.status = 'ok'")} OR ${app('slack', " AND a.channels AND a.status = 'ok'")})`;
 
