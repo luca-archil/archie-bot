@@ -39,7 +39,14 @@ async function world({ zone = LA, home = true, dm = true } = {}) {
   const cards = [];
   const surface = { appId: 'A0', async card(to, text, buttons, { check }) { await check(); cards.push({ to, text, buttons, shown: text }); return { channelId: to.channelId, messageId: `m${cards.length}` }; },
     async edit(ref, text) { cards[Number(ref.messageId.slice(1)) - 1].shown = text; } };
-  const tick = async () => { createWakeCards({ db: worker, surfaces: { slack: surface }, log: (...a) => logged.push(a), allowed: async (who) => who.externalUserId === actor }).tick(); await new Promise((d) => { setTimeout(d, 150); }); };
+  /** The card step, until it is through: its last statement has run, or it says that it failed. */
+  const tick = () => new Promise((resolve, reject) => {
+    const late = setTimeout(() => reject(new Error('the card step is not through after 20 s')), 20_000);
+    const through = () => { clearTimeout(late); resolve(); };
+    createWakeCards({ surfaces: { slack: surface }, allowed: async (who) => who.externalUserId === actor,
+      log: (...a) => { logged.push(a); if (a[0] === 'wake cards failed') through(); },
+      db: { async query(sql, params) { const r = await worker.query(sql, params); if (sql.startsWith('DELETE FROM asked_changes')) through(); return r; } } }).tick();
+  });
   const press = (yes, { card = cards.at(-1), n: at = cards.indexOf(card) + 1, user = userId, who = actor, channel = `D${actor}`, workspace = 'T1' } = {}) => wakesPress.run({ user: { id: user }, action: card.buttons[yes ? 0 : 1].action,
     message: { channelId: channel, messageId: `m${at}` }, surface: 'slack', workspaceId: workspace, actor: who, db: asService(db, 'gateway') });
   /** One message and the owner's Allow. Returns what the card says then. */
