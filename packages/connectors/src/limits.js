@@ -7,7 +7,8 @@ const PAGE = '[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}';
 const IN_NOTION = new RegExp(`^(?:(?:(?:collection|view)://)?${PAGE}|https://(?:(?:www\\.)?notion\\.(?:so|com)|app\\.notion\\.com)/(?:[\\w%.~-]+/)*(?:[\\w%.~-]*-)?${PAGE}(?:[?#][\\x21-\\x7e]*)?)$`, 'i');
 const inNotion = (x) => typeof x === 'string' && IN_NOTION.test(x);
 const isObject = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
-const isDay = (x) => typeof x === 'string' && /^\d{4}-\d\d-\d\d$/.test(x);
+/** A day that exists, as 2026-01-31. */
+const isDay = (x) => typeof x === 'string' && /^\d{4}-\d\d-\d\d$/.test(x) && !Number.isNaN(Date.parse(x)) && new Date(x).toISOString().startsWith(x);
 const only = (args, names) => Object.keys(args).every((k) => names.includes(k));
 
 /**
@@ -32,7 +33,8 @@ const LIMITS = Object.freeze({
       'notion-search': (a) => only(a, ['query', 'query_type', 'page_size', 'page_url', 'data_source_url', 'teamspace_id', 'filters', 'sort', 'max_highlight_length', 'workspace'])
         && [undefined, 'internal'].includes(a.query_type) && [a.page_url, a.data_source_url].every((x) => x === undefined || inNotion(x))
         && isObject(a.filters) && only(a.filters, ['content_status', 'created_by_user_ids', 'created_date_range', 'edited_by_user_ids', 'last_edited_date_range', 'teamspace_ids', 'title_only'])
-        && isObject(a.filters.created_date_range) && only(a.filters.created_date_range, ['start_date', 'end_date']) && isDay(a.filters.created_date_range.start_date),
+        && isObject(a.filters.created_date_range) && only(a.filters.created_date_range, ['start_date', 'end_date']) && isDay(a.filters.created_date_range.start_date)
+        && (a.filters.created_date_range.end_date === undefined || isDay(a.filters.created_date_range.end_date)),
       // The page itself, without its comments or a meeting's transcript.
       'notion-fetch': (a) => only(a, ['id', 'include_discussions', 'include_transcript', 'include_file_urls', 'workspace']) && inNotion(a.id)
         && [a.include_discussions, a.include_transcript, a.include_file_urls].every((x) => x === undefined || x === false),

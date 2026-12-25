@@ -1088,7 +1088,8 @@ test('Notion: what isn\'t a page of Notion\'s, people, connected apps and fields
       `https://www.notion.so/?u=${bare}`, 'https://www.notion.so/login', ` ${PAGE_ID}`, `${PAGE_ID}\n`, `${PAGE_ID} memory`, `slack://${PAGE_ID}`].map((id) => ['notion-fetch', { id }]),
     ['notion-fetch', { id: PAGE_ID, source: 'slack' }], ['notion-fetch', { id: PAGE_ID, include_discussions: true }], ['notion-fetch', { id: PAGE_ID, include_transcript: true }], ['notion-fetch', { id: PAGE_ID, include_transcript: 'true' }], ['notion-fetch', { id: PAGE_ID, include_file_urls: true }],
     // A plain search covers connected apps on a connection an admin set up; only an exact filter keeps it in Notion.
-    ...[undefined, null, {}, { title_only: false }, { created_date_range: {} }, { created_date_range: null }, { created_date_range: { end_date: '2026-01-01' } }, { created_date_range: { start_date: '' } }, { created_date_range: { start_date: ['2000-01-01'] } }]
+    ...[undefined, null, {}, { title_only: false }, { created_date_range: {} }, { created_date_range: null }, { created_date_range: { end_date: '2026-01-01' } }, { created_date_range: { start_date: '' } }, { created_date_range: { start_date: ['2000-01-01'] } },
+      { created_date_range: { start_date: '2026-02-30' } }, { created_date_range: { start_date: '2026-13-01' } }, { created_date_range: { start_date: '2000-01-01', end_date: 'soon' } }]
       .map((filters) => ['notion-search', { query: 'plans', filters }]),
     ['notion-search', { query: 'sam@example.com', query_type: 'user', filters: all }], ['notion-search', { query: 'plans', content_search_mode: 'ai_search', filters: all }],
     ['notion-search', { query: 'plans', data_source_url: 'slack://C1', filters: all }], ['notion-search', { query: 'plans', page_url: 'https://evil.dev/', filters: all }],
