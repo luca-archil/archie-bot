@@ -11,6 +11,7 @@ import { TRIGGER_KINDS } from '@archie/core';
 import { createScope, BOT_ROOT } from '@archie/runtime';
 import { buildSettings, shellQuote, DEFAULT_ALLOW, TOOLS_ROOT, MIN_CLAUDE_VERSION, parseVersion, versionAtLeast } from './settings.js';
 import { buildAppendedPrompt, eventPrompt } from './prompt.js';
+import { takeFiles } from './files.js';
 import { runProcess } from './proc.js';
 import { takeSuggestions } from './outbox.js';
 import { createStreamState, classify, usageOf, denialsOf, transcriptEntry, REPLIES } from './stream.js';
@@ -69,6 +70,9 @@ const SESSION_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  *        disk. It is emptied before and after, and the run works in it. The bot's own disk (notes, files, logs), the profile and the
  *        home disk are closed to it, for reading and writing: only this program reads its AGENTS.md, and writes the run's logs, without what was said. It goes on
  *        with a session only if that was made in such a run, and starts a new one otherwise.
+ * @param {string|null} [o.filesDir]        a folder of this bot's outside every disk, where files people sent are while it works, and nothing afterwards.
+ *        The folder around it, with other bots', is closed to the run. In a channel they are in channelDir instead, which is made the same way
+ * @param {AsyncIterable<Buffer>|null} [o.files] those files (takeFiles() in files.js)
  * @param {string} o.botDir                 the bot's disk (cwd of the run)
  * @param {string|null} [o.userDir]         the user's profile disk (read-only for the bot)
  * @param {string} o.homeDir                the user's home disk; Claude Code's login lives under it
@@ -95,6 +99,8 @@ export async function runClaudeCode({
   toolsDown = [],
   toolsAsk = false,
   channelDir = null,
+  filesDir = null,
+  files = null,
   event,
   runId = randomUUID(),
   resumeSessionId = null,
@@ -134,9 +140,17 @@ export async function runClaudeCode({
   }
 
   let channel;
+  let own = null; // the folder for files outside a channel: { dir, files }
+  let sent = [];
+  const clean = async () => { for (const d of [channel, own]) if (d) await rm(d.dir, { recursive: true, force: true }).catch(() => {}); }; // the next one empties it first
+  const disks = [real.botDir, real.userDir, home, tools].filter(Boolean);
   try {
-    channel = channelDir === null ? null : await emptyChannel(channelDir, [real.botDir, real.userDir, home, tools].filter(Boolean));
+    if (files && filesDir === null && channelDir === null) throw new Error('files need a folder');
+    channel = channelDir === null ? null : await emptyFolder(channelDir, disks, 'channelDir', ['work', 'tmp', ...(files ? ['files'] : [])]);
+    if (!channel && filesDir !== null) own = await emptyFolder(filesDir, disks, 'filesDir', files ? ['files'] : []);
+    if (files) sent = await takeFiles(files, (channel ?? own).files);
   } catch (err) {
+    await clean();
     await scope.close();
     throw err;
   }
@@ -169,6 +183,7 @@ export async function runClaudeCode({
     transcript = await scope.openFileAt(logDir, 'transcript.jsonl', { write: true, append: true, exclusive: true });
   } catch (err) {
     if (logDir) await logDir.close();
+    await clean();
     await scope.close();
     throw err;
   }
@@ -191,11 +206,12 @@ export async function runClaudeCode({
 
     // The hook fences off the folder that holds the bot disks, except this bot's disk and the profile.
     // In a channel this bot's disk and the profile are fenced off as well, and only the run's own folder isn't.
-    const open = channel ? [channel.work, channel.tmp] : [real.botDir, real.userDir].filter(Boolean);
-    const closed = channel ? [path.dirname(real.botDir), real.botDir, real.userDir, path.dirname(channel.dir), home, ...SHARED_TMP].filter(Boolean) : [path.dirname(real.botDir)];
+    const theirs = (channel ?? own)?.files ?? null;
+    const open = [...(channel ? [channel.work, channel.tmp] : [real.botDir, real.userDir]), theirs].filter(Boolean);
+    const closed = channel ? [path.dirname(real.botDir), real.botDir, real.userDir, path.dirname(channel.dir), home, ...SHARED_TMP].filter(Boolean) : [path.dirname(real.botDir), ...(own ? [path.dirname(own.dir)] : [])];
     const hookArgs = ['--home', home, ...closed.flatMap((d) => ['--fence', d]), ...open.flatMap((d) => ['--allow', d]), '--fence', tools ? path.dirname(tools) : TOOLS_ROOT, ...(tools ? ['--allow', tools] : [])];
     const hookCommand = [process.execPath, guardHook, ...hookArgs].map(shellQuote).join(' ');
-    const settings = buildSettings({ botDir: cwd, userDir: channel ? null : real.userDir, closed: channel ? closed : [], tmpDir: channel?.tmp, homeDir: home, toolsDir: tools, hookCommand, allow });
+    const settings = buildSettings({ botDir: cwd, userDir: channel ? null : real.userDir, closed: channel ? closed : [], tmpDir: channel?.tmp, filesDir: theirs, filesRoot: own && path.dirname(own.dir), homeDir: home, toolsDir: tools, hookCommand, allow });
     const settingsJson = JSON.stringify(settings);
     // What this run was given, for the record. Nothing on the bot's disk configures Claude Code.
     await writeLog('settings.json', settings);
@@ -220,7 +236,7 @@ export async function runClaudeCode({
 
     const args = [
       '-p',
-      eventPrompt(event, { runId, now: now() }),
+      eventPrompt(event, { runId, now: now(), files: sent, keeps: !channel }),
       '--output-format',
       'stream-json',
       '--verbose',
@@ -240,6 +256,7 @@ export async function runClaudeCode({
       // The profile is a working directory so native Read/Grep/Glob reach it; writes to it are denied by
       // Edit rules and the sandbox's denyWrite (and the profile disk should be mounted read-only).
       ...(real.userDir && !channel ? ['--add-dir', real.userDir] : []),
+      ...(theirs ? ['--add-dir', theirs] : []),
     ];
 
     const state = createStreamState();
@@ -284,7 +301,7 @@ export async function runClaudeCode({
       await transcript.close();
       await logDir.close();
       await scope.close();
-      if (channel) await rm(channel.dir, { recursive: true, force: true }).catch(() => {}); // the next one empties it first
+      await clean();
     }
   }
 }
@@ -301,15 +318,17 @@ const wentHow = ({ runId, sessionId, status, reason, turns, usage, loginExpired 
 /** Was the session made by a run in that folder? No too if Claude Code should ever keep them elsewhere: then a conversation starts anew. */
 const madeIn = (home, folder, id) => access(path.join(home, '.claude', 'projects', folder.replace(/[^a-zA-Z0-9]/g, '-'), `${id}.jsonl`)).then(() => true, () => false);
 
-/** An empty folder for a run in a channel, always at the same path (Claude Code finds a session by its folder), with one for temporary files. */
-async function emptyChannel(channelDir, disks) {
-  if (typeof channelDir !== 'string' || !path.isAbsolute(channelDir)) throw new Error('channelDir must be an absolute path');
-  const dir = path.join(await realpath(path.dirname(channelDir)), path.basename(channelDir));
-  if (disks.some((d) => overlaps(d, dir))) throw new Error('channelDir must be outside every disk');
+/**
+ * An empty folder for this run on none of the disks, with these folders in it: { dir, <name>: its path }. For a run in a channel always at the same path
+ * (Claude Code finds a session by its folder).
+ */
+async function emptyFolder(at, disks, what, names) {
+  if (typeof at !== 'string' || !path.isAbsolute(at)) throw new Error(`${what} must be an absolute path`);
+  const dir = path.join(await realpath(path.dirname(at)), path.basename(at));
+  if (disks.some((d) => overlaps(d, dir))) throw new Error(`${what} must be outside every disk`);
   await rm(dir, { recursive: true, force: true }); // a link there is removed, not followed
   await mkdir(dir, { mode: 0o700 }); // fails if anything is there again
-  const [work, tmp] = [path.join(dir, 'work'), path.join(dir, 'tmp')];
-  await mkdir(work, { mode: 0o700 });
-  await mkdir(tmp, { mode: 0o700 });
-  return { dir, work, tmp };
+  const made = { dir };
+  for (const name of names) await mkdir(made[name] = path.join(dir, name), { mode: 0o700 });
+  return made;
 }

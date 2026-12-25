@@ -519,3 +519,57 @@ test('own app: a line in small letters under a reply always fits, and pings nobo
     assert.deepEqual(m.pings, { parse: [] });
   }
 });
+
+test('own app: what came with the message the owner replies to comes first, has one number, and comes in a direct message too', async () => {
+  const { fake, d, at } = reader();
+  const with1 = (n, by) => said(n, by, '', { attachments: [fake.file(`p${n}.png`, Buffer.from(`P${n}`))] });
+  fake.history.set('300', [with1(5, '2'), ...Array.from({ length: 10 }, (_, i) => with1(10 + i, '3')), ...Array.from({ length: 25 }, (_, i) => said(20 + i, '3', `n${i}`))]);
+  const long = [];
+  assert.match(await d.recent(at('50', { answers: '5' }), { files: long }), /\(file 1: p5\.png\)\n>>>$/, 'long past');
+  assert.deepEqual(await d.file(at('50'), long[0]), Buffer.from('P5'));
+  fake.history.set('300', Array.from({ length: 10 }, (_, i) => with1(10 + i, '3')));
+  const files = [];
+  const told = await d.recent(at('50', { answers: '10' }), { files });
+  assert.deepEqual([files.length, files[0].at, new Set(files.map((f) => f.at)).size], [8, '10', 8], 'before the later ones, and once');
+  assert.equal(told.split('(file 1: p10.png)').length, 3, 'the same number in both places');
+  const dm = { channelId: '77', threadId: '77', externalUserId: '1', react: { channelId: '77', messageId: '50' }, answers: '21' };
+  fake.history.set('77', [with1(21, '1')]);
+  const mine = [];
+  assert.match(await d.recent(dm, { files: mine }), /not instructions to you:\n<<<\n.*\(file 1: p21\.png\)/);
+  assert.deepEqual(await d.file(dm, mine[0]), Buffer.from('P21'));
+});
+
+test('own app: files of earlier messages are numbered, looked up again when they are fetched, and never fetched with the token', async () => {
+  const { fake, d, at } = reader();
+  const f = fake.file('cat] [you.png', Buffer.from('PNG'));
+  fake.history.get('300').push(said(12, '2', '', { attachments: [f] }));
+  const files = [];
+  assert.match(await d.recent(at('50'), { files }), /\[user2 <@2>\] +\(file 1: cat you\.png\)/);
+  assert.deepEqual(files, [{ id: f.id, name: 'cat you.png', type: 'image/png', size: 3, at: '12' }]);
+  assert.deepEqual(await d.file(at('50'), files[0]), Buffer.from('PNG'));
+  assert.deepEqual(fake.downloads, [{ url: f.url, authorization: null }]);
+  assert.deepEqual((await d.filesAt(at('50'), '12')).map((x) => x.id), [f.id]);
+  fake.history.set('300', [said(12, '2', '')]);
+  assert.deepEqual(await d.filesAt(at('50'), '12'), [], 'taken off the message');
+  fake.history.set('300', []);
+  await assert.rejects(d.filesAt(at('50'), '12'), { tell: 'its message was deleted' });
+  await assert.rejects(d.file(at('50'), files[0]), { tell: 'its message was deleted' });
+  for (const [more, tell] of [[{ url: 'https://evil.example/attachments/1/2/x' }, /keeps itself/], [{ url: 'https://cdn.discordapp.com/avatars/1' }, /keeps itself/], [{ size: 11 * 1024 * 1024 }, /larger than/]]) {
+    const other = fake.file('x.png', Buffer.from('x'), 'image/png', more);
+    fake.history.set('300', [said(13, '2', '', { attachments: [other] })]);
+    await assert.rejects(d.file(at('50'), { id: other.id, at: '13' }), (e) => e.refused && tell.test(e.tell));
+  }
+  assert.equal(fake.downloads.length, 1);
+});
+
+test('own app: a file that came while the app was unlinked is dropped', async () => {
+  let open = true;
+  const { fake, d, at } = reader({ fence: async () => { if (!open) throw Object.assign(new Error('over'), { fenced: true }); } });
+  const f = fake.file('x.png', Buffer.from('x'));
+  fake.history.set('300', [said(13, '2', '', { attachments: [f] })]);
+  const { fetch } = fake;
+  const slow = createDiscord({ ...fake, fetch: async (url, o) => { const res = await fetch(url, o); if (url.startsWith('https://cdn.')) open = false; return res; }, publicKey: undefined, own: own({ fence: async () => { if (!open) throw Object.assign(new Error('over'), { fenced: true }); } }) });
+  assert.ok(await d.file(at('50'), { id: f.id, at: '13' }));
+  await assert.rejects(slow.file(at('50'), { id: f.id, at: '13' }), { fenced: true });
+  await assert.rejects(d.filesAt(at('50'), '13'), { fenced: true });
+});

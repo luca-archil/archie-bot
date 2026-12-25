@@ -470,3 +470,15 @@ test('concurrent messages compete for one remaining queue slot without leaving a
   assert.deepEqual(await route(message(1)), {});
   assert.deepEqual(await route(message(2)), {});
 });
+
+test('a message with only a file starts a run, which has what it is called and nothing of what is in it', async (t) => {
+  const w = await start(t);
+  const who = id();
+  const user = await person('discord', who);
+  const m = { kind: 'message', dedupeKey: `d:${who}:1`, externalUserId: who, channelId: 'c', threadId: 't', private: true, text: '' };
+  const files = [{ id: '1', name: 'cat.png', type: 'image/png', size: 3 }];
+  await w.toDiscord({ ...m, files });
+  await w.toDiscord({ ...m, dedupeKey: `d:${who}:2` });
+  const { rows } = await db.query('SELECT event FROM runs WHERE user_id = $1', [user]);
+  assert.deepEqual(rows, [{ event: { kind: 'message', text: '', files } }], 'and with nothing at all there is none');
+});

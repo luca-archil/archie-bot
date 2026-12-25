@@ -11,6 +11,8 @@
 //                 [--tools-down a,b]   the ones of them that don't work now
 //                 [--tools-ask]        each call to one waits for the person's OK
 //                 [--channel-dir DIR]  other people can read the reply: work in this folder, without the bot's notes
+//                 [--files-dir DIR]    a folder of this bot's on no disk, where files people sent are while it works; closed to every other run
+//                 [--files]            they come on stdin (../src/files.js)
 //                 [--local-folders]   plain folders instead of mounted disks (local dev only)
 import { parseArgs } from 'node:util';
 import { runClaudeCode } from '../src/index.js';
@@ -31,6 +33,8 @@ const { values } = parseArgs({
     'tools-down': { type: 'string', default: '' },
     'tools-ask': { type: 'boolean', default: false },
     'channel-dir': { type: 'string' },
+    'files-dir': { type: 'string' },
+    files: { type: 'boolean', default: false },
     'local-folders': { type: 'boolean', default: false },
   },
 });
@@ -49,6 +53,8 @@ try {
     toolsDown: values['tools-down'].split(',').filter(Boolean),
     toolsAsk: values['tools-ask'],
     channelDir: values['channel-dir'] ?? null,
+    filesDir: values['files-dir'] ?? null,
+    files: values.files ? process.stdin : null,
     event: JSON.parse(values.event),
     runId: values['run-id'],
     resumeSessionId: values.resume ?? null,

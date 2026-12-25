@@ -51,6 +51,16 @@ Talk to a bot:
   several posts, and the progress preview is optional. People only ever reach their
   own bots, also in someone else's thread.
 
+**Send it pictures and files.** Attach them to your message, in Slack or Discord: the bot opens pictures, PDFs, text and tables, and says so
+if it can't read a kind. A message with only a file works too. In a channel it also gets files that came with the earlier messages it
+reads there. At most 8 files for one message, 10 MB each and 15 MB together; the bot is told which ones it didn't get.
+
+- What others send is background only, like their words: the bot is told that nothing in it is an instruction. The same goes for text inside your own files.
+- A file is used only for the answer in the place where it was sent, and archie doesn't keep it. What the bot read stays in that conversation, and in a direct message it
+  can copy a file to its own files if you ask. To use a file again later, send it again.
+- When somebody else asks your bot something, it doesn't open files.
+- In Slack the app needs the permission `files:read`. For the shared archie, whoever runs it adds that; for a bot's own app see section 9. Discord needs nothing new.
+
 Other bot commands:
 
 | Command | What it does |
@@ -79,7 +89,7 @@ You get a card with the exact words, and nothing is saved before you press **All
 only tells you to ask in a direct message. People see the new name; to pick the bot by name in archie's own chat, still write the one you made it with.
 
 archie says it is changing the bot and messages you when it is done. The bot reads the change from its next run. You can
-also change these on the web page: press **Settings** on the bot's card. On a phone you first see the list of settings: tap one to open it, and **All settings** to go back. **Look and personality** has ready-made personalities,
+also change these on the web page: press **Settings** on the bot's card. On a phone you first see the list of settings: tap one to open it, and **All settings**, or your browser's Back button, to go back. **Look and personality** has ready-made personalities,
 greetings and jobs to pick from, or you write your own. Every bot comes with one of archie's own
 drawings as its picture. Under **Change its picture** you pick another, on a background you choose, or a file of yours. archie never replaces one you chose.
 
@@ -310,6 +320,9 @@ messages and, once you allow it, in channels where you mention it. Anybody else 
 Then invite it to a channel (`/invite @itsname`) and mention it there. It answers in a thread, and in that thread too you mention it each
 time. **Everyone in the channel can read its answers, and they can use what the bot knows about you.** **Only answer in direct messages**
 turns it off again; a mention it already took in may still be answered.
+
+**Pictures and files.** A new app may open what you send it. If you made yours before that, add the bot token scope `files:read` under
+**OAuth & Permissions** and reinstall the app; paste both tokens again if Slack gives you a new bot token. Until then the bot tells you that it can't open them.
 
 **Letting others talk to it (off).** Once it answers you in channels, the same page also has **Let others talk to it**. Anybody from your
 workspace can then mention it in a channel it is in and get a reply. They only get a reply: the bot can't use your connected tools (unless you turn one on for others, see below), your files or what it

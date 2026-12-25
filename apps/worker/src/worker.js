@@ -7,7 +7,7 @@ import { dbError } from '@archie/db';
 // person: it may have done half its work, so it isn't simply run again. Until then the bot's next message waits.
 // Making or deleting a bot is safe to repeat, so that is.
 import { randomUUID } from 'node:crypto';
-import { botIdentity, previewText, previewWithoutRequests, reactionNote, REACTIONS, renderAgents, takeReactions } from '@archie/core';
+import { botIdentity, FILE_LIMITS, previewText, previewWithoutRequests, reactionNote, REACTIONS, renderAgents, takeReactions } from '@archie/core';
 import { ImageNotApprovedError, MachineLimitError, UnresolvedRunError } from '@archie/provision';
 import { Refused } from '@archie/web';
 import { createConnectLink, isInvited } from '@archie/web/access';
@@ -16,6 +16,7 @@ import { createAskedWakes, previewWithoutWakes, takeWakes, wakesNote } from './a
 import { voiceNote } from './voice.js';
 import { channelReader, ROUND_MS, ROUNDS } from './channels.js';
 import { createCleanTools } from './clean-tools.js';
+import { cantOpen, dropGone, fetchFiles, saidWith, tooMany, wordsOf } from './files.js';
 import { createGuests } from './guests.js';
 import { createJoins } from './joins.js';
 import { ownSurfaces } from './own-surfaces.js';
@@ -31,7 +32,7 @@ class ChannelsOver extends Error {}
 /** Whoever it is for was taken off the list meanwhile, or may not have the tools it holds. Handled like a lost claim: what runs is stopped, and nothing more goes out. */
 class NotInvited extends ClaimLost {}
 /** A step no longer wants this run to start. */
-/** Where the earlier messages came from is not the bot's any more, so the run starts again without them. */
+/** Where the earlier messages came from is not the bot's any more, or a file is not there any more, so the run starts again without what was read. */
 class ContextOver extends Error {}
 /** What the bot is told to be was saved anew right before the start, so its AGENTS.md is written again first. */
 class Resaved extends Error {}
@@ -360,13 +361,18 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         RETURNING id`, [run.id, claim.id]);
       if (!dispatched.length) throw new ClaimLost();
     }
+    // Asked before each request of a start, and Archil's library sends one again after a no. What it sends was packed before, so a no holds for that whole start.
+    let refused = null;
+    const refuse = () => { refused = new ContextOver(); return refused; };
     const ready = async () => {
+      if (refused) throw refused;
       for (const step of steps) if (step.ready && !await step.ready(run).catch(() => false)) throw new NotReady(step);
       if (!await upToDate(run.bot_id)) throw new Resaved(); // before the checks below: nothing may come between those and the start
       // Waking the machine takes a while. A bot's own app that was unlinked or changed meanwhile: Claude isn't started for it at all.
       if (asked) await surface.fence?.();
+      if (files.some((f) => f.bytes) && await dropGone({ surface, to, files: attached, got: files, claim, over: (err) => err instanceof ClaimLost })) throw refuse();
       // One that may not read there any more: Claude gets nothing of what it read.
-      if (readThere && still) await still().catch((err) => { if (err instanceof ClaimLost) throw err; throw new ContextOver(); });
+      if (readThere && still) await still().catch((err) => { throw err instanceof ClaimLost ? err : refuse(); });
     };
     // The message that started the run can be reacted to, where the surface can.
     const reactable = !!(asked && to.react && surface.react && run.event?.kind === 'message' && typeof run.event.text === 'string');
@@ -374,15 +380,25 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     // Where the bot was mentioned in a channel or thread, what was said there before (surfaces with recent(): Slack). Read
     // now, for this run only, and never stored; if it can't be read (no scope yet), the bot answers without it.
     // Not even read for a sandbox image that can't take it.
-    const context = asked && surface.recent && provisioner.takesContext && run.event?.kind === 'message' && typeof run.event.text === 'string' ? await aside(() => surface.recent(to, claim)) : null;
+    const written = asked && run.event?.kind === 'message' && typeof run.event.text === 'string';
+    const sent = written && Array.isArray(run.event.files) ? run.event.files : [];
+    // What people attached, by number: first what came with this very message, then recent() adds what came with those before it.
+    const opens = written && !!surface.file && provisioner.takesFiles === true;
+    const attached = opens ? sent.slice(0, FILE_LIMITS.count).map((f) => ({ ...f, own: true })) : [];
+    const context = written && surface.recent && provisioner.takesContext ? await aside(() => surface.recent(to, { ...claim, ...(opens && { files: attached }) })) : null;
+    // Not one of the others' if their messages couldn't be read after all.
+    let files = attached.length ? await fetchFiles({ surface, to, files: context ? attached : attached.filter((f) => f.own), claim, over: (err) => err instanceof ClaimLost, log: (err) => log('file not fetched', { run: run.id, ...dbError(err) }) }) : [];
+    const wrote = written ? `${wordsOf(run.event)}${opens ? tooMany(sent) : cantOpen(sent)}` : null;
     // Its owner wrote to it: then it may say that they ask for a schedule, a task or a watch. Nobody else's message gets here, nor does a wake of its own.
-    const mayAsk = !!(asked && !run.trigger_id && run.event?.kind === 'message' && typeof run.event.text === 'string');
+    // Only what they typed can ask: files without any words can't, whatever is in them.
+    const mayAsk = !!(asked && !run.trigger_id && run.event?.kind === 'message' && typeof run.event.text === 'string' && run.event.text.trim());
     if (asked && provisioner.takesContext && run.event?.kind === 'message' && typeof run.event.text === 'string') {
       reader = await aside(() => channelReader({ rows, surface, run, to, claim, log: (err) => log('channels not read', { run: run.id, ...dbError(err) }) }));
     }
     let still = surface.current && (() => surface.current(to)); // may Claude be given the context?
     const notes = `${reactable ? reactionNote() : ''}${mayAsk ? `${wakesNote()}${memoryNote()}` : ''}${typeof run.event?.text === 'string' ? voiceNote() : ''}`; // with every start: only the last reply counts for them
-    let said = notes || reader ? { ...run.event, text: `${run.event.text}${notes}${reader?.note ?? ''}` } : run.event; // without what was read
+    const bare = { ...run.event, ...(written && { text: wrote }), files: undefined };
+    let said = notes || reader ? { ...bare, text: `${bare.text}${notes}${reader?.note ?? ''}` } : bare; // without what was read
     // And what was said with the bot there lately: every message starts from that, a new conversation too. In one that goes on, only what its session doesn't have.
     const place = placeOf(to);
     // Where others can read the answer the bot works without its notes, files and profile, where the sandbox image can keep them from it.
@@ -395,7 +411,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
     let session = thread?.session_id ?? null;
     const before = { tokens: 0, suggestions: [] }; // of the starts that only asked for channels
     let again = {}; // for a start after the first
-    const launch = () => provisioner.runBot(run.user_id, run.bot_id, { event, runId: run.id, approvedOnly: true, inChannel, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+    const launch = () => {
+      refused = null;
+      return provisioner.runBot(run.user_id, run.bot_id, { event, ...(files.length ? { files } : {}), runId: run.id, approvedOnly: true, inChannel, waited, onText: show, claim: claim.check, ready, signal: claim.signal, ...(own ? { grants: own } : {}), ...(session ? { resumeSessionId: session } : {}), ...again });
+    };
     // For tools at the relay (grants: it is on): good for this run, this bot and one tool, only while we hold this claim.
     const own = grants && {
       mint: async (connectionId) => (await grants.mint({ userId: run.user_id, botId: run.bot_id, runId: run.id, connectionId, claimId: claim.id }))?.token ?? null,
@@ -415,10 +434,10 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
           // Its session holds what it is told from now on, so whatever it says later is marked as with a tool (talk.js).
           await rows('UPDATE bots SET had_tools = true WHERE id = $1 AND user_id = $2 AND NOT had_tools', [run.bot_id, run.user_id]);
           const context = await reader.look(wants);
-          const text = `${run.event.text}${notes}`;
+          const text = `${bare.text}${notes}`;
           round += 1;
-          said = { ...run.event, text: `${text}${reader.next({ over: true })}` };
-          event = { ...run.event, text: `${text}${reader.next({ last: round === ROUNDS })}`, context };
+          said = { ...bare, text: `${text}${reader.next({ over: true })}` };
+          event = { ...bare, text: `${text}${reader.next({ last: round === ROUNDS })}`, context };
           still = () => reader.still();
           readThere = true;
           lately = ''; // the session has it already
@@ -432,6 +451,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
         } catch (err) {
           if (err instanceof ContextOver) { // once: nothing read there is left after this
             readThere = false;
+            files = files.filter((f) => f.own);
             if (reader?.looked) {
               // Its session may hold what an earlier look found, so this start gets a new one, with what was said lately instead.
               reader.forget();
@@ -555,7 +575,7 @@ export function createWorker({ db, provisioner, onboarding, surfaces, origin, va
       SELECT save_claude_outcome(user_id, started_at, $13, $11, $14, $15, $16) FROM mine`,
     [...key, keep, ok ? 'succeeded' : 'failed', ok ? undelivered : result?.reason ?? 'no result', run.id, claim.id,
       signedOut, tokens, now, quota?.until ?? null, quota?.known ?? false, ok,
-      ok && !undelivered && !reader?.looked && !recalled?.forgot ? place : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(run.event.text) : null, forTalk(recalled ? spoken : words), era]);
+      ok && !undelivered && !reader?.looked && !recalled?.forgot ? place : null, asked ? threadOf(to) : null, asked && run.event?.kind === 'message' ? forTalk(saidWith(run.event)) : null, forTalk(recalled ? spoken : words), era]);
     if (!saved.length) throw new ClaimLost();
     await each('afterRun', run, result ?? { status: 'failed', reason: 'no result' });
   }
